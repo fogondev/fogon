@@ -36,10 +36,13 @@ Fogón is the product this brigade is building (dogfooding, D25). Read this file
 - Work on `fogon/<issue-key>`. Pull requests go to `develop` (the default branch). `master` only receives
   stable points, by the human.
 - Commits follow Conventional Commits.
-- The quality gate configuration (`Makefile`, `deny.toml`, linter and toolchain configs, `scripts/`, `.github/`)
-  belongs to DevOps. Nobody loosens a gate without the human's approval.
+- The quality gate configuration (`Makefile`, `deny.toml`, linter, typos and toolchain configs, `.cargo/`, `scripts/`,
+  `.github/`) belongs to DevOps; the guard enforces it. The `[workspace.lints]` table in `Cargo.toml` and
+  `#[allow(...)]` attributes are gates too, but the guard cannot protect them: change them only with a reason in the
+  pull request. Nobody loosens a gate without the human's approval.
 
 ## Out of scope for the brigade
 
 - `CLAUDE.md` is for the human's own assistant; ignore its "how to work with Andrew" rules and follow your role.
-- `roles/`, `tools/roles/` and `templates/workflow/` define the brigade itself: changes there need the human.
+- `roles/`, `tools/roles/` and `templates/workflow/` define the brigade itself: change them only when the issue asks
+  for it. This is not enforced by the guard; the human's review of every pull request is the control.

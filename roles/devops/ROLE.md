@@ -10,7 +10,9 @@ can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
   write: [".github/**", "compose*.yaml", "compose*.yml", "docker-compose*.yaml", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile",
-          "deny.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml", "_typos.toml", "scripts/**", ".fogon/reviews/**", ".fogon/tmp/**"]
+          # quality gate configuration: keep in sync with the developer deny_write list (tested)
+          "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
+          "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**", ".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, docker, make]
   stack_commands: true           # plus the project's toolchain from its stack ADR
   network: false                 # image registries are allowed by the generated policy

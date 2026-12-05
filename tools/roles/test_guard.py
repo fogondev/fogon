@@ -72,8 +72,10 @@ class GuardTest(unittest.TestCase):
         self.assertBlocked("developer", "Write", {"file_path": ".github/workflows/ci.yml"}, "write denied")
 
     def test_quality_gate_configs_belong_to_devops_not_the_developer(self):
-        gate_files = ["Makefile", "deny.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml",
-                      "_typos.toml", "scripts/check_architecture.py"]
+        gate_files = ["Makefile", "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml",
+                      "rust-toolchain.toml", "rust-toolchain", "_typos.toml", "typos.toml", ".typos.toml",
+                      ".cargo/config.toml", "scripts/check_architecture.py", "scripts/any_other.sh",
+                      ".github/dependabot.yml"]
         for path in gate_files:
             with self.subTest(path=path):
                 self.assertBlocked("developer", "Edit", {"file_path": path}, "write denied")

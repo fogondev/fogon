@@ -10,7 +10,9 @@ permissions:
   read: ["**"]
   write: ["**"]
   deny_write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".github/**",
-               "Makefile", "deny.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml", "_typos.toml", "scripts/check_architecture.py"]
+               # quality gate configuration: keep in sync with the devops write list (tested)
+               "Makefile", "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
+               "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**"]
   commands: [multica, git, gh, docker, make]
   stack_commands: true                         # plus the project's toolchain from its stack ADR
   network: false                               # package registries are allowed by the generated policy
