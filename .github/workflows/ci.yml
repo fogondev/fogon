@@ -52,7 +52,6 @@ jobs:
           tool: cargo-nextest@0.9.152,cargo-llvm-cov@0.9.3
       - run: make coverage
       - name: Coverage summary
-        if: always()
         run: |
           {
             echo '### Coverage'
