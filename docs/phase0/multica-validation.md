@@ -78,7 +78,7 @@ Custom statuses `spec_ready` and `design_review` (`issue-status create`), and a 
 
 Limits found:
 
-- A custom workflow cannot be bound to a project from the CLI, but the REST API can (verified with a dry run: `Authorization: Bearer <token>` + `X-Workspace-Slug: <slug>`, HTTP 200 with a migration plan): `POST /api/projects` accepts `workflow_id`, and `POST /api/projects/{id}/workflow` with `{workflow_id, dry_run}` switches an existing project (the UI uses it; issues on unlisted statuses need a mapping). Andrew bound one from the UI successfully. The Default workflow cannot be copied per project.
+- Correction (Phase 1): the CLI can bind it too (`multica project workflow`). The REST API also can (verified with a dry run: `Authorization: Bearer <token>` + `X-Workspace-Slug: <slug>`, HTTP 200 with a migration plan): `POST /api/projects` accepts `workflow_id`, and `POST /api/projects/{id}/workflow` with `{workflow_id, dry_run}` switches an existing project (the UI uses it; issues on unlisted statuses need a mapping). Andrew bound one from the UI successfully. The Default workflow cannot be copied per project.
 - No native rejection counter: D19 (reject limit) still needs metadata or Fogón logic.
 
 ## D32 setup (agent isolation), done 2026-12-05

@@ -1,0 +1,25 @@
+{
+  "name": "Fogón brigade",
+  "description": "Gates of the Fogón brigade (D31). Handlers are role ids, replaced by agent ids when loaded.",
+  "preamble": "Project: {project}. Check out the project repository with `multica repo checkout {project_repo}` (add `--ref fogon/<issue-key>` once that branch exists) and your role memory with `multica repo checkout {memory_repo}` (read only: `roles/<your role>/MEMORY.md`). Write comment files under `.fogon/tmp/` in the run directory. Follow your role instructions; this step tells you what to do now.",
+  "steps": [
+    {"status_key": "backlog"},
+    {"status_key": "todo", "handler": "chief-of-staff", "next_status_key": "spec_ready",
+     "instructions": "New request. Follow 'A new request (todo)' of your instructions. When the issue stands alone, post the handoff to the Architect and move the issue to spec_ready."},
+    {"status_key": "spec_ready", "handler": "architect", "next_status_key": "design_review",
+     "instructions": "Write the spec, the contract and any needed ADR on the branch fogon/<issue-key> of the project repository. If the project has no stack ADR yet (.fogon/adr/0001-*), write it first. Push, post the handoff to the CISO and move the issue to design_review."},
+    {"status_key": "design_review", "handler": "ciso", "next_status_key": "in_dev", "back_status_key": "spec_ready",
+     "instructions": "Run your design_review procedure on the branch fogon/<issue-key>. Approved: post the verdict and move the issue to in_dev. Rejected: apply the rejection limit; below it, post the verdict and move the issue back to spec_ready."},
+    {"status_key": "in_dev", "handler": "developer", "next_status_key": "integration",
+     "instructions": "Implement the spec on the branch fogon/<issue-key> against the contract, test first. Run every local check, push, open or update the draft pull request, post the handoff to DevOps and move the issue to integration."},
+    {"status_key": "integration", "handler": "devops", "next_status_key": "security_review", "back_status_key": "in_dev",
+     "instructions": "Run your integration gate on the branch fogon/<issue-key>. If the project lacks CI for lint, tests or E2E for its stack, add it first on the same branch. Approved: post the verdict and move the issue to security_review. Rejected: apply the rejection limit; below it, post the verdict and move the issue back to in_dev."},
+    {"status_key": "security_review", "handler": "ciso", "next_status_key": "ready_for_human", "back_status_key": "in_dev",
+     "instructions": "Run your security_review procedure on the pull request of fogon/<issue-key>. Approved: post the verdict and move the issue to ready_for_human. Rejected: apply the rejection limit; below it, post the verdict and move the issue back to in_dev."},
+    {"status_key": "ready_for_human", "handler": "chief-of-staff",
+     "instructions": "The Pass: follow 'The Pass (ready_for_human)' of your instructions. Never merge."},
+    {"status_key": "blocked"},
+    {"status_key": "done"},
+    {"status_key": "cancelled"}
+  ]
+}
