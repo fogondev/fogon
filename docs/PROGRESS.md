@@ -36,7 +36,7 @@
 - [x] Revisit D38: `fogondev/fogon` public with rulesets, bot account `fogondev-agent` (D40)
 - [x] Rust workspace skeleton: `fogon-core` by contexts, adapter and entry point crates (D41, D42), license (D43), quality gates and CI (D44)
 - [x] Make the CI jobs required status checks: ruleset `required-checks` on `master` and `develop` (lint, test, coverage, deny, architecture, gitleaks, semgrep, trivy)
-- [ ] Brigade setup for this repo: Rust toolchain in the agent policy (`cargo`), roles and project memory
+- [x] Brigade setup for this repo: `cargo` in the agent policy, quality gate files owned by DevOps, `.fogon/scope.md`, Multica project `fogon` with its own workflow; every step reads `.fogon/scope.md` first
 - [ ] `fogon doctor` against Multica (`fogon-multica`, REST)
 - [ ] `factory.yaml` parsing (YAML library to choose, D39)
 - [ ] State in SQLite with migrations (`fogon-sqlite`)
