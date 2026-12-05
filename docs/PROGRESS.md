@@ -33,7 +33,21 @@
 
 ## Phase 2: Fogón MVP
 
-- [ ] Not started
+- [x] Revisit D38: `fogondev/fogon` public with rulesets, bot account `fogondev-agent` (D40)
+- [x] Rust workspace skeleton: `fogon-core` by contexts, adapter and entry point crates (D41, D42), license (D43), quality gates and CI (D44)
+- [ ] Make the CI jobs required status checks in the rulesets (after their first run on GitHub)
+- [ ] Brigade setup for this repo: Rust toolchain in the agent policy (`cargo`), roles and project memory
+- [ ] `fogon doctor` against Multica (`fogon-multica`, REST)
+- [ ] `factory.yaml` parsing (YAML library to choose, D39)
+- [ ] State in SQLite with migrations (`fogon-sqlite`)
+- [ ] `fogon sync`
+- [ ] Host runtime (`fogon-host-runtime`)
+- [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`)
+- [ ] Memory MCP server (`fogon-mcp`, `fogon-markdown-memory`)
+- [ ] `fogon init` and `fogon login`
+- [ ] Basic Tauri 2 + React desktop app
+- [ ] Onboarding documentation
+- [ ] Exit: someone else sets Fogón up from scratch with the documented onboarding
 
 ## Phase 3: measure
 

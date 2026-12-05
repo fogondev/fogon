@@ -113,6 +113,10 @@ Todas las decisiones son del 4 de diciembre de 2026 y salen de la sesión de dis
 | D38 | (Reemplazada por D40 para `fogondev/fogon`.) Durante el piloto, `fogondev/fogon.dev` y `fogondev/brigade-memory` son privados y sin protección de rama (el plan Free no la permite en repos privados); el push directo o forzado a `master` lo frena solo el hook guardián | Elegido por Andrew: costo cero en el piloto; revisar al pasar a la Fase 2 o al hacer público el sitio |
 | D39 | Las decisiones difíciles de revertir (stack, framework o runtime nuevo, base de datos, servicio externo, dependencias de producción) las elige el humano: el Architect escribe el ADR como `proposed` con 2 o 3 opciones, pros, contras y una recomendación, pregunta por D36, el Chief of Staff presenta las opciones sin decidir y el Architect acepta el ADR con la elección del humano | En FOGO-14 el Architect eligió Astro sin consultar; elegir tecnologías en un producto nuevo es una decisión de producto (D15) |
 | D40 | `fogondev/fogon` es público y tiene dos rulesets en `master` y `develop`: `protect-history` (sin borrado ni force push, sin excepciones) y `human-merges` (PR con 1 aprobación; solo los admins de la org pueden saltearlo). Los agentes usan la cuenta bot `fogondev-agent` y su token *fine-grained*, y commitean con su identidad | Elegido por Andrew al arrancar la Fase 2: la brigada va a tocar el repo que define su propio guard, así que la protección no puede depender solo del hook; con una cuenta bot GitHub distingue al agente del humano. Requiere que el bot no sea admin |
+| D41 | D26 se mantiene, pero en el MVP la CLI ejecuta los casos de uso de `fogon-core` en proceso, sin pasar por `fogond`; el daemon los expone después | Elegido por Andrew: evita construir la API local antes de tener un caso de uso; los casos de uso viven en el core, así que no se reescriben |
+| D42 | Puertos y adapters con la frontera en el crate: `fogon-core` (dominio y casos de uso por contexto, con los puertos como traits) y un crate por tecnología para cada adapter (`fogon-multica`, `fogon-sqlite`, ...); las reglas se verifican en el CI. Reemplaza el árbol de crates del diseño inicial | Elegido por Andrew: el compilador hace cumplir la dirección de las dependencias y cambiar de orquestador o provider es sumar un crate |
+| D43 | Licencia `MIT OR Apache-2.0` | Elegido por Andrew: estándar del ecosistema Rust; Apache cubre patentes y MIT es la más compatible |
+| D44 | Gates de calidad en cada PR: rustfmt, clippy con warnings como errores, nextest y doctests, coverage de al menos 80% de líneas, cargo-deny, cargo-machete, typos, reglas de arquitectura y docs; mutation testing semanal y Dependabot | Elegido por Andrew: control automático de calidad y de cadena de suministro, igual en local (`make check`) y en el CI |
 
 ## Arquitectura general
 
@@ -340,14 +344,16 @@ El repo separa tres cosas: el framework (se actualiza con `git pull`), la config
 fogon/
 ├─ Cargo.toml                 # workspace de Rust
 ├─ crates/
-│  ├─ fogon-core/             # dominio: entidades, workflow, protocolo de mensajes
-│  ├─ fogon-daemon/           # fogond: API local, supervisión de agentes
-│  ├─ fogon-cli/              # fogon: cliente del daemon
-│  ├─ fogon-state/            # persistencia SQLite (migrable)
-│  ├─ fogon-orchestrator/     # puerto Orchestrator + MulticaAdapter (luego local)
-│  ├─ fogon-runtime/          # puerto RuntimeProvider: host (luego remoto y Docker)
-│  ├─ fogon-providers/        # adapters Claude Code, Codex, Gemini: permisos y subagentes
-│  └─ fogon-memory/           # MemoryPort + backend markdown + MCP fogon-memory (rmcp)
+│  ├─ fogon-core/             # dominio + casos de uso por contexto, sin I/O (D42)
+│  │  └─ src/{shared,factory,workflow,memory}/{domain,application}
+│  ├─ fogon-multica/          # adapter: puerto Orchestrator contra la REST de Multica
+│  ├─ fogon-sqlite/           # adapter: estado (sea-query + sqlx)
+│  ├─ fogon-host-runtime/     # adapter: RuntimeProvider host (luego remoto y Docker)
+│  ├─ fogon-claude-code/      # adapter: permisos y subagentes para Claude Code (luego Codex, Gemini)
+│  ├─ fogon-markdown-memory/  # adapter: memoria en markdown en git
+│  ├─ fogon-cli/              # entrada: fogon (en el MVP corre los casos de uso en proceso, D41)
+│  ├─ fogon-daemon/           # entrada: fogond, API local
+│  └─ fogon-mcp/              # entrada: MCP fogon-memory (rmcp)
 ├─ apps/
 │  └─ desktop/                # Tauri 2 + React (pnpm)
 ├─ roles/                     # pack por defecto
@@ -364,6 +370,10 @@ fogon/
 └─ docs/
    └─ multica-reference/      # compose de ejemplo para levantar Multica aparte
 ```
+
+**Arquitectura del código (D42):** puertos y adapters con la frontera en el crate, que es lo que el compilador hace cumplir. `fogon-core` tiene el dominio y los casos de uso de cada contexto (`factory`, `workflow`, `memory`, más `shared`) y declara como traits los puertos que necesita. Cada adapter es un crate con el nombre de su tecnología y depende solo del core: cambiar de orquestador es sumar un crate y cambiar el armado en los binarios. Los binarios (CLI, daemon, MCP, app Tauri) son adapters de entrada finos. `scripts/check_architecture.py` verifica estas reglas en el CI.
+
+**Calidad (D44):** `make check` corre lo mismo que el CI: rustfmt, clippy con warnings como errores, tests con nextest y doctests, coverage de al menos 80% de líneas con cargo-llvm-cov, cargo-deny (advisories, licencias, orígenes), cargo-machete, typos, las reglas de arquitectura y los docs. Mutation testing con cargo-mutants una vez por semana y Dependabot para dependencias y actions.
 
 **Modo servidor (opcional, deploy/docker-compose.yml):**
 
