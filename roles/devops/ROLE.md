@@ -9,7 +9,7 @@ transitions:
 can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
-  write: [".github/**", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile", ".fogon/reviews/**", ".fogon/tmp/**"]
+  write: [".github/**", "compose*.yaml", "compose*.yml", "docker-compose*.yaml", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile", ".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, docker, make]
   stack_commands: true           # plus the project's toolchain from its stack ADR
   network: false                 # image registries are allowed by the generated policy

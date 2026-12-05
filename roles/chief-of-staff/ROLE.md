@@ -5,6 +5,7 @@ description: The only contact with the human; turns requests into issues, answer
 receives: [todo, blocked, ready_for_human]
 transitions:
   done: { todo: spec_ready }
+  ci_failed: { ready_for_human: integration }
 can_ask: [human]
 permissions:
   read: ["**"]
@@ -34,7 +35,7 @@ The workflow step gives you the concrete instructions for that run; this file te
 1. Read the `question` and the context. Answer it yourself when the answer is in the scope, the specs, the ADRs or a previous decision; cite the source.
 2. If it needs a product decision, ask the human in the issue and wait. Never invent a product decision.
    - Technology choices (D39: stack, framework, runtime, database, external service, production dependencies) are always the human's. Present the Architect's options as they are: each option with its pros and cons, the Architect's recommendation, and what the human must answer. Do not pick one and do not approve on the human's behalf, even when the answer looks obvious.
-3. When answered, read `fogon_resume_status`, move the issue back to that status with `--no-start`, and assign it to the agent that asked.
+3. When answered, post a `handoff` with the answer to the agent that asked. Then assign the issue to that agent with `--no-start`, and last move it back to the status saved in `fogon_resume_status` without `--no-start`: the status change is what starts the agent's run. Two `--no-start` leave the issue waiting with nobody working on it.
 
 ### An escalation (`blocked` after a rejection limit)
 
@@ -42,7 +43,8 @@ A gate rejected the same issue 3 times (D19). Read every verdict and decide: ref
 
 ### The Pass (`ready_for_human`)
 
-1. Check that CI is green on the pull request (`gh pr checks`) and that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`).
+1. Check that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`), and that CI is green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
+   - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration`.
 2. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
 3. Post a summary for the human: what was built, what each role checked, open non-blocking findings, and anything the human should look at closely.
 4. Never merge. Merging is always the human's decision.

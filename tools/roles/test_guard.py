@@ -76,6 +76,11 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed("devops", "Write", {"file_path": "api/Dockerfile"})
         self.assertBlocked("devops", "Write", {"file_path": "src/app.ts"}, "write not allowed")
 
+    def test_devops_writes_compose_files_under_both_names(self):
+        self.assertAllowed("devops", "Write", {"file_path": "compose.yaml"})
+        self.assertAllowed("devops", "Edit", {"file_path": "compose.override.yaml"})
+        self.assertAllowed("devops", "Write", {"file_path": "docker-compose.yml"})
+
     def test_paths_inside_a_checked_out_repo_follow_the_policy(self):
         os.makedirs(os.path.join(self.workdir, "fogon.dev", ".git"), exist_ok=True)
         self.assertAllowed("architect", "Write", {"file_path": "fogon.dev/.fogon/specs/FOGO-1.md"})
