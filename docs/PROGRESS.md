@@ -4,12 +4,19 @@
 
 - [x] Register fogon.dev
 - [x] Create GitHub organization fogondev
-- [ ] Map the `Orchestrator` port against Multica's CLI/API (table in docs/DESIGN.md, verify on Andrew's Multica)
-- [ ] Check that the Multica daemon respects per-agent Claude Code permissions (`settings.json`, D17)
-- [ ] Check that reassigning an issue to the next role's agent triggers it reliably
-- [ ] Check that agents can read and write the `fogon_stage` metadata with `multica issue metadata`
-- [ ] Check that `multica agent create --instructions` accepts a full `ROLE.md`
-- [ ] Check that agents can comment and move statuses with the Multica CLI from the Mac mini
+- [x] Map the `Orchestrator` port against Multica's CLI/API (results in docs/phase0/multica-validation.md)
+- [~] Check that the Multica daemon respects per-agent Claude Code permissions (`settings.json`, D17): deny rules work, an allowlist needs a generated `PreToolUse` hook; agents inherit the host user's global Claude Code config (needs isolation)
+- [x] Check that reassigning an issue to the next role's agent triggers it reliably (5/5)
+- [x] Check that agents can read and write the `fogon_stage` metadata with `multica issue metadata`
+- [x] Check that `multica agent create --instructions` accepts a full `ROLE.md` (128 KB)
+- [x] Check that agents can comment and move statuses with the Multica CLI from the Mac mini
+- [x] Extra: Multica native workflows (custom statuses + handoffs) work as gates, approve and reject
+- [x] Andrew: manual checks (UI rendering, token scope, per-role `CLAUDE_CONFIG_DIR` login)
+- [x] Decide: native workflow vs `fogon_stage` metadata (D31: native)
+- [x] Separate Multica account scoped to `fogondev` (token in `.env`)
+- [x] D32: macOS user `fogon` running the Multica daemon + one `CLAUDE_CONFIG_DIR` per role (isolation probe passed)
+- [x] Start the `fogon` daemon at boot (LaunchDaemon); `~/developments` set to 700; `/etc/sudoers.d/pi-agent` removed
+- [x] Clean up the `fogon-p0` sandbox
 
 ## Phase 1: the process by hand (fogon.dev as test project)
 

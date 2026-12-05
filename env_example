@@ -1,0 +1,11 @@
+# Copy to .env and fill in. Never commit .env.
+
+# Base URL of your self-hosted Multica server (no trailing slash).
+MULTICA_URL=https://multica.example.com
+
+# Personal access token of a Multica account that is only a member of the
+# project workspace (D32). Multica tokens grant full access to the account.
+MULTICA_API_TOKEN=mul_xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Slug of the Multica workspace (sent as the X-Workspace-Slug header).
+MULTICA_WORKSPACE=fogondev
