@@ -9,6 +9,11 @@ Fogón is the product this brigade is building (dogfooding, D25). Read this file
 - `docs/PROGRESS.md`: phases and tasks. The current phase is Phase 2, the MVP.
 - `README.md`: architecture and development commands.
 
+## The human
+
+- Preferred language: Spanish (Rioplatense is fine). The Chief of Staff writes the body of every message to the human
+  in Spanish and explains every decision in plain words (D45). Everything else stays in English.
+
 ## Stack (already decided: no ADR needed to use it)
 
 - Rust, Cargo workspace in `crates/`, toolchain pinned in `rust-toolchain.toml` (D30).
