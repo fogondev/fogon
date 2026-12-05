@@ -3,17 +3,27 @@
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
 mod doctor;
-mod settings;
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use fogon_core::factory::application::Environment;
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
 #[command(name = "fogon", version, about)]
 struct Cli {
+    /// Path to the factory configuration file.
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        default_value = "factory.yaml"
+    )]
+    config: PathBuf,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -23,19 +33,30 @@ enum Command {
     /// Check that Fogón can work with Multica: it is reachable, accepts the credentials and
     /// reports its version.
     ///
-    /// Configuration comes from the environment: `MULTICA_URL` (https, or http only for
-    /// localhost), `MULTICA_API_TOKEN` and `MULTICA_WORKSPACE` (the workspace slug).
-    /// Exit code 0 when every check passes, 1 otherwise.
+    /// The configuration comes from `factory.yaml` (see `--config`; the default is
+    /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
+    /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise.
     Doctor,
 }
 
+/// The process environment, as the `Environment` port.
+struct ProcessEnvironment;
+
+impl Environment for ProcessEnvironment {
+    fn var(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+}
+
 fn main() -> ExitCode {
-    match Cli::parse().command {
-        Some(Command::Doctor) => {
-            doctor::run(&mut std::io::stdout(), &mut std::io::stderr(), |name| {
-                std::env::var(name).ok()
-            })
-        }
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Command::Doctor) => doctor::run(
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+            &cli.config,
+            &ProcessEnvironment,
+        ),
         None => ExitCode::SUCCESS,
     }
 }

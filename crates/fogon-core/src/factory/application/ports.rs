@@ -1,5 +1,7 @@
 use async_trait::async_trait;
 
+use crate::factory::domain::FactoryDraft;
+
 /// Port to the orchestrator that runs the brigade (D5): issues, agents and
 /// their states. Multica is one implementation (`fogon-multica`).
 ///
@@ -29,9 +31,83 @@ pub enum OrchestratorError {
     UnexpectedResponse(String),
 }
 
+/// Port to where the configuration is stored (`factory.yaml` today).
+///
+/// The source knows its own location and puts it in its error messages. It reports what the
+/// storage format can check (syntax, shape, types); the meaning of the values is checked by
+/// `load_factory`.
+pub trait FactorySource {
+    /// Reads the configuration without validating its meaning.
+    ///
+    /// # Errors
+    ///
+    /// [`FactorySourceError`] when the source is missing, unreadable, too large or malformed.
+    /// The error never contains a value taken from the source.
+    fn load(&self) -> Result<FactoryDraft, FactorySourceError>;
+}
+
+/// Port to the process environment, where secrets live.
+pub trait Environment {
+    /// The value of a variable, if it is set.
+    fn var(&self, name: &str) -> Option<String>;
+}
+
+/// Why a [`FactorySource`] could not produce a draft. Every message names the location of the
+/// source and never a value from it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FactorySourceError {
+    /// The source does not exist.
+    #[error("{location} not found (pass --config <path>, or copy factory.example.yaml)")]
+    NotFound {
+        /// Where it was looked for.
+        location: String,
+    },
+    /// The source exists but cannot be read.
+    #[error("{location}: cannot be read: {reason}")]
+    Unreadable {
+        /// The source.
+        location: String,
+        /// Why, in words that hold no value from the source.
+        reason: String,
+    },
+    /// The source is larger than the limit.
+    #[error("{location}: larger than the limit of {limit} bytes")]
+    TooLarge {
+        /// The source.
+        location: String,
+        /// The limit, in bytes.
+        limit: usize,
+    },
+    /// The content is not a valid configuration.
+    #[error("{}", malformed_message(.location, *.line, *.column, .message))]
+    Malformed {
+        /// The source.
+        location: String,
+        /// 1-based line, when known.
+        line: Option<usize>,
+        /// 1-based column, when known.
+        column: Option<usize>,
+        /// What is wrong, without values from the source.
+        message: String,
+    },
+}
+
+fn malformed_message(
+    location: &str,
+    line: Option<usize>,
+    column: Option<usize>,
+    message: &str,
+) -> String {
+    match (line, column) {
+        (Some(line), Some(column)) => format!("{location}:{line}:{column}: {message}"),
+        (Some(line), None) => format!("{location}:{line}: {message}"),
+        _ => format!("{location}: {message}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::OrchestratorError;
+    use super::{FactorySourceError, OrchestratorError};
 
     #[test]
     fn new_errors_display_the_documented_messages() {
@@ -43,6 +119,42 @@ mod tests {
             OrchestratorError::UnexpectedResponse("GET /api/config returned HTTP 502".into())
                 .to_string(),
             "unexpected response from the orchestrator: GET /api/config returned HTTP 502"
+        );
+    }
+
+    #[test]
+    fn source_errors_name_the_location() {
+        let malformed = |line, column| FactorySourceError::Malformed {
+            location: "f.yaml".into(),
+            line,
+            column,
+            message: "bad".into(),
+        };
+        assert_eq!(malformed(Some(2), Some(3)).to_string(), "f.yaml:2:3: bad");
+        assert_eq!(malformed(Some(2), None).to_string(), "f.yaml:2: bad");
+        assert_eq!(malformed(None, None).to_string(), "f.yaml: bad");
+        assert_eq!(
+            FactorySourceError::NotFound {
+                location: "f.yaml".into()
+            }
+            .to_string(),
+            "f.yaml not found (pass --config <path>, or copy factory.example.yaml)"
+        );
+        assert_eq!(
+            FactorySourceError::Unreadable {
+                location: "f.yaml".into(),
+                reason: "not a regular file".into()
+            }
+            .to_string(),
+            "f.yaml: cannot be read: not a regular file"
+        );
+        assert_eq!(
+            FactorySourceError::TooLarge {
+                location: "f.yaml".into(),
+                limit: 10
+            }
+            .to_string(),
+            "f.yaml: larger than the limit of 10 bytes"
         );
     }
 }

@@ -26,6 +26,25 @@ fn fast(url: &str) -> MulticaOrchestrator {
     MulticaOrchestrator::with_timeouts(url, TOKEN, WORKSPACE, timeouts).expect("valid")
 }
 
+#[test]
+fn the_destination_is_the_host_and_only_an_explicit_port() {
+    for (url, expected) in [
+        ("https://multica.example.com", "multica.example.com"),
+        (
+            "https://multica.example.com/some/path/",
+            "multica.example.com",
+        ),
+        (
+            "https://multica.example.com:8443/x",
+            "multica.example.com:8443",
+        ),
+        ("http://127.0.0.1:3000", "127.0.0.1:3000"),
+        ("http://localhost", "localhost"),
+    ] {
+        assert_eq!(adapter(url).destination(), expected, "{url}");
+    }
+}
+
 /// Every error the adapter returns must be free of the token (AC10).
 fn assert_clean(error: &OrchestratorError) {
     assert!(!error.to_string().contains(TOKEN), "leaked: {error}");

@@ -1,10 +1,11 @@
-//! `fogon doctor` as a user runs it, against a simulated Multica.
+//! `fogon doctor` as a user runs it, against a simulated Multica and a `factory.yaml`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
 #[path = "../../fogon-multica/tests/support/mod.rs"]
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use support::{Reply, Server, dead_url};
@@ -17,10 +18,39 @@ struct Run {
     stderr: String,
 }
 
-/// Runs `fogon <args>` with exactly the given Multica variables.
-fn fogon(args: &[&str], env: &[(&str, &str)]) -> Run {
+/// A directory with a `factory.yaml` inside.
+struct Workspace {
+    dir: tempfile::TempDir,
+}
+
+impl Workspace {
+    fn with_file(content: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("factory.yaml"), content).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("factory.yaml")
+    }
+}
+
+/// A valid file whose orchestrator takes its three values from the environment.
+const FILE: &str = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\n";
+
+fn file_with_url(url: &str) -> String {
+    FILE.replace("${MULTICA_URL}", url)
+}
+
+/// Runs `fogon <args>` in `cwd` with exactly the given `MULTICA_*` variables.
+fn fogon_in(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
     command
+        .current_dir(cwd)
         .args(args)
         .env_remove("MULTICA_URL")
         .env_remove("MULTICA_API_TOKEN")
@@ -34,61 +64,128 @@ fn fogon(args: &[&str], env: &[(&str, &str)]) -> Run {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     };
-    // AC10: the token is in neither stream, whatever happened.
+    // AC9: the token is in neither stream, whatever happened.
     assert!(!run.stdout.contains(TOKEN), "stdout: {}", run.stdout);
     assert!(!run.stderr.contains(TOKEN), "stderr: {}", run.stderr);
     run
 }
 
-fn doctor(url: &str) -> Run {
-    fogon(
-        &["doctor"],
-        &[
-            ("MULTICA_URL", url),
-            ("MULTICA_API_TOKEN", TOKEN),
-            ("MULTICA_WORKSPACE", "fogondev"),
-        ],
+fn credentials(url: &str) -> [(&str, &str); 3] {
+    [
+        ("MULTICA_URL", url),
+        ("MULTICA_API_TOKEN", TOKEN),
+        ("MULTICA_WORKSPACE", "fogondev"),
+    ]
+}
+
+/// Runs `fogon doctor --config <file>` with a standard environment.
+fn doctor(workspace: &Workspace, url: &str) -> Run {
+    let file = workspace.file();
+    fogon_in(
+        workspace.path(),
+        &["doctor", "--config", file.to_str().unwrap()],
+        &credentials(url),
     )
 }
 
+fn host_port(url: &str) -> &str {
+    url.strip_prefix("http://").expect("a loopback http URL")
+}
+
 #[test]
-fn a_healthy_multica_prints_its_version_and_exits_zero() {
+fn a_healthy_multica_prints_the_destination_then_its_version() {
     let server = Server::healthy("fogondev", "{\"server_version\":\"v0.11.1\"}");
-    let run = doctor(&server.url);
+    let workspace = Workspace::with_file(FILE);
+    let run = doctor(&workspace, &server.url);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert_eq!(run.stdout, "ok   orchestrator connection: version 0.11.1\n");
+    assert_eq!(
+        run.stdout,
+        format!(
+            "orchestrator: {} (from {})\nok   orchestrator connection: version 0.11.1\n",
+            host_port(&server.url),
+            workspace.file().display()
+        )
+    );
     assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn the_destination_has_no_scheme_path_query_or_token() {
+    let server = Server::healthy("fogondev", "{}");
+    let workspace = Workspace::with_file(&file_with_url(&format!("{}/prefix", server.url)));
+    let run = fogon_in(workspace.path(), &["doctor"], &credentials(&server.url));
+    let first = run.stdout.lines().next().unwrap();
+    assert_eq!(
+        first,
+        format!(
+            "orchestrator: {} (from factory.yaml)",
+            host_port(&server.url)
+        )
+    );
+    assert!(
+        !first.contains("prefix") && !first.contains("http"),
+        "{first}"
+    );
+}
+
+#[test]
+fn without_config_it_reads_factory_yaml_from_the_current_directory() {
+    let server = Server::healthy("fogondev", "{\"server_version\":\"1.0.0\"}");
+    let workspace = Workspace::with_file(FILE);
+    let run = fogon_in(workspace.path(), &["doctor"], &credentials(&server.url));
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(run.stdout.contains("(from factory.yaml)"), "{}", run.stdout);
+}
+
+#[test]
+fn config_is_accepted_before_and_after_the_command() {
+    let server = Server::healthy("fogondev", "{}");
+    let workspace = Workspace::with_file(FILE);
+    let file = workspace.file();
+    let elsewhere = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["--config", file.to_str().unwrap(), "doctor"],
+        vec!["doctor", "--config", file.to_str().unwrap()],
+    ] {
+        let run = fogon_in(elsewhere.path(), &args, &credentials(&server.url));
+        assert_eq!(run.code, Some(0), "{args:?}: {}", run.stderr);
+    }
 }
 
 #[test]
 fn rejected_credentials_fail_with_exit_one() {
     let server = Server::start(|_| Reply::status(401));
-    let run = doctor(&server.url);
+    let run = doctor(&Workspace::with_file(FILE), &server.url);
     assert_eq!(run.code, Some(1));
-    assert_eq!(
-        run.stdout,
-        "FAIL orchestrator connection: the orchestrator rejected the credentials\n"
+    assert!(
+        run.stdout
+            .ends_with("FAIL orchestrator connection: the orchestrator rejected the credentials\n"),
+        "{}",
+        run.stdout
     );
 }
 
 #[test]
 fn a_workspace_that_is_not_listed_fails_with_exit_one() {
     let server = Server::healthy("another", "{}");
-    let run = doctor(&server.url);
+    let run = doctor(&Workspace::with_file(FILE), &server.url);
     assert_eq!(run.code, Some(1));
-    assert_eq!(
-        run.stdout,
-        "FAIL orchestrator connection: workspace 'fogondev' not found, or the account is not a member of it\n"
+    assert!(
+        run.stdout.ends_with(
+            "FAIL orchestrator connection: workspace 'fogondev' not found, or the account is not a member of it\n"
+        ),
+        "{}",
+        run.stdout
     );
 }
 
 #[test]
 fn an_unreachable_multica_fails_with_exit_one() {
-    let run = doctor(&dead_url());
+    let run = doctor(&Workspace::with_file(FILE), &dead_url());
     assert_eq!(run.code, Some(1));
     assert!(
         run.stdout
-            .starts_with("FAIL orchestrator connection: orchestrator unreachable: "),
+            .contains("FAIL orchestrator connection: orchestrator unreachable: "),
         "stdout: {}",
         run.stdout
     );
@@ -97,52 +194,210 @@ fn an_unreachable_multica_fails_with_exit_one() {
 #[test]
 fn an_unexpected_answer_fails_without_echoing_the_body() {
     let server = Server::start(|_| Reply::json(502, "secret-body-text"));
-    let run = doctor(&server.url);
+    let run = doctor(&Workspace::with_file(FILE), &server.url);
     assert_eq!(run.code, Some(1));
-    assert_eq!(
-        run.stdout,
-        "FAIL orchestrator connection: unexpected response from the orchestrator: GET /api/workspaces returned HTTP 502\n"
+    assert!(
+        run.stdout.ends_with(
+            "FAIL orchestrator connection: unexpected response from the orchestrator: GET /api/workspaces returned HTTP 502\n"
+        ),
+        "{}",
+        run.stdout
     );
 }
 
 #[test]
-fn missing_or_blank_variables_are_all_reported_and_nothing_is_requested() {
+fn with_environment_variables_but_no_file_there_is_no_fallback() {
     let server = Server::healthy("fogondev", "{}");
-    let cases: [(&[(&str, &str)], &str); 4] = [
-        (&[], "MULTICA_URL, MULTICA_API_TOKEN, MULTICA_WORKSPACE"),
-        (
-            &[
-                ("MULTICA_URL", server.url.as_str()),
-                ("MULTICA_WORKSPACE", "  "),
-            ],
-            "MULTICA_API_TOKEN, MULTICA_WORKSPACE",
-        ),
-        (
-            &[
-                ("MULTICA_URL", server.url.as_str()),
-                ("MULTICA_API_TOKEN", TOKEN),
-                ("MULTICA_WORKSPACE", ""),
-            ],
-            "MULTICA_WORKSPACE",
-        ),
-        (
-            &[
-                ("MULTICA_API_TOKEN", TOKEN),
-                ("MULTICA_WORKSPACE", "fogondev"),
-            ],
-            "MULTICA_URL",
-        ),
-    ];
-    for (env, missing) in cases {
-        let run = fogon(&["doctor"], env);
-        assert_eq!(run.code, Some(1), "{missing}");
-        assert_eq!(run.stdout, "");
-        assert_eq!(
-            run.stderr,
-            format!("error: missing environment variables: {missing}\n")
-        );
-    }
+    let empty = tempfile::tempdir().unwrap();
+    let run = fogon_in(empty.path(), &["doctor"], &credentials(&server.url));
+    assert_eq!(run.code, Some(1));
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr,
+        "error: factory.yaml not found (pass --config <path>, or copy factory.example.yaml)\n"
+    );
     assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_directory_as_config_fails_without_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = fogon_in(
+        dir.path(),
+        &["doctor", "--config", dir.path().to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(run.stderr.contains("not a regular file"), "{}", run.stderr);
+}
+
+#[test]
+fn missing_variables_are_all_named_and_nothing_is_requested() {
+    let server = Server::healthy("fogondev", "{}");
+    let workspace = Workspace::with_file(FILE);
+    let file = workspace.file();
+    let run = fogon_in(
+        workspace.path(),
+        &["doctor", "--config", file.to_str().unwrap()],
+        &[("MULTICA_WORKSPACE", "  ")],
+    );
+    assert_eq!(run.code, Some(1));
+    assert_eq!(run.stdout, "");
+    let path = file.display();
+    assert_eq!(
+        run.stderr,
+        format!(
+            "error: {path}: orchestrator.url: environment variable MULTICA_URL is not set\n\
+             error: {path}: orchestrator.token: environment variable MULTICA_API_TOKEN is not set\n\
+             error: {path}: orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set\n"
+        )
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn an_invalid_file_reports_every_problem_and_sends_no_request() {
+    let server = Server::healthy("fogondev", "{}");
+    let text = format!(
+        "{FILE}providers: [claude-code]\nruntimes:\n  - name: local\nagents:\n  - name: a\n    role: developer\n    provider: claude-code\n    runtime: remote\nprojects:\n  - name: p\n    repos:\n      - url: https://example.com/p\n"
+    );
+    let workspace = Workspace::with_file(&text);
+    let run = doctor(&workspace, &server.url);
+    assert_eq!(run.code, Some(1));
+    assert_eq!(run.stdout, "");
+    let lines: Vec<&str> = run.stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", run.stderr);
+    assert!(
+        lines[0]
+            .ends_with("agents[0].runtime: unknown runtime \"remote\" (declared runtimes: local)"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].ends_with("projects[0].repos: exactly one repo must have `home: true`, found 0"),
+        "{}",
+        lines[1]
+    );
+    assert!(lines.iter().all(|line| line.starts_with("error: ")));
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_malformed_file_is_reported_with_its_line_and_column() {
+    let workspace = Workspace::with_file(&format!("{FILE}bogus: 1\n"));
+    let run = fogon_in(
+        workspace.path(),
+        &["doctor"],
+        &credentials("http://127.0.0.1:1"),
+    );
+    assert_eq!(run.code, Some(1));
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr,
+        "error: factory.yaml:6:1: unknown field \"bogus\"\n"
+    );
+}
+
+#[test]
+fn a_variable_outside_the_namespace_is_refused_and_not_read() {
+    let server = Server::healthy("fogondev", "{}");
+    let text = FILE.replace("${MULTICA_API_TOKEN}", "${GITHUB_TOKEN}");
+    let workspace = Workspace::with_file(&text);
+    let file = workspace.file();
+    let mut env = credentials(&server.url).to_vec();
+    env.push(("GITHUB_TOKEN", "ghp_distinctive_secret"));
+    let run = fogon_in(
+        workspace.path(),
+        &["doctor", "--config", file.to_str().unwrap()],
+        &env,
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr.contains(
+            "orchestrator.token: variable GITHUB_TOKEN is outside the allowed namespace (MULTICA_*, FOGON_*)"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("ghp_distinctive_secret"));
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_literal_token_is_refused_without_echoing_it() {
+    let text = FILE.replace("${MULTICA_API_TOKEN}", TOKEN);
+    let workspace = Workspace::with_file(&text);
+    let run = fogon_in(
+        workspace.path(),
+        &["doctor"],
+        &credentials("http://127.0.0.1:1"),
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr
+            .contains("orchestrator.token: must be exactly one environment variable reference"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn parser_errors_never_echo_values_from_the_file() {
+    let cases = [
+        FILE.replace("${MULTICA_API_TOKEN}", "[distinctive-a]"),
+        FILE.replace("${MULTICA_WORKSPACE}", "{k: distinctive-b}"),
+        FILE.replace("${MULTICA_API_TOKEN}", "123456789012"),
+        "distinctive-c-whole-file-scalar\n".to_owned(),
+    ];
+    for text in cases {
+        let workspace = Workspace::with_file(&text);
+        let run = fogon_in(
+            workspace.path(),
+            &["doctor"],
+            &credentials("http://127.0.0.1:1"),
+        );
+        assert_eq!(run.code, Some(1), "{text}");
+        for secret in [
+            "distinctive-a",
+            "distinctive-b",
+            "distinctive-c",
+            "123456789012",
+        ] {
+            assert!(
+                !run.stdout.contains(secret) && !run.stderr.contains(secret),
+                "{secret}: {}",
+                run.stderr
+            );
+        }
+    }
+}
+
+#[test]
+fn control_characters_from_the_file_never_reach_the_terminal() {
+    let text = format!(
+        "{FILE}providers: [claude-code]\nruntimes:\n  - name: local\nagents:\n  - name: \"evil\\e[31m\\nname\"\n    role: developer\n    provider: claude-code\n    runtime: local\n  - name: ok\n    role: \"{}\"\n    provider: claude-code\n    runtime: local\n",
+        "r".repeat(200)
+    );
+    let workspace = Workspace::with_file(&text);
+    let run = fogon_in(
+        workspace.path(),
+        &["doctor"],
+        &credentials("http://127.0.0.1:1"),
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(
+        !run.stderr.bytes().any(|b| b == 0x1b || b == b'\r'),
+        "{:?}",
+        run.stderr
+    );
+    assert_eq!(run.stderr.lines().count(), 2, "{:?}", run.stderr);
+    assert!(run.stderr.contains("\\u{1b}"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&format!("{}…", "r".repeat(64))),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains(&"r".repeat(65)), "{}", run.stderr);
 }
 
 #[test]
@@ -156,18 +411,13 @@ fn an_invalid_url_is_named_but_never_echoed_and_nothing_is_requested() {
         "https://example.com?x=1",
         "https://example.com/#frag",
     ] {
-        let run = fogon(
-            &["doctor"],
-            &[
-                ("MULTICA_URL", url),
-                ("MULTICA_API_TOKEN", TOKEN),
-                ("MULTICA_WORKSPACE", "fogondev"),
-            ],
-        );
+        let workspace = Workspace::with_file(&file_with_url("${MULTICA_URL}"));
+        let run = fogon_in(workspace.path(), &["doctor"], &credentials(url));
         assert_eq!(run.code, Some(1), "{url}");
         assert_eq!(run.stdout, "");
         assert!(
-            run.stderr.starts_with("error: MULTICA_URL is invalid: "),
+            run.stderr
+                .starts_with("error: factory.yaml: orchestrator.url is invalid: "),
             "{}",
             run.stderr
         );
@@ -179,21 +429,24 @@ fn an_invalid_url_is_named_but_never_echoed_and_nothing_is_requested() {
 #[test]
 fn a_token_or_workspace_that_is_not_a_header_value_is_named_but_not_echoed() {
     let server = Server::healthy("fogondev", "{}");
-    for (token, workspace, name) in [
-        ("tok\r\nen", "fogondev", "MULTICA_API_TOKEN"),
-        (TOKEN, "fogon\r\ndev", "MULTICA_WORKSPACE"),
+    let workspace = Workspace::with_file(FILE);
+    for (token, slug, name) in [
+        ("tok\r\nen", "fogondev", "orchestrator.token"),
+        (TOKEN, "fogon\r\ndev", "orchestrator.workspace"),
     ] {
-        let run = fogon(
+        let run = fogon_in(
+            workspace.path(),
             &["doctor"],
             &[
                 ("MULTICA_URL", &server.url),
                 ("MULTICA_API_TOKEN", token),
-                ("MULTICA_WORKSPACE", workspace),
+                ("MULTICA_WORKSPACE", slug),
             ],
         );
         assert_eq!(run.code, Some(1));
         assert!(
-            run.stderr.starts_with(&format!("error: {name} is invalid")),
+            run.stderr
+                .starts_with(&format!("error: factory.yaml: {name} is invalid")),
             "{}",
             run.stderr
         );
@@ -206,7 +459,9 @@ fn a_token_or_workspace_that_is_not_a_header_value_is_named_but_not_echoed() {
 fn an_environment_proxy_never_sees_a_loopback_http_request() {
     let proxy = Server::start(|_| Reply::status(500));
     let server = Server::healthy("fogondev", "{\"server_version\":\"1.0.0\"}");
+    let workspace = Workspace::with_file(FILE);
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .current_dir(workspace.path())
         .arg("doctor")
         .env("MULTICA_URL", &server.url)
         .env("MULTICA_API_TOKEN", TOKEN)
@@ -222,13 +477,16 @@ fn an_environment_proxy_never_sees_a_loopback_http_request() {
 }
 
 #[test]
-fn the_help_lists_and_describes_doctor() {
-    let run = fogon(&["--help"], &[]);
+fn the_help_describes_config_and_doctor_without_the_old_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = fogon_in(dir.path(), &["--help"], &[]);
     assert_eq!(run.code, Some(0));
     assert!(run.stdout.contains("doctor"), "{}", run.stdout);
+    assert!(run.stdout.contains("--config"), "{}", run.stdout);
 
-    let run = fogon(&["doctor", "--help"], &[]);
+    let run = fogon_in(dir.path(), &["doctor", "--help"], &[]);
     assert_eq!(run.code, Some(0));
     assert!(run.stdout.contains("Multica"), "{}", run.stdout);
-    assert!(run.stdout.contains("MULTICA_API_TOKEN"), "{}", run.stdout);
+    assert!(run.stdout.contains("factory.yaml"), "{}", run.stdout);
+    assert!(!run.stdout.contains("MULTICA_"), "{}", run.stdout);
 }

@@ -1,0 +1,74 @@
+# Fogón configuration. Copy to factory.yaml and adapt.
+#
+# Secrets never live in this file: the token is read from the environment.
+# `${NAME}` references are only allowed in orchestrator.url, orchestrator.token and
+# orchestrator.workspace, and NAME must start with MULTICA_ or FOGON_.
+# Unknown keys are errors. `fogon doctor --config <path>` validates the file.
+
+# The orchestrator that runs the brigade. `multica` is the only one today.
+orchestrator:
+  type: multica
+  # Base URL of your Multica server: https, or http only for localhost.
+  url: ${MULTICA_URL}
+  # Must be exactly one variable reference; a literal token is rejected.
+  token: ${MULTICA_API_TOKEN}
+  # Slug of the Multica workspace.
+  workspace: ${MULTICA_WORKSPACE}
+
+# Agent providers in use: claude-code, codex or gemini.
+providers:
+  - claude-code
+
+# Places where agents run. `host` (this machine) is the only type today.
+runtimes:
+  - name: local
+    type: host
+
+# The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso.
+# `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
+# Optional per agent: personality (free text, up to 1000 characters) and the low/medium/high
+# knobs autonomy, verbosity and strictness (default medium).
+agents:
+  - name: chief-of-staff
+    role: chief-of-staff
+    provider: claude-code
+    runtime: local
+    personality: Calm and direct; explains trade-offs in plain words.
+  - name: architect
+    role: architect
+    provider: claude-code
+    runtime: local
+    strictness: high
+  - name: developer
+    role: developer
+    provider: claude-code
+    runtime: local
+  - name: devops
+    role: devops
+    provider: claude-code
+    runtime: local
+  - name: ciso
+    role: ciso
+    provider: claude-code
+    runtime: local
+    strictness: high
+
+# Projects the brigade works on.
+projects:
+  - name: my-project
+    # At least one repo, exactly one with `home: true` (the repo that holds the factory memory).
+    repos:
+      - url: https://github.com/example/my-project
+        home: true
+    # Agents on the team; each one must be defined in `agents`.
+    team:
+      - chief-of-staff
+      - architect
+      - developer
+      - devops
+      - ciso
+
+# Preferences of the human who runs the factory.
+human:
+  # Language tag such as en, es or es-AR. Stored only for now.
+  language: en

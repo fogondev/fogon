@@ -3,3 +3,4 @@
 //! end to end (`doctor`).
 
 pub mod application;
+pub mod domain;
