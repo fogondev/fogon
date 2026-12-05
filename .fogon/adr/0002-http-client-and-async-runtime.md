@@ -1,9 +1,9 @@
 # ADR 0002: HTTP client and async runtime for the Multica adapter
 
-Status: proposed
+Status: accepted (2026-12-05, by the human on FOGO-15: "A, ring, yes, yes")
 Date: 2026-12-05
 Issue: FOGO-15
-Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
+Deciders: the human (D39). The Architect recommended; the Chief of Staff presented the options.
 
 ## Context
 
@@ -84,10 +84,28 @@ dependency; otherwise the reqwest default provider.
 
 ## Decision
 
-Pending the human's choice. When the human answers, this section states the chosen option, its exact crates and
-features, and the license identifiers DevOps adds to `deny.toml`; then the status becomes `accepted`.
+**Option A with the `ring` crypto provider**, chosen by the human:
 
-## Consequences (if Option A is accepted)
+1. HTTP client and runtime: `reqwest` (rustls, JSON) + `tokio` (CLI only) + `serde`.
+2. TLS crypto provider: `ring`, not `aws-lc-rs`.
+3. License allowlist: approved. DevOps adds to `[licenses].allow` in `deny.toml` exactly the identifiers cargo-deny
+   reports for this stack (expected: `ISC`, maybe others pulled by rustls certificate handling), in a separate
+   sub-issue merged before the Developer's pull request.
+4. Production dependencies approved, and only these:
+   - `fogon-multica`: `reqwest` (no default features; JSON; rustls with `ring`; OS certificate roots where the
+     feature set allows) and `serde` (`derive`).
+   - `fogon-cli`: `tokio` (`rt`, plus `macros` only if `#[tokio::main]` is used).
+
+Rules that follow from point 4:
+
+- `serde_json` is not a direct dependency: deserialize with reqwest's JSON support.
+- `aws-lc-rs` / `aws-lc-sys` must not appear in `Cargo.lock`.
+- If the reqwest version in use cannot select `ring` through its own features alone (for example it needs a direct
+  `rustls` dependency to install the provider), that extra crate is a new production dependency: the Developer
+  stops and asks through the Chief of Staff instead of adding it.
+- Exact versions are the latest stable at implementation time, declared once in `[workspace.dependencies]`.
+
+## Consequences
 
 - `[workspace.dependencies]` gains `reqwest` and `serde`; `tokio` (already listed for tests) becomes a production
   dependency of `fogon-cli`.

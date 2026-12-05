@@ -1,9 +1,9 @@
 # FOGO-15: `fogon doctor` against Multica
 
-Status: draft, blocked on ADR 0002 (`proposed`). Do not implement until ADR 0002 is `accepted`.
+Status: ready for design review. Every ADR it depends on is accepted.
 Contract: `.fogon/contracts/multica.yaml` (Multica endpoints the adapter consumes).
 ADRs: `.fogon/adr/0001-rust-workspace-stack.md` (accepted, records D30/D41/D42/D44),
-`.fogon/adr/0002-http-client-and-async-runtime.md` (proposed).
+`.fogon/adr/0002-http-client-and-async-runtime.md` (accepted: reqwest + rustls with `ring`, tokio, serde).
 
 ## Problem
 
@@ -140,6 +140,9 @@ Each one is checked by a test named in "How it is tested".
 12. AC12: `fogon doctor --help` exits 0 and describes the command; `fogon --help` lists `doctor`.
 13. AC13: `make check` is green, including coverage ≥ 80 % and the architecture check (`fogon-multica` depends only
     on `fogon-core` among workspace crates; `fogon-core` gains no dependency).
+14. AC14: The only new production dependencies are those in ADR 0002 (`reqwest` and `serde` in `fogon-multica`,
+    `tokio` in `fogon-cli`), and `Cargo.lock` contains no `aws-lc-rs` or `aws-lc-sys` (checked in review and with
+    `cargo tree`).
 
 ## Data model
 
@@ -172,19 +175,20 @@ No persistence. In memory only:
 - **Least data:** the doctor reads only `slug` and `server_version`.
 - **Supply chain:** the new production crates of ADR 0002, checked by cargo-deny (advisories, licenses, sources).
 
-## New production dependencies (D39, pending ADR 0002)
+## New production dependencies (D39, approved in ADR 0002)
 
-Recommended option A, one line each:
+Approved by the human; nothing else may be added without a new approval:
 
-- `reqwest` (in `fogon-multica`), no default features, JSON and rustls TLS: HTTP client with timeouts and TLS for
-  the self-hosted Multica.
+- `reqwest` (in `fogon-multica`), no default features, JSON and rustls TLS with the `ring` crypto provider: HTTP
+  client with timeouts and TLS for the self-hosted Multica.
 - `serde` with `derive` (in `fogon-multica`): deserialize the two JSON responses into fixed types.
-- `tokio` (in `fogon-cli`), `rt` and `macros` if needed: run the async use case in `main`; it is already the
+- `tokio` (in `fogon-cli`), `rt` and `macros` only if needed: run the async use case in `main`; it is already the
   workspace's test runtime and the planned daemon runtime.
 
-Already approved and reused: `async-trait`, `thiserror`, `clap`. The TLS crates bring licenses outside the current
-`deny.toml` allowlist; adding them is a DevOps change that needs the human's approval (part of the ADR 0002
-question).
+Already approved and reused: `async-trait`, `thiserror`, `clap`. Constraints from ADR 0002: no direct
+`serde_json`; no `aws-lc-rs`/`aws-lc-sys` in `Cargo.lock`; if selecting `ring` needs another direct crate (for
+example `rustls`), stop and ask through the Chief of Staff. The extra licenses are added to `deny.toml` by DevOps
+(approved), not by the Developer.
 
 Development-only (no approval needed): a simulated HTTP server crate for tests (for example `wiremock` or
 `httpmock`), and `tokio` test features in `fogon-multica`.
@@ -208,6 +212,8 @@ Development-only (no approval needed): a simulated HTTP server crate for tests (
 
 ## Delivery
 
-- One pull request from the Developer to `develop` with the three crates.
-- If ADR 0002 is accepted with a TLS stack whose licenses are not in `deny.toml`, a DevOps sub-issue adds exactly
-  those identifiers first; the Developer's pull request depends on it.
+- Stage 1, DevOps sub-issue ("Allow the TLS licenses of ADR 0002 in deny.toml"): adds to `deny.toml` exactly the
+  license identifiers cargo-deny reports for `reqwest` + rustls with `ring`, nothing else, in its own pull request
+  to `develop`.
+- Then one pull request from the Developer to `develop` with the three crates, based on `develop` after the DevOps
+  change is merged.
