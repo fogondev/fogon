@@ -2,3 +2,9 @@
 .env.*
 !.env.example
 build/
+
+# Rust
+target/
+# Coverage and mutation reports
+lcov.info
+mutants.out*/

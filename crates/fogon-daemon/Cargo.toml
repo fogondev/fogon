@@ -1,0 +1,20 @@
+[package]
+name = "fogon-daemon"
+description = "Fogón daemon: the local API the CLI and the desktop app will use."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fogond"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+
+[lints]
+workspace = true

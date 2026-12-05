@@ -1,0 +1,13 @@
+[package]
+name = "fogon-sqlite"
+description = "SQLite adapter: stores the mapping between Fogón entities and orchestrator IDs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

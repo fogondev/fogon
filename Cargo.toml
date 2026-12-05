@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fogondev/fogon"
+homepage = "https://fogon.dev"
+publish = false
+
+# One version per dependency for the whole workspace. Production dependencies
+# are chosen by the human (D39); add them here when a crate first uses them.
+[workspace.dependencies]
+async-trait = "0.1.92"
+clap = { version = "4.6.10", features = ["derive"] }
+thiserror = "2.0.21"
+tokio = "1.54.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.release]
+lto = "thin"
+strip = true
