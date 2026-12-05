@@ -15,6 +15,7 @@ use sqlx::SqliteConnection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
 use crate::db::{driver_error, exec, fetch, int, opt_text, text};
+use crate::inspect;
 use crate::migrations::{Migration, migrate, migrations};
 use crate::schema::{Agents, ProjectMembers, Projects, Runtimes, SyncChanges, SyncRuns};
 
@@ -41,9 +42,11 @@ impl SqliteStateStore {
 
     pub(crate) async fn open_with(path: &Path, known: &[Migration]) -> Result<Self, StateError> {
         prepare_file(path)?;
+        inspect::check(path, known, BUSY_TIMEOUT).await?;
         let options = SqliteConnectOptions::new()
             .filename(path)
             .foreign_keys(true)
+            .pragma("trusted_schema", "OFF")
             .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new()
@@ -55,6 +58,11 @@ impl SqliteStateStore {
         migrate(&mut conn, known).await?;
         drop(conn);
         Ok(Self { pool })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     async fn read(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, StateError> {

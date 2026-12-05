@@ -46,6 +46,31 @@ impl SchemaStatement {
     }
 }
 
+impl SchemaStatement {
+    /// The name of the table or index this statement creates, if it has one.
+    pub(crate) fn object_name(&self) -> Option<String> {
+        match self {
+            Self::Table(statement) => statement
+                .get_table_name()
+                .map(|table| table.sea_orm_table().to_string()),
+            Self::Index(statement) => statement
+                .get_index_spec()
+                .get_name()
+                .map(ToString::to_string),
+        }
+    }
+}
+
+/// Lower-case names of every table and index the runner and the `known` migrations create.
+pub(crate) fn known_names(known: &[Migration]) -> Vec<String> {
+    schema_migrations_statements()
+        .iter()
+        .chain(known.iter().flat_map(|m| m.statements.iter()))
+        .filter_map(SchemaStatement::object_name)
+        .map(|name| name.to_ascii_lowercase())
+        .collect()
+}
+
 /// A numbered, named change of the schema. Once released it is never edited.
 pub(crate) struct Migration {
     pub(crate) version: i64,
