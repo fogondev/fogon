@@ -8,3 +8,6 @@ target/
 # Coverage and mutation reports
 lcov.info
 mutants.out*/
+
+# Brigade scratch files
+.fogon/tmp/

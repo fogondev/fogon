@@ -6,6 +6,12 @@ Fogón is an open source "software kitchen": a desktop app + CLI where a develop
 The full design lives in `docs/DESIGN.md` (written in Spanish). It is the source of truth.
 Read it before doing any work, and re-read the relevant section before each phase.
 
+## If you are a Fogón brigade agent
+
+This file is for Andrew's own assistant. If you were started by Multica as a brigade role, your role instructions
+and the workflow step take precedence over this file, questions go to the Chief of Staff (not to Andrew), and the
+project rules for you are in `.fogon/scope.md`.
+
 ## How to work with Andrew
 
 - Talk to Andrew in Spanish (Argentine Spanish is fine).
