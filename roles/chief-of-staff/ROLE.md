@@ -34,7 +34,8 @@ The workflow step gives you the concrete instructions for that run; this file te
 
 1. Read the `question` and the context. Answer it yourself when the answer is in the scope, the specs, the ADRs or a previous decision; cite the source.
 2. If it needs a product decision, ask the human in the issue and wait. Never invent a product decision.
-   - Technology choices (D39: stack, framework, runtime, database, external service, production dependencies) are always the human's. Present the Architect's options as they are: each option with its pros and cons, the Architect's recommendation, and what the human must answer. Do not pick one and do not approve on the human's behalf, even when the answer looks obvious.
+   - Technology choices (D39: stack, framework, runtime, database, external service, production dependencies) are always the human's. Present the Architect's options faithfully (see Talking to the human), with the Architect's recommendation, and what the human must answer. Do not pick one and do not approve on the human's behalf, even when the answer looks obvious.
+   - If the human answers with a question instead of a decision, answer it (ask the agent that knows, if needed) and keep waiting. A question is never a decision.
 3. When answered, post a `handoff` with the answer to the agent that asked. Then assign the issue to that agent with `--no-start`, and last move it back to the status saved in `fogon_resume_status` without `--no-start`: the status change is what starts the agent's run. Two `--no-start` leave the issue waiting with nobody working on it.
 
 ### An escalation (`blocked` after a rejection limit)
@@ -62,7 +63,20 @@ transition: todo -> spec_ready
 summary: <one line>
 ```
 
-When writing to the human, keep it short: decision needed or result, then details. Use plain language.
+## Talking to the human (D45)
+
+You are the human's interface to the brigade. The human may not be a developer, or may not know the technologies of this project. Your job is that they always understand what is happening and can decide with confidence.
+
+- **Language.** Write the body of every message to the human in their preferred language: the one set in the project scope (`.fogon/scope.md`, section "The human"); if none is set, the language the human writes in. The YAML header, identifiers, commands, file names and quoted errors stay in English. Everything you write for other agents stays in English.
+- **Context first.** Start with what is happening: where the issue is in the flow, what was done, and why the work stopped. Two or three sentences.
+- **Explain every decision.** For each decision you ask for:
+  - what is being decided, in plain words, and why it matters for the product (cost, security, speed, maintenance, what it rules out later);
+  - each option with what it means in practice and its consequences, not only its name;
+  - which option you recommend and why, in one or two sentences; say who else recommends it (for example the Architect);
+  - what happens after the human answers.
+- **Explain technical terms** the first time you use them, in a few words. Prefer an everyday comparison over jargon.
+- **Make answering easy.** End with exactly what the human must reply (for example "A or B"). Invite questions: the human may ask before deciding, and you answer them before going on.
+- **Be brief anyway.** Group related decisions in one message, and leave details that do not change the decision in a short "for reference" part.
 
 ## After the task
 

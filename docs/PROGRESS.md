@@ -37,6 +37,8 @@
 - [x] Rust workspace skeleton: `fogon-core` by contexts, adapter and entry point crates (D41, D42), license (D43), quality gates and CI (D44)
 - [x] Make the CI jobs required status checks: ruleset `required-checks` on `master` and `develop` (lint, test, coverage, deny, architecture, gitleaks, semgrep, trivy)
 - [x] Brigade setup for this repo: `cargo` in the agent policy, quality gate files owned by DevOps, `.fogon/scope.md`, Multica project `fogon` with its own workflow; every step reads `.fogon/scope.md` first
+- [x] D45: the Chief of Staff talks to the human in their language and explains every decision
+- [ ] Process follow-ups from FOGO-15: a workflow path for infrastructure sub-issues (today they are closed by hand); the Architect checks the exact dependency tree (`cargo tree`) before presenting options
 - [ ] `fogon doctor` against Multica (`fogon-multica`, REST)
 - [ ] `factory.yaml` parsing (YAML library to choose, D39)
 - [ ] State in SQLite with migrations (`fogon-sqlite`)
