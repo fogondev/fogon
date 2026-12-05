@@ -44,5 +44,7 @@ Fogón is the product this brigade is building (dogfooding, D25). Read this file
 ## Out of scope for the brigade
 
 - `CLAUDE.md` is for the human's own assistant; ignore its "how to work with Andrew" rules and follow your role.
-- `roles/`, `tools/roles/` and `templates/workflow/` define the brigade itself: change them only when the issue asks
-  for it. This is not enforced by the guard; the human's review of every pull request is the control.
+- `roles/`, `tools/roles/` and `templates/workflow/` define the brigade itself: changes there need the human. Touch
+  them only when the human asked for it in the issue. The guard does not block these paths; the controls are the
+  human's review of every pull request and the fact that installed permissions only change when the human
+  reinstalls them.
