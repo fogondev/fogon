@@ -95,6 +95,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_error_variants_fail_the_check_with_their_message() {
+        let not_found = OrchestratorError::WorkspaceNotFound("acme".into());
+        let report = run_doctor(&FakeOrchestrator(Err(not_found))).await;
+        assert_eq!(
+            report.checks[0].status,
+            CheckStatus::Failed(
+                "workspace 'acme' not found, or the account is not a member of it".into()
+            )
+        );
+
+        let unexpected =
+            OrchestratorError::UnexpectedResponse("GET /api/config returned HTTP 502".into());
+        let report = run_doctor(&FakeOrchestrator(Err(unexpected))).await;
+        assert_eq!(
+            report.checks[0].status,
+            CheckStatus::Failed(
+                "unexpected response from the orchestrator: GET /api/config returned HTTP 502"
+                    .into()
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn rejected_credentials_fail_the_check() {
         let report = run_doctor(&FakeOrchestrator(Err(OrchestratorError::Unauthorized))).await;
 

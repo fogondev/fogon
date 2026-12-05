@@ -1,0 +1,102 @@
+openapi: 3.1.0
+info:
+  title: Multica REST API (subset consumed by fogon-multica)
+  version: 1.0.0
+  description: |
+    The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
+    Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
+    tests implements. Only the fields listed here are read; any other field in a response must be ignored.
+
+    Source: Multica server `server/cmd/server/router.go`, `server/internal/handler/config.go` and
+    `server/internal/handler/workspace.go` (multica-ai/multica, default branch, 2026-12-05; server 0.11.x).
+
+    Owner: Architect (FOGO-15). A change here that breaks the adapter needs a new contract version and an ADR.
+servers:
+  - url: '{multicaUrl}'
+    description: Base URL of the self-hosted Multica (`MULTICA_URL`, no trailing slash).
+    variables:
+      multicaUrl:
+        default: https://multica.example.com
+paths:
+  /api/config:
+    get:
+      operationId: getConfig
+      summary: Public server configuration, including the server build version.
+      description: |
+        Public: no authentication. The adapter sends no `Authorization` header to this endpoint.
+        `server_version` is omitted when the server was built without a version stamp (development builds).
+      security: []
+      responses:
+        '200':
+          description: Server configuration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppConfig'
+  /api/workspaces:
+    get:
+      operationId: listWorkspaces
+      summary: Workspaces the authenticated account is a member of.
+      description: |
+        Used to prove that the token is valid (401 otherwise) and that the account is a member of
+        `MULTICA_WORKSPACE` (its slug is in the list). The adapter also sends `X-Workspace-Slug`, which this endpoint
+        ignores, so every request of the adapter carries the same headers.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: The account's workspaces.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Workspace'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Multica personal access token (`MULTICA_API_TOKEN`). Grants full access to the account (D32).
+  parameters:
+    WorkspaceSlug:
+      name: X-Workspace-Slug
+      in: header
+      required: true
+      description: Slug of the Multica workspace (`MULTICA_WORKSPACE`).
+      schema:
+        type: string
+        minLength: 1
+  schemas:
+    AppConfig:
+      type: object
+      properties:
+        server_version:
+          type: string
+          description: Build version of the running server, for example `0.11.1` or `v0.11.1`.
+      additionalProperties: true
+    Workspace:
+      type: object
+      required: [slug]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+      additionalProperties: true
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      additionalProperties: true

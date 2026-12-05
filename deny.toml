@@ -15,7 +15,12 @@ ignore = []
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC"]
 confidence-threshold = 0.9
 # BSD-3-Clause (ADR 0002, FOGO-15): only subtle, pulled in by rustls. A per-crate exception, not a global allow.
-exceptions = [{ allow = ["BSD-3-Clause"], crate = "subtle" }]
+# CDLA-Permissive-2.0 (human decision D39, FOGO-15): only webpki-root-certs (Mozilla root certificate data, pulled in by
+# rustls-platform-verifier). No other crate may use it without asking the human.
+exceptions = [
+    { allow = ["BSD-3-Clause"], crate = "subtle" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
 
 [bans]
 multiple-versions = "warn"
