@@ -105,6 +105,10 @@ Todas las decisiones son del 4 de diciembre de 2026 y salen de la sesión de dis
 | D30 | Stack: núcleo en Rust (`fogond`, CLI, MCP de memoria con rmcp) y app de escritorio en Tauri 2 con interfaz React | Binarios chicos y eficientes; la interfaz avanza rápido con el ecosistema web; un solo núcleo para daemon, CLI y app |
 | D31 | Las compuertas usan los workflows nativos de Multica (estados custom + handoff con agente, instrucciones, estado siguiente y de vuelta), no la metadata `fogon_stage`; el contador de rechazos (D19) sigue en metadata | Validado en la Fase 0: aprueba y rechaza solo, con menos instrucciones frágiles en los roles |
 | D32 | Los agentes corren como un usuario macOS dedicado (`fogon`, sin admin) con su propio daemon de Multica, logueado con una cuenta de Multica que solo es miembro del workspace del proyecto; cada rol tiene su `CLAUDE_CONFIG_DIR` y la sesión de Claude llega por `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) | Validado en la Fase 0: el daemon fuerza `bypassPermissions`, los tokens de Multica dan acceso a toda la cuenta y los agentes heredaban la config de Claude del usuario del host |
+| D33 | Las claves de estado del workflow usan guion bajo (`spec_ready`, `design_review`, `in_dev`, `integration`, `security_review`, `ready_for_human`) | Multica exige ese formato y las claves no se pueden cambiar una vez creadas |
+| D34 | `permissions` del `ROLE.md` admite `deny_write` además de `write` | Un rol que escribe casi todo el repo (Developer) necesita excluir carpetas; el hook guardián lee ambas listas |
+| D35 | El Developer abre el PR como borrador al pasar a `integration`; el Chief of Staff lo marca listo en `ready_for_human` | El CI corre desde el primer push y las compuertas revisan el PR real |
+| D36 | Una `question` se hace pasando la tarea a `blocked`, guardando el estado de origen en la metadata `fogon_resume_status` y asignándola al Chief of Staff; el límite de rechazos (D19) se cuenta en la metadata `fogon_rejects_<estado>` | Usa solo mecanismos validados en la Fase 0 (asignar dispara, metadata legible y escribible) |
 
 ## Arquitectura general
 
@@ -496,7 +500,7 @@ Cada rol tiene un `ROLE.md` con personalidad, responsabilidades, qué puede toca
 | `in-dev` | Developer(s) | Rama con tests en verde | — |
 | `integration` | DevOps | Ramas mergeadas en integración, Compose arriba, E2E y tests de contrato en verde | Vuelve a `in-dev` del dev responsable |
 | `security-review` | CISO | Diff sin hallazgos bloqueantes (semgrep, gitleaks, trivy + revisión) | Vuelve a `in-dev` |
-| `ready-for-human` | Humano | PR abierto con `gh pr create`, CI en verde, resumen de qué revisó cada rol | El humano comenta y vuelve a `in-dev` |
+| `ready-for-human` | Humano | PR (abierto como borrador en `in-dev`, D35) marcado listo, CI en verde, resumen de qué revisó cada rol | El humano comenta y vuelve a `in-dev` |
 
 **Estado `blocked`:** una tarea con una `question` sin responder queda detenida; cuando llega la respuesta vuelve al estado en el que estaba y su dueño la retoma.
 
