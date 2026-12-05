@@ -19,10 +19,13 @@ confidence-threshold = 0.9
 # rustls-platform-verifier). No other crate may use it without asking the human.
 # BSD-3-Clause (human decision, FOGO-17/FOGO-18, ADR 0003): only encoding_rs (Mozilla), a transitive dependency of
 # serde-saphyr, the YAML library. A per-crate exception, not a global allow.
+# Zlib (human decision, FOGO-19/FOGO-20, D39, ADR 0004): only foldhash, the hash function used inside the SQLite
+# drivers' statement cache (sqlx). A per-crate exception, not a global allow.
 exceptions = [
     { allow = ["BSD-3-Clause"], crate = "subtle" },
     { allow = ["BSD-3-Clause"], crate = "encoding_rs" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+    { allow = ["Zlib"], crate = "foldhash" },
 ]
 
 [bans]
