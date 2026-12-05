@@ -109,6 +109,7 @@ Todas las decisiones son del 4 de diciembre de 2026 y salen de la sesión de dis
 | D34 | `permissions` del `ROLE.md` admite `deny_write` además de `write` | Un rol que escribe casi todo el repo (Developer) necesita excluir carpetas; el hook guardián lee ambas listas |
 | D35 | El Developer abre el PR como borrador al pasar a `integration`; el Chief of Staff lo marca listo en `ready_for_human` | El CI corre desde el primer push y las compuertas revisan el PR real |
 | D36 | Una `question` se hace pasando la tarea a `blocked`, guardando el estado de origen en la metadata `fogon_resume_status` y asignándola al Chief of Staff; el límite de rechazos (D19) se cuenta en la metadata `fogon_rejects_<estado>` | Usa solo mecanismos validados en la Fase 0 (asignar dispara, metadata legible y escribible) |
+| D37 | En el piloto los agentes usan GitHub con un token *fine-grained* de la cuenta de Andrew, limitado a la organización `fogondev`; la protección de `main` exige PR pero no aprobación, porque GitHub no deja aprobar un PR propio. Docker de los agentes: una VM de Colima del usuario `fogon`, nunca el socket de Docker de Andrew | Elegido por Andrew sobre una cuenta bot aparte; compartir el socket de Docker anularía el aislamiento de D32 |
 
 ## Arquitectura general
 

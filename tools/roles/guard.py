@@ -29,8 +29,8 @@ SAFE_COMMANDS = {
 # Never allowed, whatever the role says.
 FORBIDDEN_PATTERNS = [
     (r"\$\(|`", "command substitution"),
-    (r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN", "reading credentials"),
-    (r"claude-oauth-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.multica|\.ssh|\.config/gh|\.claude)(/|$)", "reading credentials"),
+    (r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN", "reading credentials"),
+    (r"claude-oauth-token|github-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.multica|\.ssh|\.config/gh|\.claude)(/|$)", "reading credentials"),
     (r"\bgit\s+push\b.*(--force|-f\b|--mirror|--delete|\s:)", "destructive git push"),
     (r"\bgit\s+push\b.*\b(main|master|develop)\b", "pushing to a protected branch"),
     (r"\bgh\s+pr\s+merge\b", "merging is the human's decision"),
