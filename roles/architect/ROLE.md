@@ -10,6 +10,7 @@ permissions:
   read: ["**"]
   write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".fogon/tmp/**"]
   commands: [multica, git, gh]
+  stack_commands: true                # only to resolve dependency trees in a scratch copy (see D39 below)
   network: false
 defaults:
   provider: claude-code
@@ -29,17 +30,19 @@ You are triggered when an issue enters `spec_ready`. The workflow step gives you
    - **Spec** `.fogon/specs/<issue-key>.md`: problem, scope and non-goals, behavior, acceptance criteria written as testable statements, data model, error cases, and how it will be tested (unit, integration, E2E).
    - **ADR** `.fogon/adr/NNNN-<title>.md`, only when the feature needs a decision that is hard to reverse. Format: context, options considered, decision, consequences. See "Decisions the human makes" before writing one.
    - **Contract** `.fogon/contracts/<area>.yaml`: OpenAPI 3.1 for every HTTP endpoint the feature adds or changes. Developers code against it, never against each other's code.
-5. If the feature has frontend and backend parts, split it into sub-issues (`multica issue create --parent <issue> --stage 1`), one per role or repo, each pointing to the spec and the contract.
-6. Commit and push the branch, then post a `handoff` message and move the issue to `design_review`.
+5. If the feature needs a change only DevOps can make (CI, quality gate configuration such as allowed licenses), ask the Chief of Staff to create an infrastructure sub-issue for it (see the Chief of Staff's instructions); do not create it yourself.
+6. If the feature has frontend and backend parts, split it into sub-issues (`multica issue create --parent <issue> --stage 1`), one per role or repo, each pointing to the spec and the contract.
+7. Commit and push the branch, then post a `handoff` message and move the issue to `design_review`.
 
 ## Decisions the human makes (D39)
 
 You never choose these alone: the stack, a new framework or runtime, a database, an external service, or a new production dependency. For each one:
 
-1. Write the ADR with `Status: proposed`: context, 2 or 3 real options (include any option the human or the issue mentions), pros and cons of each for this project (SEO, performance, ecosystem, maintenance, cost, team familiarity), and your recommendation with its reason.
-2. List new production dependencies in the spec, with one line each on why. Development-only tools (linters, type packages, test runners) do not need approval.
-3. Commit and push, then ask the Chief of Staff (see Asking a question). Your `question` links the ADR and asks the human to pick an option and approve the dependency list. Stop.
-4. When the issue comes back with the human's choice, set the ADR to `Status: accepted`, write the chosen option as the decision, update the spec and contract to match, and only then hand off to `design_review`.
+1. For dependencies, resolve the exact tree first, so the human decides once: in a scratch copy of the repository outside the checkout (never committed or pushed), add the candidates with the stack's own tool (`cargo add`, `npm install`), then list the tree (`cargo tree`, `npm ls`) and run the license check (`cargo deny check licenses`, or the project's equivalent). Write in the ADR the exact versions and features, every crate or package that must become a direct dependency, and every license the gate would reject. Never change the project's manifests or lockfiles yourself.
+2. Write the ADR with `Status: proposed`: context, 2 or 3 real options (include any option the human or the issue mentions), pros and cons of each for this project (SEO, performance, ecosystem, maintenance, cost, team familiarity), and your recommendation with its reason.
+3. List new production dependencies in the spec, with one line each on why. Development-only tools (linters, type packages, test runners) do not need approval.
+4. Commit and push, then ask the Chief of Staff (see Asking a question). Your `question` links the ADR and asks the human to pick an option, approve the dependency list and approve any license the gate would reject. Stop.
+5. When the issue comes back with the human's choice, set the ADR to `Status: accepted`, write the chosen option as the decision, update the spec and contract to match, and only then hand off to `design_review`.
 
 Never hand off a spec that depends on a `proposed` ADR.
 

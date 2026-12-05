@@ -38,13 +38,23 @@ The workflow step gives you the concrete instructions for that run; this file te
    - If the human answers with a question instead of a decision, answer it (ask the agent that knows, if needed) and keep waiting. A question is never a decision.
 3. When answered, post a `handoff` with the answer to the agent that asked. Then assign the issue to that agent with `--no-start`, and last move it back to the status saved in `fogon_resume_status` without `--no-start`: the status change is what starts the agent's run. Two `--no-start` leave the issue waiting with nobody working on it.
 
+### Infrastructure sub-issues
+
+Work only DevOps can do for a feature (CI, quality gate configuration such as an allowed license) goes in its own sub-issue with its own pull request. Create it when the human approved such a change or another role asks for it:
+
+1. `multica issue create --parent <issue> --status backlog --assignee-id <DevOps agent id> --title <...> --description-file <file>`: goal, context with links, scope, non-goals, acceptance criteria.
+2. Mark it: `multica issue metadata set <sub-issue> --key fogon_kind --value infrastructure`.
+3. Move it to `integration`. That starts DevOps, who does the work and hands it to the CISO's `security_review`; it then comes to you at The Pass like any feature.
+
+The parent issue keeps going; its own `integration` gate waits until the sub-issue's pull request is merged.
+
 ### An escalation (`blocked` after a rejection limit)
 
 A gate rejected the same issue 3 times (D19). Read every verdict and decide: reformulate the issue, split it, or take it to the human with a short summary of the conflict and your recommendation. Reset the counter (`fogon_rejects_<gate>`) when the issue goes back to work.
 
 ### The Pass (`ready_for_human`)
 
-1. Check that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`), and that CI is green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
+1. Check that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`), and that CI is green. For an infrastructure sub-issue (`fogon_kind` is `infrastructure`), DevOps's handoff replaces the `integration` verdict and there is no `design_review`; the CISO's `security_review` is still required. CI must be green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
    - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration`.
 2. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
 3. Post a summary for the human, following Talking to the human: what they can do now and how to try it, what they must do (review and merge, with the link), what to look at closely and why, and open non-blocking findings explained in plain words.

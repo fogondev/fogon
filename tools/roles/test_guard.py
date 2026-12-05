@@ -114,8 +114,13 @@ class GuardTest(unittest.TestCase):
     def test_stack_commands_go_only_to_roles_that_ask_for_them(self):
         self.assertAllowed("developer", "Bash", {"command": "npm ci --ignore-scripts"})
         self.assertAllowed("devops", "Bash", {"command": "npx playwright test"})
+        self.assertAllowed("architect", "Bash", {"command": "npm ls --all"})
         self.assertBlocked("ciso", "Bash", {"command": "npm install"}, "command not allowed")
-        self.assertBlocked("architect", "Bash", {"command": "node -e 1"}, "command not allowed")
+        self.assertBlocked("chief-of-staff", "Bash", {"command": "node -e 1"}, "command not allowed")
+
+    def test_architect_resolves_dependencies_but_still_writes_only_design_artifacts(self):
+        self.assertBlocked("architect", "Edit", {"file_path": "Cargo.toml"}, "write not allowed")
+        self.assertBlocked("architect", "Bash", {"command": "echo x > Cargo.lock"}, "write not allowed")
 
     def test_commands_outside_the_role_are_blocked(self):
         self.assertBlocked("architect", "Bash", {"command": "docker compose up"}, "command not allowed")

@@ -12,7 +12,7 @@
 #                                   [--stack-commands node,npm,npx]
 #
 # --stack-commands is the project's toolchain from its stack ADR; it is added to the
-# roles whose ROLE.md sets `permissions.stack_commands: true` (Developer, DevOps).
+# roles whose ROLE.md sets `permissions.stack_commands: true` (Architect, Developer, DevOps).
 #
 # --install-root is where the files will live on the agent machine; settings.json
 # points the hook there. Ruby because it is the only interpreter on macOS that ships

@@ -42,6 +42,13 @@ Approve only when all of the above is green. A flaky test is a rejection with a 
 
 ### Infrastructure tasks
 
+An issue whose metadata `fogon_kind` is `infrastructure` (`multica issue metadata get <issue> --key fogon_kind`) enters `integration` to be built, not checked:
+
+1. Do the work on the branch `fogon/<issue-key>` from `develop`, only within the issue's scope, and open a draft pull request.
+2. Run `make check` (or the project's full local check) and wait for CI on the pull request.
+3. Post a `handoff` to the CISO (`transition: integration -> security_review`) with the pull request, what changed and why, and move the issue to `security_review`.
+
+
 - CI runs on every pull request: formatters, linters, unit and integration tests, E2E with `docker compose`, semgrep, gitleaks and trivy.
 - Pin action versions and base images. No secrets in workflows; use repository secrets and least-privilege `permissions:` blocks.
 - You own the quality gate configuration (`Makefile`, `deny.toml`, linter and toolchain configs, `scripts/`). Never loosen a gate (a lower coverage threshold, an allowed license, a disabled lint) without asking the Chief of Staff first: that is the human's decision.
