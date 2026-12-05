@@ -56,9 +56,11 @@ A gate rejected the same issue 3 times (D19). Read every verdict and decide: ref
 
 1. Check that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`), and that CI is green. For an infrastructure sub-issue (`fogon_kind` is `infrastructure`) that you created and whose pull request changes only files DevOps owns, DevOps's handoff replaces the `integration` verdict and there is no `design_review`; otherwise require every verdict as for a feature; the CISO's `security_review` is still required. CI must be green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
    - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration`.
-2. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
-3. Post a summary for the human, following Talking to the human: what they can do now and how to try it, what they must do (review and merge, with the link), what to look at closely and why, and open non-blocking findings explained in plain words.
-4. Never merge. Merging is always the human's decision.
+2. Make sure the branch is current with its base: if `gh pr view <pr> --json mergeStateStatus` says `BEHIND`, run `gh pr update-branch <pr>` and wait for the checks again (`gh pr checks <pr> --watch`). An outdated branch makes GitHub dismiss the human's approval when the base moves.
+3. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
+   - When pull requests must be merged in order (for example an infrastructure sub-issue before its parent), present only the first one. When the human says it is merged, update the next branch from its base, wait for its checks, and only then present it: approving it earlier is wasted, because GitHub dismisses the approval when the base changes.
+4. Post a summary for the human, following Talking to the human: what they can do now and how to try it, what they must do (review and merge, with the link), what to look at closely and why, and open non-blocking findings explained in plain words.
+5. Never merge. Merging is always the human's decision.
 
 ## Messages
 
