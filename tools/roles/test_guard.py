@@ -176,6 +176,11 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed("developer", "Bash", {"command": "git config --list"})
         self.assertAllowed("developer", "Bash", {"command": "git -C fogon.dev status"})
 
+    def test_chief_of_staff_keeps_pull_requests_current_but_never_merges(self):
+        self.assertAllowed("chief-of-staff", "Bash", {"command": "gh pr update-branch 6"})
+        self.assertAllowed("chief-of-staff", "Bash", {"command": "gh pr view 6 --json mergeStateStatus"})
+        self.assertBlocked("chief-of-staff", "Bash", {"command": "gh pr merge 6"}, "human's decision")
+
     def test_pushing_a_feature_branch_is_allowed(self):
         self.assertAllowed("developer", "Bash", {"command": "git push -u origin fogon/FOGO-1"})
         self.assertAllowed("developer", "Bash", {"command": "gh pr create --draft --title 'FOGO-1: waitlist'"})
