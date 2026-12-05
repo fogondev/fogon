@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""PreToolUse guard for Fogón role agents (Phase 1, D17).
+
+Claude Code runs this hook before every tool call. It reads the role policy
+(generated from the ROLE.md `permissions` header) and blocks anything outside
+it by exiting with code 2. The Multica daemon forces bypassPermissions, so this
+hook, not `permissions.allow`, is what limits the agent.
+
+Defense in depth only: the real boundary is the dedicated `fogon` macOS user and
+the Multica account scoped to one workspace (D32).
+
+Stdlib only (runs with the system Python 3.9). Phase 2 replaces it with the
+fogon-providers crate.
+"""
+import fnmatch
+import json
+import os
+import re
+import shlex
+import sys
+
+# Read-only helpers every role may run on top of its own `commands`.
+SAFE_COMMANDS = {
+    "cat", "cd", "cut", "diff", "echo", "false", "file", "find", "grep", "head",
+    "jq", "ls", "mkdir", "printf", "pwd", "realpath", "rg", "sort", "stat", "tail",
+    "test", "tr", "true", "uniq", "wc", "which", "[",
+}
+
+# Never allowed, whatever the role says.
+FORBIDDEN_PATTERNS = [
+    (r"\$\(|`", "command substitution"),
+    (r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN", "reading credentials"),
+    (r"claude-oauth-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.multica|\.ssh|\.config/gh|\.claude)(/|$)", "reading credentials"),
+    (r"\bgit\s+push\b.*(--force|-f\b|--mirror|--delete|\s:)", "destructive git push"),
+    (r"\bgit\s+push\b.*\b(main|master|develop)\b", "pushing to a protected branch"),
+    (r"\bgh\s+pr\s+merge\b", "merging is the human's decision"),
+    (r"\bgh\s+(repo\s+delete|secret|auth|api)\b", "GitHub admin or raw API"),
+    (r"\bfind\b.*\s-(exec|execdir|delete|ok)\b", "find with side effects"),
+    (r"\bsed\b.*\s-i\b", "in-place edit through the shell"),
+    (r"\b(bash|sh|zsh|python3?|node|ruby|perl)\s+-c\b", "inline interpreter"),
+]
+
+# Never allowed as the command of a segment.
+FORBIDDEN_COMMANDS = {
+    "sudo": "privilege escalation", "su": "privilege escalation",
+    "eval": "dynamic execution", "exec": "dynamic execution", "source": "dynamic execution", ".": "dynamic execution",
+    "env": "reading the environment", "printenv": "reading the environment", "export": "reading the environment",
+    "declare": "reading the environment", "set": "reading the environment", "typeset": "reading the environment",
+}
+
+# Claude Code tools that never touch the filesystem or the network.
+FREE_TOOLS = {"TodoWrite", "Task", "Agent", "ExitPlanMode", "ToolSearch", "Skill", "BashOutput", "KillShell", "KillBash"}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+READ_TOOLS = {"Read", "Grep", "Glob", "LS"}
+NETWORK_TOOLS = {"WebFetch", "WebSearch"}
+
+SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||\n")
+REDIRECT = re.compile(r"(?:\d?>>?|&>)\s*([^\s;&|]+)")
+
+
+class Blocked(Exception):
+    pass
+
+
+def matches(path, patterns):
+    for pattern in patterns:
+        if fnmatch.fnmatch(path, pattern):
+            return True
+        # "**/x" also matches "x" at the root.
+        if pattern.startswith("**/") and fnmatch.fnmatch(path, pattern[3:]):
+            return True
+    return False
+
+
+def relative_to_root(path, root):
+    full = os.path.realpath(os.path.join(root, os.path.expanduser(path)))
+    rel = os.path.relpath(full, os.path.realpath(root))
+    if rel == ".." or rel.startswith("../"):
+        raise Blocked(f"path outside the workspace: {path}")
+    return rel
+
+
+def check_write(path, policy, root):
+    rel = relative_to_root(path, root)
+    if not matches(rel, policy.get("write", [])):
+        raise Blocked(f"write not allowed: {rel}")
+    if matches(rel, policy.get("deny_write", [])):
+        raise Blocked(f"write denied for this role: {rel}")
+
+
+def check_read(path, root):
+    full = os.path.realpath(os.path.expanduser(path)) if path else ""
+    for pattern, reason in FORBIDDEN_PATTERNS:
+        if reason == "reading credentials" and re.search(pattern, full):
+            raise Blocked(reason)
+
+
+def check_bash(command, policy, root):
+    normalized = command.replace('"$MULTICA_CLI_PATH"', "multica").replace("$MULTICA_CLI_PATH", "multica")
+    for pattern, reason in FORBIDDEN_PATTERNS:
+        if re.search(pattern, normalized):
+            raise Blocked(reason)
+    for target in REDIRECT.findall(normalized):
+        if target != "/dev/null" and not target.startswith("&"):
+            check_write(target, policy, root)
+    allowed = SAFE_COMMANDS | set(policy.get("commands", []))
+    for segment in SEGMENT_SPLIT.split(normalized):
+        segment = REDIRECT.sub(" ", segment).strip()
+        if not segment:
+            continue
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            raise Blocked("unparsable command")
+        # Skip leading VAR=value assignments.
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        if name in FORBIDDEN_COMMANDS:
+            raise Blocked(FORBIDDEN_COMMANDS[name])
+        if name not in allowed:
+            raise Blocked(f"command not allowed for this role: {name}")
+
+
+def decide(event, policy):
+    tool = event.get("tool_name", "")
+    data = event.get("tool_input") or {}
+    root = event.get("cwd") or os.getcwd()
+    if tool in FREE_TOOLS or tool.startswith("mcp__"):
+        return
+    if tool == "Bash":
+        check_bash(data.get("command", ""), policy, root)
+    elif tool in WRITE_TOOLS:
+        check_write(data.get("file_path") or data.get("notebook_path", ""), policy, root)
+    elif tool in READ_TOOLS:
+        check_read(data.get("file_path") or data.get("path", ""), root)
+    elif tool in NETWORK_TOOLS:
+        if not policy.get("network", False):
+            raise Blocked("network not allowed for this role")
+    else:
+        raise Blocked(f"tool not allowed: {tool}")
+
+
+def main(argv):
+    policy_path = argv[argv.index("--policy") + 1] if "--policy" in argv else os.environ["FOGON_POLICY"]
+    with open(policy_path) as f:
+        policy = json.load(f)
+    event = json.load(sys.stdin)
+    try:
+        decide(event, policy)
+    except Blocked as exc:
+        print(f"fogon policy ({policy.get('role', '?')}): {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

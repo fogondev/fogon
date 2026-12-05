@@ -21,7 +21,7 @@
 ## Phase 1: the process by hand (fogon.dev as test project)
 
 - [x] Write the 5 `ROLE.md` files (chief-of-staff, architect, developer, devops, ciso)
-- [ ] Write the per-role Claude Code `settings.json`
+- [x] Write the per-role Claude Code `settings.json`: generated from each ROLE.md by `tools/roles/build.rb`, guard hook `tools/roles/guard.py`, installed with `tools/roles/install.sh` (end-to-end probe passed)
 - [ ] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions)
 - [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done): docs/phase1/fogon-dev-scope.md
 - [ ] Create CI templates for the fogon.dev repo (lint, tests, E2E, semgrep, gitleaks)
