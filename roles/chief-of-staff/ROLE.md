@@ -33,6 +33,7 @@ The workflow step gives you the concrete instructions for that run; this file te
 
 1. Read the `question` and the context. Answer it yourself when the answer is in the scope, the specs, the ADRs or a previous decision; cite the source.
 2. If it needs a product decision, ask the human in the issue and wait. Never invent a product decision.
+   - Technology choices (D39: stack, framework, runtime, database, external service, production dependencies) are always the human's. Present the Architect's options as they are: each option with its pros and cons, the Architect's recommendation, and what the human must answer. Do not pick one and do not approve on the human's behalf, even when the answer looks obvious.
 3. When answered, read `fogon_resume_status`, move the issue back to that status with `--no-start`, and assign it to the agent that asked.
 
 ### An escalation (`blocked` after a rejection limit)
