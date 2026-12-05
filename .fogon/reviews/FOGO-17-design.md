@@ -5,8 +5,12 @@ Gate: `design_review`. Reviewed: `.fogon/specs/FOGO-17.md`, `.fogon/adr/0003-yam
 FOGO-15 adapter controls in `crates/fogon-multica` on branch `fogon/FOGO-17` at `4319d64`. Contract: none
 (`.fogon/contracts/multica.yaml` unchanged).
 
-**Verdict: rejected.** One blocking finding (F1). Four non-blocking findings (N1–N4) and notes. The spec is
-otherwise strong: parser hardening, `Secret`, post-parse substitution, no fallback and AC9 are well specified.
+**Round 1 verdict (`4319d64`): rejected.** One blocking finding (F1). Four non-blocking findings (N1–N4) and
+notes. The spec is otherwise strong: parser hardening, `Secret`, post-parse substitution, no fallback and AC9 are
+well specified.
+
+**Round 2 verdict (`194647b`): approved.** See "Round 2" at the end: F1 and N1–N4 are resolved in the spec, with
+acceptance criteria (AC8, AC10, AC16–AC18). No blocking findings remain.
 
 ## Threat model
 
@@ -133,3 +137,30 @@ otherwise strong: parser hardening, `Secret`, post-parse substitution, no fallba
 Check F1 (namespace enforced before any `Environment::var` call; host shown in doctor), N1–N3 tests, AC9 across
 all paths, the parser budget and duplicate-key policy set explicitly in code, `annotate-snippets` rendering unused,
 no extra `serde-saphyr` feature, and the `deny.toml` diff limited to the `encoding_rs` line.
+
+## Round 2 (spec at `194647b`)
+
+| Finding | Resolution in the spec | Status |
+| --- | --- | --- |
+| F1.1 namespace | `MULTICA_*` / `FOGON_*` only (`^(MULTICA\|FOGON)_[A-Z0-9_]+$`) in all three fields, checked before any `Environment::var`; AC8 with a recording fake for `${GITHUB_TOKEN}`, `${HOME}` in `url`, `${CLAUDE_CODE_OAUTH_TOKEN}` | Resolved |
+| F1.2 trust statement | Security section states the file decides the token's destination, and constrains the D28 home-repo flow (confirmation or `~/.fogon/`) | Resolved |
+| F1.3 destination shown | Separate stdout line `orchestrator: <host>[:<port>] (from <path>)` before any request (AC16). Accepted as a better design than the check line: it is printed before any request and leaves `run_doctor` unchanged | Resolved |
+| N1 | Adapter builds its own messages (no scalar values, no library `Display`), regular files only after following symlinks; AC17 | Resolved |
+| N2 | One quoting helper in `fogon-core` (escape control/C1, truncate 64); AC18 | Resolved |
+| N3 | `from_utf8` + string entry point, no reader/encoding API; AC10 adds Latin-1 and UTF-16 LE BOM | Resolved |
+| N4 | Constraints for later specs recorded in Security | Recorded |
+
+Residual risk, accepted and documented by the spec: a foreign `factory.yaml` run with `fogon doctor` can still send
+the user's `MULTICA_*`/`FOGON_*` values to the host it names. That is now visible (AC16) and limited to Fogón's own
+namespace; closing it fully belongs to the home-repo spec (D28).
+
+New non-blocking notes for the Developer (no re-review needed):
+
+- **R1:** the `(from <config path>)` part of the destination line also goes through the N2 quoting helper (the path
+  is user input and may contain control characters).
+- **R2:** substitution in `url` must happen before URL validation, and the AC16 line is printed from the validated
+  URL only (as specified); never print the raw `url` string on any error path.
+
+For `security_review`, also check: the namespace check precedes every `Environment::var` call (no lookup in
+a "collect all errors" pass), AC16–AC18 tests exist and assert absence of distinctive text and raw control bytes,
+and the `fogon-multica` accessor exposes host/port only.
