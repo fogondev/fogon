@@ -1,22 +1,34 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
-    tests implements. Only the fields listed here are read; any other field in a response must be ignored.
+    tests implements. Only the fields listed here are read; any other field in a response must be ignored, and the
+    adapter never sends a field that is not listed for a request.
 
-    Source: Multica server `server/cmd/server/router.go`, `server/internal/handler/config.go` and
-    `server/internal/handler/workspace.go` (multica-ai/multica, default branch, 2026-12-05; server 0.11.x).
+    Source: Multica server v0.11.1 (multica-ai/multica tag `v0.11.1`): `server/cmd/server/router.go` and the
+    handlers in `server/internal/handler/` (`config.go`, `workspace.go`, `agent.go`, `runtime.go`,
+    `issue_status.go`, `issue_workflow.go`, `project.go`, `project_list.go`, `project_resource.go`), read
+    2026-12-05; response shapes cross-checked with `multica ... --output json` on the brigade's workspace.
 
-    Owner: Architect (FOGO-15). A change here that breaks the adapter needs a new contract version and an ADR.
+    Conventions for every authenticated endpoint: `Authorization: Bearer <token>` (sensitive) and
+    `X-Workspace-Slug: <workspace>`. Path IDs are UUIDs; the adapter refuses any other value before sending.
+    Success is any 2xx (creates answer 201, the rest 200). Errors carry `{"error": "..."}`, which the adapter never
+    copies into its own errors: 401/403 → unauthorized, 404 on an ID path → not found, other 4xx → rejected,
+    5xx → unexpected response.
+
+    Owner: Architect (FOGO-15; 1.1.0 for FOGO-22, adds every endpoint below `/api/workspaces`). A change here that
+    breaks the adapter needs a new contract version and an ADR.
 servers:
   - url: '{multicaUrl}'
-    description: Base URL of the self-hosted Multica (`MULTICA_URL`, no trailing slash).
+    description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
     variables:
       multicaUrl:
         default: https://multica.example.com
+security:
+  - bearerAuth: []
 paths:
   /api/config:
     get:
@@ -38,11 +50,9 @@ paths:
       operationId: listWorkspaces
       summary: Workspaces the authenticated account is a member of.
       description: |
-        Used to prove that the token is valid (401 otherwise) and that the account is a member of
-        `MULTICA_WORKSPACE` (its slug is in the list). The adapter also sends `X-Workspace-Slug`, which this endpoint
-        ignores, so every request of the adapter carries the same headers.
-      security:
-        - bearerAuth: []
+        Proves that the token is valid (401 otherwise) and that the account is a member of the configured workspace
+        (its slug is in the list). Sync also takes the workspace `id` (for `PATCH /api/workspaces/{id}`) and its
+        current `repos` registry from the entry whose `slug` matches.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
       responses:
@@ -55,26 +65,514 @@ paths:
                 items:
                   $ref: '#/components/schemas/Workspace'
         '401':
-          description: Missing or invalid token.
+          $ref: '#/components/responses/Error'
+  /api/workspaces/{id}:
+    patch:
+      operationId: updateWorkspaceRepos
+      summary: Replace the workspace repository registry.
+      description: |
+        Requires the owner or admin role in the workspace (403 otherwise). The adapter sends **only** `repos`: the
+        complete new list, computed by sync from the snapshot (every existing URL kept except the ones sync added and
+        no longer wants). Multica trims URLs, drops duplicates and rejects URLs that are not http(s) or ssh git URLs.
+        There is no add/remove endpoint: this is a read-modify-write (race noted in the FOGO-22 spec).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repos]
+              additionalProperties: false
+              properties:
+                repos:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/RegistryRepo'
+      responses:
+        '200':
+          description: The updated workspace.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+  /api/issue-statuses:
+    get:
+      operationId: listIssueStatuses
+      summary: The workspace status catalog.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: Every status of the catalog.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [statuses]
+                properties:
+                  statuses:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IssueStatus'
+    post:
+      operationId: createIssueStatus
+      summary: Create a catalog status with a pinned key.
+      description: |
+        Sync always sends `key` (immutable once created, D33), `name`, `category: started` and `color`. 409/400 when
+        the key exists or a value is invalid.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, name, category, color]
+              additionalProperties: false
+              properties:
+                key:
+                  type: string
+                  pattern: '^[a-z][a-z0-9_]*$'
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                category:
+                  type: string
+                  enum: [backlog, unstarted, started, done, closed]
+                color:
+                  type: string
+                  pattern: '^#[0-9a-f]{6}$'
+      responses:
+        '201':
+          description: The created status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssueStatus'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /api/runtimes:
+    get:
+      operationId: listRuntimes
+      summary: Runtimes registered in the workspace by Multica daemons.
+      description: Read only. Sync never creates, renames or deletes a runtime.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: Every runtime.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Runtime'
+  /api/agents:
+    get:
+      operationId: listAgents
+      summary: Non-archived agents of the workspace, with their full instructions.
+      description: |
+        No pagination. Archived agents are omitted (the adapter does not send `include_archived`). The response can
+        be large (instructions up to 128 KB each): the adapter caps it at 8 MiB.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: Every visible agent.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Agent'
+    post:
+      operationId: createAgent
+      summary: Create an agent bound to a runtime.
+      description: |
+        Sync sends exactly these fields. It never sends `custom_env`, `custom_args`, `mcp_config`, `model`,
+        `thinking_level`, `skill_ids` or any other field: the human sets them in Multica.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, instructions, runtime_id, visibility, max_concurrent_tasks]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                description:
+                  type: string
+                instructions:
+                  type: string
+                runtime_id:
+                  type: string
+                  format: uuid
+                visibility:
+                  type: string
+                  const: workspace
+                max_concurrent_tasks:
+                  type: integer
+                  const: 1
+      responses:
+        '201':
+          description: The created agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+  /api/agents/{id}:
+    put:
+      operationId: updateAgent
+      summary: Partial update of an agent; omitted fields are left unchanged.
+      description: |
+        Sync sends only the owned fields that differ, among `name`, `description`, `instructions` and `runtime_id`.
+        Multica rejects a body carrying `custom_env` with 400; sync never sends it.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                description:
+                  type: string
+                instructions:
+                  type: string
+                runtime_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The updated agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/agents/{id}/archive:
+    post:
+      operationId: archiveAgent
+      summary: Archive an agent (sync's "delete"; restorable in Multica).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The archived agent. The body is not read.
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/issue-workflows:
+    get:
+      operationId: listWorkflows
+      summary: Every workflow of the workspace with its steps and bound projects.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: Every workflow.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflows]
+                properties:
+                  workflows:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Workflow'
+    post:
+      operationId: createWorkflow
+      summary: Create a workflow from rendered steps.
+      description: |
+        Every `status_key` must already exist in the catalog (sync creates missing statuses first; it never uses
+        `new_status`). Multica adds `todo`, `done` and `cancelled` when missing; the brigade template lists them.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowWrite'
+      responses:
+        '201':
+          description: The created workflow (some servers answer 200).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workflow'
+        '400':
+          $ref: '#/components/responses/Error'
+  /api/issue-workflows/{id}:
+    patch:
+      operationId: updateWorkflow
+      summary: Replace a workflow's name, description and steps.
+      description: |
+        Sync never sends `status_mapping` or `dry_run`. When the new steps drop a status that issues of the
+        workflow's projects still use, Multica answers 4xx; the adapter reports it as rejected and sync stops.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowWrite'
+      responses:
+        '200':
+          description: The updated workflow.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workflow'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /api/projects:
+    get:
+      operationId: listProjects
+      summary: Non-archived projects of the workspace.
+      description: Without `limit` every match is returned; the adapter sends no query parameter.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: Every non-archived project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Project'
+    post:
+      operationId: createProject
+      summary: Create a project bound to a workflow, with its repos as resources.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, workflow_id, resources]
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                workflow_id:
+                  type: string
+                  format: uuid
+                resources:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/GithubRepoResourceWrite'
+      responses:
+        '201':
+          description: The created project.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/Error'
+  /api/projects/{id}:
+    put:
+      operationId: updateProjectTitle
+      summary: Partial update of a project. Sync sends only `title`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              additionalProperties: false
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+      responses:
+        '200':
+          description: The updated project. The body is not read.
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/projects/{id}/archive:
+    post:
+      operationId: archiveProject
+      summary: Archive a project (sync's "delete"). Sync never calls `DELETE /api/projects/{id}`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The archived project. The body is not read.
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/projects/{id}/workflow:
+    post:
+      operationId: setProjectWorkflow
+      summary: Bind a project to another workflow.
+      description: |
+        Sync sends only `workflow_id` (never `status_mapping` nor `dry_run`). When issues of the project sit on a
+        status the new workflow lacks, Multica answers 4xx and sync stops (reported as rejected).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workflow_id]
+              additionalProperties: false
+              properties:
+                workflow_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Done. The body is not read.
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /api/projects/{id}/resources:
+    get:
+      operationId: listProjectResources
+      summary: Resources attached to a project. Sync reads only `github_repo` ones.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Every resource of the project.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resources]
+                properties:
+                  resources:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProjectResource'
+        '404':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: addProjectRepo
+      summary: Attach a repository to a project.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GithubRepoResourceWrite'
+      responses:
+        '201':
+          description: The created resource. The body is not read.
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/projects/{id}/resources/{resourceId}:
+    delete:
+      operationId: removeProjectResource
+      summary: Detach a resource from a project (only `github_repo` resources of managed projects).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+        - name: resourceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Done. The body is not read (some servers answer 204).
+        '404':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Multica personal access token (`MULTICA_API_TOKEN`). Grants full access to the account (D32).
+      description: Multica personal access token (`orchestrator.token`). Grants full access to the account (D32).
   parameters:
     WorkspaceSlug:
       name: X-Workspace-Slug
       in: header
       required: true
-      description: Slug of the Multica workspace (`MULTICA_WORKSPACE`).
+      description: Slug of the Multica workspace (`orchestrator.workspace`).
       schema:
         type: string
         minLength: 1
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Error:
+      description: Error. The adapter maps the status and never copies the body.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
     AppConfig:
       type: object
@@ -89,11 +587,227 @@ components:
       properties:
         id:
           type: string
+          format: uuid
+          description: Required by sync (FOGO-22); `doctor` ignores it.
         name:
           type: string
         slug:
           type: string
+        repos:
+          type: array
+          description: The repository registry. Read by sync; `null` or missing means empty.
+          items:
+            $ref: '#/components/schemas/RegistryRepo'
       additionalProperties: true
+    RegistryRepo:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+        description:
+          type: string
+          description: Kept as received when sync rewrites the list; sync never sets it for URLs it adds.
+      additionalProperties: true
+    IssueStatus:
+      type: object
+      required: [key]
+      properties:
+        key:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+          description: Read as free text (the list reports values like `in_progress`); not used by sync.
+      additionalProperties: true
+    Runtime:
+      type: object
+      required: [id, name, provider, runtime_mode, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        daemon_id:
+          type: [string, 'null']
+          description: The daemon (machine) that registered it; every runtime of one machine shares it.
+        name:
+          type: string
+          description: Daemon-proposed name, `<Provider label> (<machine>)`, e.g. `Claude (fogon-mac-mini)`.
+        custom_name:
+          type: [string, 'null']
+          description: Display override set by a human; when present it is the display name.
+        provider:
+          type: string
+          description: '`claude`, `codex`, `gemini`, ... (claude-code → claude).'
+        runtime_mode:
+          type: string
+          description: '`local` for daemon runtimes; sync only matches `local`.'
+        status:
+          type: string
+          description: '`online` or `offline` (offline is a plan warning).'
+      additionalProperties: true
+    Agent:
+      type: object
+      required: [id, name, runtime_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        instructions:
+          type: [string, 'null']
+        runtime_id:
+          type: string
+          format: uuid
+        archived_at:
+          type: [string, 'null']
+          description: Non-null rows are ignored if a server ever returns them.
+      additionalProperties: true
+    WorkflowHandler:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [agent, none]
+          description: Sync writes `agent` or `none`; a read with another value makes the step differ (re-rendered).
+        id:
+          type: string
+          format: uuid
+          description: Present when `type` is `agent`.
+      additionalProperties: true
+    WorkflowStep:
+      type: object
+      required: [status_key, handler]
+      properties:
+        status_key:
+          type: string
+        handler:
+          $ref: '#/components/schemas/WorkflowHandler'
+        instructions:
+          type: string
+          description: Empty string when the step has no handler.
+        next_status_key:
+          type: string
+        back_status_key:
+          type: string
+      additionalProperties: true
+    WorkflowStepWrite:
+      type: object
+      required: [status_key, handler]
+      additionalProperties: false
+      properties:
+        status_key:
+          type: string
+        handler:
+          type: object
+          required: [type]
+          additionalProperties: false
+          properties:
+            type:
+              type: string
+              enum: [agent, none]
+            id:
+              type: string
+              format: uuid
+        instructions:
+          type: string
+          description: Omitted when empty.
+        next_status_key:
+          type: string
+          description: Omitted when the template has none.
+        back_status_key:
+          type: string
+          description: Omitted when the template has none.
+    WorkflowWrite:
+      type: object
+      required: [name, description, steps]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+        steps:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/WorkflowStepWrite'
+    Workflow:
+      type: object
+      required: [id, name, is_default, steps]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        is_default:
+          type: boolean
+        project_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkflowStep'
+      additionalProperties: true
+    Project:
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        workflow_id:
+          type: [string, 'null']
+          format: uuid
+        archived_at:
+          type: [string, 'null']
+      additionalProperties: true
+    ProjectResource:
+      type: object
+      required: [id, resource_type]
+      properties:
+        id:
+          type: string
+          format: uuid
+        resource_type:
+          type: string
+          description: Sync reads and writes only `github_repo`; other types are left alone.
+        resource_ref:
+          type: object
+          properties:
+            url:
+              type: string
+          additionalProperties: true
+      additionalProperties: true
+    GithubRepoResourceWrite:
+      type: object
+      required: [resource_type, resource_ref]
+      additionalProperties: false
+      properties:
+        resource_type:
+          type: string
+          const: github_repo
+        resource_ref:
+          type: object
+          required: [url]
+          additionalProperties: false
+          properties:
+            url:
+              type: string
     Error:
       type: object
       properties:
