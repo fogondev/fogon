@@ -29,7 +29,7 @@
 - [x] Load agents into Multica: 5 agents on the `fogon` runtime (Opus for Architect and CISO, Sonnet for the rest), workflow "Fogón brigade" (`templates/workflow/brigade.json`, `tools/workflow/render.py`), project `fogon.dev` with its repo
 - [x] Run the first feature end to end: FOGO-14 "Waitlist signup", stack option B (Astro + Fastify, D39), one integration rejection, PR fogondev/fogon.dev#1 with CI green
 - [x] Fix the process gaps found in FOGO-14: CoS resume did not start the asking agent, CoS marked the PR ready with CI pending, DevOps could not write `compose.yaml`, semgrep `--config auto` with `--metrics off` failed
-- [~] Exit: one complete feature reaches `ready-for-human` (FOGO-14 did; waiting for Andrew's review of PR #1)
+- [x] Exit: one complete feature reaches `ready-for-human`: FOGO-14, reviewed and merged by Andrew (fogondev/fogon.dev#1, 2026-12-05)
 
 ## Phase 2: Fogón MVP
 
