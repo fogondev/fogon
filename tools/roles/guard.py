@@ -26,13 +26,19 @@ SAFE_COMMANDS = {
     "test", "tr", "true", "uniq", "wc", "which", "[",
 }
 
+# `git` plus its global options (`-C <dir>`, `--no-pager`, ...) before the subcommand.
+GIT = r"\bgit(?:\s+-[^\s;&|]+(?:\s+[^-\s;&|][^\s;&|]*)?)*\s+"
+
 # Never allowed, whatever the role says.
 FORBIDDEN_PATTERNS = [
     (r"\$\(|`", "command substitution"),
     (r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN", "reading credentials"),
     (r"claude-oauth-token|github-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.multica|\.ssh|\.config/gh|\.claude)(/|$)", "reading credentials"),
-    (r"\bgit\s+push\b.*(--force|-f\b|--mirror|--delete|\s:)", "destructive git push"),
-    (r"\bgit\s+push\b.*\b(main|master|develop)\b", "pushing to a protected branch"),
+    (GIT + r"push\b.*(--force|-f\b|--mirror|--delete|\s:)", "destructive git push"),
+    (GIT + r"push\b.*\b(main|master|develop)\b", "pushing to a protected branch"),
+    # `-c alias.x='!cmd'`, aliases, hooks or pagers would run any command and skip the allowlist.
+    (r"\bgit(?:\s+-[^\s;&|]+(?:\s+[^-\s;&|][^\s;&|]*)?)*?\s+(?:-c\b|--config-env\b)", "changing git configuration"),
+    (GIT + r"config\b(?!\s+(?:--get|--get-all|--get-regexp|--list|-l)\b)", "changing git configuration"),
     (r"\bgh\s+pr\s+merge\b", "merging is the human's decision"),
     (r"\bgh\s+(repo\s+delete|secret|auth|api)\b", "GitHub admin or raw API"),
     (r"\bfind\b.*\s-(exec|execdir|delete|ok)\b", "find with side effects"),
