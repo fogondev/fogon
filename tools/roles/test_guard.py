@@ -118,7 +118,9 @@ class GuardTest(unittest.TestCase):
         self.assertBlocked("ciso", "Bash", {"command": "npm install"}, "command not allowed")
         self.assertBlocked("chief-of-staff", "Bash", {"command": "node -e 1"}, "command not allowed")
 
-    def test_architect_resolves_dependencies_but_still_writes_only_design_artifacts(self):
+    def test_architect_cannot_edit_manifests_or_lockfiles_directly(self):
+        # Side effects of stack commands (cargo add, npm install) are not visible to the guard;
+        # the Architect's instructions keep them in a scratch worktree.
         self.assertBlocked("architect", "Edit", {"file_path": "Cargo.toml"}, "write not allowed")
         self.assertBlocked("architect", "Bash", {"command": "echo x > Cargo.lock"}, "write not allowed")
 
