@@ -1,0 +1,633 @@
+# Fogón — Diseño de la software factory de agentes
+
+Dec 4, 2026 · @Andrew Ortiz
+
+## Visión y diferencial
+
+Fogón es una software factory de agentes: un desarrollador instala la app de escritorio (o la CLI), conecta sus providers, agrega sus repos y define sus agentes por rol. Los agentes codean de forma autónoma y entregan PRs listos para revisar.
+
+**Tesis a validar:** un equipo de agentes con roles separados, memoria propia por rol y compuertas obligatorias entrega PRs que se pueden mergear con poca intervención humana, y mejora con el uso.
+
+**Lo que ya es commodity (no es el diferencial):** workspaces con agentes de varios proveedores, tableros de issues y chat con agentes. Multica, OpenBot y Rakazo ya lo resuelven.
+
+**El diferencial:**
+
+- **Memoria por rol que aprende:** cada agente acumula conocimiento de su especialidad (el CISO aprende seguridad, el arquitecto aprende arquitectura), con aprobación humana de lo que aprende.
+- **Roles como compuertas, no como chats:** un PR no llega al humano hasta que el CISO y el DevOps lo aprobaron; si lo rechazan, vuelve solo al dev que corresponde.
+- **Todo como configuración:** el usuario nunca configura el orquestador a mano; Fogón lo gestiona por adapters y el orquestador queda reemplazable.
+
+**Roles iniciales:** Chief of Staff, Arquitecto, Developer (uno fullstack o varios especializados: frontend, backend, etc.), DevOps/Infraestructura y CISO. Cada usuario puede crear roles nuevos, darles personalidad y asignarles un sandbox local o en la nube.
+
+## Visión de producto: app de escritorio
+
+El producto final es una app de escritorio fácil de instalar, con CLI y, más adelante, app móvil; todos son clientes de un daemon local (`fogond`) que hace el trabajo.
+
+**Experiencia esperada:**
+
+1. El usuario instala la app la primera vez y un onboarding lo guía: conectar providers (sus CLIs ya logueados), agregar repos locales, crear agentes o cargar plantillas de roles.
+2. Si el proyecto ya usaba Fogón, alcanza con agregar el repo hogar: trae la brigada, los roles del proyecto, el workflow y los contratos. Solo falta conectar sus propios providers.
+3. Desde ahí, el usuario opera desde la app o la CLI: crea tickets, sigue el tablero y revisa PRs.
+
+**Arquitectura:**
+
+```
+            ┌──────────── fogond (daemon local) ────────────┐
+ Desktop ──►│ API local · estado SQLite · motor de workflow │
+ CLI     ──►│ runtimes · adapters de providers · git        │──► Claude Code / Codex / Gemini
+ Mobile  ──►│ memoria (MCP) · orquestador                   │    (CLIs del usuario, logueados)
+ (futuro)   └───────────────────────────────────────────────┘
+```
+
+- `fogond` corre en la máquina del usuario o en modo headless en un servidor (por ejemplo, la Mac mini).
+- La app de escritorio es la interfaz principal; la CLI `fogon` es un cliente liviano del mismo daemon; el móvil se conecta al daemon del usuario.
+- `docker compose` deja de ser la instalación principal y queda como modo servidor del daemon.
+
+**Orquestador:** el piloto (Fases 1 a 3) y el MVP con los primeros usuarios usan Multica a través de `MulticaAdapter`; en el onboarding, el usuario ingresa la URL y el token de su Multica. Si el concepto funciona, se construye un orquestador propio dentro de `fogond`, inspirado en Multica, y Multica queda como opción para quien ya lo use.
+
+**Configuración en dos niveles:**
+
+| Nivel | Qué guarda | Dónde | Versionado |
+| --- | --- | --- | --- |
+| Máquina | Providers, runtimes, credenciales, plantillas de roles instaladas, URL y token del orquestador | App y `~/.fogon/` | No; es personal |
+| Proyecto | Brigada, roles del proyecto, workflow, repos, contratos, ADRs | `.fogon/` en el repo hogar | Sí, en git |
+
+**Plantillas de roles:** los roles se instalan como paquetes (`fogon role add fogondev/ciso`), oficiales o de la comunidad.
+
+**Tecnologías:** núcleo en Rust y app de escritorio en Tauri 2 con interfaz React.
+
+| Pieza | Tecnología |
+| --- | --- |
+| `fogond` (daemon) | Rust: tokio, portable-pty para los CLIs, SQLite (rusqlite con FTS5 y sqlite-vec), git |
+| Servidor MCP de memoria | Rust con rmcp (SDK oficial de MCP para Rust) |
+| CLI `fogon` | Rust (clap): un solo binario, instalable con `brew` |
+| App de escritorio | Tauri 2 + React: terminales con xterm.js, visor de diffs y markdown |
+| Móvil (futuro) | Tauri 2 (iOS y Android) o Expo |
+
+Daemon, CLI y app comparten el mismo núcleo en Rust. Tauri usa el navegador del sistema en lugar de incluir Chromium: instaladores de pocos MB y bajo consumo de memoria en macOS y Linux; en Windows usa WebView2, con consumo similar a Chromium.
+
+**Runtime por defecto: host.** Fogón ejecuta el CLI del provider en la máquina del usuario, dentro de un git worktree por tarea y con la sesión que el usuario ya tiene iniciada; la protección viene del worktree y de los permisos del provider (D17). El puerto `RuntimeProvider` queda preparado para sumar runtimes remotos (Mac mini por SSH, E2B, Daytona) y Docker más adelante.
+
+## Decisiones tomadas
+
+Todas las decisiones son del 4 de diciembre de 2026 y salen de la sesión de diseño inicial.
+
+| # | Decisión | Motivo |
+| --- | --- | --- |
+| D1 | Validar el concepto desarrollando lo mínimo: Multica como orquestador y la suscripción de Claude Code como motor | Probar la tesis antes de invertir en interfaz propia |
+| D2 | Interfaz propia solo cuando el flujo funcione; mientras tanto, la de Multica o un chat simple | La interfaz no es el diferencial |
+| D3 | Monorepo que se levanta con `docker compose` (reemplazada en parte por D26: compose queda como modo servidor) | Onboarding de un comando para quien lo clone |
+| D4 | Multica NO viene dentro del repo: Fogón se conecta a un Multica externo ya levantado (URL + token) | Evita el tema de licencia, versiones independientes, compose más chico |
+| D5 | Multica se usa detrás de un puerto `Orchestrator` con un `MulticaAdapter` | Que Multica sea reemplazable (otro orquestador o uno propio) |
+| D6 | Toda la configuración (agentes, runtimes, roles, workflow, proyectos) se hace desde Fogón, nunca a mano en Multica | El usuario no depende de Multica directamente |
+| D7 | Módulo `AgentRuntime`: cada agente referencia un runtime; si no existe, se crea y su ID queda fijo para ese agente (default: host, ver D29) | Hoy un runtime, mañana varios con distintos requerimientos |
+| D8 | Estado propio en SQLite, detrás de una capa que permita pasar a una base remota | Simple para el MVP, migrable a cloud |
+| D9 | Memoria detrás de un puerto `MemoryPort` y un único servidor MCP propio | Backend de memoria intercambiable sin tocar a los agentes |
+| D10 | Memoria del MVP: markdown en git con índice (texto completo + vectores) y flujo de propuesta/aprobación; Graphiti como backend futuro para memoria de proyecto y episodios | Revisable, sin costo extra de LLM, con camino a algo más avanzado |
+| D11 | Stack: TypeScript con pnpm workspaces (reemplazada por D30) | La CLI, el gateway y la futura interfaz comparten schema y cliente |
+| D12 | Nombre: Fogón. Dominio `fogon.dev`, organización `fogondev` en GitHub, CLI y paquetes como `fogon` (sin tilde) | Un lugar donde se cocina y alrededor del cual se reúne el equipo; la llama es una mascota natural; open source pensado como una cocina de software |
+| D13 | La memoria aprendida vive en el rol y la comparten todos sus agentes, con registro de qué agente aportó cada entrada | El conocimiento se acumula más rápido y no se repiten errores entre instancias |
+| D14 | Subagentes nativos del provider, definidos en el pack del rol y traducidos al formato de cada provider | Rápidos, sin costo extra de orquestación; el tablero queda limpio |
+| D15 | Solo el Chief of Staff le pregunta al humano; el resto le pregunta al Chief of Staff | Un solo punto de contacto y menos ruido |
+| D16 | Mensajes estructurados: encabezado YAML validado (`handoff`, `question`, `verdict`, `note`) más texto libre | Permite validar transiciones, medir y mostrar bien en la futura app |
+| D17 | Los permisos del rol se aplican con la configuración real de cada provider, generada por Fogón | Las instrucciones solas fallan justo cuando más importa |
+| D18 | Personalidad del agente: texto libre más tres perillas (`autonomy`, `verbosity`, `strictness`) | Controlable desde la futura app y medible |
+| D19 | Límite de rechazos por compuerta, configurable (3 por defecto); al superarlo la tarea se escala al Chief of Staff | Evita bucles infinitos que consumen la suscripción sin avanzar |
+| D20 | Trabajo en paralelo con tarea padre y subtareas por rol o repo; la padre pasa a integración cuando todas terminan | Estado claro de cada parte; encaja con sub-issues y con proyectos de varios repos |
+| D21 | `.fogon/` vive en un repo hogar por proyecto (`home: true`); en un monorepo es el mismo repo | Una sola fuente de verdad; sirve igual para uno o varios repos |
+| D22 | Entregas que tocan varios repos: misma rama en todos, un PR por repo vinculados entre sí, avisados como una sola entrega | Evita mergear una parte sin la otra |
+| D23 | Vocabulario de cocina en interfaz, documentación y CLI; el código usa términos técnicos; en la CLI ambos funcionan como alias | Personalidad de marca sin complicar a quien contribuye |
+| D24 | Producto en inglés; Fogón es el único sello en español; documentación en español más adelante | Llegar a la audiencia global de un proyecto open source |
+| D25 | Prueba en dos etapas: fogon.dev en las semanas 1 y 2, y desde la semana 3 el mismo equipo construye Fogón | Calibrar el proceso sin riesgo y después usarlo en el proyecto que más importa, con contenido para el devlog |
+| D26 | Producto final: app de escritorio + CLI (+ móvil más adelante), todos clientes de un daemon local `fogond`; `docker compose` queda como modo servidor | Instalación fácil, como los productos profesionales; el daemon también corre headless en un servidor |
+| D27 | Multica para el piloto y el MVP con los primeros usuarios (URL y token en el onboarding); después, orquestador propio inspirado en Multica dentro de `fogond` | Validar sin construir un orquestador; el producto final no exige instalar nada aparte |
+| D28 | Configuración en dos niveles: máquina (`~/.fogon/`, personal) y proyecto (`.fogon/` en el repo hogar, versionado) | Agregar el repo hogar trae todo el proyecto; las credenciales nunca van a git |
+| D29 | Runtime por defecto: host (máquina del usuario, git worktree por tarea, sesión del CLI ya iniciada); `RuntimeProvider` preparado para sumar remoto (SSH, E2B, Daytona) y Docker | Cero configuración en la app de escritorio; elimina el riesgo del login dentro de contenedores |
+| D30 | Stack: núcleo en Rust (`fogond`, CLI, MCP de memoria con rmcp) y app de escritorio en Tauri 2 con interfaz React | Binarios chicos y eficientes; la interfaz avanza rápido con el ecosistema web; un solo núcleo para daemon, CLI y app |
+
+## Arquitectura general
+
+Fogón sigue una arquitectura de puertos y adapters: cada dependencia externa (orquestador, runtime, memoria) entra por una interfaz propia, y Multica es solo una implementación de `Orchestrator`.
+
+```mermaid
+flowchart LR
+  human["Humano<br/>factory.yaml, chat, review de PRs"] --> cli
+  subgraph fogon["fogon (fogond)"]
+    cli["CLI<br/>init, sync, doctor"]
+    state["Estado<br/>SQLite migrable"]
+    workflow["Workflow<br/>compuertas"]
+    orch["Orchestrator<br/>MulticaAdapter"]
+    memory["Memoria<br/>MemoryPort, MCP fogon-memory"]
+  end
+  orch -- API --> multica["Multica<br/>externo, URL + token"]
+  runtime["AgentRuntime<br/>claude, codex, gh, git<br/>daemon del orquestador"] -- se registra --> multica
+  runtime -- MCP --> memory
+  runtime -- abre PRs --> repos["Repos de proyectos<br/>codigo + .fogon/<br/>CI y compuertas"]
+```
+
+El humano configura todo desde Fogón; los agentes corren en los runtimes, se registran en Multica, leen y escriben memoria por MCP y abren PRs en los repos de los proyectos. Cambiar de orquestador es cambiar el adapter resaltado.
+
+## Modelo de dominio
+
+Un rol es una plantilla reutilizable y un agente es una instancia concreta de ese rol; la memoria aprendida vive en el rol y la comparten todos sus agentes.
+
+| Entidad | Qué es | Se relaciona con |
+| --- | --- | --- |
+| Workspace | Instalación de Fogón de un dev o un equipo | Contiene todo lo demás |
+| Provider | Motor de agentes: Claude Code, Codex, Gemini | Lo usan los agentes |
+| Runtime | Dónde corren los agentes: host por defecto; más adelante remoto (SSH, E2B, Daytona) y Docker | Asignado a cada agente |
+| Role | Plantilla: responsabilidades, permisos, skills, subagentes y memoria aprendida | Base de cada agente |
+| Agent | Instancia de un rol con nombre, personalidad, provider y runtime | Pertenece a un rol; trabaja en proyectos |
+| SubAgent | Especialista que el agente orquesta dentro de su propia sesión (ej.: el CISO con uno de dependencias y otro de secrets) | Definido en el rol |
+| Project | Un producto con uno o más repos | Tiene un equipo de agentes y memoria propia |
+| Repo | Repositorio de git | Pertenece a un proyecto |
+| Task | Unidad de trabajo; en el orquestador es un issue | Tiene dueño, estado y PR asociado |
+| Gate | Compuerta del workflow | Une estados; tiene un rol aprobador |
+| Memory | Del rol, del proyecto o episódica | Rol, proyecto y agente |
+
+**Memoria en el rol:** todos los agentes de un mismo rol comparten lo aprendido (lo que aprende un CISO lo saben todos los CISO). Cada entrada registra qué agente la aportó y en qué tarea. Lo que es personal de una instancia (personalidad, historial de tareas) queda en el agente.
+
+**Subagentes nativos:** se definen en el pack del rol (`roles/<role>/subagents/`) y Fogón los traduce al formato de cada provider (`.claude/agents/` en Claude Code, el equivalente en Codex). El agente principal los coordina dentro de su sesión; no aparecen como agentes en el orquestador ni consumen orquestación extra. Su trabajo queda registrado en los comentarios de la tarea del agente que los usó.
+
+## Protocolo de comunicación entre agentes
+
+Los agentes se comunican solo dentro de la tarea, con mensajes estructurados, y solo el Chief of Staff le habla al humano.
+
+**Canales:**
+
+| Canal | Para qué | Dónde vive |
+| --- | --- | --- |
+| La tarea (issue en el orquestador) | Conversación, estado, traspasos, preguntas, veredictos | Comentarios en el orquestador |
+| Los artefactos | Lo que debe durar: spec, contrato, ADR, informes de revisión | `.fogon/` dentro del repo |
+| La memoria | Lo aprendido | MCP `fogon-memory` |
+
+**Tipos de mensaje:**
+
+| Tipo | Cuándo | Efecto |
+| --- | --- | --- |
+| `handoff` | Terminé, te paso esto | Mueve la tarea al siguiente estado |
+| `question` | Duda que bloquea | La tarea pasa a `blocked` hasta la respuesta |
+| `verdict` | Resultado de una compuerta (aprobado o rechazado, con hallazgos) | Avanza la tarea o la devuelve |
+| `note` | Información que no bloquea | Ninguno |
+
+Cada mensaje lleva un encabezado YAML que Fogón valida, seguido de texto libre:
+
+```yaml
+fogon: handoff
+from: atlas (architect)
+to: [dev-back, dev-front]
+task: FOG-12
+transition: spec-ready -> design-review
+artifacts: [.fogon/specs/FOG-12.md, .fogon/contracts/api.yaml]
+summary: Appointments endpoint with pagination; contract v2.
+```
+
+**Reglas:**
+
+- Los mensajes van dirigidos a un rol, no a un agente; Fogón decide qué instancia lo toma.
+- No hay conversaciones fuera de la tarea.
+- Lo que debe sobrevivir a la tarea se escribe en `.fogon/`, no solo en comentarios.
+- Solo el Chief of Staff le pregunta al humano. Los demás le preguntan al Chief of Staff, que responde o escala.
+- Un mensaje con encabezado inválido o una transición no permitida se rechaza y se le avisa al agente que lo envió.
+
+## Formato de un rol
+
+Un rol es una carpeta con un `ROLE.md` estructurado; Fogón traduce sus permisos a la configuración real de cada provider, y la personalidad vive en cada agente.
+
+```
+roles/ciso/
+├─ ROLE.md          # quién es, qué hace, qué recibe y qué entrega
+├─ skills/          # playbooks reutilizables (formato estándar de skills)
+├─ subagents/       # especialistas: deps-auditor.md, secrets-hunter.md
+└─ memory/          # lo aprendido, con propuesta y aprobación (D13)
+```
+
+**ROLE.md:** encabezado YAML más instrucciones en texto libre.
+
+```yaml
+---
+id: ciso
+name: CISO
+description: Information security; threat modeling and diff review
+receives: [design-review, security-review]
+transitions:
+  approve: { design-review: in-dev, security-review: ready-for-human }
+  reject:  { design-review: spec-ready, security-review: in-dev }
+can_ask: [chief-of-staff]
+permissions:
+  read: ["**"]
+  write: [".fogon/reviews/**"]
+  commands: [semgrep, gitleaks, trivy, gh pr view]
+  network: false
+defaults:
+  provider: codex
+---
+# Instructions
+You are responsible for security...
+```
+
+**Permisos con dientes:** a partir de `permissions`, Fogón genera la configuración de cada provider (por ejemplo, el `settings.json` de Claude Code con herramientas y rutas permitidas, y el sandbox de Codex). Si un agente intenta algo fuera de sus permisos, el provider lo bloquea; las instrucciones del `ROLE.md` son un complemento, no la barrera.
+
+**Personalidad:** va en el agente, dentro de `factory.yaml`, como texto libre más tres perillas.
+
+| Perilla | Qué controla | Valores |
+| --- | --- | --- |
+| `autonomy` | Cuánto decide solo antes de preguntar al Chief of Staff | low, medium, high |
+| `verbosity` | Cuánto explica en sus mensajes | low, medium, high |
+| `strictness` | Qué tan exigente es en sus veredictos | low, medium, high |
+
+```yaml
+agents:
+  - name: sentinel
+    role: ciso
+    personality: "paranoid about dependencies, direct"
+    autonomy: medium
+    verbosity: low
+    strictness: high
+```
+
+Las perillas se traducen a instrucciones concretas al armar el prompt del agente, se pueden mostrar como controles en la futura app y se pueden medir (por ejemplo, si un CISO más estricto detecta más hallazgos).
+
+## Proyectos con varios repos
+
+Cada proyecto tiene un repo hogar donde vive `.fogon/`, y lo que toca varios repos se entrega como PRs vinculados que comparten la misma rama.
+
+```yaml
+projects:
+  - name: my-saas
+    repos:
+      - url: github.com/me/my-saas-api
+        home: true        # acá vive .fogon/
+      - url: github.com/me/my-saas-web
+      - url: github.com/me/my-saas-infra
+    team: [atlas, sentinel, dev-back, dev-front, ops]
+```
+
+**Repo hogar:** `.fogon/` (specs, contratos, ADRs, informes de revisión) vive solo en el repo marcado como `home`. En un monorepo es ese mismo repo. Los demás repos leen el contrato desde el hogar; su CI valida contra la versión del contrato que corresponde a la rama. Si el proyecto crece, el hogar se puede mover a un repo dedicado cambiando solo la configuración.
+
+**Entrega en varios repos:**
+
+1. Todas las subtareas de una feature usan la misma rama en cada repo que tocan (`fogon/FOG-12`).
+2. En `integration`, el DevOps levanta el entorno con esa rama de todos los repos a la vez y corre los tests de contrato y E2E.
+3. Se abre un PR por repo, y cada PR referencia a los demás y a la tarea padre.
+4. El Chief of Staff avisa al humano del conjunto como una sola entrega: "estos PRs se mergean juntos".
+5. Si un PR del conjunto vuelve con cambios, la tarea padre vuelve a `integration` cuando se corrige, para validar el conjunto de nuevo.
+
+## Vocabulario de la marca
+
+Fogón usa el idioma de una cocina profesional, en inglés, en la interfaz, la documentación y la CLI; el código usa términos técnicos neutros.
+
+| Concepto técnico (código) | Vocabulario Fogón (producto) |
+| --- | --- |
+| Team (equipo de agentes de un proyecto) | Brigade |
+| Role | Station |
+| Task | Ticket |
+| Workflow | Recipe |
+| Revisión humana final (`ready-for-human`) | The Pass |
+| Spec y contrato previos | Mise en place |
+
+**Reglas:**
+
+- El código, los tipos y las APIs usan solo los términos técnicos (`Task`, `Team`, `Role`), para no complicar a quien contribuye.
+- En la CLI, los términos técnicos funcionan como alias: `fogon task` y `fogon ticket` hacen lo mismo.
+- Idioma del producto: inglés. El nombre Fogón es el único sello en español.
+- La documentación se traduce al español más adelante.
+
+## Módulos
+
+Cada módulo expone una interfaz propia; ninguno habla con Multica salvo el adapter del orquestador.
+
+| # | Módulo | Responsabilidad | Interfaz / puerto | Implementación MVP |
+| --- | --- | --- | --- | --- |
+| 1 | Orchestrator | Issues, asignación, estados, comentarios, tablero | `Orchestrator` | `MulticaAdapter` contra un Multica externo |
+| 2 | AgentRuntime | Entornos donde corren los agentes: CLIs (`claude`, `codex`, `gh`, `git`) y daemon del orquestador | `RuntimeProvider` | Host (máquina del usuario) por defecto; preparado para remoto (SSH, E2B, Daytona) y Docker |
+| 3 | Config y sync | Lee `factory.yaml`, compara con el estado y crea, actualiza o borra en el orquestador (config as code) | `fogon sync` | CLI en Rust + estado en SQLite |
+| 4 | Roles | Definición de cada rol: personalidad, responsabilidades, permisos, skills | Archivos `ROLE.md` + `skills/` | Pack por defecto de 5 roles, extensible |
+| 5 | Workflow | Máquina de estados de las compuertas: quién recibe qué estado y a cuál pasa | `Workflow` | Primero instrucciones en los roles; después un servicio que las haga cumplir |
+| 6 | Memoria | Memoria por rol, de proyecto y episódica; ciclo de reflexión y aprobación | `MemoryPort` + MCP `fogon-memory` | Markdown en git + índice SQLite |
+| 7 | Plantillas de calidad | CI para los proyectos: lint, tests, contrato, E2E, semgrep, gitleaks, trivy | Templates de GitHub Actions | Se copian a cada proyecto en `fogon init project` |
+| 8 | Gateway de chat | Hablar con el Chief of Staff desde un chat | `ChatGateway` | Bot de Telegram mínimo (opcional) |
+| 9 | Interfaz propia | Reemplazar o complementar la interfaz del orquestador | — | Fuera del MVP |
+
+**AgentRuntime en detalle:**
+
+- Un runtime tiene ID propio de Fogón, tipo (`docker-local`, `host`, `e2b`, `daytona`), proveedores instalados y requerimientos (CPU, red, acceso a Docker).
+- Al crear un agente se pasa el ID o el nombre de un runtime existente; si no existe, Fogón lo crea y guarda su ID. El agente queda atado a ese runtime.
+- "Crear" un runtime en Multica significa levantar el contenedor y que su daemon se registre con el token; Fogón guarda el mapeo `runtime fogon ↔ runtime Multica`.
+- El login de los CLIs (`claude login`, `codex login`) persiste en un volumen del runtime.
+
+**Puertos (borrador de métodos):**
+
+- `Orchestrator`: `ensureWorkspace`, `upsertAgent`, `deleteAgent`, `listRuntimes`, `createIssue`, `assignIssue`, `setStatus`, `comment`, `listIssues`, `version`.
+- `RuntimeProvider`: `provision`, `register`, `status`, `destroy`, `checkLogins`.
+- `MemoryPort`: `recall(scope, query)`, `remember(scope, item, kind)`, `propose(scope, change)`, `approve(id)`, `reject(id)`, `forget(scope, id)`.
+- `ChatGateway`: `onMessage`, `send`.
+
+## Monorepo y onboarding
+
+El repo separa tres cosas: el framework (se actualiza con `git pull`), la configuración del usuario (`factory.yaml`) y los datos del usuario (memoria, estado y repos clonados, en volúmenes o repos aparte). Si se mezclan, una actualización le pisa la memoria a alguien.
+
+```
+fogon/
+├─ Cargo.toml                 # workspace de Rust
+├─ crates/
+│  ├─ fogon-core/             # dominio: entidades, workflow, protocolo de mensajes
+│  ├─ fogon-daemon/           # fogond: API local, supervisión de agentes
+│  ├─ fogon-cli/              # fogon: cliente del daemon
+│  ├─ fogon-state/            # persistencia SQLite (migrable)
+│  ├─ fogon-orchestrator/     # puerto Orchestrator + MulticaAdapter (luego local)
+│  ├─ fogon-runtime/          # puerto RuntimeProvider: host (luego remoto y Docker)
+│  ├─ fogon-providers/        # adapters Claude Code, Codex, Gemini: permisos y subagentes
+│  └─ fogon-memory/           # MemoryPort + backend markdown + MCP fogon-memory (rmcp)
+├─ apps/
+│  └─ desktop/                # Tauri 2 + React (pnpm)
+├─ roles/                     # pack por defecto
+│  ├─ chief-of-staff/  ROLE.md  skills/  subagents/
+│  ├─ architect/
+│  ├─ developer/              # variantes: fullstack, frontend, backend
+│  ├─ devops/
+│  └─ ciso/
+├─ templates/
+│  ├─ ci/                     # GitHub Actions para los proyectos
+│  └─ project/                # .fogon/ con contracts/ y adr/
+├─ deploy/
+│  └─ docker-compose.yml      # modo servidor: fogond headless
+└─ docs/
+   └─ multica-reference/      # compose de ejemplo para levantar Multica aparte
+```
+
+**Modo servidor (opcional, deploy/docker-compose.yml):**
+
+- `fogon`: sync, workflow, memoria (MCP) y estado.
+- `runtime`: CLIs de agentes + daemon de Multica apuntando al servidor externo; escala con `--scale runtime=N`. Volúmenes: sesión de los CLIs (`~/.claude`, `~/.codex`), workspaces y memoria.
+- `gateway-telegram`: opcional, en un profile.
+- Multica, su base y su web NO están en el compose.
+
+**Onboarding de un usuario nuevo:**
+
+1. Instalar la app de escritorio (o la CLI con `brew install fogon`).
+2. Onboarding: Fogón detecta los CLIs ya logueados (`claude`, `codex`) y pide la URL y el token de Multica (durante el MVP).
+3. Agregar repos: uno nuevo (Fogón crea `.fogon/` en el repo hogar) o un repo hogar existente, que ya trae la brigada, los roles del proyecto y el workflow.
+4. Crear agentes o cargar plantillas de roles.
+5. `fogon doctor` (o el panel de estado de la app) verifica que todo esté conectado.
+
+**`fogon doctor` verifica:** conexión a Multica y versión compatible; token válido con acceso al workspace; runtimes registrados y activos; CLIs logueados dentro de cada runtime; acceso a los repos de los proyectos con `gh`.
+
+## factory.yaml, estado y persistencia
+
+`factory.yaml` es la única fuente de configuración del usuario; el estado en SQLite guarda los IDs que el orquestador asignó a cada cosa.
+
+**Ejemplo de factory.yaml (borrador):**
+
+```yaml
+orchestrator:
+  type: multica
+  url: https://multica.my-server.com
+  token: ${MULTICA_TOKEN}
+  workspace: fogon-dev
+
+providers: [claude-code, codex]
+
+runtimes:
+  - name: local
+    type: host
+
+agents:
+  - name: atlas
+    role: architect
+    provider: claude-code
+    runtime: local          # nombre o ID; si no existe se crea
+    personality: "pragmatic, prefers a modular monolith"
+  - name: sentinel
+    role: ciso
+    provider: codex
+    runtime: local
+
+projects:
+  - name: my-saas
+    repos: [{ url: github.com/me/my-saas, home: true }]
+    team: [atlas, sentinel, dev-back, dev-front]
+```
+
+**Estado (SQLite):** mapeos al estilo Terraform entre las entidades de Fogón y las del orquestador.
+
+| Tabla | Qué guarda |
+| --- | --- |
+| `runtimes` | ID Fogón, nombre, tipo, requerimientos, ID en el orquestador, estado |
+| `agents` | ID Fogón, nombre, rol, proveedor, runtime asignado, ID en el orquestador |
+| `projects` | ID Fogón, repo, equipo, ID en el orquestador |
+| `sync_runs` | Historial de cada `fogon sync`: qué creó, cambió o borró |
+| `memory_proposals` | Propuestas de memoria pendientes, aprobadas o rechazadas |
+
+**SQLite y el paso a una base remota:** el cambio es fácil solo si se prepara desde el día uno.
+
+- Acceder a la base siempre a través de un query builder u ORM con varios dialectos (Drizzle o Kysely), nunca SQL crudo en los módulos.
+- Evitar funciones exclusivas de SQLite en el modelo de estado (tipos dinámicos, `INTEGER PRIMARY KEY` implícito como ID de negocio). Usar IDs propios (ULID o UUID).
+- Migraciones versionadas desde el principio.
+- Opción de menor fricción: libSQL/Turso, que es SQLite remoto con el mismo driver.
+- Opción para escalar en serio: Postgres, cambiando el dialecto.
+- Ojo con el índice de memoria: FTS5 y `sqlite-vec` no existen en Postgres (allá son `tsvector` y `pgvector`). Por eso queda dentro del backend de `MemoryPort`, no en el estado general.
+- SQLite admite un solo escritor: con varios runtimes en distintas máquinas, solo el servicio `fogon` escribe; los runtimes nunca tocan la base directamente.
+
+## Memoria
+
+El MVP usa markdown en git con un índice de búsqueda, detrás de `MemoryPort`; Graphiti queda como backend futuro para la memoria de proyecto y la episódica.
+
+**Dos tipos de memoria con necesidades distintas:**
+
+- **Procedural (del rol):** cómo hace su trabajo cada agente: playbooks, checklists, skills. Tiene que ser revisable y aprobable, y Claude Code y Codex ya la cargan de forma nativa como archivos.
+- **De hechos o episódica:** qué pasó y qué se decidió, incluidas cosas que cambian con el tiempo ("migramos de REST a tRPC"). Importa poder encontrarla con búsqueda, no leerla línea por línea.
+
+**Scopes:**
+
+| Scope | Contenido | Quién la ve | Dónde vive (MVP) |
+| --- | --- | --- | --- |
+| `role:<role>` | Playbooks, skills, errores aprendidos | Todos los agentes de ese rol, con registro de qué agente aportó cada entrada; portable entre proyectos | Repo git de memoria, `roles/<role>/` |
+| `project:<id>` | ADRs, contratos de API, decisiones de infraestructura | Todos los agentes del proyecto | `.fogon/` dentro del repo del proyecto |
+| `episode:<agent>` | Qué hizo en cada tarea, qué salió mal | El agente, con búsqueda | Repo git de memoria + índice |
+
+**Propuestas evaluadas:**
+
+| Propuesta | Cómo funciona | A favor | En contra |
+| --- | --- | --- | --- |
+| A. Markdown + índice (estilo [Basic Memory](https://github.com/basicmachines-co/basic-memory)) | Markdown como fuente de verdad, indexado en SQLite con texto completo, vectores y grafo de enlaces; ya se integra con Claude Code y Codex | Aprobación por PR; guardar no requiere LLM (sin costo de API); portable entre CLIs | No resuelve solo contradicciones ni hechos vencidos; la búsqueda escala peor; Basic Memory es AGPL (usarlo como servicio aparte, no copiar su código) |
+| B. [Mem0](https://mem0.ai/blog/self-host-mem0-docker) self-hosted | FastAPI + Postgres/pgvector + Neo4j; extrae, deduplica y separa memorias por agente; Apache 2.0 | Lo enchufás y anda; buena memoria episódica | Necesita LLM y embeddings para extraer (costo aparte; podría usarse un modelo local); caja negra difícil de aprobar; sin autenticación y con CORS abierto por defecto |
+| C. [Graphiti](https://github.com/getzep/graphiti) | Grafo de conocimiento temporal con historial; búsqueda semántica + BM25 + recorrido del grafo; Neo4j, FalkorDB o Neptune | Lo mejor para memoria de proyecto (decisiones que se reemplazan) | Lo más pesado; mucho LLM al ingerir (errores 429 documentados); su servidor MCP es experimental |
+
+**Decisión:**
+
+1. **Puerto `MemoryPort`** con `recall`, `remember`, `propose`, `approve`, `reject` y `forget`, por scope.
+2. **Un solo MCP propio, `fogon-memory`**: es lo único que ven los agentes. Por dentro deriva cada scope a su backend; cambiar de backend no toca a los agentes.
+3. **MVP:** propuesta A para todos los scopes. Índice en SQLite con FTS5 y `sqlite-vec`.
+4. **v2:** Graphiti como backend de `project:` y `episode:` cuando haya datos para comparar. La memoria del rol se queda en markdown.
+
+**Ciclo de aprendizaje:**
+
+1. Al empezar una tarea, el agente hace `recall` en su rol, el proyecto y sus episodios.
+2. Al cerrarla, hace una reflexión: qué funcionó, qué no, qué haría distinto.
+3. Convierte la reflexión en una propuesta (`propose`): un cambio a su `MEMORY.md` o una skill nueva, como PR al repo de memoria.
+4. El humano aprueba o rechaza. Sin este control, la memoria se llena de basura en semanas.
+5. Lo aprobado entra al índice y queda disponible en la próxima tarea.
+
+## Roles y workflow de compuertas
+
+Un PR solo llega al humano después de pasar por el CISO y el DevOps y con el CI en verde; si una compuerta rechaza, la tarea vuelve sola al dev que corresponde.
+
+**Roles por defecto:**
+
+| Rol | Responsabilidad | Recibe | Entrega |
+| --- | --- | --- | --- |
+| Chief of Staff | Traduce pedidos del humano en issues y sub-issues, asigna y avisa cuando hay algo para revisar | Pedido del humano | Issues asignados; aviso de PR listo |
+| Arquitecto | Spec, ADR y contrato de API (OpenAPI o tipos compartidos) antes de que se codee | Issue de feature | `spec-ready` con contrato en `.fogon/contracts/` |
+| Developer (fullstack o frontend/backend) | Codea contra el contrato, en su worktree o sandbox | `in-dev` | Rama con tests |
+| DevOps | Entorno de integración (Compose o preview deploy), tests E2E | `integration` | Entorno arriba y E2E en verde |
+| CISO | Threat model del diseño y revisión del diff | `design-review`, `security-review` | Aprobación o rechazo con hallazgos |
+
+Cada rol tiene un `ROLE.md` con personalidad, responsabilidades, qué puede tocar, qué estado recibe y a cuál pasa la tarea. Si no está escrito explícito, los agentes se pisan o se quedan esperando.
+
+**Estados (borrador):**
+
+| Estado | Dueño | Sale cuando | Si se rechaza |
+| --- | --- | --- | --- |
+| `todo` | Chief of Staff | El issue tiene alcance y está asignado | — |
+| `spec-ready` | Arquitecto | Spec, ADR y contrato escritos | — |
+| `design-review` | CISO | Threat model sin bloqueantes | Vuelve a `spec-ready` |
+| `in-dev` | Developer(s) | Rama con tests en verde | — |
+| `integration` | DevOps | Ramas mergeadas en integración, Compose arriba, E2E y tests de contrato en verde | Vuelve a `in-dev` del dev responsable |
+| `security-review` | CISO | Diff sin hallazgos bloqueantes (semgrep, gitleaks, trivy + revisión) | Vuelve a `in-dev` |
+| `ready-for-human` | Humano | PR abierto con `gh pr create`, CI en verde, resumen de qué revisó cada rol | El humano comenta y vuelve a `in-dev` |
+
+**Estado `blocked`:** una tarea con una `question` sin responder queda detenida; cuando llega la respuesta vuelve al estado en el que estaba y su dueño la retoma.
+
+**Límite de rechazos:** después de N rechazos en la misma compuerta (por defecto 3, configurable por proyecto), la tarea se escala al Chief of Staff con un resumen del conflicto. El Chief of Staff decide si reformular la tarea, partirla o preguntarle al humano.
+
+**Tarea padre y subtareas:** el arquitecto parte cada feature en subtareas por rol o por repo (`FOG-12-back`, `FOG-12-front`). Cada subtarea avanza por su lado hasta terminar `in-dev`; la tarea padre pasa a `integration` cuando todas sus subtareas terminaron, y desde ahí el DevOps integra todo junto. Las compuertas de `integration` en adelante se aplican a la tarea padre.
+
+**Reglas de integración frontend/backend:**
+
+- El contrato lo escribe el arquitecto antes de codear y es la fuente de verdad.
+- Un worktree y una rama por agente; cada dev codea contra el contrato, no contra el código del otro.
+- El CI es el juez, no la opinión del agente: un PR no pasa a `ready-for-human` sin CI en verde.
+
+**Implementación:** en el MVP las transiciones viven en las instrucciones de cada rol y los agentes mueven los estados con el CLI del orquestador. Más adelante, el módulo Workflow las valida y bloquea transiciones inválidas.
+
+## Seguridad
+
+Los agentes corren con permisos amplios y sin aprobación por acción, así que el aislamiento lo da la infraestructura, no los agentes.
+
+- **Un worktree o rama por issue**; nunca trabajo directo en `main`.
+- **Usuario del sistema dedicado** para los agentes dentro del runtime.
+- **Token de GitHub con alcance mínimo:** solo los repos de los proyectos configurados; sin permisos de admin ni de merge a ramas protegidas.
+- **Token de Multica limitado** al workspace de Fogón.
+- **Sin secrets de producción** en los runtimes. Los entornos de integración usan credenciales de prueba.
+- **El servicio de memoria no se expone a internet** (los MCP de memoria evaluados vienen sin autenticación por defecto); si hace falta acceso remoto, detrás de un proxy con autenticación.
+- **Ramas protegidas** en los repos de los proyectos: el merge a `main` lo hace siempre el humano.
+- **Secrets en `.env`**, nunca en `factory.yaml` (que se referencia con `${VAR}`).
+
+## Mapeo del puerto Orchestrator a Multica
+
+La CLI de Multica cubre casi todo el puerto `Orchestrator`; los estados propios de Fogón se guardan como metadata de la tarea, porque Multica tiene estados fijos. Pendiente de validar en la Fase 0.
+
+| Método del puerto | Multica | Nota |
+| --- | --- | --- |
+| `upsertAgent` | `multica agent create --name --runtime-id --description --instructions --model` / `multica agent update` | `--instructions` recibe el contenido del `ROLE.md` |
+| `listRuntimes` | Runtimes que registra el daemon (`multica daemon start`) | El runtime host es la máquina donde corre el daemon |
+| `createIssue` | `multica issue create --title --description --status --priority --assignee --parent` | `--parent` da las subtareas de D20; estado `backlog` asigna sin disparar al agente, `todo` lo dispara |
+| `assignIssue` | `multica issue assign <id> --to <agent>` | Asignar dispara al agente |
+| `setStatus` | `multica issue status <id> <status>` | Estados fijos: backlog, todo, in\_progress, in\_review, done, blocked, cancelled |
+| `comment` | `multica issue comment add <id> --body` | Acá van los mensajes estructurados (D16) |
+| Estado del workflow de Fogón | `multica issue metadata set <id> --key fogon_stage --value <stage>` | Los estados propios (spec-ready, design-review, …) no existen en Multica |
+| PR asociado | Vínculo issue ↔ PR por mención del identificador, o metadata `pr_url` | Lo lee `multica issue pull-requests` |
+| Lectura para el adapter | `--output json` en get, create y list | El adapter del MVP puede envolver la CLI; después, la API REST |
+
+**Propuesta de uso:**
+
+- El estado del workflow de Fogón (`spec-ready`, `design-review`, etc.) vive en la metadata `fogon_stage`; el estado de Multica se usa solo para el ciclo de vida general (todo, in\_progress, in\_review, blocked, done).
+- Un `handoff` se ejecuta como comentario estructurado + cambio de `fogon_stage` + reasignación al agente del rol siguiente, que se dispara al ser asignado.
+- Los estados personalizados de Multica existen, pero no heredan la automatización de los estados nativos; por eso la metadata es más segura.
+
+**Licencia de Multica:** Apache 2.0 más condiciones adicionales sobre servicios hosteados, integración comercial y marca; el self-hosting interno es gratis. Fogón conectándose al Multica que cada usuario hostea está dentro de lo permitido; ofrecer Multica hosteado como parte de Fogón no.
+
+**A validar en la Fase 0:**
+
+- [ ] Que el daemon de Multica respete permisos por agente en Claude Code (el `settings.json` de D17).
+- [ ] Que reasignar una tarea al agente del rol siguiente lo dispare de forma confiable.
+- [ ] Que los agentes puedan leer y escribir `fogon_stage` con `multica issue metadata`.
+- [ ] Que `--instructions` acepte un `ROLE.md` completo sin límite de tamaño problemático.
+
+Fuentes: [README de Multica](https://github.com/multica-ai/multica), [guía de CLI y daemon](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md).
+
+## Riesgos y validaciones pendientes
+
+Tres cosas hay que validar antes de escribir código de verdad; la primera se prueba en una hora.
+
+| Riesgo | Impacto | Validación o mitigación |
+| --- | --- | --- |
+| `claude login` / `codex login` no funcionan o no persisten dentro de un contenedor | Solo afecta al runtime Docker opcional; el runtime por defecto es host | Probar login en el contenedor y que la sesión sobreviva a un reinicio con el volumen montado |
+| La API o CLI de Multica no alcanza para configurar todo desde afuera (crear agentes, asignar runtimes, estados) | Parte de la config habría que hacerla a mano | Mapear cada método del puerto `Orchestrator` contra la API/CLI de Multica antes de implementar |
+| Política de Anthropic sobre uso de suscripciones en herramientas de terceros: cambió varias veces en 2026 | Un producto distribuido podría quedar fuera de los términos | Nunca manejar tokens del usuario: solo ejecutar el CLI oficial que el usuario instaló y logueó; soportar API key como alternativa; consultar a Anthropic antes de cobrar |
+| Licencia de Multica (se presenta como source-available) | Restricciones al distribuir algo que lo use | Ya mitigado por D4 (no se incluye); igual revisar la licencia para el uso vía API |
+| Cambios en la API de Multica | Se rompe el adapter | Versión mínima fijada; `fogon doctor` la verifica |
+| Límites de uso de una sola suscripción con varios agentes en paralelo | Agentes frenados por rate limit | Concurrencia de 1 o 2 en el MVP; roles de revisión en sesiones cortas; repartir roles entre Claude Code y Codex |
+| Memoria que se llena de ruido | Los agentes empeoran con el uso | Aprobación humana obligatoria de cada propuesta |
+
+## Plan de validación, métricas y roadmap
+
+La tesis se da por validada si, después de 2 o 3 semanas de aprendizaje, los agentes con memoria entregan PRs claramente mejores que con la memoria vacía.
+
+**Proyecto de prueba:** algo real pero acotado, con frontend, backend y algo de infraestructura.
+
+**Métricas:**
+
+| Métrica | Qué mide |
+| --- | --- |
+| % de PRs mergeados sin cambios | Calidad final de la entrega |
+| Idas y vueltas por PR | Cuánto interviene el humano |
+| Hallazgos del CISO antes que el humano | Valor de las compuertas |
+| Rechazos en `integration` | Qué tan bien funciona el contrato entre frontend y backend |
+| Consumo de suscripción por feature | Costo y límites de uso |
+| Propuestas de memoria aprobadas vs rechazadas | Calidad del aprendizaje |
+
+**Experimento clave:** correr las mismas features (o features equivalentes) con la memoria por rol vacía y después de 2 o 3 semanas de aprendizaje, y comparar las métricas.
+
+**Roadmap:**
+
+1. **Fase 0, validaciones (horas):** login de CLIs en contenedor (solo para el runtime Docker opcional); mapeo del puerto `Orchestrator` contra la API de Multica. Sale cuando ambas dan verde o hay alternativa definida.
+2. **Fase 1, proceso a mano (1–2 semanas):** `ROLE.md` de los 5 roles, estados y memoria en archivos, cargados en Multica; plantillas de CI en el proyecto de prueba. Sale cuando un feature completo llega a `ready-for-human`.
+3. **Fase 2, MVP de Fogón:** CLI (`init`, `sync`, `doctor`, `login`), estado en SQLite, `MulticaAdapter`, runtime host, app Tauri básica, MCP `fogon-memory` con backend markdown. Sale cuando alguien más lo levanta desde cero con el onboarding documentado.
+4. **Fase 3, medir:** 2 o 3 semanas de uso real con las métricas. Sale con la decisión de seguir o no.
+5. **Fase 4, v2:** servicio Workflow que hace cumplir las compuertas, Graphiti para memoria de proyecto y episodios, más runtimes (host, E2B, Daytona), gateway de chat.
+6. **Fase 5:** interfaz propia, solo si la tesis se validó.
+
+**Fase 1 sin código de Fogón:** prueba el proceso que Fogón va a automatizar, armado a mano con herramientas que ya existen. Si funciona, se programa Fogón en la Fase 2; si no, se ajusta el proceso sin haber escrito código.
+
+| Lo que va a hacer Fogón | Cómo se hace a mano en la Fase 1 |
+| --- | --- |
+| `fogon sync` crea los agentes | Crear los agentes a mano en la interfaz de Multica |
+| Runtime host | Mac mini con Claude Code logueado y el daemon de Multica |
+| Roles en `ROLE.md` | Escribir los `ROLE.md` y pegarlos en las instrucciones de cada agente |
+| Permisos reales (D17) | Configurar a mano el `settings.json` de Claude Code de cada agente |
+| Memoria con MCP `fogon-memory` | Un repo con un `MEMORY.md` por rol; el agente propone cambios por PR y el humano aprueba |
+| Workflow y compuertas | Labels o estados de Multica que los agentes mueven con el CLI de Multica |
+| Mensajes estructurados | Pedir en las instrucciones que comenten con el encabezado YAML |
+
+**Proyecto de prueba:** semanas 1 y 2, el sitio fogon.dev (landing, lista de espera con API y base de datos, devlog público de Fogón, deploy con Docker) como proyecto chico nuevo (frontend, backend e infraestructura, sin riesgo de producción) para calibrar roles, compuertas y memoria. Desde la semana 3, el mismo equipo de agentes construye Fogón (dogfooding): cada PR hecho por agentes es contenido para el devlog y la métrica principal. Le Toca queda como prueba en un producto real después de la Fase 3.
+
+## Preguntas abiertas
+
+- [ ] Nombre: Fogón, con dominio fogon.dev y organización fogondev en GitHub. Dominio y organización ya registrados.
+- [ ] Definir el alcance exacto de fogon.dev para las semanas 1 y 2 de la Fase 1.
+- [ ] ¿El repo de memoria de roles es uno por usuario o uno por workspace?
+- [ ] ¿Qué rol va en Claude Code y cuál en Codex para repartir límites de uso?
+- [ ] Modelo para extracción y embeddings cuando se sume Graphiti: API o modelo local.
+- [ ] ¿El Chief of Staff vive en Multica o en un gateway de chat propio?
+
+## Referencias
+
+- [Multica](https://github.com/multica-ai/multica): orquestador del MVP.
+- [OpenBot](https://github.com/nightly-labs/openbot): referencia de interfaz y multi-agente (licencia no comercial, no reutilizar código).
+- [Rakazo](https://github.com/elie222/rakazo): referencia de interfaz (Apache 2.0).
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent): referencia de memoria y skills que se mejoran solas (MIT).
+- [Basic Memory](https://github.com/basicmachines-co/basic-memory): referencia para la propuesta A de memoria (AGPL).
+- [Mem0 self-hosted](https://mem0.ai/blog/self-host-mem0-docker): propuesta B de memoria.
+- [Graphiti](https://github.com/getzep/graphiti): propuesta C, backend futuro.
+- [Claude Code: legal y compliance](https://code.claude.com/docs/en/legal-and-compliance) y [Agent SDK con plan de Claude](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan): reglas sobre uso de suscripciones.
