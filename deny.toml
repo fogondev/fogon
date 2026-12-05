@@ -11,8 +11,11 @@ ignore = []
 
 [licenses]
 # Permissive licenses compatible with MIT OR Apache-2.0. Anything else needs a decision.
-allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+# ISC (ADR 0002, FOGO-15): ring, rustls-webpki and untrusted, the rustls TLS stack of reqwest.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC"]
 confidence-threshold = 0.9
+# BSD-3-Clause (ADR 0002, FOGO-15): only subtle, pulled in by rustls. A per-crate exception, not a global allow.
+exceptions = [{ allow = ["BSD-3-Clause"], crate = "subtle" }]
 
 [bans]
 multiple-versions = "warn"
