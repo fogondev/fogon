@@ -1,11 +1,11 @@
 # FOGO-19: State in SQLite with migrations
 
-Status: draft, **waiting for the human's decision on ADR 0004** (libraries and the `foldhash` license exception).
-Not ready for design review until ADR 0004 is accepted.
+Status: ready for design review. Every ADR it depends on is accepted.
 Contract: none. No HTTP endpoint is added or changed; `.fogon/contracts/multica.yaml` is unchanged. The interface of
 this feature is the `StateStore` port, specified below.
 ADRs: `.fogon/adr/0001-rust-workspace-stack.md` (accepted), `.fogon/adr/0002-http-client-and-async-runtime.md`
-(accepted, reused: `tokio` as the runtime), `.fogon/adr/0004-sqlite-state-libraries.md` (**proposed**).
+(accepted, reused: `tokio` as the runtime), `.fogon/adr/0004-sqlite-state-libraries.md` (accepted: option A,
+`sea-query` + `sea-query-sqlx` + `sqlx` + `uuid`; `foldhash` Zlib exception done by DevOps in FOGO-20).
 
 ## Problem
 
@@ -18,7 +18,7 @@ a port in `fogon-core` and its SQLite adapter, with versioned migrations. It doe
 - `fogon-core`, context `factory`: the state domain types (below) and one port, `StateStore`, in
   `factory::application`. No I/O, no new dependency.
 - `fogon-sqlite` (existing empty crate): `SqliteStateStore`, implementing `StateStore` with the libraries of ADR 0004
-  (recommended: `sea-query` + `sea-query-sqlx` + `sqlx`, plus `uuid` v7), its migrations and their runner, and the
+  (`sea-query` + `sea-query-sqlx` + `sqlx`, plus `uuid` v7), its migrations and their runner, and the
   function that resolves where the database file lives.
 - Depends only on `fogon-core` among workspace crates (D42).
 
@@ -75,6 +75,13 @@ two workspaces' IDs (which would make `sync` believe an agent exists when it doe
 - A migration is a Rust value in `fogon-sqlite`: a version (1, 2, 3 … with no gaps), a short name
   (`create_state_tables`) and a list of `sea-query` schema statements (`Table::create`, `Index::create`, ...). No
   `.sql` files and no SQL strings, so they render for Postgres later.
+- **Dialect independence (the human's explicit requirement, ADR 0004):** the same migration values must later run
+  unchanged on a cloud Postgres. Therefore migrations and the runner's own statements (`schema_migrations`) use only
+  portable `sea-query` constructs: no `.custom(...)`/raw expressions, no SQLite-only column types or options, no
+  `rowid`, no `AUTOINCREMENT`, no partial indexes, no `IF NOT EXISTS` behavior that the runner relies on for
+  correctness (it decides from `schema_migrations`). Every statement must render with both the SQLite and the
+  Postgres builder (AC16). The migration list is a value, not tied to a connection type, so a future Postgres adapter
+  reuses it. Connection settings (pragmas) are not migrations and live in the SQLite connect options.
 - The runner keeps a table `schema_migrations (version, name, applied_at)` with `version` the primary key, declared
   `BIGINT` (not `INTEGER`, see IDs) and `applied_at` in Unix milliseconds.
 - On open, in this order:
@@ -229,10 +236,13 @@ Each one is checked by a test named in "How it is tested".
 15. AC15: no table in migration 1 uses the `rowid` as a key: for each table, `PRAGMA table_info` shows a declared
     primary key and none is a single column of declared type exactly `INTEGER`; no `AUTOINCREMENT` in
     `sqlite_master` (both checked by a test reading the schema).
-16. AC16: migration 1 also renders for Postgres: a unit test builds every statement of migration 1 with
-    `sea-query`'s Postgres query builder and checks it produces SQL without error. (Compile-time only:
-    `backend-postgres` is a **dev-dependency** feature, or the test is skipped if ADR 0004 picks an option without
-    it. No Postgres server is involved.)
+16. AC16 (dialect independence): a test iterates over **every** migration in the production migration list, plus
+    the runner's `schema_migrations` statements, and builds each statement with `sea-query`'s Postgres builder and
+    with its SQLite builder; every one renders without panic or error, and the Postgres output contains no
+    `AUTOINCREMENT`, no `rowid` and no `PRAGMA`. A new migration is covered automatically because the test reads the
+    list, not a copy. `backend-postgres` is enabled for `sea-query` in `[dev-dependencies]` only (ADR 0004); no
+    Postgres server is involved. Review also checks that no `.sql` file and no SQL string exists in the non-test code
+    of `fogon-sqlite`.
 17. AC17: every test uses its own database file in a temporary directory (`tempfile`), never `~/.fogon/` nor a
     shared path; the test suite passes in parallel under nextest.
 18. AC18: `make check` is green (coverage ≥ 80 %, architecture: `fogon-sqlite` depends only on `fogon-core` among
@@ -278,9 +288,9 @@ Each one is checked by a test named in "How it is tested".
 - **Supply chain:** ADR 0004 (exact tree, ~55 new lock entries for Option A, one Zlib per-crate exception). SQLite C
   sources are compiled in; RustSec advisories for `libsqlite3-sys`/`sqlx` are caught by cargo-deny and Dependabot.
 
-## New production dependencies (D39, pending ADR 0004)
+## New production dependencies (D39, approved in ADR 0004)
 
-Recommended (Option A), in `fogon-sqlite` only:
+Approved by the human; nothing else may be added without a new approval. In `fogon-sqlite` only:
 
 - `sea-query` 1.0.2 (`backend-sqlite`, `derive`): build every query and schema statement without SQL strings,
   in a form that renders for Postgres later (D8).
@@ -308,8 +318,8 @@ Development-only (no approval needed): `tempfile`, `tokio` with `macros`/`rt` fo
 
 ## Delivery
 
-- After ADR 0004 is accepted: an infrastructure sub-issue for DevOps adds exactly
-  `{ allow = ["Zlib"], crate = "foldhash" }` to `[licenses].exceptions` in `deny.toml` (requested through the Chief
-  of Staff), merged to `develop` before the Developer's pull request.
+- FOGO-20 (DevOps): adds exactly `{ allow = ["Zlib"], crate = "foldhash" }` to `[licenses].exceptions` in
+  `deny.toml`, merged to `develop` before the Developer's pull request. The Developer bases the branch on `develop`
+  after that merge.
 - One pull request from the Developer to `develop` with `fogon-core` (types and port) and `fogon-sqlite`. No split:
   one behavior, one crate set.

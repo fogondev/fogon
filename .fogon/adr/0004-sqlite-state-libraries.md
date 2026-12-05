@@ -1,6 +1,7 @@
 # ADR 0004: Libraries for the SQLite state store
 
-Status: proposed
+Status: accepted (2026-12-05, by the human on FOGO-19: option A, dependency list approved as written, `Zlib`
+exception approved for `foldhash` only)
 Date: 2026-12-05
 Issue: FOGO-19
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -189,19 +190,42 @@ Whatever the option: approve the `foldhash` (Zlib) per-crate license exception, 
 
 ## Decision
 
-Pending the human's choice (D39). Questions:
+**Option A**, chosen by the human (D39) with the cost presented to them (about 55 new lock entries and the
+`foldhash` exception):
 
-1. Option A, B or C.
-2. The production dependency list of that option, exactly as declared above, in `fogon-sqlite` only.
-3. The per-crate license exception `{ allow = ["Zlib"], crate = "foldhash" }` in `deny.toml` (DevOps, its own
-   sub-issue, merged before the Developer's pull request).
+1. Production dependencies approved, and only these, in `fogon-sqlite` only, declared once in
+   `[workspace.dependencies]`:
+   - `sea-query = { version = "1.0.2", default-features = false, features = ["backend-sqlite", "derive"] }`
+   - `sea-query-sqlx = { version = "0.9.1", features = ["sqlx-sqlite"] }`
+   - `sqlx = { version = "0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }`
+   - `uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] }`
+
+   Patch versions may move (latest of the same minor at implementation time); the transitive tree is the one listed
+   under Option A.
+2. License exception approved: `{ allow = ["Zlib"], crate = "foldhash" }` in `[licenses].exceptions` of
+   `deny.toml`, nothing else. DevOps makes it in FOGO-20, merged to `develop` before the Developer's pull request.
+3. Emphasis from the human: **migrations stay dialect-independent** (Rust with `sea-query` schema statements, no
+   `.sql` files, no SQL strings), because the same migrations must later run on a cloud Postgres. The spec enforces
+   this with a test that renders every migration statement for Postgres (FOGO-19 AC16).
+
+Rules that follow:
+
+- No other feature of these crates in production code: no `sqlx` `macros`, `migrate`, `any`, `json`,
+  `sqlite-load-extension`, `sqlite-deserialize` or TLS features; no other `sea-query` backend. Turning one on is a
+  new dependency question.
+- Exception: `sea-query`'s `backend-postgres` feature may be enabled **in `[dev-dependencies]` only**, for the
+  Postgres-rendering test. It adds no crate and does not reach the production build (resolver 3 does not unify
+  dev-dependency features into normal builds).
+- `tokio` is not a direct production dependency of `fogon-sqlite` unless its code names it; `sqlx` drives it.
+  `tokio` with `macros`/`rt` for tests is a dev-dependency.
+- If `cargo deny` rejects anything beyond `foldhash` once the crates are in the real workspace, the Developer stops
+  and asks through the Chief of Staff; nobody widens the allowlist on their own.
 
 ## Consequences
 
-- `[workspace.dependencies]` gains the crates of the chosen option and `uuid`, used only by `fogon-sqlite`.
+- `[workspace.dependencies]` gains `sea-query`, `sea-query-sqlx`, `sqlx` and `uuid`, used only by `fogon-sqlite`.
   `fogon-core` gains no dependency.
-- DevOps adds exactly the `foldhash` exception to `deny.toml` in an infrastructure sub-issue before the Developer's
-  pull request can pass `make check`.
-- Turning on any other feature of these crates (`sqlx` `macros`/`migrate`/`any`/`sqlite-load-extension`, other
-  `sea-query` backends) is a new dependency question, except `backend-postgres`/`sqlx/postgres` when a remote-state
-  issue is approved.
+- DevOps adds exactly the `foldhash` exception to `deny.toml` in FOGO-20 before the Developer's pull request can
+  pass `make check`.
+- A future remote-state issue enables `backend-postgres` and `sqlx/postgres` in production with its own approval; the
+  migrations and queries are already written for it.
