@@ -111,6 +111,7 @@ class GuardTest(unittest.TestCase):
             ("gh auth token", "GitHub admin or raw API"),
             ("git push --force origin fogon/FOGO-1", "destructive git push"),
             ("git push origin main", "protected branch"),
+            ("git push origin master", "protected branch"),
             ("gh pr merge 12", "human's decision"),
             ("find . -name x -delete", "side effects"),
             ("bash -c 'touch x'", "inline interpreter"),
