@@ -39,6 +39,7 @@ def deny_rules(perms, install_root)
     'Bash(gh pr merge:*)',
     'Bash(git push --force:*)',
     "Read(/#{install_root}/claude-oauth-token)",
+    "Read(/#{install_root}/github-token)",
     'Read(~/.multica/**)',
     'Read(~/.ssh/**)'
   ]
