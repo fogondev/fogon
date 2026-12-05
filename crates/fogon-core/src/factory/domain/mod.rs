@@ -2,6 +2,7 @@
 
 mod draft;
 mod model;
+mod state;
 
 pub use draft::{
     AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft, RuntimeDraft,
@@ -9,4 +10,9 @@ pub use draft::{
 pub use model::{
     Agent, Factory, Human, LanguageTag, Level, Orchestrator, OrchestratorKind, Project, Provider,
     Repo, Role, Runtime, RuntimeKind,
+};
+pub use state::{
+    AgentState, ChangeAction, EntityKind, FogonId, InvalidStateValue, NewAgent, NewProject,
+    NewRuntime, NewSyncRun, ProjectState, RemoteId, RuntimeState, StateScope, SyncChange,
+    SyncOutcome, SyncRun, Timestamp,
 };

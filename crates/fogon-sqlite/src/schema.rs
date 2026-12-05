@@ -1,0 +1,74 @@
+//! Table and column names. The derive turns `Table` into the enum name in `snake_case` and each
+//! variant into its own `snake_case` name.
+
+use sea_query::Iden;
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SchemaMigrations {
+    Table,
+    Version,
+    Name,
+    AppliedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Runtimes {
+    Table,
+    Id,
+    Scope,
+    Name,
+    Kind,
+    RemoteId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Agents {
+    Table,
+    Id,
+    Scope,
+    Name,
+    Role,
+    Provider,
+    RuntimeId,
+    RemoteId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Projects {
+    Table,
+    Id,
+    Scope,
+    Name,
+    HomeRepo,
+    RemoteId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum ProjectMembers {
+    Table,
+    ProjectId,
+    AgentId,
+    Position,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SyncRuns {
+    Table,
+    Id,
+    Scope,
+    StartedAt,
+    FinishedAt,
+    Outcome,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SyncChanges {
+    Table,
+    RunId,
+    Position,
+    Action,
+    Kind,
+    Name,
+    FogonId,
+    RemoteId,
+}
