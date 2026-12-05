@@ -1,6 +1,7 @@
 # FOGO-17: `factory.yaml`: load and validate the configuration
 
-Status: ready for design review. Every ADR it depends on is accepted.
+Status: ready for design review (second round: F1 and N1–N4 of `.fogon/reviews/FOGO-17-design.md` addressed).
+Every ADR it depends on is accepted.
 Contract: none. No HTTP endpoint is added or changed; `.fogon/contracts/multica.yaml` is unchanged. The interface of
 this feature is the file format, specified below and in `factory.example.yaml`.
 ADRs: `.fogon/adr/0001-rust-workspace-stack.md` (accepted), `.fogon/adr/0002-http-client-and-async-runtime.md`
@@ -25,6 +26,8 @@ from, and a user who writes the file by hand needs to be told exactly what is wr
 - `fogon-cli`: global option `--config <PATH>` (default `factory.yaml` in the current directory); `fogon doctor`
   loads the file through `load_factory` and builds the Multica adapter from `orchestrator`. The `MULTICA_*`
   environment variables stop being read directly (see "Decision: no environment fallback").
+- `fogon-multica`: one small addition, a read-only accessor for the validated host and explicit port of the base
+  URL (for the `doctor` destination line). No behavior change.
 - `factory.example.yaml` at the repository root, documented with comments.
 - `README.md`: one short section on `factory.yaml` and `fogon doctor --config`.
 
@@ -112,9 +115,13 @@ Top level, all keys in lowercase; unknown keys at any level are rejected.
 
 ### Environment variable substitution
 
-- Syntax `${NAME}`, `NAME` matching `[A-Z_][A-Z0-9_]*`. Allowed **only** in `orchestrator.url` and
-  `orchestrator.workspace` (whole value or part of it, e.g. `https://${MULTICA_HOST}/multica`) and in
-  `orchestrator.token` (where it is mandatory and must be the whole value). `$${` produces a literal `${`.
+- Syntax `${NAME}`. Allowed **only** in `orchestrator.url` and `orchestrator.workspace` (whole value or part of
+  it, e.g. `https://${MULTICA_HOST}/multica`) and in `orchestrator.token` (where it is mandatory and must be the
+  whole value). `$${` produces a literal `${`.
+- **Namespace (design review F1):** `NAME` must match `^(MULTICA|FOGON)_[A-Z0-9_]+$`. Any other name
+  (`${GITHUB_TOKEN}`, `${HOME}`, `${CLAUDE_CODE_OAUTH_TOKEN}`) is a `ConfigIssue` naming the field and the variable
+  (names are not secret), and that variable is **never read**: the namespace check runs before any
+  `Environment::var` call. A file can therefore only ever pull `MULTICA_*`/`FOGON_*` values into a request.
 - `${` anywhere else in the file is an error naming the field: values elsewhere are names and text that the core
   may echo in its own errors, and an environment value must never be echoed.
 - A variable that is unset or empty (after trimming) is an error that names the variable and the field, never a
@@ -152,13 +159,30 @@ Names are the Developer's choice; the shape is not.
 ### Adapter (`fogon-yaml`)
 
 - `YamlFactoryFile::new(path)` implements `FactorySource`.
-- Reads at most 1 MiB + 1 byte; larger → `TooLarge`. Missing file → `NotFound`. Not UTF-8 → `Malformed`.
+- The path must resolve (symlinks followed) to a regular file; a directory, FIFO, device or socket →
+  `Unreadable("not a regular file")`. Missing file → `NotFound`.
+- Reads at most 1 MiB + 1 byte; larger → `TooLarge`.
+- **UTF-8 (design review N3):** the capped bytes are decoded with `std::str::from_utf8` and the resulting `&str` is
+  given to the library's string entry point. The library's reader/encoding-detection API is not used, so a
+  UTF-16 file (with or without BOM) or any other non-UTF-8 input is `Malformed`, never transcoded.
 - Parser settings (`serde-saphyr` options and budget, set explicitly in code rather than relying on defaults): a
   single document (a second `---` document is an error), duplicate keys are an error, alias expansion and nesting
   depth are bounded (a "billion laughs" file fails fast, it never hangs or exhausts memory). YAML tags (`!foo`)
   are rejected or ignored, never used to build types.
-- Messages are the library's message plus location. No source snippet is rendered (the library's
-  `annotate-snippets` rendering is not used): the message is one line.
+- **No file values in parser messages (design review N1):** the adapter maps each library error to its own
+  one-line message built from: line and column, the field path when known, the kind of problem (syntax error,
+  unknown field, missing field, wrong type, duplicate key, limit exceeded, more than one document) and, for unknown
+  fields and missing fields, the **key name**; for wrong types, the **expected** type only. It never includes a
+  scalar value from the file and never forwards the library's `Display` text verbatim (serde messages such as
+  `invalid type: string "…"` contain the value). No source snippet is rendered (the library's
+  `annotate-snippets` rendering is not used).
+
+### Quoting file text in messages (design review N2)
+
+Every message, from the adapter or the core, that quotes text taken from the file (a name, a key, a role, a
+provider, a reference) goes through one helper in `fogon-core` (`shared`): control characters (including ESC,
+CR, LF, TAB and the C1 range) are escaped Rust-`{:?}`-style, and the quoted text is truncated to 64 characters with
+`…`. Nothing from the file reaches the terminal unescaped, and a message is always exactly one line.
 
 ### CLI (`fogon-cli`)
 
@@ -172,7 +196,15 @@ Names are the Developer's choice; the shape is not.
   3. Builds `MulticaOrchestrator::new(url, token.expose(), workspace)`. Its `ConfigError` is mapped as in FOGO-15
      but naming the field instead of the variable: `error: factory.yaml: orchestrator.url is invalid: <problem>`;
      values are never echoed.
-  4. Runs `run_doctor` and prints the report exactly as today (`ok   ...` / `FAIL ...`, exit 0 or 1).
+  4. **Shows the destination (design review F1):** before any request, prints on stdout one line
+     `orchestrator: <host>[:<port>] (from <config path>)`, where host and port come from the validated URL
+     (`fogon-multica` exposes them; the port only when explicit). Never the scheme, path, user info or
+     anything else of the URL. The host is already validated by the URL parser, and is printed through the N2 quoting
+     helper anyway.
+  5. Runs `run_doctor` and prints the report as today (`ok   ...` / `FAIL ...`, exit 0 or 1).
+
+  The host goes on its own line, printed by the CLI, instead of inside the check name: `run_doctor` and the
+  `Orchestrator` port stay unchanged, and the line appears even if a later check is added before the connection.
 - The `doctor --help` text says the configuration comes from `factory.yaml` (`--config`) and stops listing the
   `MULTICA_*` variables.
 
@@ -180,10 +212,14 @@ Examples:
 
 ```text
 $ fogon doctor --config ./factory.yaml
+orchestrator: multica.example.com (from ./factory.yaml)
 ok   orchestrator connection: version 0.11.1
 
 $ fogon doctor
-error: factory.yaml:12:5: unknown field `runtme`, expected one of `name`, `role`, `provider`, `runtime`, ...
+error: factory.yaml:12:5: agents[0]: unknown field "runtme"
+
+$ fogon doctor
+error: factory.yaml: orchestrator.token: variable GITHUB_TOKEN is outside the allowed namespace (MULTICA_*, FOGON_*)
 
 $ fogon doctor
 error: factory.yaml: agents[1].runtime: unknown runtime 'remote' (declared runtimes: local)
@@ -224,13 +260,16 @@ Each one is checked by a test named in "How it is tested".
 8. AC8: An unset or empty variable fails with a message naming the variable and the field; with two missing
    variables both are named. A literal (non-`${...}`) `orchestrator.token` fails with a message that does not
    contain the literal. `${...}` outside the three orchestrator fields fails naming the field. `$${X}` yields the
-   literal `${X}`.
+   literal `${X}`. A variable outside `MULTICA_*`/`FOGON_*` (`${GITHUB_TOKEN}` in `token`, `${HOME}` inside
+   `url`, `${CLAUDE_CODE_OAUTH_TOKEN}` in `workspace`) fails naming the field and the variable, and the test's
+   `Environment` fake records that it was never asked for that name (F1).
 9. AC9: The token value never appears in stdout, stderr, any error `Display`/`Debug`, nor the `Debug` of
    `Factory`, `Secret` or the orchestrator part, in any test of AC1–AC12 (each test uses a distinctive token value
-   and asserts its absence).
-10. AC10: A missing file, a file over 1 MiB, a non-UTF-8 file, a file with two documents, a file with a duplicate
-    key, and a "billion laughs" alias file each fail with their own message, in bounded time (the alias test
-    finishes in under 2 s).
+   and asserts its absence). The same holds for AC13–AC18.
+10. AC10: A missing file, a directory given as `--config`, a file over 1 MiB, a non-UTF-8 file (Latin-1 bytes,
+    and a UTF-16 LE file with BOM whose content would be valid YAML), a file with two documents, a file with a
+    duplicate key, and a "billion laughs" alias file each fail with their own message, in bounded time (the alias
+    test finishes in under 2 s).
 11. AC11: `fogon doctor --config <path>` with a valid file runs the orchestrator check against a simulated Multica
     as in FOGO-15 (AC1, AC3 of FOGO-15 still pass with the configuration coming from the file); without
     `--config` it reads `./factory.yaml` from the current directory; with an invalid file it exits 1, prints the
@@ -246,6 +285,15 @@ Each one is checked by a test named in "How it is tested".
     `deserialize` feature, in `fogon-yaml` only (ADR 0003). `serde` (ADR 0002) is reused in `fogon-yaml`.
     `cargo deny check` passes with only the `encoding_rs` exception of FOGO-18 added. Checked in review and with
     `cargo tree`.
+16. AC16 (F1): `fogon doctor` with a valid file prints `orchestrator: <host> (from <path>)` on stdout before the
+    check line, and `<host>:<port>` when the URL has an explicit port; the line contains no path, query or token.
+17. AC17 (N1): parser errors never contain file values. With `token: 123456789012`, `token: [distinctive-a]`,
+    `workspace: {k: distinctive-b}`, and a whole file consisting of one distinctive scalar (a stand-in for a
+    config path symlinked to a key file), `fogon doctor` exits 1 and the distinctive text appears in neither
+    stdout nor stderr.
+18. AC18 (N2): an agent name and an unknown key containing `\x1b[31m` and a newline produce one-line messages in
+    which the escape and the newline appear escaped (no raw control character in stderr); a 200-character name
+    is quoted truncated to 64 characters.
 
 ## Data model
 
@@ -264,28 +312,41 @@ No persistence. In memory:
 | Situation | Where | Result |
 | --- | --- | --- |
 | File missing | adapter | `NotFound`, hint about `--config` and the example, exit 1 |
-| Unreadable (permissions, is a directory) | adapter | `Unreadable`, exit 1 |
+| Unreadable (permissions), or not a regular file after following symlinks | adapter | `Unreadable`, exit 1 |
 | > 1 MiB | adapter | `TooLarge`, exit 1 |
 | Not UTF-8, bad YAML, two documents, duplicate key, alias/depth limit | adapter | `Malformed` with line/column when known, exit 1 |
 | Unknown field, missing field, wrong type | adapter | `Malformed` naming the field, exit 1 |
 | Domain rule or broken reference | core | `Invalid` with every issue and its path, exit 1 |
-| Variable unset/empty, literal token, misplaced or malformed `${...}` | core | `Invalid`, names the variable/field, never the value, exit 1 |
+| Variable unset/empty, outside `MULTICA_*`/`FOGON_*` (not read), literal token, misplaced or malformed `${...}` | core | `Invalid`, names the variable/field, never the value, exit 1 |
 | Invalid URL or header-unsafe token/workspace | `fogon-multica` via CLI | `error: <file>: orchestrator.<field> is invalid: ...`, exit 1 |
 | Orchestrator check fails | as FOGO-15 | `FAIL orchestrator connection: ...`, exit 1 |
 
 ## Security
 
-- **Inputs:** `factory.yaml` (written by the local user, but treated as untrusted text: it may come from a cloned
-  home repo in later phases): size-capped, single document, bounded alias expansion and depth, duplicate keys and
-  unknown fields rejected, parsed only into fixed types (no YAML tags to types). Environment variables (trusted,
-  set by the local user).
+- **Inputs:** `factory.yaml`, treated as untrusted **text** (it may be any file in the current directory, or come
+  from a cloned home repo in later phases): size-capped, regular files only, strict UTF-8, single document, bounded
+  alias expansion and depth, duplicate keys and unknown fields rejected, parsed only into fixed types (no YAML tags
+  to types), no file value in parser messages (N1), file text escaped and truncated when quoted (N2).
+  Environment variables: trusted values, but **selected** by the file, hence the namespace below.
+- **Trust statement (F1):** the file decides **where the Multica token is sent** (`orchestrator.url`). In this
+  feature `factory.yaml` is therefore trusted local configuration *for its destination*: running `fogon doctor`
+  in a directory whose `factory.yaml` you did not write sends your `MULTICA_*`/`FOGON_*` values to the host that
+  file names. Mitigations here: (1) the variable namespace limits what a foreign file can pull into a request to
+  `MULTICA_*`/`FOGON_*`, so `GITHUB_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, cloud keys, etc. are never read; (2)
+  `doctor` prints the destination host before contacting it; (3) the FOGO-15 rules (https, no redirects, no user
+  info) still hold. **Constraint on later specs:** the home-repo flow (D28, `init`/`sync`) must not let a cloned
+  `factory.yaml` choose the orchestrator URL silently: it needs the user's explicit confirmation or the URL comes
+  from machine-level config (`~/.fogon/`). That design is left to that spec.
 - **Trust boundary:** the file system → `fogon-yaml`; the parsed draft → core validation. Nothing from the file is
   executed or used as a path in this feature (`repos[].url` is stored, not fetched).
 - **Secrets:** the Multica token (full access to the account, D32). It cannot be written literally in the file
-  (rejected), it comes only from the environment through `${NAME}`, it lives in a `Secret` with redacted `Debug`,
-  and substitution happens after parsing, so no parser or validation message can contain it. Only
-  `orchestrator.url/token/workspace` accept substitution, so no other environment value can be echoed either.
-  Missing-variable errors name the variable, never a value.
+  (rejected), it comes only from the environment through `${MULTICA_*}`/`${FOGON_*}`, it lives in a `Secret` with
+  redacted `Debug`, and substitution happens after parsing, so no parser or validation message can contain it.
+  Only `orchestrator.url/token/workspace` accept substitution, so no other environment value can be echoed either.
+  Missing-variable and namespace errors name the variable, never a value.
+- **Data stored now, used later (N4):** `repos[].url` will be passed to `git` by `sync`/`init`; that spec must
+  restrict schemes (no `ext::`, `file://`, local paths) and forbid a leading `-`. `personality` will reach agent
+  prompts; the spec that uses it must treat it as untrusted prompt content. Nothing to do in FOGO-17.
 - **Not logged:** nothing is logged in this feature.
 - **Supply chain:** `serde-saphyr` and its tree (ADR 0003: 11 new crates, pure Rust parser), checked by cargo-deny;
   one per-crate license exception (`encoding_rs`, `BSD-3-Clause`) approved by the human, added in FOGO-18.
@@ -307,15 +368,18 @@ Development-only (no approval needed): `tempfile` or equivalent for test files, 
 
 - **Unit (`fogon-core`):** `load_factory` through the ports with a fake `FactorySource` returning drafts and a fake
   `Environment` (map): AC1 (via a draft equal to the example), AC5, AC6, AC7, AC8, AC9 (token absent from every
-  `Display`/`Debug`); table tests for `${...}` parsing and `LanguageTag`; `Secret` `Debug`.
+  `Display`/`Debug`); the AC8 namespace cases use an `Environment` fake that records every name it is asked for;
+  table tests for `${...}` parsing, `LanguageTag` and the quoting helper (AC18 unit cases); `Secret` `Debug`.
 - **Adapter contract tests (`fogon-yaml/tests/`):** real files written to a temp dir: AC1 (loads
   `factory.example.yaml` from the repository root through `YamlFactoryFile` + core `load_factory`), AC2, AC3,
-  AC4, AC10.
+  AC4, AC10, AC17 (distinctive values absent from every `FactorySourceError` `Display`), AC18 (unknown key with
+  control characters).
 - **CLI as a user runs it (`fogon-cli/tests/`):** the `fogon` binary with an explicit environment (the
   `MULTICA_*` variables cleared first unless the test sets them), a temp `factory.yaml` and a simulated Multica on
-  `127.0.0.1` as in FOGO-15: AC11, AC12, AC13, plus one malformed-file and one invalid-file case checking stderr
-  and exit code; every case asserts the token is absent from stdout and stderr (AC9). The existing FOGO-15 CLI
-  tests are migrated from environment variables to a config file.
+  `127.0.0.1` as in FOGO-15: AC11, AC12, AC13, AC16, AC17, AC18 (no raw control byte in stderr), plus one
+  malformed-file and one invalid-file case checking stderr and exit code; every case asserts the token is absent
+  from stdout and stderr (AC9). The existing FOGO-15 CLI tests are migrated from environment variables to a
+  config file and expect the new `orchestrator: ...` line.
 - **E2E against a real Multica:** none in CI. The human may run `fogon doctor` with their own `factory.yaml`.
 - **CI:** `make check` (AC14). AC15 in review.
 
