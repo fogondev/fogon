@@ -1,0 +1,25 @@
+# cargo-deny: supply-chain policy for every dependency of the workspace.
+# https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisories fail the build; yanked crates too.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licenses compatible with MIT OR Apache-2.0. Anything else needs a decision.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

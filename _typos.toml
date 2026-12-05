@@ -1,0 +1,3 @@
+[files]
+# Spanish documents: typos only knows English.
+extend-exclude = ["docs/DESIGN.md", "KICKOFF_PROMPT.md", ".atl/", "target/"]

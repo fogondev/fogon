@@ -1,0 +1,55 @@
+"""Tests for check_architecture.violations with small fake workspaces.
+
+Run: python3 -m unittest discover -s scripts
+"""
+import unittest
+
+from check_architecture import violations
+
+
+def workspace(**crates):
+    """crates: name -> list of (dependency, kind) pairs; kind None is a normal dependency."""
+    packages = [
+        {"id": name, "name": name, "dependencies": [{"name": d, "kind": k} for d, k in deps]}
+        for name, deps in crates.items()
+    ]
+    return {"packages": packages, "workspace_members": list(crates)}
+
+
+class ViolationsTest(unittest.TestCase):
+    def test_the_intended_layout_passes(self):
+        ws = workspace(**{
+            "fogon-core": [("async-trait", None), ("thiserror", None), ("tokio", "dev")],
+            "fogon-multica": [("fogon-core", None), ("reqwest", None)],
+            "fogon-cli": [("fogon-core", None), ("fogon-multica", None), ("clap", None)],
+        })
+        self.assertEqual(violations(ws), [])
+
+    def test_core_cannot_use_infrastructure_libraries(self):
+        ws = workspace(**{"fogon-core": [("sqlx", None)]})
+        self.assertEqual(len(violations(ws)), 1)
+        self.assertIn("the core cannot depend on sqlx", violations(ws)[0])
+
+    def test_core_cannot_depend_on_an_adapter(self):
+        ws = workspace(**{"fogon-core": [("fogon-multica", None)], "fogon-multica": []})
+        self.assertIn("fogon-core: the core cannot depend on fogon-multica", violations(ws))
+
+    def test_adapters_cannot_depend_on_each_other(self):
+        ws = workspace(**{"fogon-core": [], "fogon-sqlite": [], "fogon-multica": [("fogon-sqlite", None)]})
+        self.assertEqual(violations(ws), ["fogon-multica: an adapter cannot depend on another adapter (fogon-sqlite)"])
+
+    def test_nobody_depends_on_an_entry_point(self):
+        ws = workspace(**{"fogon-core": [], "fogon-cli": [], "fogon-multica": [("fogon-cli", None)]})
+        self.assertEqual(violations(ws), ["fogon-multica: depends on the entry point fogon-cli"])
+
+    def test_workspace_crates_are_named_fogon(self):
+        ws = workspace(**{"fogon-core": [], "helpers": []})
+        self.assertEqual(violations(ws), ["helpers: workspace crates must be named fogon-*"])
+
+    def test_dev_dependencies_are_not_checked(self):
+        ws = workspace(**{"fogon-core": [("sqlx", "dev")]})
+        self.assertEqual(violations(ws), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
