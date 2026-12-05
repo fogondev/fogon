@@ -1,10 +1,11 @@
 # FOGO-17: `factory.yaml`: load and validate the configuration
 
-Status: **waiting for ADR 0003** (`proposed`). Not ready for design review until the human picks the YAML library.
+Status: ready for design review. Every ADR it depends on is accepted.
 Contract: none. No HTTP endpoint is added or changed; `.fogon/contracts/multica.yaml` is unchanged. The interface of
 this feature is the file format, specified below and in `factory.example.yaml`.
 ADRs: `.fogon/adr/0001-rust-workspace-stack.md` (accepted), `.fogon/adr/0002-http-client-and-async-runtime.md`
-(accepted, reused: `serde`), `.fogon/adr/0003-yaml-library.md` (**proposed**).
+(accepted, reused: `serde`), `.fogon/adr/0003-yaml-library.md` (accepted: `serde-saphyr` 2.x, deserialize only;
+`encoding_rs` license exception done by DevOps in FOGO-18).
 
 ## Problem
 
@@ -19,7 +20,8 @@ from, and a user who writes the file by hand needs to be told exactly what is wr
   rules, the `${VAR}` substitution rules, two ports (`FactorySource`, `Environment`) and one use case
   (`load_factory`). No I/O, no new dependency.
 - New adapter crate **`fogon-yaml`** (D42, one crate per technology): implements `FactorySource` by reading a file
-  and parsing YAML with the library chosen in ADR 0003. Depends only on `fogon-core` (+ `serde`, + the YAML crate).
+  and parsing YAML with `serde-saphyr` (ADR 0003). Depends only on `fogon-core` (+ `serde`, `serde-saphyr`,
+  `thiserror`).
 - `fogon-cli`: global option `--config <PATH>` (default `factory.yaml` in the current directory); `fogon doctor`
   loads the file through `load_factory` and builds the Multica adapter from `orchestrator`. The `MULTICA_*`
   environment variables stop being read directly (see "Decision: no environment fallback").
@@ -151,10 +153,12 @@ Names are the Developer's choice; the shape is not.
 
 - `YamlFactoryFile::new(path)` implements `FactorySource`.
 - Reads at most 1 MiB + 1 byte; larger → `TooLarge`. Missing file → `NotFound`. Not UTF-8 → `Malformed`.
-- Parser settings: a single document (a second `---` document is an error), duplicate keys are an error, alias
-  expansion and nesting depth are bounded by the library's limits (a "billion laughs" file fails fast, it never
-  hangs or exhausts memory). YAML tags (`!foo`) are rejected or ignored, never used to build types.
-- Messages are the library's message plus location. No source snippet is rendered: the message is one line.
+- Parser settings (`serde-saphyr` options and budget, set explicitly in code rather than relying on defaults): a
+  single document (a second `---` document is an error), duplicate keys are an error, alias expansion and nesting
+  depth are bounded (a "billion laughs" file fails fast, it never hangs or exhausts memory). YAML tags (`!foo`)
+  are rejected or ignored, never used to build types.
+- Messages are the library's message plus location. No source snippet is rendered (the library's
+  `annotate-snippets` rendering is not used): the message is one line.
 
 ### CLI (`fogon-cli`)
 
@@ -238,8 +242,10 @@ Each one is checked by a test named in "How it is tested".
     `MULTICA_*` variables.
 14. AC14: `make check` is green (coverage ≥ 80 %, architecture: `fogon-yaml` depends only on `fogon-core` among
     workspace crates, `fogon-core` gains no dependency).
-15. AC15: The only new production dependency is the YAML crate accepted in ADR 0003, in `fogon-yaml` only, with the
-    features the ADR states. `serde` (ADR 0002) is reused in `fogon-yaml`. Checked in review and with `cargo tree`.
+15. AC15: The only new production dependency is `serde-saphyr` 2.x with `default-features = false` and only the
+    `deserialize` feature, in `fogon-yaml` only (ADR 0003). `serde` (ADR 0002) is reused in `fogon-yaml`.
+    `cargo deny check` passes with only the `encoding_rs` exception of FOGO-18 added. Checked in review and with
+    `cargo tree`.
 
 ## Data model
 
@@ -281,15 +287,16 @@ No persistence. In memory:
   `orchestrator.url/token/workspace` accept substitution, so no other environment value can be echoed either.
   Missing-variable errors name the variable, never a value.
 - **Not logged:** nothing is logged in this feature.
-- **Supply chain:** the YAML crate of ADR 0003 and its tree, checked by cargo-deny.
+- **Supply chain:** `serde-saphyr` and its tree (ADR 0003: 11 new crates, pure Rust parser), checked by cargo-deny;
+  one per-crate license exception (`encoding_rs`, `BSD-3-Clause`) approved by the human, added in FOGO-18.
 
-## New production dependencies (D39)
+## New production dependencies (D39, approved in ADR 0003)
 
-Pending ADR 0003:
+Approved by the human; nothing else may be added without a new approval:
 
-- The YAML crate chosen by the human (recommended `serde-saphyr` 2.x, `default-features = false`,
-  `features = ["deserialize"]`), in `fogon-yaml` only: parse `factory.yaml` into serde DTOs with line/column errors
-  and limits against hostile files.
+- `serde-saphyr` 2.x, `default-features = false`, `features = ["deserialize"]`, in `fogon-yaml` only: parse
+  `factory.yaml` into serde DTOs with line/column errors and limits against hostile files. No other feature; if
+  cargo-deny rejects anything beyond the `encoding_rs` exception, stop and ask through the Chief of Staff.
 
 Already approved and reused: `serde` with `derive` (ADR 0002) in `fogon-yaml`; `thiserror` in `fogon-core` and
 `fogon-yaml`; `clap` in `fogon-cli`.
@@ -314,8 +321,8 @@ Development-only (no approval needed): `tempfile` or equivalent for test files, 
 
 ## Delivery
 
-- If ADR 0003 ends with Option A: stage 1, a DevOps sub-issue adds exactly
-  `{ allow = ["BSD-3-Clause"], crate = "encoding_rs" }` to `[licenses].exceptions` in `deny.toml`, merged to
-  `develop` before the Developer's pull request. With Option B or C there is no DevOps sub-issue.
+- FOGO-18 (DevOps): adds exactly `{ allow = ["BSD-3-Clause"], crate = "encoding_rs" }` to
+  `[licenses].exceptions` in `deny.toml`, merged to `develop` before the Developer's pull request. The Developer
+  bases the branch on `develop` after that merge.
 - One pull request from the Developer to `develop` with `fogon-core`, the new `fogon-yaml` crate, `fogon-cli`,
   `factory.example.yaml` and the README section. No frontend/backend split: one crate set, one behavior.

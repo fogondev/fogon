@@ -1,6 +1,6 @@
 # ADR 0003: YAML library for `factory.yaml`
 
-Status: proposed
+Status: accepted (2026-12-05, by the human on FOGO-17: "Obviamente la opción que recomiendas, o sea la A")
 Date: 2026-12-05
 Issue: FOGO-17
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -150,12 +150,30 @@ gate as it is, and the spec works unchanged with it (the library is hidden in `f
 
 ## Decision
 
-Pending the human's choice.
+**Option A, `serde-saphyr`**, chosen by the human, with the cost presented to them (11 new crates and the
+`encoding_rs` license exception):
+
+1. Production dependency approved, and only this one: `serde-saphyr` 2.x (2.2.0 or the latest 2.x at
+   implementation time), `default-features = false`, `features = ["deserialize"]`, declared once in
+   `[workspace.dependencies]` and used only by `fogon-yaml`. Its transitive tree is the one listed under Option A
+   (same crates; patch versions may move).
+2. License exception approved: `{ allow = ["BSD-3-Clause"], crate = "encoding_rs" }` in `[licenses].exceptions` of
+   `deny.toml`, nothing else. DevOps makes it in FOGO-18, merged to `develop` before the Developer's pull request.
+
+Rules that follow:
+
+- No other feature of `serde-saphyr` (no `serialize`, `comments`, `include`, `miette`, `figment`, `garde`,
+  `validator`...). Turning one on is a new production dependency question.
+- No 3.x until it is stable and the upgrade comes through Dependabot with green gates.
+- If `cargo deny` rejects any other license once the crate is in the real workspace, the Developer stops and asks
+  through the Chief of Staff; nobody widens the allowlist on their own.
+- `serde` (ADR 0002) is reused in `fogon-yaml` with `derive`; `serde_core` comes in transitively and is not a
+  direct dependency.
 
 ## Consequences
 
-- With any option: `[workspace.dependencies]` gains the chosen crate, used only by the new adapter crate
-  `fogon-yaml`. `fogon-core` gains no dependency.
-- Option A: DevOps adds `{ allow = ["BSD-3-Clause"], crate = "encoding_rs" }` to `[licenses].exceptions` in
-  `deny.toml`, nothing else, in its own sub-issue merged before the Developer's pull request.
-- Option B or C: no quality-gate change.
+- `[workspace.dependencies]` gains `serde-saphyr`, used only by the new adapter crate `fogon-yaml`. `fogon-core`
+  gains no dependency.
+- DevOps adds `{ allow = ["BSD-3-Clause"], crate = "encoding_rs" }` to `[licenses].exceptions` in `deny.toml`,
+  nothing else, in FOGO-18, merged before the Developer's pull request.
+- Switching to Option B later only touches `fogon-yaml` (the library is hidden behind the `FactorySource` port).
