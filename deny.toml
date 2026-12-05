@@ -17,8 +17,11 @@ confidence-threshold = 0.9
 # BSD-3-Clause (ADR 0002, FOGO-15): only subtle, pulled in by rustls. A per-crate exception, not a global allow.
 # CDLA-Permissive-2.0 (human decision D39, FOGO-15): only webpki-root-certs (Mozilla root certificate data, pulled in by
 # rustls-platform-verifier). No other crate may use it without asking the human.
+# BSD-3-Clause (human decision, FOGO-17/FOGO-18, ADR 0003): only encoding_rs (Mozilla), a transitive dependency of
+# serde-saphyr, the YAML library. A per-crate exception, not a global allow.
 exceptions = [
     { allow = ["BSD-3-Clause"], crate = "subtle" },
+    { allow = ["BSD-3-Clause"], crate = "encoding_rs" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
 ]
 
