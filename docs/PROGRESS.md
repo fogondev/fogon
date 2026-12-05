@@ -23,7 +23,7 @@
 - [ ] Write the 5 `ROLE.md` files (chief-of-staff, architect, developer, devops, ciso)
 - [ ] Write the per-role Claude Code `settings.json`
 - [ ] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions)
-- [ ] Define the fogon.dev scope (pages, endpoints, data model, definition of done)
+- [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done): docs/phase1/fogon-dev-scope.md
 - [ ] Create CI templates for the fogon.dev repo (lint, tests, E2E, semgrep, gitleaks)
 - [ ] Load agents into Multica and run the first feature end to end
 - [ ] Exit: one complete feature reaches `ready-for-human`
