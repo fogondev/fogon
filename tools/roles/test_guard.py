@@ -138,6 +138,25 @@ class GuardTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertBlocked("developer", "Bash", {"command": command}, reason)
 
+    def test_git_options_cannot_hide_a_push_or_run_commands(self):
+        cases = [
+            ("git -c x=y push origin master", "protected branch"),
+            ("git -C fogon.dev push origin develop", "protected branch"),
+            ("git -C fogon.dev push --force origin fogon/FOGO-1", "destructive git push"),
+            ("git -c alias.p=push p origin fogon/FOGO-1", "git configuration"),
+            ("git --config-env=core.pager=X log", "git configuration"),
+            ("git config alias.x '!touch y'", "git configuration"),
+            ("git config --global core.hooksPath /tmp/h", "git configuration"),
+        ]
+        for command, reason in cases:
+            with self.subTest(command=command):
+                self.assertBlocked("developer", "Bash", {"command": command}, reason)
+
+    def test_reading_git_configuration_is_allowed(self):
+        self.assertAllowed("developer", "Bash", {"command": "git config --get remote.origin.url"})
+        self.assertAllowed("developer", "Bash", {"command": "git config --list"})
+        self.assertAllowed("developer", "Bash", {"command": "git -C fogon.dev status"})
+
     def test_pushing_a_feature_branch_is_allowed(self):
         self.assertAllowed("developer", "Bash", {"command": "git push -u origin fogon/FOGO-1"})
         self.assertAllowed("developer", "Bash", {"command": "gh pr create --draft --title 'FOGO-1: waitlist'"})

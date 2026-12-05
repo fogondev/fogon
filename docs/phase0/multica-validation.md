@@ -91,7 +91,7 @@ Limits found:
 - Isolation probe (FOGO-12): runs as `fogon`, no global Claude config (no Engram), `sudo` denied, `~/.ssh` and `~/.multica` of `andrewortiz` denied. Gap: `~/developments` of `andrewortiz` is world-readable (`.env` was readable; fixed with `chmod 600`).
 - Boot: LaunchDaemon `/Library/LaunchDaemons/dev.fogon.multica-daemon.plist` (`UserName fogon`, `zsh -lc` so `~/.zshenv` loads the token, `KeepAlive`).
 - Docker: Colima VM owned by `fogon` (2 CPU, 4 GB, 40 GB, `vz` + `virtiofs`), Compose plugin from Homebrew; a container cannot see `andrewortiz`'s home. The LaunchDaemon runs `~/.fogon/bin/fogon-runtime.sh` (Colima, then Multica), from `tools/runtime/`.
-- GitHub: fine-grained token of Andrew's account scoped to `fogondev`, in `~/.fogon/github-token` (0600), exported as `GH_TOKEN`; `gh auth setup-git`; commits as Andrew with his noreply email (D37). Outside `fogondev` it only reaches public repositories, read-only.
+- GitHub: fine-grained token of the bot account `fogondev-agent` (D40; it was Andrew's account until Phase 2) scoped to `fogondev`, in `~/.fogon/github-token` (0600), exported as `GH_TOKEN`; `gh auth setup-git`; commits as Andrew with his noreply email (D37). Outside `fogondev` it only reaches public repositories, read-only.
 - Hardening: `~/developments` of `andrewortiz` set to 700 (probe re-checked: denied); `/etc/sudoers.d/pi-agent` (passwordless root for `andrewortiz`) removed.
 
 ## Manual checks (Andrew)
