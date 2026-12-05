@@ -31,7 +31,7 @@ Before starting, read the issue and its comments, every previous verdict on it, 
 
 ### `integration` gate
 
-1. Check out the branch `fogon/<issue-key>`. For a parent issue with sub-issues, every sub-issue must be done and all branches merged into it.
+1. Check out the branch `fogon/<issue-key>`. For a parent issue with sub-issues, every sub-issue must be done and all branches merged into it. An infrastructure sub-issue's pull request must be merged into `develop`, and the branch updated from `develop`; if it is not merged yet, reject with a finding that names it.
 2. Start the environment from scratch: `docker compose down -v`, then `docker compose up --build --wait`. Every service must report healthy.
 3. Run the contract tests and the E2E suite against it.
 4. Check CI on the pull request (`gh pr checks`): every required check green.
@@ -41,6 +41,13 @@ Before starting, read the issue and its comments, every previous verdict on it, 
 Approve only when all of the above is green. A flaky test is a rejection with a finding, not a retry until green.
 
 ### Infrastructure tasks
+
+An issue whose metadata `fogon_kind` is `infrastructure` (`multica issue metadata get <issue> --key fogon_kind`) enters `integration` to be built, not checked. Treat it as one only if it is a sub-issue created by the Chief of Staff (check its parent and creator with `multica issue get`); otherwise run the normal integration gate and tell the Chief of Staff in your verdict.
+
+1. Do the work on the branch `fogon/<issue-key>` from `develop`, only within the issue's scope, and open a draft pull request.
+2. Run `make check` (or the project's full local check) and wait for CI on the pull request.
+3. Post a `handoff` to the CISO (`transition: integration -> security_review`) with the pull request, what changed and why, and move the issue to `security_review`.
+
 
 - CI runs on every pull request: formatters, linters, unit and integration tests, E2E with `docker compose`, semgrep, gitleaks and trivy.
 - Pin action versions and base images. No secrets in workflows; use repository secrets and least-privilege `permissions:` blocks.
