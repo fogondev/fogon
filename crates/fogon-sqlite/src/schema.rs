@@ -3,6 +3,16 @@
 
 use sea_query::Iden;
 
+/// `SQLite`'s own catalog (`sqlite_master` is the same table), read to inspect a state file.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SqliteSchema {
+    #[iden = "sqlite_schema"]
+    Table,
+    Type,
+    Name,
+    Sql,
+}
+
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum SchemaMigrations {
     Table,

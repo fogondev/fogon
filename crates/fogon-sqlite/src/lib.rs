@@ -2,11 +2,14 @@
 //! with `sea-query` and `sqlx`, applying versioned, dialect-neutral migrations when it opens.
 
 mod db;
+mod inspect;
 mod location;
 mod migrations;
 mod schema;
 mod store;
 
+#[cfg(test)]
+mod hardening_tests;
 #[cfg(test)]
 mod migrations_tests;
 
