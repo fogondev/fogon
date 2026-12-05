@@ -134,6 +134,25 @@ pub enum RuntimeKind {
     Host,
 }
 
+impl RuntimeKind {
+    /// Parses the id used in `factory.yaml`.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+
+    /// The id used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+        }
+    }
+}
+
 /// A place where agents run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Runtime {

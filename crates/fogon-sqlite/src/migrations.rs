@@ -1,0 +1,371 @@
+//! Versioned migrations as `sea-query` values, and the runner that applies them.
+//!
+//! Nothing here is tied to SQLite: a migration is a list of schema statements that render for any
+//! dialect, so a future Postgres adapter reuses the same list. No `.sql` files, no SQL strings.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fogon_core::factory::application::StateError;
+use fogon_core::shared::domain::quote;
+use sea_query::{
+    ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
+    Query, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table, TableCreateStatement,
+};
+use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
+
+use crate::db::{driver_error, exec, fetch, int, text};
+use crate::schema::{
+    Agents, ProjectMembers, Projects, Runtimes, SchemaMigrations, SyncChanges, SyncRuns,
+};
+
+/// One schema statement of a migration.
+pub(crate) enum SchemaStatement {
+    /// `CREATE TABLE`.
+    Table(Box<TableCreateStatement>),
+    /// `CREATE INDEX`.
+    Index(Box<IndexCreateStatement>),
+}
+
+/// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
+pub(crate) fn create_index(statement: IndexCreateStatement) -> SchemaStatement {
+    SchemaStatement::Index(Box::new(statement))
+}
+
+/// Wraps a `CREATE TABLE` (boxed: the statement is much larger than an index one).
+pub(crate) fn create_table(statement: TableCreateStatement) -> SchemaStatement {
+    SchemaStatement::Table(Box::new(statement))
+}
+
+impl SchemaStatement {
+    /// Renders the statement for a dialect.
+    pub(crate) fn render(&self, builder: impl SchemaBuilder) -> String {
+        match self {
+            Self::Table(statement) => statement.to_string(builder),
+            Self::Index(statement) => statement.to_string(builder),
+        }
+    }
+}
+
+/// A numbered, named change of the schema. Once released it is never edited.
+pub(crate) struct Migration {
+    pub(crate) version: i64,
+    pub(crate) name: &'static str,
+    pub(crate) statements: Vec<SchemaStatement>,
+}
+
+fn text_col(name: impl sea_query::IntoIden) -> ColumnDef {
+    let mut column = ColumnDef::new(name);
+    column.text().not_null();
+    column
+}
+
+fn big_col(name: impl sea_query::IntoIden) -> ColumnDef {
+    let mut column = ColumnDef::new(name);
+    column.big_integer().not_null();
+    column
+}
+
+fn unique_name_index(
+    name: &'static str,
+    table: impl sea_query::IntoTableRef,
+    scope: impl sea_query::IntoIden,
+    column: impl sea_query::IntoIden,
+) -> SchemaStatement {
+    create_index(
+        Index::create()
+            .name(name)
+            .table(table)
+            .col(scope)
+            .col(column)
+            .unique()
+            .take(),
+    )
+}
+
+/// The statements that create the runner's own bookkeeping table.
+///
+/// SQLite renders every integer type as `integer`, and a single `integer` primary key would be an
+/// alias of the `rowid`. So the key is `(version, name)` and `version` is unique on its own.
+pub(crate) fn schema_migrations_statements() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .if_not_exists()
+                .table(SchemaMigrations::Table)
+                .col(big_col(SchemaMigrations::Version))
+                .col(text_col(SchemaMigrations::Name))
+                .col(big_col(SchemaMigrations::AppliedAt))
+                .primary_key(
+                    Index::create()
+                        .col(SchemaMigrations::Version)
+                        .col(SchemaMigrations::Name),
+                )
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .if_not_exists()
+                .name("idx_schema_migrations_version")
+                .table(SchemaMigrations::Table)
+                .col(SchemaMigrations::Version)
+                .unique()
+                .take(),
+        ),
+    ]
+}
+
+/// The migrations this build knows, in order, with versions 1, 2, 3 … and no gaps.
+pub(crate) fn migrations() -> Vec<Migration> {
+    vec![create_state_tables()]
+}
+
+fn create_state_tables() -> Migration {
+    let mut statements = runtime_and_agent_tables();
+    statements.extend(project_tables());
+    statements.extend(sync_tables());
+    Migration {
+        version: 1,
+        name: "create_state_tables",
+        statements,
+    }
+}
+
+fn runtime_and_agent_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(Runtimes::Table)
+                .col(text_col(Runtimes::Id).primary_key())
+                .col(text_col(Runtimes::Scope))
+                .col(text_col(Runtimes::Name))
+                .col(text_col(Runtimes::Kind))
+                .col(text_col(Runtimes::RemoteId))
+                .take(),
+        ),
+        unique_name_index(
+            "idx_runtimes_scope_name",
+            Runtimes::Table,
+            Runtimes::Scope,
+            Runtimes::Name,
+        ),
+        create_table(
+            Table::create()
+                .table(Agents::Table)
+                .col(text_col(Agents::Id).primary_key())
+                .col(text_col(Agents::Scope))
+                .col(text_col(Agents::Name))
+                .col(text_col(Agents::Role))
+                .col(text_col(Agents::Provider))
+                .col(text_col(Agents::RuntimeId))
+                .col(text_col(Agents::RemoteId))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_agents_runtime")
+                        .from(Agents::Table, Agents::RuntimeId)
+                        .to(Runtimes::Table, Runtimes::Id)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+        unique_name_index(
+            "idx_agents_scope_name",
+            Agents::Table,
+            Agents::Scope,
+            Agents::Name,
+        ),
+    ]
+}
+
+fn project_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(Projects::Table)
+                .col(text_col(Projects::Id).primary_key())
+                .col(text_col(Projects::Scope))
+                .col(text_col(Projects::Name))
+                .col(text_col(Projects::HomeRepo))
+                .col(text_col(Projects::RemoteId))
+                .take(),
+        ),
+        unique_name_index(
+            "idx_projects_scope_name",
+            Projects::Table,
+            Projects::Scope,
+            Projects::Name,
+        ),
+        create_table(
+            Table::create()
+                .table(ProjectMembers::Table)
+                .col(text_col(ProjectMembers::ProjectId))
+                .col(text_col(ProjectMembers::AgentId))
+                .col(big_col(ProjectMembers::Position))
+                .primary_key(
+                    Index::create()
+                        .col(ProjectMembers::ProjectId)
+                        .col(ProjectMembers::AgentId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_members_project")
+                        .from(ProjectMembers::Table, ProjectMembers::ProjectId)
+                        .to(Projects::Table, Projects::Id)
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_members_agent")
+                        .from(ProjectMembers::Table, ProjectMembers::AgentId)
+                        .to(Agents::Table, Agents::Id)
+                        .on_delete(ForeignKeyAction::Restrict),
+                )
+                .take(),
+        ),
+    ]
+}
+
+fn sync_tables() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(SyncRuns::Table)
+                .col(text_col(SyncRuns::Id).primary_key())
+                .col(text_col(SyncRuns::Scope))
+                .col(big_col(SyncRuns::StartedAt))
+                .col(big_col(SyncRuns::FinishedAt))
+                .col(text_col(SyncRuns::Outcome))
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_sync_runs_scope_started_at")
+                .table(SyncRuns::Table)
+                .col(SyncRuns::Scope)
+                .col(SyncRuns::StartedAt)
+                .take(),
+        ),
+        create_table(
+            Table::create()
+                .table(SyncChanges::Table)
+                .col(text_col(SyncChanges::RunId))
+                .col(big_col(SyncChanges::Position))
+                .col(text_col(SyncChanges::Action))
+                .col(text_col(SyncChanges::Kind))
+                .col(text_col(SyncChanges::Name))
+                .col(ColumnDef::new(SyncChanges::FogonId).text().null())
+                .col(ColumnDef::new(SyncChanges::RemoteId).text().null())
+                .primary_key(
+                    Index::create()
+                        .col(SyncChanges::RunId)
+                        .col(SyncChanges::Position),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_changes_run")
+                        .from(SyncChanges::Table, SyncChanges::RunId)
+                        .to(SyncRuns::Table, SyncRuns::Id)
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .take(),
+        ),
+    ]
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Brings the database to the latest version of `known`.
+///
+/// Fails with `NewerSchema` or `SchemaMismatch` before writing anything but the bookkeeping table.
+/// Each missing migration runs in its own transaction together with its `schema_migrations` row.
+pub(crate) async fn migrate(
+    conn: &mut SqliteConnection,
+    known: &[Migration],
+) -> Result<(), StateError> {
+    for statement in schema_migrations_statements() {
+        let sql = statement.render(SqliteQueryBuilder);
+        sqlx::query(AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| driver_error(&e))?;
+    }
+
+    let mut applied = Vec::new();
+    for row in fetch(conn, &select_applied()).await? {
+        applied.push((int(&row, "version")?, text(&row, "name")?));
+    }
+
+    let supported = known.last().map_or(0, |m| m.version);
+    if let Some((found, _)) = applied.iter().max_by_key(|(version, _)| *version)
+        && *found > supported
+    {
+        return Err(StateError::NewerSchema {
+            found: *found,
+            supported,
+        });
+    }
+    for (index, (version, name)) in applied.iter().enumerate() {
+        let matches = known
+            .get(index)
+            .is_some_and(|m| m.version == *version && m.name == name);
+        if !matches {
+            return Err(StateError::SchemaMismatch { version: *version });
+        }
+    }
+
+    for migration in known.iter().skip(applied.len()) {
+        apply(conn, migration).await?;
+    }
+    Ok(())
+}
+
+async fn apply(conn: &mut SqliteConnection, migration: &Migration) -> Result<(), StateError> {
+    let failed = |e: &sqlx::Error| {
+        StateError::Unavailable(format!(
+            "migration {} failed: {}",
+            migration.version,
+            quote(&e.to_string())
+        ))
+    };
+    let mut tx = conn.begin().await.map_err(|e| failed(&e))?;
+    for statement in &migration.statements {
+        let sql = statement.render(SqliteQueryBuilder);
+        sqlx::query(AssertSqlSafe(sql))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| failed(&e))?;
+    }
+    exec(&mut tx, &record_applied(migration, now_millis())).await?;
+    tx.commit().await.map_err(|e| failed(&e))
+}
+
+/// The query that lists the applied migrations.
+pub(crate) fn select_applied() -> SelectStatement {
+    Query::select()
+        .columns([SchemaMigrations::Version, SchemaMigrations::Name])
+        .from(SchemaMigrations::Table)
+        .order_by(SchemaMigrations::Version, Order::Asc)
+        .take()
+}
+
+/// The statement that records a migration as applied.
+pub(crate) fn record_applied(migration: &Migration, applied_at: i64) -> InsertStatement {
+    Query::insert()
+        .into_table(SchemaMigrations::Table)
+        .columns([
+            SchemaMigrations::Version,
+            SchemaMigrations::Name,
+            SchemaMigrations::AppliedAt,
+        ])
+        .values_panic([
+            migration.version.into(),
+            migration.name.into(),
+            applied_at.into(),
+        ])
+        .take()
+}
