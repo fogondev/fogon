@@ -1,5 +1,34 @@
 # FOGO-21 design review (CISO): harden the SQLite state (S1–S3 of FOGO-19)
 
+## Round 2 (spec at `f6432fb`): approved
+
+**Verdict: approved.** No blocking findings. The first round is kept below for the record.
+
+| Round-1 finding | Resolution in the revised spec | Status |
+| --- | --- | --- |
+| D1 (blocking) | Allow list by type: only `type` exactly `table`/`index` counts as plain, and a `table` row also needs `sql` starting with `CREATE TABLE` (no virtual tables, no `NULL` sql). Any other row fails closed whatever its name. The `sqlite_` exemption applies only to plain rows and ignores case. AC4 plants a live `sqlite_planted` trigger through `writable_schema` and an upper-case `TRIGGER` row. AC5 unit-tests the classifier. | Closed |
+| N1 | The Fogón class is strict: every non-internal object must have a known name, derived from the `Migration` list. `schema_migrations` is read only after the type check, and an unreadable table means Foreign. AC6c–e cover Rails-style files and an empty foreign `schema_migrations`. | Closed |
+| N2 | The inspection must never use `immutable(true)`; the spec gives the reason. | Closed |
+| N3 | `read_only(true)` is required. If it fails on a WAL Fogón file, the Developer stops and asks. | Closed |
+| N4 | The Developer must confirm the `sqlx` 0.9.1 defaults in the PR; AC6's byte-equality checks back this up. | Closed (verify at security_review) |
+
+Checked and accepted:
+
+- **Order 3d before 3e.** A planted `schema_migrations` is read only when it is a plain table, so the read cannot go through a view or trigger.
+- **Index rows.** Index rows are not checked for `sql`. That is safe: when SQLite loads an existing file it requires each row's `type` to match its `sql` statement, so an `index` row cannot hold a trigger, and a mismatch already fails the open as a corrupt schema. Expression indexes, `CHECK` constraints and defaults cannot write, and with `trusted_schema` off they cannot call unsafe functions.
+- **The two calls the Architect left open.** A newer Fogón file that adds a trigger is reported as Tampered, and a foreign file with `schema_migrations(version, name)` and a high version is reported as `NewerSchema`. In both cases nothing is written, so the only problem is the wording of the error. Accepted.
+- **Plain tables named `sqlite_*`.** A crafted file may contain them; they are exempted as internal but carry no code. Accepted.
+
+Non-blocking notes for the implementation, to be checked at `security_review`:
+
+- **R1.** Decoding `sqlite_schema` must fail closed. If `type`, `name` or `sql` does not decode as text (for example a planted BLOB `sql`), the result is `Unavailable` or Foreign. It must never panic or count as plain. The error must not echo the value.
+- **R2.** The AC4 test that plants through `writable_schema` must first prove the trigger is live, as the spec requires. Otherwise a test that silently plants nothing would pass.
+- **R3.** The known-name derivation needs its own unit test: every table and index of migration 1 must be in the set, as the spec's "How it will be tested" says.
+
+---
+
+## Round 1 (spec at `edfa568`): rejected
+
 Gate: `design_review`. Spec: `.fogon/specs/FOGO-21.md` at `edfa568` on `fogon/FOGO-21`. Source findings:
 `.fogon/reviews/FOGO-19-security.md` (S1–S3). Code read: `crates/fogon-sqlite/src/{store,migrations,db}.rs`.
 
