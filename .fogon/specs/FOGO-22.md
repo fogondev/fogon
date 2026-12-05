@@ -1,6 +1,7 @@
 # FOGO-22: `fogon sync`: make Multica match `factory.yaml`
 
-Status: ready for design review. No ADR is needed (see "Decisions taken in this spec"): every choice below is
+Status: ready for design review (revision 2, after the CISO's round 1 `.fogon/reviews/FOGO-22-design.md`: D1 fixed;
+N1–N6 taken, see "Changes in revision 2" at the end). No ADR is needed (see "Decisions taken in this spec"): every choice below is
 reversible and uses only the accepted stack and the production dependencies already approved in ADR 0002 (HTTP,
 `serde`, `serde_json`, `tokio`), ADR 0003 (`serde-saphyr`, in `fogon-yaml` only) and ADR 0004 (SQLite state).
 Contract: `.fogon/contracts/multica.yaml` version **1.1.0** (adds the endpoints sync calls; the two FOGO-15 endpoints
@@ -60,8 +61,11 @@ can read, and applies exactly that plan, like `terraform plan` / `apply`. It is 
   plan the human read, and any drift between plan and apply (someone edited `factory.yaml` or Multica) is refused
   instead of applied blindly. The fingerprint is **not** a security control (a local user can always run apply with
   a fresh plan); it prevents mistakes. It is only meaningful for the same Fogón build.
-- **Deletes need a second, explicit flag.** If the plan contains any delete, `--apply` without `--confirm-deletes`
-  changes nothing and fails with `the plan deletes N entities; review them and add --confirm-deletes`.
+- **Deletes need a second, explicit flag.** If the plan contains any delete (archiving an agent or a project,
+  detaching a repo from a project, removing a registry URL), `--apply` without `--confirm-deletes` changes nothing and
+  fails with `the plan deletes N entities; review them and add --confirm-deletes`.
+- The fingerprint is valid only for the Fogón build that printed it. The CLI says so in `--help` and, on a mismatch,
+  names that cause too: `(a plan from another Fogón version never matches)`.
 - An empty plan prints `No changes. Multica matches factory.yaml.` and a fingerprint; applying it succeeds and
   records nothing.
 
@@ -73,6 +77,12 @@ can read, and applies exactly that plan, like `terraform plan` / `apply`. It is 
   configured `X-Workspace-Slug`, and the scope includes the workspace.
 - Fields sync owns are listed in "Desired state". Fields it does not own are never sent on update, so a human's
   changes to them (model, environment, skills) survive every sync.
+- **Every write targets an ID from this run** (CISO N2): each update, archive, workflow bind and resource call names
+  a remote ID that is present in this run's `snapshot()` (workspace-scoped, read with the configured
+  `X-Workspace-Slug`) or that a create earlier in the same apply returned. A state row whose remote ID is not in the
+  snapshot is never written to: it is planned as a create (decision 4), never as an update or delete. So a row that
+  holds the ID of another workspace's entity (a tampered or copied state file) cannot steer a write there, whatever
+  Multica checks on ID paths.
 - A **create** whose name equals the name of an unmanaged live entity of the same kind (agents and workflows by
   `name`, projects by `title`; exact match after trimming) is a **blocker**: the plan cannot be applied. Message:
   `Multica already has an agent named "Chief of Staff" that Fogón does not manage; adopt it with 'fogon adopt agent
@@ -95,6 +105,13 @@ Multica write endpoint**:
   says which workflow was adopted, or why none was.
 - `fogon adopt workflow <project> <remote-id>`: adopts a workflow explicitly for a tracked project with no tracked
   workflow (for cases the automatic rule above refuses).
+- `fogon adopt runtime <name> <daemon-id>`: records (or **replaces**) the Multica daemon a `factory.yaml` runtime is
+  bound to. `<daemon-id>` must be the `daemon_id` of a live local runtime whose daemon-proposed `name` ends with
+  ` (<machine>)`. It is the only way to accept that a runtime now resolves to another machine (see "Runtimes"). The
+  output prints both sides as `<display name> (daemon <id>)`.
+- Arguments are validated **before any call** (CISO N6): `<remote-id>` and `<daemon-id>` must be canonical UUIDs,
+  `<name>` must be a valid `Name`, a `repo` URL must pass the repo URL rules. An invalid argument fails without
+  reading the state or contacting Multica.
 - `fogon forget <agent|project|workflow|repo> <name-or-url>`: removes the state row only (Multica untouched). Forgetting
   an agent in a tracked project's team fails (`InUse`; forget the project first). Forgetting a project also forgets
   its workflow.
@@ -130,8 +147,11 @@ which sync may update but will not archive while an unmanaged workflow uses them
   and continues from there: applied changes no longer appear.
 - The only window is between a successful remote **create** and its state insert (process killed, state write
   failed). The next plan then sees an unmanaged entity with the desired name and reports the blocker of decision 2,
-  pointing at `fogon adopt`; it never creates a duplicate. Updates are idempotent (re-planned from live values);
-  a delete whose target is already gone (HTTP 404) counts as done and its row is removed.
+  pointing at `fogon adopt`; it never creates a duplicate. Updates are idempotent (re-planned from live values).
+- HTTP 404 (CISO N3): **only** the delete calls of step 6 of "Apply order" (archive an agent, archive a project,
+  detach a project resource) treat a 404 as "already gone": the change counts as done and its row, if any, is removed.
+  Every other call (updates, workflow writes, binds, resource adds, the registry write) that gets a 404 stops apply
+  with `NotFound`, like any failure.
 - A tracked entity that no longer exists in Multica (deleted or archived outside Fogón) is planned as a **create**
   with reason `tracked agent <id> no longer exists in Multica`; applying it replaces the remote ID in the same row.
 
@@ -141,6 +161,7 @@ which sync may update but will not archive while an unmanaged workflow uses them
 | --- | --- | --- |
 | Agent | `POST /api/agents/{id}/archive` | Yes (restore in Multica) |
 | Project | `POST /api/projects/{id}/archive` (never `DELETE`, which would destroy its issues). Its workflow stays bound to the archived project (Multica refuses to delete a workflow in use); both state rows are removed | Yes |
+| Project repo (`github_repo` resource of a managed project) | `DELETE /api/projects/{id}/resources/{resourceId}` ("detach") | Yes (re-attach) |
 | Registry repo | Removed from the workspace registry, only if the row says sync added it | Yes (re-add) |
 | Workflow of a managed project | Not deleted separately; replaced only through update | — |
 | Status | Never deleted | — |
@@ -207,12 +228,21 @@ byte for byte.
 
 **Runtimes.** A `factory.yaml` runtime is a machine. For an agent with runtime `R` and provider `P`, the Multica
 runtime is the **single** live runtime with `runtime_mode == "local"`, `provider == multica_provider(P)`
-(`claude-code` → `claude`, `codex` → `codex`, `gemini` → `gemini`) and whose display name (`custom_name`, else
-`name`) ends with ` (<R.machine>)`. None → blocker `runtime <R> has no <P> runtime on machine <machine> in Multica;
-start the Multica daemon there (multica daemon start)`. More than one → blocker naming the candidate IDs. An offline
-match is a **warning**, not a blocker. The runtime state row (FOGO-19) stores the factory runtime with `remote_id` =
-the matched runtime's `daemon_id`; it is written by apply/adopt when an agent needs it and never causes a remote
-call.
+(`claude-code` → `claude`, `codex` → `codex`, `gemini` → `gemini`) and whose **daemon-proposed `name`** ends with
+` (<R.machine>)`. `custom_name` is a free label a human sets in Multica and is **never** used for matching (CISO N1);
+it is only displayed. None → blocker `runtime <R> has no <P> runtime on machine <machine> in Multica; start the
+Multica daemon there (multica daemon start)`. More than one → blocker naming the candidates (display name and ID,
+quoted). An offline match is a **warning**, not a blocker.
+
+The runtime state row (FOGO-19) stores the factory runtime with `remote_id` = the `daemon_id` it is bound to; it is
+written by apply/adopt the first time an agent needs it and never causes a remote call. **Once a row exists, the
+match must have that `daemon_id`** (CISO N1): a match on another daemon is a blocker
+`runtime <R> now resolves to another machine (daemon <old> → <new>); check it and accept with 'fogon adopt runtime
+<R> <new>'`. This stops an agent, and the custom environment Multica hands to its machine's daemon
+(`CLAUDE_CODE_OAUTH_TOKEN`, D32), from moving to another machine without an explicit step.
+
+A `runtime_id` change in the plan is printed with both sides as `<display name> (daemon <daemon id>)`, never as bare
+UUIDs.
 
 **Workflow** (one per project; the template's steps rendered as `tools/workflow/render.py` does today):
 
@@ -232,12 +262,27 @@ call.
 create with an explicit `key`, `name` = key with `_` → space and the first letter upper-cased (`spec_ready` →
 `Spec ready`, matching today's catalog), category `started`, color `#3b82f6`. Never updated or deleted.
 
-**Project:** `title` = project name; bound to its managed workflow; `github_repo` resources = exactly the project's
-`repos[].url` (adds missing, removes `github_repo` resources not in the list; other resource types untouched).
+**Project:** `title` = project name; bound to its managed workflow; `github_repo` resources = the project's
+`repos[].url`. A missing URL is attached (part of the project's update). A `github_repo` resource whose URL is not in
+the list is **detached as a delete** (CISO D1): its own line in the DELETES section, counted for `--confirm-deletes`,
+applied in step 6. Other resource types are never touched.
 
-**Registry:** the workspace repo registry contains every project repo URL and `memory.repo`. URLs sync adds are
-recorded in the state; only those are ever removed (when no longer desired). URLs already present, or added by
-someone else, are never removed.
+**Repo URL comparison** (resources and registry): two URLs are the same repo when they are equal after this
+normalization, applied to both sides for comparison only: trim surrounding whitespace; lower-case the scheme and the
+host; remove one trailing `/`, then one trailing `.git`. Path case is kept (it matters on some hosts). When the live
+URL matches a desired one, nothing is planned and the live value is kept as written; so `https://github.com/a/b.git`
+attached by hand satisfies `https://github.com/a/b` in `factory.yaml` and is neither detached nor re-added. New
+attachments and registry entries are written exactly as in `factory.yaml`.
+
+**Registry:** the workspace repo registry contains every project repo URL and `memory.repo` (same comparison). URLs
+sync adds are recorded in the state with the time they were added; only those are ever removed, when no longer
+desired, as a delete line `- remove registry repo <url>  (added by fogon sync on <YYYY-MM-DD>)`. URLs already present,
+or added by someone else, are never removed. A URL sync added is removed even if someone else has started to rely on
+it since; the date in the plan line is there so the human can judge that before confirming.
+
+**Registry write keeps unowned entries intact** (CISO N4): the write sends the full list, and every entry that is
+already there is sent back **as the exact JSON object received** (all its fields, including ones this contract does
+not list), in the same order; removed entries are dropped; added ones are appended as `{"url": "<url>"}`.
 
 ## Plan
 
@@ -250,15 +295,19 @@ snapshot of the workspace, and returns a `SyncPlan`:
   `Status`).
 - `blockers`: reasons the plan cannot be applied (collisions, unresolved runtimes, missing `memory.repo`, team without
   exactly one agent per handler role, archiving an agent used by an unmanaged workflow, a tracked workflow bound to
-  other projects too). A plan with blockers prints them and exits 1; `--apply` refuses it.
+  other projects too, a bound runtime that now resolves to another daemon). A plan with blockers prints them and exits 1; `--apply` refuses it.
 - `warnings`: non-blocking facts (offline runtime; new agents need their custom environment set by the human:
   `multica agent env`).
 - `fingerprint` (decision 1).
 
-What is a delete: a managed agent or project no longer in `factory.yaml`; a registry URL sync added that is no longer
-desired; a `github_repo` resource of a managed project no longer listed (shown as an update of the project, field
-`repos`, not as a delete). Archiving a managed agent that an **unmanaged** workflow still uses as a handler is a
-blocker (it would break that workflow silently).
+What is a delete: a managed agent or project no longer in `factory.yaml` (archive); a `github_repo` resource of a
+managed project whose URL is no longer listed (detach); a registry URL sync added that is no longer desired (remove).
+Every delete is its own line in the DELETES section and counts for `--confirm-deletes`. Archiving a managed agent that
+an **unmanaged** workflow still uses as a handler is a blocker (it would break that workflow silently).
+
+Every text that comes from Multica (names, titles, URLs, display names) is printed through the quoting helper of
+FOGO-17 N2 in **every** message: plan lines, blockers, warnings, adopt/forget output and errors (CISO N6), so a hostile
+name cannot put terminal control sequences on stdout or stderr.
 
 Output (stdout; quoted values pass through the `shared` quoting helper of FOGO-17 N2):
 
@@ -273,6 +322,7 @@ Agents
       instructions: 6706 bytes → 6890 bytes
   ~ update chief-of-staff                  owned fields differ
       name: "Chief of Staff" → "chief-of-staff"
+      runtime: "Claude (old-mini)" (daemon 01a1fa16-…) → "Claude (fogon-mac-mini)" (daemon 01a24465-…)
 Workflows
   ~ update fogon                           rendered steps differ
       steps: todo, spec_ready (instructions)
@@ -284,11 +334,13 @@ Registry repos
 
 DELETES (need --confirm-deletes)
   - archive agent dev-old                  no longer in factory.yaml
+  - detach repo https://github.com/fogondev/legacy from project fogon    not in projects[].repos
+  - remove registry repo https://github.com/fogondev/old    (added by fogon sync on 2026-12-01)
 
 Warnings
   ! agent ciso-2 will be created without a custom environment; set it with 'multica agent env'
 
-Plan: 3 to create, 4 to update, 1 to delete.
+Plan: 3 to create, 4 to update, 3 to delete.
 Plan fingerprint: 3f9a0c1d2b4e5f60
 Apply it with: fogon sync --apply 3f9a0c1d2b4e5f60 --confirm-deletes
 ```
@@ -304,9 +356,10 @@ token, header or environment value is ever printed.
 3. Agent creates and updates (runtime rows upserted first).
 4. Workflow creates and updates (need agent remote IDs; a workflow create's agent IDs come from step 3 of the same
    run).
-5. Project creates (with `workflow_id` and resources), updates (title, `POST /workflow` to rebind, resource adds and
-   removes).
-6. Deletes, only with `--confirm-deletes`: project archives, then agent archives, then registry removals.
+5. Project creates (with `workflow_id` and resources), updates (title, `POST /workflow` to rebind, resource
+   attachments). No removal happens here.
+6. Deletes, only with `--confirm-deletes`: resource detachments, then project archives, then agent archives, then
+   registry removals (one registry write). Only these calls treat a 404 as already done (decision 4).
 
 Each numbered item may contain several changes; each change is one or more remote calls followed by its state write.
 At the end a `SyncRun` is recorded with every applied change (action, kind, subject, Fogón ID, remote ID) and outcome
@@ -323,13 +376,17 @@ Names are the Developer's choice; the shape is not.
   handler: Option<Role>, instructions, next_status_key, back_status_key }> }, PackError>`.
 - `OrchestratorSync` (`#[async_trait]`, `Send + Sync`), separate from `Orchestrator` so `doctor`'s fakes do not
   change:
-  - `snapshot() -> LiveWorkspace { workspace_id, statuses: Vec<StatusKey>, registry: Vec<String>, runtimes:
+  - `snapshot() -> LiveWorkspace { workspace_id, statuses: Vec<StatusKey>, registry: Vec<RegistryEntry { url,
+    raw }>, runtimes:
     Vec<LiveRuntime { id, daemon_id, display_name, provider, local, online }>, agents: Vec<LiveAgent { id, name,
     description, instructions, runtime_id }>, workflows: Vec<LiveWorkflow { id, name, description, is_default,
     project_ids, steps }>, projects: Vec<LiveProject { id, title, workflow_id }> }` (non-archived only).
   - `project_repos(project) -> Vec<LiveResource { id, url }>` (`github_repo` resources only), called for managed
     projects.
-  - `create_status`, `set_registry(urls)`, `create_agent`, `update_agent(id, patch of owned fields)`,
+  - `RegistryEntry.raw` is opaque to the core: the adapter keeps the received JSON object there and
+    `set_registry(Vec<RegistryEntry | NewUrl>)` sends kept entries' `raw` back unchanged (N4). The core only reads
+    `url`.
+  - `create_status`, `set_registry(...)`, `create_agent`, `update_agent(id, patch of owned fields)`,
     `archive_agent`, `create_workflow`, `update_workflow`, `create_project`, `update_project_title`,
     `set_project_workflow`, `add_project_repo`, `remove_project_resource`, `archive_project`. Creates return the new
     `RemoteId`.
@@ -340,7 +397,9 @@ Names are the Developer's choice; the shape is not.
   - `workflow(scope, project: &FogonId) -> Option<WorkflowState { id, project, remote_id }>`, `workflows(scope)`,
     `insert_workflow`, `update_workflow` (remote ID), `remove_workflow`. `remove_project` also removes the project's
     workflow row.
-  - `registry_repos(scope) -> Vec<RegistryRepoState { id, url }>`, `insert_registry_repo`, `remove_registry_repo`.
+  - `registry_repos(scope) -> Vec<RegistryRepoState { id, url, added_at: Timestamp }>`, `insert_registry_repo`,
+    `remove_registry_repo`.
+  - `update_runtime` (existing) is how `adopt runtime` replaces a runtime's `daemon_id`.
   - `SyncChange.name: Name` becomes `subject: String` (1–2048 characters, no control characters; agents, projects and
     workflows use the factory name, repos the URL, statuses the key), stored in the existing `name` column.
   - `ChangeAction` gains `Adopted` and `Forgotten`.
@@ -374,7 +433,7 @@ Names are the Developer's choice; the shape is not.
 | --- | --- | --- |
 | `fogon sync [--config P] [--state P]` | Prints `contacting <destination>` then the plan | 0 plan printed (changes or not); 1 blockers or error |
 | `fogon sync --apply <FP> [--confirm-deletes] [--config P] [--state P]` | Recomputes, checks, applies, prints each applied change and a summary | 0 all applied or nothing to do; 1 refused or failed |
-| `fogon adopt <agent\|project\|workflow> <name> <remote-id> [--config P] [--state P]` | Decision 3 | 0 / 1 |
+| `fogon adopt <agent\|project\|workflow\|runtime> <name> <remote-id> [--config P] [--state P]` | Decision 3 (`runtime` takes a daemon ID) | 0 / 1 |
 | `fogon forget <agent\|project\|workflow\|repo> <name-or-url> [--config P] [--state P]` | Decision 3 | 0 / 1 |
 
 Errors go to stderr as `error: <message>`, like `doctor`.
@@ -387,7 +446,7 @@ automatically; FOGO-21's file inspection accepts the new tables because they com
 | Table | Columns | Keys and constraints |
 | --- | --- | --- |
 | `workflows` | `id`, `scope`, `project_id`, `remote_id` | PK `id`; unique (`project_id`); FK `project_id` → `projects.id` (cascade) |
-| `registry_repos` | `id`, `scope`, `url` | PK `id`; unique (`scope`, `url`) |
+| `registry_repos` | `id`, `scope`, `url`, `added_at BIGINT` (Unix ms) | PK `id`; unique (`scope`, `url`) |
 
 `sync_changes.name` keeps its type and holds the `subject`. No other table changes.
 
@@ -419,9 +478,20 @@ normalizes like Multica (trims names, adds `todo`/`done`/`cancelled` steps when 
    by an unmanaged workflow. Each gives its message and no fingerprint can be applied. An offline runtime is a warning.
 7. AC7: plan text: grouped by kind in the documented order, deletes in their own final section, counts line,
    fingerprint and apply command; instructions shown as sizes only; the test asserts the exact text of a plan with one
-   change of each action.
+   change of each action and **one delete of each kind** (agent archive, project archive, repo detach, registry
+   removal with its `added by fogon sync on <date>`), all four under DELETES and counted; a `runtime_id` change is
+   printed with display names and daemon IDs. A Multica name with control characters or ANSI escapes is quoted in
+   plan lines and in blocker messages.
 8. AC8: an unmanaged agent, project, workflow, registry URL and non-`github_repo` resource present in the snapshot
    never appear as an update or delete, whatever `factory.yaml` says.
+24. AC24 (N1): runtime matching uses the daemon-proposed `name`: a runtime of another daemon whose `custom_name` ends
+    with ` (<machine>)` is not a match. With a runtime row bound to daemon `D1`, a snapshot whose only match is on
+    daemon `D2` gives the blocker naming both daemons; after `adopt runtime <R> <D2>` the plan updates the agents'
+    `runtime_id`. `adopt runtime` with a daemon ID of no local runtime on that machine fails without writing.
+25. AC25 (N2): a state row holding a remote ID absent from the snapshot (e.g. the ID of another workspace's agent) is
+    planned as a create; no update, archive or resource call is ever sent to that ID.
+26. AC26 (D1): repo URL comparison: a live `https://GitHub.com/a/b.git/` resource or registry entry satisfies
+    `https://github.com/a/b` (nothing planned); `https://github.com/a/B` does not (path case kept).
 
 **B: Multica adapter (`fogon-multica`, simulated HTTP)**
 
@@ -430,7 +500,9 @@ normalizes like Multica (trims names, adds `todo`/`done`/`cancelled` steps when 
    `/api/workspaces`, `/api/runtimes`, `/api/agents`, `/api/issue-workflows`, `/api/projects`.
 10. AC10: `update_agent` never sends `custom_env`, `custom_args`, `mcp_config`, `model`, `visibility` or any field
     other than `name`, `description`, `instructions`, `runtime_id` (asserted on the raw body).
-11. AC11: `set_registry` sends `PATCH /api/workspaces/{id}` with `repos` only (no other workspace field).
+11. AC11: `set_registry` sends `PATCH /api/workspaces/{id}` with `repos` only (no other workspace field); entries
+    that stay are sent back as the exact JSON objects received, including fields the contract does not list (the
+    simulation returns an entry with an extra field and asserts it comes back unchanged and in order).
 12. AC12: 404 on an ID path maps to `NotFound`; other 4xx on writes to `Rejected` naming method and path template;
     401/403 to `Unauthorized`; 5xx and malformed JSON to `UnexpectedResponse`; none of their messages contain the
     token, the response body, or a non-UUID ID; a non-UUID remote ID is refused before any request.
@@ -443,8 +515,10 @@ normalizes like Multica (trims names, adds `todo`/`done`/`cancelled` steps when 
     workflow and the registry URLs sync added; one `SyncRun` `Succeeded` lists every change in order.
 15. AC15: `--apply` with a wrong fingerprint, or after `factory.yaml` or the simulated Multica changed since the plan,
     changes nothing (simulation receives no write) and exits 1 with the mismatch message.
-16. AC16: a plan with a delete applied without `--confirm-deletes` sends no write and exits 1; with it, the agent is
-    archived (not deleted), the project archived (never `DELETE /api/projects/{id}`), and their rows removed.
+16. AC16: a plan with a delete applied without `--confirm-deletes` sends no write and exits 1. This holds for each
+    kind alone: a plan whose only delete is a **repo detach** from a managed project is refused too. With the flag,
+    the agent is archived (not deleted), the project archived (never `DELETE /api/projects/{id}`), the resource
+    detached in step 6 (after every create and update), and their rows removed.
 17. AC17: failure halfway: the simulation fails the third write; apply exits 1, the state holds exactly the first two
     changes, the run is recorded `Partial` with those two; the next plan contains only the remaining changes and
     applying it completes. A simulated crash after a remote agent create but before its state write makes the next
@@ -452,12 +526,15 @@ normalizes like Multica (trims names, adds `todo`/`done`/`cancelled` steps when 
 18. AC18: adoption of a simulated hand-made brigade (agents named `Chief of Staff`, …; project `fogon` bound to a
     workflow used only by it; a second unmanaged project `fogon.dev` whose workflow uses the same agents): after
     `adopt` of the five agents and the project, Multica received **no write**, the workflow was adopted, and the plan
-    shows only updates (no create, no delete, no blocker). `forget project fogon` removes the project and workflow
-    rows and nothing else; adopting a remote ID already tracked, an archived or unknown ID, or a name not in
-    `factory.yaml` fails without writing.
+    shows only updates (no create, no delete, no blocker). A variant where the adopted project has a hand-attached
+    `github_repo` resource not in `projects[].repos` plans its removal as a delete under DELETES, and `--apply <fp>`
+    without `--confirm-deletes` refuses it. `forget project fogon` removes the project and workflow rows and nothing
+    else; adopting a remote ID already tracked, an archived or unknown ID, or a name not in `factory.yaml` fails
+    without writing; a non-UUID ID or invalid name fails before the state is read or Multica contacted.
 19. AC19: an update to a managed agent leaves its unmanaged fields as they were in the simulation (model, custom env).
-20. AC20: a tracked entity missing from Multica is re-created and its row's remote ID replaced; a delete whose target
-    returns 404 succeeds and removes the row.
+20. AC20: a tracked entity missing from Multica is re-created and its row's remote ID replaced; an archive or detach
+    whose target returns 404 succeeds and removes the row; an **update** that returns 404 stops apply with `NotFound`
+    and the run is `Partial` or `Failed` (N3).
 21. AC21: the token (a recognizable test value) never appears in stdout, stderr, the state file or any error of the
     test suite of sync, adopt and forget, including failure paths.
 22. AC22: migration 2 applies on a FOGO-19 database (version 1 with data) keeping its rows; the new port methods
@@ -497,9 +574,13 @@ normalizes like Multica (trims names, adds `todo`/`done`/`cancelled` steps when 
 - **Blast radius:** sync writes only to entities tracked in the scope; creates never overwrite (collision blocker);
   deletes need two explicit steps and are archives; the registry write preserves every URL it did not add; workflows
   sync renders are the only workflow writes. The brigade's own agents cannot reconfigure the running brigade by
-  editing `roles/` (embedded pack, D46). The brigade must never run `fogon sync --apply` against its own workspace:
-  agents have no Multica admin token in their environment (D32: their account is a workspace member), and the token
-  sync uses is the human's.
+  editing `roles/` (embedded pack, D46).
+- **The brigade running sync on itself** (CISO N5): sync gives an agent no capability it does not already have
+  through the `multica` CLI and the account its daemon uses; whether that account is a workspace admin is a
+  deployment fact, not something this design guarantees. The controls that keep the brigade from running sync are:
+  (1) the guard's per-role command allow list: no role gets `fogon` in its `commands`, and adding it is a change to
+  `roles/`, which needs the human; (2) `orchestrator.token` lives only in the human's `factory.yaml` environment
+  (`${MULTICA_*}` on the human's machine), never in an agent's environment or in a committed file.
 - **Secrets:** the Multica token: only in the `Authorization` header (sensitive), never printed, logged, stored in
   the state, put in an error or in `Debug` (AC21). Agents' `custom_env` and `mcp_config` hold secrets: sync never
   reads them (it does not request reveal endpoints) and never sends them (AC10).
@@ -510,7 +591,11 @@ normalizes like Multica (trims names, adds `todo`/`done`/`cancelled` steps when 
 - **Race on the registry:** the registry write is a read-modify-write of the full list (Multica has no add/remove
   endpoint for it). A URL someone adds between the snapshot and the write is lost. Accepted for the MVP: the write
   happens seconds after the snapshot, the plan names the URLs, and the effect is recoverable (re-add). Noted for the
-  CISO.
+  CISO. Entries that stay are sent back as received, so no field of an unowned entry is lost (N4).
+- **Runtime binding:** an agent's runtime decides which machine runs it and receives its custom environment. Matching
+  ignores the free `custom_name`, and a bound runtime cannot move to another daemon without `fogon adopt runtime`
+  (N1).
+- **Writes only to snapshot IDs** (N2) and **404 as done only for deletes** (N3), decision 2 and 4.
 - **Not logged:** sync logs nothing; output is the plan and the apply report on stdout, errors on stderr.
 - **Supply chain:** no new production dependency.
 
@@ -545,11 +630,24 @@ parent, is the design of all three. The parent moves to integration/done when th
 1. **FOGO-22 A, "sync plan" (stage 1):** `factory.yaml` keys and URL rules, embedded pack (`fogon-yaml`), desired
    state, `OrchestratorSync`/`BrigadePack`/`Clock` ports and the `StateStore` additions with migration 2
    (`fogon-sqlite`, so the workspace compiles), `plan_sync` and the plan text, tested with fakes. AC1–AC8, AC22,
-   AC23. Verifiable alone: core and adapter tests; no command yet.
+   AC23, AC24 (matching and blocker), AC25, AC26. Verifiable alone: core and adapter tests; no command yet.
 2. **FOGO-22 B, "Multica adapter for sync" (stage 2):** `MulticaOrchestrator` implements `OrchestratorSync` against
    the contract. AC9–AC13, AC23. Verifiable alone with the HTTP simulation.
 3. **FOGO-22 C, "apply, adoption and CLI" (stage 3):** `apply_sync`, `adopt`, `forget`, the CLI commands, README and
-   `factory.example.yaml` docs (including the take-over steps of decision 3). AC14–AC21, AC23.
+   `factory.example.yaml` docs (including the take-over steps of decision 3). AC14–AC21, AC23, AC24 (`adopt
+   runtime`).
 
 Why this split: each piece has its own reviewable behavior and tests and merges without the others breaking
 `develop`; the ports land first so B and C code against them, not against each other.
+
+## Changes in revision 2 (CISO design review, round 1)
+
+| Finding | Change |
+| --- | --- |
+| D1 (blocking) | Detaching a `github_repo` resource is a delete: own DELETES line, counted for `--confirm-deletes`, applied in step 6 ("Desired state" → Project, "Plan", "Apply order", decision 5). Repo URL comparison defined ("Repo URL comparison"). AC7, AC16, AC18 extended; AC26 new |
+| N1 | Runtime matching uses the daemon-proposed `name`, never `custom_name`; a bound runtime cannot move to another daemon without `fogon adopt runtime`; runtime changes printed with names and daemons. AC24 |
+| N2 | Rule "every write targets an ID from this run" in decision 2. AC25 |
+| N3 | 404-as-done only for the delete calls of step 6; updates stop with `NotFound` (decision 4). AC20 |
+| N4 | Registry write sends existing entries back as received JSON objects; removal lines show the date sync added the URL (`registry_repos.added_at`). AC11 and contract |
+| N5 | "Brigade running sync on itself" reworded to the real controls (guard allow list, token only in the human's environment) |
+| N6 | Quoting of Multica text in every message; adopt/forget arguments validated before any call; fingerprint valid for the same build only, said in the CLI. AC7, AC18 |

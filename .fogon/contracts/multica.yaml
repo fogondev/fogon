@@ -72,9 +72,11 @@ paths:
       summary: Replace the workspace repository registry.
       description: |
         Requires the owner or admin role in the workspace (403 otherwise). The adapter sends **only** `repos`: the
-        complete new list, computed by sync from the snapshot (every existing URL kept except the ones sync added and
-        no longer wants). Multica trims URLs, drops duplicates and rejects URLs that are not http(s) or ssh git URLs.
-        There is no add/remove endpoint: this is a read-modify-write (race noted in the FOGO-22 spec).
+        complete new list, computed by sync from the snapshot. Every entry that stays is sent back as the **exact
+        JSON object received** from `GET /api/workspaces` (all its fields, listed here or not, in the same order);
+        entries sync removes (only URLs it added) are dropped; entries it adds are appended as `{"url": "<url>"}`.
+        Multica trims URLs, drops duplicates and rejects URLs that are not http(s) or ssh git URLs. There is no
+        add/remove endpoint: this is a read-modify-write (race noted in the FOGO-22 spec).
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
         - $ref: '#/components/parameters/Id'
@@ -89,6 +91,7 @@ paths:
               properties:
                 repos:
                   type: array
+                  description: Kept entries verbatim as received (any fields); added entries are `{url}` only.
                   items:
                     $ref: '#/components/schemas/RegistryRepo'
       responses:
@@ -530,6 +533,9 @@ paths:
     delete:
       operationId: removeProjectResource
       summary: Detach a resource from a project (only `github_repo` resources of managed projects).
+      description: |
+        A delete in sync's terms: planned under DELETES, sent only with `--confirm-deletes`, in the last apply step.
+        A 404 here counts as already detached.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
         - $ref: '#/components/parameters/Id'
@@ -607,8 +613,11 @@ components:
           type: string
         description:
           type: string
-          description: Kept as received when sync rewrites the list; sync never sets it for URLs it adds.
+          description: Sync never sets it for URLs it adds.
       additionalProperties: true
+      description: |
+        Read with every field; when sync rewrites the list it sends each kept entry back as the exact object received,
+        so fields not listed here are preserved.
     IssueStatus:
       type: object
       required: [key]
@@ -633,10 +642,12 @@ components:
           description: The daemon (machine) that registered it; every runtime of one machine shares it.
         name:
           type: string
-          description: Daemon-proposed name, `<Provider label> (<machine>)`, e.g. `Claude (fogon-mac-mini)`.
+          description: |
+            Daemon-proposed name, `<Provider label> (<machine>)`, e.g. `Claude (fogon-mac-mini)`. Sync matches a
+            runtime to a machine on this field only.
         custom_name:
           type: [string, 'null']
-          description: Display override set by a human; when present it is the display name.
+          description: Display override set by a human; shown to the human, never used for matching.
         provider:
           type: string
           description: '`claude`, `codex`, `gemini`, ... (claude-code → claude).'
