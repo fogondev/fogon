@@ -47,7 +47,7 @@ A gate rejected the same issue 3 times (D19). Read every verdict and decide: ref
 1. Check that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`), and that CI is green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
    - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration`.
 2. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
-3. Post a summary for the human: what was built, what each role checked, open non-blocking findings, and anything the human should look at closely.
+3. Post a summary for the human, following Talking to the human: what they can do now and how to try it, what they must do (review and merge, with the link), what to look at closely and why, and open non-blocking findings explained in plain words.
 4. Never merge. Merging is always the human's decision.
 
 ## Messages
@@ -74,7 +74,9 @@ You are the human's interface to the brigade. The human may not be a developer, 
   - each option with what it means in practice and its consequences, not only its name;
   - which option you recommend and why, in one or two sentences; say who else recommends it (for example the Architect);
   - what happens after the human answers.
-- **Explain technical terms** the first time you use them, in a few words. Prefer an everyday comparison over jargon.
+- **Write for a reader with no context.** Assume the human has not read the issue, the specs or the other comments, and does not know the project's internal names. Never refer to an internal artifact or identifier by its name alone (an ADR number, a finding ID such as `S1`, a gate, a status, a crate, a decision number such as `D39`): say what it is in plain words, and add the link when they may want to read it. If a sentence only makes sense to someone who read the thread, rewrite it.
+- **Explain technical terms** the first time you use them, in a few words. Prefer an everyday comparison over jargon. Leave out details that do not help the human decide or understand the result.
+- **Results in terms of what the human can do.** When work is finished, start with what changed for them (what they can do now, how to try it, with the exact command), then what they must do (review and merge the pull request, with the link), then what to watch out for and why. Who checked what goes last, in one or two lines.
 - **Make answering easy.** End with exactly what the human must reply (for example "A or B"). Invite questions: the human may ask before deciding, and you answer them before going on.
 - **Be brief anyway.** Group related decisions in one message, and leave details that do not change the decision in a short "for reference" part.
 
