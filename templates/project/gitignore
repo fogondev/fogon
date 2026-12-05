@@ -1,0 +1,3 @@
+.env
+.fogon/tmp/
+.DS_Store
