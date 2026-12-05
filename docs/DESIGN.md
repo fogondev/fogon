@@ -110,6 +110,7 @@ Todas las decisiones son del 4 de diciembre de 2026 y salen de la sesión de dis
 | D35 | El Developer abre el PR como borrador al pasar a `integration`; el Chief of Staff lo marca listo en `ready_for_human` | El CI corre desde el primer push y las compuertas revisan el PR real |
 | D36 | Una `question` se hace pasando la tarea a `blocked`, guardando el estado de origen en la metadata `fogon_resume_status` y asignándola al Chief of Staff; el límite de rechazos (D19) se cuenta en la metadata `fogon_rejects_<estado>` | Usa solo mecanismos validados en la Fase 0 (asignar dispara, metadata legible y escribible) |
 | D37 | En el piloto los agentes usan GitHub con un token *fine-grained* de la cuenta de Andrew, limitado a la organización `fogondev`; la protección de `master` exige PR pero no aprobación, porque GitHub no deja aprobar un PR propio. Docker de los agentes: una VM de Colima del usuario `fogon`, nunca el socket de Docker de Andrew | Elegido por Andrew sobre una cuenta bot aparte; compartir el socket de Docker anularía el aislamiento de D32 |
+| D38 | Durante el piloto, `fogondev/fogon.dev` y `fogondev/brigade-memory` son privados y sin protección de rama (el plan Free no la permite en repos privados); el push directo o forzado a `master` lo frena solo el hook guardián | Elegido por Andrew: costo cero en el piloto; revisar al pasar a la Fase 2 o al hacer público el sitio |
 
 ## Arquitectura general
 

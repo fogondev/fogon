@@ -76,6 +76,13 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed("devops", "Write", {"file_path": "api/Dockerfile"})
         self.assertBlocked("devops", "Write", {"file_path": "src/app.ts"}, "write not allowed")
 
+    def test_paths_inside_a_checked_out_repo_follow_the_policy(self):
+        os.makedirs(os.path.join(self.workdir, "fogon.dev", ".git"), exist_ok=True)
+        self.assertAllowed("architect", "Write", {"file_path": "fogon.dev/.fogon/specs/FOGO-1.md"})
+        self.assertBlocked("architect", "Write", {"file_path": "fogon.dev/src/app.ts"}, "write not allowed")
+        self.assertBlocked("developer", "Write", {"file_path": "fogon.dev/.fogon/contracts/api.yaml"}, "write denied")
+        self.assertAllowed("developer", "Write", {"file_path": "fogon.dev/src/app.ts"})
+
     def test_writes_outside_the_workspace_are_blocked(self):
         self.assertBlocked("developer", "Write", {"file_path": "../other/file"}, "outside the workspace")
         self.assertBlocked("developer", "Write", {"file_path": "/etc/hosts"}, "outside the workspace")

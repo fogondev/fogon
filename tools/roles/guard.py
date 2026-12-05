@@ -80,11 +80,29 @@ def relative_to_root(path, root):
     return rel
 
 
+def repo_relative(rel, root):
+    """Path relative to the git checkout that contains it, if any.
+
+    Multica checks repositories out into subdirectories of the run workdir
+    (`multica repo checkout`), so `.fogon/specs/x.md` of the project lives at
+    `<repo>/.fogon/specs/x.md` relative to the workdir.
+    """
+    parts = rel.split(os.sep)
+    for i in range(len(parts) - 1, 0, -1):
+        if os.path.exists(os.path.join(root, *parts[:i], ".git")):
+            return os.path.join(*parts[i:])
+    return None
+
+
 def check_write(path, policy, root):
     rel = relative_to_root(path, root)
-    if not matches(rel, policy.get("write", [])):
+    candidates = [rel]
+    in_repo = repo_relative(rel, root)
+    if in_repo:
+        candidates.append(in_repo)
+    if not any(matches(c, policy.get("write", [])) for c in candidates):
         raise Blocked(f"write not allowed: {rel}")
-    if matches(rel, policy.get("deny_write", [])):
+    if any(matches(c, policy.get("deny_write", [])) for c in candidates):
         raise Blocked(f"write denied for this role: {rel}")
 
 
