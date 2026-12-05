@@ -31,7 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: semgrep
-        run: semgrep scan --config auto --error --metrics off
+        # --config auto requires metrics on; an explicit ruleset works with --metrics off
+        run: semgrep scan --config p/default --error --metrics off
 
   trivy:
     runs-on: ubuntu-latest

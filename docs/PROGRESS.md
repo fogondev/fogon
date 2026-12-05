@@ -25,10 +25,11 @@
 - [x] Agent runtime for `fogon`: own Docker (Colima) and GitHub access (D37)
 - [x] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions): `fogondev/brigade-memory`
 - [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done): docs/phase1/fogon-dev-scope.md
-- [~] Create CI templates for the fogon.dev repo: security workflow done (gitleaks, semgrep, trivy); lint, tests and E2E added by DevOps after the stack ADR
+- [x] Create CI templates for the fogon.dev repo: security workflow (gitleaks, semgrep `p/default`, trivy); lint, tests and E2E added by DevOps in FOGO-14
 - [x] Load agents into Multica: 5 agents on the `fogon` runtime (Opus for Architect and CISO, Sonnet for the rest), workflow "Fogón brigade" (`templates/workflow/brigade.json`, `tools/workflow/render.py`), project `fogon.dev` with its repo
-- [ ] Run the first feature end to end
-- [ ] Exit: one complete feature reaches `ready-for-human`
+- [x] Run the first feature end to end: FOGO-14 "Waitlist signup", stack option B (Astro + Fastify, D39), one integration rejection, PR fogondev/fogon.dev#1 with CI green
+- [x] Fix the process gaps found in FOGO-14: CoS resume did not start the asking agent, CoS marked the PR ready with CI pending, DevOps could not write `compose.yaml`, semgrep `--config auto` with `--metrics off` failed
+- [~] Exit: one complete feature reaches `ready-for-human` (FOGO-14 did; waiting for Andrew's review of PR #1)
 
 ## Phase 2: Fogón MVP
 
