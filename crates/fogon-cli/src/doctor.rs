@@ -1,41 +1,56 @@
-//! `fogon doctor`: wires the Multica adapter into the `run_doctor` use case and prints the report.
+//! `fogon doctor`: loads `factory.yaml`, wires the Multica adapter into the `run_doctor` use case
+//! and prints the report.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
-use fogon_core::factory::application::{CheckStatus, DoctorReport, run_doctor};
+use fogon_core::factory::application::{
+    CheckStatus, DoctorReport, Environment, LoadFactoryError, load_factory, run_doctor,
+};
 use fogon_multica::{ConfigError, MulticaOrchestrator};
+use fogon_yaml::YamlFactoryFile;
 
 use crate::say;
-use crate::settings::{self, Settings};
 
-/// Runs the command with the given streams and environment; returns the exit code.
+/// Runs the command with the given streams; returns the exit code.
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
-    env: impl Fn(&str) -> Option<String>,
+    config: &Path,
+    env: &dyn Environment,
 ) -> ExitCode {
-    let settings = match Settings::from_env(env) {
-        Ok(settings) => settings,
-        Err(missing) => {
-            say(
-                err,
-                &format!(
-                    "error: missing environment variables: {}",
-                    missing.join(", ")
-                ),
-            );
+    let file = config.display().to_string();
+    let factory = match load_factory(&YamlFactoryFile::new(config), env) {
+        Ok(factory) => factory,
+        Err(LoadFactoryError::Source(error)) => {
+            say(err, &format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+        Err(LoadFactoryError::Invalid(issues)) => {
+            for issue in issues {
+                say(err, &format!("error: {file}: {issue}"));
+            }
             return ExitCode::FAILURE;
         }
     };
-    let orchestrator =
-        match MulticaOrchestrator::new(&settings.url, &settings.token, &settings.workspace) {
-            Ok(orchestrator) => orchestrator,
-            Err(error) => {
-                say(err, &format!("error: {}", describe(&error)));
-                return ExitCode::FAILURE;
-            }
-        };
+    let settings = factory.orchestrator();
+    let orchestrator = match MulticaOrchestrator::new(
+        settings.url(),
+        settings.token().expose(),
+        settings.workspace(),
+    ) {
+        Ok(orchestrator) => orchestrator,
+        Err(error) => {
+            say(err, &format!("error: {file}: {}", describe(&error)));
+            return ExitCode::FAILURE;
+        }
+    };
+    // The file chooses where the token goes: show the destination before any request.
+    say(
+        out,
+        &format!("orchestrator: {} (from {file})", orchestrator.destination()),
+    );
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -52,18 +67,12 @@ pub(crate) fn run(
     }
 }
 
-/// Maps an adapter error to a message that names the variable and never shows its value.
+/// Maps an adapter error to a message that names the field and never shows its value.
 fn describe(error: &ConfigError) -> String {
     match error {
-        ConfigError::InvalidUrl(problem) => format!("{} is invalid: {problem}", settings::URL),
-        ConfigError::InvalidToken => format!(
-            "{} is invalid: it is empty or contains characters that cannot be sent in an HTTP header",
-            settings::TOKEN
-        ),
-        ConfigError::InvalidWorkspace => format!(
-            "{} is invalid: it is empty or contains characters that cannot be sent in an HTTP header",
-            settings::WORKSPACE
-        ),
+        ConfigError::InvalidUrl(problem) => format!("orchestrator.url is invalid: {problem}"),
+        ConfigError::InvalidToken => "orchestrator.token is invalid: it is empty or contains characters that cannot be sent in an HTTP header".to_owned(),
+        ConfigError::InvalidWorkspace => "orchestrator.workspace is invalid: it is empty or contains characters that cannot be sent in an HTTP header".to_owned(),
     }
 }
 

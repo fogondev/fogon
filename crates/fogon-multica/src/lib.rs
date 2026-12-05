@@ -65,6 +65,24 @@ impl fmt::Debug for MulticaOrchestrator {
     }
 }
 
+impl MulticaOrchestrator {
+    /// The host the adapter talks to, with the port only when the URL has an explicit one
+    /// (`multica.example.com` or `localhost:8080`). Nothing else of the URL: no scheme, path or
+    /// user info.
+    #[must_use]
+    pub fn destination(&self) -> String {
+        // The base URL was validated when the adapter was built, so it always parses.
+        let Ok(url) = reqwest::Url::parse(&self.base_url) else {
+            return String::new();
+        };
+        let host = url.host_str().unwrap_or_default();
+        match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct AppConfig {
     server_version: Option<String>,

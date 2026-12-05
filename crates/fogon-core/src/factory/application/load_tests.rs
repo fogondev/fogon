@@ -1,0 +1,581 @@
+//! `load_factory` through its ports, with fakes.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use super::*;
+use crate::factory::domain::{
+    AgentDraft, Factory, FactoryDraft, HumanDraft, Level, OrchestratorDraft, OrchestratorKind,
+    ProjectDraft, Provider, RepoDraft, Role, RuntimeDraft, RuntimeKind,
+};
+
+const TOKEN: &str = "distinctive-token-value-42";
+
+struct FakeSource(Result<FactoryDraft, FactorySourceError>);
+
+impl FactorySource for FakeSource {
+    fn load(&self) -> Result<FactoryDraft, FactorySourceError> {
+        self.0.clone()
+    }
+}
+
+/// An environment that records every name it is asked for.
+#[derive(Default)]
+struct FakeEnv {
+    vars: HashMap<String, String>,
+    asked: RefCell<Vec<String>>,
+}
+
+impl FakeEnv {
+    fn with(pairs: &[(&str, &str)]) -> Self {
+        Self {
+            vars: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            asked: RefCell::default(),
+        }
+    }
+
+    /// The three variables of the example file.
+    fn standard() -> Self {
+        Self::with(&[
+            ("MULTICA_URL", "https://multica.example.com"),
+            ("MULTICA_API_TOKEN", TOKEN),
+            ("MULTICA_WORKSPACE", "fogondev"),
+        ])
+    }
+}
+
+impl Environment for FakeEnv {
+    fn var(&self, name: &str) -> Option<String> {
+        self.asked.borrow_mut().push(name.to_owned());
+        self.vars.get(name).cloned()
+    }
+}
+
+fn agent(name: &str, role: &str) -> AgentDraft {
+    AgentDraft {
+        name: name.into(),
+        role: role.into(),
+        provider: "claude-code".into(),
+        runtime: "local".into(),
+        ..AgentDraft::default()
+    }
+}
+
+fn valid() -> FactoryDraft {
+    FactoryDraft {
+        orchestrator: OrchestratorDraft {
+            kind: "multica".into(),
+            url: "${MULTICA_URL}".into(),
+            token: "${MULTICA_API_TOKEN}".into(),
+            workspace: "${MULTICA_WORKSPACE}".into(),
+        },
+        providers: vec!["claude-code".into()],
+        runtimes: vec![RuntimeDraft {
+            name: "local".into(),
+            kind: Some("host".into()),
+        }],
+        agents: vec![agent("architect", "architect"), agent("dev", "developer")],
+        projects: vec![ProjectDraft {
+            name: "fogon".into(),
+            repos: vec![
+                RepoDraft {
+                    url: "https://github.com/fogondev/fogon".into(),
+                    home: Some(true),
+                },
+                RepoDraft {
+                    url: "https://github.com/fogondev/other".into(),
+                    home: None,
+                },
+            ],
+            team: vec!["architect".into(), "dev".into()],
+        }],
+        human: Some(HumanDraft {
+            language: Some("es-AR".into()),
+        }),
+    }
+}
+
+fn load(draft: FactoryDraft, env: &FakeEnv) -> Result<Factory, LoadFactoryError> {
+    load_factory(&FakeSource(Ok(draft)), env)
+}
+
+/// Every issue as `path: message`, and a check that the token never leaks.
+fn issues(draft: FactoryDraft, env: &FakeEnv) -> Vec<String> {
+    match load(draft, env) {
+        Err(LoadFactoryError::Invalid(issues)) => {
+            let lines: Vec<String> = issues.iter().map(ToString::to_string).collect();
+            let all = format!("{lines:?}{issues:?}");
+            assert!(!all.contains(TOKEN), "token leaked: {all}");
+            lines
+        }
+        other => panic!("expected issues, got {other:?}"),
+    }
+}
+
+fn only_issue(draft: FactoryDraft, env: &FakeEnv) -> String {
+    let mut found = issues(draft, env);
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
+#[test]
+fn a_valid_draft_loads_into_typed_parts() {
+    let env = FakeEnv::standard();
+    let factory = load(valid(), &env).unwrap();
+
+    let orchestrator = factory.orchestrator();
+    assert_eq!(orchestrator.kind(), OrchestratorKind::Multica);
+    assert_eq!(orchestrator.url(), "https://multica.example.com");
+    assert_eq!(orchestrator.token().expose(), TOKEN);
+    assert_eq!(orchestrator.workspace(), "fogondev");
+    assert_eq!(factory.providers(), [Provider::ClaudeCode]);
+    assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
+    assert_eq!(factory.runtimes()[0].name.as_str(), "local");
+    let agents = factory.agents();
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[1].role, Role::Developer);
+    assert_eq!(agents[1].runtime.as_str(), "local");
+    assert_eq!(
+        (
+            agents[0].autonomy,
+            agents[0].verbosity,
+            agents[0].strictness
+        ),
+        (Level::Medium, Level::Medium, Level::Medium)
+    );
+    let project = &factory.projects()[0];
+    assert_eq!(project.name.as_str(), "fogon");
+    assert!(project.repos[0].home && !project.repos[1].home);
+    assert_eq!(project.team.len(), 2);
+    assert_eq!(factory.human().language.as_str(), "es-AR");
+}
+
+#[test]
+fn omitted_optional_parts_take_their_defaults() {
+    let mut draft = valid();
+    draft.providers.clear();
+    draft.runtimes.clear();
+    draft.agents.clear();
+    draft.projects.clear();
+    draft.human = None;
+    let factory = load(draft, &FakeEnv::standard()).unwrap();
+    assert!(factory.agents().is_empty() && factory.projects().is_empty());
+    assert_eq!(factory.human().language.as_str(), "en");
+
+    let mut draft = valid();
+    draft.runtimes[0].kind = None;
+    draft.agents[0].personality = Some("calm".into());
+    draft.agents[0].autonomy = Some("high".into());
+    draft.agents[0].verbosity = Some("low".into());
+    draft.agents[0].strictness = Some("medium".into());
+    draft.human = Some(HumanDraft { language: None });
+    let factory = load(draft, &FakeEnv::standard()).unwrap();
+    assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
+    let first = &factory.agents()[0];
+    assert_eq!(first.personality.as_deref(), Some("calm"));
+    assert_eq!((first.autonomy, first.verbosity), (Level::High, Level::Low));
+    assert_eq!(factory.human().language.as_str(), "en");
+}
+
+#[test]
+fn a_source_failure_is_passed_through() {
+    let error = FactorySourceError::NotFound {
+        location: "factory.yaml".into(),
+    };
+    let result = load_factory(&FakeSource(Err(error.clone())), &FakeEnv::standard());
+    assert_eq!(result.unwrap_err(), LoadFactoryError::Source(error));
+}
+
+#[test]
+fn broken_references_fail_with_the_field_path() {
+    let env = FakeEnv::standard();
+
+    let mut draft = valid();
+    draft.agents[1].runtime = "remote".into();
+    assert_eq!(
+        only_issue(draft, &env),
+        "agents[1].runtime: unknown runtime \"remote\" (declared runtimes: local)"
+    );
+
+    let mut draft = valid();
+    draft.providers = vec!["codex".into()];
+    draft.agents.truncate(1);
+    draft.projects[0].team.truncate(1);
+    assert_eq!(
+        only_issue(draft, &env),
+        "agents[0].provider: provider 'claude-code' is not listed in providers"
+    );
+}
+
+#[test]
+fn a_broken_reference_to_a_provider_or_team_member_is_reported_once() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.providers = vec!["codex".into()];
+    let found = issues(draft, &env);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|line| line.contains("not listed in providers"))
+    );
+
+    let mut draft = valid();
+    draft.projects[0].team.push("ghost".into());
+    assert_eq!(
+        only_issue(draft, &env),
+        "projects[0].team[2]: unknown agent \"ghost\""
+    );
+}
+
+type Mutation = Box<dyn Fn(&mut FactoryDraft)>;
+
+/// Applies each mutation to a valid draft and expects exactly the given issue.
+fn check_cases(cases: Vec<(Mutation, &str)>) {
+    let env = FakeEnv::standard();
+    for (mutate, expected) in cases {
+        let mut draft = valid();
+        mutate(&mut draft);
+        assert_eq!(only_issue(draft, &env), expected);
+    }
+}
+
+#[test]
+fn name_and_kind_rules_fail_with_the_field_path() {
+    let cases: Vec<(Mutation, &str)> = vec![
+        (
+            Box::new(|d| {
+                d.agents[0].name = "Bad Name".into();
+                d.projects[0].team.remove(0);
+            }),
+            "agents[0].name: invalid name \"Bad Name\": a name must start with a lowercase letter",
+        ),
+        (
+            Box::new(|d| {
+                d.agents[1].name = "architect".into();
+                d.projects[0].team.truncate(1);
+            }),
+            "agents[1].name: duplicate agent name 'architect' (also agents[0])",
+        ),
+        (
+            Box::new(|d| d.runtimes.push(d.runtimes[0].clone())),
+            "runtimes[1].name: duplicate runtime name 'local'",
+        ),
+        (
+            Box::new(|d| d.projects.push(d.projects[0].clone())),
+            "projects[1].name: duplicate project name 'fogon'",
+        ),
+        (
+            Box::new(|d| d.providers = vec!["claude-code".into(), "claude-code".into()]),
+            "providers[1]: duplicate provider 'claude-code'",
+        ),
+        (
+            Box::new(|d| d.providers.push("gpt".into())),
+            "providers[1]: unknown provider \"gpt\" (known: claude-code, codex, gemini)",
+        ),
+        (
+            Box::new(|d| d.agents[0].role = "wizard".into()),
+            "agents[0].role: unknown role \"wizard\" (known: chief-of-staff, architect, developer, devops, ciso)",
+        ),
+        (
+            Box::new(|d| d.agents[0].provider = "gpt".into()),
+            "agents[0].provider: unknown provider \"gpt\" (known: claude-code, codex, gemini)",
+        ),
+        (
+            Box::new(|d| d.runtimes[0].kind = Some("docker".into())),
+            "runtimes[0].type: unknown runtime type \"docker\" (only 'host' is supported)",
+        ),
+        (
+            Box::new(|d| d.orchestrator.kind = "jira".into()),
+            "orchestrator.type: unknown orchestrator type \"jira\" (only 'multica' is supported)",
+        ),
+    ];
+    check_cases(cases);
+}
+
+#[test]
+fn project_and_setting_rules_fail_with_the_field_path() {
+    let cases: Vec<(Mutation, &str)> = vec![
+        (
+            Box::new(|d| d.projects[0].repos.clear()),
+            "projects[0].repos: at least one repo is required",
+        ),
+        (
+            Box::new(|d| d.projects[0].repos[0].home = None),
+            "projects[0].repos: exactly one repo must have `home: true`, found 0",
+        ),
+        (
+            Box::new(|d| d.projects[0].repos[1].home = Some(true)),
+            "projects[0].repos: exactly one repo must have `home: true`, found 2",
+        ),
+        (
+            Box::new(|d| d.projects[0].repos[1].url = d.projects[0].repos[0].url.clone()),
+            "projects[0].repos[1].url: duplicate repo url \"https://github.com/fogondev/fogon\"",
+        ),
+        (
+            Box::new(|d| d.projects[0].repos[1].url = "  ".into()),
+            "projects[0].repos[1].url: must not be empty",
+        ),
+        (
+            Box::new(|d| d.projects[0].team.push("dev".into())),
+            "projects[0].team[2]: duplicate team member 'dev'",
+        ),
+        (
+            Box::new(|d| d.agents[0].autonomy = Some("extreme".into())),
+            "agents[0].autonomy: \"extreme\" is not one of low, medium, high",
+        ),
+        (
+            Box::new(|d| d.agents[0].strictness = Some("x".into())),
+            "agents[0].strictness: \"x\" is not one of low, medium, high",
+        ),
+        (
+            Box::new(|d| {
+                d.human = Some(HumanDraft {
+                    language: Some("Spanish".into()),
+                });
+            }),
+            "human.language: \"Spanish\" is not a language tag such as 'es' or 'es-AR'",
+        ),
+        (
+            Box::new(|d| d.agents[0].personality = Some("x".repeat(1001))),
+            "agents[0].personality: at most 1000 characters, got 1001",
+        ),
+    ];
+    check_cases(cases);
+}
+
+#[test]
+fn a_personality_of_exactly_1000_characters_is_accepted() {
+    let mut draft = valid();
+    draft.agents[0].personality = Some("x".repeat(1000));
+    assert!(load(draft, &FakeEnv::standard()).is_ok());
+}
+
+#[test]
+fn every_problem_is_reported_in_file_order() {
+    let mut draft = valid();
+    draft.orchestrator.kind = "jira".into();
+    draft.agents[0].role = "wizard".into();
+    draft.agents[1].runtime = "remote".into();
+    draft.projects[0].repos[0].home = None;
+    draft.human = Some(HumanDraft {
+        language: Some("??".into()),
+    });
+    let env = FakeEnv::with(&[("MULTICA_URL", "https://x.example")]);
+    let found = issues(draft, &env);
+    let paths: Vec<&str> = found
+        .iter()
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "orchestrator.type",
+            "orchestrator.token",
+            "orchestrator.workspace",
+            "agents[0].role",
+            "agents[1].runtime",
+            "projects[0].repos",
+            "human.language",
+        ]
+    );
+}
+
+#[test]
+fn unset_or_empty_variables_are_all_named() {
+    let env = FakeEnv::with(&[("MULTICA_URL", "  ")]);
+    let found = issues(valid(), &env);
+    assert_eq!(
+        found,
+        [
+            "orchestrator.url: environment variable MULTICA_URL is not set",
+            "orchestrator.token: environment variable MULTICA_API_TOKEN is not set",
+            "orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set",
+        ]
+    );
+}
+
+#[test]
+fn variables_can_be_part_of_a_url_and_a_double_dollar_is_literal() {
+    let mut draft = valid();
+    draft.orchestrator.url = "https://${MULTICA_HOST}/multica".into();
+    draft.orchestrator.workspace = "$${MULTICA_X}".into();
+    let env = FakeEnv::with(&[
+        ("MULTICA_HOST", "multica.example.com"),
+        ("MULTICA_API_TOKEN", TOKEN),
+    ]);
+    let factory = load(draft, &env).unwrap();
+    assert_eq!(
+        factory.orchestrator().url(),
+        "https://multica.example.com/multica"
+    );
+    assert_eq!(factory.orchestrator().workspace(), "${MULTICA_X}");
+}
+
+#[test]
+fn a_literal_token_is_rejected_and_never_echoed() {
+    for literal in [
+        TOKEN,
+        "prefix-${MULTICA_API_TOKEN}",
+        "${MULTICA_API_TOKEN}-suffix",
+        "",
+        "$${MULTICA_API_TOKEN}",
+    ] {
+        let mut draft = valid();
+        draft.orchestrator.token = literal.into();
+        let issue = only_issue(draft, &FakeEnv::standard());
+        assert!(
+            issue.starts_with(
+                "orchestrator.token: must be exactly one environment variable reference"
+            ),
+            "{issue}"
+        );
+    }
+}
+
+#[test]
+fn references_outside_the_orchestrator_fields_are_rejected() {
+    let env = FakeEnv::standard();
+    let cases: Vec<(Mutation, &str)> = vec![
+        (
+            Box::new(|d| d.agents[0].name = "${MULTICA_X}".into()),
+            "agents[0].name",
+        ),
+        (
+            Box::new(|d| d.agents[0].personality = Some("${MULTICA_API_TOKEN}".into())),
+            "agents[0].personality",
+        ),
+        (
+            Box::new(|d| d.projects[0].repos[0].url = "https://${MULTICA_API_TOKEN}@x".into()),
+            "projects[0].repos[0].url",
+        ),
+        (
+            Box::new(|d| d.projects[0].team[0] = "${FOGON_X}".into()),
+            "projects[0].team[0]",
+        ),
+        (
+            Box::new(|d| d.providers[0] = "${FOGON_X}".into()),
+            "providers[0]",
+        ),
+        (
+            Box::new(|d| {
+                d.human = Some(HumanDraft {
+                    language: Some("${FOGON_X}".into()),
+                });
+            }),
+            "human.language",
+        ),
+    ];
+    for (mutate, path) in cases {
+        let mut draft = valid();
+        mutate(&mut draft);
+        let found = issues(draft, &env);
+        assert!(
+            found.iter().any(|line| line.starts_with(&format!(
+                "{path}: environment variable references are only allowed"
+            ))),
+            "{path}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_references_name_the_field() {
+    for bad in ["${", "${MULTICA_A", "${}", "${lower}"] {
+        let mut draft = valid();
+        draft.orchestrator.url = bad.into();
+        let issue = only_issue(draft, &FakeEnv::standard());
+        assert!(
+            issue.starts_with("orchestrator.url: malformed environment variable reference"),
+            "{issue}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_resolved_value_is_rejected() {
+    let mut draft = valid();
+    draft.orchestrator.workspace = String::new();
+    assert_eq!(
+        only_issue(draft, &FakeEnv::standard()),
+        "orchestrator.workspace: must not be empty"
+    );
+}
+
+#[test]
+fn variables_outside_the_namespace_are_never_read() {
+    let env = FakeEnv::with(&[
+        ("GITHUB_TOKEN", "ghp_secret"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "oauth_secret"),
+        ("HOME", "/home/x"),
+        ("MULTICA_URL", "https://multica.example.com"),
+    ]);
+    let mut draft = valid();
+    draft.orchestrator.token = "${GITHUB_TOKEN}".into();
+    draft.orchestrator.workspace = "${CLAUDE_CODE_OAUTH_TOKEN}".into();
+    draft.orchestrator.url = "https://${HOME}/${MULTICA_URL}".into();
+    let found = issues(draft, &env);
+    assert_eq!(
+        found,
+        [
+            "orchestrator.url: variable HOME is outside the allowed namespace (MULTICA_*, FOGON_*)",
+            "orchestrator.token: variable GITHUB_TOKEN is outside the allowed namespace (MULTICA_*, FOGON_*)",
+            "orchestrator.workspace: variable CLAUDE_CODE_OAUTH_TOKEN is outside the allowed namespace (MULTICA_*, FOGON_*)",
+        ]
+    );
+    let asked = env.asked.borrow();
+    for forbidden in ["GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "HOME"] {
+        assert!(
+            !asked.iter().any(|name| name == forbidden),
+            "{forbidden} was read"
+        );
+    }
+}
+
+#[test]
+fn file_text_in_messages_is_escaped_and_truncated() {
+    let mut draft = valid();
+    draft.agents[0].name = "evil\u{1b}[31m\nname".into();
+    draft.agents[1].role = "r".repeat(200);
+    draft.projects[0].team.clear();
+    let found = issues(draft, &FakeEnv::standard());
+    assert_eq!(found.len(), 2);
+    for line in &found {
+        assert!(!line.contains(['\u{1b}', '\n']), "{line:?}");
+    }
+    assert!(found[0].contains("\\u{1b}"), "{}", found[0]);
+    assert!(
+        found[1].contains(&format!("{}…", "r".repeat(64))),
+        "{}",
+        found[1]
+    );
+    assert!(!found[1].contains(&"r".repeat(65)), "{}", found[1]);
+}
+
+#[test]
+fn the_token_never_appears_in_any_debug_or_display() {
+    let factory = load(valid(), &FakeEnv::standard()).unwrap();
+    let text = format!(
+        "{factory:?}{:?}{:?}",
+        factory.orchestrator(),
+        factory.orchestrator().token()
+    );
+    assert!(!text.contains(TOKEN), "{text}");
+    assert!(text.contains("Secret(***)"));
+}
+
+#[test]
+fn issues_display_as_path_and_message() {
+    let issue = ConfigIssue {
+        path: "a.b".into(),
+        message: "bad".into(),
+    };
+    assert_eq!(issue.to_string(), "a.b: bad");
+    let error = LoadFactoryError::Invalid(vec![issue.clone(), issue]);
+    assert_eq!(error.to_string(), "a.b: bad\na.b: bad");
+}

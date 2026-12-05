@@ -1,0 +1,417 @@
+//! Contract tests of the YAML adapter: real files in a temp dir, through the `FactorySource` port.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use fogon_core::factory::application::{
+    Environment, FactorySource, FactorySourceError, LoadFactoryError, load_factory,
+};
+use fogon_core::factory::domain::{Factory, FactoryDraft};
+use fogon_yaml::YamlFactoryFile;
+
+const TOKEN: &str = "distinctive-token-value-42";
+
+struct Env;
+
+impl Environment for Env {
+    fn var(&self, name: &str) -> Option<String> {
+        match name {
+            "MULTICA_URL" => Some("https://multica.example.com".into()),
+            "MULTICA_API_TOKEN" => Some(TOKEN.into()),
+            "MULTICA_WORKSPACE" => Some("fogondev".into()),
+            _ => None,
+        }
+    }
+}
+
+const HEADER: &str = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\n";
+
+fn write(dir: &Path, bytes: &[u8]) -> PathBuf {
+    let path = dir.join("factory.yaml");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Parses `text` as a file and returns what the source says.
+fn parse(text: &str) -> Result<FactoryDraft, FactorySourceError> {
+    let dir = tempfile::tempdir().unwrap();
+    YamlFactoryFile::new(write(dir.path(), text.as_bytes())).load()
+}
+
+fn parse_error(text: &str) -> String {
+    match parse(text) {
+        Err(error) => error.to_string(),
+        Ok(draft) => panic!("expected an error, got {draft:?}"),
+    }
+}
+
+fn load_all(text: &str) -> Result<Factory, LoadFactoryError> {
+    let dir = tempfile::tempdir().unwrap();
+    load_factory(
+        &YamlFactoryFile::new(write(dir.path(), text.as_bytes())),
+        &Env,
+    )
+}
+
+fn example_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory.example.yaml")
+}
+
+#[test]
+fn the_documented_example_loads_into_the_expected_factory() {
+    let factory = load_factory(&YamlFactoryFile::new(example_path()), &Env).unwrap();
+
+    assert_eq!(factory.orchestrator().url(), "https://multica.example.com");
+    assert_eq!(factory.orchestrator().token().expose(), TOKEN);
+    assert_eq!(factory.orchestrator().workspace(), "fogondev");
+    assert_eq!(factory.providers().len(), 1);
+    assert_eq!(factory.runtimes().len(), 1);
+    let roles: Vec<&str> = factory.agents().iter().map(|a| a.role.id()).collect();
+    assert_eq!(
+        roles,
+        ["chief-of-staff", "architect", "developer", "devops", "ciso"]
+    );
+    let project = &factory.projects()[0];
+    assert_eq!(project.name.as_str(), "my-project");
+    assert_eq!(project.repos.len(), 1);
+    assert!(project.repos[0].home);
+    assert_eq!(project.team.len(), 5);
+    assert_eq!(factory.human().language.as_str(), "en");
+    assert!(!format!("{factory:?}").contains(TOKEN));
+}
+
+#[test]
+fn a_minimal_file_loads_with_defaults() {
+    let factory = load_all(HEADER).unwrap();
+    assert_eq!(factory.agents().len(), 0);
+    assert_eq!(factory.human().language.as_str(), "en");
+}
+
+#[test]
+fn invalid_yaml_fails_with_line_and_column() {
+    let error = parse("orchestrator: [unclosed\n  - x: : :\n").unwrap_err();
+    let FactorySourceError::Malformed { line, column, .. } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(line.is_some() && column.is_some(), "{error:?}");
+    assert!(
+        error.to_string().starts_with("")
+            && error.to_string().contains(&format!(
+                "factory.yaml:{}:{}: ",
+                line.unwrap(),
+                column.unwrap()
+            )),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_unknown_field_is_named_at_every_level() {
+    let cases = [
+        ("extra: 1\n".to_owned() + HEADER, "extra"),
+        (
+            HEADER.replace("workspace:", "bogus: 1\n  workspace:"),
+            "bogus",
+        ),
+        (
+            format!(
+                "{HEADER}agents:\n  - name: a\n    role: r\n    provider: p\n    runtime: l\n    runtme: x\n"
+            ),
+            "runtme",
+        ),
+        (
+            format!("{HEADER}projects:\n  - name: a\n    repos: []\n    teem: []\n"),
+            "teem",
+        ),
+        (
+            format!(
+                "{HEADER}projects:\n  - name: a\n    repos:\n      - url: u\n        homes: true\n"
+            ),
+            "homes",
+        ),
+        (format!("{HEADER}human:\n  lang: es\n"), "lang"),
+        (
+            format!("{HEADER}runtimes:\n  - name: a\n    kind: host\n"),
+            "kind",
+        ),
+    ];
+    for (text, field) in cases {
+        let message = parse_error(&text);
+        assert!(
+            message.contains(&format!("unknown field \"{field}\"")),
+            "{field}: {message}"
+        );
+        assert!(message.contains("factory.yaml:"), "{message}");
+        assert!(!message.contains(TOKEN));
+    }
+}
+
+#[test]
+fn a_missing_required_field_is_named() {
+    let agent = "name: a\n    role: r\n    provider: p\n    runtime: l\n";
+    let cases = [
+        ("providers: []\n".to_owned(), "orchestrator"),
+        (HEADER.replace("  url: ${MULTICA_URL}\n", ""), "url"),
+        (
+            HEADER.replace("  token: ${MULTICA_API_TOKEN}\n", ""),
+            "token",
+        ),
+        (
+            HEADER.replace("  workspace: ${MULTICA_WORKSPACE}\n", ""),
+            "workspace",
+        ),
+        (HEADER.replace("  type: multica\n", ""), "type"),
+        (
+            format!(
+                "{HEADER}agents:\n  - {}",
+                agent.replace("name: a\n    ", "")
+            ),
+            "name",
+        ),
+        (
+            format!(
+                "{HEADER}agents:\n  - {}",
+                agent.replace("    role: r\n", "")
+            ),
+            "role",
+        ),
+        (
+            format!(
+                "{HEADER}agents:\n  - {}",
+                agent.replace("    provider: p\n", "")
+            ),
+            "provider",
+        ),
+        (
+            format!(
+                "{HEADER}agents:\n  - {}",
+                agent.replace("    runtime: l\n", "")
+            ),
+            "runtime",
+        ),
+        (format!("{HEADER}projects:\n  - repos: []\n"), "name"),
+        (format!("{HEADER}projects:\n  - name: a\n"), "repos"),
+        (
+            format!("{HEADER}projects:\n  - name: a\n    repos:\n      - home: true\n"),
+            "url",
+        ),
+    ];
+    for (text, field) in cases {
+        let message = parse_error(&text);
+        assert!(
+            message.contains(&format!("missing required field \"{field}\"")),
+            "{field}: {message}"
+        );
+    }
+}
+
+#[test]
+fn values_of_the_wrong_type_name_the_expected_type_only() {
+    for text in [
+        format!("{HEADER}agents: distinctive-scalar\n"),
+        format!("{HEADER}providers:\n  k: distinctive-map\n"),
+        format!(
+            "{HEADER}projects:\n  - name: a\n    repos:\n      - url: u\n        home: distinctive-bool\n"
+        ),
+    ] {
+        let message = parse_error(&text);
+        assert!(message.contains("wrong type, expected"), "{message}");
+        assert!(!message.contains("distinctive"), "{message}");
+    }
+}
+
+#[test]
+fn parser_errors_never_contain_values_from_the_file() {
+    let cases = [
+        "orchestrator:\n  type: multica\n  url: u\n  token: 123456789012\n  workspace: w\n"
+            .replace("token: 123456789012", "token: [distinctive-a]"),
+        "orchestrator:\n  type: multica\n  url: u\n  token: t\n  workspace: {k: distinctive-b}\n"
+            .to_owned(),
+        "distinctive-whole-file-scalar\n".to_owned(),
+        "- distinctive-list\n".to_owned(),
+        "orchestrator: distinctive-text\n".to_owned(),
+        "distinctive-key: [distinctive-value\n".to_owned(),
+        "orchestrator: {type: multica, url: u, token: 1, workspace: w, distinctive: 1}\n"
+            .to_owned(),
+    ];
+    for text in cases {
+        let message = match parse(&text) {
+            Err(error) => error.to_string(),
+            Ok(_) => continue, // a number is accepted as text; the core rejects it later
+        };
+        assert!(!message.contains("distinctive-a"), "{message}");
+        assert!(!message.contains("distinctive-b"), "{message}");
+        assert!(!message.contains("distinctive-whole"), "{message}");
+        assert!(!message.contains("distinctive-list"), "{message}");
+        assert!(!message.contains("distinctive-text"), "{message}");
+        assert!(!message.contains("distinctive-value"), "{message}");
+        assert!(!message.contains("1234567"), "{message}");
+    }
+    // A plain number in `token` reaches the core as text and is rejected there, unechoed.
+    let text = HEADER.replace("${MULTICA_API_TOKEN}", "123456789012");
+    let error = load_all(&text).unwrap_err().to_string();
+    assert!(!error.contains("123456789012"), "{error}");
+}
+
+#[test]
+fn control_characters_in_a_key_are_escaped() {
+    let text = format!("{HEADER}\"bad\\e[31m\\nkey\": 1\n");
+    let message = parse_error(&text);
+    assert!(!message.contains(['\u{1b}', '\n']), "{message:?}");
+    assert!(
+        message.contains("unknown field \"bad\\u{1b}[31m\\u{a}key\""),
+        "{message}"
+    );
+
+    let long = format!("{HEADER}{}: 1\n", "k".repeat(200));
+    let message = parse_error(&long);
+    assert!(
+        message.contains(&format!("{}…", "k".repeat(64))),
+        "{message}"
+    );
+    assert!(!message.contains(&"k".repeat(65)), "{message}");
+}
+
+#[test]
+fn a_missing_file_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = YamlFactoryFile::new(dir.path().join("nope.yaml"))
+        .load()
+        .unwrap_err();
+    assert!(
+        matches!(error, FactorySourceError::NotFound { .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("nope.yaml not found"), "{error}");
+}
+
+#[test]
+fn a_directory_is_not_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = YamlFactoryFile::new(dir.path()).load().unwrap_err();
+    assert!(
+        matches!(&error, FactorySourceError::Unreadable { reason, .. } if reason == "not a regular file"),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_regular_file_is_followed_and_to_a_directory_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = write(dir.path(), HEADER.as_bytes());
+    let link = dir.path().join("link.yaml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(YamlFactoryFile::new(&link).load().is_ok());
+
+    let dir_link = dir.path().join("dirlink");
+    std::os::unix::fs::symlink(dir.path(), &dir_link).unwrap();
+    assert!(YamlFactoryFile::new(&dir_link).load().is_err());
+}
+
+#[test]
+fn a_file_over_one_mebibyte_is_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = HEADER.to_owned();
+    text.push_str(&"#".repeat(fogon_yaml::MAX_FILE_BYTES));
+    let error = YamlFactoryFile::new(write(dir.path(), text.as_bytes()))
+        .load()
+        .unwrap_err();
+    assert!(
+        matches!(error, FactorySourceError::TooLarge { .. }),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains("larger than the limit"),
+        "{error}"
+    );
+
+    // Exactly at the limit is fine.
+    let mut text = HEADER.to_owned();
+    text.push('#');
+    text.push_str(&"#".repeat(fogon_yaml::MAX_FILE_BYTES - text.len()));
+    assert_eq!(text.len(), fogon_yaml::MAX_FILE_BYTES);
+    assert!(
+        YamlFactoryFile::new(write(dir.path(), text.as_bytes()))
+            .load()
+            .is_ok()
+    );
+}
+
+#[test]
+fn input_that_is_not_utf8_is_rejected_never_transcoded() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let mut latin1 = HEADER.as_bytes().to_vec();
+    latin1.extend_from_slice(b"human:\n  language: \xe9s\n");
+    let error = YamlFactoryFile::new(write(dir.path(), &latin1))
+        .load()
+        .unwrap_err();
+    assert!(error.to_string().contains("not valid UTF-8"), "{error}");
+
+    // Valid YAML once decoded as UTF-16 LE with a BOM.
+    let mut utf16 = vec![0xff, 0xfe];
+    for unit in HEADER.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let result = YamlFactoryFile::new(write(dir.path(), &utf16)).load();
+    assert!(
+        matches!(result, Err(FactorySourceError::Malformed { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn two_documents_and_duplicate_keys_are_rejected() {
+    let message = parse_error(&format!("{HEADER}---\n{HEADER}"));
+    assert!(message.contains("more than one YAML document"), "{message}");
+
+    let message = parse_error(&format!("{HEADER}providers: []\nproviders: []\n"));
+    assert!(message.contains("duplicate key \"providers\""), "{message}");
+}
+
+#[test]
+fn tags_and_merge_keys_are_not_used() {
+    let message = parse_error(&format!("{HEADER}providers: !custom [a]\n"));
+    assert_ne!(message, "");
+    let message = parse_error(&format!("{HEADER}human:\n  <<: {{language: es}}\n"));
+    assert!(!message.contains("language: es"), "{message}");
+}
+
+#[test]
+fn an_empty_file_is_malformed() {
+    let message = parse_error("");
+    assert!(message.contains("factory.yaml"), "{message}");
+    assert!(message.contains("empty"), "{message}");
+}
+
+#[test]
+fn a_billion_laughs_file_fails_fast() {
+    let mut text = format!("{HEADER}providers: [&a0 [x, x, x, x, x, x, x, x, x, x]");
+    for level in 1..10 {
+        let previous = level - 1;
+        let refs = vec![format!("*a{previous}"); 10].join(", ");
+        write!(text, ", &a{level} [{refs}]").unwrap();
+    }
+    text.push_str("]\n");
+    let start = Instant::now();
+    let error = parse_error(&text);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        start.elapsed()
+    );
+    assert_ne!(error, "");
+
+    let nested = format!("{}x{}", "[".repeat(5_000), "]".repeat(5_000));
+    let start = Instant::now();
+    let error = parse_error(&format!("{HEADER}providers: {nested}\n"));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(
+        error.contains("limit exceeded") || error.contains("syntax"),
+        "{error}"
+    );
+}

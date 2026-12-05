@@ -1,0 +1,558 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use super::ports::{Environment, FactorySource, FactorySourceError};
+use super::substitution::{self, Piece, TemplateError};
+use crate::factory::domain::{
+    Agent, AgentDraft, Factory, FactoryDraft, Human, LanguageTag, Level, Orchestrator,
+    OrchestratorDraft, OrchestratorKind, Project, ProjectDraft, Provider, Repo, Role, Runtime,
+    RuntimeKind,
+};
+use crate::shared::domain::{InvalidName, Name, Secret, quote};
+
+/// Most characters of an agent's personality.
+const MAX_PERSONALITY: usize = 1000;
+
+const PROVIDERS: &str = "claude-code, codex, gemini";
+const ROLES: &str = "chief-of-staff, architect, developer, devops, ciso";
+
+/// One problem found in the configuration: where, and what.
+///
+/// The message never holds an environment value, and holds text from the file only quoted
+/// (escaped and truncated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigIssue {
+    /// Field path such as `agents[1].runtime` (0-based index).
+    pub path: String,
+    /// What is wrong.
+    pub message: String,
+}
+
+impl fmt::Display for ConfigIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+/// Why the factory could not be loaded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LoadFactoryError {
+    /// The source could not be read or parsed.
+    #[error(transparent)]
+    Source(#[from] FactorySourceError),
+    /// The configuration is read but breaks rules. Every problem found, in file order.
+    #[error("{}", join(.0))]
+    Invalid(Vec<ConfigIssue>),
+}
+
+fn join(issues: &[ConfigIssue]) -> String {
+    issues
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Loads the configuration from `source`, resolves `${VAR}` references through `env` and
+/// validates it. Every problem is reported, not only the first.
+///
+/// # Errors
+///
+/// [`LoadFactoryError::Source`] when the source fails, [`LoadFactoryError::Invalid`] with every
+/// issue otherwise.
+pub fn load_factory(
+    source: &dyn FactorySource,
+    env: &dyn Environment,
+) -> Result<Factory, LoadFactoryError> {
+    let draft = source.load()?;
+    validate(draft, env).map_err(LoadFactoryError::Invalid)
+}
+
+fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<ConfigIssue>> {
+    let mut v = Validator {
+        env,
+        issues: Vec::new(),
+    };
+    let orchestrator = v.orchestrator(&draft.orchestrator);
+    let providers = v.providers(&draft.providers);
+    let runtimes = v.runtimes(&draft);
+    let runtime_names: Vec<&str> = draft
+        .runtimes
+        .iter()
+        .map(|runtime| runtime.name.as_str())
+        .collect();
+    let agents = v.agents(&draft, &providers, &runtime_names);
+    let declared: Vec<&str> = draft
+        .agents
+        .iter()
+        .map(|agent| agent.name.as_str())
+        .collect();
+    let projects = v.projects(&draft.projects, &declared);
+    let human = v.human(draft.human.and_then(|human| human.language));
+    match (orchestrator, human) {
+        (Some(orchestrator), Some(human)) if v.issues.is_empty() => Ok(Factory {
+            orchestrator,
+            providers,
+            runtimes,
+            agents,
+            projects,
+            human,
+        }),
+        _ => Err(v.issues),
+    }
+}
+
+struct Validator<'a> {
+    env: &'a dyn Environment,
+    issues: Vec<ConfigIssue>,
+}
+
+impl Validator<'_> {
+    fn issue(&mut self, path: &str, message: impl Into<String>) {
+        self.issues.push(ConfigIssue {
+            path: path.to_owned(),
+            message: message.into(),
+        });
+    }
+
+    /// Text that must not hold environment references. `false` (and an issue) when it does.
+    fn plain(&mut self, path: &str, value: &str) -> bool {
+        if value.contains("${") {
+            self.issue(
+                path,
+                "environment variable references are only allowed in orchestrator.url, orchestrator.token and orchestrator.workspace",
+            );
+            return false;
+        }
+        true
+    }
+
+    fn name(&mut self, path: &str, value: &str) -> Option<Name> {
+        if !self.plain(path, value) {
+            return None;
+        }
+        match value.parse::<Name>() {
+            Ok(name) => Some(name),
+            Err(error) => {
+                let reason = match error {
+                    InvalidName::Empty => "a name cannot be empty",
+                    InvalidName::TooLong(_) => "a name has at most 63 characters",
+                    InvalidName::BadStart(_) => "a name must start with a lowercase letter",
+                    InvalidName::BadEnd(_) => "a name cannot end with '-'",
+                    InvalidName::BadCharacter(_) => "a name only allows a-z, 0-9 and '-'",
+                };
+                self.issue(path, format!("invalid name {}: {reason}", quote(value)));
+                None
+            }
+        }
+    }
+
+    // ---- orchestrator -------------------------------------------------------------------
+
+    fn orchestrator(&mut self, draft: &OrchestratorDraft) -> Option<Orchestrator> {
+        let kind = if draft.kind == "multica" {
+            Some(OrchestratorKind::Multica)
+        } else {
+            self.issue(
+                "orchestrator.type",
+                format!(
+                    "unknown orchestrator type {} (only 'multica' is supported)",
+                    quote(&draft.kind)
+                ),
+            );
+            None
+        };
+        let url = self.substituted("orchestrator.url", &draft.url);
+        let token = self.token(&draft.token);
+        let workspace = self.substituted("orchestrator.workspace", &draft.workspace);
+        Some(Orchestrator {
+            kind: kind?,
+            url: url?,
+            token: token?,
+            workspace: workspace?,
+        })
+    }
+
+    /// Resolves the references of a template. `None` (and issues) when it cannot be.
+    fn resolve(&mut self, path: &str, pieces: &[Piece]) -> Option<String> {
+        let before = self.issues.len();
+        let mut out = String::new();
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Var(name) if !substitution::in_namespace(name) => self.issue(
+                    path,
+                    format!(
+                        "variable {name} is outside the allowed namespace (MULTICA_*, FOGON_*)"
+                    ),
+                ),
+                Piece::Var(name) => match self.env.var(name).filter(|v| !v.trim().is_empty()) {
+                    Some(value) => out.push_str(&value),
+                    None => self.issue(path, format!("environment variable {name} is not set")),
+                },
+            }
+        }
+        (self.issues.len() == before).then_some(out)
+    }
+
+    fn template(&mut self, path: &str, raw: &str) -> Option<Vec<Piece>> {
+        match substitution::parse(raw) {
+            Ok(pieces) => Some(pieces),
+            Err(TemplateError::Unterminated) => {
+                self.issue(
+                    path,
+                    "malformed environment variable reference: missing '}'",
+                );
+                None
+            }
+            Err(TemplateError::BadName) => {
+                self.issue(
+                    path,
+                    "malformed environment variable reference: a name uses A-Z, 0-9 and '_'",
+                );
+                None
+            }
+        }
+    }
+
+    /// A value with optional references, not empty once resolved.
+    fn substituted(&mut self, path: &str, raw: &str) -> Option<String> {
+        let pieces = self.template(path, raw)?;
+        let value = self.resolve(path, &pieces)?;
+        if value.trim().is_empty() {
+            self.issue(path, "must not be empty");
+            return None;
+        }
+        Some(value)
+    }
+
+    /// The token: exactly one reference, nothing else. A literal is never accepted nor echoed.
+    fn token(&mut self, raw: &str) -> Option<Secret> {
+        const PATH: &str = "orchestrator.token";
+        let pieces = self.template(PATH, raw)?;
+        let [Piece::Var(_)] = pieces.as_slice() else {
+            self.issue(
+                PATH,
+                "must be exactly one environment variable reference such as ${MULTICA_API_TOKEN}; secrets never live in the file",
+            );
+            return None;
+        };
+        self.resolve(PATH, &pieces).map(Secret::new)
+    }
+
+    // ---- lists ----------------------------------------------------------------------------
+
+    fn providers(&mut self, raw: &[String]) -> Vec<Provider> {
+        let mut out: Vec<Provider> = Vec::new();
+        for (index, id) in raw.iter().enumerate() {
+            let path = format!("providers[{index}]");
+            if !self.plain(&path, id) {
+                continue;
+            }
+            match Provider::parse(id) {
+                None => self.issue(
+                    &path,
+                    format!("unknown provider {} (known: {PROVIDERS})", quote(id)),
+                ),
+                Some(provider) if out.contains(&provider) => {
+                    self.issue(&path, format!("duplicate provider '{}'", provider.id()));
+                }
+                Some(provider) => out.push(provider),
+            }
+        }
+        out
+    }
+
+    fn runtimes(&mut self, draft: &FactoryDraft) -> Vec<Runtime> {
+        let mut out: Vec<Runtime> = Vec::new();
+        for (index, raw) in draft.runtimes.iter().enumerate() {
+            let name = self.name(&format!("runtimes[{index}].name"), &raw.name);
+            let type_path = format!("runtimes[{index}].type");
+            let kind = match raw.kind.as_deref() {
+                None | Some("host") => Some(RuntimeKind::Host),
+                Some(other) => {
+                    if self.plain(&type_path, other) {
+                        self.issue(
+                            &type_path,
+                            format!(
+                                "unknown runtime type {} (only 'host' is supported)",
+                                quote(other)
+                            ),
+                        );
+                    }
+                    None
+                }
+            };
+            let Some(name) = name else { continue };
+            if out.iter().any(|runtime| runtime.name == name) {
+                self.issue(
+                    &format!("runtimes[{index}].name"),
+                    format!("duplicate runtime name '{name}'"),
+                );
+                continue;
+            }
+            if let Some(kind) = kind {
+                out.push(Runtime { name, kind });
+            }
+        }
+        out
+    }
+
+    fn level(&mut self, path: &str, raw: Option<&str>) -> Option<Level> {
+        let Some(raw) = raw else {
+            return Some(Level::default());
+        };
+        if !self.plain(path, raw) {
+            return None;
+        }
+        let level = Level::parse(raw);
+        if level.is_none() {
+            self.issue(
+                path,
+                format!("{} is not one of low, medium, high", quote(raw)),
+            );
+        }
+        level
+    }
+
+    fn agents(
+        &mut self,
+        draft: &FactoryDraft,
+        providers: &[Provider],
+        runtimes: &[&str],
+    ) -> Vec<Agent> {
+        let mut out: Vec<Agent> = Vec::new();
+        let mut seen: HashMap<Name, usize> = HashMap::new();
+        for (index, raw) in draft.agents.iter().enumerate() {
+            if let Some(agent) = self.agent(index, raw, providers, runtimes) {
+                if let Some(first) = seen.get(&agent.name) {
+                    self.issue(
+                        &format!("agents[{index}].name"),
+                        format!(
+                            "duplicate agent name '{}' (also agents[{first}])",
+                            agent.name
+                        ),
+                    );
+                } else {
+                    seen.insert(agent.name.clone(), index);
+                    out.push(agent);
+                }
+            }
+        }
+        out
+    }
+
+    fn agent(
+        &mut self,
+        index: usize,
+        raw: &AgentDraft,
+        providers: &[Provider],
+        runtimes: &[&str],
+    ) -> Option<Agent> {
+        let at = |field: &str| format!("agents[{index}].{field}");
+        let name = self.name(&at("name"), &raw.name);
+        let role = self.role(&at("role"), &raw.role);
+        let provider = self.agent_provider(&at("provider"), &raw.provider, providers);
+        let runtime = self.agent_runtime(&at("runtime"), &raw.runtime, runtimes);
+        let personality_ok = self.personality_ok(&at("personality"), raw.personality.as_deref());
+        let autonomy = self.level(&at("autonomy"), raw.autonomy.as_deref());
+        let verbosity = self.level(&at("verbosity"), raw.verbosity.as_deref());
+        let strictness = self.level(&at("strictness"), raw.strictness.as_deref());
+        Some(Agent {
+            name: name?,
+            role: role?,
+            provider: provider?,
+            runtime: runtime?,
+            personality: personality_ok.then(|| raw.personality.clone()).flatten(),
+            autonomy: autonomy?,
+            verbosity: verbosity?,
+            strictness: strictness?,
+        })
+    }
+
+    fn role(&mut self, path: &str, raw: &str) -> Option<Role> {
+        if !self.plain(path, raw) {
+            return None;
+        }
+        let role = Role::parse(raw);
+        if role.is_none() {
+            self.issue(
+                path,
+                format!("unknown role {} (known: {ROLES})", quote(raw)),
+            );
+        }
+        role
+    }
+
+    fn agent_provider(
+        &mut self,
+        path: &str,
+        raw: &str,
+        providers: &[Provider],
+    ) -> Option<Provider> {
+        if !self.plain(path, raw) {
+            return None;
+        }
+        let Some(provider) = Provider::parse(raw) else {
+            self.issue(
+                path,
+                format!("unknown provider {} (known: {PROVIDERS})", quote(raw)),
+            );
+            return None;
+        };
+        if !providers.contains(&provider) {
+            self.issue(path, format!("provider '{raw}' is not listed in providers"));
+            return None;
+        }
+        Some(provider)
+    }
+
+    /// `runtimes` are the names declared in the file, valid or not: a broken runtime entry is
+    /// reported once under `runtimes`, not again for every agent that uses it.
+    fn agent_runtime(&mut self, path: &str, raw: &str, runtimes: &[&str]) -> Option<Name> {
+        if !self.plain(path, raw) {
+            return None;
+        }
+        if runtimes.contains(&raw) {
+            // An invalid declared name was already reported under `runtimes`.
+            return raw.parse::<Name>().ok();
+        }
+        let valid: Vec<&str> = runtimes
+            .iter()
+            .copied()
+            .filter(|name| name.parse::<Name>().is_ok())
+            .collect();
+        let declared = if valid.is_empty() {
+            "none".to_owned()
+        } else {
+            valid.join(", ")
+        };
+        self.issue(
+            path,
+            format!(
+                "unknown runtime {} (declared runtimes: {declared})",
+                quote(raw)
+            ),
+        );
+        None
+    }
+
+    /// Whether the personality (when present) is acceptable; reports why not.
+    fn personality_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
+        let Some(text) = raw else { return true };
+        if !self.plain(path, text) {
+            return false;
+        }
+        let len = text.chars().count();
+        if len > MAX_PERSONALITY {
+            self.issue(
+                path,
+                format!("at most {MAX_PERSONALITY} characters, got {len}"),
+            );
+            return false;
+        }
+        true
+    }
+
+    fn projects(&mut self, raw: &[ProjectDraft], agents: &[&str]) -> Vec<Project> {
+        let mut out: Vec<Project> = Vec::new();
+        for (index, project) in raw.iter().enumerate() {
+            let name_path = format!("projects[{index}].name");
+            let name = self.name(&name_path, &project.name);
+            let repos = self.repos(index, project);
+            let team = self.team(index, project, agents);
+            let (Some(name), Some(repos), Some(team)) = (name, repos, team) else {
+                continue;
+            };
+            if out.iter().any(|existing| existing.name == name) {
+                self.issue(&name_path, format!("duplicate project name '{name}'"));
+                continue;
+            }
+            out.push(Project { name, repos, team });
+        }
+        out
+    }
+
+    fn repos(&mut self, index: usize, project: &ProjectDraft) -> Option<Vec<Repo>> {
+        let path = format!("projects[{index}].repos");
+        if project.repos.is_empty() {
+            self.issue(&path, "at least one repo is required");
+            return None;
+        }
+        let before = self.issues.len();
+        let mut repos: Vec<Repo> = Vec::new();
+        for (position, raw) in project.repos.iter().enumerate() {
+            let url_path = format!("{path}[{position}].url");
+            if !self.plain(&url_path, &raw.url) {
+                continue;
+            }
+            if raw.url.trim().is_empty() {
+                self.issue(&url_path, "must not be empty");
+            } else if repos.iter().any(|repo| repo.url == raw.url) {
+                self.issue(&url_path, format!("duplicate repo url {}", quote(&raw.url)));
+            } else {
+                repos.push(Repo {
+                    url: raw.url.clone(),
+                    home: raw.home.unwrap_or(false),
+                });
+            }
+        }
+        let homes = project
+            .repos
+            .iter()
+            .filter(|repo| repo.home == Some(true))
+            .count();
+        if homes != 1 {
+            self.issue(
+                &path,
+                format!("exactly one repo must have `home: true`, found {homes}"),
+            );
+        }
+        (self.issues.len() == before).then_some(repos)
+    }
+
+    fn team(&mut self, index: usize, project: &ProjectDraft, agents: &[&str]) -> Option<Vec<Name>> {
+        let before = self.issues.len();
+        let mut team: Vec<Name> = Vec::new();
+        for (position, member) in project.team.iter().enumerate() {
+            let path = format!("projects[{index}].team[{position}]");
+            if !self.plain(&path, member) {
+                continue;
+            }
+            if !agents.contains(&member.as_str()) {
+                self.issue(&path, format!("unknown agent {}", quote(member)));
+                continue;
+            }
+            // A declared agent whose own name is invalid was already reported under `agents`.
+            let Ok(name) = member.parse::<Name>() else {
+                continue;
+            };
+            if team.contains(&name) {
+                self.issue(&path, format!("duplicate team member '{name}'"));
+            } else {
+                team.push(name);
+            }
+        }
+        (self.issues.len() == before).then_some(team)
+    }
+
+    fn human(&mut self, language: Option<String>) -> Option<Human> {
+        let Some(raw) = language else {
+            return Some(Human::default());
+        };
+        if !self.plain("human.language", &raw) {
+            return None;
+        }
+        let tag = LanguageTag::parse(&raw);
+        if tag.is_none() {
+            self.issue(
+                "human.language",
+                format!(
+                    "{} is not a language tag such as 'es' or 'es-AR'",
+                    quote(&raw)
+                ),
+            );
+        }
+        tag.map(|language| Human { language })
+    }
+}

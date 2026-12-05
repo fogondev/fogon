@@ -17,6 +17,7 @@ rules (`scripts/check_architecture.py`).
 | --- | --- | --- |
 | `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `workflow`, `memory`, `shared` |
 | `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
+| `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |
 | `fogon-host-runtime` | driven adapter | Runs agents on the user's machine |
 | `fogon-claude-code` | driven adapter | Role permissions as Claude Code settings and guard hook |
@@ -26,6 +27,21 @@ rules (`scripts/check_architecture.py`).
 | `fogon-mcp` | entry point | Memory MCP server for the agents |
 
 Role packs live in `roles/`, project templates in `templates/`.
+
+## Configuration: `factory.yaml`
+
+Fogón reads its whole configuration from one file. Copy `factory.example.yaml` to `factory.yaml` and adapt it;
+every key is documented there. Secrets never live in the file: `orchestrator.token` must be a reference such as
+`${MULTICA_API_TOKEN}`, filled from the environment (variable names must start with `MULTICA_` or `FOGON_`).
+
+```sh
+fogon doctor                       # reads ./factory.yaml
+fogon doctor --config path/to/factory.yaml
+```
+
+`fogon doctor` prints the host it is going to contact before it sends anything, and reports every problem of the
+file (with line and column for syntax errors, and the field path for the rest). The file chooses where your Multica
+token is sent, so only run Fogón against a `factory.yaml` you trust.
 
 ## Development
 
