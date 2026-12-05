@@ -21,7 +21,7 @@ class GuardTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.out = os.path.join(cls.tmp.name, "agent-home")
-        subprocess.run(["ruby", BUILD, "--out", cls.out, "--install-root", "/Users/fogon/.fogon"], check=True,
+        subprocess.run(["ruby", BUILD, "--out", cls.out, "--install-root", "/Users/fogon/.fogon", "--stack-commands", "node,npm,npx"], check=True,
                        capture_output=True)
         cls.workdir = os.path.join(cls.tmp.name, "workdir")
         os.makedirs(cls.workdir)
@@ -93,6 +93,12 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed("ciso", "Bash", {"command": "gitleaks detect | head -20"})
         self.assertAllowed("developer", "Bash", {"command": "git status && git diff --stat"})
         self.assertAllowed("architect", "Bash", {"command": '"$MULTICA_CLI_PATH" issue metadata set FOGO-1 --key fogon_resume_status --value spec_ready'})
+
+    def test_stack_commands_go_only_to_roles_that_ask_for_them(self):
+        self.assertAllowed("developer", "Bash", {"command": "npm ci --ignore-scripts"})
+        self.assertAllowed("devops", "Bash", {"command": "npx playwright test"})
+        self.assertBlocked("ciso", "Bash", {"command": "npm install"}, "command not allowed")
+        self.assertBlocked("architect", "Bash", {"command": "node -e 1"}, "command not allowed")
 
     def test_commands_outside_the_role_are_blocked(self):
         self.assertBlocked("architect", "Bash", {"command": "docker compose up"}, "command not allowed")

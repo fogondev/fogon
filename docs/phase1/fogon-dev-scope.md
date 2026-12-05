@@ -58,9 +58,9 @@ A feature is done when its PR reaches `ready-for-human` with all of this green i
 3. **Tests:** unit and integration tests for every behavior change.
 4. **Audit:** semgrep (code), gitleaks (secrets), trivy (dependencies and images) with no blocking findings, plus the CISO review (D31 gate).
 
-## Decided by the brigade
+## Proposed by the brigade, decided by Andrew
 
-- **Stack:** chosen by the Architect in the first spec, written as an ADR in `.fogon/adr/`. Constraints: Docker, Postgres, HTTP API plus web frontend. This is part of the experiment: the gate process has to produce it.
+- **Stack:** proposed by the Architect in the first spec as an ADR in `.fogon/adr/` with options, pros and cons; chosen by Andrew (D39). Constraints: Docker, Postgres, HTTP API plus web frontend.
 
 ## Out of scope for Phase 1
 

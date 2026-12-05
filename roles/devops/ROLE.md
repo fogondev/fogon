@@ -11,6 +11,7 @@ permissions:
   read: ["**"]
   write: [".github/**", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile", ".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, docker, make]
+  stack_commands: true           # plus the project's toolchain from its stack ADR
   network: false                 # image registries are allowed by the generated policy
 defaults:
   provider: claude-code

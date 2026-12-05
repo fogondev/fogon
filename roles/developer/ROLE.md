@@ -10,7 +10,8 @@ permissions:
   read: ["**"]
   write: ["**"]
   deny_write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".github/workflows/**"]
-  commands: [multica, git, gh, docker, make]   # plus the toolchain chosen in the stack ADR
+  commands: [multica, git, gh, docker, make]
+  stack_commands: true                         # plus the project's toolchain from its stack ADR
   network: false                               # package registries are allowed by the generated policy
 defaults:
   provider: claude-code

@@ -9,6 +9,10 @@
 #   <out>/guard/guard.py                      the shared guard
 #
 # Usage: ruby tools/roles/build.rb [--out build/agent-home] [--install-root /Users/fogon/.fogon]
+#                                   [--stack-commands node,npm,npx]
+#
+# --stack-commands is the project's toolchain from its stack ADR; it is added to the
+# roles whose ROLE.md sets `permissions.stack_commands: true` (Developer, DevOps).
 #
 # --install-root is where the files will live on the agent machine; settings.json
 # points the hook there. Ruby because it is the only interpreter on macOS that ships
@@ -21,10 +25,11 @@ require 'yaml'
 
 ROOT = File.expand_path('../..', __dir__)
 
-options = { out: File.join(ROOT, 'build', 'agent-home'), install_root: '/Users/fogon/.fogon' }
+options = { out: File.join(ROOT, 'build', 'agent-home'), install_root: '/Users/fogon/.fogon', stack_commands: [] }
 OptionParser.new do |o|
   o.on('--out DIR') { |v| options[:out] = File.expand_path(v) }
   o.on('--install-root DIR') { |v| options[:install_root] = v }
+  o.on('--stack-commands LIST') { |v| options[:stack_commands] = v.split(',').map(&:strip).reject(&:empty?) }
 end.parse!
 
 def front_matter(path)
@@ -63,7 +68,7 @@ Dir[File.join(ROOT, 'roles', '*', 'ROLE.md')].sort.each do |role_file|
     'role' => role,
     'write' => Array(perms['write']),
     'deny_write' => Array(perms['deny_write']),
-    'commands' => Array(perms['commands']),
+    'commands' => Array(perms['commands']) + (perms['stack_commands'] ? options[:stack_commands] : []),
     'network' => perms.fetch('network', false)
   }
 

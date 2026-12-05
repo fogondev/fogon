@@ -7,7 +7,7 @@
     {"status_key": "todo", "handler": "chief-of-staff", "next_status_key": "spec_ready",
      "instructions": "New request. Follow 'A new request (todo)' of your instructions. When the issue stands alone, post the handoff to the Architect and move the issue to spec_ready."},
     {"status_key": "spec_ready", "handler": "architect", "next_status_key": "design_review",
-     "instructions": "Write the spec, the contract and any needed ADR on the branch fogon/<issue-key> of the project repository. If the project has no stack ADR yet (.fogon/adr/0001-*), write it first. Push, post the handoff to the CISO and move the issue to design_review."},
+     "instructions": "Write the spec, the contract and any needed ADR on the branch fogon/<issue-key> of the project repository. If the project has no accepted stack ADR yet (.fogon/adr/0001-*), propose it first as described in 'Decisions the human makes' and ask the Chief of Staff; the same for any new framework, database, external service or production dependency. Hand off only when every ADR you depend on is accepted: push, post the handoff to the CISO and move the issue to design_review."},
     {"status_key": "design_review", "handler": "ciso", "next_status_key": "in_dev", "back_status_key": "spec_ready",
      "instructions": "Run your design_review procedure on the branch fogon/<issue-key>. Approved: post the verdict and move the issue to in_dev. Rejected: apply the rejection limit; below it, post the verdict and move the issue back to spec_ready."},
     {"status_key": "in_dev", "handler": "developer", "next_status_key": "integration",
