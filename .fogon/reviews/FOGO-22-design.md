@@ -1,5 +1,45 @@
 # FOGO-22 design review (CISO): `fogon sync`
 
+## Round 2 (spec at `59b1151`): approved
+
+**Verdict: approved.** No blocking findings. Every round-1 finding is resolved in the spec and backed by an AC. The
+round-1 review is kept below for the record.
+
+| Round-1 finding | Resolution in revision 2 | Status |
+| --- | --- | --- |
+| D1 (blocking) | A repo detach is a delete. It has its own DELETES line, counts for `--confirm-deletes`, runs only in step 6, and appears in decision 5's table. Repo URL comparison is defined: scheme and host lower-cased, one trailing `/` then one `.git` dropped, path case kept. AC7, AC16 and AC18 are extended (the adopted-project variant is refused without the flag); AC26 is new. | Closed |
+| N1 | Matching uses the daemon-proposed `name` only. A bound runtime that resolves to another daemon is a blocker, accepted only through `fogon adopt runtime` (local state; the daemon must be a live local runtime on that machine). The plan prints display names and daemons on both sides. AC24 | Closed |
+| N2 | Decision 2 states the rule. A row whose ID is not in the snapshot is planned as a create, never written to. AC25 | Closed |
+| N3 | A 404 counts as done only for the step-6 delete calls. Any other 404 stops apply with `NotFound`. AC20 | Closed |
+| N4 | Kept registry entries are sent back as the exact JSON objects received (`raw`, opaque to the core). A removal line shows `added by fogon sync on <date>` (`registry_repos.added_at`). AC11 and the contract are updated | Closed |
+| N5 | Reworded to the real controls: the guard's per-role command allow list, and the token only in the human's environment | Closed |
+| N6 | Multica text is quoted in every message, including blockers and errors (AC7). Adopt/forget arguments are validated before any read or call (AC18). The CLI says a fingerprint is valid only for the build that printed it | Closed (implementation checked at `security_review`) |
+
+Checked and accepted in revision 2:
+
+- **`adopt runtime` is a new trust step.** It writes only local state and needs a live local runtime whose
+  daemon-proposed name names the machine. The human chooses to accept the new daemon after the blocker names both
+  sides. A rogue daemon that proposes the same name gives two matches, which is still a blocker. Accepted.
+- **URL normalization does not widen what is removed.** It only decides "same repo" for comparison; live values are
+  never rewritten, and new values are written exactly as in `factory.yaml`. Accepted, with R1 below.
+- **Still no new production dependency, no gate change, no ADR needed.** The adoption strategy writes only local
+  state and `forget` undoes it, so it is not a hard-to-reverse D39 decision.
+
+Non-blocking notes for the implementation, to be checked at `security_review`:
+
+- **R1.** Registry removal must drop only the entry sync added: an exact match on the URL stored in `registry_repos`,
+  not every entry that normalizes the same. If the human also attached `…/b.git` by hand after sync added `…/b`, the
+  hand-added entry must survive. The same goes for detach: it targets resource IDs, one line per resource.
+- **R2.** `raw` registry entries: the core must not be able to build or edit a `raw` value. The adapter must send it
+  back without parsing and re-serializing in a way that changes it. AC11 checks fields and order; a byte-level check
+  is better if the HTTP simulation allows it.
+- **R3.** The `runtime` line in the plan and the runtime blocker print Multica-supplied display names, so they go
+  through the quoting helper too (AC7 covers names; make sure runtimes are among them).
+- **R4.** At `security_review` I will run `semgrep`, `gitleaks` and `trivy` per sub-issue PR, and check AC10, AC11,
+  AC12 and AC21 on the raw requests recorded by the HTTP simulation.
+
+---
+
 ## Round 1 (spec at `99b2da9`): rejected
 
 Gate: `design_review`. Read: `.fogon/specs/FOGO-22.md` and `.fogon/contracts/multica.yaml` 1.1.0 at `99b2da9` on
