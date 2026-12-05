@@ -15,6 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+fogon-core = { path = "../fogon-core" }
+fogon-multica = { path = "../fogon-multica" }
+tokio = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true
