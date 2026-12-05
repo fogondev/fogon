@@ -1,3 +1,14 @@
-//! SQLite adapter: stores the mapping between Fogón entities and orchestrator IDs.
-//!
-//! Driven adapter, built with `sea-query` and `sqlx` so a remote database is a dialect change (D8). Empty until its first task.
+//! SQLite adapter of the state store (D8, D42): implements `fogon_core::factory::application::StateStore`
+//! with `sea-query` and `sqlx`, applying versioned, dialect-neutral migrations when it opens.
+
+mod db;
+mod location;
+mod migrations;
+mod schema;
+mod store;
+
+#[cfg(test)]
+mod migrations_tests;
+
+pub use location::{StateLocationError, resolve_state_path};
+pub use store::SqliteStateStore;

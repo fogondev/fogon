@@ -1,0 +1,852 @@
+use std::path::Path;
+use std::str::FromStr;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use fogon_core::factory::application::{StateError, StateStore};
+use fogon_core::factory::domain::{
+    AgentState, ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRuntime, NewSyncRun,
+    ProjectState, Provider, RemoteId, Role, RuntimeKind, RuntimeState, StateScope, SyncChange,
+    SyncOutcome, SyncRun, Timestamp,
+};
+use fogon_core::shared::domain::{Name, quote};
+use sea_query::{DynIden, Expr, ExprTrait, IntoIden, Order, Query};
+use sqlx::SqliteConnection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+
+use crate::db::{driver_error, exec, fetch, int, opt_text, text};
+use crate::migrations::{Migration, migrate, migrations};
+use crate::schema::{Agents, ProjectMembers, Projects, Runtimes, SyncChanges, SyncRuns};
+
+/// How long a write waits for another process holding the file lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The state store on a SQLite file. One connection: writes in this process are serialized.
+#[derive(Debug, Clone)]
+pub struct SqliteStateStore {
+    pool: SqlitePool,
+}
+
+impl SqliteStateStore {
+    /// Opens the database at `path`, creating the file (mode `0600` on Unix) and its parent
+    /// directory (`0700`) when missing, and applies the migrations it lacks.
+    ///
+    /// # Errors
+    /// `Unavailable` when the file cannot be created, opened or locked, or is not a SQLite
+    /// database; `NewerSchema` when a newer Fogón wrote it; `SchemaMismatch` when its applied
+    /// migrations do not match this build.
+    pub async fn open(path: &Path) -> Result<Self, StateError> {
+        Self::open_with(path, &migrations()).await
+    }
+
+    pub(crate) async fn open_with(path: &Path, known: &[Migration]) -> Result<Self, StateError> {
+        prepare_file(path)?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(BUSY_TIMEOUT);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(|e| unavailable(path, &e))?;
+        let mut conn = pool.acquire().await.map_err(|e| unavailable(path, &e))?;
+        migrate(&mut conn, known).await?;
+        drop(conn);
+        Ok(Self { pool })
+    }
+
+    async fn read(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, StateError> {
+        self.pool.acquire().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StateError> {
+        self.pool.begin().await.map_err(|e| driver_error(&e))
+    }
+}
+
+fn unavailable(path: &Path, error: &sqlx::Error) -> StateError {
+    StateError::Unavailable(format!(
+        "{}: {}",
+        quote(&path.display().to_string()),
+        quote(&error.to_string())
+    ))
+}
+
+fn io_unavailable(path: &Path, error: &std::io::Error) -> StateError {
+    StateError::Unavailable(format!(
+        "{}: {}",
+        quote(&path.display().to_string()),
+        quote(&error.to_string())
+    ))
+}
+
+/// Creates the parent directory (`0700`) and the file (`0600`) when missing. Existing ones keep
+/// their permissions.
+fn prepare_file(path: &Path) -> Result<(), StateError> {
+    if path.is_dir() {
+        return Err(StateError::Unavailable(format!(
+            "{} is a directory",
+            quote(&path.display().to_string())
+        )));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && !parent.exists()
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(parent)
+            .map_err(|e| io_unavailable(path, &e))?;
+    }
+    if !path.exists() {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // Losing a race to another process that created it first is fine.
+        match options.open(path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io_unavailable(path, &e)),
+        }
+    }
+    Ok(())
+}
+
+fn new_id() -> Result<FogonId, StateError> {
+    FogonId::parse(&uuid::Uuid::now_v7().hyphenated().to_string())
+        .map_err(|e| StateError::Corrupt(e.to_string()))
+}
+
+fn corrupt<E: std::fmt::Display>(what: &str, value: &str, error: E) -> StateError {
+    StateError::Corrupt(format!("{what} {}: {error}", quote(value)))
+}
+
+fn read_id(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<FogonId, StateError> {
+    let value = text(row, column)?;
+    FogonId::parse(&value).map_err(|e| corrupt("id", &value, e))
+}
+
+fn read_name(row: &sqlx::sqlite::SqliteRow) -> Result<Name, StateError> {
+    let value = text(row, "name")?;
+    Name::from_str(&value).map_err(|e| corrupt("name", &value, e))
+}
+
+fn read_remote(value: &str) -> Result<RemoteId, StateError> {
+    RemoteId::new(value).map_err(|e| corrupt("remote ID", value, e))
+}
+
+fn read_kind_of_runtime(value: &str) -> Result<RuntimeKind, StateError> {
+    RuntimeKind::parse(value).ok_or_else(|| corrupt("runtime kind", value, "unknown"))
+}
+
+fn runtime_from(row: &sqlx::sqlite::SqliteRow) -> Result<RuntimeState, StateError> {
+    Ok(RuntimeState {
+        id: read_id(row, "id")?,
+        name: read_name(row)?,
+        kind: read_kind_of_runtime(&text(row, "kind")?)?,
+        remote_id: read_remote(&text(row, "remote_id")?)?,
+    })
+}
+
+fn agent_from(row: &sqlx::sqlite::SqliteRow) -> Result<AgentState, StateError> {
+    let role = text(row, "role")?;
+    let provider = text(row, "provider")?;
+    Ok(AgentState {
+        id: read_id(row, "id")?,
+        name: read_name(row)?,
+        role: Role::parse(&role).ok_or_else(|| corrupt("role", &role, "unknown"))?,
+        provider: Provider::parse(&provider)
+            .ok_or_else(|| corrupt("provider", &provider, "unknown"))?,
+        runtime: read_id(row, "runtime_id")?,
+        remote_id: read_remote(&text(row, "remote_id")?)?,
+    })
+}
+
+/// The table and the columns every named, scoped entity has; lets the checks be written once.
+struct Entity {
+    kind: EntityKind,
+    table: DynIden,
+    id: DynIden,
+    scope: DynIden,
+    name: DynIden,
+}
+
+impl Entity {
+    fn runtime() -> Self {
+        Self {
+            kind: EntityKind::Runtime,
+            table: Runtimes::Table.into_iden(),
+            id: Runtimes::Id.into_iden(),
+            scope: Runtimes::Scope.into_iden(),
+            name: Runtimes::Name.into_iden(),
+        }
+    }
+
+    fn agent() -> Self {
+        Self {
+            kind: EntityKind::Agent,
+            table: Agents::Table.into_iden(),
+            id: Agents::Id.into_iden(),
+            scope: Agents::Scope.into_iden(),
+            name: Agents::Name.into_iden(),
+        }
+    }
+
+    fn project() -> Self {
+        Self {
+            kind: EntityKind::Project,
+            table: Projects::Table.into_iden(),
+            id: Projects::Id.into_iden(),
+            scope: Projects::Scope.into_iden(),
+            name: Projects::Name.into_iden(),
+        }
+    }
+
+    /// The name of the entity with this ID in the scope; `NotFound` when there is none.
+    async fn name_of(
+        &self,
+        conn: &mut SqliteConnection,
+        scope: &StateScope,
+        id: &FogonId,
+    ) -> Result<String, StateError> {
+        let mut select = Query::select();
+        select
+            .column(self.name.clone())
+            .from(self.table.clone())
+            .and_where(Expr::col(self.scope.clone()).eq(scope.as_str()))
+            .and_where(Expr::col(self.id.clone()).eq(id.as_str()));
+        match fetch(conn, &select).await?.first() {
+            Some(row) => text(row, "name"),
+            None => Err(StateError::NotFound {
+                kind: self.kind,
+                id: quote(id.as_str()),
+            }),
+        }
+    }
+
+    /// `AlreadyExists` when another entity of the scope has this name.
+    async fn ensure_name_free(
+        &self,
+        conn: &mut SqliteConnection,
+        scope: &StateScope,
+        name: &Name,
+        except: Option<&FogonId>,
+    ) -> Result<(), StateError> {
+        let mut select = Query::select();
+        select
+            .column(self.id.clone())
+            .from(self.table.clone())
+            .and_where(Expr::col(self.scope.clone()).eq(scope.as_str()))
+            .and_where(Expr::col(self.name.clone()).eq(name.as_str()));
+        for row in fetch(conn, &select).await? {
+            if except.is_none_or(|id| id.as_str() != text(&row, "id").unwrap_or_default()) {
+                return Err(StateError::AlreadyExists {
+                    kind: self.kind,
+                    name: quote(name.as_str()),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the entity, or `NotFound`.
+    async fn delete(
+        &self,
+        conn: &mut SqliteConnection,
+        scope: &StateScope,
+        id: &FogonId,
+    ) -> Result<(), StateError> {
+        let mut delete = Query::delete();
+        delete
+            .from_table(self.table.clone())
+            .and_where(Expr::col(self.scope.clone()).eq(scope.as_str()))
+            .and_where(Expr::col(self.id.clone()).eq(id.as_str()));
+        if exec(conn, &delete).await? == 0 {
+            return Err(StateError::NotFound {
+                kind: self.kind,
+                id: quote(id.as_str()),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// `InUse` when any row of `by` (table, column) has the column equal to `id`.
+async fn ensure_unreferenced(
+    conn: &mut SqliteConnection,
+    (table, column): (DynIden, DynIden),
+    id: &FogonId,
+    kind: EntityKind,
+    name: &str,
+) -> Result<(), StateError> {
+    let mut select = Query::select();
+    select
+        .column(column.clone())
+        .from(table)
+        .and_where(Expr::col(column).eq(id.as_str()))
+        .limit(1);
+    if fetch(conn, &select).await?.is_empty() {
+        Ok(())
+    } else {
+        Err(StateError::InUse {
+            kind,
+            name: quote(name),
+        })
+    }
+}
+
+async fn replace_team(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    project: &FogonId,
+    team: &[FogonId],
+) -> Result<(), StateError> {
+    for (index, member) in team.iter().enumerate() {
+        if team[..index].contains(member) {
+            return Err(StateError::Invalid(format!(
+                "team member {} is listed twice",
+                quote(member.as_str())
+            )));
+        }
+        Entity::agent().name_of(conn, scope, member).await?;
+    }
+    let mut clear = Query::delete();
+    clear
+        .from_table(ProjectMembers::Table)
+        .and_where(Expr::col(ProjectMembers::ProjectId).eq(project.as_str()));
+    exec(conn, &clear).await?;
+    for (position, member) in team.iter().enumerate() {
+        let mut insert = Query::insert();
+        insert
+            .into_table(ProjectMembers::Table)
+            .columns([
+                ProjectMembers::ProjectId,
+                ProjectMembers::AgentId,
+                ProjectMembers::Position,
+            ])
+            .values_panic([
+                project.as_str().into(),
+                member.as_str().into(),
+                i64::try_from(position).unwrap_or(i64::MAX).into(),
+            ]);
+        exec(conn, &insert).await?;
+    }
+    Ok(())
+}
+
+async fn team_of(
+    conn: &mut SqliteConnection,
+    project: &FogonId,
+) -> Result<Vec<FogonId>, StateError> {
+    let mut select = Query::select();
+    select
+        .column(ProjectMembers::AgentId)
+        .from(ProjectMembers::Table)
+        .and_where(Expr::col(ProjectMembers::ProjectId).eq(project.as_str()))
+        .order_by(ProjectMembers::Position, Order::Asc);
+    fetch(conn, &select)
+        .await?
+        .iter()
+        .map(|row| read_id(row, "agent_id"))
+        .collect()
+}
+
+async fn load_projects(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    name: Option<&Name>,
+) -> Result<Vec<ProjectState>, StateError> {
+    let mut select = Query::select();
+    select
+        .columns([
+            Projects::Id,
+            Projects::Name,
+            Projects::HomeRepo,
+            Projects::RemoteId,
+        ])
+        .from(Projects::Table)
+        .and_where(Expr::col(Projects::Scope).eq(scope.as_str()))
+        .order_by(Projects::Name, Order::Asc);
+    if let Some(name) = name {
+        select.and_where(Expr::col(Projects::Name).eq(name.as_str()));
+    }
+    let mut projects = Vec::new();
+    for row in fetch(conn, &select).await? {
+        let id = read_id(&row, "id")?;
+        projects.push(ProjectState {
+            team: team_of(conn, &id).await?,
+            id,
+            name: read_name(&row)?,
+            home_repo: text(&row, "home_repo")?,
+            remote_id: read_remote(&text(&row, "remote_id")?)?,
+        });
+    }
+    Ok(projects)
+}
+
+fn runtime_select(scope: &StateScope) -> sea_query::SelectStatement {
+    let mut select = Query::select();
+    select
+        .columns([
+            Runtimes::Id,
+            Runtimes::Name,
+            Runtimes::Kind,
+            Runtimes::RemoteId,
+        ])
+        .from(Runtimes::Table)
+        .and_where(Expr::col(Runtimes::Scope).eq(scope.as_str()))
+        .order_by(Runtimes::Name, Order::Asc);
+    select
+}
+
+fn agent_select(scope: &StateScope) -> sea_query::SelectStatement {
+    let mut select = Query::select();
+    select
+        .columns([
+            Agents::Id,
+            Agents::Name,
+            Agents::Role,
+            Agents::Provider,
+            Agents::RuntimeId,
+            Agents::RemoteId,
+        ])
+        .from(Agents::Table)
+        .and_where(Expr::col(Agents::Scope).eq(scope.as_str()))
+        .order_by(Agents::Name, Order::Asc);
+    select
+}
+
+#[async_trait]
+impl StateStore for SqliteStateStore {
+    async fn insert_runtime(
+        &self,
+        scope: &StateScope,
+        runtime: NewRuntime,
+    ) -> Result<RuntimeState, StateError> {
+        let mut tx = self.write().await?;
+        Entity::runtime()
+            .ensure_name_free(&mut tx, scope, &runtime.name, None)
+            .await?;
+        let id = new_id()?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(Runtimes::Table)
+            .columns([
+                Runtimes::Id,
+                Runtimes::Scope,
+                Runtimes::Name,
+                Runtimes::Kind,
+                Runtimes::RemoteId,
+            ])
+            .values_panic([
+                id.as_str().into(),
+                scope.as_str().into(),
+                runtime.name.as_str().into(),
+                runtime.kind.id().into(),
+                runtime.remote_id.as_str().into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(RuntimeState {
+            id,
+            name: runtime.name,
+            kind: runtime.kind,
+            remote_id: runtime.remote_id,
+        })
+    }
+
+    async fn runtime(
+        &self,
+        scope: &StateScope,
+        name: &Name,
+    ) -> Result<Option<RuntimeState>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = runtime_select(scope);
+        select.and_where(Expr::col(Runtimes::Name).eq(name.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(runtime_from)
+            .transpose()
+    }
+
+    async fn runtimes(&self, scope: &StateScope) -> Result<Vec<RuntimeState>, StateError> {
+        let mut conn = self.read().await?;
+        fetch(&mut conn, &runtime_select(scope))
+            .await?
+            .iter()
+            .map(runtime_from)
+            .collect()
+    }
+
+    async fn update_runtime(
+        &self,
+        scope: &StateScope,
+        runtime: RuntimeState,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let entity = Entity::runtime();
+        entity.name_of(&mut tx, scope, &runtime.id).await?;
+        entity
+            .ensure_name_free(&mut tx, scope, &runtime.name, Some(&runtime.id))
+            .await?;
+        let mut update = Query::update();
+        update
+            .table(Runtimes::Table)
+            .value(Runtimes::Name, runtime.name.as_str())
+            .value(Runtimes::Kind, runtime.kind.id())
+            .value(Runtimes::RemoteId, runtime.remote_id.as_str())
+            .and_where(Expr::col(Runtimes::Id).eq(runtime.id.as_str()));
+        exec(&mut tx, &update).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn remove_runtime(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let entity = Entity::runtime();
+        let name = entity.name_of(&mut tx, scope, id).await?;
+        ensure_unreferenced(
+            &mut tx,
+            (Agents::Table.into_iden(), Agents::RuntimeId.into_iden()),
+            id,
+            EntityKind::Runtime,
+            &name,
+        )
+        .await?;
+        entity.delete(&mut tx, scope, id).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn insert_agent(
+        &self,
+        scope: &StateScope,
+        agent: NewAgent,
+    ) -> Result<AgentState, StateError> {
+        let mut tx = self.write().await?;
+        Entity::runtime()
+            .name_of(&mut tx, scope, &agent.runtime)
+            .await?;
+        Entity::agent()
+            .ensure_name_free(&mut tx, scope, &agent.name, None)
+            .await?;
+        let id = new_id()?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(Agents::Table)
+            .columns([
+                Agents::Id,
+                Agents::Scope,
+                Agents::Name,
+                Agents::Role,
+                Agents::Provider,
+                Agents::RuntimeId,
+                Agents::RemoteId,
+            ])
+            .values_panic([
+                id.as_str().into(),
+                scope.as_str().into(),
+                agent.name.as_str().into(),
+                agent.role.id().into(),
+                agent.provider.id().into(),
+                agent.runtime.as_str().into(),
+                agent.remote_id.as_str().into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(AgentState {
+            id,
+            name: agent.name,
+            role: agent.role,
+            provider: agent.provider,
+            runtime: agent.runtime,
+            remote_id: agent.remote_id,
+        })
+    }
+
+    async fn agent(
+        &self,
+        scope: &StateScope,
+        name: &Name,
+    ) -> Result<Option<AgentState>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = agent_select(scope);
+        select.and_where(Expr::col(Agents::Name).eq(name.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(agent_from)
+            .transpose()
+    }
+
+    async fn agents(&self, scope: &StateScope) -> Result<Vec<AgentState>, StateError> {
+        let mut conn = self.read().await?;
+        fetch(&mut conn, &agent_select(scope))
+            .await?
+            .iter()
+            .map(agent_from)
+            .collect()
+    }
+
+    async fn update_agent(&self, scope: &StateScope, agent: AgentState) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let entity = Entity::agent();
+        entity.name_of(&mut tx, scope, &agent.id).await?;
+        Entity::runtime()
+            .name_of(&mut tx, scope, &agent.runtime)
+            .await?;
+        entity
+            .ensure_name_free(&mut tx, scope, &agent.name, Some(&agent.id))
+            .await?;
+        let mut update = Query::update();
+        update
+            .table(Agents::Table)
+            .value(Agents::Name, agent.name.as_str())
+            .value(Agents::Role, agent.role.id())
+            .value(Agents::Provider, agent.provider.id())
+            .value(Agents::RuntimeId, agent.runtime.as_str())
+            .value(Agents::RemoteId, agent.remote_id.as_str())
+            .and_where(Expr::col(Agents::Id).eq(agent.id.as_str()));
+        exec(&mut tx, &update).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn remove_agent(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let entity = Entity::agent();
+        let name = entity.name_of(&mut tx, scope, id).await?;
+        ensure_unreferenced(
+            &mut tx,
+            (
+                ProjectMembers::Table.into_iden(),
+                ProjectMembers::AgentId.into_iden(),
+            ),
+            id,
+            EntityKind::Agent,
+            &name,
+        )
+        .await?;
+        entity.delete(&mut tx, scope, id).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn insert_project(
+        &self,
+        scope: &StateScope,
+        project: NewProject,
+    ) -> Result<ProjectState, StateError> {
+        let mut tx = self.write().await?;
+        Entity::project()
+            .ensure_name_free(&mut tx, scope, &project.name, None)
+            .await?;
+        let id = new_id()?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(Projects::Table)
+            .columns([
+                Projects::Id,
+                Projects::Scope,
+                Projects::Name,
+                Projects::HomeRepo,
+                Projects::RemoteId,
+            ])
+            .values_panic([
+                id.as_str().into(),
+                scope.as_str().into(),
+                project.name.as_str().into(),
+                project.home_repo.as_str().into(),
+                project.remote_id.as_str().into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        replace_team(&mut tx, scope, &id, &project.team).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(ProjectState {
+            id,
+            name: project.name,
+            home_repo: project.home_repo,
+            team: project.team,
+            remote_id: project.remote_id,
+        })
+    }
+
+    async fn project(
+        &self,
+        scope: &StateScope,
+        name: &Name,
+    ) -> Result<Option<ProjectState>, StateError> {
+        let mut conn = self.read().await?;
+        Ok(load_projects(&mut conn, scope, Some(name))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn projects(&self, scope: &StateScope) -> Result<Vec<ProjectState>, StateError> {
+        let mut conn = self.read().await?;
+        load_projects(&mut conn, scope, None).await
+    }
+
+    async fn update_project(
+        &self,
+        scope: &StateScope,
+        project: ProjectState,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let entity = Entity::project();
+        entity.name_of(&mut tx, scope, &project.id).await?;
+        entity
+            .ensure_name_free(&mut tx, scope, &project.name, Some(&project.id))
+            .await?;
+        let mut update = Query::update();
+        update
+            .table(Projects::Table)
+            .value(Projects::Name, project.name.as_str())
+            .value(Projects::HomeRepo, project.home_repo.as_str())
+            .value(Projects::RemoteId, project.remote_id.as_str())
+            .and_where(Expr::col(Projects::Id).eq(project.id.as_str()));
+        exec(&mut tx, &update).await?;
+        replace_team(&mut tx, scope, &project.id, &project.team).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn remove_project(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let entity = Entity::project();
+        entity.name_of(&mut tx, scope, id).await?;
+        let mut clear = Query::delete();
+        clear
+            .from_table(ProjectMembers::Table)
+            .and_where(Expr::col(ProjectMembers::ProjectId).eq(id.as_str()));
+        exec(&mut tx, &clear).await?;
+        entity.delete(&mut tx, scope, id).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn record_sync_run(&self, run: NewSyncRun) -> Result<SyncRun, StateError> {
+        let mut tx = self.write().await?;
+        let id = new_id()?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(SyncRuns::Table)
+            .columns([
+                SyncRuns::Id,
+                SyncRuns::Scope,
+                SyncRuns::StartedAt,
+                SyncRuns::FinishedAt,
+                SyncRuns::Outcome,
+            ])
+            .values_panic([
+                id.as_str().into(),
+                run.scope.as_str().into(),
+                run.started_at.0.into(),
+                run.finished_at.0.into(),
+                run.outcome.id().into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        for (position, change) in run.changes.iter().enumerate() {
+            let mut insert = Query::insert();
+            insert
+                .into_table(SyncChanges::Table)
+                .columns([
+                    SyncChanges::RunId,
+                    SyncChanges::Position,
+                    SyncChanges::Action,
+                    SyncChanges::Kind,
+                    SyncChanges::Name,
+                    SyncChanges::FogonId,
+                    SyncChanges::RemoteId,
+                ])
+                .values_panic([
+                    id.as_str().into(),
+                    i64::try_from(position).unwrap_or(i64::MAX).into(),
+                    change.action.id().into(),
+                    change.kind.id().into(),
+                    change.name.as_str().into(),
+                    change.fogon_id.as_ref().map(FogonId::as_str).into(),
+                    change.remote_id.as_ref().map(RemoteId::as_str).into(),
+                ]);
+            exec(&mut tx, &insert).await?;
+        }
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(SyncRun {
+            id,
+            scope: run.scope,
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+            outcome: run.outcome,
+            changes: run.changes,
+        })
+    }
+
+    async fn sync_runs(&self, scope: &StateScope, limit: u32) -> Result<Vec<SyncRun>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                SyncRuns::Id,
+                SyncRuns::StartedAt,
+                SyncRuns::FinishedAt,
+                SyncRuns::Outcome,
+            ])
+            .from(SyncRuns::Table)
+            .and_where(Expr::col(SyncRuns::Scope).eq(scope.as_str()))
+            .order_by(SyncRuns::StartedAt, Order::Desc)
+            .order_by(SyncRuns::Id, Order::Desc)
+            .limit(u64::from(limit));
+        let mut runs = Vec::new();
+        for row in fetch(&mut conn, &select).await? {
+            let id = read_id(&row, "id")?;
+            let outcome = text(&row, "outcome")?;
+            runs.push(SyncRun {
+                changes: changes_of(&mut conn, &id).await?,
+                id,
+                scope: scope.clone(),
+                started_at: Timestamp(int(&row, "started_at")?),
+                finished_at: Timestamp(int(&row, "finished_at")?),
+                outcome: SyncOutcome::parse(&outcome)
+                    .ok_or_else(|| corrupt("outcome", &outcome, "unknown"))?,
+            });
+        }
+        Ok(runs)
+    }
+}
+
+async fn changes_of(
+    conn: &mut SqliteConnection,
+    run: &FogonId,
+) -> Result<Vec<SyncChange>, StateError> {
+    let mut select = Query::select();
+    select
+        .columns([
+            SyncChanges::Action,
+            SyncChanges::Kind,
+            SyncChanges::Name,
+            SyncChanges::FogonId,
+            SyncChanges::RemoteId,
+        ])
+        .from(SyncChanges::Table)
+        .and_where(Expr::col(SyncChanges::RunId).eq(run.as_str()))
+        .order_by(SyncChanges::Position, Order::Asc);
+    let mut changes = Vec::new();
+    for row in fetch(conn, &select).await? {
+        let action = text(&row, "action")?;
+        let kind = text(&row, "kind")?;
+        changes.push(SyncChange {
+            action: ChangeAction::parse(&action)
+                .ok_or_else(|| corrupt("action", &action, "unknown"))?,
+            kind: EntityKind::parse(&kind).ok_or_else(|| corrupt("kind", &kind, "unknown"))?,
+            name: read_name(&row)?,
+            fogon_id: opt_text(&row, "fogon_id")?
+                .map(|value| FogonId::parse(&value).map_err(|e| corrupt("id", &value, e)))
+                .transpose()?,
+            remote_id: opt_text(&row, "remote_id")?
+                .map(|value| read_remote(&value))
+                .transpose()?,
+        });
+    }
+    Ok(changes)
+}
