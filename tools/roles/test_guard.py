@@ -71,6 +71,18 @@ class GuardTest(unittest.TestCase):
         self.assertBlocked("developer", "Edit", {"file_path": ".fogon/contracts/api.yaml"}, "write denied")
         self.assertBlocked("developer", "Write", {"file_path": ".github/workflows/ci.yml"}, "write denied")
 
+    def test_quality_gate_configs_belong_to_devops_not_the_developer(self):
+        gate_files = ["Makefile", "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml",
+                      "rust-toolchain.toml", "rust-toolchain", "_typos.toml", "typos.toml", ".typos.toml",
+                      ".cargo/config.toml", "scripts/check_architecture.py", "scripts/any_other.sh",
+                      ".github/dependabot.yml"]
+        for path in gate_files:
+            with self.subTest(path=path):
+                self.assertBlocked("developer", "Edit", {"file_path": path}, "write denied")
+                self.assertAllowed("devops", "Edit", {"file_path": path})
+        self.assertAllowed("developer", "Edit", {"file_path": "Cargo.toml"})
+        self.assertAllowed("developer", "Write", {"file_path": "crates/fogon-core/src/lib.rs"})
+
     def test_devops_writes_dockerfiles_at_any_depth(self):
         self.assertAllowed("devops", "Write", {"file_path": "Dockerfile"})
         self.assertAllowed("devops", "Write", {"file_path": "api/Dockerfile"})

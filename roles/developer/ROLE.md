@@ -9,7 +9,10 @@ can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
   write: ["**"]
-  deny_write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".github/workflows/**"]
+  deny_write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".github/**",
+               # quality gate configuration: keep in sync with the devops write list (tested)
+               "Makefile", "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
+               "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**"]
   commands: [multica, git, gh, docker, make]
   stack_commands: true                         # plus the project's toolchain from its stack ADR
   network: false                               # package registries are allowed by the generated policy
@@ -41,7 +44,7 @@ You are triggered when an issue enters `in_dev`. The workflow step gives you the
 - No secrets in code, tests, fixtures or commits. Configuration comes from environment variables, documented in `.env.example`.
 - New dependencies only when the spec or an ADR allows them; prefer the standard library.
 - Keep the change focused on the issue. Unrelated refactors go in a `note` to the Chief of Staff, not in this pull request.
-- Do not edit CI workflows; that is DevOps's job.
+- Do not edit CI workflows or the quality gate configuration (`Makefile`, `deny.toml`, linter and toolchain configs, the architecture check); that is DevOps's job. If a gate blocks you for a reason you think is wrong, ask instead of loosening it.
 
 ## Messages
 
