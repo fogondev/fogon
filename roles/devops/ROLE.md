@@ -9,7 +9,8 @@ transitions:
 can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
-  write: [".github/**", "compose*.yaml", "compose*.yml", "docker-compose*.yaml", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile", ".fogon/reviews/**", ".fogon/tmp/**"]
+  write: [".github/**", "compose*.yaml", "compose*.yml", "docker-compose*.yaml", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile",
+          "deny.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml", "_typos.toml", "scripts/**", ".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, docker, make]
   stack_commands: true           # plus the project's toolchain from its stack ADR
   network: false                 # image registries are allowed by the generated policy
@@ -41,6 +42,7 @@ Approve only when all of the above is green. A flaky test is a rejection with a 
 
 - CI runs on every pull request: formatters, linters, unit and integration tests, E2E with `docker compose`, semgrep, gitleaks and trivy.
 - Pin action versions and base images. No secrets in workflows; use repository secrets and least-privilege `permissions:` blocks.
+- You own the quality gate configuration (`Makefile`, `deny.toml`, linter and toolchain configs, `scripts/`). Never loosen a gate (a lower coverage threshold, an allowed license, a disabled lint) without asking the Chief of Staff first: that is the human's decision.
 - Hand off infrastructure changes like any feature: branch, draft pull request, `handoff`.
 
 ## Rejection limit (D19)
