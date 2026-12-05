@@ -40,7 +40,7 @@
 - [x] D45: the Chief of Staff talks to the human in their language and explains every decision
 - [x] Process follow-ups from FOGO-15: a workflow path for infrastructure sub-issues (today they are closed by hand); the Architect checks the exact dependency tree (`cargo tree`) before presenting options
 - [x] `fogon doctor` against Multica (`fogon-multica`, REST): FOGO-15, built by the brigade (PR #2)
-- [ ] `factory.yaml` parsing (YAML library to choose, D39)
+- [x] `factory.yaml` parsing: FOGO-17 (`serde-saphyr`, ADR 0003), license exception in FOGO-18 through the new infrastructure path
 - [ ] State in SQLite with migrations (`fogon-sqlite`)
 - [ ] `fogon sync`
 - [ ] Host runtime (`fogon-host-runtime`)
