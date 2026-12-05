@@ -103,6 +103,8 @@ Todas las decisiones son del 4 de diciembre de 2026 y salen de la sesión de dis
 | D28 | Configuración en dos niveles: máquina (`~/.fogon/`, personal) y proyecto (`.fogon/` en el repo hogar, versionado) | Agregar el repo hogar trae todo el proyecto; las credenciales nunca van a git |
 | D29 | Runtime por defecto: host (máquina del usuario, git worktree por tarea, sesión del CLI ya iniciada); `RuntimeProvider` preparado para sumar remoto (SSH, E2B, Daytona) y Docker | Cero configuración en la app de escritorio; elimina el riesgo del login dentro de contenedores |
 | D30 | Stack: núcleo en Rust (`fogond`, CLI, MCP de memoria con rmcp) y app de escritorio en Tauri 2 con interfaz React | Binarios chicos y eficientes; la interfaz avanza rápido con el ecosistema web; un solo núcleo para daemon, CLI y app |
+| D31 | Las compuertas usan los workflows nativos de Multica (estados custom + handoff con agente, instrucciones, estado siguiente y de vuelta), no la metadata `fogon_stage`; el contador de rechazos (D19) sigue en metadata | Validado en la Fase 0: aprueba y rechaza solo, con menos instrucciones frágiles en los roles |
+| D32 | Los agentes corren como un usuario macOS dedicado (`fogon`, sin admin) con su propio daemon de Multica, logueado con una cuenta de Multica que solo es miembro del workspace del proyecto; cada rol tiene su `CLAUDE_CONFIG_DIR` y la sesión de Claude llega por `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) | Validado en la Fase 0: el daemon fuerza `bypassPermissions`, los tokens de Multica dan acceso a toda la cuenta y los agentes heredaban la config de Claude del usuario del host |
 
 ## Arquitectura general
 
@@ -310,10 +312,10 @@ Cada módulo expone una interfaz propia; ninguno habla con Multica salvo el adap
 
 **AgentRuntime en detalle:**
 
-- Un runtime tiene ID propio de Fogón, tipo (`docker-local`, `host`, `e2b`, `daytona`), proveedores instalados y requerimientos (CPU, red, acceso a Docker).
+- Un runtime tiene ID propio de Fogón, tipo (`host` por defecto; más adelante `ssh`, `e2b`, `daytona`, `docker`), proveedores instalados y requerimientos (CPU, red, acceso a Docker).
 - Al crear un agente se pasa el ID o el nombre de un runtime existente; si no existe, Fogón lo crea y guarda su ID. El agente queda atado a ese runtime.
-- "Crear" un runtime en Multica significa levantar el contenedor y que su daemon se registre con el token; Fogón guarda el mapeo `runtime fogon ↔ runtime Multica`.
-- El login de los CLIs (`claude login`, `codex login`) persiste en un volumen del runtime.
+- En el runtime host, "crear" un runtime en Multica significa que el daemon de Multica de esa máquina se registre con el token (Multica crea un runtime por provider y máquina); Fogón guarda el mapeo `runtime fogon ↔ runtime Multica`.
+- En el runtime host se usa la sesión de los CLIs que el usuario ya tiene iniciada; en el runtime Docker opcional, el login (`claude login`, `codex login`) persiste en un volumen.
 
 **Puertos (borrador de métodos):**
 
@@ -420,7 +422,7 @@ projects:
 
 **SQLite y el paso a una base remota:** el cambio es fácil solo si se prepara desde el día uno.
 
-- Acceder a la base siempre a través de un query builder u ORM con varios dialectos (Drizzle o Kysely), nunca SQL crudo en los módulos.
+- Acceder a la base siempre a través de un query builder con varios dialectos (en Rust, `sqlx` o `sea-query`), nunca SQL crudo en los módulos.
 - Evitar funciones exclusivas de SQLite en el modelo de estado (tipos dinámicos, `INTEGER PRIMARY KEY` implícito como ID de negocio). Usar IDs propios (ULID o UUID).
 - Migraciones versionadas desde el principio.
 - Opción de menor fricción: libSQL/Turso, que es SQLite remoto con el mismo driver.
@@ -532,10 +534,10 @@ La CLI de Multica cubre casi todo el puerto `Orchestrator`; los estados propios 
 | `upsertAgent` | `multica agent create --name --runtime-id --description --instructions --model` / `multica agent update` | `--instructions` recibe el contenido del `ROLE.md` |
 | `listRuntimes` | Runtimes que registra el daemon (`multica daemon start`) | El runtime host es la máquina donde corre el daemon |
 | `createIssue` | `multica issue create --title --description --status --priority --assignee --parent` | `--parent` da las subtareas de D20; estado `backlog` asigna sin disparar al agente, `todo` lo dispara |
-| `assignIssue` | `multica issue assign <id> --to <agent>` | Asignar dispara al agente |
+| `assignIssue` | `multica issue assign <id> --to <agent>` | Asignar dispara al agente; `--no-start` asigna sin disparar |
 | `setStatus` | `multica issue status <id> <status>` | Estados fijos: backlog, todo, in\_progress, in\_review, done, blocked, cancelled |
-| `comment` | `multica issue comment add <id> --body` | Acá van los mensajes estructurados (D16) |
-| Estado del workflow de Fogón | `multica issue metadata set <id> --key fogon_stage --value <stage>` | Los estados propios (spec-ready, design-review, …) no existen en Multica |
+| `comment` | `multica issue comment add <id> --content-file` | Acá van los mensajes estructurados (D16); los agentes publican por archivo o stdin |
+| Estado del workflow de Fogón | `multica issue metadata set <id> --key fogon_stage --value <stage>` | Alternativa validada: estados custom (`issue-status create`) y handoffs nativos (`workflow handoff set`); ver la nota de la Fase 0 |
 | PR asociado | Vínculo issue ↔ PR por mención del identificador, o metadata `pr_url` | Lo lee `multica issue pull-requests` |
 | Lectura para el adapter | `--output json` en get, create y list | El adapter del MVP puede envolver la CLI; después, la API REST |
 
@@ -544,15 +546,18 @@ La CLI de Multica cubre casi todo el puerto `Orchestrator`; los estados propios 
 - El estado del workflow de Fogón (`spec-ready`, `design-review`, etc.) vive en la metadata `fogon_stage`; el estado de Multica se usa solo para el ciclo de vida general (todo, in\_progress, in\_review, blocked, done).
 - Un `handoff` se ejecuta como comentario estructurado + cambio de `fogon_stage` + reasignación al agente del rol siguiente, que se dispara al ser asignado.
 - Los estados personalizados de Multica existen, pero no heredan la automatización de los estados nativos; por eso la metadata es más segura.
+- **Nota de la Fase 0:** Multica 0.11 agregó workflows nativos: estados custom con un handler (agente), instrucciones, estado siguiente y estado de vuelta. Se validó que cubren aprobar y rechazar una compuerta. Se adoptan (D31); ver `docs/phase0/multica-validation.md`.
 
 **Licencia de Multica:** Apache 2.0 más condiciones adicionales sobre servicios hosteados, integración comercial y marca; el self-hosting interno es gratis. Fogón conectándose al Multica que cada usuario hostea está dentro de lo permitido; ofrecer Multica hosteado como parte de Fogón no.
 
 **A validar en la Fase 0:**
 
-- [ ] Que el daemon de Multica respete permisos por agente en Claude Code (el `settings.json` de D17).
-- [ ] Que reasignar una tarea al agente del rol siguiente lo dispare de forma confiable.
-- [ ] Que los agentes puedan leer y escribir `fogon_stage` con `multica issue metadata`.
-- [ ] Que `--instructions` acepte un `ROLE.md` completo sin límite de tamaño problemático.
+Resultados completos en `docs/phase0/multica-validation.md`.
+
+- [x] Que el daemon de Multica respete permisos por agente en Claude Code (el `settings.json` de D17). Parcial: el daemon fuerza `bypassPermissions`; las reglas `deny` de un `--settings` por agente se aplican, pero solo un hook `PreToolUse` generado funciona como lista blanca. Los agentes heredan la configuración global de Claude Code del usuario del host.
+- [x] Que reasignar una tarea al agente del rol siguiente lo dispare de forma confiable (5 de 5).
+- [x] Que los agentes puedan leer y escribir `fogon_stage` con `multica issue metadata`.
+- [x] Que `--instructions` acepte un `ROLE.md` completo sin límite de tamaño problemático (128 KB sin cambios).
 
 Fuentes: [README de Multica](https://github.com/multica-ai/multica), [guía de CLI y daemon](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md).
 
@@ -591,11 +596,11 @@ La tesis se da por validada si, después de 2 o 3 semanas de aprendizaje, los ag
 
 **Roadmap:**
 
-1. **Fase 0, validaciones (horas):** login de CLIs en contenedor (solo para el runtime Docker opcional); mapeo del puerto `Orchestrator` contra la API de Multica. Sale cuando ambas dan verde o hay alternativa definida.
+1. **Fase 0, validaciones (horas):** mapeo del puerto `Orchestrator` contra la CLI/API de Multica y permisos por agente (D17). El login de CLIs en contenedor queda para cuando se sume el runtime Docker opcional (D29). Sale cuando todo da verde o hay alternativa definida.
 2. **Fase 1, proceso a mano (1–2 semanas):** `ROLE.md` de los 5 roles, estados y memoria en archivos, cargados en Multica; plantillas de CI en el proyecto de prueba. Sale cuando un feature completo llega a `ready-for-human`.
 3. **Fase 2, MVP de Fogón:** CLI (`init`, `sync`, `doctor`, `login`), estado en SQLite, `MulticaAdapter`, runtime host, app Tauri básica, MCP `fogon-memory` con backend markdown. Sale cuando alguien más lo levanta desde cero con el onboarding documentado.
 4. **Fase 3, medir:** 2 o 3 semanas de uso real con las métricas. Sale con la decisión de seguir o no.
-5. **Fase 4, v2:** servicio Workflow que hace cumplir las compuertas, Graphiti para memoria de proyecto y episodios, más runtimes (host, E2B, Daytona), gateway de chat.
+5. **Fase 4, v2:** servicio Workflow que hace cumplir las compuertas, Graphiti para memoria de proyecto y episodios, más runtimes (remoto por SSH, E2B, Daytona, Docker), gateway de chat.
 6. **Fase 5:** interfaz propia, solo si la tesis se validó.
 
 **Fase 1 sin código de Fogón:** prueba el proceso que Fogón va a automatizar, armado a mano con herramientas que ya existen. Si funciona, se programa Fogón en la Fase 2; si no, se ajusta el proceso sin haber escrito código.
