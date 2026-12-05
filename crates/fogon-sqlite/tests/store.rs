@@ -8,8 +8,9 @@ use std::str::FromStr;
 
 use fogon_core::factory::application::{StateError, StateStore};
 use fogon_core::factory::domain::{
-    ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRuntime, NewSyncRun, Provider,
-    RemoteId, Role, RuntimeKind, RuntimeState, StateScope, SyncChange, SyncOutcome, Timestamp,
+    ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo, NewRuntime,
+    NewSyncRun, NewWorkflow, Provider, RemoteId, Role, RuntimeKind, RuntimeState, StateScope,
+    SyncChange, SyncOutcome, Timestamp, WorkflowState,
 };
 use fogon_core::shared::domain::Name;
 use fogon_sqlite::SqliteStateStore;
@@ -99,9 +100,11 @@ async fn ac1_open_creates_file_and_directory_and_applies_migration_1() {
         .fetch_all(&mut conn)
         .await
         .expect("select");
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].get::<i64, _>(0), 1);
     assert_eq!(rows[0].get::<String, _>(1), "create_state_tables");
+    assert_eq!(rows[1].get::<i64, _>(0), 2);
+    assert_eq!(rows[1].get::<String, _>(1), "add_sync_tables");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -481,10 +484,259 @@ fn change(action: ChangeAction, n: &str, fogon_id: Option<FogonId>) -> SyncChang
     SyncChange {
         action,
         kind: EntityKind::Agent,
-        name: name(n),
+        subject: n.to_owned(),
         fogon_id,
         remote_id: Some(remote(&format!("ag-{n}"))),
     }
+}
+
+async fn project_row(f: &Fixture, scope: &StateScope, n: &str) -> FogonId {
+    f.store
+        .insert_project(scope, new_project(n, vec![]))
+        .await
+        .expect("project")
+        .id
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario through every method of the port
+async fn ac22_workflows_follow_the_port_rules() {
+    let f = fixture().await;
+    let s = &f.scope;
+    let other = scope("ws-two");
+    let project = project_row(&f, s, "fogon").await;
+    let foreign = project_row(&f, &other, "fogon").await;
+
+    let workflow = f
+        .store
+        .insert_workflow(
+            s,
+            NewWorkflow {
+                project: project.clone(),
+                remote_id: remote("wf-1"),
+            },
+        )
+        .await
+        .expect("insert");
+    assert_uuid_v7(&workflow.id);
+    assert_eq!(
+        f.store.workflow(s, &project).await.expect("read"),
+        Some(workflow.clone())
+    );
+    assert_eq!(
+        f.store.workflows(s).await.expect("list"),
+        vec![workflow.clone()]
+    );
+
+    // One workflow per project.
+    let again = f
+        .store
+        .insert_workflow(
+            s,
+            NewWorkflow {
+                project: project.clone(),
+                remote_id: remote("wf-2"),
+            },
+        )
+        .await;
+    assert!(matches!(
+        again,
+        Err(StateError::AlreadyExists {
+            kind: EntityKind::Workflow,
+            ..
+        })
+    ));
+    // A project of another scope is not found.
+    let foreign_insert = f
+        .store
+        .insert_workflow(
+            s,
+            NewWorkflow {
+                project: foreign.clone(),
+                remote_id: remote("wf-3"),
+            },
+        )
+        .await;
+    assert!(matches!(
+        foreign_insert,
+        Err(StateError::NotFound {
+            kind: EntityKind::Project,
+            ..
+        })
+    ));
+    // Scope isolation.
+    assert_eq!(f.store.workflows(&other).await.expect("list"), []);
+    assert_eq!(
+        f.store.workflow(&other, &project).await.expect("read"),
+        None
+    );
+
+    // Replace the remote ID; wrong scope and unknown IDs are NotFound.
+    let moved = WorkflowState {
+        remote_id: remote("wf-9"),
+        ..workflow.clone()
+    };
+    f.store
+        .update_workflow(s, moved.clone())
+        .await
+        .expect("update");
+    assert_eq!(
+        f.store.workflows(s).await.expect("list"),
+        vec![moved.clone()]
+    );
+    assert!(matches!(
+        f.store.update_workflow(&other, moved.clone()).await,
+        Err(StateError::NotFound { .. })
+    ));
+    assert!(matches!(
+        f.store.remove_workflow(&other, &moved.id).await,
+        Err(StateError::NotFound { .. })
+    ));
+    f.store.remove_workflow(s, &moved.id).await.expect("remove");
+    assert!(matches!(
+        f.store.remove_workflow(s, &moved.id).await,
+        Err(StateError::NotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn ac22_removing_a_project_removes_its_workflow_row() {
+    let f = fixture().await;
+    let s = &f.scope;
+    let project = project_row(&f, s, "fogon").await;
+    f.store
+        .insert_workflow(
+            s,
+            NewWorkflow {
+                project: project.clone(),
+                remote_id: remote("wf-1"),
+            },
+        )
+        .await
+        .expect("insert");
+    f.store.remove_project(s, &project).await.expect("remove");
+    assert_eq!(f.store.workflows(s).await.expect("list"), []);
+}
+
+#[tokio::test]
+async fn ac22_registry_repos_follow_the_port_rules() {
+    let f = fixture().await;
+    let s = &f.scope;
+    let other = scope("ws-two");
+    let repo = |url: &str| NewRegistryRepo {
+        url: url.into(),
+        added_at: Timestamp(1_796_083_200_000),
+    };
+    let b = f
+        .store
+        .insert_registry_repo(s, repo("https://github.com/fogondev/b"))
+        .await
+        .expect("insert");
+    f.store
+        .insert_registry_repo(s, repo("https://github.com/fogondev/a"))
+        .await
+        .expect("insert");
+    assert_uuid_v7(&b.id);
+    let urls: Vec<String> = f
+        .store
+        .registry_repos(s)
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|r| r.url)
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://github.com/fogondev/a",
+            "https://github.com/fogondev/b"
+        ]
+    );
+    assert_eq!(b.added_at, Timestamp(1_796_083_200_000));
+    assert!(matches!(
+        f.store
+            .insert_registry_repo(s, repo("https://github.com/fogondev/a"))
+            .await,
+        Err(StateError::AlreadyExists {
+            kind: EntityKind::Repo,
+            ..
+        })
+    ));
+    // The same URL in another scope is fine; scopes do not see each other.
+    f.store
+        .insert_registry_repo(&other, repo("https://github.com/fogondev/a"))
+        .await
+        .expect("other scope");
+    assert_eq!(f.store.registry_repos(&other).await.expect("list").len(), 1);
+    assert!(matches!(
+        f.store.remove_registry_repo(&other, &b.id).await,
+        Err(StateError::NotFound { .. })
+    ));
+    f.store
+        .remove_registry_repo(s, &b.id)
+        .await
+        .expect("remove");
+    assert_eq!(f.store.registry_repos(s).await.expect("list").len(), 1);
+    assert!(matches!(
+        f.store.remove_registry_repo(s, &b.id).await,
+        Err(StateError::NotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn sync_changes_hold_a_subject_and_the_new_actions_and_kinds() {
+    let f = fixture().await;
+    let s = &f.scope;
+    let subjects = [
+        (ChangeAction::Created, EntityKind::Status, "spec_ready"),
+        (
+            ChangeAction::Created,
+            EntityKind::Repo,
+            "https://github.com/fogondev/a",
+        ),
+        (ChangeAction::Adopted, EntityKind::Agent, "architect"),
+        (ChangeAction::Forgotten, EntityKind::Workflow, "fogon"),
+    ];
+    let changes: Vec<SyncChange> = subjects
+        .iter()
+        .map(|(action, kind, subject)| SyncChange {
+            action: *action,
+            kind: *kind,
+            subject: (*subject).to_owned(),
+            fogon_id: None,
+            remote_id: None,
+        })
+        .collect();
+    let recorded = f
+        .store
+        .record_sync_run(run(s, 10, changes.clone()))
+        .await
+        .expect("record");
+    assert_eq!(recorded.changes, changes);
+    assert_eq!(
+        f.store.sync_runs(s, 5).await.expect("runs")[0].changes,
+        changes
+    );
+    for bad in ["", "a\nb", &"x".repeat(2049)] {
+        let bad_change = SyncChange {
+            subject: bad.to_owned(),
+            ..changes[0].clone()
+        };
+        assert!(matches!(
+            f.store.record_sync_run(run(s, 11, vec![bad_change])).await,
+            Err(StateError::Invalid(_))
+        ));
+    }
+    assert_eq!(f.store.sync_runs(s, 5).await.expect("runs").len(), 1);
+    let long = "x".repeat(2048);
+    let ok = SyncChange {
+        subject: long,
+        ..changes[0].clone()
+    };
+    f.store
+        .record_sync_run(run(s, 12, vec![ok]))
+        .await
+        .expect("2048 is fine");
 }
 
 fn run(scope: &StateScope, started: i64, changes: Vec<SyncChange>) -> NewSyncRun {

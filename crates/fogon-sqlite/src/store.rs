@@ -5,9 +5,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fogon_core::factory::application::{StateError, StateStore};
 use fogon_core::factory::domain::{
-    AgentState, ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRuntime, NewSyncRun,
-    ProjectState, Provider, RemoteId, Role, RuntimeKind, RuntimeState, StateScope, SyncChange,
-    SyncOutcome, SyncRun, Timestamp,
+    AgentState, ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo,
+    NewRuntime, NewSyncRun, NewWorkflow, ProjectState, Provider, RegistryRepoState, RemoteId, Role,
+    RuntimeKind, RuntimeState, StateScope, SyncChange, SyncOutcome, SyncRun, Timestamp,
+    WorkflowState,
 };
 use fogon_core::shared::domain::{Name, quote};
 use sea_query::{DynIden, Expr, ExprTrait, IntoIden, Order, Query};
@@ -17,7 +18,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 use crate::db::{driver_error, exec, fetch, int, opt_text, text};
 use crate::inspect;
 use crate::migrations::{Migration, migrate, migrations};
-use crate::schema::{Agents, ProjectMembers, Projects, Runtimes, SyncChanges, SyncRuns};
+use crate::schema::{
+    Agents, ProjectMembers, Projects, RegistryRepos, Runtimes, SyncChanges, SyncRuns, Workflows,
+};
 
 /// How long a write waits for another process holding the file lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -397,6 +400,36 @@ async fn load_projects(
     Ok(projects)
 }
 
+/// A subject has 1–2048 characters and no control characters.
+fn check_subject(subject: &str) -> Result<(), StateError> {
+    if subject.is_empty() || subject.chars().count() > 2048 || subject.chars().any(char::is_control)
+    {
+        return Err(StateError::Invalid(format!(
+            "change subject {} must have 1 to 2048 characters without control characters",
+            quote(subject)
+        )));
+    }
+    Ok(())
+}
+
+fn workflow_select(scope: &StateScope) -> sea_query::SelectStatement {
+    let mut select = Query::select();
+    select
+        .columns([Workflows::Id, Workflows::ProjectId, Workflows::RemoteId])
+        .from(Workflows::Table)
+        .and_where(Expr::col(Workflows::Scope).eq(scope.as_str()))
+        .order_by(Workflows::ProjectId, Order::Asc);
+    select
+}
+
+fn workflow_from(row: &sqlx::sqlite::SqliteRow) -> Result<WorkflowState, StateError> {
+    Ok(WorkflowState {
+        id: read_id(row, "id")?,
+        project: read_id(row, "project_id")?,
+        remote_id: read_remote(&text(row, "remote_id")?)?,
+    })
+}
+
 fn runtime_select(scope: &StateScope) -> sea_query::SelectStatement {
     let mut select = Query::select();
     select
@@ -730,11 +763,214 @@ impl StateStore for SqliteStateStore {
             .from_table(ProjectMembers::Table)
             .and_where(Expr::col(ProjectMembers::ProjectId).eq(id.as_str()));
         exec(&mut tx, &clear).await?;
+        let mut workflow = Query::delete();
+        workflow
+            .from_table(Workflows::Table)
+            .and_where(Expr::col(Workflows::ProjectId).eq(id.as_str()));
+        exec(&mut tx, &workflow).await?;
         entity.delete(&mut tx, scope, id).await?;
         tx.commit().await.map_err(|e| driver_error(&e))
     }
 
+    async fn insert_workflow(
+        &self,
+        scope: &StateScope,
+        workflow: NewWorkflow,
+    ) -> Result<WorkflowState, StateError> {
+        let mut tx = self.write().await?;
+        let project = Entity::project()
+            .name_of(&mut tx, scope, &workflow.project)
+            .await?;
+        let mut taken = Query::select();
+        taken
+            .column(Workflows::Id)
+            .from(Workflows::Table)
+            .and_where(Expr::col(Workflows::ProjectId).eq(workflow.project.as_str()));
+        if !fetch(&mut tx, &taken).await?.is_empty() {
+            return Err(StateError::AlreadyExists {
+                kind: EntityKind::Workflow,
+                name: quote(&project),
+            });
+        }
+        let id = new_id()?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(Workflows::Table)
+            .columns([
+                Workflows::Id,
+                Workflows::Scope,
+                Workflows::ProjectId,
+                Workflows::RemoteId,
+            ])
+            .values_panic([
+                id.as_str().into(),
+                scope.as_str().into(),
+                workflow.project.as_str().into(),
+                workflow.remote_id.as_str().into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(WorkflowState {
+            id,
+            project: workflow.project,
+            remote_id: workflow.remote_id,
+        })
+    }
+
+    async fn workflow(
+        &self,
+        scope: &StateScope,
+        project: &FogonId,
+    ) -> Result<Option<WorkflowState>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = workflow_select(scope);
+        select.and_where(Expr::col(Workflows::ProjectId).eq(project.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .first()
+            .map(workflow_from)
+            .transpose()
+    }
+
+    async fn workflows(&self, scope: &StateScope) -> Result<Vec<WorkflowState>, StateError> {
+        let mut conn = self.read().await?;
+        fetch(&mut conn, &workflow_select(scope))
+            .await?
+            .iter()
+            .map(workflow_from)
+            .collect()
+    }
+
+    async fn update_workflow(
+        &self,
+        scope: &StateScope,
+        workflow: WorkflowState,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut update = Query::update();
+        update
+            .table(Workflows::Table)
+            .value(Workflows::RemoteId, workflow.remote_id.as_str())
+            .and_where(Expr::col(Workflows::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(Workflows::Id).eq(workflow.id.as_str()));
+        if exec(&mut tx, &update).await? == 0 {
+            return Err(StateError::NotFound {
+                kind: EntityKind::Workflow,
+                id: quote(workflow.id.as_str()),
+            });
+        }
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn remove_workflow(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut delete = Query::delete();
+        delete
+            .from_table(Workflows::Table)
+            .and_where(Expr::col(Workflows::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(Workflows::Id).eq(id.as_str()));
+        if exec(&mut tx, &delete).await? == 0 {
+            return Err(StateError::NotFound {
+                kind: EntityKind::Workflow,
+                id: quote(id.as_str()),
+            });
+        }
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn insert_registry_repo(
+        &self,
+        scope: &StateScope,
+        repo: NewRegistryRepo,
+    ) -> Result<RegistryRepoState, StateError> {
+        let mut tx = self.write().await?;
+        let mut taken = Query::select();
+        taken
+            .column(RegistryRepos::Id)
+            .from(RegistryRepos::Table)
+            .and_where(Expr::col(RegistryRepos::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RegistryRepos::Url).eq(repo.url.as_str()));
+        if !fetch(&mut tx, &taken).await?.is_empty() {
+            return Err(StateError::AlreadyExists {
+                kind: EntityKind::Repo,
+                name: quote(&repo.url),
+            });
+        }
+        let id = new_id()?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(RegistryRepos::Table)
+            .columns([
+                RegistryRepos::Id,
+                RegistryRepos::Scope,
+                RegistryRepos::Url,
+                RegistryRepos::AddedAt,
+            ])
+            .values_panic([
+                id.as_str().into(),
+                scope.as_str().into(),
+                repo.url.as_str().into(),
+                repo.added_at.0.into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(RegistryRepoState {
+            id,
+            url: repo.url,
+            added_at: repo.added_at,
+        })
+    }
+
+    async fn registry_repos(
+        &self,
+        scope: &StateScope,
+    ) -> Result<Vec<RegistryRepoState>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                RegistryRepos::Id,
+                RegistryRepos::Url,
+                RegistryRepos::AddedAt,
+            ])
+            .from(RegistryRepos::Table)
+            .and_where(Expr::col(RegistryRepos::Scope).eq(scope.as_str()))
+            .order_by(RegistryRepos::Url, Order::Asc);
+        let mut repos = Vec::new();
+        for row in fetch(&mut conn, &select).await? {
+            repos.push(RegistryRepoState {
+                id: read_id(&row, "id")?,
+                url: text(&row, "url")?,
+                added_at: Timestamp(int(&row, "added_at")?),
+            });
+        }
+        Ok(repos)
+    }
+
+    async fn remove_registry_repo(
+        &self,
+        scope: &StateScope,
+        id: &FogonId,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut delete = Query::delete();
+        delete
+            .from_table(RegistryRepos::Table)
+            .and_where(Expr::col(RegistryRepos::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RegistryRepos::Id).eq(id.as_str()));
+        if exec(&mut tx, &delete).await? == 0 {
+            return Err(StateError::NotFound {
+                kind: EntityKind::Repo,
+                id: quote(id.as_str()),
+            });
+        }
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
     async fn record_sync_run(&self, run: NewSyncRun) -> Result<SyncRun, StateError> {
+        for change in &run.changes {
+            check_subject(&change.subject)?;
+        }
         let mut tx = self.write().await?;
         let id = new_id()?;
         let mut insert = Query::insert();
@@ -773,7 +1009,7 @@ impl StateStore for SqliteStateStore {
                     i64::try_from(position).unwrap_or(i64::MAX).into(),
                     change.action.id().into(),
                     change.kind.id().into(),
-                    change.name.as_str().into(),
+                    change.subject.as_str().into(),
                     change.fogon_id.as_ref().map(FogonId::as_str).into(),
                     change.remote_id.as_ref().map(RemoteId::as_str).into(),
                 ]);
@@ -847,7 +1083,7 @@ async fn changes_of(
             action: ChangeAction::parse(&action)
                 .ok_or_else(|| corrupt("action", &action, "unknown"))?,
             kind: EntityKind::parse(&kind).ok_or_else(|| corrupt("kind", &kind, "unknown"))?,
-            name: read_name(&row)?,
+            subject: text(&row, "name")?,
             fogon_id: opt_text(&row, "fogon_id")?
                 .map(|value| FogonId::parse(&value).map_err(|e| corrupt("id", &value, e)))
                 .transpose()?,

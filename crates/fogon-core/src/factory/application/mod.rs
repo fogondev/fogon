@@ -1,17 +1,41 @@
 //! Use cases of the factory context and the ports they need.
 
+mod desired;
 mod doctor;
 mod load;
+mod pack;
+mod plan;
+mod plan_text;
+mod planner;
 mod ports;
 mod state_store;
 mod substitution;
+mod sync_port;
 
 #[cfg(test)]
 mod load_tests;
 #[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
 mod state_store_tests;
+#[cfg(test)]
+mod test_support;
 
+pub use desired::{
+    DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
+    personality_block, placeholders, render_preamble,
+};
 pub use doctor::{Check, CheckStatus, DoctorReport, run_doctor};
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
+pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
+pub use plan::{
+    AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
+    SyncError, SyncPlan, WorkflowChange, plan_sync, sync_scope,
+};
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
 pub use state_store::{StateError, StateStore};
+pub use sync_port::{
+    AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
+    LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec, RegistryEntry, RegistryWrite,
+    WorkflowSpec, WorkflowStep,
+};

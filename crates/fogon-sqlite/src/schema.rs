@@ -62,6 +62,24 @@ pub(crate) enum ProjectMembers {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum Workflows {
+    Table,
+    Id,
+    Scope,
+    ProjectId,
+    RemoteId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum RegistryRepos {
+    Table,
+    Id,
+    Scope,
+    Url,
+    AddedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum SyncRuns {
     Table,
     Id,

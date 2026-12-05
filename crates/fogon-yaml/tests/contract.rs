@@ -415,3 +415,49 @@ fn a_billion_laughs_file_fails_fast() {
         "{error}"
     );
 }
+
+#[test]
+fn the_sync_keys_load_from_a_file() {
+    let text = format!(
+        "{HEADER}memory:\n  repo: https://github.com/fogondev/brigade-memory\nproviders: [claude-code]\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagents:\n  - name: chief\n    display_name: Chief of Staff\n    role: chief-of-staff\n    provider: claude-code\n    runtime: local\n"
+    );
+    let factory = load_all(&text).unwrap();
+    assert_eq!(
+        factory.memory_repo(),
+        Some("https://github.com/fogondev/brigade-memory")
+    );
+    assert_eq!(
+        factory.runtimes()[0].machine.as_deref(),
+        Some("fogon-mac-mini")
+    );
+    assert_eq!(
+        factory.agents()[0].display_name.as_deref(),
+        Some("Chief of Staff")
+    );
+}
+
+#[test]
+fn the_sync_keys_are_validated_without_echoing_secrets() {
+    let error = load_all(&format!(
+        "{HEADER}memory:\n  repo: http://user:{TOKEN}@github.com/a/b\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.starts_with("memory.repo: invalid repository URL"),
+        "{error}"
+    );
+    assert!(!error.contains(TOKEN), "{error}");
+
+    let error = parse_error(&format!("{HEADER}memory:\n  other: x\n"));
+    assert!(error.contains("unknown field \"other\""), "{error}");
+    let error = parse_error(&format!("{HEADER}memory: {{}}\n"));
+    assert!(error.contains("missing required field \"repo\""), "{error}");
+
+    let error = load_all(&format!(
+        "{HEADER}runtimes:\n  - name: local\n    machine: \"bad host\"\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(error.starts_with("runtimes[0].machine:"), "{error}");
+}

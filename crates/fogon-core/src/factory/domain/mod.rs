@@ -13,6 +13,6 @@ pub use model::{
 };
 pub use state::{
     AgentState, ChangeAction, EntityKind, FogonId, InvalidStateValue, NewAgent, NewProject,
-    NewRuntime, NewSyncRun, ProjectState, RemoteId, RuntimeState, StateScope, SyncChange,
-    SyncOutcome, SyncRun, Timestamp,
+    NewRegistryRepo, NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RegistryRepoState,
+    RemoteId, RuntimeState, StateScope, SyncChange, SyncOutcome, SyncRun, Timestamp, WorkflowState,
 };
