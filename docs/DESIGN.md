@@ -620,7 +620,7 @@ La tesis se da por validada si, después de 2 o 3 semanas de aprendizaje, los ag
 ## Preguntas abiertas
 
 - [ ] Nombre: Fogón, con dominio fogon.dev y organización fogondev en GitHub. Dominio y organización ya registrados.
-- [ ] Definir el alcance exacto de fogon.dev para las semanas 1 y 2 de la Fase 1.
+- [x] Definir el alcance exacto de fogon.dev para las semanas 1 y 2 de la Fase 1 (`docs/phase1/fogon-dev-scope.md`).
 - [ ] ¿El repo de memoria de roles es uno por usuario o uno por workspace?
 - [ ] ¿Qué rol va en Claude Code y cuál en Codex para repartir límites de uso?
 - [ ] Modelo para extracción y embeddings cuando se sume Graphiti: API o modelo local.
