@@ -1,6 +1,6 @@
 # ADR 0009: Where the memory repo lives, how it is committed, and how proposals are approved
 
-Status: proposed
+Status: accepted (2026-12-06, by the human on FOGO-58: "A on all four"; recorded as D54 in `docs/DESIGN.md`)
 Date: 2026-12-06
 Issue: FOGO-58
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -87,12 +87,15 @@ the memory repo.
 
 ## Decision
 
-Pending the human's choice. Recommendation: **Option A**. It needs no network, no new credentials and no new
-emulator, keeps today's file format (so migration is a clone), and gives a complete audit trail in git. Its main cost
-(approving from a terminal) is temporary: the app's decision inbox will call the same use cases.
+**Option A**, chosen by the human: a local git repo (`~/.fogon/memory` of the agents' user, today's format),
+proposals and decisions as local commits with trailers, decisions through `fogon memory approve/reject/forget`,
+migration by cloning `fogondev/brigade-memory`. It needs no network, no new credentials and no new emulator, and
+gives a complete audit trail in git. Its main cost (approving from a terminal) is temporary: the app's decision inbox
+will call the same use cases.
 
-If A is chosen, the design's open question is answered as "one memory repo per Fogón installation, `~/.fogon/memory`
-of the agents' user", and the `memory_proposals` row of the state table in `docs/DESIGN.md` is dropped by the human.
+This answers the design's open question as "one memory repo per Fogón installation, `~/.fogon/memory` of the agents'
+user". The `memory_proposals` row of the state table in `docs/DESIGN.md` is no longer needed (the human updates it
+when convenient; this feature does not create that table).
 
 ## Consequences
 

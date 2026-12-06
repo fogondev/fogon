@@ -1,6 +1,6 @@
 # ADR 0010: How the memory MCP server is started for each agent
 
-Status: proposed
+Status: accepted (2026-12-06, by the human on FOGO-58: "A on all four"; recorded as D54 in `docs/DESIGN.md`)
 Date: 2026-12-06
 Issue: FOGO-58
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -70,7 +70,8 @@ makes install depend on the provider CLI being present; harder to check for drif
 
 ## Decision
 
-Pending the human's choice. Recommendation: **Option A**: identity in a generated file the agent cannot edit,
+**Option A**, chosen by the human: a generated `mcp.json` per role, passed with `--mcp-config` through each
+agent's `custom_args`. Identity lives in a generated file the agent cannot edit,
 consistent with how role permissions are installed today, at the cost of one `custom_args` setting per agent until
 `fogon sync` manages it.
 

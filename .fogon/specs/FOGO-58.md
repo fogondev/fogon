@@ -1,14 +1,14 @@
 # FOGO-58: Memory MCP server — `fogon-memory` with the markdown backend
 
-Status: **draft, waiting for the human's decisions** on ADRs 0007 to 0010 (all `proposed`; renumbered from 0006–0009 on 2026-12-06 at the human's request, FOGO-59). This spec is written
-for the recommended option of each ADR; it is updated to the human's choices before design review.
-Contracts: `.fogon/contracts/fogon-memory-mcp.yaml` **1.0.0 (new, draft)**: the MCP tools the agents see. No HTTP
+Status: ready for design review (2026-12-06). ADRs 0007 to 0010 are **accepted**: the human chose option A in all
+four (D54, which amends D10). They were renumbered from 0006–0009 at the human's request (FOGO-59).
+Contracts: `.fogon/contracts/fogon-memory-mcp.yaml` **1.0.0 (new)**: the MCP tools the agents see. No HTTP
 endpoint is added or changed; `multica.yaml` 1.2.1 is unchanged.
 ADRs: 0007 MCP library (`rmcp`), 0008 search index, 0009 memory repo / commits / approval / migration, 0010 how the
 server is started per agent.
 Depends on: FOGO-26/29 (role permissions install, the guard), FOGO-54 (conventions for host probes with
 `std::process`).
-New production dependencies (pending ADR 0007): **`rmcp` 3.12.1** (`server`, `transport-io`, `macros`; 24 new lock
+New production dependencies (approved by the human, ADR 0007): **`rmcp` 3.12.1** (`server`, `transport-io`, `macros`; 24 new lock
 entries, no license exception) — the MCP protocol for `fogon-mcp`, as D30 already names. Reused, already approved:
 `sqlx` in a second crate (ADR 0008, for the in-memory FTS5 index), `tokio`, `serde`, `serde_json`, `thiserror`,
 `async-trait`, `clap`, `uuid`. Development-only: none new.
@@ -302,7 +302,7 @@ depends only on `fogon-core` among workspace crates; `fogon-mcp` and `fogon-cli`
 ## Data model
 
 No change to Fogón's SQLite state (ADR 0009 option A keeps proposals in the memory repo; the `memory_proposals` row
-of `docs/DESIGN.md` is dropped if the human accepts it). Persistent data is the memory repo format above; the FTS5
+of `docs/DESIGN.md` is not created). Persistent data is the memory repo format above; the FTS5
 index is per-process memory:
 
 ```sql
@@ -361,13 +361,12 @@ wait capped at 10 seconds.
   through MCP, approve with `fogon memory`, recall through MCP.
 - **Binary tests (fogon-cli)**: `fogon memory ...` output and exit codes against temporary repos; `permissions
   install/check` with `mcp.json` (criterion 27).
-- **Emulator and demo (D48)**: in the recommended options the feature has no external integration (local git and
+- **Emulator and demo (D48)**: with the accepted options the feature has no external integration (local git and
   local files only), so no new emulator is needed. Each pull request's "Demo" section shows real output: a
   JSON-RPC session piped into `fogon-mcp serve` against a fixture memory repo (`tools/list`, a recall, a propose) and
-  the `fogon memory proposals/show/approve` output. If the human picks ADR 0009 option B, a GitHub emulator becomes a
-  prerequisite sub-issue.
+  the `fogon memory proposals/show/approve` output.
 
-## Delivery plan (sub-issues, created after the ADRs are accepted)
+## Delivery plan (sub-issues of FOGO-58)
 
 Split by behavior; each part is mergeable and demoable on its own. Estimates are production code only.
 

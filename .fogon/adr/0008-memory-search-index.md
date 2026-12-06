@@ -1,6 +1,7 @@
 # ADR 0008: Search index of the markdown memory
 
-Status: proposed
+Status: accepted (2026-12-06, by the human on FOGO-58: "A on all four"; recorded as D54 in `docs/DESIGN.md`, which
+amends D10 to "full text first, vectors later")
 Date: 2026-12-06
 Issue: FOGO-58
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -88,9 +89,9 @@ revisit once there is data, as D10's v2 note already plans for Graphiti).
 
 ## Decision
 
-Pending the human's choice. Recommendation: **Option A**, FTS5 in memory through `sqlx`: full-text search of real
-quality with zero new crates, and vectors stay a later option behind the same port. If chosen, D10 is read as "full
-text in the MVP, vectors later" and the human amends its wording in `docs/DESIGN.md`.
+**Option A**, chosen by the human: SQLite FTS5 in memory through the already approved `sqlx`, used now also by
+`fogon-markdown-memory`. Full-text search of real quality with zero new crates; vectors stay a later option behind
+the same port. D54 amends D10 accordingly ("full text first, vectors later").
 
 ## Consequences
 

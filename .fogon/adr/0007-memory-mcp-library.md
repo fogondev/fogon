@@ -1,6 +1,7 @@
 # ADR 0007: MCP library for `fogon-mcp`
 
-Status: proposed
+Status: accepted (2026-12-06, by the human on FOGO-58: "A on all four"; the 24 `rmcp` crates approved as listed;
+recorded as D54 in `docs/DESIGN.md`)
 Date: 2026-12-06
 Issue: FOGO-58
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -103,9 +104,9 @@ expects a newer protocol revision could break every agent's memory at once, and 
 
 ## Decision
 
-Pending the human's choice. Recommendation: **Option A**, `rmcp` 3.12.1 with `server`, `transport-io` and `macros`:
-it is the library D30 already names, it passes the gate without exceptions, and the macros keep the tool schemas
-tied to the code.
+**Option A**, chosen by the human: `rmcp` 3.12.1 with `server`, `transport-io` and `macros`, declared exactly as in
+option A, with the 24 new lock entries listed there approved as production dependencies. Reason: it is the library
+D30 already names, it passes the gate without exceptions, and the macros keep the tool schemas tied to the code.
 
 ## Consequences
 

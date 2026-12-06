@@ -8,7 +8,7 @@
 # Versioning: semver on this file. Adding an optional input field or an output field is minor; removing or renaming
 # a tool or field, or tightening a limit, is major and needs an ADR.
 #
-# Status: draft until ADRs 0007 to 0010 are accepted.
+# Status: accepted with ADRs 0007 to 0010 (2026-12-06, D54).
 contract: fogon-memory-mcp
 version: 1.0.0
 server:
