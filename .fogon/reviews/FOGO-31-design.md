@@ -93,3 +93,47 @@ Nothing ties that procedure to the emulator, so it does not enforce the issue's 
 The security-relevant criteria exist: AC 2 (loopback), 3, 13 and 19 (no token leaks), 4 and 5 (auth and slug), 14
 (limits) and 20 (not shipped). F1 adds the missing one about isolating the demo and the test from the environment.
 None of the open-behavior choices O1–O7 has a security impact.
+
+---
+
+# Round 2 (revision 2, commit `8e738ee`)
+
+Result: **approved**, 0 blocking findings, 2 non-blocking notes for the Developer.
+
+## F1: fixed
+
+- Decision 7: `examples/factory.yaml` reads only `FOGON_EMULATOR_URL/TOKEN/WORKSPACE`. I checked that the factory
+  loader accepts that namespace (`load.rs:186`, `MULTICA_*` and `FOGON_*`) and fails closed on an unset variable
+  (`load.rs:194`). The token must be a variable reference (`load.rs:239`), so literals were not an option. The
+  variable names are the right control.
+- The demo runs only through the committed `demo.sh`. It uses `env -i` with only `PATH`, a temporary `HOME`, the
+  three emulator variables, a temporary `--state`, and the example `--config`. It refuses a URL that does not start
+  with `http://127.0.0.1:` and stops the emulator on exit. The token is shown by name, never by value.
+- The end-to-end test clears the child environment (AC 15–19 preamble).
+- AC 23 (fail closed with `MULTICA_*` set and a counting listener) and AC 24 (`demo.sh` in a hostile environment:
+  no connection to the listener, sentinel token in no output, `FOGON_STATE_PATH` not written) test the control
+  rather than just describing it. That is what I asked for.
+
+## N1–N6: all taken
+
+- N1 is covered by decision 7.
+- N2: DevOps re-runs only the committed `demo.sh`, and new demo steps go into the script in the PR.
+- N3: AC 25, `publish = false`.
+- N4: kept as the optional infrastructure request.
+- N5: `\xNN` escaping of method and path everywhere, AC 14a, contract `LoggedRequest.path`.
+- N6: 64 connections, then 503, AC 14b.
+
+## New surface reviewed: `demo.sh`
+
+- `FOGON_BIN` and `FOGON_EMULATOR_BIN` come from the caller, who already runs code on that machine. No privilege
+  boundary is crossed.
+- `env -i` keeps `PATH`, which is needed to find `sh` utilities. `fogon` is invoked by an explicit path, so `PATH`
+  does not choose which `fogon` runs.
+
+## Non-blocking notes for the Developer (no spec change needed)
+
+- **R2-N1**: in `demo.sh`, check that the fingerprint read from the `sync` output matches its expected format
+  before passing it to `sync --apply`. Quote every variable expansion. Under `set -u`, the cleanup trap removes only
+  the directory `mktemp -d` returned, never a path built from an empty variable.
+- **R2-N2**: the emulator child that `demo.sh` starts also inherits the caller's environment. That is harmless,
+  because the emulator reads no environment variables, but start it through `env -i` as well for symmetry.
