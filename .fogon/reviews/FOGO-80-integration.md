@@ -16,3 +16,7 @@ Fixes: shipped doctor scenario passes; a test runs every shipped scenario.
 ## Re-run for commit 15a7fd1 (cleanup of interrupted runs at start, human's option C)
 
 fmt, clippy clean. nextest 1142/1146: the same four failures as the previous run (`fogon-evals materialize...` pre-existing on this machine; three `fogon-host-runtime` probe tests that are load-dependent timing flakes and pass alone). CI at report time: gitleaks, semgrep, architecture, deny, trivy pass; lint, test, coverage pending.
+
+## Re-run for commit b0b3729 (startup sweep trusts nothing under .fogon/tmp)
+
+fmt, clippy clean. nextest 1144/1148: same four failures as before (`fogon-evals materialize...` pre-existing here; three `fogon-host-runtime` tests pass alone, 31/31). CI at report time: gitleaks pass; the rest pending.
