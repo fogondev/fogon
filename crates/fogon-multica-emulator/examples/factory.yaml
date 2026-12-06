@@ -1,0 +1,50 @@
+# The brigade that matches handmade-brigade.json. It reads only FOGON_EMULATOR_* variables, so
+# without them `fogon` stops before sending any request: it can never fall back to a real Multica.
+orchestrator:
+  type: multica
+  url: ${FOGON_EMULATOR_URL}
+  token: ${FOGON_EMULATOR_TOKEN}
+  workspace: ${FOGON_EMULATOR_WORKSPACE}
+providers:
+  - claude-code
+runtimes:
+  - name: local
+    type: host
+    machine: m1
+memory:
+  repo: https://github.com/fogondev/brigade-memory
+agents:
+  - name: chief-of-staff
+    role: chief-of-staff
+    provider: claude-code
+    runtime: local
+  - name: architect
+    role: architect
+    provider: claude-code
+    runtime: local
+  - name: developer
+    role: developer
+    provider: claude-code
+    runtime: local
+  - name: devops
+    role: devops
+    provider: claude-code
+    runtime: local
+  - name: ciso
+    role: ciso
+    provider: claude-code
+    runtime: local
+projects:
+  - name: fogon
+    repos:
+      - url: https://github.com/fogondev/fogon
+        home: true
+      - url: https://github.com/fogondev/other
+    team:
+      - chief-of-staff
+      - architect
+      - developer
+      - devops
+      - ciso
+human:
+  language: es

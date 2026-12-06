@@ -1,0 +1,67 @@
+{
+  "token": "mul_placeholder_token",
+  "server_version": "0.11.1",
+  "workspace": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "name": "Fogón dev",
+    "slug": "fogondev",
+    "role": "owner",
+    "repos": [
+      {"url": "https://github.com/fogondev/fogon", "description": "added by hand"},
+      {"url": "https://github.com/fogondev/other"},
+      {"url": "https://github.com/fogondev/brigade-memory"}
+    ]
+  },
+  "other_workspaces": [
+    {"id": "00000000-0000-4000-8000-000000000002", "name": "Other", "slug": "other"}
+  ],
+  "statuses": [
+    {"key": "backlog", "name": "Backlog", "category": "backlog"},
+    {"key": "todo", "name": "Todo", "category": "unstarted"},
+    {"key": "blocked", "name": "Blocked", "category": "started"},
+    {"key": "done", "name": "Done", "category": "done"},
+    {"key": "cancelled", "name": "Cancelled", "category": "closed"},
+    {"key": "spec_ready", "name": "Spec ready", "category": "started"},
+    {"key": "design_review", "name": "Design review", "category": "started"},
+    {"key": "in_dev", "name": "In dev", "category": "started"},
+    {"key": "integration", "name": "Integration", "category": "started"},
+    {"key": "security_review", "name": "Security review", "category": "started"},
+    {"key": "ready_for_human", "name": "Ready for human", "category": "started"}
+  ],
+  "runtimes": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "daemon_id": "00000000-0000-4000-8000-0000000000d1",
+      "name": "Claude (m1)",
+      "custom_name": null,
+      "provider": "claude",
+      "runtime_mode": "local",
+      "status": "online"
+    }
+  ],
+  "agents": [
+    {"id": "00000000-0000-4000-8000-00000000000a", "name": "Hand chief-of-staff", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000b", "name": "Hand architect", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000c", "name": "Hand developer", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000d", "name": "Hand devops", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000e", "name": "Hand ciso", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}}
+  ],
+  "workflows": [
+    {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "Fogón brigade (fogon)",
+      "description": "by hand",
+      "is_default": false,
+      "steps": []
+    }
+  ],
+  "projects": [
+    {"id": "00000000-0000-4000-8000-00000000001e", "title": "fogon", "workflow_id": "00000000-0000-4000-8000-000000000014", "archived_at": null}
+  ],
+  "resources": {
+    "00000000-0000-4000-8000-00000000001e": [
+      {"id": "00000000-0000-4000-8000-000000000028", "resource_type": "github_repo", "resource_ref": {"url": "https://github.com/fogondev/fogon"}},
+      {"id": "00000000-0000-4000-8000-000000000029", "resource_type": "github_repo", "resource_ref": {"url": "https://github.com/fogondev/other"}}
+    ]
+  }
+}

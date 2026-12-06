@@ -1,0 +1,396 @@
+//! The emulator as a library over real HTTP: authentication, the read operations, strictness,
+//! the inspection endpoints and the limits of the HTTP layer.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+
+mod support;
+
+use std::net::TcpStream;
+use std::time::Duration;
+
+use fogon_multica_emulator::{Emulator, Seed};
+use serde_json::{Value, json};
+use support::{TOKEN, call, exchange, get, request, seed};
+
+/// Every operation of the contract with a valid path, for the authentication tests.
+const ENDPOINTS: [(&str, &str); 22] = [
+    ("GET", "/api/workspaces"),
+    (
+        "PATCH",
+        "/api/workspaces/00000000-0000-4000-8000-000000000001",
+    ),
+    ("GET", "/api/issue-statuses"),
+    ("POST", "/api/issue-statuses"),
+    ("GET", "/api/runtimes"),
+    ("GET", "/api/agents"),
+    ("POST", "/api/agents"),
+    ("PUT", "/api/agents/00000000-0000-4000-8000-00000000000a"),
+    (
+        "POST",
+        "/api/agents/00000000-0000-4000-8000-00000000000a/archive",
+    ),
+    ("GET", "/api/issue-workflows"),
+    ("POST", "/api/issue-workflows"),
+    (
+        "PATCH",
+        "/api/issue-workflows/00000000-0000-4000-8000-000000000014",
+    ),
+    ("GET", "/api/projects"),
+    ("POST", "/api/projects"),
+    ("PUT", "/api/projects/00000000-0000-4000-8000-00000000001e"),
+    (
+        "POST",
+        "/api/projects/00000000-0000-4000-8000-00000000001e/archive",
+    ),
+    (
+        "POST",
+        "/api/projects/00000000-0000-4000-8000-00000000001e/workflow",
+    ),
+    (
+        "GET",
+        "/api/projects/00000000-0000-4000-8000-00000000001e/resources",
+    ),
+    (
+        "POST",
+        "/api/projects/00000000-0000-4000-8000-00000000001e/resources",
+    ),
+    (
+        "DELETE",
+        "/api/projects/00000000-0000-4000-8000-00000000001e/resources/00000000-0000-4000-8000-000000000028",
+    ),
+    ("GET", "/_emulator/state"),
+    ("GET", "/_emulator/log"),
+];
+
+fn start() -> Emulator {
+    Emulator::start(seed()).expect("the emulator starts")
+}
+
+#[test]
+fn ac1_ac2_the_config_is_public_and_the_socket_is_loopback() {
+    let emulator = start();
+    assert!(emulator.url().starts_with("http://127.0.0.1:"));
+    assert!(emulator.local_addr().ip().is_loopback());
+    let answer = exchange(
+        emulator.local_addr(),
+        &request("GET", "/api/config", &[], ""),
+    )
+    .unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, json!({"server_version": "0.11.1"}));
+}
+
+#[test]
+fn a_seed_without_a_version_answers_an_empty_config() {
+    let text = json!({"token": "t", "workspace": {"id": "00000000-0000-4000-8000-000000000001", "slug": "w"},
+        "statuses": [{"key": "todo"}, {"key": "done"}, {"key": "cancelled"}]});
+    let emulator = Emulator::start(Seed::from_json(&text.to_string()).unwrap()).unwrap();
+    let answer = exchange(
+        emulator.local_addr(),
+        &request("GET", "/api/config", &[], ""),
+    )
+    .unwrap();
+    assert_eq!(answer.body, json!({}));
+}
+
+#[test]
+fn ac4_every_endpoint_but_the_config_needs_the_token() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let wrong = "Authorization: Bearer another_token";
+    for (method, path) in ENDPOINTS {
+        let none = exchange(
+            addr,
+            &request(method, path, &["X-Workspace-Slug: fogondev"], ""),
+        )
+        .unwrap();
+        assert_eq!(none.status, 401, "{method} {path} without a token");
+        let other = exchange(
+            addr,
+            &request(method, path, &[wrong, "X-Workspace-Slug: fogondev"], ""),
+        )
+        .unwrap();
+        assert_eq!(other.status, 401, "{method} {path} with another token");
+        assert_eq!(other.body, json!({"error": "unauthorized"}));
+    }
+    let list = get(addr, "/api/workspaces");
+    assert_eq!(list.status, 200);
+    let rows = list.body.as_array().unwrap();
+    assert_eq!(rows[0]["slug"], "fogondev");
+    assert_eq!(rows[0]["repos"].as_array().unwrap().len(), 3);
+    assert_eq!(rows[0]["repos"][0]["description"], "added by hand");
+    assert_eq!(rows[1]["slug"], "other");
+    assert_eq!(rows[1]["repos"], json!([]));
+}
+
+#[test]
+fn ac5_the_workspace_header_is_required_and_must_name_the_stateful_workspace() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let auth = format!("Authorization: Bearer {TOKEN}");
+    for (method, path) in ENDPOINTS
+        .iter()
+        .filter(|(_, path)| !path.starts_with("/_emulator") && *path != "/api/workspaces")
+    {
+        let missing = exchange(addr, &request(method, path, &[&auth], "")).unwrap();
+        assert_eq!(missing.status, 400, "{method} {path} without a slug");
+        for slug in ["other", "nobody"] {
+            let header = format!("X-Workspace-Slug: {slug}");
+            let foreign = exchange(addr, &request(method, path, &[&auth, &header], "")).unwrap();
+            assert_eq!(foreign.status, 403, "{method} {path} with slug {slug}");
+            assert_eq!(
+                foreign.body,
+                json!({"error": "not a member of this workspace"})
+            );
+        }
+    }
+    // The workspace list ignores the header.
+    let list = exchange(addr, &request("GET", "/api/workspaces", &[&auth], "")).unwrap();
+    assert_eq!(list.status, 200);
+}
+
+#[test]
+fn the_read_operations_serve_the_seed() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let statuses = get(addr, "/api/issue-statuses").body;
+    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 11);
+    assert_eq!(get(addr, "/api/runtimes").body[0]["name"], "Claude (m1)");
+    let agents = get(addr, "/api/agents").body;
+    assert_eq!(agents.as_array().unwrap().len(), 5);
+    assert_eq!(
+        agents[1]["model"], "opus",
+        "fields the contract does not list are kept"
+    );
+    let workflows = get(addr, "/api/issue-workflows").body;
+    assert_eq!(
+        workflows["workflows"][0]["project_ids"],
+        json!(["00000000-0000-4000-8000-00000000001e"])
+    );
+    let projects = get(addr, "/api/projects").body;
+    assert_eq!(projects["projects"][0]["title"], "fogon");
+    let resources = get(
+        addr,
+        "/api/projects/00000000-0000-4000-8000-00000000001e/resources",
+    )
+    .body;
+    assert_eq!(resources["resources"].as_array().unwrap().len(), 2);
+    let missing = get(
+        addr,
+        "/api/projects/00000000-0000-4000-8000-0000000000ff/resources",
+    );
+    assert_eq!(missing.status, 404);
+}
+
+#[test]
+fn archived_agents_and_projects_are_not_listed() {
+    let mut text: Value =
+        serde_json::from_str(&std::fs::read_to_string(support::seed_path()).unwrap()).unwrap();
+    text["agents"][0]["archived_at"] = json!("2026-01-01T00:00:00Z");
+    text["projects"][0]["archived_at"] = json!("2026-01-01T00:00:00Z");
+    let emulator = Emulator::start(Seed::from_json(&text.to_string()).unwrap()).unwrap();
+    let addr = emulator.local_addr();
+    assert_eq!(get(addr, "/api/agents").body.as_array().unwrap().len(), 4);
+    assert_eq!(get(addr, "/api/projects").body["projects"], json!([]));
+    // An archived project keeps its binding and its resources.
+    let flows = get(addr, "/api/issue-workflows").body;
+    assert_eq!(
+        flows["workflows"][0]["project_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn ac6_what_is_outside_the_contract_answers_501_and_is_listed_as_unexpected() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let project = "/api/projects/00000000-0000-4000-8000-00000000001e";
+    for (method, path) in [
+        ("GET", "/api/issues"),
+        ("DELETE", "/api/agents"),
+        ("GET", "/api/agents?include_archived=true"),
+        ("DELETE", project),
+    ] {
+        let answer = call(addr, method, path, "");
+        assert_eq!(answer.status, 501, "{method} {path}");
+        assert_eq!(
+            answer.body["error"],
+            format!("not in the contract: {method} {path}")
+        );
+    }
+    let log = get(addr, "/_emulator/log").body;
+    assert_eq!(log["unexpected"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        log["unexpected"][3],
+        format!("501 DELETE {project}: not in the contract: DELETE {project}")
+    );
+}
+
+#[test]
+fn invalid_write_bodies_answer_400_and_valid_ones_wait_for_part_b() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let before = emulator.state();
+    let agent = "/api/agents/00000000-0000-4000-8000-00000000000a";
+    for (method, path, body) in [
+        ("POST", "/api/agents", "not json"),
+        ("POST", "/api/agents", "[]"),
+        ("POST", "/api/agents", r#"{"name": "x"}"#),
+        ("PUT", agent, r#"{"custom_env": {}}"#),
+        ("PUT", agent, "{}"),
+        (
+            "POST",
+            "/api/issue-statuses",
+            r##"{"key": "A", "name": "n", "category": "started", "color": "#000000"}"##,
+        ),
+        (
+            "PATCH",
+            "/api/workspaces/00000000-0000-4000-8000-000000000001",
+            r#"{"repos": [{"url": 1}]}"#,
+        ),
+        (
+            "POST",
+            "/api/projects",
+            r#"{"title": "t", "workflow_id": "x", "resources": []}"#,
+        ),
+    ] {
+        let answer = call(addr, method, path, body);
+        assert_eq!(
+            answer.status, 400,
+            "{method} {path} {body}: {:?}",
+            answer.body
+        );
+    }
+    let valid = r#"{"name": "n", "description": "", "instructions": "", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "visibility": "workspace", "max_concurrent_tasks": 1}"#;
+    assert_eq!(call(addr, "POST", "/api/agents", valid).status, 501);
+    assert_eq!(
+        call(
+            addr,
+            "POST",
+            "/api/agents/00000000-0000-4000-8000-00000000000a/archive",
+            ""
+        )
+        .status,
+        501
+    );
+    assert_eq!(emulator.state(), before, "nothing changed");
+    assert_eq!(emulator.log()["unexpected"].as_array().unwrap().len(), 10);
+}
+
+#[test]
+fn ac13_the_state_and_the_log_never_hold_the_token() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let wrong = request(
+        "GET",
+        "/api/agents",
+        &[
+            "Authorization: Bearer wrong_value_123",
+            "X-Workspace-Slug: fogondev",
+        ],
+        "",
+    );
+    assert_eq!(exchange(addr, &wrong).unwrap().status, 401);
+    get(addr, "/api/agents");
+    for text in [
+        get(addr, "/_emulator/state").body.to_string(),
+        get(addr, "/_emulator/log").body.to_string(),
+    ] {
+        assert!(
+            !text.contains(TOKEN) && !text.contains("wrong_value_123"),
+            "{text}"
+        );
+        assert!(!text.to_lowercase().contains("authorization"), "{text}");
+    }
+    assert_eq!(emulator.state()["token"], "<redacted>");
+    let log = emulator.log();
+    assert_eq!(
+        log["requests"][0],
+        json!({"method": "GET", "path": "/api/agents", "status": 401, "body": ""})
+    );
+    assert_eq!(
+        log["requests"].as_array().unwrap().len(),
+        2,
+        "inspection requests are not logged"
+    );
+}
+
+#[test]
+fn the_saved_state_starts_an_identical_emulator_with_the_token_put_back() {
+    let first = start();
+    let mut saved = get(first.local_addr(), "/_emulator/state").body;
+    saved["token"] = json!(TOKEN);
+    let second = Emulator::start(Seed::from_json(&saved.to_string()).unwrap()).unwrap();
+    assert_eq!(first.state(), second.state());
+    assert_eq!(
+        get(second.local_addr(), "/api/agents").body[1]["custom_env"]["EXAMPLE_PLACEHOLDER"],
+        "keep-me"
+    );
+}
+
+#[test]
+fn ac14_the_http_layer_refuses_what_is_too_big_and_keeps_serving() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let big_body = vec![b'x'; 9 * 1024 * 1024];
+    let head = format!(
+        "POST /api/agents HTTP/1.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        big_body.len()
+    );
+    let mut huge = head.into_bytes();
+    huge.extend_from_slice(&big_body);
+    assert_eq!(exchange(addr, &huge).unwrap().status, 413);
+    assert_eq!(get(addr, "/api/config").status, 200);
+
+    let filler = "a".repeat(70 * 1024);
+    let long_head = request("GET", "/api/agents", &[&format!("X-Filler: {filler}")], "");
+    assert_eq!(exchange(addr, &long_head).unwrap().status, 431);
+    assert_eq!(get(addr, "/api/config").status, 200);
+
+    let chunked = request("POST", "/api/agents", &["Transfer-Encoding: chunked"], "");
+    assert_eq!(exchange(addr, &chunked).unwrap().status, 400);
+    let bad_length = b"GET /api/agents HTTP/1.1\r\nContent-Length: ten\r\n\r\n";
+    assert_eq!(exchange(addr, bad_length).unwrap().status, 400);
+    assert_eq!(exchange(addr, b"nonsense\r\n\r\n").unwrap().status, 400);
+    assert_eq!(get(addr, "/api/config").status, 200);
+}
+
+#[test]
+fn ac14b_the_65th_connection_gets_503_until_one_is_released() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let mut held: Vec<TcpStream> = (0..64).map(|_| TcpStream::connect(addr).unwrap()).collect();
+    // Let the accept loop count them all.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut extra = TcpStream::connect(addr).unwrap();
+    extra
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let busy = support::read_answer(&mut extra).unwrap();
+    assert_eq!(busy.status, 503);
+    assert_eq!(busy.body, json!({"error": "busy"}));
+
+    held.pop();
+    let mut served = None;
+    for _ in 0..50 {
+        let answer = exchange(addr, &request("GET", "/api/config", &[], "")).unwrap();
+        if answer.status == 200 {
+            served = Some(answer);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(served.unwrap().body["server_version"], "0.11.1");
+}
+
+#[test]
+fn a_client_that_goes_away_without_a_request_is_ignored() {
+    let emulator = start();
+    drop(TcpStream::connect(emulator.local_addr()).unwrap());
+    let partial = TcpStream::connect(emulator.local_addr()).unwrap();
+    drop(partial);
+    assert_eq!(get(emulator.local_addr(), "/api/config").status, 200);
+}
