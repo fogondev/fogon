@@ -8,3 +8,7 @@ Project is a Rust CLI: no docker compose environment exists, so the gate is the 
   One failure, `fogon-evals::workspace materialize_builds_the_run_directory_from_the_case`, macOS-only and
   reported by the Developer as failing on clean develop too; it passes in Linux CI.
 - Not run: docker compose (none in the repo).
+
+## Pass 2 (after security rejection, commit 650be9f)
+
+All eight required checks on PR #57 green again on Linux (lint, test, coverage, architecture, deny, gitleaks, semgrep, trivy).
