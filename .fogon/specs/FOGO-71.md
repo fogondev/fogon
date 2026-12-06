@@ -1,6 +1,6 @@
 # FOGO-71: Shared Rust compilation cache (sccache) for agent runs
 
-Status: waiting for ADR 0012 (`proposed`)
+Status: ready for design review (ADR 0012 accepted 2026-12-06: option A, configuration and keep rule approved)
 ADR: `.fogon/adr/0012-shared-rust-compilation-cache.md`
 Contract: none (no HTTP endpoint is added or changed)
 
@@ -13,8 +13,8 @@ size, and numbers that show whether it is worth it.
 
 ## Scope
 
-1. The human installs `sccache` on the Mac mini through the channel ADR 0012 picks (recommended: Homebrew, by the
-   admin).
+1. The human installs `sccache` on the Mac mini with Homebrew as the admin (`brew install sccache`, ADR 0012 option
+   A), when the PR is ready.
 2. `tools/runtime/fogon-runtime.sh` configures and starts sccache for the Multica daemon, so every agent run inherits
    it (configuration below).
 3. Before/after measurements in the pull request, and a keep-or-revert decision based on them.
@@ -41,8 +41,8 @@ approval (D39), described in ADR 0012:
 
 ### Runtime configuration (`tools/runtime/fogon-runtime.sh`)
 
-Before `exec multica ... daemon start`, and only when the binary of ADR 0012 exists and is executable (absolute path,
-no `PATH` lookup), the script:
+Before `exec multica ... daemon start`, and only when `/opt/homebrew/bin/sccache` exists and is executable (absolute
+path, no `PATH` lookup), the script:
 
 1. Exports `RUSTC_WRAPPER=<absolute path>`, `CARGO_INCREMENTAL=0`,
    `SCCACHE_DIR=$HOME/.fogon/cache/sccache`, `SCCACHE_CACHE_SIZE=20G`, `SCCACHE_IDLE_TIMEOUT=0`.
@@ -98,11 +98,12 @@ not be guaranteed), twice each, and report both values.
 | M6 | `sccache --show-stats` after M4 (hits, misses, non-cacheable) | the human (agents cannot run `sccache`); DevOps pastes it into the PR |
 
 Deployment between M2 and M3 is a human step, coordinated by the Chief of Staff, done **when no run is active**
-(restarting the daemon ends every running run): `brew install sccache` (if not done at approval),
+(restarting the daemon ends every running run): `brew install sccache` (the human does it when the PR is ready),
 `tools/runtime/install.sh` from the PR branch, then restart the LaunchDaemon.
 
-Decision rule: keep sccache if the median of M4 is **at most 70%** of the median of M1 (at least 30% faster) and M5
-is at most 130% of M2. Otherwise the PR reverts the runtime change (keeps only the measurements and a note in the
+Decision rule (approved by the human, ADR 0012): keep sccache if the median of M4 is **at most 70%** of the median
+of M1 (at least 30% faster). M2 and M5 are reported for information only (the cost of `CARGO_INCREMENTAL=0` on
+rebuilds); they do not decide. If M4 misses the bar, the PR reverts the runtime change (keeps only the measurements and a note in the
 ADR's consequences) and the human uninstalls the binary.
 
 ## Acceptance criteria

@@ -1,6 +1,6 @@
 # ADR 0012: Shared Rust compilation cache for agent runs (sccache)
 
-Status: proposed
+Status: accepted (2026-12-06, by the human: option A and the configuration and keep rule below)
 Date: 2026-12-06
 Issue: FOGO-71 (spec: `.fogon/specs/FOGO-71.md`)
 Deciders: the human (D39: a new tool on the agent runtime that executes on every compilation is a dependency
@@ -74,12 +74,20 @@ C is equally safe but costs ongoing checksum maintenance for no gain on a single
 
 ## Decision
 
-Pending the human's choice. Proposed configuration once a binary exists (detailed in the spec, applied in
-`tools/runtime/fogon-runtime.sh`, the runtime env of the Multica daemon, never in the repo's cargo config):
+**Option A**, chosen by the human on 2026-12-06 for the MVP: the human installs `sccache` with Homebrew as the admin
+(`brew install sccache`, binary at `/opt/homebrew/bin/sccache`). Other install channels for Fogón's users may come
+later and need their own decision.
+
+The human also approved the configuration below and the keep rule: sccache stays only if a clean
+`cargo test --workspace` in a fresh run directory with a warm cache takes **at most 70%** of the time without it;
+otherwise the runtime change is reverted and the binary uninstalled.
+
+Configuration (detailed in the spec, applied in `tools/runtime/fogon-runtime.sh`, the runtime env of the Multica
+daemon, never in the repo's cargo config):
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `RUSTC_WRAPPER` | absolute path of the binary (`/opt/homebrew/bin/sccache` for A) | absolute, so a `sccache` planted earlier in `PATH` cannot take over |
+| `RUSTC_WRAPPER` | `/opt/homebrew/bin/sccache` (absolute path of the Homebrew binary) | absolute, so a `sccache` planted earlier in `PATH` cannot take over |
 | `CARGO_INCREMENTAL` | `0` | sccache cannot cache incremental builds |
 | `SCCACHE_DIR` | `$HOME/.fogon/cache/sccache` (agent user, mode 0700) | outside every run directory, so the Multica GC never touches it; not shared with the human's user |
 | `SCCACHE_CACHE_SIZE` | `20G` | LRU-evicted cap; about four full dependency sets (debug, coverage, toolchain bumps). Revisit after a week of `sccache --show-stats` |
