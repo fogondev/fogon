@@ -1,5 +1,10 @@
 # FOGO-26 design review (CISO)
 
+Round 2 (spec revision 2, `1350b78`): **rejected**, 1 blocking (F3), 2 non-blocking. See "Round 2" at the end.
+Round 1 is kept below as it was.
+
+## Round 1
+
 Spec: `.fogon/specs/FOGO-26.md` and ADR 0005 (accepted) at `f459729` on `fogon/FOGO-26`. No contract (no HTTP endpoint).
 Reference implementation reviewed: `tools/roles/guard.py`. Role headers reviewed: `roles/*/ROLE.md`.
 
@@ -93,3 +98,67 @@ agent and allows anything stricter as long as the spec names it. Both fixes are 
 
 Not applicable at design review: there is no code yet. `semgrep`, `gitleaks` and `trivy` run at `security_review` on
 each sub-issue's pull request.
+
+## Round 2
+
+Spec revision 2 at `1350b78`, which only changes `.fogon/specs/FOGO-26.md`.
+
+### Round 1 findings
+
+| Finding | Status | Check |
+| --- | --- | --- |
+| F1 | Closed | S12 defines a control-operator `&` exactly (not part of `&&`, not after `>`/`<`, not before `>`), and S13 blocks `<(` and `>(`. AC 4 tests the bypasses and the legitimate `2>&1` / `&>` forms. Splitting on a quoted or escaped `&` is stricter, which is fine. |
+| F2 | Closed | S14 uses the preferred rule (absolute redirect targets once any segment is `cd`/`pushd`). AC 4 tests both examples. |
+| N1 | Addressed | "Residual risk" paragraph added, the overclaim removed, follow-up proposed. |
+| N2 | Addressed | S15: `check_read` refuses home and its ancestors and `~/.fogon/**`, plus two `Bash` patterns. The textual limits are listed. |
+| N3 | Addressed | `--allow-group-writable-guard`, recorded in the manifest and honored by `check`. |
+| N4 | Addressed | S16, checked after the forbidden-command check, so the parity reasons do not change. |
+| N5, N6 | Addressed | Bounded readers (stdin 1 MiB + 1, policy 64 KiB + 1); AC 7a adds `#![forbid(unsafe_code)]`. |
+
+### F3 (blocking): two redirect forms write to a target the guard never checks
+
+- **Where:** spec step 3.4, the redirect regex `(?:\d?>>?|&>)\s*([^\s;&|]+)` and "targets starting with `&` cannot
+  match, as today". Same as `guard.py:64`. No case in `tools/roles/test_guard.py` uses either form, so closing it is
+  stricter only and breaks no parity test.
+- **Issue:** both forms let the shell write to a target the guard never checks correctly:
+  - **`&>>target`** (append stdout and stderr). The regex consumes `&>`, so the captured target is `>target`. The
+    shell writes to `target`, but `check_write` checks the literal path `>target`. For the developer
+    (`write: ["**"]`):
+    - `make check &>>Makefile` passes, because `>Makefile` matches no `deny_write` glob;
+    - `echo x &>>.github/workflows/ci.yml` passes, because `>.github/...` does not match `.github/**`;
+    - `echo x &>>../../outside` passes, because `>..` is treated as a directory name, so the path normalizes back
+      inside the workspace.
+
+    The spec names `&>>log` as a legitimate form in step 3.3, so it is expected in real use.
+  - **`>&word` / `>& word` where `word` is not a file-descriptor number.** In bash and zsh this means "send stdout and
+    stderr to the file `word`", the same as `&>word`. The regex never captures it (the target cannot start with `&`,
+    and `>` followed by `&` is not a target either). S12 does not split there, so nothing checks it. Examples:
+    - `echo x >&.github/workflows/ci.yml` bypasses `deny_write`;
+    - `echo x >&/Users/fogon/Library/LaunchAgents/x.plist` or `>&/Users/fogon/.zshrc` writes outside the workspace.
+      S15 only matches `.fogon` and the bare home directory, so this is persistence outside the sandbox.
+- **Impact:** the same class as F2: any role whose `write` globs match the target name can bypass `deny_write` and
+  escape the workspace.
+- **Fix expected:** add a stricter row (S17) with tests:
+  - The redirect operator includes `&>>`, for example `(?:\d*>>?|&>>?|>&)\s*([^\s;&|]+)`, and the captured target
+    goes through S6, S14 and `check_write`.
+  - The targets `\d+`, `\d+-` and `-` after `>&` are file descriptors and are skipped. Any other `>&` target is
+    checked as a path.
+  - An equivalent rule is fine as long as the spec states it exactly. Using `\d*` also covers multi-digit
+    descriptors (`10>file`).
+  - Tests, for the developer: `echo x &>>Makefile`, `echo x >&.github/ci.yml`, `echo x >& .github/ci.yml`,
+    `echo x &>>../../x` and `echo x >&/tmp/x` are blocked. `cargo test 2>&1`, `echo x >&2`, `cmd 2>&1-`,
+    `make check &>/dev/null` and `make check &>>build.log` stay allowed.
+
+(Side note: the round 2 checks hit this regex for real. My own `grep` command containing the text `&>"` was blocked
+by `guard.py` with `write not allowed: "`.)
+
+I missed F3 in round 1: I reviewed the segment split but not the redirect regex itself.
+
+### Non-blocking (round 2)
+
+- **N7. `Glob` pattern not checked.** `check_read` checks `path` but not the `Glob` `pattern`, so a `Glob` with an
+  absolute `pattern` such as `/Users/fogon/.fogon/*token` and no `path` lists the names of credential files. It
+  lists names only, never contents. Either apply S15 to an absolute `pattern`, or list it in "Known gaps".
+- **N8. Effect of S15 on the Claude Code memory.** The Claude Code memory under `~/.fogon/roles/<role>/claude/` can
+  no longer be read by tools (already noted in the spec). Writes there were already blocked. Tell the human in the
+  rollout notes, because it changes how agents use their per-role memory.
