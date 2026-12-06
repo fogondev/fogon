@@ -70,7 +70,7 @@ All of them accept `--config <path>` (default `./factory.yaml`) and `--state <pa
 then `~/.fogon/state.db`).
 
 - `fogon sync` compares `factory.yaml` with your Multica workspace and prints a plan ending in
-  `Plan fingerprint: <16 hex>`. `--apply` recomputes the plan and applies it only if its fingerprint is the one you
+  `Plan fingerprint: <16 hex>` (when there is nothing to change it just says so, with no fingerprint). `--apply` recomputes the plan and applies it only if its fingerprint is the one you
   give, so a plan that changed since you read it is refused. A fingerprint is only valid for the Fogón build that
   printed it. Deleting is archiving, and needs `--confirm-deletes` on top.
 - Sync only touches what the state file tracks. Anything else in the workspace is left alone, and a create that

@@ -80,8 +80,9 @@ impl SyncPlan {
             );
         }
         if self.blockers.is_empty() {
-            let _ = writeln!(out, "Plan fingerprint: {}", self.fingerprint);
+            // With no changes there is nothing to apply, so there is no fingerprint to print.
             if !self.changes.is_empty() {
+                let _ = writeln!(out, "Plan fingerprint: {}", self.fingerprint);
                 let confirm = if deletes.is_empty() {
                     ""
                 } else {
