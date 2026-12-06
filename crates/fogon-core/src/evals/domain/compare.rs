@@ -221,7 +221,7 @@ fn rates(rubric: &Rubric, base: &[&Graded], cand: &[&Graded]) -> Vec<CriterionRa
 
 fn refuse_incomparable(base: &[&RunRecord], cand: &[&RunRecord]) -> Result<(), String> {
     type Field = (&'static str, fn(&RunRecord) -> String);
-    let fields: [Field; 7] = [
+    let fields: [Field; 8] = [
         ("case_blob", |r| {
             format!("{}: {}", r.case, r.inputs.case_blob)
         }),
@@ -233,6 +233,7 @@ fn refuse_incomparable(base: &[&RunRecord], cand: &[&RunRecord]) -> Result<(), S
         ("runner", |r| r.inputs.runner.clone()),
         ("provider", |r| format!("{:?}", r.inputs.provider)),
         ("model", |r| format!("{:?}", r.inputs.model)),
+        ("image", |r| format!("{:?}", r.inputs.image)),
     ];
     for (name, value) in fields {
         let set = |records: &[&RunRecord]| -> BTreeSet<String> {

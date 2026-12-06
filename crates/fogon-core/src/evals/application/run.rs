@@ -173,6 +173,7 @@ mod tests {
                     provider: None,
                     provider_version: None,
                     model: None,
+                    image: None,
                 },
             })
         }

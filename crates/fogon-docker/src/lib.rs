@@ -4,13 +4,15 @@
 //! dependency. The token reaches the client through its environment, never a command line, and the
 //! client gets an allow-listed environment so nothing else secret goes with it.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use fogon_core::evals::application::{ContainerEngine, EngineError, EngineStatus};
+use fogon_core::evals::application::{ClientSignal, ContainerEngine, EngineError, EngineStatus};
 use fogon_core::evals::domain::{
     CPUS, ContainerSpec, EVAL_MOUNT, MAX_LINE_BYTES, MEMORY, PIDS_LIMIT, TMPFS, TOKEN_ENV,
 };
@@ -73,10 +75,20 @@ pub fn run_args(spec: &ContainerSpec) -> Vec<String> {
     args
 }
 
+/// The `docker run` client processes under way, by container name. The `Child` is behind a lock
+/// shared by the code that waits for it and the code that signals it, so a signal is only ever
+/// sent to a process that has not been reaped (its pid cannot belong to anyone else yet).
+type Clients = Arc<Mutex<BTreeMap<String, Arc<Mutex<Child>>>>>;
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The `docker` client.
 #[derive(Debug, Clone)]
 pub struct DockerEngine {
     program: PathBuf,
+    clients: Clients,
 }
 
 impl Default for DockerEngine {
@@ -91,6 +103,7 @@ impl DockerEngine {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            clients: Clients::default(),
         }
     }
 
@@ -142,19 +155,26 @@ impl DockerEngine {
     }
 
     /// Runs `command` with stdout and stderr merged, passing each line on; its exit code and the
-    /// last lines.
+    /// last lines. With `track`, the client is findable by [`DockerEngine::stop_client`] under that
+    /// name while it runs.
     fn stream(
+        &self,
         mut command: Command,
         output: &mut dyn FnMut(&str),
+        track: Option<&str>,
     ) -> Result<(i32, Vec<String>), EngineError> {
         let (reader, writer) = std::io::pipe().map_err(|e| EngineError(e.to_string()))?;
         let twin = writer.try_clone().map_err(|e| EngineError(e.to_string()))?;
         command.stdout(writer).stderr(twin);
-        let mut child = command
+        let child = command
             .spawn()
             .map_err(|e| EngineError(format!("cannot start docker: {e}")))?;
         // The command still holds the write ends: drop them so the reader sees the end.
         drop(command);
+        let child = Arc::new(Mutex::new(child));
+        if let Some(name) = track {
+            locked(&self.clients).insert(name.to_owned(), Arc::clone(&child));
+        }
         let mut tail: Vec<String> = Vec::new();
         let mut reader = BufReader::new(reader);
         while let Some(line) = read_bounded_line(&mut reader) {
@@ -164,8 +184,19 @@ impl DockerEngine {
                 tail.remove(0);
             }
         }
-        let status = child.wait().map_err(|e| EngineError(e.to_string()))?;
-        Ok((status.code().unwrap_or(-1), tail))
+        // Poll instead of blocking in `wait`, so the lock is free for a signal in between.
+        let status = loop {
+            let polled = locked(&child).try_wait();
+            match polled {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => break Err(EngineError(e.to_string())),
+            }
+        };
+        if let Some(name) = track {
+            locked(&self.clients).remove(name);
+        }
+        Ok((status?.code().unwrap_or(-1), tail))
     }
 }
 
@@ -265,7 +296,7 @@ impl ContainerEngine for DockerEngine {
         output: &mut dyn FnMut(&str),
     ) -> Result<(), EngineError> {
         let command = self.command(["build", "-f", dockerfile, "-t", reference, context]);
-        match Self::stream(command, output)? {
+        match self.stream(command, output, None)? {
             (0, _) => Ok(()),
             (code, tail) => Err(EngineError(format!(
                 "docker build exited {code}:\n{}",
@@ -284,11 +315,38 @@ impl ContainerEngine for DockerEngine {
         if let (true, Some(token)) = (spec.with_token, token) {
             command.env(TOKEN_ENV, token.expose());
         }
-        Self::stream(command, output).map(|(code, _)| code)
+        self.stream(command, output, Some(&spec.name))
+            .map(|(code, _)| code)
     }
 
     fn kill(&self, name: &str) {
         // The container may already be gone (`--rm`): the answer does not matter.
         let _ = self.probe(&["kill", name]);
+    }
+
+    fn stop_client(&self, name: &str, signal: ClientSignal) {
+        let client = locked(&self.clients).get(name).cloned();
+        let Some(client) = client else { return };
+        let mut client = locked(&client);
+        // Only an unreaped process: once reaped, its pid may belong to another process.
+        if !matches!(client.try_wait(), Ok(None)) {
+            return;
+        }
+        match signal {
+            ClientSignal::Kill => {
+                let _ = client.kill();
+            }
+            ClientSignal::Terminate => {
+                // `std` can only send SIGKILL, and `unsafe` and new dependencies are out: ask
+                // `kill(1)` by absolute path, with an empty environment, for exactly this pid.
+                let _ = Command::new("/bin/kill")
+                    .args(["-s", "TERM", &client.id().to_string()])
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
     }
 }

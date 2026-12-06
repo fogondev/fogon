@@ -33,7 +33,8 @@ pub use script::{
     MAX_SLEEP_MS, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, WriteStep, relative_inside,
 };
 pub use stream::{
-    DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, MAX_LINE_BYTES, MAX_RUN_ROOT_BYTES, StreamEvent, TurnMeter,
+    DEFAULT_CASE_BUDGET, EVAL_MAX_TIMEOUT_SECONDS, EVAL_TOKEN_CAP, MAX_LINE_BYTES,
+    MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS, MAX_RUN_ROOT_BYTES, StreamEvent, TurnMeter,
 };
 pub use text::{is_hidden, printable};
 

@@ -91,6 +91,7 @@ fn record(effects: Effects) -> RunRecord {
             provider: None,
             provider_version: None,
             model: None,
+            image: None,
         },
         turns: vec![],
         effects,

@@ -115,33 +115,49 @@ fn container_turn_is_hidden_from_the_help() {
     assert!(!help.contains("container-turn"));
 }
 
-/// Opt-in (`FOGON_TEST_DOCKER=1` and a built image in `FOGON_TEST_IMAGE`): the image's own
-/// preflight under the flags of E12, without a token. It never calls the Anthropic API.
-#[test]
-fn the_built_image_passes_its_preflight_and_refuses_what_it_must() {
-    let (Ok("1"), Ok(image), Ok(home)) = (
-        std::env::var("FOGON_TEST_DOCKER").as_deref(),
-        std::env::var("FOGON_TEST_IMAGE"),
-        std::env::var("HOME"),
-    ) else {
-        return;
-    };
-    // Under the home directory: Colima shares it with its VM, the system temp directory it does not.
-    let root = tempfile::tempdir_in(&home).unwrap();
-    std::fs::create_dir_all(root.path().join("run")).unwrap();
-    std::fs::create_dir_all(root.path().join("home")).unwrap();
-    let id = |flag| {
-        let output = Command::new("id").arg(flag).output().unwrap();
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    let user = format!("{}:{}", id("-u"), id("-g"));
-    let docker = |extra: &[String]| {
+/// The opt-in engine: the image to test and a run root under the home directory (Colima shares
+/// it with its VM, the system temp directory it does not). `None` unless `FOGON_TEST_DOCKER=1`
+/// and `FOGON_TEST_IMAGE` are set.
+struct Engine {
+    image: String,
+    home: String,
+    root: tempfile::TempDir,
+    user: String,
+}
+
+impl Engine {
+    fn from_env() -> Option<Self> {
+        let (Ok("1"), Ok(image), Ok(home)) = (
+            std::env::var("FOGON_TEST_DOCKER").as_deref(),
+            std::env::var("FOGON_TEST_IMAGE"),
+            std::env::var("HOME"),
+        ) else {
+            return None;
+        };
+        let root = tempfile::tempdir_in(&home).unwrap();
+        std::fs::create_dir_all(root.path().join("run")).unwrap();
+        std::fs::create_dir_all(root.path().join("home")).unwrap();
+        let id = |flag| {
+            let output = Command::new("id").arg(flag).output().unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let user = format!("{}:{}", id("-u"), id("-g"));
+        Some(Self {
+            image,
+            home,
+            root,
+            user,
+        })
+    }
+
+    /// The image's preflight under E12's flags, plus `extra`.
+    fn docker(&self, extra: &[String]) -> Output {
         let mut args: Vec<String> = [
             "run",
             "--rm",
             "--init",
             "--user",
-            &user,
+            &self.user,
             "--read-only",
             "--tmpfs",
             "/tmp:rw,nosuid,nodev,size=512m",
@@ -159,13 +175,27 @@ fn the_built_image_passes_its_preflight_and_refuses_what_it_must() {
         .into();
         args.push(format!(
             "type=bind,source={},target=/eval",
-            root.path().display()
+            self.root.path().display()
         ));
         args.extend(extra.iter().cloned());
-        args.extend([image.clone(), "--preflight-only".to_owned()]);
+        args.extend([self.image.clone(), "--preflight-only".to_owned()]);
         Command::new("docker").args(args).output().unwrap()
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Opt-in (`FOGON_TEST_DOCKER=1` and a built image in `FOGON_TEST_IMAGE`): the image's own
+/// preflight under the flags of E12, without a token. It never calls the Anthropic API.
+#[test]
+fn the_built_image_passes_its_preflight_and_refuses_what_it_must() {
+    let Some(engine) = Engine::from_env() else {
+        return;
     };
-    let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    let home = engine.home.clone();
+    let docker = |extra: &[String]| engine.docker(extra);
 
     let ok = docker(&[]);
     assert_eq!(stdout(&ok).trim(), "preflight: ok", "{ok:?}");
@@ -202,4 +232,34 @@ fn the_built_image_passes_its_preflight_and_refuses_what_it_must() {
     let refused = docker(&["--user".into(), "0:0".into()]);
     assert_eq!(refused.status.code(), Some(3));
     assert!(stdout(&refused).contains("running as root"));
+}
+
+/// Opt-in, like the test above. AC 68: what a non-root process cannot see in `CapEff` is caught by
+/// the capability bounding set, process 1 and the network. AC 69: another account's key.
+#[test]
+fn the_built_image_refuses_extra_privileges_and_provider_variables() {
+    let Some(engine) = Engine::from_env() else {
+        return;
+    };
+    let docker = |extra: &[String]| engine.docker(extra);
+    for (extra, finding) in [
+        (&["--privileged"][..], "capability bounding set not empty"),
+        (
+            &["--cap-add", "SYS_ADMIN"],
+            "capability bounding set not empty",
+        ),
+        (&["--pid", "host"], "not under docker-init"),
+        (&["--network", "host"], "host network visible"),
+    ] {
+        let extra: Vec<String> = extra.iter().map(|a| (*a).to_owned()).collect();
+        let refused = docker(&extra);
+        assert_eq!(refused.status.code(), Some(3), "{extra:?}: {refused:?}");
+        assert!(stdout(&refused).contains(finding), "{extra:?}");
+    }
+
+    // AC 69: another account's key, named and never shown.
+    let refused = docker(&["-e".into(), "ANTHROPIC_API_KEY=hunter2".into()]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(stdout(&refused).contains("ANTHROPIC_API_KEY"));
+    assert!(!stdout(&refused).contains("hunter2"));
 }
