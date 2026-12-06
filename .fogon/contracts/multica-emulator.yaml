@@ -9,7 +9,9 @@ info:
     (`not in the contract`) and is recorded in `unexpected`.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
-    line. The token never appears in a response, the log, the state dump or stderr.
+    line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a
+    response, the log, the state dump or stderr. Over 64 concurrent connections the emulator answers 503
+    `{"error": "busy"}` and closes the connection.
 
     This file also defines `Seed`, the JSON file given to `--seed` (and to `Seed::from_json` in the library).
 
@@ -103,7 +105,9 @@ components:
           type: string
         path:
           type: string
-          description: Path and query exactly as received.
+          description: |
+            Path and query as received, with every byte outside printable ASCII (0x20-0x7e) and every backslash
+            escaped as `\xNN` (the same form used on stderr and in `unexpected`).
         status:
           type: integer
           description: Status the emulator answered.

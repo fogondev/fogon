@@ -1,6 +1,7 @@
 # FOGO-31: Multica emulator for end-to-end verification (D48)
 
-Status: ready for design review (revision 1).
+Status: ready for design review (revision 2, after the CISO's round 1 `.fogon/reviews/FOGO-31-design.md`: F1 fixed,
+N1–N6 taken; see "Changes in revision 2" at the end).
 Contracts: `.fogon/contracts/multica.yaml` version **1.1.0** (unchanged: the emulator serves it) and the new
 `.fogon/contracts/multica-emulator.yaml` version **1.0.0** (the seed file and the two `/_emulator/` inspection
 endpoints, which only the emulator has).
@@ -25,8 +26,8 @@ Multica (which the brigade must never touch). D48: verification is key for auton
 - Strict behavior: requests outside the contract fail loudly (status code **and** a stderr line); request bodies are
   validated against the contract's write schemas.
 - Two inspection endpoints under `/_emulator/` (state and request log) for demos and tests.
-- An example seed with a hand-made brigade and the matching `factory.yaml`, used by the end-to-end test and by the
-  `## Demo` sections of pull requests.
+- An example seed with a hand-made brigade, the matching `factory.yaml` (emulator-only variables, decision 7) and a
+  committed demo script, used by the end-to-end test and by the `## Demo` sections of pull requests.
 - One end-to-end test that runs the real `fogon` binary through `doctor`, `adopt`, `sync`, `sync --apply`, `sync`.
 - The stateful `Sim` in `crates/fogon-cli/tests/sync.rs` is replaced by the emulator; the healthy-Multica cases of
   `crates/fogon-cli/tests/doctor.rs` use it where that is simpler.
@@ -91,8 +92,10 @@ Multica (which the brigade must never touch). D48: verification is key for auton
 ### 5. Strictness: loud, never silent
 
 Every response with status 400 or above is also written to stderr as one line:
-`emulator: <status> <METHOD> <path>: <reason>` (the reason never contains a header value or a request body). In
-addition the emulator classifies the request:
+`emulator: <status> <METHOD> <path>: <reason>` (the reason never contains a header value or a request body). The
+method and path come from the client, so before they are written anywhere (stderr, `unexpected`, the request log,
+an error body) every character outside printable ASCII (`0x20`–`0x7e`) and every backslash is escaped as `\xNN` per
+byte; a client cannot forge a line or a terminal sequence. In addition the emulator classifies the request:
 
 - **Not in the contract** (`501 Not Implemented`, body `{"error":"not in the contract: <METHOD> <path>"}`): an unknown
   path, a known path with an unknown method, any query string, or `DELETE /api/projects/{id}` (sync must never call
@@ -111,17 +114,47 @@ request on purpose (to test the emulator itself) reads it.
 Recommendation (sent to the Chief of Staff, the human decides):
 
 1. **Developer role instructions** (`roles/developer/ROLE.md`): "A pull request that changes the behavior or output
-   of a `fogon` command includes a `## Demo` section: the commands you ran against `fogon-multica-emulator` (seed and
-   `factory.yaml` from `crates/fogon-multica-emulator/examples/` or a variant committed in the PR) and their real,
-   unedited output." This is where the work is done, so it is where the rule must be.
+   of a `fogon` command includes a `## Demo` section with the real, unedited output of
+   `crates/fogon-multica-emulator/examples/demo.sh`. When the change needs other commands or another seed, add them
+   to `demo.sh` and its example files in the same pull request, so the sequence is reviewed code. Never run a demo
+   by hand with your own environment variables, and never against a real Multica." This is where the work is done,
+   so it is where the rule must be.
 2. **Pull request template** (`.github/pull_request_template.md`, DevOps): a `## Demo` heading with a one-line hint,
    so nobody forgets it.
 3. **DevOps integration review** checks the section is present when the diff touches `crates/fogon-cli/` or a use
-   case behind a command, and re-runs the demo commands against the emulator; a missing or non-reproducible demo is
-   a rejection.
+   case behind a command, and re-runs **only** the committed `examples/demo.sh` of the branch (never commands copied
+   from the pull request body or a comment: that text is untrusted input); a missing demo, or one whose output
+   differs, is a rejection.
 
 Not a CI gate: CI cannot tell real output from pasted text, and a check on a heading only adds noise. The rule starts
 with the pull requests of this issue (parts A and B carry their own demos).
+
+### 7. A demo can never reach a real Multica (fail closed)
+
+The emulator is only useful if nobody points `fogon` at the real Multica by accident while showing a demo. The real
+setup reads `MULTICA_URL`, `MULTICA_API_TOKEN` and `MULTICA_WORKSPACE`; an agent's shell may have them, and an
+`export` does not carry over between an agent's tool calls. So:
+
+- `examples/factory.yaml` reads **only** `${FOGON_EMULATOR_URL}`, `${FOGON_EMULATOR_TOKEN}` and
+  `${FOGON_EMULATOR_WORKSPACE}` (the `FOGON_` prefix is in the namespace `factory.yaml` may read). It references no
+  `MULTICA_*` variable. Without those three variables `fogon` stops before any request ("missing variables"), so a
+  forgotten setup fails closed instead of falling back to the real Multica.
+- `examples/demo.sh` (POSIX `sh`, `set -eu`) is the only documented way to run the demo. It:
+  1. builds nothing and runs nothing from the network: it takes the two binaries from `FOGON_BIN` and
+     `FOGON_EMULATOR_BIN` (defaults `target/debug/fogon` and `target/debug/fogon-multica-emulator`, which the person
+     builds first with `cargo build -p fogon-cli -p fogon-multica-emulator`);
+  2. creates a temporary directory, starts the emulator with `examples/handmade-brigade.json`, reads the URL from its
+     first stdout line and refuses to continue unless it starts with `http://127.0.0.1:`;
+  3. stops the emulator and removes the temporary directory on exit, also on failure (`trap ... EXIT INT TERM`);
+  4. runs every `fogon` command through `env -i` with only `PATH`, `HOME=<temp dir>`, `FOGON_EMULATOR_URL`,
+     `FOGON_EMULATOR_TOKEN` and `FOGON_EMULATOR_WORKSPACE`, and always with `--config examples/factory.yaml` and
+     `--state <temp dir>/state.db`. No `MULTICA_*` variable, no `FOGON_STATE_PATH`, no real `~/.fogon/state.db`
+     reaches a command, whatever the caller's environment holds;
+  5. prints each command (`$ fogon ...`, with the token variable shown by name, never its value) before its output,
+     so the transcript is ready to paste into `## Demo`;
+  6. runs the standard sequence: `doctor`, the five `adopt agent`, `adopt project fogon`, `sync`, `sync --apply
+     <fingerprint>` (read from the previous output), `sync`.
+- The token in the seed and the script is the placeholder `mul_placeholder_token`.
 
 ## Behavior
 
@@ -234,6 +267,8 @@ matches nothing answers `404`. "Validate" means the write schema of `multica.yam
 
 - Request head over 64 KiB → `431`; body over 8 MiB → `413`; a `Content-Length` that is not a number, or any
   `Transfer-Encoding` → `400`. A client that stops sending for 10 seconds is dropped.
+- At most 64 connections are served at once; a connection over that cap gets `503` `{"error":"busy"}` (written
+  from the accept loop, without reading the request) and is closed. `fogon` never has more than one open.
 - Responses: `Content-Type: application/json` and `Content-Length`; error bodies are `{"error": "<reason>"}`.
 - A panic in one request's handler never stops the server or poisons the state for later requests (the lock is
   recovered; that request gets `500`).
@@ -245,15 +280,18 @@ matches nothing answers `404`. "Validate" means the write schema of `multica.yam
   architect`, `model` and a placeholder `custom_env` set), one workflow `Fogón brigade (fogon)` bound to project
   `fogon`, its two `github_repo` resources, and the registry with the project repos and the memory repo. Placeholder
   token only.
-- `factory.yaml`: the brigade matching that seed (`${MULTICA_URL}`, `${MULTICA_API_TOKEN}`, `${MULTICA_WORKSPACE}`).
-- `README.md` in the crate: how to start it and the exact demo sequence:
+- `factory.yaml`: the brigade matching that seed, reading only `${FOGON_EMULATOR_URL}`, `${FOGON_EMULATOR_TOKEN}` and
+  `${FOGON_EMULATOR_WORKSPACE}` (decision 7). No `MULTICA_*` variable.
+- `demo.sh`: the committed demo (decision 7).
+- `README.md` in the crate: how to start the emulator by hand for exploration, and that demos are run only with:
 
 ```sh
-cargo run -p fogon-multica-emulator -- --seed crates/fogon-multica-emulator/examples/handmade-brigade.json
-export MULTICA_URL=http://127.0.0.1:<port> MULTICA_API_TOKEN=mul_placeholder_token MULTICA_WORKSPACE=fogondev
-fogon --config crates/fogon-multica-emulator/examples/factory.yaml --state "$(mktemp -d)/state.db" doctor
-# then adopt (five agents and the project), sync, sync --apply <fingerprint>, sync
+cargo build -p fogon-cli -p fogon-multica-emulator
+crates/fogon-multica-emulator/examples/demo.sh
 ```
+
+  The README shows no `export` of `MULTICA_*` variables and no `fogon` command without `--config` pointing to the
+  example and `--state` pointing to a temporary path.
 
 ## Acceptance criteria
 
@@ -292,8 +330,14 @@ Emulator, through its binary or its library:
     a request that sent a wrong token.
 14. A 9 MiB body answers `413`, a 70 KiB head answers `431`, a `Transfer-Encoding` request answers `400`, and the
     server still answers the next request.
+14a. A request whose path holds a newline (`%0a` decoded or a raw `\n` in the request line), an ESC byte or a
+    non-ASCII byte produces exactly one stderr line, and that line, the `unexpected` entry and the logged `path`
+    contain the `\xNN` escapes and no raw control or non-ASCII byte.
+14b. With 64 connections held open, the 65th gets `503` and is closed; once one is released, a new request is served.
 
-End to end (`crates/fogon-cli/tests/e2e.rs`, the real `fogon` binary, the emulator from the example seed):
+End to end (`crates/fogon-cli/tests/e2e.rs`, the real `fogon` binary, the emulator from the example seed and
+`examples/factory.yaml`). Every `fogon` child is started with `env_clear()` and only `PATH`, `HOME` (a temporary
+directory) and the three `FOGON_EMULATOR_*` variables, and always with `--state` in a temporary directory:
 
 15. `fogon doctor` exits 0 and prints the emulator's host and `version 0.11.1`.
 16. `fogon adopt agent <role> <id>` for the five agents and `fogon adopt project fogon <id>` exit 0, and the log
@@ -312,6 +356,18 @@ Repository:
     the emulator, with the same assertions as today (AC numbers of FOGO-22 kept in the test names). No other test file
     defines a stateful Multica simulation.
 22. `make check` is green, including coverage of at least 80% of lines for the new crate.
+23. `examples/factory.yaml` references no `MULTICA_*` variable (a test reads the file and asserts it), and
+    `fogon doctor --config examples/factory.yaml` run with `MULTICA_URL`, `MULTICA_API_TOKEN` and
+    `MULTICA_WORKSPACE` set (to a local listener that counts connections) but no `FOGON_EMULATOR_*` variable exits 1
+    naming the three missing variables, and the listener receives no connection.
+24. `examples/demo.sh`, run by a test in `fogon-cli` with `FOGON_BIN` and `FOGON_EMULATOR_BIN` (the emulator binary
+    next to the `fogon` test binary) and a hostile environment (`MULTICA_URL` pointing to a counting listener,
+    `MULTICA_API_TOKEN` set to a sentinel, `FOGON_STATE_PATH` pointing to a file path in a temporary directory):
+    exits 0; its stdout shows each command before its output and ends with `No changes. Multica matches
+    factory.yaml.`; the listener receives no connection; the sentinel is in no output; the `FOGON_STATE_PATH` file is
+    not created; after it exits the emulator's port refuses connections and the script's temporary directory is gone.
+25. `crates/fogon-multica-emulator/Cargo.toml` has `publish = false` (directly or through `publish.workspace = true`
+    with the workspace value `false`), checked with `cargo metadata` in a test or in review.
 
 ## Error cases
 
@@ -337,13 +393,19 @@ Repository:
 - **Secrets**: none real. The seed token is a placeholder by convention; it is still treated as a secret so the
   habit is right: never printed, never in the log, the state dump or an error line. Examples and tests use
   `mul_placeholder_token` (not a real token's shape beyond the prefix).
-- **Resource limits**: head 64 KiB, body 8 MiB, 10 s read timeout, one thread per connection. A local process can
-  still open many connections; acceptable for a dev tool that runs only while a test or demo runs.
-- **No filesystem writes, no process spawning**, `#![forbid(unsafe_code)]` (workspace lint).
-- **Not shipped**: dev-dependency only (AC 20), so the emulator and its permissive token handling never reach a user
-  machine through `fogon`.
-- The end-to-end test runs `fogon` with `MULTICA_URL` pointing to the emulator and placeholder credentials only; it
-  never reads the environment's real `MULTICA_*` values (it sets all three explicitly).
+- **Resource limits**: head 64 KiB, body 8 MiB, 10 s read timeout, at most 64 concurrent connections (then `503`).
+- **Log injection**: client-controlled method and path are escaped before they reach stderr, the log or an error
+  body (decision 5, AC 14a).
+- **No filesystem writes, no process spawning** in the emulator, `#![forbid(unsafe_code)]` (workspace lint).
+- **Not shipped**: dev-dependency only (AC 20) and `publish = false` (AC 25), so the emulator and its permissive
+  token handling never reach a user machine through `fogon` or crates.io.
+- **The real Multica is out of reach of every demo and test** (decision 7): the example `factory.yaml` reads only
+  `FOGON_EMULATOR_*` variables and fails closed without them (AC 23); the end-to-end test and `demo.sh` start `fogon`
+  with a cleared environment, a temporary `HOME` and a temporary `--state` (AC 15–19, 24), so neither the host's
+  `MULTICA_*` credentials nor its `~/.fogon/state.db` are read or written; `demo.sh` refuses an emulator URL that is
+  not `http://127.0.0.1:`.
+- **Untrusted demo text**: DevOps re-runs only the committed `demo.sh`, never commands from a pull request body or
+  comment (decision 6).
 
 ## Data model
 
@@ -384,8 +446,9 @@ the emulator follows the source and this table is updated; none of these choices
   per write schema, URL normalization.
 - **Integration** (`crates/fogon-multica-emulator/tests/`): the library over real HTTP for AC 4–14; the binary
   (`CARGO_BIN_EXE_fogon-multica-emulator`) for AC 1–3 (spawned, URL read from stdout, killed at the end).
-- **End to end** (`crates/fogon-cli/tests/e2e.rs`): AC 15–19 with the example seed and `factory.yaml`, temporary
-  state path.
+- **End to end** (`crates/fogon-cli/tests/e2e.rs`): AC 15–19 with the example seed and `factory.yaml`, cleared
+  environment, temporary `HOME` and state path; AC 23 (fail closed) and AC 24 (`demo.sh` in a hostile environment,
+  needs `sh`, available on the macOS and Linux runners).
 - **Migrated tests**: `crates/fogon-cli/tests/sync.rs` against the emulator (AC 21).
 - Never against a real Multica; the token is a placeholder.
 
@@ -393,25 +456,41 @@ the emulator follows the source and this table is updated; none of these choices
 
 | Part | Production code (estimate) |
 | --- | --- |
-| A: emulator serves the contract's reads; binary, seed, auth, strictness, inspection | about 600 lines |
+| A: emulator serves the contract's reads; binary, seed, auth, strictness, inspection, `demo.sh` | about 680 lines |
 | B: emulator writes (every write operation) and the end-to-end test | about 550 lines |
 | C: existing `fogon-cli` tests move to the emulator | about 30 lines (library conveniences such as `with_state`); the rest is test code |
 
 ## Delivery: three sub-issues, one pull request each, in order
 
 1. **Part A**, FOGO-37 (stage 1): crate, HTTP layer, seed and its validation, authentication and slug, every read operation,
-   the 501 strictness and the body-validation framework, `/_emulator/` endpoints, binary, example seed and
-   `factory.yaml`, crate README. Write operations answer `501` until part B. AC 1–6, 13, 14, 15–16, 20;
-   the end-to-end test starts here with `doctor` and `adopt`. Its PR carries the first `## Demo` (doctor and adopt
-   against the example seed).
-2. **Part B**, FOGO-38 (stage 2): every write operation with its validation and business errors, then the full end-to-end
-   flow. AC 7–12, 17–19. Demo: the whole sequence.
+   the 501 strictness (with escaping) and the body-validation framework, the connection cap, `/_emulator/`
+   endpoints, binary, example seed, `factory.yaml` with `FOGON_EMULATOR_*` variables, `demo.sh` (up to the first
+   `sync`, the plan: writes come in part B), crate README, `publish = false`. Write operations answer `501` until
+   part B. AC 1–6, 13, 14, 14a, 14b, 15–17, 20, 23, 25, and AC 24 except its last line (the transcript ends with the
+   plan's fingerprint instead of `No changes`). Its PR carries the first `## Demo`: the output of `demo.sh`.
+2. **Part B**, FOGO-38 (stage 2): every write operation with its validation and business errors, `demo.sh` completed
+   with `sync --apply` and the final `sync`, then the full end-to-end flow. AC 7–12, 18, 19, 24 (complete). Demo:
+   the whole `demo.sh` output.
 3. **Part C**, FOGO-39 (stage 3): `crates/fogon-cli/tests/sync.rs` and the healthy cases of `doctor.rs` move to the emulator;
    `Sim` deleted; `Emulator::with_state`. AC 21, 22.
 
 ## Requests to the Chief of Staff (non-blocking)
 
 - Take the `## Demo` proposal (decision 6) to the human: Developer `ROLE.md`, pull request template, DevOps
-  integration review.
+  integration review. Revision 2 changes it: the demo is always the committed `demo.sh`, and DevOps re-runs only that
+  script, never text from a pull request.
 - Optional infrastructure sub-issue, only if the human wants it enforced: `scripts/check_architecture.py` rule 5,
-  "no crate has `fogon-multica-emulator` in its normal dependencies". Without it, AC 20 is checked in review.
+  "no crate has `fogon-multica-emulator` in its normal dependencies". Without it, AC 20 is checked in review. The
+  CISO supports it (N4).
+
+## Changes in revision 2 (CISO design review, round 1)
+
+| Finding | How it was addressed |
+| --- | --- |
+| F1 (blocking): a demo could run against the real Multica | New decision 7. `examples/factory.yaml` reads only `FOGON_EMULATOR_URL/TOKEN/WORKSPACE` and fails closed without them. Demos run only through the committed `examples/demo.sh`, which clears the environment (`env -i`), uses a temporary `HOME` and `--state`, and refuses a non-loopback URL. The end-to-end test clears the child environment too. New AC 23 (no `MULTICA_*` in the example, fail closed with `MULTICA_*` set) and AC 24 (`demo.sh` in a hostile environment never contacts the `MULTICA_URL` listener nor writes `FOGON_STATE_PATH`); AC 15–19 now state the cleared environment. README rewritten without `export`. |
+| N1: `--state` missing in the demo | Covered by decision 7: `--state` is always a temporary path (AC 24). |
+| N2: DevOps re-running PR text | Decision 6 step 3: DevOps re-runs only the committed `demo.sh`; the Developer adds new steps to the script in the PR, never only to the PR body. Also in the proposal to the human. |
+| N3: accidental publish | AC 25: `publish = false`. |
+| N4: review-only dev-dependency rule | Kept as the optional infrastructure request, noting the CISO's support. |
+| N5: log forging through the path | Decision 5: method and path escaped (`\xNN`) before stderr, the log, `unexpected` or an error body. AC 14a. |
+| N6: unbounded threads | HTTP layer: at most 64 concurrent connections, then `503`. AC 14b. |
