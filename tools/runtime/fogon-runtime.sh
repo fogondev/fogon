@@ -10,4 +10,28 @@ colima status >/dev/null 2>&1 || colima start --cpu 2 --memory 4 --disk 40 --vm-
 export MULTICA_GC_ARTIFACT_PATTERNS=node_modules,.next,.turbo,target
 export MULTICA_GC_ARTIFACT_TTL=1h
 export MULTICA_GC_INTERVAL=30m
+# Shared Rust compilation cache (ADR 0012, FOGO-71). Every run starts in a fresh directory, so every build
+# recompiles all dependencies. sccache caches compiled crates by content hash, shared by all runs, without
+# sharing target/. Only enabled when the admin-installed binary exists; otherwise the runtime starts as before.
+# The absolute path is deliberate: the binary is admin-owned, so a run cannot replace it.
+# If a Claude Code OS sandbox is ever enabled for roles, add ~/.fogon/cache/sccache and ~/.fogon/run to its
+# writable paths.
+SCCACHE_BIN=/opt/homebrew/bin/sccache
+if [ -x "$SCCACHE_BIN" ]; then
+  export RUSTC_WRAPPER="$SCCACHE_BIN"
+  # Incremental artifacts are not cacheable by sccache.
+  export CARGO_INCREMENTAL=0
+  # Outside every run directory, so the GC above never deletes it. Capped at 20G (LRU eviction).
+  export SCCACHE_DIR="$HOME/.fogon/cache/sccache"
+  export SCCACHE_CACHE_SIZE=20G
+  # Keep the server alive between runs.
+  export SCCACHE_IDLE_TIMEOUT=0
+  # Unix socket in a 0700 directory, so other local users cannot submit compile jobs to the server.
+  export SCCACHE_SERVER_UDS="$HOME/.fogon/run/sccache.sock"
+  mkdir -p -m 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
+  chmod 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
+  # A failure must not stop the runtime: cargo starts the server on first use.
+  "$SCCACHE_BIN" --start-server || echo "fogon-runtime: sccache --start-server failed; continuing" >&2
+  [ -S "$SCCACHE_SERVER_UDS" ] || echo "fogon-runtime: sccache socket missing (UDS unsupported?); server may use TCP" >&2
+fi
 exec multica --profile fogon daemon start --foreground
