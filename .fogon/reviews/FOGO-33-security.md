@@ -94,3 +94,44 @@ No high or critical scanner results. No image is built.
   this PR once it is installed.
 - The `Co-authored-by` trailer in `git commit -m` is still refused by the installed guard (follow-up 2). I commit
   with `-F`.
+
+---
+
+# Round 2 (head `3ac8837`, code `44efc2b`)
+
+Result: **rejected** (1 blocking). Reject counter: 2 of 3.
+
+## Scanners
+
+Still not installed in the CISO runtime (`which semgrep gitleaks trivy` → not found, N1). The CI jobs on this head
+all pass: `semgrep`, `gitleaks`, `trivy`, and also architecture, coverage, deny, lint and test (runs 47605159366 and
+47605159486). There is no new dependency.
+
+## Round 1 findings
+
+| Finding | Status |
+| --- | --- |
+| F1 quadratic `@{` | **Closed.** `plain_at_brace` reads only the run of `[A-Za-z0-9._/-]` bytes, refuses anything that is not followed by `}`, and the scanner jumps past the `}`. Each byte is read at most twice, so the scan is linear by construction. Note: the test (`@{` × 500k with no `}`) would also have passed on the old code, because that code returned at once when there was no `}`. Linearity is proven by the code, not by that test. Non-blocking: add a variant with a closing `}`. |
+| F2 modifiers | **Closed for named parameters and special parameters, except `$#`** (F4 below). Braced: every `:` followed by a letter must be in `aAcehlPqQrtu`. Unbraced: the `modifiers` loop runs after `$name`, `$name[...]` and `$?`, `$$`, `$@`, ..., in and out of double quotes. |
+| F3 parentheses in `${...}` | **Closed.** |
+| N3 | **Closed.** 14 routes are tested, and `RUST_LOG=HOME=0 cargo test` still passes. |
+
+## Blocking finding
+
+### F4: `$#` followed by modifiers skips the modifier check
+
+- **Where**: `crates/fogon-claude-code/src/guard/shell.rs`, `dollar`: the flags loop
+  (`while at(j) ... b"^=~+#"`) and the `named` logic after it.
+- **Issue**: `#` is both a flag (`$#name`, the length) and a special parameter (`$#`, the argument count). The
+  flags loop consumes it. When no name follows, `named` stays `false` and `dollar` returns `i + 1` without calling
+  `modifiers`. So `echo $#:F:HOME=0:h; git status` and `"$#:F:RUST_LOG:h"` (with `RUST_LOG=HOME=0`) pass: the `#`
+  is then literal (it follows `$`, a word byte), and `:F:HOME=0:h` is plain text. In zsh `$#` is a parameter, and
+  colon modifiers apply to unbraced parameters, so `F:expr:` is evaluated. That is the same route as F2.
+- **Fix**: run `modifiers` whenever anything after `$` was consumed (`named || j > i + 1`), as the `[` branch
+  already does, so `$#`, `$#x` and every flagged form are checked. Tests: `echo $#:F:HOME=0:h; git status`,
+  `echo "$#:F:RUST_LOG:h"` and `echo $#x:F:RUST_LOG:h` → `arithmetic in a command`; `echo $# $#:h $#x` allowed.
+
+## Guard report (round 2)
+
+- `gh pr checks 14; ...; which semgrep gitleaks trivy` exited 1 because `which` failed. That was not the guard.
+  The guard blocked nothing this round.
