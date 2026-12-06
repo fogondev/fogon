@@ -7,7 +7,7 @@
 use fogon_core::factory::application::{
     BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate,
 };
-use fogon_core::factory::domain::Role;
+use fogon_core::factory::domain::{Role, RolePermissions};
 use serde::Deserialize;
 
 const CHIEF_OF_STAFF: &str = include_str!("../../../roles/chief-of-staff/ROLE.md");
@@ -25,6 +25,25 @@ pub struct EmbeddedBrigadePack;
 struct FrontMatter {
     id: String,
     description: String,
+    permissions: Option<PermissionsDto>,
+}
+
+/// The `permissions` header; a key this build does not know is an error, not something ignored.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermissionsDto {
+    #[serde(default)]
+    read: Vec<String>,
+    #[serde(default)]
+    write: Vec<String>,
+    #[serde(default)]
+    deny_write: Vec<String>,
+    #[serde(default)]
+    commands: Vec<String>,
+    #[serde(default)]
+    stack_commands: bool,
+    #[serde(default)]
+    network: bool,
 }
 
 #[derive(Deserialize)]
@@ -65,37 +84,55 @@ fn front_matter(text: &str) -> Option<&str> {
     Some(&rest[..=end])
 }
 
+/// Reads and validates the document of one role.
+fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
+    let id = role.id();
+    let yaml = front_matter(text)
+        .ok_or_else(|| invalid(&format!("roles/{id}/ROLE.md has no front matter")))?;
+    let front: FrontMatter = serde_saphyr::from_str_with_options(yaml, crate::options())
+        .map_err(|_| invalid(&format!("roles/{id}/ROLE.md: unreadable front matter")))?;
+    if front.id != id {
+        return Err(invalid(&format!(
+            "roles/{id}/ROLE.md: the front matter id is not {id}"
+        )));
+    }
+    if front.description.trim().is_empty() {
+        return Err(invalid(&format!(
+            "roles/{id}/ROLE.md: the description is empty"
+        )));
+    }
+    let permissions = front.permissions.ok_or_else(|| {
+        invalid(&format!(
+            "invalid permissions in roles/{id}/ROLE.md: missing"
+        ))
+    })?;
+    if permissions
+        .commands
+        .iter()
+        .any(|command| command == "fogon")
+    {
+        return Err(invalid(&format!(
+            "invalid permissions in roles/{id}/ROLE.md: fogon is not allowed as a command"
+        )));
+    }
+    Ok(RoleDoc {
+        description: front.description,
+        instructions: text.to_owned(),
+        permissions: RolePermissions {
+            read: permissions.read,
+            write: permissions.write,
+            deny_write: permissions.deny_write,
+            commands: permissions.commands,
+            stack_commands: permissions.stack_commands,
+            network: permissions.network,
+        },
+    })
+}
+
 impl BrigadePack for EmbeddedBrigadePack {
     fn role(&self, role: Role) -> Result<RoleDoc, PackError> {
-        let text = text_of(role);
-        let yaml = front_matter(text)
-            .ok_or_else(|| invalid(&format!("roles/{}/ROLE.md has no front matter", role.id())))?;
-        let front: FrontMatter = serde_saphyr::from_str_with_options(yaml, crate::options())
-            .map_err(|_| {
-                invalid(&format!(
-                    "roles/{}/ROLE.md: unreadable front matter",
-                    role.id()
-                ))
-            })?;
-        if front.id != role.id() {
-            return Err(invalid(&format!(
-                "roles/{}/ROLE.md: the front matter id is not {}",
-                role.id(),
-                role.id()
-            )));
-        }
-        if front.description.trim().is_empty() {
-            return Err(invalid(&format!(
-                "roles/{}/ROLE.md: the description is empty",
-                role.id()
-            )));
-        }
-        Ok(RoleDoc {
-            description: front.description,
-            instructions: text.to_owned(),
-        })
+        role_doc(role, text_of(role))
     }
-
     fn workflow_template(&self) -> Result<WorkflowTemplate, PackError> {
         // JSON is a subset of YAML 1.2: the same parser reads it, so no JSON library is added.
         let dto: TemplateDto = serde_saphyr::from_str_with_options(WORKFLOW, crate::options())
@@ -128,3 +165,7 @@ impl BrigadePack for EmbeddedBrigadePack {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "pack_tests.rs"]
+mod tests;

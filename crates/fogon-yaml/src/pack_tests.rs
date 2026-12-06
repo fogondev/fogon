@@ -1,0 +1,53 @@
+//! Tests of the role header validation (AC 7).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+use super::*;
+
+const GOOD: &str = "---\nid: developer\ndescription: d\npermissions:\n  write: [\"src/**\"]\n  commands: [git]\n---\n# Instructions\n";
+
+fn error_of(text: &str) -> String {
+    role_doc(Role::Developer, text).unwrap_err().to_string()
+}
+
+#[test]
+fn a_header_with_permissions_parses() {
+    let doc = role_doc(Role::Developer, GOOD).unwrap();
+    assert_eq!(doc.permissions.write, ["src/**"]);
+    assert_eq!(doc.permissions.commands, ["git"]);
+    assert!(!doc.permissions.network);
+}
+
+#[test]
+fn a_header_without_permissions_is_rejected() {
+    let text = GOOD.replace(
+        "permissions:\n  write: [\"src/**\"]\n  commands: [git]\n",
+        "",
+    );
+    assert!(error_of(&text).contains("invalid permissions in roles/developer/ROLE.md"));
+}
+
+#[test]
+fn an_unknown_permissions_key_is_rejected() {
+    let text = GOOD.replace("commands: [git]", "commands: [git]\n  admin: true");
+    assert!(error_of(&text).contains("unreadable front matter"));
+}
+
+#[test]
+fn fogon_is_not_an_allowed_command() {
+    let text = GOOD.replace("[git]", "[git, fogon]");
+    assert!(error_of(&text).contains("fogon is not allowed as a command"));
+}
+
+#[test]
+fn the_shipped_pack_passes() {
+    for role in [
+        Role::ChiefOfStaff,
+        Role::Architect,
+        Role::Developer,
+        Role::DevOps,
+        Role::Ciso,
+    ] {
+        EmbeddedBrigadePack.role(role).unwrap();
+    }
+}

@@ -2,6 +2,7 @@
 
 mod draft;
 mod model;
+mod permissions;
 mod state;
 
 pub use draft::{
@@ -11,6 +12,7 @@ pub use model::{
     Agent, Factory, Human, LanguageTag, Level, Orchestrator, OrchestratorKind, Project, Provider,
     Repo, Role, Runtime, RuntimeKind,
 };
+pub use permissions::{RolePermissions, StackCommands};
 pub use state::{
     AgentState, ChangeAction, EntityKind, FogonId, InvalidStateValue, NewAgent, NewProject,
     NewRegistryRepo, NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RegistryRepoState,

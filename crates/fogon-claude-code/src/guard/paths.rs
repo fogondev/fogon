@@ -1,0 +1,279 @@
+//! Paths and globs: `~` expansion, `realpath`, `fnmatch` and the write and read checks.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::policy::Policy;
+use super::{Blocked, Check};
+
+/// Where the tool call runs: the event's directory and the user's home.
+pub(super) struct Context {
+    pub(super) cwd: PathBuf,
+    pub(super) home: Option<String>,
+}
+
+enum Expanded {
+    Path(String),
+    NoHome,
+    OtherUser,
+}
+
+fn expand(path: &str, home: Option<&str>) -> Expanded {
+    let Some(rest) = path.strip_prefix('~') else {
+        return Expanded::Path(path.to_owned());
+    };
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return Expanded::OtherUser;
+    }
+    match home {
+        Some(home) => Expanded::Path(format!("{}{rest}", home.trim_end_matches('/'))),
+        None => Expanded::NoHome,
+    }
+}
+
+/// Like Python's `os.path.realpath`: symlinks are resolved for the part that exists, the rest is
+/// normalized lexically.
+fn realpath(path: &Path) -> PathBuf {
+    let mut done = PathBuf::from("/");
+    let mut pending: Vec<OsString> = Vec::new();
+    push_parts(&mut pending, path);
+    let mut links = 0;
+    while let Some(part) = pending.pop() {
+        if part == ".." {
+            done.pop();
+            continue;
+        }
+        let next = done.join(&part);
+        let target = fs::symlink_metadata(&next)
+            .ok()
+            .filter(|meta| meta.file_type().is_symlink() && links < 40)
+            .and_then(|_| fs::read_link(&next).ok());
+        match target {
+            Some(target) => {
+                links += 1;
+                if target.is_absolute() {
+                    done = PathBuf::from("/");
+                }
+                push_parts(&mut pending, &target);
+            }
+            None => done = next,
+        }
+    }
+    done
+}
+
+/// Pushes the parts of `path` so that popping yields them in order.
+fn push_parts(pending: &mut Vec<OsString>, path: &Path) {
+    for component in path.components().rev() {
+        match component {
+            std::path::Component::Normal(name) => pending.push(name.to_owned()),
+            std::path::Component::ParentDir => pending.push("..".into()),
+            _ => {}
+        }
+    }
+}
+
+fn outside(path: &str) -> Blocked {
+    Blocked::new(format!("path outside the workspace: {path}"))
+}
+
+/// The path relative to the workspace root, or a block when it leaves it.
+fn relative_to_root(path: &str, ctx: &Context) -> Result<String, Blocked> {
+    let Expanded::Path(expanded) = expand(path, ctx.home.as_deref()) else {
+        return Err(outside(path));
+    };
+    let full = realpath(&ctx.cwd.join(expanded));
+    let root = realpath(&ctx.cwd);
+    let rel = full.strip_prefix(&root).map_err(|_| outside(path))?;
+    let parts: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    Ok(if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    })
+}
+
+/// The path relative to the git checkout that contains it, if any: Multica checks repositories
+/// out into subdirectories of the run directory.
+fn repo_relative(rel: &str, ctx: &Context) -> Option<String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    (1..parts.len())
+        .rev()
+        .find(|&i| ctx.cwd.join(parts[..i].join("/")).join(".git").exists())
+        .map(|i| parts[i..].join("/"))
+}
+
+enum Token {
+    Lit(char),
+    Any,
+    Star,
+    Class(bool, Vec<(char, char)>),
+}
+
+fn tokens(pattern: &str) -> Vec<Token> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '*' => {
+                if !matches!(out.last(), Some(Token::Star)) {
+                    out.push(Token::Star);
+                }
+            }
+            '?' => out.push(Token::Any),
+            '[' => {
+                let mut j = i;
+                if chars.get(j) == Some(&'!') {
+                    j += 1;
+                }
+                if chars.get(j) == Some(&']') {
+                    j += 1;
+                }
+                while j < chars.len() && chars[j] != ']' {
+                    j += 1;
+                }
+                if j >= chars.len() {
+                    out.push(Token::Lit('['));
+                    continue;
+                }
+                let negated = chars[i] == '!';
+                let set = &chars[i + usize::from(negated)..j];
+                let mut ranges = Vec::new();
+                let mut k = 0;
+                while k < set.len() {
+                    if k + 2 < set.len() && set[k + 1] == '-' {
+                        ranges.push((set[k], set[k + 2]));
+                        k += 3;
+                    } else {
+                        ranges.push((set[k], set[k]));
+                        k += 1;
+                    }
+                }
+                out.push(Token::Class(negated, ranges));
+                i = j + 1;
+            }
+            c => out.push(Token::Lit(c)),
+        }
+    }
+    out
+}
+
+fn one(token: &Token, c: char) -> bool {
+    match token {
+        Token::Lit(l) => *l == c,
+        Token::Any => true,
+        Token::Star => false,
+        Token::Class(negated, ranges) => ranges.iter().any(|&(a, b)| a <= c && c <= b) != *negated,
+    }
+}
+
+/// Python's `fnmatch`: `*` also crosses `/`, case-sensitive.
+fn fnmatch(path: &str, pattern: &str) -> bool {
+    let toks = tokens(pattern);
+    let text: Vec<char> = path.chars().collect();
+    let (mut t, mut p) = (0, 0);
+    let mut backtrack: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match toks.get(p) {
+            Some(Token::Star) => {
+                backtrack = Some((p, t));
+                p += 1;
+            }
+            Some(tok) if one(tok, text[t]) => {
+                p += 1;
+                t += 1;
+            }
+            _ => match backtrack {
+                Some((sp, st)) => {
+                    backtrack = Some((sp, st + 1));
+                    p = sp + 1;
+                    t = st + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    toks[p..].iter().all(|tok| matches!(tok, Token::Star))
+}
+
+fn matches(path: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pattern| {
+        fnmatch(path, pattern)
+            || pattern
+                .strip_prefix("**/")
+                .is_some_and(|rest| fnmatch(path, rest))
+    })
+}
+
+/// Blocks a write unless the policy allows it.
+pub(super) fn check_write(path: &str, policy: &Policy, ctx: &Context) -> Check {
+    let rel = relative_to_root(path, ctx)?;
+    let mut candidates = vec![rel.clone()];
+    candidates.extend(repo_relative(&rel, ctx));
+    if !candidates.iter().any(|c| matches(c, &policy.write)) {
+        return Err(Blocked::new(format!("write not allowed: {rel}")));
+    }
+    if candidates.iter().any(|c| matches(c, &policy.deny_write)) {
+        return Err(Blocked::new(format!("write denied for this role: {rel}")));
+    }
+    Ok(())
+}
+
+fn credentials() -> Blocked {
+    Blocked::new("reading credentials")
+}
+
+/// Blocks a read of credentials, of the home directory or of the agent's `~/.fogon`.
+pub(super) fn check_read(path: &str, ctx: &Context, rules: &super::bash::Rules) -> Check {
+    if path.is_empty() {
+        return Ok(());
+    }
+    let Expanded::Path(expanded) = expand(path, ctx.home.as_deref()) else {
+        return Err(credentials());
+    };
+    let full = realpath(&ctx.cwd.join(expanded));
+    let text = full.to_string_lossy();
+    if rules.credential_paths.iter().any(|re| re.is_match(&text)) || full == Path::new("/") {
+        return Err(credentials());
+    }
+    let homes = ctx.home.iter().flat_map(|home| {
+        let raw = PathBuf::from(home);
+        [realpath(&raw), raw]
+    });
+    for home in homes {
+        let fogon = home.join(".fogon");
+        if full == home || Some(full.as_path()) == home.parent() || full.starts_with(&fogon) {
+            return Err(credentials());
+        }
+    }
+    Ok(())
+}
+
+/// The `Glob` pattern: its literal prefix goes through the same read check.
+pub(super) fn check_glob(
+    pattern: &str,
+    base: &str,
+    ctx: &Context,
+    rules: &super::bash::Rules,
+) -> Check {
+    let prefix = match pattern.find(['*', '?', '[', '{']) {
+        Some(at) => pattern[..at]
+            .rfind('/')
+            .map_or("", |slash| &pattern[..=slash]),
+        None => pattern,
+    };
+    if prefix.is_empty() {
+        return Ok(());
+    }
+    if prefix.starts_with('/') || prefix.starts_with('~') || base.is_empty() {
+        return check_read(prefix, ctx, rules);
+    }
+    check_read(&format!("{base}/{prefix}"), ctx, rules)
+}
