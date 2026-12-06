@@ -1,9 +1,9 @@
 # Quality gates. CI runs the same targets, so `make check` locally is what CI checks.
-.PHONY: check fmt lint test coverage deny machete typos arch docs scripts mutants
+.PHONY: check fmt lint test coverage deny machete typos arch docs scripts artifacts mutants
 
 COVERAGE_MIN ?= 80
 
-check: fmt lint test coverage deny machete typos arch docs scripts
+check: fmt lint test coverage deny machete typos arch docs scripts artifacts
 
 fmt:
 	cargo fmt --all --check
@@ -37,6 +37,10 @@ docs:
 # Python tooling: tests of the scripts (architecture check).
 scripts:
 	python3 -m unittest discover -s scripts
+
+# No build, coverage or scratch artifacts tracked by git (.profraw, lcov.info, target/, ...).
+artifacts:
+	bash scripts/check_stray_artifacts.sh
 
 mutants:
 	cargo mutants --workspace
