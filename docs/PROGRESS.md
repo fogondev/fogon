@@ -44,6 +44,7 @@
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [ ] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48)
+- [ ] QA role (D53): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`
 - [ ] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run by provider and model (from the `usage` Multica records per run), human wait time; `fogon stats` (D48, D50)
 - [ ] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48)
 - [ ] Brigade evals: cases on a fixture repo graded by effects, plus a versioned rubric for prose, run before changing a `ROLE.md` (D48)
