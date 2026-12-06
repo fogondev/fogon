@@ -16,6 +16,8 @@ pub(crate) struct Recorded {
     pub(crate) method: String,
     pub(crate) path: String,
     pub(crate) headers: Vec<(String, String)>,
+    /// The raw request body ("" when none).
+    pub(crate) body: String,
 }
 
 impl Recorded {
@@ -131,7 +133,25 @@ fn serve(
             Ok(n) => raw.extend_from_slice(&buf[..n]),
         }
     }
+    let head_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map_or(raw.len(), |at| at + 4);
+    let mut body_bytes = raw.split_off(head_end);
     let text = String::from_utf8_lossy(&raw).into_owned();
+    let length: usize = text
+        .split("\r\n")
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse().ok())
+        .unwrap_or(0);
+    while body_bytes.len() < length {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => body_bytes.extend_from_slice(&buf[..n]),
+        }
+    }
+    let body = String::from_utf8_lossy(&body_bytes).into_owned();
     let mut lines = text.split("\r\n");
     let mut first = lines.next().unwrap_or_default().split(' ');
     let method = first.next().unwrap_or_default().to_owned();
@@ -145,6 +165,7 @@ fn serve(
         method,
         path,
         headers,
+        body,
     };
     log.lock().expect("lock").push(request.clone());
 
