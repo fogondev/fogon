@@ -399,6 +399,7 @@ Estimated production code (tests, docs and lockfiles excluded), one pull request
 | 3 | `fogon init`: orchestrator + login step, `factory.yaml` rendering and atomic write, telemetry question, plan/keep/replace, doctor and next step (no projects, no CLI detection) | about 650 | 2 (after 1) |
 | 4 | `fogon init`: agent CLI detection and adding projects (`--project`, offering `init project`, `memory.repo` question) | about 350 | 3 (after 2 and 3) |
 
-Sub-issues 1 and 2 touch different files and can run in parallel; 3 needs 1 (login step, config location); 4 needs 2
+Created as sub-issues of FOGO-47, in `backlog` until the design review passes: 1 = FOGO-50, 2 = FOGO-49, 3 = FOGO-51,
+4 = FOGO-52. Sub-issues 1 and 2 touch different files and can run in parallel; 3 needs 1 (login step, config location); 4 needs 2
 and 3. Developers re-estimate before coding and stop for a split if a part is clearly bigger. Only sub-issue 1 adds
 the ADR 0006 dependencies (`fogon-keyring`, `rpassword`); the others add none.
