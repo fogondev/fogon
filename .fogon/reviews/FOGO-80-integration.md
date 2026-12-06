@@ -1,0 +1,8 @@
+# FOGO-80 integration report
+
+Commit checked: f6341ea. The project has no docker compose or E2E environment; the integration gate is the workspace test suite plus CI.
+
+- `cargo nextest run --workspace --no-fail-fast`: 1134 passed, 2 failed (`fogon-evals::workspace materialize_builds_the_run_directory_from_the_case`, `fogon-host-runtime::host a_second_probe_that_times_out...`). Neither touches this change; the developer reports the first fails on clean `develop` on this machine. CI `test` (Linux) passes.
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`: clean.
+- PR #55 checks: semgrep, test, architecture, deny, gitleaks, lint, trivy pass; coverage was still running at report time (developer measured 90.9% locally).
+- Note: runner Ctrl-C is not handled (needs a signal crate, D39); flagged for the Chief of Staff.
