@@ -86,8 +86,28 @@ pub fn check_suite(
         }
     }
     let scripted = source.scripted()?;
-    for id in scripted.iter().filter(|id| !ids.contains(*id)) {
-        problems.push(format!("scripted/{}: names a missing case", clean(id)));
+    for id in &scripted {
+        if !ids.contains(id) {
+            problems.push(format!("scripted/{}: names a missing case", clean(id)));
+        }
+        match source.scripted_agent(id) {
+            Ok(agent) => {
+                if agent.case != *id {
+                    problems.push(format!(
+                        "scripted/{}: case {} differs from the file name",
+                        clean(id),
+                        clean(&agent.case)
+                    ));
+                }
+                problems.extend(
+                    agent
+                        .problems()
+                        .into_iter()
+                        .map(|p| format!("scripted/{}: {p}", clean(id))),
+                );
+            }
+            Err(reason) => problems.push(format!("scripted/{}: {reason}", clean(id))),
+        }
     }
     Ok(CheckReport {
         cases: files.len(),

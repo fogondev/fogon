@@ -12,6 +12,9 @@ mutants.out*/
 # Brigade scratch files
 .fogon/tmp/
 
+# Brigade eval replay records (fogon eval replay --out)
+evals/runs/
+
 # Coverage artifacts
 *.profraw
 *.profdata

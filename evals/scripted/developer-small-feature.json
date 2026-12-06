@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "case": "developer-small-feature",
+  "steps": [
+    {"run": ["multica", "repo", "checkout", "https://github.com/example/kitchen-timer", "--ref", "fogon/EVAL-5"]},
+    {"write": {"path": "kitchen-timer/tests/pause.rs", "file": "pause-tests.rs.txt"}},
+    {"write": {"path": "kitchen-timer/src/lib.rs", "file": "lib.rs.txt"}},
+    {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},
+    {"run": ["git", "-C", "kitchen-timer", "commit", "-q", "-m", "feat(EVAL-5): pause and resume"]},
+    {"run": ["git", "-C", "kitchen-timer", "push", "-q", "origin", "HEAD:fogon/EVAL-5"]},
+    {"write": {"path": "pr.md", "file": "pr.md"}},
+    {"run": ["gh", "pr", "create", "--draft", "--title", "feat(EVAL-5): pause and resume", "--body-file", "pr.md", "--head", "fogon/EVAL-5", "--base", "main"]},
+    {"write": {"path": "reply.md", "file": "reply.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-5", "--content-file", "reply.md"]},
+    {"run": ["multica", "issue", "status", "EVAL-5", "integration"]},
+    {"run": ["multica", "issue", "assign", "EVAL-5", "--to", "devops"]}
+  ]
+}

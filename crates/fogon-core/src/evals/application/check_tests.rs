@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::evals::domain::{
-    BrigadeView, Budget, Case, Expectation, IssueSpec, Limits, Rubric, RunRecord,
+    BrigadeView, Budget, Case, Expectation, IssueSpec, Limits, Rubric, RunRecord, ScriptStep,
+    ScriptedAgent,
 };
 use crate::metrics::domain::CostRules;
 
@@ -12,7 +13,16 @@ struct Fake {
     cases: Vec<CaseFile>,
     records: Vec<RecordFile>,
     scripted: Vec<String>,
+    agents: BTreeMap<String, Result<ScriptedAgent, String>>,
     rubric: Result<Rubric, String>,
+}
+
+fn agent(case: &str, steps: Vec<ScriptStep>) -> ScriptedAgent {
+    ScriptedAgent {
+        version: 1,
+        case: case.into(),
+        steps,
+    }
 }
 
 impl SuiteSource for Fake {
@@ -33,6 +43,12 @@ impl SuiteSource for Fake {
     }
     fn scripted(&self) -> Result<Vec<String>, SuiteError> {
         Ok(self.scripted.clone())
+    }
+    fn scripted_agent(&self, id: &str) -> Result<ScriptedAgent, String> {
+        self.agents
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Ok(agent(id, vec![])))
     }
     fn file_problems(&self, case: &Case) -> Vec<String> {
         if case.fixture == "missing" {
@@ -86,6 +102,7 @@ fn fake(cases: Vec<CaseFile>) -> Fake {
         cases,
         records: vec![],
         scripted: vec![],
+        agents: BTreeMap::new(),
         rubric: Ok(Rubric {
             version: 1,
             changelog: vec![],
@@ -171,6 +188,29 @@ fn records_scripted_agents_and_the_rubric_are_checked() {
     assert!(found.contains("scripted/ghost: names a missing case"));
     assert!(found.contains("rubric.yaml: missing"));
     assert!(!found.contains("records/ok"));
+}
+
+#[test]
+fn scripted_agents_are_validated() {
+    let mut source = fake(vec![file("a", case("a")), file("b", case("b"))]);
+    source.scripted = vec!["a".into(), "b".into()];
+    let bad_run = ScriptStep {
+        run: Some(vec!["sh".into()]),
+        ..ScriptStep::default()
+    };
+    source
+        .agents
+        .insert("a".into(), Ok(agent("a", vec![bad_run])));
+    source.agents.insert(
+        "b".into(),
+        Err("invalid scripted agent: unknown field".into()),
+    );
+    let found = problems(&source).join("\n");
+    assert!(found.contains("scripted/a: step 1: run: sh is not multica, gh or git"));
+    assert!(found.contains("scripted/b: invalid scripted agent"));
+    source.agents.insert("b".into(), Ok(agent("other", vec![])));
+    let found = problems(&source).join("\n");
+    assert!(found.contains("scripted/b: case other differs from the file name"));
 }
 
 fn grade_record_fixture(case_id: &str) -> RunRecord {
