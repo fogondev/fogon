@@ -778,6 +778,7 @@ dependencies = [
  "fogon-markdown-memory",
  "fogon-multica",
  "fogon-multica-emulator",
+ "fogon-qa-runner",
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",
@@ -894,6 +895,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "fogon-qa-runner"
+version = "0.1.0"
+dependencies = [
+ "fogon-core",
  "tempfile",
 ]
 
