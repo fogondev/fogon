@@ -19,6 +19,8 @@ pub struct FactoryDraft {
     pub human: Option<HumanDraft>,
     /// `memory.repo`, when the `memory` section is present.
     pub memory_repo: Option<String>,
+    /// The top-level `attribution` key; absent means on (D49).
+    pub attribution: Option<bool>,
 }
 
 /// The `orchestrator` section, unvalidated.

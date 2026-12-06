@@ -99,6 +99,7 @@ fn valid() -> FactoryDraft {
             language: Some("es-AR".into()),
         }),
         memory_repo: None,
+        attribution: None,
     }
 }
 

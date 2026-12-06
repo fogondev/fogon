@@ -437,6 +437,23 @@ fn the_sync_keys_load_from_a_file() {
 }
 
 #[test]
+fn attribution_is_on_unless_the_file_turns_it_off() {
+    assert!(load_all(HEADER).unwrap().attribution());
+    assert!(
+        load_all(&format!("{HEADER}attribution: true\n"))
+            .unwrap()
+            .attribution()
+    );
+    assert!(
+        !load_all(&format!("{HEADER}attribution: false\n"))
+            .unwrap()
+            .attribution()
+    );
+    let error = parse_error(&format!("{HEADER}attribution: \"Co-authored-by: x\"\n"));
+    assert!(error.contains("expected \"boolean\""), "{error}");
+}
+
+#[test]
 fn the_sync_keys_are_validated_without_echoing_secrets() {
     let error = load_all(&format!(
         "{HEADER}memory:\n  repo: http://user:{TOKEN}@github.com/a/b\n"

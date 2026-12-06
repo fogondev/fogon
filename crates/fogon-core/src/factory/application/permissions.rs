@@ -16,6 +16,9 @@ pub struct InstallOptions {
     pub stack_commands: StackCommands,
     /// Accept a guard (or a directory above it) that is writable by its group.
     pub allow_group_writable_guard: bool,
+    /// Add Fogón's attribution (commit trailer and pull request footer) to the generated
+    /// settings (D49). The text is fixed by the adapter.
+    pub attribution: bool,
 }
 
 /// What an install wrote.
@@ -171,6 +174,7 @@ mod tests {
             guard: PathBuf::from("/g"),
             stack_commands: StackCommands::new(stack.iter().map(|s| (*s).to_owned()).collect()),
             allow_group_writable_guard: false,
+            attribution: true,
         }
     }
 

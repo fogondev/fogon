@@ -19,6 +19,7 @@ pub(crate) struct FileDto {
     projects: Vec<ProjectDto>,
     human: Option<HumanDto>,
     memory: Option<MemoryDto>,
+    attribution: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +137,7 @@ impl FileDto {
                 language: human.language,
             }),
             memory_repo: self.memory.map(|memory| memory.repo),
+            attribution: self.attribution,
         }
     }
 }

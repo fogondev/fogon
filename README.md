@@ -43,6 +43,17 @@ fogon doctor --config path/to/factory.yaml
 file (with line and column for syntax errors, and the field path for the rest). The file chooses where your Multica
 token is sent, so only run Fogón against a `factory.yaml` you trust.
 
+### Attribution
+
+By default the Claude Code settings that `fogon permissions install` generates make the agents' commits end with
+`Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>` and their pull request
+descriptions end with `Built with [Fogón](https://fogon.dev)`. This uses Claude Code's `attribution` setting
+(`commit` and `pr`, which replaces the deprecated `includeCoAuthoredBy`); Fogón never rewrites commits. Set
+`attribution: false` at the top level of `factory.yaml` to turn both off: the generated settings then carry no Fogón
+attribution. The texts are fixed; the key only turns them on or off. `permissions install` reads `./factory.yaml`
+(or `--config`) when it exists, and records the choice so `permissions check` regenerates the same files. Reinstall
+after changing the key.
+
 ## Making Multica match `factory.yaml`: `fogon sync`
 
 ```sh

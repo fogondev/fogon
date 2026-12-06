@@ -52,6 +52,7 @@ impl Setup {
             guard: self.guard.clone(),
             stack_commands: StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]),
             allow_group_writable_guard: false,
+            attribution: true,
         }
     }
 
@@ -438,6 +439,44 @@ fn the_group_writable_flag_is_recorded_and_honored_by_check() {
         manifest["stack_commands"],
         serde_json::json!(["node", "npm"])
     );
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
+#[test]
+fn attribution_on_writes_the_fixed_fogon_texts_in_every_role() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    for role in ROLES {
+        let settings = json(&s.file(&format!("roles/{role}/claude/settings.json")));
+        assert_eq!(
+            settings["attribution"],
+            serde_json::json!({
+                "commit": "Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>",
+                "pr": "Built with [Fogón](https://fogon.dev)",
+            }),
+            "{role}"
+        );
+    }
+    assert_eq!(json(&s.file("permissions.json"))["attribution"], true);
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
+#[test]
+fn attribution_off_leaves_no_fogon_attribution_and_check_honors_it() {
+    let Some(s) = setup() else { return };
+    let options = InstallOptions {
+        attribution: false,
+        ..s.options()
+    };
+    install(&options).unwrap();
+    for role in ROLES {
+        let text =
+            fs::read_to_string(s.file(&format!("roles/{role}/claude/settings.json"))).unwrap();
+        assert!(!text.contains("attribution"), "{role}");
+        assert!(!text.contains("fogondev-agent"), "{role}");
+        assert!(!text.contains("fogon.dev"), "{role}");
+    }
+    assert_eq!(json(&s.file("permissions.json"))["attribution"], false);
     assert_eq!(s.check(), Vec::<String>::new());
 }
 

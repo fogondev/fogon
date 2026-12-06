@@ -95,7 +95,13 @@ struct Layout {
     files: Vec<(PathBuf, String)>,
 }
 
-fn layout(policies: &[RolePolicy], guard: &str, dir: &Path, dir_text: &str) -> Layout {
+fn layout(
+    policies: &[RolePolicy],
+    guard: &str,
+    dir: &Path,
+    dir_text: &str,
+    attribution: bool,
+) -> Layout {
     let mut dirs = vec![dir.to_path_buf(), dir.join("roles")];
     let mut files = Vec::new();
     for policy in policies {
@@ -104,7 +110,7 @@ fn layout(policies: &[RolePolicy], guard: &str, dir: &Path, dir_text: &str) -> L
         files.push((role_dir.join("policy.json"), policy_json(policy)));
         files.push((
             claude.join("settings.json"),
-            settings_json(policy, guard, dir_text),
+            settings_json(policy, guard, dir_text, attribution),
         ));
         dirs.push(role_dir);
         dirs.push(claude);
@@ -251,7 +257,13 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 "guard path is not canonical: {guard_text}"
             )));
         }
-        let layout = layout(policies, guard_text, &options.dir, dir_text);
+        let layout = layout(
+            policies,
+            guard_text,
+            &options.dir,
+            dir_text,
+            options.attribution,
+        );
         preflight(&layout, &options.dir)?;
 
         // The installing user owns `--dir` once it exists: that is how its uid is known.
@@ -292,6 +304,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             dir: dir_text.to_owned(),
             stack_commands: options.stack_commands.names().to_vec(),
             allow_group_writable_guard: options.allow_group_writable_guard,
+            attribution: options.attribution,
             roles: policies.iter().map(|policy| policy.role.clone()).collect(),
         };
         let manifest_path = options.dir.join(MANIFEST);
@@ -313,6 +326,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             guard: PathBuf::from(manifest.guard),
             stack_commands: StackCommands::new(manifest.stack_commands),
             allow_group_writable_guard: manifest.allow_group_writable_guard,
+            attribution: manifest.attribution,
         })
     }
 
@@ -342,7 +356,13 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         if manifest.dir != dir_text {
             problems.push(format!("manifest: recorded dir is {}", manifest.dir));
         }
-        let layout = layout(policies, guard_text, &options.dir, dir_text);
+        let layout = layout(
+            policies,
+            guard_text,
+            &options.dir,
+            dir_text,
+            options.attribution,
+        );
         for path in &layout.dirs {
             check_mode(path, true, &mut problems);
         }
