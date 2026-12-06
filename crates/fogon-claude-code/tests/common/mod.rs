@@ -20,13 +20,7 @@ use tempfile::TempDir;
 
 pub const HOME: &str = "/Users/fogon";
 
-pub const ROLES: [Role; 5] = [
-    Role::ChiefOfStaff,
-    Role::Architect,
-    Role::Developer,
-    Role::DevOps,
-    Role::Ciso,
-];
+pub const ROLES: [Role; 6] = Role::ALL;
 
 pub struct Harness {
     _tmp: TempDir,

@@ -1,0 +1,47 @@
+# PR #46 (FOGO-52): a wrong answer to a prompt of `fogon init` ended the command after the token was
+# already stored. With a terminal it must ask again (up to 3 tries) and then complete. This types a
+# wrong answer to the machine prompt and to the project path prompt, then a right one to each.
+# The `claude` on PATH is the provider emulator, never the real CLI.
+version: 1
+name: init-with-wrong-answers
+emulators:
+  multica: { seed: qa/seeds/two-machines.json }
+  provider: { script: crates/fogon-provider-emulator/examples/claude-brigade.json }
+repos:
+  - { at: work/app, origin: "https://github.com/example/app.git" }
+path_links:
+  claude: fogon-provider-emulator
+env:
+  NO_COLOR: "1"
+steps:
+  - name: init asks again after a wrong machine and a wrong project path
+    run: [fogon, init, --url, "{multica.url}", --workspace, fogondev]
+    tty: true
+    input:
+      - { wait_for: "Multica token for", line: "{multica.token}" }
+      - { wait_for: "Which machine runs the agents? [1] ", line: "9" }
+      - { wait_for: "that is not one of the machines listed", line: "" }
+      - { wait_for: "Which machine runs the agents? [1] ", line: "2" }
+      - { wait_for: "Add a project?", line: "work/missing" }
+      - { wait_for: "is not the root of a git work tree", line: "" }
+      - { wait_for: "Add a project?", line: "work/app" }
+      - { wait_for: "Create a new Fogón project there? [Y/n] ", line: "y" }
+      - { wait_for: "Write? [Y/n] ", line: "y" }
+      - { wait_for: "Add a project?", line: "" }
+      - { wait_for: "Repository of the factory memory", line: "" }
+      - { wait_for: "Share anonymous usage data", line: "n" }
+      - { wait_for: "Write? [Y/n] ", line: "y" }
+    timeout_s: 90
+    expect:
+      exit: 0
+      stdout_contains:
+        - "project app (https://github.com/example/app)"
+        - "Next: fogon sync"
+      stdout_not_contains: ["FAIL", "no machine was chosen"]
+  - name: the doctor accepts the written file and the chosen machine
+    run: [fogon, doctor]
+    timeout_s: 30
+    expect:
+      exit: 0
+      stdout_contains: ["\"Claude (qa-machine-two)\", online"]
+      stdout_not_contains: ["FAIL"]

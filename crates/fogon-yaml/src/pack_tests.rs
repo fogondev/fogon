@@ -41,13 +41,7 @@ fn fogon_is_not_an_allowed_command() {
 
 #[test]
 fn the_shipped_pack_passes() {
-    for role in [
-        Role::ChiefOfStaff,
-        Role::Architect,
-        Role::Developer,
-        Role::DevOps,
-        Role::Ciso,
-    ] {
+    for role in Role::ALL {
         EmbeddedBrigadePack.role(role).unwrap();
     }
 }

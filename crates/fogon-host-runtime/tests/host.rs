@@ -37,7 +37,7 @@ struct Fixture {
 
 impl Fixture {
     /// A `claude` that answers from `rules` (the emulator's rule list), logging every call, and a
-    /// Fogón directory with the five role dirs.
+    /// Fogón directory with a dir for every role.
     fn new(rules: &str) -> Self {
         let fixture = Self {
             bin: tempfile::tempdir().unwrap(),
@@ -153,7 +153,7 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
     let logins: Vec<RoleLogin> = Role::ALL.map(login).to_vec();
     let statuses = host.check_logins(&logins);
 
-    assert_eq!(statuses.len(), 5);
+    assert_eq!(statuses.len(), 6);
     for status in &statuses {
         assert!(
             matches!(
@@ -165,7 +165,7 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
         );
     }
     let log = fixture.invocations();
-    assert_eq!(log.len(), 1 + 2 * 5);
+    assert_eq!(log.len(), 1 + 2 * 6);
     assert_eq!(log[0]["args"], serde_json::json!(["--version"]));
     for (i, role) in Role::ALL.into_iter().enumerate() {
         let dir = fixture.role_dir(role);

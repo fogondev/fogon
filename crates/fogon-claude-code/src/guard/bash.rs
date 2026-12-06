@@ -417,6 +417,20 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
         .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
 }
 
+/// The one command entry that names a subcommand (D53): the QA runner.
+const QA_RUN_ENTRY: &str = "fogon qa run";
+
+/// Whether the role's `commands` allow this command. `fogon` passes only through the entry
+/// `fogon qa run`, and only with `qa run` as its first two arguments: `fogon qa`, `fogon qa
+/// <other>` and every other subcommand stay refused.
+fn command_listed(name: &str, args: &[String], policy: &Policy) -> bool {
+    if name == "fogon" {
+        return policy.commands.iter().any(|c| c == QA_RUN_ENTRY)
+            && matches!(args, [qa, run, ..] if qa == "qa" && run == "run");
+    }
+    policy.commands.iter().any(|c| c == name)
+}
+
 /// FOGO-79: the `multica` allow-list and the options that make a tool run another command.
 fn check_command_arguments(name: &str, args: &[String], policy: &Policy) -> Check {
     if name == "multica" {
@@ -499,7 +513,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         if first.contains('/') {
             return Err(Blocked::new(format!("command path not allowed: {first}")));
         }
-        if !SAFE_COMMANDS.contains(&name) && !policy.commands.iter().any(|c| c == name) {
+        if !SAFE_COMMANDS.contains(&name) && !command_listed(name, &words[1..], policy) {
             return Err(Blocked::new(format!(
                 "command not allowed for this role: {name}"
             )));

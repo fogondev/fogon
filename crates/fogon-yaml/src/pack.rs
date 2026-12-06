@@ -1,4 +1,4 @@
-//! The brigade pack compiled into the binary (D46): the five `ROLE.md` documents and the workflow
+//! The brigade pack compiled into the binary (D46): the six `ROLE.md` documents and the workflow
 //! template, read through the [`BrigadePack`] port.
 //!
 //! The files are `include_str!`ed, so the brigade a build runs is the brigade merged when it was
@@ -15,6 +15,7 @@ const ARCHITECT: &str = include_str!("../../../roles/architect/ROLE.md");
 const DEVELOPER: &str = include_str!("../../../roles/developer/ROLE.md");
 const DEVOPS: &str = include_str!("../../../roles/devops/ROLE.md");
 const CISO: &str = include_str!("../../../roles/ciso/ROLE.md");
+const QA: &str = include_str!("../../../roles/qa/ROLE.md");
 const WORKFLOW: &str = include_str!("../../../templates/workflow/brigade.json");
 
 /// The pack embedded in this build.
@@ -59,6 +60,7 @@ struct TemplateDto {
 #[derive(Deserialize)]
 struct StepDto {
     status_key: String,
+    status_name: Option<String>,
     handler: Option<String>,
     instructions: Option<String>,
     next_status_key: Option<String>,
@@ -76,6 +78,7 @@ fn text_of(role: Role) -> &'static str {
         Role::Developer => DEVELOPER,
         Role::DevOps => DEVOPS,
         Role::Ciso => CISO,
+        Role::Qa => QA,
     }
 }
 
@@ -159,6 +162,7 @@ impl BrigadePack for EmbeddedBrigadePack {
                 };
             steps.push(TemplateStep {
                 status_key: step.status_key,
+                status_name: step.status_name,
                 handler,
                 instructions: step.instructions.unwrap_or_default(),
                 next_status_key: step.next_status_key,
