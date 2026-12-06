@@ -106,7 +106,7 @@ fn build() -> Result<Rules, regex::Error> {
             "GitHub admin or raw API",
         ),
         (
-            pattern(r"\bfind\b.*\s-(exec|execdir|delete|ok)\b")?,
+            pattern(r"\bfind\b.*\s-(exec|execdir|delete|ok|okdir)\b")?,
             "find with side effects",
         ),
         (
@@ -215,12 +215,32 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
     let text = command
         .replace("\"$MULTICA_CLI_PATH\"", "multica")
         .replace("$MULTICA_CLI_PATH", "multica");
-    if let Some((_, reason)) = rules.forbidden.iter().find(|(m, _)| m.is_match(&text)) {
-        return Err(Blocked::new(*reason));
+    // S20: the variable is trusted above, so the agent must not be able to change it.
+    if text.contains("MULTICA_CLI_PATH") {
+        return Err(Blocked::new("changing MULTICA_CLI_PATH"));
     }
-    let parsed: Vec<Option<Vec<String>>> = split_segments(&text)
+    let forbidden = |text: &str| {
+        rules
+            .forbidden
+            .iter()
+            .find(|(m, _)| m.is_match(text))
+            .map(|(_, reason)| Blocked::new(*reason))
+    };
+    if let Some(blocked) = forbidden(&text) {
+        return Err(blocked);
+    }
+    let all_words: Vec<Option<Vec<String>>> = split_segments(&text)
         .into_iter()
         .map(|segment| shlex_split(&rules.redirect.replace_all(segment, " ")))
+        .collect();
+    // S21: the shell removes quotes, so the patterns also run on the words it would see.
+    for words in all_words.iter().flatten() {
+        if let Some(blocked) = forbidden(&words.join(" ")) {
+            return Err(blocked);
+        }
+    }
+    let parsed: Vec<Option<Vec<String>>> = all_words
+        .into_iter()
         .map(|words| {
             words.map(|words| {
                 let skip = words
