@@ -67,3 +67,26 @@ All non-blocking. Owner: Developer (follow-up issue or a later sub-issue of FOGO
 - The manual macOS run with the real Keychain entry (spec criterion 32): the human.
 - Pre-existing (from the design review): a `./factory.yaml` can name any `${VAR}` as the token and send it to any
   https URL. Not introduced by this PR; worth its own issue.
+
+## Re-review, run 2 (head `44b23af`)
+
+The human's manual run found a stdin deadlock in `fogon login`; the Developer fixed it (`337642f`) and merged
+`develop` (`8fc9be0`). Delta reviewed since `e45eb19`.
+
+**Result: approved.** No new findings; S1–S5 above still stand as non-blocking.
+
+Scanners (CI, `security` workflow, run 47657869354, head `44b23af`): gitleaks job 146108378851 success, semgrep
+(`p/default`) job 146108379085 success, trivy job 146108379171 success. `deny`, `architecture` and `lint` green on the
+same head; `test` and `coverage` were still running.
+
+- **Deadlock fix (`crates/fogon-cli/src/login.rs`).** `stdin_line` takes the stdin lock only for one read; `Terminal`
+  and `--token-stdin` both use it. Std's `Stdin` keeps one shared buffer, so per-call locking loses no input. The
+  token path is unchanged otherwise: still `Secret`, still no `--token` flag (`LoginArgs` is now a clap `Args`
+  struct with the same four options).
+- **Pty regression test.** Runs the real binary under `script` with the transcript sent to `/dev/null`, and asserts
+  the token is not echoed and is stored. This is the first real-terminal evidence that the prompt does not echo.
+- **Merge from `develop`.** Dependencies identical to the first review (same `=` pins, same `cfg(target_os)`, same
+  61 new `Cargo.lock` entries); `fogon-keyring`, the test store and `resolve_token` untouched. Every
+  `config::connect` caller (`doctor`, `sync`, `stats`) passes the keychain; `doctor` still prints the host and the
+  `credentials:` line before any request.
+- Still for the human: repeat the manual macOS Keychain run (criterion 32), including echo after Ctrl-C (S3).
