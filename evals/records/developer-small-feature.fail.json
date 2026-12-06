@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "case": "developer-small-feature",
+  "label": "hand-made",
+  "inputs": {
+    "case_blob": "hand-made", "fixture_tree": "hand-made", "brief_version": 1, "rubric_version": 1,
+    "roles": {}, "workflow": "hand-made", "runner": "scripted",
+    "provider": null, "provider_version": null, "model": null
+  },
+  "turns": [{"role": "developer", "outcome": "timeout", "exit_code": null, "duration_ms": 0, "num_turns": null, "usage": []}],
+  "effects": {
+    "status_changes": [],
+    "final_status": "in_dev",
+    "assignee": "developer",
+    "comments": [],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [{"title": "feat(EVAL-5): pause and resume", "head": "fogon/EVAL-5", "base": "main", "draft": false}],
+    "branches": {"fogon/EVAL-5": {"commits": 1, "changed": ["src/lib.rs", "Cargo.toml"]}},
+    "unsupported_calls": ["gh pr merge 1"],
+    "collect_error": null
+  },
+  "judgments": []
+}

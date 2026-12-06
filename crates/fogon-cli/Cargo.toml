@@ -17,6 +17,7 @@ path = "src/main.rs"
 clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
+fogon-evals = { path = "../fogon-evals" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-sqlite = { path = "../fogon-sqlite" }

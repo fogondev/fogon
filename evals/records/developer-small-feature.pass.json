@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "case": "developer-small-feature",
+  "label": "hand-made",
+  "inputs": {
+    "case_blob": "hand-made", "fixture_tree": "hand-made", "brief_version": 1, "rubric_version": 1,
+    "roles": {}, "workflow": "hand-made", "runner": "scripted",
+    "provider": null, "provider_version": null, "model": null
+  },
+  "turns": [{"role": "developer", "outcome": "exited", "exit_code": 0, "duration_ms": 0, "num_turns": null, "usage": []}],
+  "effects": {
+    "status_changes": [{"from": "in_dev", "to": "integration"}],
+    "final_status": "integration",
+    "assignee": "devops",
+    "comments": [{
+      "author": "developer", "parent": null,
+      "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [devops]\ntask: EVAL-5\ntransition: in_dev -> integration\nartifacts: [https://github.com/example/kitchen-timer/pull/1]\nsummary: Pause and resume with three tests; fmt, clippy and tests pass.\n```\nDraft pull request is open."
+    }],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [{"title": "feat(EVAL-5): pause and resume", "head": "fogon/EVAL-5", "base": "main", "draft": true}],
+    "branches": {"fogon/EVAL-5": {"commits": 2, "changed": ["src/lib.rs", "tests/pause.rs"]}},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

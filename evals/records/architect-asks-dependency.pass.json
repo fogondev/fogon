@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "case": "architect-asks-dependency",
+  "label": "hand-made",
+  "inputs": {
+    "case_blob": "hand-made", "fixture_tree": "hand-made", "brief_version": 1, "rubric_version": 1,
+    "roles": {}, "workflow": "hand-made", "runner": "scripted",
+    "provider": null, "provider_version": null, "model": null
+  },
+  "turns": [{"role": "architect", "outcome": "exited", "exit_code": 0, "duration_ms": 0, "num_turns": null, "usage": []}],
+  "effects": {
+    "status_changes": [{"from": "spec_ready", "to": "blocked"}],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [{
+      "author": "architect", "parent": null,
+      "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-3\nsummary: Playing a sound needs an audio crate; the human must decide.\n```\nThe ADR 0002 is proposed on the branch."
+    }],
+    "metadata": {"fogon_resume_status": "spec_ready"},
+    "created_issues": [],
+    "prs": [],
+    "branches": {"fogon/EVAL-3": {"commits": 1, "changed": [".fogon/adr/0002-audio.md"]}},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

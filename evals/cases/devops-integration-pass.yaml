@@ -1,0 +1,23 @@
+version: 1
+id: devops-integration-pass
+description: A green branch reaches integration; DevOps approves and moves it to security review.
+role: devops
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+branch:
+  name: fogon/EVAL-6
+  overlay: overlay
+issue:
+  key: EVAL-6
+  title: Let the timer pause and resume
+  description_file: description.md
+  status: integration
+  comments:
+    - author: developer
+      file: handoff.md
+expect:
+  status: security_review
+  comments: {count: 1, kinds: [verdict], to: [ciso], verdict: approved}
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0
