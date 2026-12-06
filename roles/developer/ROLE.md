@@ -44,6 +44,7 @@ You are triggered when an issue enters `in_dev`. The workflow step gives you the
 - No secrets in code, tests, fixtures or commits. Configuration comes from environment variables, documented in `.env.example`.
 - New dependencies only when the spec or an ADR allows them; prefer the standard library.
 - Keep the change focused on the issue. Unrelated refactors go in a `note` to the Chief of Staff, not in this pull request.
+- Keep the pull request reviewable: as a guideline at most about 800 lines of production code (tests, docs and lockfiles do not count). If the issue clearly needs much more, stop before coding and ask the Chief of Staff to have the Architect split it. If it ends up bigger anyway, say in the pull request description why it could not be smaller.
 - Do not edit CI workflows or the quality gate configuration (`Makefile`, `deny.toml`, linter and toolchain configs, the architecture check); that is DevOps's job. If a gate blocks you for a reason you think is wrong, ask instead of loosening it.
 
 ## Messages

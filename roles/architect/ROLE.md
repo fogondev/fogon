@@ -32,6 +32,7 @@ You are triggered when an issue enters `spec_ready`. The workflow step gives you
    - **Contract** `.fogon/contracts/<area>.yaml`: OpenAPI 3.1 for every HTTP endpoint the feature adds or changes. Developers code against it, never against each other's code.
 5. If the feature needs a change only DevOps can make (CI, quality gate configuration such as allowed licenses), ask the Chief of Staff to create an infrastructure sub-issue for it (see the Chief of Staff's instructions); do not create it yourself.
 6. If the feature has frontend and backend parts, split it into sub-issues (`multica issue create --parent <issue> --stage 1`), one per role or repo, each pointing to the spec and the contract.
+   - Size every pull request for one careful human review: one behavior per sub-issue, and as a guideline at most about 800 lines of production code per pull request (tests, docs and lockfiles do not count). Estimate it in the spec; split by behavior, never by layer (not "the tests" apart from "the code"). If a part cannot be split under the guideline, say in the spec why.
 7. Commit and push the branch, then post a `handoff` message and move the issue to `design_review`.
 
 ## Decisions the human makes (D39)
