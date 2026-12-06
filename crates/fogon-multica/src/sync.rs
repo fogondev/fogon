@@ -172,8 +172,7 @@ pub(crate) fn unexpected(reason: impl Into<String>) -> OrchestratorError {
 }
 
 fn flatten(failure: Failure) -> OrchestratorError {
-    let Failure::Orchestrator(error) = failure;
-    error
+    failure.into_error()
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(body: &[u8], operation: &str) -> Result<T> {
@@ -336,6 +335,20 @@ impl MulticaOrchestrator {
         decode(&body, &sent.operation)
     }
 
+    /// Like [`Self::read`], but a body over `cap` is `Ok(None)` instead of an error, so the caller
+    /// can skip that one record.
+    pub(crate) async fn read_unless_too_large<T: for<'de> Deserialize<'de>>(
+        &self,
+        sent: Sent,
+        cap: usize,
+    ) -> Result<Option<T>> {
+        match self.read_capped(sent.response, &sent.operation, cap).await {
+            Ok(body) => decode(&body, &sent.operation).map(Some),
+            Err(Failure::TooLarge(_)) => Ok(None),
+            Err(other) => Err(flatten(other)),
+        }
+    }
+
     async fn list<T: for<'de> Deserialize<'de>>(&self, template: &str) -> Result<T> {
         let sent = self.call(Method::GET, template, template, None).await?;
         self.read(sent, MAX_LIST_BYTES).await
@@ -395,6 +408,28 @@ impl MulticaOrchestrator {
         Ok(workflows)
     }
 
+    /// `GET /api/runtimes`, mapped; what `snapshot` and `Orchestrator::runtimes` return.
+    pub(crate) async fn live_runtimes(&self) -> Result<Vec<LiveRuntime>> {
+        let rows: Vec<RuntimeRow> = self.list(RUNTIMES).await?;
+        let mut runtimes = Vec::new();
+        for row in rows {
+            let display_name = row
+                .custom_name
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| row.name.clone());
+            runtimes.push(LiveRuntime {
+                id: remote(&row.id)?,
+                daemon_id: row.daemon_id.unwrap_or_default(),
+                name: row.name,
+                display_name,
+                provider: row.provider,
+                local: row.runtime_mode == "local",
+                online: row.status == "online",
+            });
+        }
+        Ok(runtimes)
+    }
+
     async fn live_projects(&self) -> Result<Vec<LiveProject>> {
         let rows: ProjectRows = self.list(PROJECTS).await?;
         let mut projects = Vec::new();
@@ -437,23 +472,7 @@ impl OrchestratorSync for MulticaOrchestrator {
         }
 
         let statuses: StatusRows = self.list(STATUSES).await?;
-        let rows: Vec<RuntimeRow> = self.list(RUNTIMES).await?;
-        let mut runtimes = Vec::new();
-        for row in rows {
-            let display_name = row
-                .custom_name
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| row.name.clone());
-            runtimes.push(LiveRuntime {
-                id: remote(&row.id)?,
-                daemon_id: row.daemon_id.unwrap_or_default(),
-                name: row.name,
-                display_name,
-                provider: row.provider,
-                local: row.runtime_mode == "local",
-                online: row.status == "online",
-            });
-        }
+        let runtimes = self.live_runtimes().await?;
 
         let agents = self.live_agents().await?;
         let workflows = self.live_workflows().await?;

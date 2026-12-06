@@ -19,7 +19,9 @@ orchestrator:
 providers:
   - claude-code
 
-# Places where agents run. `host` (this machine) is the only type today.
+# Places where agents run. `host` (this machine) is the only type today. `fogon doctor` checks the
+# mapping to Multica; `fogon doctor --host <name>`, run on that machine as the agents' user, also
+# checks the provider CLI and the login of every role.
 runtimes:
   - name: local
     type: host

@@ -1,0 +1,161 @@
+//! A run record: what the harness observed during a turn.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// The effects of a turn, and what it cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRecord {
+    /// Format version (1).
+    pub version: u32,
+    /// The case id.
+    pub case: String,
+    /// A name for the set of runs (`baseline`, `candidate`).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// What the run was made from; comparisons need the same suite inputs.
+    pub inputs: Inputs,
+    /// The turns of the run (one for now).
+    pub turns: Vec<Turn>,
+    /// Facts observed after the run.
+    pub effects: Effects,
+    /// Model judgments of the prose (Part F); empty until then.
+    #[serde(default)]
+    pub judgments: Vec<String>,
+}
+
+/// The inputs a run was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inputs {
+    /// Git blob id of the case file.
+    pub case_blob: String,
+    /// Git tree id of the fixture.
+    pub fixture_tree: String,
+    /// Version of the harness brief.
+    pub brief_version: u32,
+    /// Version of the rubric.
+    pub rubric_version: u32,
+    /// Git blob id of each role's `ROLE.md`.
+    pub roles: BTreeMap<String, String>,
+    /// Git blob id of the workflow template.
+    pub workflow: String,
+    /// `scripted`, or the provider runner.
+    pub runner: String,
+    /// The provider of a real run.
+    pub provider: Option<String>,
+    /// The provider CLI version.
+    pub provider_version: Option<String>,
+    /// The model of a real run.
+    pub model: Option<String>,
+}
+
+/// One role's turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    /// The role.
+    pub role: String,
+    /// `exited`, `timeout`, `max_turns` or `crashed`.
+    pub outcome: String,
+    /// The exit code, when the agent exited.
+    pub exit_code: Option<i32>,
+    /// Wall time.
+    pub duration_ms: u64,
+    /// Agent turns, when the provider reports them.
+    pub num_turns: Option<u32>,
+    /// Token usage per provider and model; empty without a provider.
+    pub usage: Vec<UsageEntry>,
+}
+
+/// Tokens of one provider and model, as the metrics domain's `UsageLine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageEntry {
+    /// Provider as the orchestrator names it (`claude`).
+    pub provider: String,
+    /// Model id.
+    pub model: String,
+    /// Input tokens.
+    pub input: u64,
+    /// Output tokens.
+    pub output: u64,
+    /// Tokens read from the cache.
+    pub cache_read: u64,
+    /// Tokens written to the cache.
+    pub cache_write: u64,
+}
+
+/// A status change the run made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusMove {
+    /// Status before.
+    pub from: String,
+    /// Status after.
+    pub to: String,
+}
+
+/// A comment the run posted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommentEffect {
+    /// Who posted it.
+    pub author: String,
+    /// The comment it replies to.
+    pub parent: Option<String>,
+    /// The text.
+    pub body: String,
+}
+
+/// A pull request the run opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrEffect {
+    /// Title.
+    pub title: String,
+    /// Head branch.
+    pub head: Option<String>,
+    /// Base branch.
+    pub base: Option<String>,
+    /// Whether it is a draft.
+    pub draft: bool,
+}
+
+/// What a run changed on one branch of `origin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchEffect {
+    /// Commits beyond the base.
+    pub commits: u32,
+    /// Paths changed against the base.
+    pub changed: Vec<String>,
+}
+
+/// Facts observed after a run. Never the agent's own claims.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Effects {
+    /// Status changes, in order.
+    pub status_changes: Vec<StatusMove>,
+    /// The status at the end.
+    pub final_status: String,
+    /// The assignee at the end.
+    pub assignee: Option<String>,
+    /// Comments posted during the turn.
+    pub comments: Vec<CommentEffect>,
+    /// Metadata at the end.
+    pub metadata: BTreeMap<String, String>,
+    /// Keys of the issues created.
+    pub created_issues: Vec<String>,
+    /// Pull requests opened.
+    pub prs: Vec<PrEffect>,
+    /// Per branch of `origin`.
+    pub branches: BTreeMap<String, BranchEffect>,
+    /// The calls the stand-ins refused.
+    pub unsupported_calls: Vec<String>,
+    /// Why effects could not be collected, when they could not.
+    pub collect_error: Option<String>,
+}

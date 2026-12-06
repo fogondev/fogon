@@ -50,11 +50,19 @@ fn stdin_line() -> std::io::Result<String> {
 }
 
 /// What `fogon login` was asked.
+#[derive(Debug, clap::Args)]
 pub(crate) struct LoginArgs {
+    /// Base URL of Multica (default: `orchestrator.url` of `factory.yaml`).
+    #[arg(long, value_name = "URL")]
     pub(crate) url: Option<String>,
+    /// Workspace slug (default: `orchestrator.workspace` of `factory.yaml`).
+    #[arg(long, value_name = "SLUG")]
     pub(crate) workspace: Option<String>,
+    /// Read the token from one line of standard input.
+    #[arg(long)]
     pub(crate) token_stdin: bool,
     /// Never ask: a missing answer is a usage error.
+    #[arg(long)]
     pub(crate) no_input: bool,
 }
 

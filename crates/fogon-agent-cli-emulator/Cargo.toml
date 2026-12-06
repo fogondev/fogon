@@ -1,0 +1,25 @@
+[package]
+name = "fogon-agent-cli-emulator"
+description = "Hermetic stand-ins for the agent-facing `multica` and `gh` CLIs, backed by a JSON state file (D48). Dev and test tool: never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fogon-agent-cli-emulator"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

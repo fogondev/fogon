@@ -310,8 +310,8 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         commands[11],
         "$ fogon stats --since 2026-01-01 --until 2026-02-01 --json"
     );
-    // `fogon sync` prints its fingerprint even when there is nothing to do, so the line comes
-    // last only before the two `fogon stats` commands.
+    // With nothing to do `fogon sync` prints no fingerprint, so "No changes" is its last line,
+    // right before the two `fogon stats` commands.
     let (_, after_sync) = run.stdout.rsplit_once("$ fogon sync\n").unwrap();
     let (finale, stats) = after_sync.split_once("$ fogon stats").unwrap();
     assert!(stats.contains("By stage"), "{stats}");
@@ -321,10 +321,7 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         "the adapter skipped an entry: {stats}"
     );
     let mut tail = finale.lines().filter(|l| !l.is_empty()).rev();
-    assert!(
-        tail.next().unwrap().starts_with("Plan fingerprint: "),
-        "{finale}"
-    );
+    assert!(!finale.contains("Plan fingerprint"), "{finale}");
     assert_eq!(
         tail.next().unwrap(),
         "No changes. Multica matches factory.yaml.",

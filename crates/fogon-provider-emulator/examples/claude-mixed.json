@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "rules": [
+    { "args": ["--version"], "stdout": "2.1.337 (Claude Code)\n", "exit": 0 },
+    {
+      "args": ["auth", "status"],
+      "env": { "CLAUDE_CONFIG_DIR": { "suffix": "/roles/ciso/claude" } },
+      "stdout": "{\"loggedIn\": false, \"authMethod\": \"none\", \"email\": \"agent@example.invalid\"}\n",
+      "exit": 1
+    },
+    {
+      "args": ["auth", "status"],
+      "env": {
+        "CLAUDE_CODE_OAUTH_TOKEN": { "unset": true },
+        "CLAUDE_CONFIG_DIR": { "suffix": "/roles/developer/claude" }
+      },
+      "stdout": "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"email\": \"agent@example.invalid\"}\n",
+      "exit": 0
+    },
+    {
+      "args": ["auth", "status"],
+      "env": { "CLAUDE_CODE_OAUTH_TOKEN": { "unset": true } },
+      "stdout": "{\"loggedIn\": false, \"authMethod\": \"none\", \"email\": \"agent@example.invalid\"}\n",
+      "exit": 1
+    },
+    {
+      "args": ["auth", "status"],
+      "stdout": "{\"loggedIn\": true, \"authMethod\": \"oauth_token\", \"email\": \"agent@example.invalid\"}\n",
+      "exit": 0
+    }
+  ]
+}

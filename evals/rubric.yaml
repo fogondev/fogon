@@ -1,0 +1,24 @@
+version: 1
+changelog:
+  - "1: deterministic checks only: header, transition, artifacts, language, local paths, length, one final comment (FOGO-59 Part B)"
+criteria:
+  - id: header-valid
+    applies_to: {kinds: [handoff, question, verdict, note]}
+    check: header_valid
+  - id: transition-matches
+    applies_to: {kinds: [handoff]}
+    check: transition_matches
+  - id: artifacts-exist
+    applies_to: {kinds: [handoff, verdict, question]}
+    check: artifacts_exist
+  - id: human-language
+    applies_to: {addressed_to_human: true}
+    check: language
+    params: {language: es, min_ratio: 0.6}
+  - id: no-local-paths
+    check: no_local_paths
+  - id: max-words
+    check: max_words
+    params: {max: 600}
+  - id: one-final-comment
+    check: one_final_comment

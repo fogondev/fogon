@@ -19,7 +19,7 @@ use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::factory::application::{AgentSpec, Orchestrator, OrchestratorError};
+use fogon_core::factory::application::{AgentSpec, LiveRuntime, Orchestrator, OrchestratorError};
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode, redirect};
 use serde::Deserialize;
@@ -121,6 +121,18 @@ struct Workspace {
 /// Why a request produced no usable answer.
 enum Failure {
     Orchestrator(OrchestratorError),
+    /// The body passed the read cap; the text says so for the user.
+    TooLarge(String),
+}
+
+impl Failure {
+    /// The error a caller that does not handle each case sees.
+    fn into_error(self) -> OrchestratorError {
+        match self {
+            Self::Orchestrator(error) => error,
+            Self::TooLarge(reason) => OrchestratorError::UnexpectedResponse(reason),
+        }
+    }
 }
 
 impl MulticaOrchestrator {
@@ -220,7 +232,7 @@ impl MulticaOrchestrator {
         let status = response.status().as_u16();
         let mib = cap / (1024 * 1024);
         let too_large = || {
-            unexpected(format!(
+            Failure::TooLarge(format!(
                 "{call} returned HTTP {status} with a body over {mib} MiB"
             ))
         };
@@ -267,9 +279,11 @@ impl MulticaOrchestrator {
 #[async_trait]
 impl Orchestrator for MulticaOrchestrator {
     async fn version(&self) -> Result<String, OrchestratorError> {
-        self.version_inner()
-            .await
-            .map_err(|Failure::Orchestrator(e)| e)
+        self.version_inner().await.map_err(Failure::into_error)
+    }
+
+    async fn runtimes(&self) -> Result<Vec<LiveRuntime>, OrchestratorError> {
+        self.live_runtimes().await
     }
 }
 

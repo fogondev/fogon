@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use super::sync_port::LiveRuntime;
 use crate::factory::domain::FactoryDraft;
 
 /// Port to the orchestrator that runs the brigade (D5): issues, agents and
@@ -11,6 +12,9 @@ pub trait Orchestrator: Send + Sync {
     /// Version reported by the orchestrator. Also proves that it is
     /// reachable and that the credentials are valid.
     async fn version(&self) -> Result<String, OrchestratorError>;
+
+    /// The runtimes of the workspace, as `fogon sync` sees them.
+    async fn runtimes(&self) -> Result<Vec<LiveRuntime>, OrchestratorError>;
 }
 
 /// Failure talking to the orchestrator.

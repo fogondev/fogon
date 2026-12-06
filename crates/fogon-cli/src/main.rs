@@ -4,7 +4,10 @@
 
 mod config;
 mod doctor;
+mod doctor_host;
+mod eval;
 mod guard;
+mod init_project;
 mod login;
 mod permissions;
 mod stats;
@@ -42,34 +45,43 @@ enum Command {
     ///
     /// The configuration comes from `factory.yaml` (see `--config`; the default is
     /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
-    /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise.
-    Doctor,
+    /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise, 2 on a usage
+    /// error.
+    ///
+    /// It also checks that every runtime of `factory.yaml` maps to an online Multica daemon. With
+    /// `--host <RUNTIME>`, run on that runtime's machine as the agents' user, it also checks that
+    /// the provider CLI is installed and that every role is logged in. It never sends a prompt and
+    /// never prints a credential.
+    Doctor {
+        /// Also check, from this machine, the provider CLIs and the logins of the agents of this
+        /// runtime (of type host).
+        #[arg(long, value_name = "RUNTIME")]
+        host: Option<String>,
+        /// The Fogón directory whose `roles/<role>/claude` are the role config dirs (default
+        /// `$HOME/.fogon`).
+        #[arg(long, value_name = "PATH", requires = "host")]
+        dir: Option<PathBuf>,
+    },
     /// Check a Multica token and keep it in the system keychain.
     ///
     /// The token is read from a prompt without echo, or from one line of stdin with
     /// `--token-stdin`; it is never an argument. The URL and workspace come from the options, else
     /// from `factory.yaml`, else from a prompt. Exit code 0 when stored, 1 when Multica or the
     /// keychain refused, 2 on a usage error.
-    Login {
-        /// Base URL of Multica (default: `orchestrator.url` of `factory.yaml`).
-        #[arg(long, value_name = "URL")]
-        url: Option<String>,
-        /// Workspace slug (default: `orchestrator.workspace` of `factory.yaml`).
-        #[arg(long, value_name = "SLUG")]
-        workspace: Option<String>,
-        /// Read the token from one line of standard input.
-        #[arg(long)]
-        token_stdin: bool,
-        /// Never ask: a missing answer is a usage error.
-        #[arg(long)]
-        no_input: bool,
-    },
+    Login(login::LoginArgs),
     /// Remove the stored Multica token from the system keychain. Never contacts Multica.
     Logout {
         /// Base URL of Multica (default: `orchestrator.url` of `factory.yaml`).
         #[arg(long, value_name = "URL")]
         url: Option<String>,
     },
+    /// Brigade evals (D48): cases graded by the effects of a role's turn. These commands spend no
+    /// tokens.
+    #[command(subcommand)]
+    Eval(eval::EvalCommand),
+    /// Set up Fogón.
+    #[command(subcommand)]
+    Init(InitCommand),
     /// The `PreToolUse` hook of an agent: reads one tool call as JSON on stdin and allows it
     /// (exit 0, no output) or blocks it (exit 2, one line on stderr).
     ///
@@ -151,6 +163,18 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum InitCommand {
+    /// Turn a git work tree into a new Fogón home repository.
+    ///
+    /// Prints the plan, asks (or needs `--yes`), then creates only what is missing: `.fogon/adr/`,
+    /// `.fogon/contracts/`, `.github/workflows/security.yml` and the lines of `.gitignore` that
+    /// are not there. Never overwrites or deletes, and never runs git. Exit code 0 when done or
+    /// when only the plan was printed, 1 when a file operation failed, 2 when the directory is
+    /// not the root of a git work tree.
+    Project(init_project::Args),
+}
+
+#[derive(Debug, Subcommand)]
 enum PermissionsCommand {
     /// Generate `policy.json` and `settings.json` of every role, and a manifest, into the
     /// `.fogon` directory of the user that runs the command.
@@ -206,6 +230,32 @@ fn setup<'a>(
     }
 }
 
+fn permissions_command(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    command: PermissionsCommand,
+    config: &std::path::Path,
+) -> ExitCode {
+    let home = std::env::var("HOME").ok();
+    match command {
+        PermissionsCommand::Install {
+            dir,
+            stack_commands,
+            guard,
+            allow_group_writable_guard,
+        } => {
+            let args = permissions::InstallArgs {
+                dir,
+                stack_commands,
+                guard,
+                allow_group_writable_guard,
+            };
+            permissions::install(out, err, args, config, home.as_deref())
+        }
+        PermissionsCommand::Check { dir } => permissions::check(out, err, dir, home.as_deref()),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
@@ -214,21 +264,16 @@ fn main() -> ExitCode {
     let config = config::locate(cli.config, home_dir.as_deref());
     let keychain = store::open();
     let action = match cli.command {
-        Some(Command::Doctor) => {
-            return doctor::run(&mut out, &mut err, &config, &ProcessEnvironment, &*keychain);
+        Some(Command::Doctor { host, dir }) => {
+            let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
+            let setup = setup(&config, cli.state, &*keychain);
+            return doctor::run(&mut out, &mut err, setup, host);
         }
-        Some(Command::Login {
-            url,
-            workspace,
-            token_stdin,
-            no_input,
-        }) => {
-            let args = login::LoginArgs {
-                url,
-                workspace,
-                token_stdin,
-                no_input,
-            };
+        Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
+        Some(Command::Init(InitCommand::Project(args))) => {
+            return init_project::run(&mut out, &mut err, &args);
+        }
+        Some(Command::Login(args)) => {
             return login::run_login((&mut out, &mut err), &config, &*keychain, args);
         }
         Some(Command::Logout { url }) => {
@@ -291,33 +336,6 @@ fn main() -> ExitCode {
 fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitCode {
     let home = std::env::var("HOME").ok();
     guard::run(err, &mut std::io::stdin().lock(), policy, home.as_deref())
-}
-
-/// `fogon permissions ...` for the user that runs it.
-fn permissions_command(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    command: PermissionsCommand,
-    config: &std::path::Path,
-) -> ExitCode {
-    let home = std::env::var("HOME").ok();
-    match command {
-        PermissionsCommand::Install {
-            dir,
-            stack_commands,
-            guard,
-            allow_group_writable_guard,
-        } => {
-            let args = permissions::InstallArgs {
-                dir,
-                stack_commands,
-                guard,
-                allow_group_writable_guard,
-            };
-            permissions::install(out, err, args, config, home.as_deref())
-        }
-        PermissionsCommand::Check { dir } => permissions::check(out, err, dir, home.as_deref()),
-    }
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.

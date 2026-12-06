@@ -387,9 +387,12 @@ async fn ac3_a_synced_world_has_an_empty_plan() {
     let plan = world.plan().await;
     assert!(plan.changes.is_empty(), "{:?}", kinds(&plan));
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    assert!(
-        plan.render()
-            .contains("No changes. Multica matches factory.yaml.")
+    let text = plan.render();
+    assert!(text.contains("No changes. Multica matches factory.yaml."));
+    assert!(!text.contains("Plan fingerprint"), "{text}");
+    assert_eq!(
+        text.trim_end().lines().last(),
+        Some("No changes. Multica matches factory.yaml.")
     );
 }
 

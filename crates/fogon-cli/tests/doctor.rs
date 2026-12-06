@@ -13,6 +13,8 @@ use serde_json::json;
 use support::{Reply, Server, dead_url};
 
 const TOKEN: &str = "mul_s3cr3t_t0k3n";
+/// The last line of every run that gets to print a report.
+const SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runtime>' on the runtime's machine as the agents' user)";
 
 struct Run {
     code: Option<i32>,
@@ -117,7 +119,7 @@ fn a_healthy_multica_prints_the_destination_then_its_version() {
     assert_eq!(
         run.stdout,
         format!(
-            "orchestrator: {} (from {})\ncredentials: token from environment variable MULTICA_API_TOKEN\nok   orchestrator connection: version 0.11.1\n",
+            "orchestrator: {} (from {})\ncredentials: token from environment variable MULTICA_API_TOKEN\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
             host_port(multica.url()),
             workspace.file().display()
         )
@@ -175,7 +177,7 @@ fn rejected_credentials_fail_with_exit_one() {
     assert_eq!(run.code, Some(1));
     assert!(
         run.stdout
-            .ends_with("FAIL orchestrator connection: the orchestrator rejected the credentials\n"),
+            .contains("FAIL orchestrator connection: the orchestrator rejected the credentials\n"),
         "{}",
         run.stdout
     );
@@ -187,7 +189,7 @@ fn a_workspace_that_is_not_listed_fails_with_exit_one() {
     let run = doctor(&Workspace::with_file(FILE), &server.url);
     assert_eq!(run.code, Some(1));
     assert!(
-        run.stdout.ends_with(
+        run.stdout.contains(
             "FAIL orchestrator connection: workspace 'fogondev' not found, or the account is not a member of it\n"
         ),
         "{}",
@@ -213,7 +215,7 @@ fn an_unexpected_answer_fails_without_echoing_the_body() {
     let run = doctor(&Workspace::with_file(FILE), &server.url);
     assert_eq!(run.code, Some(1));
     assert!(
-        run.stdout.ends_with(
+        run.stdout.contains(
             "FAIL orchestrator connection: unexpected response from the orchestrator: GET /api/workspaces returned HTTP 502\n"
         ),
         "{}",

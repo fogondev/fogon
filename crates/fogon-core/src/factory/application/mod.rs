@@ -4,6 +4,8 @@ mod adopt;
 mod apply;
 mod desired;
 mod doctor;
+mod doctor_host;
+mod init_project;
 mod load;
 mod pack;
 mod permissions;
@@ -12,6 +14,8 @@ mod plan_text;
 mod planner;
 mod ports;
 mod role_policy;
+mod runtime_port;
+mod runtime_resolution;
 mod state_store;
 mod substitution;
 mod sync_port;
@@ -34,7 +38,12 @@ pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
     personality_block, placeholders, render_preamble,
 };
-pub use doctor::{Check, CheckStatus, DoctorReport, run_doctor};
+pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, run_doctor};
+pub use doctor_host::HostTarget;
+pub use init_project::{
+    FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
+    apply_init_project, plan_init_project,
+};
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 pub use permissions::{
@@ -47,6 +56,11 @@ pub use plan::{
 };
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
 pub use role_policy::{RolePolicy, role_policy};
+pub use runtime_port::{
+    AuthMethod, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus, RoleLogin,
+    RuntimeProvider,
+};
+pub use runtime_resolution::{Known, RuntimeResolution, resolve_runtime};
 pub use state_store::{StateError, StateStore};
 pub use sync_port::{
     AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,

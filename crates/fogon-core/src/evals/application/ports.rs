@@ -1,0 +1,78 @@
+//! Ports of the evals context.
+
+use crate::evals::domain::{Case, Rubric, RunRecord};
+
+/// The suite directory cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct SuiteError(pub String);
+
+/// Parses the text formats of the suite (implemented by the YAML adapter).
+pub trait CaseParser {
+    /// Parses a case file.
+    ///
+    /// # Errors
+    /// A one-line reason when the text is not a valid case.
+    fn parse_case(&self, text: &str) -> Result<Case, String>;
+
+    /// Parses the rubric file.
+    ///
+    /// # Errors
+    /// A one-line reason when the text is not a valid rubric.
+    fn parse_rubric(&self, text: &str) -> Result<Rubric, String>;
+}
+
+/// A case file, parsed or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseFile {
+    /// The file name without its extension.
+    pub name: String,
+    /// The case, or why it is invalid.
+    pub case: Result<Case, String>,
+}
+
+/// A committed record, parsed or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordFile {
+    /// The file name without its extension.
+    pub name: String,
+    /// The record, or why it is invalid.
+    pub record: Result<RunRecord, String>,
+}
+
+/// Where the suite lives.
+pub trait SuiteSource {
+    /// Every case file, sorted by name.
+    ///
+    /// # Errors
+    /// [`SuiteError`] when the directory cannot be read.
+    fn cases(&self) -> Result<Vec<CaseFile>, SuiteError>;
+
+    /// One case by id.
+    ///
+    /// # Errors
+    /// A one-line reason when it is missing or invalid.
+    fn case(&self, id: &str) -> Result<Case, String>;
+
+    /// The rubric.
+    ///
+    /// # Errors
+    /// A one-line reason when it is missing or invalid.
+    fn rubric(&self) -> Result<Rubric, String>;
+
+    /// Every committed record, sorted by name.
+    ///
+    /// # Errors
+    /// [`SuiteError`] when the directory cannot be read.
+    fn records(&self) -> Result<Vec<RecordFile>, SuiteError>;
+
+    /// The case ids of the scripted agents.
+    ///
+    /// # Errors
+    /// [`SuiteError`] when the directory cannot be read.
+    fn scripted(&self) -> Result<Vec<String>, SuiteError>;
+
+    /// Problems with the files a case refers to: missing, outside the suite, or a symlink that
+    /// leaves it.
+    fn file_problems(&self, case: &Case) -> Vec<String>;
+}
