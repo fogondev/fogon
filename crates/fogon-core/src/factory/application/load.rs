@@ -103,6 +103,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
             human,
             memory_repo,
             attribution: draft.attribution.unwrap_or(true),
+            telemetry: draft.telemetry,
         }),
         _ => Err(v.issues),
     }

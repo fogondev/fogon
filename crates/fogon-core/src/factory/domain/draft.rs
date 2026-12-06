@@ -25,6 +25,8 @@ pub struct FactoryDraft {
     pub memory_repo: Option<String>,
     /// The top-level `attribution` key; absent means on (D49).
     pub attribution: Option<bool>,
+    /// The top-level `telemetry` key (D50): the answer to the usage-data question. Only stored.
+    pub telemetry: Option<bool>,
 }
 
 /// The `orchestrator` section, unvalidated.
