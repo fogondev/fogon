@@ -382,3 +382,23 @@ fn a_client_that_goes_away_without_a_request_is_ignored() {
     drop(partial);
     assert_eq!(get(emulator.local_addr(), "/api/config").status, 200);
 }
+
+#[test]
+fn with_state_changes_the_state_and_keeps_the_log_and_the_token() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    get(addr, "/api/agents");
+    emulator.with_state(|state| {
+        state["workspace"]["repos"] = json!([{"url": "https://github.com/fogondev/new"}]);
+    });
+    let repos = get(addr, "/api/workspaces").body[0]["repos"].clone();
+    assert_eq!(repos, json!([{"url": "https://github.com/fogondev/new"}]));
+    assert_eq!(emulator.log()["requests"].as_array().unwrap().len(), 2);
+    assert_eq!(emulator.state()["token"], "<redacted>");
+}
+
+#[test]
+#[should_panic(expected = "with_state: the changed state is not a seed")]
+fn with_state_panics_when_the_changed_state_is_not_a_valid_seed() {
+    start().with_state(|state| state["agents"] = json!([{"id": "nope"}]));
+}
