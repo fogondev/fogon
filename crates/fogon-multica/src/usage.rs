@@ -184,6 +184,10 @@ fn run_from(row: RunRow) -> std::result::Result<RemoteRun, &'static str> {
 
 fn change_from(row: EntryRow) -> std::result::Result<StatusChange, &'static str> {
     let details = row.details.ok_or("no details")?;
+    // Activity IDs are UUIDs; anything else must at least be short printable ASCII (a UUID is).
+    if !(1..=128).contains(&row.id.len()) || !row.id.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("bad ID");
+    }
     Ok(StatusChange {
         id: RemoteId::new(row.id).map_err(|_| "bad ID")?,
         at: time(&row.created_at)?,
@@ -289,7 +293,21 @@ impl UsageSource for MulticaOrchestrator {
         let truncated = sent
             .header(TRUNCATED_HEADER)
             .is_some_and(|value| value.split(',').any(|kind| kind.trim() == "activity"));
-        let rows: Vec<Box<RawValue>> = self.read(sent, MAX_PAGE_BYTES).await?;
+        // Comments are in the body and cannot be filtered out, so one busy issue can pass the cap.
+        // That issue is skipped, and listed as incomplete; the others are still collected.
+        let Some(rows) = self
+            .read_unless_too_large::<Vec<Box<RawValue>>>(sent, MAX_PAGE_BYTES)
+            .await?
+        else {
+            return Ok(Timeline {
+                truncated: true,
+                skipped: vec![format!(
+                    "issue {id}: its timeline is over {} MiB, skipped",
+                    MAX_PAGE_BYTES / (1024 * 1024)
+                )],
+                ..Timeline::default()
+            });
+        };
         let mut timeline = Timeline {
             truncated,
             ..Timeline::default()

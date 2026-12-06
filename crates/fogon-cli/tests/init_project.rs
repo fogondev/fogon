@@ -161,6 +161,17 @@ fn a_symlinked_gitignore_and_parent_are_skipped_and_nothing_is_written_outside()
     );
     // The rest was still created inside the repository.
     assert!(dir.path().join(".fogon/adr/.gitkeep").exists());
+    // `.github` was skipped, so the hint does not ask to commit it.
+    let hint = run
+        .stdout
+        .lines()
+        .find(|l| l.starts_with("Next:"))
+        .expect("hint");
+    assert!(
+        hint.starts_with("Next: commit .fogon/, then add the project"),
+        "{hint}"
+    );
+    assert!(!hint.contains(".github"), "{hint}");
 }
 
 #[cfg(unix)]
@@ -176,4 +187,8 @@ fn a_symlinked_fogon_directory_is_not_written_through() {
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(run.stdout.contains("skip (symlink)   .fogon/adr/.gitkeep"));
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(
+        run.stdout
+            .contains("Next: commit .github/, then add the project")
+    );
 }

@@ -484,11 +484,60 @@ async fn the_timeline_maps_401_404_bad_ids_and_oversized_bodies() {
             .is_err()
     );
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn an_oversized_timeline_skips_that_issue_with_a_warning_and_marks_it_incomplete() {
     let server =
         Server::start(|_| Reply::json(200, &format!("[\"{}\"]", "x".repeat(9 * 1024 * 1024))));
-    let error = adapter(&server.url)
+    let read = adapter(&server.url)
         .status_changes(&id(ISSUE_1))
         .await
-        .expect_err("big");
-    assert!(error.to_string().contains("8 MiB"), "{error}");
+        .expect("an oversized timeline is not an error");
+    assert!(read.changes.is_empty());
+    assert!(read.truncated, "the issue is listed as incomplete");
+    assert_eq!(read.skipped.len(), 1);
+    assert!(read.skipped[0].contains("8 MiB") && read.skipped[0].contains(ISSUE_1));
+}
+
+#[tokio::test]
+async fn a_skipped_activity_with_escape_sequences_in_its_id_is_printed_escaped() {
+    let long = "a".repeat(129);
+    let body = format!(
+        "[{},{},{}]",
+        entry(
+            "\\u001b]0;pwned\\u0007\\u202e",
+            "status_changed",
+            "2026-12-06T10:00:00Z",
+            "todo",
+            "spec_ready"
+        ),
+        entry(
+            &long,
+            "status_changed",
+            "2026-12-06T10:00:00Z",
+            "todo",
+            "spec_ready"
+        ),
+        entry(
+            "0197c3a2-1b2c-7d3e-8f40-516273849abc",
+            "status_changed",
+            "2026-12-06T10:00:00Z",
+            "todo",
+            "spec_ready"
+        ),
+    );
+    let server = Server::start(timeline(None, body));
+    let read = adapter(&server.url)
+        .status_changes(&id(ISSUE_1))
+        .await
+        .expect("timeline");
+    assert_eq!(read.changes.len(), 1, "only the UUID id is kept");
+    assert_eq!(read.skipped.len(), 2);
+    for warning in &read.skipped {
+        assert!(
+            !warning.chars().any(|c| c.is_control() || c == '\u{202e}'),
+            "{warning:?}"
+        );
+    }
 }

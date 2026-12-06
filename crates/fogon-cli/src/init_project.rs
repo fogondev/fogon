@@ -129,10 +129,20 @@ fn run_with(io: &mut Io<'_>, files: &dyn Files, args: &Args) -> ExitCode {
         say(err, &format!("error: {error}"));
         return ExitCode::FAILURE;
     }
+    let dirs: Vec<String> = plan
+        .directories_to_commit()
+        .iter()
+        .map(|dir| format!("{dir}/"))
+        .collect();
+    let commit = if dirs.is_empty() {
+        String::new()
+    } else {
+        format!("commit {}, then ", dirs.join(" and "))
+    };
     say(
         out,
         &format!(
-            "Next: commit .fogon/ and .github/, then add the project with 'fogon init --project {}'",
+            "Next: {commit}add the project with 'fogon init --project {}'",
             args.path.display()
         ),
     );
