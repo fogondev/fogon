@@ -36,6 +36,10 @@ test-credential-store = []
 name = "login"
 required-features = ["test-credential-store"]
 
+[[test]]
+name = "doctor_host"
+required-features = ["test-credential-store"]
+
 [dev-dependencies]
 # Dev and test tool only (D48): never a normal dependency.
 fogon-multica-emulator = { path = "../fogon-multica-emulator" }

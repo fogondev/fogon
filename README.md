@@ -31,8 +31,9 @@ Role packs live in `roles/`, project templates in `templates/`.
 ## Configuration: `factory.yaml`
 
 Fogón reads its whole configuration from one file. Copy `factory.example.yaml` to `factory.yaml` and adapt it;
-every key is documented there. Secrets never live in the file: `orchestrator.token` must be a reference such as
-`${MULTICA_API_TOKEN}`, filled from the environment (variable names must start with `MULTICA_` or `FOGON_`).
+every key is documented there. Secrets never live in the file: `orchestrator.token` is either a reference such as
+`${MULTICA_API_TOKEN}`, filled from the environment (variable names must start with `MULTICA_` or `FOGON_`), or absent,
+and then the token is the one `fogon login` stored in the system keychain (see "Logging in" below).
 
 ```sh
 fogon doctor                       # reads ./factory.yaml
@@ -93,9 +94,39 @@ What the lines mean:
   the validated login method; account data (e-mail, organization) from `claude auth status` is never read. Fogón's own
   `MULTICA_*` and `FOGON_*` variables are not passed to the CLI.
 - Role dirs are checked without following symlinks: a missing dir, a file or a symlink is reported and not probed.
+  When a role dir belongs to another user than the one running doctor, a `hint:` line after the checks says which
+  user ID owns it and suggests running doctor as the agents' user; it never changes the exit code.
+- The agents' user usually has neither the `MULTICA_*` variables nor the Multica token. With `--host`, doctor does not
+  need them: when a variable of the `orchestrator` section is not set, or the file has no `token:` line and the keychain
+  has no token for this user, the orchestrator check is **skipped** with its reason
+  (`skip orchestrator connection: MULTICA_URL, MULTICA_API_TOKEN are not set (not needed for the host checks)`),
+  nothing is sent to Multica, and the host checks run. A skipped check is not a failure. Any other problem of the file
+  is still an error.
 - Limits: doctor sees its own environment, not the Multica daemon's or an agent's `custom_env`, so a credential set
   only there is not seen. `claude auth status` reports local state: a revoked token can still read as logged in.
   Only `claude-code` is probed today; another provider prints `not checked`.
+
+### Logging in: `fogon login`
+
+`fogon login` checks a Multica token and keeps it in the system keychain (the macOS Keychain, or the Linux Secret
+Service), so it need not be in an environment variable. It asks, in this order: the Multica URL, the workspace slug
+and the token (typed without echo). The URL and workspace come from `--url` and `--workspace`, else from `factory.yaml`,
+else from a prompt. Before it asks for the token it prints where it is going to send it:
+`orchestrator: <host> (from <path>)` when the URL comes from a file, `orchestrator: <host>` otherwise.
+
+```sh
+fogon login
+fogon login --url https://multica.example.com --workspace acme --token-stdin --no-input < token-file
+fogon logout --url https://multica.example.com     # remove the stored token; never contacts Multica
+```
+
+- **The stored token is used only when `factory.yaml` has no `token:` line.** A `token: ${MULTICA_API_TOKEN}` line
+  wins and the keychain is never read. To use the keychain, remove the `token:` line and write `url:` and `workspace:`
+  as plain values: `fogon login` cannot read a file whose `${MULTICA_*}` variables are not set, and says so before
+  it asks anything.
+- `--token-stdin` reads one line from standard input. Give it a file (`< token-file`) or pipe it from a password
+  manager; do not `echo` the token into it, because it then stays in your shell history. The token is never an argument.
+- When the keychain cannot be reached (no Secret Service on a server, say), use the `${MULTICA_API_TOKEN}` form.
 
 ### Attribution
 
@@ -148,6 +179,10 @@ period. `<when>` is an RFC 3339 timestamp, a date (00:00 UTC) or `<n>d` / `<n>h`
 Only fields the metrics need are read and stored: never titles, comments, agent output or e-mails. Runs count in the
 period by their start (else creation). Exit code 0 when printed, 1 when collection or the state failed, 2 on a usage
 error. Tables by role, model and issue, and costs, come in later parts of FOGO-41.
+
+Costs are estimates from a price table. Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate. Fogón stores
+token usage per run, not per request, so it cannot tell which requests crossed that line and uses the base rate: the
+estimated cost of Haiku 5.5 runs with prompts over 100K tokens is lower than the bill.
 
 ### Taking over a brigade made by hand
 

@@ -248,28 +248,83 @@ fn example_scripts_answer_like_the_real_cli() {
     assert_eq!(status("architect", false).0, Some(1));
 }
 
-#[test]
-fn is_not_a_normal_dependency_of_any_crate() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates dir");
-    for entry in std::fs::read_dir(crates).expect("read") {
-        let manifest = entry.expect("entry").path().join("Cargo.toml");
-        let Ok(content) = std::fs::read_to_string(&manifest) else {
-            continue;
-        };
-        let mut section = String::new();
-        for line in content.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                section = line.to_string();
-            } else if line.starts_with("fogon-provider-emulator") && section != "[package]" {
-                assert!(
-                    section.contains("dev-dependencies"),
-                    "{} lists the emulator in {section}",
-                    manifest.display()
-                );
+/// The test emulators: dev and test tools, never part of a product binary (D48).
+const EMULATORS: [&str; 3] = [
+    "fogon-provider-emulator",
+    "fogon-agent-cli-emulator",
+    "fogon-multica-emulator",
+];
+
+/// One line per workspace package that depends on an emulator other than as a dev dependency.
+///
+/// Reads `cargo metadata --no-deps`: the dependency's real package name (so a rename does not
+/// hide it), its kind, and the entries a member inherits from `[workspace.dependencies]` are
+/// already resolved there.
+fn emulator_violations(metadata: &serde_json::Value) -> Vec<String> {
+    let mut found = Vec::new();
+    for package in metadata["packages"].as_array().expect("packages") {
+        for dependency in package["dependencies"].as_array().expect("dependencies") {
+            let name = dependency["name"].as_str().expect("name");
+            // `null` is a normal dependency, `"build"` a build dependency.
+            let kind = dependency["kind"].as_str().unwrap_or("normal");
+            if EMULATORS.contains(&name) && kind != "dev" {
+                found.push(format!(
+                    "{} has a {kind} dependency on {name}",
+                    package["name"].as_str().expect("package name")
+                ));
             }
         }
     }
+    found
+}
+
+#[test]
+fn is_not_a_normal_dependency_of_any_crate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root");
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+        ])
+        .current_dir(root)
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(emulator_violations(&metadata), Vec::<String>::new());
+}
+
+#[test]
+fn the_dependency_check_sees_renames_workspace_entries_and_build_dependencies() {
+    // As `cargo metadata` reports them: `name` is the real package even when renamed, and a
+    // `x.workspace = true` entry is already resolved in the member.
+    let metadata = serde_json::json!({"packages": [
+        {"name": "renamed", "dependencies": [
+            {"name": "fogon-provider-emulator", "rename": "emu", "kind": null}]},
+        {"name": "inherited", "dependencies": [
+            {"name": "fogon-multica-emulator", "rename": null, "kind": null}]},
+        {"name": "builder", "dependencies": [
+            {"name": "fogon-agent-cli-emulator", "rename": null, "kind": "build"}]},
+        {"name": "fine", "dependencies": [
+            {"name": "fogon-provider-emulator", "rename": null, "kind": "dev"},
+            {"name": "serde", "rename": null, "kind": null}]},
+    ]});
+    assert_eq!(
+        emulator_violations(&metadata),
+        [
+            "renamed has a normal dependency on fogon-provider-emulator",
+            "inherited has a normal dependency on fogon-multica-emulator",
+            "builder has a build dependency on fogon-agent-cli-emulator",
+        ]
+    );
 }
