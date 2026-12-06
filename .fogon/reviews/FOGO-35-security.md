@@ -204,3 +204,41 @@ Not installed on the host. CI on e2584e9 ran `semgrep --config p/default`, `gitl
 3. Code run by stack commands.
 4. The symlink defaults of `semgrep`, `trivy fs` and the `Grep`/`Glob` tools are not verified on the host (N11).
    The scanners are also not installed on the host (DevOps).
+
+---
+
+# Round 5 (production code at d7ffd9c: the human's macOS hang report)
+
+Result: **approved**. 0 blocking findings.
+
+## Scanners
+
+Not installed on the host. CI on d7ffd9c (`security` workflow: `semgrep --config p/default`, `gitleaks`, `trivy fs`)
+passed. No high or critical result.
+
+## The two fixes
+
+- **No automounted locations.** `/home` is no longer listed. On macOS, `/home` and `/net` (also under
+  `/System/Volumes/Data`, case-insensitive) are judged by their text only: no `stat`, `lstat`, `readdir` or
+  `readlink` in `realpath`, in the identity walk or in glob expansion. That fails closed:
+  - `/home/<name>/<location>` and `/home` itself stay refused by the lexical rule.
+  - A workspace symlink into `/home/<name>/.ssh` is resolved up to the automount and then refused by its text.
+  - A glob under `/home` is refused by its prefix (`/home` is an ancestor).
+
+  What is lost is identity and symlink resolution **inside** an automount on macOS. Agents have no protected data
+  there (homes are under `/Users`), and the lexical rule still applies. On Linux nothing is skipped. Tests:
+  `automounted_locations_are_recognised_on_macos_only` (both platform values).
+- **Time limit.** The decision runs on its own thread, and `recv_timeout(5 s)` turns a stuck decision into a block
+  (exit code 2, `the guard could not decide in time`). A panic or a thread that cannot start also blocks. The CLI
+  returns the exit code from `main`, so a stuck thread does not keep the process alive. Tests with an injected
+  30-second decision and a 50 ms limit.
+
+## Non-blocking findings
+
+- **N12 (stdin outside the limit).** The event is read from stdin before the timer starts. Claude Code writes the
+  event and closes stdin, so this does not block in practice. Move the read inside the limit if a future caller
+  keeps stdin open.
+- **N13 (uninterruptible waits).** If a file-system call ever enters an uninterruptible kernel wait, the process may
+  not finish exiting until that call returns, even though the verdict is already decided. Then the hook timeout can
+  still fire. With `/home` and `/net` no longer touched, the known cause is gone. Ask the human to repeat the macOS
+  test as the `fogon` user, which is the one environment CI cannot cover.
