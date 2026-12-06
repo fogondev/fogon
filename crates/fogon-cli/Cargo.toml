@@ -17,10 +17,12 @@ path = "src/main.rs"
 clap.workspace = true
 fogon-core = { path = "../fogon-core" }
 fogon-multica = { path = "../fogon-multica" }
+fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

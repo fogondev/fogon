@@ -447,7 +447,9 @@ dependencies = [
  "clap",
  "fogon-core",
  "fogon-multica",
+ "fogon-sqlite",
  "fogon-yaml",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

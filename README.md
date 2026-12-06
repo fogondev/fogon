@@ -43,6 +43,45 @@ fogon doctor --config path/to/factory.yaml
 file (with line and column for syntax errors, and the field path for the rest). The file chooses where your Multica
 token is sent, so only run Fogón against a `factory.yaml` you trust.
 
+## Making Multica match `factory.yaml`: `fogon sync`
+
+```sh
+fogon sync                                       # prints the plan and changes nothing
+fogon sync --apply <fingerprint>                 # applies exactly the plan you reviewed
+fogon sync --apply <fingerprint> --confirm-deletes   # when the plan has a DELETES section
+fogon adopt <agent|project|workflow|runtime> <name> <remote-id>
+fogon forget <agent|project|workflow|repo> <name-or-url>
+```
+
+All of them accept `--config <path>` (default `./factory.yaml`) and `--state <path>` (default `$FOGON_STATE_PATH`,
+then `~/.fogon/state.db`).
+
+- `fogon sync` compares `factory.yaml` with your Multica workspace and prints a plan ending in
+  `Plan fingerprint: <16 hex>`. `--apply` recomputes the plan and applies it only if its fingerprint is the one you
+  give, so a plan that changed since you read it is refused. A fingerprint is only valid for the Fogón build that
+  printed it. Deleting is archiving, and needs `--confirm-deletes` on top.
+- Sync only touches what the state file tracks. Anything else in the workspace is left alone, and a create that
+  would collide with an untracked entity of the same name is a blocker.
+- The agents' environment (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`) is never read or sent: set it on the
+  agents sync creates with `multica agent env`.
+- If apply stops halfway, the state holds exactly what was applied; run `fogon sync` again to see what is left.
+- `adopt` and `forget` change the local state only and never write to Multica.
+
+### Taking over a brigade made by hand
+
+Add `memory.repo` and `runtimes[].machine` to `factory.yaml` (and `display_name` where the Multica name differs from
+`name`), then take each entity over, one by one, with its ID from Multica:
+
+```sh
+fogon adopt agent chief-of-staff <agent-id>      # and the other four agents
+fogon adopt project fogon <project-id>           # adopts its workflow with it when it is used only by it
+fogon sync                                       # every difference shows as an ordinary update
+fogon sync --apply <fingerprint>
+```
+
+Projects you do not adopt (and their workflows) stay unmanaged. If a runtime ever resolves to another machine,
+sync blocks until you accept it with `fogon adopt runtime <name> <daemon-id>`.
+
 ## Development
 
 Requirements: [rustup](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`), Python 3 and Ruby

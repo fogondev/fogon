@@ -1,5 +1,7 @@
 //! Use cases of the factory context and the ports they need.
 
+mod adopt;
+mod apply;
 mod desired;
 mod doctor;
 mod load;
@@ -13,6 +15,8 @@ mod substitution;
 mod sync_port;
 
 #[cfg(test)]
+mod apply_tests;
+#[cfg(test)]
 mod load_tests;
 #[cfg(test)]
 mod plan_tests;
@@ -21,6 +25,8 @@ mod state_store_tests;
 #[cfg(test)]
 mod test_support;
 
+pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
+pub use apply::{ApplyReport, apply_sync};
 pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
     personality_block, placeholders, render_preamble,

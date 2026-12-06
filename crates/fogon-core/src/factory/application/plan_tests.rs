@@ -14,13 +14,13 @@ use crate::factory::domain::{
 use crate::shared::domain::Name;
 
 const TOKEN: &str = "distinctive-token-value-42";
-const FOGON: &str = "https://github.com/fogondev/fogon";
-const OTHER: &str = "https://github.com/fogondev/other";
-const MEMORY: &str = "https://github.com/fogondev/brigade-memory";
+pub(super) const FOGON: &str = "https://github.com/fogondev/fogon";
+pub(super) const OTHER: &str = "https://github.com/fogondev/other";
+pub(super) const MEMORY: &str = "https://github.com/fogondev/brigade-memory";
 /// 2026-12-01 00:00 UTC.
-const DEC_1: Timestamp = Timestamp(1_796_083_200_000);
+pub(super) const DEC_1: Timestamp = Timestamp(1_796_083_200_000);
 
-struct Env;
+pub(super) struct Env;
 
 impl Environment for Env {
     fn var(&self, name: &str) -> Option<String> {
@@ -33,7 +33,7 @@ impl Environment for Env {
     }
 }
 
-struct Source(FactoryDraft);
+pub(super) struct Source(pub(super) FactoryDraft);
 
 impl FactorySource for Source {
     fn load(&self) -> Result<FactoryDraft, FactorySourceError> {
@@ -41,7 +41,7 @@ impl FactorySource for Source {
     }
 }
 
-fn agent_draft(name: &str, role: &str) -> AgentDraft {
+pub(super) fn agent_draft(name: &str, role: &str) -> AgentDraft {
     AgentDraft {
         name: name.into(),
         role: role.into(),
@@ -51,7 +51,7 @@ fn agent_draft(name: &str, role: &str) -> AgentDraft {
     }
 }
 
-fn draft() -> FactoryDraft {
+pub(super) fn draft() -> FactoryDraft {
     FactoryDraft {
         orchestrator: OrchestratorDraft {
             kind: "multica".into(),
@@ -95,15 +95,21 @@ fn draft() -> FactoryDraft {
     }
 }
 
-fn name(text: &str) -> Name {
+pub(super) fn name(text: &str) -> Name {
     text.parse().unwrap()
 }
 
-fn rid(text: &str) -> RemoteId {
+pub(super) fn rid(text: &str) -> RemoteId {
     RemoteId::new(text).unwrap()
 }
 
-fn runtime(id: &str, daemon: &str, name: &str, custom: Option<&str>, online: bool) -> LiveRuntime {
+pub(super) fn runtime(
+    id: &str,
+    daemon: &str,
+    name: &str,
+    custom: Option<&str>,
+    online: bool,
+) -> LiveRuntime {
     LiveRuntime {
         id: rid(id),
         daemon_id: daemon.into(),
@@ -132,19 +138,19 @@ fn empty_workspace() -> LiveWorkspace {
     }
 }
 
-struct World {
-    orchestrator: FakeOrchestrator,
-    state: FakeState,
-    factory: Factory,
-    scope: StateScope,
+pub(super) struct World {
+    pub(super) orchestrator: FakeOrchestrator,
+    pub(super) state: FakeState,
+    pub(super) factory: Factory,
+    pub(super) scope: StateScope,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(draft())
     }
 
-    fn with(draft: FactoryDraft) -> Self {
+    pub(super) fn with(draft: FactoryDraft) -> Self {
         let factory = load_factory(&Source(draft), &Env).unwrap();
         let scope = sync_scope("multica.example.com", "fogon-dev").unwrap();
         let world = Self {
@@ -157,7 +163,7 @@ impl World {
         world
     }
 
-    async fn plan(&self) -> SyncPlan {
+    pub(super) async fn plan(&self) -> SyncPlan {
         plan_sync(&SyncContext {
             factory: &self.factory,
             pack: &FakePack,
@@ -170,7 +176,7 @@ impl World {
         .unwrap()
     }
 
-    fn live<R>(&self, f: impl FnOnce(&mut LiveWorkspace) -> R) -> R {
+    pub(super) fn live<R>(&self, f: impl FnOnce(&mut LiveWorkspace) -> R) -> R {
         f(&mut self.orchestrator.workspace.lock().unwrap())
     }
 

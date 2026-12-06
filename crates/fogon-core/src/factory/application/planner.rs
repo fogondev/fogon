@@ -164,6 +164,23 @@ impl<'a> Planner<'a> {
         })
     }
 
+    /// The snapshot this planner works on.
+    pub(super) fn live(&self) -> &LiveWorkspace {
+        &self.live
+    }
+
+    /// The runtime `(runtime, provider)` resolves to, or the blockers that say why not.
+    pub(super) fn runtime_for(
+        &mut self,
+        name: &Name,
+        provider: Provider,
+    ) -> Result<LiveRuntime, SyncError> {
+        match self.resolve_runtime(name, provider) {
+            Some(index) => Ok(self.live.runtimes[index].clone()),
+            None => Err(SyncError::Blocked(std::mem::take(&mut self.blockers))),
+        }
+    }
+
     fn blocker(&mut self, message: String) {
         if !self.blockers.contains(&message) {
             self.blockers.push(message);
@@ -549,8 +566,10 @@ impl<'a> Planner<'a> {
         }
         // Only the URLs sync added are ever removed.
         for row in &self.known.registry {
-            let normalized = normalize_repo_url(&row.url);
-            if seen.contains(&normalized) || !live.contains(&normalized) {
+            // Only an entry byte-equal to what sync added is ever removed: a variant someone else
+            // added (`…/b.git` next to `…/b`) is theirs.
+            let ours_is_live = self.live.registry.iter().any(|entry| entry.url == row.url);
+            if seen.contains(&normalize_repo_url(&row.url)) || !ours_is_live {
                 continue;
             }
             self.registry_removals.push(PlannedChange {
