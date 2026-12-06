@@ -186,11 +186,16 @@ class GuardTest(unittest.TestCase):
             "PATH=/tmp/evil:$PATH git status",
             "GIT_SSH_COMMAND=/tmp/x git fetch",
             "DYLD_INSERT_LIBRARIES=/tmp/x.dylib git status",
+            "cargo test & PATH=/tmp ls",
+            "cargo test &PATH=/tmp ls",
+            "path=(/tmp) ls",
         ]
         for command in cases:
             with self.subTest(command=command):
                 self.assertBlocked("developer", "Bash", {"command": command}, "changing how commands are found")
         self.assertAllowed("developer", "Bash", {"command": "RUST_LOG=debug cargo test"})
+        self.assertAllowed("developer", "Bash", {"command": "cargo test 2>&1 | tail -5"})
+        self.assertAllowed("developer", "Bash", {"command": "cargo build &> /dev/null"})
 
     def test_git_options_cannot_hide_a_push_or_run_commands(self):
         cases = [
