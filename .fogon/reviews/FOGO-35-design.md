@@ -117,3 +117,53 @@ I reproduced on the agent host.
 - The cost is bounded (100 000 pairs, 256 brace alternatives), and the new reason is explicit.
 - No new dependency, no persisted data, no network.
 - The stdin gap is unchanged and stays recorded (FOGO-34 gap 1).
+
+---
+
+# Round 2 (spec commit de3cd66)
+
+Result: **approved**. 0 blocking findings, 4 non-blocking.
+
+## Round 1 findings
+
+- **F1, closed.** Globs (Bash and the `Glob` tool) are now expanded at check time, every symlink they reach is
+  resolved, and the entries read are capped at 200 000. zsh `***` is refused. A table of link-following options
+  covers `grep -R/-S`, `rg -L`, `find -L/-H/-follow`, `ls -L` with `-R`, `diff -r` and `gitleaks --follow-symlinks`,
+  as their own word, inside a cluster or as a `--` prefix. Tests: AC 15–17.
+- **F2, closed.** The identity check (device and inode) walks every existing prefix component and re-runs the
+  lexical check on the canonical spelling of a home or ancestor. The lexical fold strips `/System/Volumes/Data` and
+  maps every code point whose Unicode case folding is pure ASCII (`ß ẞ ſ K ﬀ–ﬆ`; I found no other entry in
+  CaseFolding.txt). Tests: AC 9–11, plus a unit test that proves identity works on its own.
+- **F3, closed.** Rule 3 now takes the rest of the word from its first `/ ~ . $` for any single-dash word. Tests:
+  AC 4.
+- **N1–N5, addressed.** The Architect also found and closed on their own initiative a path in the middle of a word
+  (`-v ~/.ssh:/x`, `source=...`).
+
+## Residual gap 2 (link created and read in the same command)
+
+Accepted as a follow-up. The Chief of Staff should open it before FOGO-29. Roles that run stack commands can already
+read any file through code they control (residual gap 3), so the guard is not a complete sandbox for them. The extra
+exposure is for roles that have `git` but no stack commands. Closing it needs a post-command check or a git
+worktree-writer rule, and that rule has a false-positive cost that deserves its own spec. It does not justify
+delaying this high-priority fix.
+
+## Non-blocking findings (round 2)
+
+- **N6 (path lists read from a file), checked on the host.** `sort --files0-from=<file>` prints the contents of
+  every file named in the list. I tested it with a list naming `README.md`: all 122 lines came out. An agent can
+  write a list naming `~/.ssh/id_ed25519` with `Write` and read the key through `sort`, which is a safe helper for
+  every role. This exists today, and it is the same class as FOGO-34 gap 1 (paths that do not come from words).
+  But it is cheap to close here.
+  - **Expected:** add rows to the "Link-following options" table, or a sibling "path-list options" table, refusing
+    `sort --files0-from` and `wc --files0-from` (also as a `--files0` prefix), and `file -f`/`--files-from`.
+  - **Otherwise:** list it under "Residual gaps" with a follow-up.
+  - I will check it at security_review.
+- **N7 (`**` vs the `Glob` tool library).** AC 15 expects `Glob` `**/id*` to be refused through a symlinked
+  directory, but "Expansion" says `**` does not descend through symlinked directories. Under that rule the link
+  `link` never matches `id*`, so it would never be checked. Rule: when expanding for the `Glob` tool, resolve and
+  check every symlink entry in every directory that `**` reads, whether or not it matches. The tool's library may
+  follow links. The AC stays as written.
+- **N8 (`ENOTDIR`).** Treat "not a directory" like "does not exist" when walking the existing prefix, so that
+  `cat README.md/x` does not refuse with `reading credentials`. This is a false positive only.
+- **N9 (scanner and tool defaults).** At security_review I will confirm on the host that `semgrep`, `trivy fs` and
+  the `Grep`/`Glob` tools do not follow symlinks by default (residual gap 4 and the "Read tools" note).
