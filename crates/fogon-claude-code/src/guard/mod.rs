@@ -6,6 +6,7 @@
 mod bash;
 mod paths;
 mod policy;
+mod protected;
 mod shell;
 
 use std::io::Read;

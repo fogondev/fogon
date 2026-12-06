@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::policy::Policy;
+use super::protected::Protected;
 use super::{Blocked, Check};
 
 /// Where the tool call runs: the event's directory and the user's home.
@@ -34,21 +35,28 @@ fn expand(path: &str, home: Option<&str>) -> Expanded {
 
 /// Like Python's `os.path.realpath`: symlinks are resolved for the part that exists, the rest is
 /// normalized lexically.
-fn realpath(path: &Path) -> PathBuf {
+pub(super) fn realpath(path: &Path) -> PathBuf {
+    realpath_limited(path).0
+}
+
+/// [`realpath`], and whether it met more than 40 symlinks (it stops following them there).
+pub(super) fn realpath_limited(path: &Path) -> (PathBuf, bool) {
     let mut done = PathBuf::from("/");
     let mut pending: Vec<OsString> = Vec::new();
     push_parts(&mut pending, path);
     let mut links = 0;
+    let mut exceeded = false;
     while let Some(part) = pending.pop() {
         if part == ".." {
             done.pop();
             continue;
         }
         let next = done.join(&part);
-        let target = fs::symlink_metadata(&next)
-            .ok()
-            .filter(|meta| meta.file_type().is_symlink() && links < 40)
-            .and_then(|_| fs::read_link(&next).ok());
+        let is_link = fs::symlink_metadata(&next).is_ok_and(|meta| meta.file_type().is_symlink());
+        exceeded |= is_link && links >= 40;
+        let target = (is_link && links < 40)
+            .then(|| fs::read_link(&next).ok())
+            .flatten();
         match target {
             Some(target) => {
                 links += 1;
@@ -60,7 +68,7 @@ fn realpath(path: &Path) -> PathBuf {
             None => done = next,
         }
     }
-    done
+    (done, exceeded)
 }
 
 /// Pushes the parts of `path` so that popping yields them in order.
@@ -175,7 +183,7 @@ fn one(token: &Token, c: char) -> bool {
 }
 
 /// Python's `fnmatch`: `*` also crosses `/`, case-sensitive.
-fn fnmatch(path: &str, pattern: &str) -> bool {
+pub(super) fn fnmatch(path: &str, pattern: &str) -> bool {
     let toks = tokens(pattern);
     let text: Vec<char> = path.chars().collect();
     let (mut t, mut p) = (0, 0);
@@ -238,7 +246,9 @@ pub(super) fn check_read(path: &str, ctx: &Context, rules: &super::bash::Rules) 
     let Expanded::Path(expanded) = expand(path, ctx.home.as_deref()) else {
         return Err(credentials());
     };
-    let full = realpath(&ctx.cwd.join(expanded));
+    let joined = ctx.cwd.join(expanded);
+    Protected::new(ctx).refuse(&joined)?;
+    let full = realpath(&joined);
     let text = full.to_string_lossy();
     if rules.credential_paths.iter().any(|re| re.is_match(&text)) || full == Path::new("/") {
         return Err(credentials());
@@ -269,11 +279,12 @@ pub(super) fn check_glob(
             .map_or("", |slash| &pattern[..=slash]),
         None => pattern,
     };
-    if prefix.is_empty() {
-        return Ok(());
+    if !prefix.is_empty() {
+        if prefix.starts_with('/') || prefix.starts_with('~') || base.is_empty() {
+            check_read(prefix, ctx, rules)?;
+        } else {
+            check_read(&format!("{base}/{prefix}"), ctx, rules)?;
+        }
     }
-    if prefix.starts_with('/') || prefix.starts_with('~') || base.is_empty() {
-        return check_read(prefix, ctx, rules);
-    }
-    check_read(&format!("{base}/{prefix}"), ctx, rules)
+    Protected::new(ctx).check_glob_tool(pattern, base)
 }
