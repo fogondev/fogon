@@ -70,12 +70,16 @@ struct Checkout {
 #[must_use]
 pub fn run_request(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> RunOutcome {
     // Before anything else: no handler can catch `kill -9` or a crash, so recovery is at start.
-    let swept = deps.workspace.sweep().unwrap_or(0);
+    let note = match deps.workspace.sweep() {
+        Ok(0) => None,
+        Ok(swept) => Some(format!("swept {swept} earlier interrupted run(s)")),
+        Err(reason) => Some(format!(
+            "warning: earlier runs were not cleaned up: {reason}"
+        )),
+    };
     let mut outcome = run_checked(request, caller_home, deps);
-    if swept > 0 {
-        outcome
-            .stdout
-            .insert(0, format!("swept {swept} earlier interrupted run(s)"));
+    if let Some(note) = note {
+        outcome.stdout.insert(0, note);
     }
     outcome
 }

@@ -16,6 +16,8 @@ const NO_OWNER_GRACE: Duration = Duration::from_secs(60);
 
 const OWNER: &str = "owner";
 const EMULATOR: &str = "emulator.pid";
+/// The only executable the sweep ever stops.
+const EMULATOR_NAME: &str = "fogon-multica-emulator";
 const SWEEPING: &str = ".sweeping";
 
 /// What `ps` says about a process.
@@ -54,23 +56,45 @@ fn start_time(pid: u32) -> String {
     }
 }
 
+/// Writes a record file read-only (0400), never through a symlink or over a file.
+fn write_record(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(path)?
+        .write_all(text.as_bytes())
+}
+
 /// Records the runner as the owner of `run_dir`: its pid and start time, so a reused pid is told
 /// from the runner.
 pub(crate) fn write_owner(run_dir: &Path) -> io::Result<()> {
     let pid = std::process::id();
-    fs::write(run_dir.join(OWNER), format!("{pid}\n{}\n", start_time(pid)))
-}
-
-/// Records the emulator the runner started: pid, start time and the exact command line.
-pub(crate) fn record_emulator(run_dir: &Path, pid: u32, command: &str) -> io::Result<()> {
-    fs::write(
-        run_dir.join(EMULATOR),
-        format!("{pid}\n{}\n{command}\n", start_time(pid)),
+    write_record(
+        &run_dir.join(OWNER),
+        &format!("{pid}\n{}\n", start_time(pid)),
     )
 }
 
-/// `pid`, `start time`, rest, from a record file.
+/// Records the emulator the runner started: pid, start time and the exact command line. The sweep
+/// trusts none of it on its own (see [`stop_orphan_emulator`]): any agent that may write under
+/// `.fogon/tmp/` can forge a record.
+pub(crate) fn record_emulator(run_dir: &Path, pid: u32, command: &str) -> io::Result<()> {
+    write_record(
+        &run_dir.join(EMULATOR),
+        &format!("{pid}\n{}\n{command}\n", start_time(pid)),
+    )
+}
+
+/// `pid`, `start time`, rest, from a record file: a real read-only regular file, not a symlink.
 fn read_record(path: &Path) -> Option<(u32, String, String)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.permissions().mode() & 0o222 != 0 {
+        return None;
+    }
     let text = fs::read_to_string(path).ok()?;
     let mut lines = text.lines();
     let pid = lines.next()?.parse().ok()?;
@@ -88,15 +112,44 @@ fn owner_alive(dir: &Path) -> Option<bool> {
     })
 }
 
-/// Stops the emulator `dir` recorded, only if the process with that pid still has the start time
-/// and the command line recorded: a pid alone proves nothing, pids are reused.
-fn stop_orphan_emulator(dir: &Path) {
+/// Whether the live process `pid` is a `fogon-multica-emulator` from this run directory: judged
+/// from the process itself, never from the record. Its command line must be exactly
+/// `<exe> --seed <seed>`; the executable is named `fogon-multica-emulator`, and both it and the
+/// seed, canonicalized, lie inside `run_root`. Where `/proc` exists, the real executable must be
+/// the one the command line names.
+fn is_our_emulator(pid: u32, run_root: &Path) -> bool {
+    let Lookup::Found(command) = ps(pid, "command") else {
+        return false;
+    };
+    let parts: Vec<&str> = command.split(' ').collect();
+    let [exe, "--seed", seed] = parts.as_slice() else {
+        return false;
+    };
+    let inside = |p: &str| fs::canonicalize(p).is_ok_and(|real| real.starts_with(run_root));
+    let named = Path::new(exe)
+        .file_name()
+        .is_some_and(|n| n == EMULATOR_NAME);
+    let real_exe = fs::read_link(format!("/proc/{pid}/exe"));
+    let proc_agrees = real_exe.is_err()
+        || real_exe
+            .ok()
+            .zip(fs::canonicalize(exe).ok())
+            .is_some_and(|(live, named)| live == named);
+    named && inside(exe) && inside(seed) && proc_agrees
+}
+
+/// Stops the emulator `dir` recorded, only if the process with that pid is still the one that was
+/// started (same start time, same command line as recorded) and is itself a
+/// `fogon-multica-emulator` of `run_root`. The record can be forged by anyone who may write under
+/// `.fogon/tmp/`, so the record alone never decides: a pid alone proves nothing either.
+fn stop_orphan_emulator(dir: &Path, run_root: &Path) {
     let Some((pid, start, command)) = read_record(&dir.join(EMULATOR)) else {
         return;
     };
     let same = !start.is_empty()
         && ps(pid, "lstart") == Lookup::Found(start)
-        && ps(pid, "command") == Lookup::Found(command);
+        && ps(pid, "command") == Lookup::Found(command)
+        && is_our_emulator(pid, run_root);
     if same {
         let _ = Command::new(KILL)
             .args(["-KILL", &pid.to_string()])
@@ -108,12 +161,31 @@ fn stop_orphan_emulator(dir: &Path) {
     }
 }
 
-/// Cleans up every run under `base` (`.../qa-run`) whose runner is dead; returns how many.
-/// A run that is alive is never touched. A directory is first renamed to `<name>.sweeping`
-/// (atomic), so two runs that start together never both sweep the same one.
-pub(crate) fn sweep(base: &Path) -> usize {
+/// Cleans up every run under `base` (`<run dir>/.fogon/tmp/qa-run`) whose runner is dead; returns
+/// how many. A run that is alive is never touched. A directory is first renamed to
+/// `<name>.sweeping` (atomic), so two runs that start together never both sweep the same one.
+///
+/// Anyone who may write under `.fogon/tmp/` can plant a symlink at `.fogon`, `tmp` or `qa-run`, so
+/// the chain is walked first and nothing is swept (an error says why) unless all three are real
+/// directories.
+///
+/// # Errors
+/// A one-line reason when the chain is not made of real directories.
+pub(crate) fn sweep(base: &Path) -> Result<usize, String> {
+    let mut chain: Vec<&Path> = base.ancestors().take(3).collect();
+    chain.reverse();
+    for dir in chain {
+        match fs::symlink_metadata(dir) {
+            Err(_) => return Ok(0),
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                return Err(format!("{} is a symlink or not a directory", dir.display()));
+            }
+        }
+    }
+    let run_root = base.ancestors().nth(3).unwrap_or(base).to_path_buf();
     let Ok(entries) = fs::read_dir(base) else {
-        return 0;
+        return Ok(0);
     };
     let mut cleaned = 0;
     for entry in entries.flatten() {
@@ -138,12 +210,12 @@ pub(crate) fn sweep(base: &Path) -> usize {
             }
             target
         };
-        stop_orphan_emulator(&claimed);
+        stop_orphan_emulator(&claimed, &run_root);
         if fs::remove_dir_all(&claimed).is_ok() {
             cleaned += 1;
         }
     }
-    cleaned
+    Ok(cleaned)
 }
 
 #[cfg(test)]

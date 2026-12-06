@@ -255,12 +255,17 @@ fn orphan(run_dir: &Path, command: &str) -> std::process::Child {
     } else {
         command.to_owned()
     };
-    std::fs::write(
-        run_dir.join("emulator.pid"),
-        format!("{}\n{}\n{command}\n", child.id(), ps("lstart")),
-    )
-    .unwrap_or_default();
+    write_ro(
+        &run_dir.join("emulator.pid"),
+        &format!("{}\n{}\n{command}\n", child.id(), ps("lstart")),
+    );
     child
+}
+
+/// Records are read-only files, as the runner writes them.
+fn write_ro(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap_or_default();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap_or_default();
 }
 
 /// A run directory under `<run>/.fogon/tmp/qa-run/` owned by `owner_pid` (0: nobody alive).
@@ -274,7 +279,7 @@ fn leftover(run: &Path, name: &str, owner_pid: u32) -> PathBuf {
             |_| String::new(),
             |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
         );
-    std::fs::write(dir.join("owner"), format!("{owner_pid}\n{started}\n")).unwrap_or_default();
+    write_ro(&dir.join("owner"), &format!("{owner_pid}\n{started}\n"));
     dir
 }
 
@@ -288,17 +293,60 @@ fn dead_pid() -> u32 {
 }
 
 #[test]
-fn the_sweep_removes_a_dead_runs_directory_and_stops_its_emulator() {
+fn a_forged_record_cannot_make_the_sweep_kill_another_process() {
     let run = tmp();
     let dir = leftover(run.path(), "1-1-1", dead_pid());
-    let mut emulator = orphan(&dir, "");
+    // A live process that is not the emulator, with its real start time and real command line:
+    // every field of the record is true, and it still must not be killed.
+    let mut other = orphan(&dir, "");
     let ws = StdWorkspace::in_dir(run.path().to_path_buf());
     assert_eq!(ws.sweep(), Ok(1));
     assert!(!dir.exists());
     assert!(
-        emulator.wait().is_ok_and(|s| !s.success()),
-        "the orphan was not killed"
+        other.try_wait().is_ok_and(|s| s.is_none()),
+        "a process that is not a fogon-multica-emulator of this run directory was killed"
     );
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+#[test]
+fn the_sweep_skips_a_run_folder_chain_with_a_symlink() {
+    // (the link, what is below the real part of the chain, where the victim sits in the target)
+    let cases = [
+        (".fogon", "", "tmp/qa-run/victim"),
+        (".fogon/tmp", ".fogon", "qa-run/victim"),
+        (".fogon/tmp/qa-run", ".fogon/tmp", "victim"),
+    ];
+    for (link_at, real_part, victim_in_target) in cases {
+        let run = tmp();
+        let outside = tmp();
+        // The target holds an old directory with no owner: the sweep would remove it if it
+        // followed the link.
+        let victim = outside.path().join(victim_in_target);
+        std::fs::create_dir_all(&victim).unwrap_or_default();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(&victim)
+            .and_then(|f| f.set_modified(old))
+            .unwrap_or_default();
+        std::fs::create_dir_all(run.path().join(real_part)).unwrap_or_default();
+        symlink(outside.path(), run.path().join(link_at)).unwrap_or_default();
+        let result = StdWorkspace::in_dir(run.path().to_path_buf()).sweep();
+        assert!(result.is_err(), "{link_at}: {result:?}");
+        assert!(victim.is_dir(), "{link_at}: the victim was removed");
+    }
+}
+
+#[test]
+fn a_writable_owner_record_is_not_trusted() {
+    let run = tmp();
+    let dir = leftover(run.path(), "6-6-6", dead_pid());
+    // Re-open the record for writing, as a forger would leave it.
+    std::fs::set_permissions(dir.join("owner"), std::fs::Permissions::from_mode(0o644))
+        .unwrap_or_default();
+    let ws = StdWorkspace::in_dir(run.path().to_path_buf());
+    assert_eq!(ws.sweep(), Ok(0));
+    assert!(dir.is_dir());
 }
 
 #[test]

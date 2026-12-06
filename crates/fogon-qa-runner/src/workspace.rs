@@ -117,7 +117,7 @@ impl Workspace for StdWorkspace {
     }
 
     fn sweep(&self) -> Result<usize, String> {
-        Ok(sweep(&self.base()?))
+        sweep(&self.base()?)
     }
 }
 
