@@ -15,6 +15,16 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+fogon-core = { path = "../fogon-core" }
+fogon-markdown-memory = { path = "../fogon-markdown-memory" }
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[dev-dependencies]
+serde-saphyr.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

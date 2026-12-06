@@ -9,5 +9,16 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 
+[dependencies]
+async-trait.workspace = true
+fogon-core = { path = "../fogon-core" }
+# The in-memory FTS5 index (ADR 0008).
+sqlx.workspace = true
+tokio = { workspace = true, features = ["sync", "rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
 [lints]
 workspace = true
