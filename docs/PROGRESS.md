@@ -49,8 +49,8 @@
 - [x] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48) and `fogon doctor --host`: FOGO-54 (PRs #31, #32, #33)
 - [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs, in a container, D55) being redesigned; part F (prose graded by Sonnet 5.5) after E
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
-- [~] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo, per-role `mcp.json`): FOGO-58, part A in PR #39, parts B-E queued
-- [~] `fogon init` and `fogon login`: `login`/`logout` with the system keychain merged (FOGO-50, PR #27); `init` in PR #40 (FOGO-51), sent back to resolve the runtime machine; FOGO-52 next
+- [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo, per-role `mcp.json`): FOGO-58, PRs #39, #44, #45, #47, #48. Rollout pending: add `--mcp-config` to each agent's `custom_args`. Ideas for later in docs/research/agent-memory.md
+- [x] `fogon init` and `fogon login`: keychain `login`/`logout` (PR #27), `init` with machine choice (PR #40), agent CLI detection and projects (PR #46). All checked in a real pty
 - [ ] Basic Tauri 2 + React desktop app
 - [ ] Onboarding documentation
 - [ ] Exit: someone else sets Fogón up from scratch with the documented onboarding
