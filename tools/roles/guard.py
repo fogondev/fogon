@@ -64,10 +64,12 @@ NETWORK_TOOLS = {"WebFetch", "WebSearch"}
 HIJACK_VARIABLE = re.compile(
     r"^(?:PATH|MULTICA_CLI_PATH|BASH_ENV|ENV|ZDOTDIR|IFS|PAGER|EDITOR|VISUAL|SHELL|"
     r"GIT_[A-Z_]*|GH_[A-Z_]*|DYLD_[A-Z_]*|LD_[A-Z_]*|NODE_OPTIONS|PYTHONPATH|PYTHONSTARTUP|RUSTC_WRAPPER|"
-    r"CARGO_[A-Z_]*_RUNNER|[A-Z_]*_PAGER)="
+    r"CARGO_[A-Z_]*_RUNNER|[A-Z_]*_PAGER)=",
+    re.IGNORECASE,  # zsh ties `path` to `PATH`
 )
 
-SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||\n")
+# A lone `&` (run in background) also starts a new command; `2>&1` and `&>` are redirections.
+SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||\n|(?<![<>&])&(?![>&])")
 REDIRECT = re.compile(r"(?:\d?>>?|&>)\s*([^\s;&|]+)")
 
 
