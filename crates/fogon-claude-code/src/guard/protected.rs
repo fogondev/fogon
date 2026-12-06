@@ -114,6 +114,8 @@ pub(super) struct Protected<'a> {
     entries: Cell<usize>,
     entry_cap: usize,
     cache: RefCell<HashMap<String, bool>>,
+    /// The directories the last glob expansion matched.
+    found: RefCell<Vec<PathBuf>>,
 }
 
 impl<'a> Protected<'a> {
@@ -161,6 +163,7 @@ impl<'a> Protected<'a> {
             entries: Cell::new(0),
             entry_cap,
             cache: RefCell::new(HashMap::new()),
+            found: RefCell::new(Vec::new()),
         }
     }
 
@@ -253,6 +256,9 @@ impl<'a> Protected<'a> {
     /// Expands a glob against the file system, checking every symlink it reaches.
     fn expand(&self, dir: &Path, comps: &[&str], bash: bool) -> Check {
         let Some((first, rest)) = comps.split_first() else {
+            if dir.is_dir() && self.found.borrow().len() < MAX_PAIRS {
+                self.found.borrow_mut().push(dir.to_path_buf());
+            }
             return Ok(());
         };
         if matches!(*first, "." | "..") || !has_glob(first) {
@@ -399,15 +405,24 @@ impl<'a> Protected<'a> {
             }
         }
         let set: HashSet<String> = candidates.into_iter().collect();
-        // A glob word can be the directory another word is relative to (`git -C f[o]gon`).
-        let climbing = |c: &String| c.split('/').any(|part| part == "..");
-        if set.iter().any(|c| has_glob(c)) && set.iter().any(|c| !c.starts_with('/') && climbing(c))
-        {
-            return Err(credentials());
-        }
         let mut dirs: HashSet<PathBuf> = bases.iter().cloned().collect();
         for candidate in set.iter().filter(|c| !has_glob(c)) {
             dirs.extend(bases.iter().map(|base| base.join(candidate)));
+        }
+        // A glob word can be the directory another word is relative to (`git -C f[o]gon`):
+        // its matching directories join the others.
+        for candidate in set.iter().filter(|c| has_glob(c)) {
+            let starts: Vec<String> = if candidate.starts_with('/') {
+                vec![candidate.clone()]
+            } else {
+                let joined = bases.iter().map(|b| b.join(candidate));
+                joined.map(|p| p.to_string_lossy().into_owned()).collect()
+            };
+            for start in starts {
+                self.found.borrow_mut().clear();
+                self.glob(&start, true)?;
+                dirs.extend(self.found.borrow_mut().drain(..));
+            }
         }
         let relative = set.iter().filter(|c| !c.starts_with('/')).count();
         if relative.saturating_mul(dirs.len()) > MAX_PAIRS {

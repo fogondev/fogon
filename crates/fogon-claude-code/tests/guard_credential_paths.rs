@@ -137,7 +137,6 @@ fn ac6_directory_changes() {
         "cd ~/developments && cat ../.ssh/id_ed25519",
         "cd x && cd ../../../../.. && ls",
         "cd f[o]gon && cat ../../../../../.ssh/id_ed25519",
-        "git -C f[o]gon diff ../../.ssh/x",
         "cd && ls",
         "cd - && ls",
         "cd .ssh && cat id_ed25519",
@@ -330,10 +329,14 @@ fn ac15_and_16_symlinks_and_loops() {
         "cat **/id_ed25519",
         "cat k?y",
         "cat s?b/*/link/id*",
+        "git -C s?b/deep hash-object link/id_ed25519",
+        "git -C s?b diff ../../.ssh/x",
         "cat d?ink/../.ssh/id_ed25519",
     ] {
         assert!(matches!(bash(command), Verdict::Block { .. }), "{command}");
     }
+    assert!(matches!(bash("git -C s?b status"), Verdict::Allow));
+    assert!(matches!(bash("grep x *.rs"), Verdict::Allow));
     assert!(matches!(bash("cat ok/a.txt"), Verdict::Allow));
     assert!(matches!(bash("cat o?/a.txt"), Verdict::Allow));
     match bash("cat a/x") {
