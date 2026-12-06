@@ -96,3 +96,30 @@ echo a credential either.
   and prints the start of the password. Tokens issued by GitHub and GitLab never contain these characters, and git
   needs them percent-encoded, so the risk is low. If it is touched again: look for the last `@` before the first `/`
   after the scheme instead (or redact when any `@` is present).
+
+## Re-review 2: head `4f5edc9` (fix commit `42c2eb7`, after the human's pty run)
+
+The human did not merge: SSH origins were refused, one wrong answer aborted `init` after the token was stored, and
+two steps were numbered 4. This review covers the fix.
+
+**Result: approved.** Zero blocking findings; S2 and S4 stand; one new non-blocking.
+
+Scanners: `security` run `47679299879` on `4f5edc9`, conclusion `success`: gitleaks job 146176359374 pass, semgrep
+job 146176359245 pass, trivy job 146176359361 pass (run `47678968549` on `42c2eb7` also `success`). The `ci` run
+`47679300012` is green. No new dependency (`Cargo.lock` and `Cargo.toml` files unchanged).
+
+| Check | Verdict |
+| --- | --- |
+| `ssh_to_https` keeps the same host and drops the user and SSH port; a user with a password (`ssh://git:pw@...`) is not converted and stays refused; credentials in https URLs are still refused by `check_repo_url` | ok |
+| The converted URL still passes `check_repo_url` (https only, no whitespace, control characters, query or fragment), then `render_factory` + `load_factory` (T5) | ok |
+| An `@` in the path (`git@github.com:a/b@evil.com`) stays in the path: `check_repo_url` takes the host up to the first `/`, so the destination is still `github.com` | ok |
+| Local paths are never mistaken for SSH remotes (`C:/dir`, `a/b@c:d`, `host:a/b` return `None`; unit tests) | ok |
+| `redact_userinfo` keeps only the exact user `git`; any other user or `user:password` is shown as `***` (unit tests, including `ssh://git:SECRET@`) | ok |
+| Re-asking: only usage errors (exit 2) are retried, at most 3 times, only with a terminal; without one, exit 2 as before. Retried messages print the reason and the path the person typed, no secret. A failed project adds nothing to the list | ok |
+| The token is still stored in step 2 before the later questions (unchanged design, spec step 2); a typo no longer discards the run | ok |
+
+- **S5 (hygiene):** in the scp-like form the host can be an SSH alias from `~/.ssh/config` (for example
+  `git@github.com-work:org/repo`), which becomes `https://github.com-work/org/repo`: a host that is not the real one.
+  Today it fails later (the host does not resolve) and the URL is printed in the plan before anything is written, so
+  the person can see it. If it causes confusion, warn when the converted host has no dot or contains `-` after the
+  last dot, or document `git remote set-url` in the error.
