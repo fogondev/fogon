@@ -1,0 +1,525 @@
+//! `collect_usage` and `usage_total` through their ports, with fakes.
+
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use super::{
+    CollectContext, Collected, MetricsError, MetricsStore, UsageSource, collect_usage, usage_total,
+};
+use crate::factory::application::test_support::FakeState;
+use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
+use crate::factory::domain::{
+    NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
+};
+use crate::metrics::domain::{
+    IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus,
+    StatusKey, StoreOutcome, StoredRun, TokenCounts, UsageLine,
+};
+use crate::shared::domain::Name;
+
+fn remote(text: &str) -> RemoteId {
+    RemoteId::new(text).expect("remote id")
+}
+
+fn issue(id: &str, key: &str, updated: i64) -> RemoteIssue {
+    RemoteIssue {
+        id: remote(id),
+        key: IssueKey::new(key).expect("key"),
+        status: StatusKey::new("in_dev").expect("status"),
+        updated_at: Timestamp(updated),
+        last_activity_at: Timestamp(updated),
+    }
+}
+
+fn run(
+    id: &str,
+    issue: &str,
+    (agent, status): (Option<&str>, &str),
+    started: i64,
+    input: u64,
+) -> RemoteRun {
+    RemoteRun {
+        id: remote(id),
+        issue: remote(issue),
+        agent: agent.map(remote),
+        status: RunStatus::new(status).expect("status"),
+        created_at: Timestamp(started),
+        started_at: Some(Timestamp(started)),
+        completed_at: None,
+        usage: vec![UsageLine {
+            provider: ProviderName::new("claude").expect("provider"),
+            model: ModelId::new("claude-sonnet-5-5").expect("model"),
+            tokens: TokenCounts {
+                input,
+                output: 1,
+                cache_read: 2,
+                cache_write: 3,
+            },
+        }],
+    }
+}
+
+#[derive(Default)]
+struct FakeSource {
+    issues: Mutex<HashMap<String, Vec<RemoteIssue>>>,
+    runs: Mutex<HashMap<String, Vec<RemoteRun>>>,
+    gone: Mutex<Vec<String>>,
+    broken: Mutex<Option<OrchestratorError>>,
+    run_requests: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl UsageSource for FakeSource {
+    async fn issues(
+        &self,
+        project: &RemoteId,
+    ) -> Result<Collected<RemoteIssue>, OrchestratorError> {
+        let items = self
+            .issues
+            .lock()
+            .unwrap()
+            .get(project.as_str())
+            .cloned()
+            .unwrap_or_default();
+        Ok(Collected {
+            items,
+            skipped: vec![],
+        })
+    }
+
+    async fn runs(&self, issue: &RemoteId) -> Result<Collected<RemoteRun>, OrchestratorError> {
+        self.run_requests.lock().unwrap().push(issue.to_string());
+        if let Some(error) = self.broken.lock().unwrap().clone() {
+            return Err(error);
+        }
+        if self.gone.lock().unwrap().contains(&issue.to_string()) {
+            return Err(OrchestratorError::NotFound);
+        }
+        let items = self
+            .runs
+            .lock()
+            .unwrap()
+            .get(issue.as_str())
+            .cloned()
+            .unwrap_or_default();
+        Ok(Collected {
+            items,
+            skipped: vec![],
+        })
+    }
+}
+
+/// Keeps what `store_issue` was given, like the real store: runs by ID, replaced as a whole.
+#[derive(Default)]
+struct FakeMetrics {
+    issues: Mutex<HashMap<String, (IssueBatch, Vec<StoredRun>)>>,
+}
+
+#[async_trait]
+impl MetricsStore for FakeMetrics {
+    async fn issue_cursors(&self, _: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(batch, runs)| IssueCursor {
+                issue: batch.issue.id.clone(),
+                updated_at: batch.issue.updated_at,
+                last_activity_at: batch.issue.last_activity_at,
+                has_in_flight_run: runs.iter().any(|r| r.run.status.in_flight()),
+            })
+            .collect())
+    }
+
+    async fn store_issue(
+        &self,
+        _: &StateScope,
+        batch: IssueBatch,
+    ) -> Result<StoreOutcome, StateError> {
+        let mut issues = self.issues.lock().unwrap();
+        let old = issues
+            .get(batch.issue.id.as_str())
+            .map_or_default(|(_, runs)| runs.clone());
+        let mut outcome = StoreOutcome::default();
+        for stored in &batch.runs {
+            match old.iter().find(|o| o.run.id == stored.run.id) {
+                None => outcome.runs_added += 1,
+                Some(before) if before != stored => outcome.runs_updated += 1,
+                Some(_) => {}
+            }
+        }
+        issues.insert(batch.issue.id.to_string(), (batch.clone(), batch.runs));
+        Ok(outcome)
+    }
+
+    async fn assign_role(
+        &self,
+        _: &StateScope,
+        agent: &RemoteId,
+        role: Role,
+    ) -> Result<u64, StateError> {
+        let mut changed = 0;
+        for (_, runs) in self.issues.lock().unwrap().values_mut() {
+            for stored in runs
+                .iter_mut()
+                .filter(|s| s.role.is_none() && s.run.agent.as_ref() == Some(agent))
+            {
+                stored.role = Some(role);
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    async fn runs_between(
+        &self,
+        _: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRun>, StateError> {
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(_, runs)| runs.clone())
+            .filter(|s| {
+                let at = s.run.started_at.unwrap_or(s.run.created_at);
+                since <= at && at < until
+            })
+            .collect())
+    }
+}
+
+struct Fixed;
+
+impl Clock for Fixed {
+    fn now(&self) -> Timestamp {
+        Timestamp(1_000)
+    }
+}
+
+struct Fixture {
+    state: FakeState,
+    source: FakeSource,
+    store: FakeMetrics,
+    scope: StateScope,
+}
+
+impl Fixture {
+    async fn new(with_project: bool) -> Self {
+        let state = FakeState::default();
+        let scope = StateScope::new("multica:test/acme").expect("scope");
+        let runtime = state
+            .insert_runtime(
+                &scope,
+                NewRuntime {
+                    name: Name::from_str("host").unwrap(),
+                    kind: RuntimeKind::Host,
+                    remote_id: remote("rt"),
+                },
+            )
+            .await
+            .unwrap();
+        state
+            .insert_agent(
+                &scope,
+                NewAgent {
+                    name: Name::from_str("dev").unwrap(),
+                    role: Role::Developer,
+                    provider: Provider::ClaudeCode,
+                    runtime: runtime.id,
+                    remote_id: remote("agent-dev"),
+                },
+            )
+            .await
+            .unwrap();
+        if with_project {
+            state
+                .insert_project(
+                    &scope,
+                    NewProject {
+                        name: Name::from_str("fogon").unwrap(),
+                        home_repo: "https://github.com/o/r".into(),
+                        team: vec![],
+                        remote_id: remote("project"),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        Self {
+            state,
+            source: FakeSource::default(),
+            store: FakeMetrics::default(),
+            scope,
+        }
+    }
+
+    fn serve(&self, issues: Vec<RemoteIssue>, runs: Vec<RemoteRun>) {
+        self.source
+            .issues
+            .lock()
+            .unwrap()
+            .insert("project".into(), issues);
+        let mut by_issue: HashMap<String, Vec<RemoteRun>> = HashMap::new();
+        for r in runs {
+            by_issue.entry(r.issue.to_string()).or_default().push(r);
+        }
+        *self.source.runs.lock().unwrap() = by_issue;
+    }
+
+    async fn collect(&self, full: bool) -> Result<super::CollectSummary, MetricsError> {
+        let ctx = CollectContext {
+            state: &self.state,
+            source: &self.source,
+            store: &self.store,
+            scope: &self.scope,
+            clock: &Fixed,
+        };
+        collect_usage(&ctx, full).await
+    }
+
+    fn run_requests(&self) -> usize {
+        self.source.run_requests.lock().unwrap().len()
+    }
+
+    fn stored(&self) -> Vec<StoredRun> {
+        let mut all: Vec<_> = self
+            .store
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(_, r)| r.clone())
+            .collect();
+        all.sort_by(|a, b| a.run.id.as_str().cmp(b.run.id.as_str()));
+        all
+    }
+}
+
+fn two_issues() -> (Vec<RemoteIssue>, Vec<RemoteRun>) {
+    (
+        vec![issue("i1", "FOGO-1", 10), issue("i2", "FOGO-2", 20)],
+        vec![
+            run("r1", "i1", (Some("agent-dev"), "completed"), 100, 10),
+            run("r2", "i1", (None, "completed"), 200, 20),
+            run("r3", "i2", (Some("agent-unknown"), "completed"), 300, 30),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn ac1_ac2_runs_are_stored_with_their_usage_and_roles() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!(
+        (
+            summary.issues_seen,
+            summary.issues_fetched,
+            summary.runs_added
+        ),
+        (2, 2, 3)
+    );
+    let stored = f.stored();
+    assert_eq!(stored.len(), 3);
+    assert_eq!(
+        stored[0].run.usage[0].tokens,
+        TokenCounts {
+            input: 10,
+            output: 1,
+            cache_read: 2,
+            cache_write: 3
+        }
+    );
+    assert_eq!(
+        stored.iter().map(|s| s.role).collect::<Vec<_>>(),
+        [Some(Role::Developer), None, None]
+    );
+}
+
+#[tokio::test]
+async fn ac2_adopting_an_agent_later_fixes_the_role_of_old_runs() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.collect(false).await.expect("collect");
+    let runtime = f.state.runtimes(&f.scope).await.unwrap().remove(0);
+    f.state
+        .insert_agent(
+            &f.scope,
+            NewAgent {
+                name: Name::from_str("arch").unwrap(),
+                role: Role::Architect,
+                provider: Provider::ClaudeCode,
+                runtime: runtime.id,
+                remote_id: remote("agent-unknown"),
+            },
+        )
+        .await
+        .unwrap();
+    f.collect(false).await.expect("collect again");
+    assert_eq!(f.stored()[2].role, Some(Role::Architect));
+}
+
+#[tokio::test]
+async fn ac3_a_project_without_issues_stores_nothing() {
+    let f = Fixture::new(true).await;
+    f.serve(vec![], vec![]);
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!((summary.issues_seen, f.stored().len()), (0, 0));
+}
+
+#[tokio::test]
+async fn ac4_a_second_collection_fetches_nothing_and_changes_nothing() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.collect(false).await.expect("first");
+    let before = (f.stored(), f.run_requests());
+    let summary = f.collect(false).await.expect("second");
+    assert_eq!((f.stored(), f.run_requests()), before);
+    assert_eq!(
+        (
+            summary.issues_seen,
+            summary.issues_fetched,
+            summary.runs_added,
+            summary.runs_updated
+        ),
+        (2, 0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn ac5_changed_markers_or_an_in_flight_run_fetch_the_issue_again() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "running"), 100, 10)],
+    );
+    f.collect(false).await.expect("first");
+    // The run finished with more usage but the issue did not change: the in-flight run forces the fetch.
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "completed"), 100, 99)],
+    );
+    let summary = f.collect(false).await.expect("second");
+    assert_eq!(
+        (
+            summary.issues_fetched,
+            summary.runs_added,
+            summary.runs_updated
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(f.stored()[0].run.usage[0].tokens.input, 99);
+    // Terminal now: only a change of the issue's markers fetches it again.
+    f.collect(false).await.expect("third");
+    assert_eq!(f.run_requests(), 2);
+    f.serve(
+        vec![issue("i1", "FOGO-1", 11)],
+        vec![run("r1", "i1", (None, "completed"), 100, 99)],
+    );
+    assert_eq!(f.collect(false).await.expect("fourth").issues_fetched, 1);
+}
+
+#[tokio::test]
+async fn ac6_full_fetches_everything_and_changes_nothing() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.collect(false).await.expect("first");
+    let stored = f.stored();
+    let summary = f.collect(true).await.expect("full");
+    assert_eq!(
+        (
+            summary.issues_fetched,
+            summary.runs_added,
+            summary.runs_updated
+        ),
+        (2, 0, 0)
+    );
+    assert_eq!(f.stored(), stored);
+}
+
+#[tokio::test]
+async fn ac9_no_project_is_an_error_before_any_request() {
+    let f = Fixture::new(false).await;
+    assert_eq!(f.collect(false).await, Err(MetricsError::NoProjects));
+    assert_eq!(f.run_requests(), 0);
+}
+
+#[tokio::test]
+async fn ac10_an_orchestrator_failure_stops_collection_and_keeps_earlier_issues() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.collect(false).await.expect("first");
+    f.serve(
+        vec![issue("i1", "FOGO-1", 11), issue("i2", "FOGO-2", 21)],
+        vec![],
+    );
+    *f.source.broken.lock().unwrap() = Some(OrchestratorError::Unauthorized);
+    assert_eq!(
+        f.collect(false).await,
+        Err(MetricsError::Orchestrator(OrchestratorError::Unauthorized))
+    );
+    assert_eq!(f.stored().len(), 3);
+}
+
+#[tokio::test]
+async fn an_issue_deleted_after_it_was_listed_is_skipped_with_a_warning() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.source.gone.lock().unwrap().push("i1".into());
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!((summary.issues_fetched, f.stored().len()), (1, 1));
+    assert!(summary.warnings[0].contains("i1"));
+}
+
+#[tokio::test]
+async fn the_total_counts_runs_by_start_in_a_half_open_period() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.collect(false).await.expect("collect");
+    let total = |since, until| usage_total(&f.store, &f.scope, Timestamp(since), Timestamp(until));
+    let all = total(100, 301).await.expect("total");
+    assert_eq!(
+        (
+            all.runs,
+            all.tokens.input,
+            all.tokens.output,
+            all.tokens.cache_read,
+            all.tokens.cache_write
+        ),
+        (3, 60, 3, 6, 9)
+    );
+    // `since` is in, `until` is out.
+    assert_eq!(total(200, 300).await.expect("total").runs, 1);
+    assert_eq!(total(100, 100).await.expect("empty").runs, 0);
+}
+
+#[tokio::test]
+async fn a_total_that_overflows_is_an_error() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![
+            run("r1", "i1", (None, "completed"), 100, u64::MAX),
+            run("r2", "i1", (None, "completed"), 101, 1),
+        ],
+    );
+    f.collect(false).await.expect("collect");
+    assert_eq!(
+        usage_total(&f.store, &f.scope, Timestamp(0), Timestamp(1000)).await,
+        Err(MetricsError::Overflow)
+    );
+}

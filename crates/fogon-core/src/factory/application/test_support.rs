@@ -325,7 +325,7 @@ impl Rows {
 
 /// An in-memory state store (only the scope and the lookups the sync tests need).
 #[derive(Default)]
-pub(super) struct FakeState {
+pub(crate) struct FakeState {
     rows: Mutex<Rows>,
 }
 

@@ -6,6 +6,7 @@ mod config;
 mod doctor;
 mod guard;
 mod permissions;
+mod stats;
 mod sync;
 
 use std::io::Write;
@@ -75,6 +76,24 @@ enum Command {
         #[arg(long, requires = "apply")]
         confirm_deletes: bool,
     },
+    /// Collect the token usage of the brigade's runs from Multica into the state, then print the
+    /// collection summary and the grand total of a period.
+    ///
+    /// `<WHEN>` is an RFC 3339 timestamp (`2026-12-01T00:00:00Z`), a date (`2026-12-01`, 00:00 UTC)
+    /// or a span back from now (`7d`, `24h`; 1 hour to 3650 days). Only what changed in Multica is
+    /// fetched again; `--full` fetches every issue. Exit code 0 when printed, 1 when collection or
+    /// the state failed, 2 on a usage error or an invalid `factory.yaml`.
+    Stats {
+        /// Start of the period (default: 7d).
+        #[arg(long, value_name = "WHEN", default_value = "7d")]
+        since: String,
+        /// End of the period, excluded (default: now).
+        #[arg(long, value_name = "WHEN")]
+        until: Option<String>,
+        /// Fetch every issue again, not only the ones that changed.
+        #[arg(long)]
+        full: bool,
+    },
     /// Put an entity that already exists in Multica under sync's control.
     ///
     /// Changes the local state only. `<KIND>` is agent, project, workflow or runtime; `<NAME>` is its
@@ -141,6 +160,15 @@ impl Environment for ProcessEnvironment {
     }
 }
 
+/// What the commands that talk to Multica need: the files and the process environment.
+fn setup(config: &std::path::Path, state: Option<PathBuf>) -> sync::Setup<'_> {
+    sync::Setup {
+        config,
+        state,
+        env: &ProcessEnvironment,
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
@@ -181,6 +209,14 @@ fn main() -> ExitCode {
             };
         }
         None => return ExitCode::SUCCESS,
+        Some(Command::Stats { since, until, full }) => {
+            let args = stats::Args {
+                since: &since,
+                until: until.as_deref(),
+                full,
+            };
+            return stats::command(&mut out, &mut err, setup(&cli.config, cli.state), &args);
+        }
         Some(Command::Sync {
             apply: None,
             confirm_deletes: _,
@@ -201,14 +237,7 @@ fn main() -> ExitCode {
         }
     };
     match action {
-        Ok(action) => {
-            let setup = sync::Setup {
-                config: &cli.config,
-                state: cli.state,
-                env: &ProcessEnvironment,
-            };
-            sync::run(&mut out, &mut err, setup, action)
-        }
+        Ok(action) => sync::run(&mut out, &mut err, setup(&cli.config, cli.state), action),
         Err(error) => {
             say(&mut err, &format!("error: {error}"));
             ExitCode::FAILURE

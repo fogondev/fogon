@@ -68,11 +68,15 @@ impl SqliteStateStore {
         &self.pool
     }
 
-    async fn read(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, StateError> {
+    pub(crate) async fn read(
+        &self,
+    ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, StateError> {
         self.pool.acquire().await.map_err(|e| driver_error(&e))
     }
 
-    async fn write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StateError> {
+    pub(crate) async fn write(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StateError> {
         self.pool.begin().await.map_err(|e| driver_error(&e))
     }
 }
@@ -128,12 +132,12 @@ fn prepare_file(path: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
-fn new_id() -> Result<FogonId, StateError> {
+pub(crate) fn new_id() -> Result<FogonId, StateError> {
     FogonId::parse(&uuid::Uuid::now_v7().hyphenated().to_string())
         .map_err(|e| StateError::Corrupt(e.to_string()))
 }
 
-fn corrupt<E: std::fmt::Display>(what: &str, value: &str, error: E) -> StateError {
+pub(crate) fn corrupt<E: std::fmt::Display>(what: &str, value: &str, error: E) -> StateError {
     StateError::Corrupt(format!("{what} {}: {error}", quote(value)))
 }
 
@@ -147,7 +151,7 @@ fn read_name(row: &sqlx::sqlite::SqliteRow) -> Result<Name, StateError> {
     Name::from_str(&value).map_err(|e| corrupt("name", &value, e))
 }
 
-fn read_remote(value: &str) -> Result<RemoteId, StateError> {
+pub(crate) fn read_remote(value: &str) -> Result<RemoteId, StateError> {
     RemoteId::new(value).map_err(|e| corrupt("remote ID", value, e))
 }
 

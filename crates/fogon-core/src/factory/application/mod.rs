@@ -25,7 +25,7 @@ mod plan_tests;
 #[cfg(test)]
 mod state_store_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
 pub use apply::{ApplyReport, apply_sync};

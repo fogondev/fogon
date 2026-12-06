@@ -31,7 +31,8 @@ pub(crate) enum Action {
     Forget(ForgetTarget),
 }
 
-struct SystemClock;
+/// The system clock, as the `Clock` port.
+pub(crate) struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
