@@ -196,6 +196,31 @@ class GuardTest(unittest.TestCase):
     def test_unknown_tools_are_blocked(self):
         self.assertBlocked("developer", "SomeNewTool", {}, "tool not allowed")
 
+    # Fail closed: Claude Code treats any exit code other than 2 as "allow"
+    def run_raw(self, policy, stdin):
+        proc = subprocess.run([sys.executable, GUARD, "--policy", policy], input=stdin,
+                              capture_output=True, text=True)
+        return proc.returncode, proc.stderr
+
+    def test_a_malformed_event_is_blocked(self):
+        policy = os.path.join(self.out, "roles", "developer", "policy.json")
+        for stdin in ["not json", "", "[]", json.dumps({"tool_name": "Bash", "tool_input": "ls"})]:
+            with self.subTest(stdin=stdin):
+                code, err = self.run_raw(policy, stdin)
+                self.assertEqual(code, 2, err)
+                self.assertIn("blocked: the guard could not check this call", err)
+
+    def test_a_missing_or_malformed_policy_is_blocked(self):
+        broken = os.path.join(self.tmp.name, "broken-policy.json")
+        with open(broken, "w") as f:
+            f.write("{")
+        event = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": self.workdir})
+        for policy in [os.path.join(self.tmp.name, "missing.json"), broken]:
+            with self.subTest(policy=policy):
+                code, err = self.run_raw(policy, event)
+                self.assertEqual(code, 2, err)
+                self.assertIn("blocked: the guard could not check this call", err)
+
 
 if __name__ == "__main__":
     unittest.main()
