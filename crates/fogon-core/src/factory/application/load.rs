@@ -14,7 +14,7 @@ use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote};
 const MAX_PERSONALITY: usize = 1000;
 
 const PROVIDERS: &str = "claude-code, codex, gemini";
-const ROLES: &str = "chief-of-staff, architect, developer, devops, ciso";
+const ROLES: &str = "chief-of-staff, architect, developer, devops, ciso, qa";
 
 /// One problem found in the configuration: where, and what.
 ///

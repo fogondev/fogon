@@ -366,7 +366,7 @@ fn name_and_kind_rules_fail_with_the_field_path() {
         ),
         (
             Box::new(|d| d.agents[0].role = "wizard".into()),
-            "agents[0].role: unknown role \"wizard\" (known: chief-of-staff, architect, developer, devops, ciso)",
+            "agents[0].role: unknown role \"wizard\" (known: chief-of-staff, architect, developer, devops, ciso, qa)",
         ),
         (
             Box::new(|d| d.agents[0].provider = "gpt".into()),

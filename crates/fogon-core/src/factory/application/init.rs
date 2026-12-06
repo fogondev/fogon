@@ -5,7 +5,8 @@ use super::ports::Environment;
 use super::runtime_resolution::multica_provider;
 use super::sync_port::LiveRuntime;
 use crate::factory::domain::{
-    AgentDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, Provider, RepoDraft, RuntimeDraft,
+    AgentDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, Provider, RepoDraft, Role,
+    RuntimeDraft,
 };
 
 /// The question about anonymous usage data (D50), word for word.
@@ -15,9 +16,6 @@ counts and brigade totals (runs, rejections, time per gate), with a random id fo
 Never: code, prompts, diffs, repository names or URLs, or anything that identifies you.
 Change it later in factory.yaml (telemetry: false), or with FOGON_TELEMETRY=0 or DO_NOT_TRACK=1.
 Share usage data? [Y/n] ";
-
-/// The roles of the default brigade; agents are named after them.
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
 
 /// What `fogon init` was told or asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +64,7 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
             kind: Some("host".to_owned()),
             machine: answers.machine.clone(),
         }],
-        agents: ROLES.iter().map(|role| agent(role)).collect(),
+        agents: Role::ALL.iter().map(|role| agent(role.id())).collect(),
         projects: answers
             .projects
             .iter()
@@ -76,7 +74,7 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
                     url: url.clone(),
                     home: Some(true),
                 }],
-                team: ROLES.iter().map(|role| (*role).to_owned()).collect(),
+                team: Role::ALL.iter().map(|role| role.id().to_owned()).collect(),
             })
             .collect(),
         memory_repo: answers.memory_repo.clone(),
@@ -259,7 +257,8 @@ mod tests {
         let draft = default_draft(&answers());
         assert_eq!(draft.orchestrator.token, None);
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
-        assert_eq!(factory.agents().len(), 5);
+        assert_eq!(factory.agents().len(), 6);
+        assert_eq!(factory.agents()[5].role, Role::Qa);
         assert_eq!(factory.projects().len(), 1);
         assert_eq!(factory.telemetry(), Some(false));
     }

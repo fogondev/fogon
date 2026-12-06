@@ -90,7 +90,7 @@ fn ac8_agents_are_created_updated_and_archived() {
     assert_eq!(created["custom_env"], json!({}));
     assert_eq!(
         get(fx.addr, "/api/agents").body.as_array().unwrap().len(),
-        6
+        7
     );
 
     let (status, updated) = fx.send("PUT", AGENT, &json!({"instructions": "new text"}));
@@ -105,7 +105,7 @@ fn ac8_agents_are_created_updated_and_archived() {
     assert_eq!(archived["archived_at"], "2026-01-01T00:00:00Z");
     assert_eq!(
         get(fx.addr, "/api/agents").body.as_array().unwrap().len(),
-        5
+        6
     );
     let (status, _) = fx.send("POST", &format!("{AGENT}/archive"), &json!({}));
     assert_eq!(status, 200, "archiving twice is fine");
@@ -342,7 +342,8 @@ fn the_registry_is_trimmed_deduplicated_and_keeps_entries_as_received() {
 #[test]
 fn statuses_are_appended() {
     let fx = Fixture::new();
-    let status = json!({"key": "qa", "name": "QA", "category": "started", "color": "#123abc"});
+    let status =
+        json!({"key": "review", "name": "Review", "category": "started", "color": "#123abc"});
     let (code, created) = fx.send("POST", "/api/issue-statuses", &status);
     assert_eq!((code, &created), (201, &status));
     let listed = get(fx.addr, "/api/issue-statuses").body;
@@ -491,11 +492,11 @@ fn ac12_the_same_requests_give_the_same_ids_and_state() {
     let (first, second) = (run(), run());
     assert_eq!(first, second);
     assert_eq!(
-        first["agents"][5]["id"],
+        first["agents"][6]["id"],
         "00000000-0000-4000-8000-0000000f0000"
     );
     assert_eq!(
-        first["agents"][6]["id"],
+        first["agents"][7]["id"],
         "00000000-0000-4000-8000-0000000f0001"
     );
 }

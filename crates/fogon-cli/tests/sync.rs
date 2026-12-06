@@ -23,7 +23,14 @@ const TOKEN: &str = "mul_s3cr3t_t0k3n";
 const WORKSPACE: &str = "fogondev";
 const RUNTIME: &str = "00000000-0000-4000-8000-0000000000a1";
 const DAEMON: &str = "00000000-0000-4000-8000-0000000000d1";
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
+const ROLES: [&str; 6] = [
+    "chief-of-staff",
+    "architect",
+    "developer",
+    "devops",
+    "ciso",
+    "qa",
+];
 
 fn uuid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
@@ -238,6 +245,57 @@ fn the_plan_names_the_destination_changes_nothing_and_ends_with_a_fingerprint() 
     );
 }
 
+/// AC17: a team without a `qa` agent is a blocker with the D53 hint, and nothing is applied for
+/// that workflow; with one, the plan has the `QA` status, the agent and the workflow.
+#[test]
+fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
+    let world = World::new();
+    let without = World::config(true, true)
+        .replace(
+            "  - name: qa\n    role: qa\n    provider: claude-code\n    runtime: local\n",
+            "",
+        )
+        .replace("      - qa\n", "");
+    world.write_config(&without);
+    let (blocked, _) = world.plan();
+    let output = format!("{}{}", blocked.stdout, blocked.stderr);
+    assert!(
+        output.contains(
+            "project fogon: the workflow needs exactly one qa in the team (found 0); add an agent with role: qa to agents and to this project's team (D53)"
+        ),
+        "{output}"
+    );
+    assert!(!output.contains("+ create workflow"), "{output}");
+    assert_eq!(world.writes(), Vec::<String>::new());
+
+    world.write_config(&World::config(true, true));
+    let (plan, fingerprint) = world.plan();
+    assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
+    assert!(
+        plan.stdout
+            .contains("+ create qa                             missing from the workspace catalog"),
+        "{}",
+        plan.stdout
+    );
+    assert!(
+        plan.stdout
+            .contains("+ create qa                             new in factory.yaml"),
+        "{}",
+        plan.stdout
+    );
+    assert!(plan.stdout.contains("+ create fogon"), "{}", plan.stdout);
+    let run = world.apply(&fingerprint, false);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let (again, _) = world.plan();
+    assert!(
+        again
+            .stdout
+            .contains("No changes. Multica matches factory.yaml."),
+        "{}",
+        again.stdout
+    );
+}
+
 #[test]
 fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     let world = World::new();
@@ -252,8 +310,14 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     assert!(run.stdout.contains("(succeeded)"), "{}", run.stdout);
 
     let state = world.multica_state();
-    assert_eq!(list(&state, "agents").len(), 5);
+    assert_eq!(list(&state, "agents").len(), 6);
     assert_eq!(list(&state, "workflows").len(), 1);
+    // AC17: the `qa` status is created with the name `QA`, not the derived `Qa`.
+    let qa_status = list(&state, "statuses")
+        .iter()
+        .find(|status| status["key"] == "qa")
+        .expect("sync created the qa status");
+    assert_eq!(qa_status["name"], "QA");
     assert_eq!(list(&state, "projects").len(), 1);
     assert_eq!(state["workspace"]["repos"].as_array().unwrap().len(), 3);
     assert_eq!(state["agents"][0]["visibility"], "workspace");
@@ -388,6 +452,7 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
             "design_review",
             "in_dev",
             "integration",
+            "qa",
             "security_review",
             "ready_for_human",
         ] {
