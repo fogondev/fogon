@@ -1,4 +1,5 @@
-//! Parity with `tools/roles/test_guard.py`: the same cases, the same decisions and reasons
+//! Parity with the retired Python guard's test suite (`tools/roles/test_guard.py`, removed in
+//! FOGO-29): the same cases, the same decisions and reasons
 //! (AC 1), plus `role_policy` over the embedded pack (AC 2) and `git config` (AC 5).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
