@@ -1,0 +1,97 @@
+# FOGO-79 security review (CISO)
+
+PR: https://github.com/fogondev/fogon/pull/51. Head `f1d2c88`; the code is commit `20dc61f`.
+Threat model: `.fogon/reviews/FOGO-79-design.md`, rounds 1 and 2.
+Result: **rejected**. Two blocking findings.
+
+## Scanners (CI, head `f1d2c88`)
+
+| Scanner | Run | Outcome |
+| --- | --- | --- |
+| gitleaks | 47686270218 (job 146198370630) | pass |
+| semgrep `p/default` | 47686270218 (job 146198370359) | pass |
+| trivy | 47686270218 (job 146198370100) | pass |
+
+The quality workflow, run 47686270162, also passes: architecture, coverage, deny, lint and test. No high or critical
+scanner result.
+
+## Manual review
+
+These match the spec and look correct:
+- `multica.rs`: overrides, `--allow-external-file`, the path read up to the first flag, entries re-checked against the
+  catalog, and a missing key fails closed.
+- The L1 launchers.
+- `gh` G1–G4.
+- `git` T2–T4.
+- W1 (case-folded `.git` component).
+- E1 in `settings.json`.
+- The pack's validation of the `multica` key.
+
+The five `ROLE.md` lists match the spec table. Tests cover criteria 1–10.
+
+## Findings
+
+### B1 (blocking): abbreviated long options bypass T1 (git) and H1 (`sort`)
+
+- **Where:** `crates/fogon-claude-code/src/guard/arguments.rs:121` (`GIT_COMMAND_OPTIONS`, matched with
+  `starts_with`) and `:29` (`helper`).
+- **Issue:** git's option parser accepts any unambiguous abbreviation of a long option. Verified on the agents'
+  machine (git 2.50.1), with a harmless command:
+
+  ```text
+  git ls-remote --upload-pa=false .
+  ```
+
+  git ran `false` as the upload-pack ("Could not read from remote repository"). For comparison,
+  `git ls-remote --bogus-opt .` fails with "unknown option". So all of these pass the guard and run the command:
+  - `git rebase --exe 'multica agent update x' HEAD~1`
+  - `git fetch --upload-p='multica agent update x' .`
+  - `git ls-remote --upload='...' .`
+  - `git clone --upload-pa=...`
+  - `git grep --open-files=...`
+  - `git init --templ=./t d`
+
+  macOS `sort` (2.3-Apple) also accepts `--compress-prog=<cmd>`, and `-S` with a small buffer forces it to run.
+  This is exactly the vector class the issue exists to close, for every role.
+- **Fix expected:**
+  - Match a long option by abbreviation. Block any word `--<name>[=...]` where `<name>` is a prefix of a dangerous
+    option name (`exec`, `upload-pack`, `receive-pack`, `extcmd`, `open-files-in-pager`, `template`,
+    `compress-program`). Do the same for `rg --pre`; ripgrep does not abbreviate, but the check costs nothing.
+  - Add the abbreviated forms above to criterion 5b's tests.
+  - Leave the global `--git-dir`, `--work-tree` and `--exec-path` as they are: git.c does not abbreviate global
+    options, and the current prefix checks are already stricter.
+
+### B2 (blocking): `issue pull-requests` is not a leaf, so every role gets `link` and `unlink`
+
+- **Where:** `crates/fogon-core/src/factory/domain/permissions.rs:84` (`GRANTABLE_MULTICA`) and the common list in the
+  five `ROLE.md` headers.
+- **Issue:** `multica issue pull-requests --help` (0.11.1) lists the subcommands `link` and `unlink`. The spec
+  requires every catalog path to be a leaf ("checked by the Developer against `multica <path> --help`"). That
+  invariant is what makes "a word after the path is an argument" safe. The spec granted this path to every role as
+  read-only, but `multica issue pull-requests X unlink <pr>` is now allowed for every role. A role could unlink the
+  PR that a merge or wakeup flow relies on, or link a foreign PR to an issue. The PR also says the leaf check was not
+  done.
+- **What I checked:** I ran `--help` on the other 23 catalog paths; none has subcommands.
+- **Fix expected:**
+  - Make `issue pull-requests` a read-only grant. The simplest way: the guard refuses `link` or `unlink` as the word
+    after `issue pull-requests`, with a test. Alternatively, drop the path from the catalog and from the common list.
+  - Add the CLI version (0.11.1) to the catalog's doc comment, as the spec requires.
+
+### N1 (non-blocking): the rollout pre-check should also list `gh alias` and `gh extension`
+
+A `gh alias` or extension planted before the fix survives it, the same way a `gh config` value does. Add
+`gh alias list` and `gh extension list` (both must be empty or expected) to criterion 11's pre-check.
+
+### N2 (non-blocking): criterion 11 is still pending
+
+As agreed at design review (F6), approval also needs the per-role refusals from the installed guard, the
+`git config --get safe.bareRepository` result and the `gh config list` pre-check in the PR description. This is not
+the reason for this rejection, but it is still required at the next round.
+
+### N3 (non-blocking, carried): follow-ups
+
+The Chief of Staff should file:
+- a narrower Multica token;
+- F4: workflow moves and rejection counters;
+- F5: pinning `repo checkout`;
+- write-through-argument options.
