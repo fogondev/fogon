@@ -142,7 +142,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         orchestrator: OrchestratorDraft {
             kind: "multica".into(),
             url: "https://multica.example.com".into(),
-            token: "${MULTICA_API_TOKEN}".into(),
+            token: Some("${MULTICA_API_TOKEN}".into()),
             workspace: "fogon-dev".into(),
         },
         providers: vec!["claude-code".into()],

@@ -109,23 +109,6 @@ fn show(millis: i64) -> String {
     format_rfc3339(millis).unwrap_or_else(|| millis.to_string())
 }
 
-/// The environment of `--no-collect`: a report from the state needs no token, so a missing
-/// variable with TOKEN in its name gets a placeholder that is never sent anywhere.
-struct WithoutToken<'a>(&'a dyn Environment);
-
-impl Environment for WithoutToken<'_> {
-    fn var(&self, name: &str) -> Option<String> {
-        self.0
-            .var(name)
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                name.to_ascii_uppercase()
-                    .contains("TOKEN")
-                    .then(|| "not-used".to_owned())
-            })
-    }
-}
-
 /// `fogon stats`: validates the period before reading anything, then collects (unless
 /// `--no-collect`) and reports. Exit code 0 when printed, 1 on a collection or state failure,
 /// 2 on a usage error.
@@ -142,14 +125,17 @@ pub(crate) fn command(
             return ExitCode::from(2);
         }
     };
-    let offline = WithoutToken(setup.env);
+    let offline = config::WithoutToken(setup.env);
     let env: &dyn Environment = if args.no_collect { &offline } else { setup.env };
     let Some(factory) = config::load(err, setup.config, env) else {
         return ExitCode::from(2);
     };
-    let Some(orchestrator) = config::connect(err, setup.config, &factory) else {
+    // A report from the state alone never reads the keychain.
+    let store = (!args.no_collect).then_some(setup.store);
+    let Some(connection) = config::connect(err, setup.config, &factory, store) else {
         return ExitCode::from(2);
     };
+    let orchestrator = connection.orchestrator;
     let destination = orchestrator.destination();
     let scope = match sync_scope(&destination, factory.orchestrator().workspace()) {
         Ok(scope) => scope,

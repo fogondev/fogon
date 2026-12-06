@@ -119,7 +119,7 @@ fn a_healthy_multica_prints_the_destination_then_its_version() {
     assert_eq!(
         run.stdout,
         format!(
-            "orchestrator: {} (from {})\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
+            "orchestrator: {} (from {})\ncredentials: token from environment variable MULTICA_API_TOKEN\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
             host_port(multica.url()),
             workspace.file().display()
         )
@@ -227,12 +227,19 @@ fn an_unexpected_answer_fails_without_echoing_the_body() {
 fn with_environment_variables_but_no_file_there_is_no_fallback() {
     let server = Server::healthy("fogondev", "{}");
     let empty = tempfile::tempdir().unwrap();
-    let run = fogon_in(empty.path(), &["doctor"], &credentials(&server.url));
+    let home = tempfile::tempdir().unwrap();
+    let home_text = home.path().to_str().unwrap();
+    let mut env = credentials(&server.url).to_vec();
+    env.push(("HOME", home_text));
+    let run = fogon_in(empty.path(), &["doctor"], &env);
     assert_eq!(run.code, Some(1));
     assert_eq!(run.stdout, "");
+    // The error names both places the file was looked for.
     assert_eq!(
         run.stderr,
-        "error: factory.yaml not found (pass --config <path>, or copy factory.example.yaml)\n"
+        format!(
+            "error: factory.yaml not found, nor {home_text}/.fogon/factory.yaml (pass --config <path>, or copy factory.example.yaml)\n"
+        )
     );
     assert!(server.requests().is_empty());
 }

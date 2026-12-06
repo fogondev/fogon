@@ -63,7 +63,7 @@ struct OrchestratorDto {
     #[serde(rename = "type")]
     kind: String,
     url: String,
-    token: String,
+    token: Option<String>,
     workspace: String,
 }
 

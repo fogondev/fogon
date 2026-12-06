@@ -8,8 +8,10 @@ mod doctor_host;
 mod eval;
 mod guard;
 mod init_project;
+mod login;
 mod permissions;
 mod stats;
+mod store;
 mod sync;
 
 use std::io::Write;
@@ -17,20 +19,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use fogon_core::factory::application::{AdoptTarget, Environment, ForgetTarget};
+use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment, ForgetTarget};
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
 #[command(name = "fogon", version, about)]
 struct Cli {
-    /// Path to the factory configuration file.
-    #[arg(
-        long,
-        global = true,
-        value_name = "PATH",
-        default_value = "factory.yaml"
-    )]
-    config: PathBuf,
+    /// Path to the factory configuration file (default: `./factory.yaml`, else
+    /// `~/.fogon/factory.yaml`).
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
 
     /// Path to the state database (default: `$FOGON_STATE_PATH`, then `~/.fogon/state.db`).
     #[arg(long, global = true, value_name = "PATH")]
@@ -63,6 +61,19 @@ enum Command {
         /// `$HOME/.fogon`).
         #[arg(long, value_name = "PATH", requires = "host")]
         dir: Option<PathBuf>,
+    },
+    /// Check a Multica token and keep it in the system keychain.
+    ///
+    /// The token is read from a prompt without echo, or from one line of stdin with
+    /// `--token-stdin`; it is never an argument. The URL and workspace come from the options, else
+    /// from `factory.yaml`, else from a prompt. Exit code 0 when stored, 1 when Multica or the
+    /// keychain refused, 2 on a usage error.
+    Login(login::LoginArgs),
+    /// Remove the stored Multica token from the system keychain. Never contacts Multica.
+    Logout {
+        /// Base URL of Multica (default: `orchestrator.url` of `factory.yaml`).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
     },
     /// Brigade evals (D48): cases graded by the effects of a role's turn. These commands spend no
     /// tokens.
@@ -204,12 +215,18 @@ impl Environment for ProcessEnvironment {
     }
 }
 
-/// What the commands that talk to Multica need: the files and the process environment.
-fn setup(config: &std::path::Path, state: Option<PathBuf>) -> sync::Setup<'_> {
+/// What the commands that talk to Multica need: the files, the process environment and the
+/// keychain.
+fn setup<'a>(
+    config: &'a std::path::Path,
+    state: Option<PathBuf>,
+    store: &'a dyn CredentialStore,
+) -> sync::Setup<'a> {
     sync::Setup {
         config,
         state,
         env: &ProcessEnvironment,
+        store,
     }
 }
 
@@ -243,27 +260,28 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let config = config::locate(cli.config, home_dir.as_deref());
+    let keychain = store::open();
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
             let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
-            let setup = setup(&cli.config, cli.state);
+            let setup = setup(&config, cli.state, &*keychain);
             return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
         Some(Command::Init(InitCommand::Project(args))) => {
             return init_project::run(&mut out, &mut err, &args);
         }
-        Some(Command::Guard { policy }) => {
-            let home = std::env::var("HOME").ok();
-            return guard::run(
-                &mut err,
-                &mut std::io::stdin().lock(),
-                policy.as_deref(),
-                home.as_deref(),
-            );
+        Some(Command::Login(args)) => {
+            return login::run_login((&mut out, &mut err), &config, &*keychain, args);
         }
+        Some(Command::Logout { url }) => {
+            return login::run_logout((&mut out, &mut err), &config, &*keychain, url);
+        }
+        Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
         Some(Command::Permissions(command)) => {
-            return permissions_command(&mut out, &mut err, command, &cli.config);
+            return permissions_command(&mut out, &mut err, command, &config);
         }
         None => return ExitCode::SUCCESS,
         Some(Command::Stats {
@@ -280,7 +298,8 @@ fn main() -> ExitCode {
                 json,
                 no_collect,
             };
-            return stats::command(&mut out, &mut err, setup(&cli.config, cli.state), &args);
+            let setup = setup(&config, cli.state, &*keychain);
+            return stats::command(&mut out, &mut err, setup, &args);
         }
         Some(Command::Sync {
             apply: None,
@@ -302,12 +321,21 @@ fn main() -> ExitCode {
         }
     };
     match action {
-        Ok(action) => sync::run(&mut out, &mut err, setup(&cli.config, cli.state), action),
+        Ok(action) => {
+            let setup = setup(&config, cli.state, &*keychain);
+            sync::run(&mut out, &mut err, setup, action)
+        }
         Err(error) => {
             say(&mut err, &format!("error: {error}"));
             ExitCode::FAILURE
         }
     }
+}
+
+/// The `PreToolUse` hook, reading the tool call from standard input.
+fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitCode {
+    let home = std::env::var("HOME").ok();
+    guard::run(err, &mut std::io::stdin().lock(), policy, home.as_deref())
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.

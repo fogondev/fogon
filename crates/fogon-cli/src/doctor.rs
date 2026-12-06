@@ -25,6 +25,7 @@ pub(crate) fn run(
         config: path,
         state,
         env,
+        store,
     } = setup;
     let Some(factory) = config::load(err, path, env) else {
         return ExitCode::FAILURE;
@@ -41,9 +42,10 @@ pub(crate) fn run(
             }
         }
     };
-    let Some(orchestrator) = config::connect(err, path, &factory) else {
+    let Some(connection) = config::connect(err, path, &factory, Some(store)) else {
         return ExitCode::FAILURE;
     };
+    let orchestrator = connection.orchestrator;
     // The file chooses where the token goes: show the destination before any request.
     say(
         out,
@@ -53,6 +55,9 @@ pub(crate) fn run(
             path.display()
         ),
     );
+    if let Some(origin) = &connection.origin {
+        say(out, &format!("credentials: {}", origin.describe()));
+    }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
