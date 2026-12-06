@@ -31,6 +31,13 @@ pub(crate) struct Sent {
     operation: String,
 }
 
+impl Sent {
+    /// A response header as text; `None` when it is absent or not text.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.response.headers().get(name)?.to_str().ok()
+    }
+}
+
 const WORKSPACES: &str = "/api/workspaces";
 const WORKSPACE: &str = "/api/workspaces/{id}";
 const STATUSES: &str = "/api/issue-statuses";

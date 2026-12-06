@@ -333,3 +333,162 @@ async fn a_response_over_8_mib_is_refused() {
         .expect_err("too large");
     assert!(error.to_string().contains("8 MiB"), "{error}");
 }
+
+fn entry(id: &str, action: &str, at: &str, from: &str, to: &str) -> String {
+    format!(
+        "{{\"id\":\"{id}\",\"type\":\"activity\",\"action\":\"{action}\",\"created_at\":\"{at}\",\
+         \"actor_type\":\"agent\",\"actor_id\":\"{MARKER}\",\
+         \"details\":{{\"from\":\"{from}\",\"to\":\"{to}\",\"handoff_note\":\"{MARKER}\"}}}}"
+    )
+}
+
+fn timeline(truncated: Option<&'static str>, body: String) -> impl Fn(&support::Recorded) -> Reply {
+    move |request| {
+        assert_eq!(request.path, format!("/api/issues/{ISSUE_1}/timeline"));
+        let mut reply = Reply::json(200, &body);
+        if let Some(value) = truncated {
+            reply
+                .headers
+                .push(("X-Timeline-Truncated".into(), value.into()));
+        }
+        reply
+    }
+}
+
+#[tokio::test]
+async fn ac23_ac28_only_status_changes_are_read_and_the_header_says_if_the_log_was_cut() {
+    let body = format!(
+        "[{},{},{},{{\"id\":\"c1\",\"type\":\"comment\",\"content\":\"{MARKER}\",\"created_at\":\"2026-12-06T10:00:00Z\"}}]",
+        entry(
+            "a1",
+            "status_changed",
+            "2026-12-06T10:00:00Z",
+            "todo",
+            "spec_ready"
+        ),
+        entry(
+            "a2",
+            "priority_changed",
+            "2026-12-06T10:00:01Z",
+            "low",
+            "high"
+        ),
+        entry(
+            "a3",
+            "status_changed",
+            "2026-12-06T10:00:02.250Z",
+            "spec_ready",
+            "in_dev"
+        ),
+    );
+    let server = Server::start(timeline(None, body.clone()));
+    let read = adapter(&server.url)
+        .status_changes(&id(ISSUE_1))
+        .await
+        .expect("timeline");
+    assert!(!read.truncated && read.skipped.is_empty());
+    let moves: Vec<_> = read
+        .changes
+        .iter()
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.at.0 % 100_000,
+                c.from.as_str(),
+                c.to.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            ("a1", 0, "todo", "spec_ready"),
+            ("a3", 2_250, "spec_ready", "in_dev")
+        ]
+    );
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "no query and no workspace lookup"
+    );
+    assert_eq!(
+        server.requests()[0].header("x-workspace-slug"),
+        Some(WORKSPACE)
+    );
+    for (header, cut) in [
+        ("activity", true),
+        ("activity,comment", true),
+        ("comment, activity", true),
+        ("comment", false),
+        ("", false),
+    ] {
+        let server = Server::start(timeline(Some(header), body.clone()));
+        let read = adapter(&server.url)
+            .status_changes(&id(ISSUE_1))
+            .await
+            .expect("timeline");
+        assert_eq!(read.truncated, cut, "{header:?}");
+    }
+}
+
+#[tokio::test]
+async fn invalid_activities_are_skipped_with_their_id_and_private_text_is_never_kept() {
+    let body = format!(
+        "[{},{},{},{{\"id\":\"a4\",\"type\":\"activity\",\"action\":\"status_changed\",\"created_at\":\"x\"}}]",
+        entry("a1", "status_changed", "not a time", "todo", "spec_ready"),
+        entry(
+            "a2",
+            "status_changed",
+            "2026-12-06T10:00:00Z",
+            "to do",
+            "spec_ready"
+        ),
+        entry(
+            "a3",
+            "status_changed",
+            "2026-12-06T10:00:00Z",
+            "todo",
+            "spec_ready"
+        ),
+    );
+    let server = Server::start(timeline(None, body));
+    let read = adapter(&server.url)
+        .status_changes(&id(ISSUE_1))
+        .await
+        .expect("timeline");
+    assert_eq!(read.changes.len(), 1);
+    assert_eq!(read.skipped.len(), 3);
+    for id in ["a1", "a2", "a4"] {
+        assert!(read.skipped.iter().any(|w| w.contains(id)), "{id}");
+    }
+    assert!(!format!("{read:?}").contains(MARKER));
+}
+
+#[tokio::test]
+async fn the_timeline_maps_401_404_bad_ids_and_oversized_bodies() {
+    let server = Server::start(|_| Reply::status(401));
+    assert_eq!(
+        adapter(&server.url).status_changes(&id(ISSUE_1)).await,
+        Err(OrchestratorError::Unauthorized)
+    );
+    let server = Server::start(|_| Reply::status(404));
+    assert_eq!(
+        adapter(&server.url).status_changes(&id(ISSUE_1)).await,
+        Err(OrchestratorError::NotFound)
+    );
+    let server = Server::start(|_| Reply::status(500));
+    assert!(
+        adapter(&server.url)
+            .status_changes(&id("../x"))
+            .await
+            .is_err()
+    );
+    assert!(server.requests().is_empty());
+    let server =
+        Server::start(|_| Reply::json(200, &format!("[\"{}\"]", "x".repeat(9 * 1024 * 1024))));
+    let error = adapter(&server.url)
+        .status_changes(&id(ISSUE_1))
+        .await
+        .expect_err("big");
+    assert!(error.to_string().contains("8 MiB"), "{error}");
+}

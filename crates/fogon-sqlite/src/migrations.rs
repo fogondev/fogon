@@ -9,14 +9,15 @@ use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
 use sea_query::{
     ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
-    Query, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table, TableCreateStatement,
+    Query, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table, TableAlterStatement,
+    TableCreateStatement,
 };
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, MetricIssues, MetricRuns, MetricUsage, ProjectMembers, Projects, RegistryRepos,
-    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    Agents, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects,
+    RegistryRepos, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -25,6 +26,8 @@ pub(crate) enum SchemaStatement {
     Table(Box<TableCreateStatement>),
     /// `CREATE INDEX`.
     Index(Box<IndexCreateStatement>),
+    /// `ALTER TABLE` that adds a column.
+    Alter(Box<TableAlterStatement>),
 }
 
 /// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
@@ -43,6 +46,7 @@ impl SchemaStatement {
         match self {
             Self::Table(statement) => statement.to_string(builder),
             Self::Index(statement) => statement.to_string(builder),
+            Self::Alter(statement) => statement.to_string(builder),
         }
     }
 }
@@ -58,6 +62,7 @@ impl SchemaStatement {
                 .get_index_spec()
                 .get_name()
                 .map(ToString::to_string),
+            Self::Alter(_) => None,
         }
     }
 }
@@ -142,7 +147,61 @@ pub(crate) fn schema_migrations_statements() -> Vec<SchemaStatement> {
 
 /// The migrations this build knows, in order, with versions 1, 2, 3 … and no gaps.
 pub(crate) fn migrations() -> Vec<Migration> {
-    vec![create_state_tables(), add_sync_tables(), add_usage_tables()]
+    vec![
+        create_state_tables(),
+        add_sync_tables(),
+        add_usage_tables(),
+        add_status_change_tables(),
+    ]
+}
+
+/// Migration 4: the status changes of the factory's issues, and whether an issue's timeline was
+/// cut by the orchestrator (FOGO-41 part D).
+fn add_status_change_tables() -> Migration {
+    Migration {
+        version: 4,
+        name: "add_status_change_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(MetricStatusChanges::Table)
+                    .col(text_col(MetricStatusChanges::Id).primary_key())
+                    .col(text_col(MetricStatusChanges::Scope))
+                    .col(text_col(MetricStatusChanges::RemoteId))
+                    .col(text_col(MetricStatusChanges::RemoteIssueId))
+                    .col(text_col(MetricStatusChanges::FromStatus))
+                    .col(text_col(MetricStatusChanges::ToStatus))
+                    .col(big_col(MetricStatusChanges::ChangedAt))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_metric_status_changes_scope_remote",
+                MetricStatusChanges::Table,
+                MetricStatusChanges::Scope,
+                MetricStatusChanges::RemoteId,
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_metric_status_changes_issue_time")
+                    .table(MetricStatusChanges::Table)
+                    .col(MetricStatusChanges::Scope)
+                    .col(MetricStatusChanges::RemoteIssueId)
+                    .col(MetricStatusChanges::ChangedAt)
+                    .take(),
+            ),
+            SchemaStatement::Alter(Box::new(
+                Table::alter()
+                    .table(MetricIssues::Table)
+                    .add_column(
+                        ColumnDef::new(MetricIssues::TimelineTruncated)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .take(),
+            )),
+        ],
+    }
 }
 
 fn null_big_col(name: impl sea_query::IntoIden) -> ColumnDef {

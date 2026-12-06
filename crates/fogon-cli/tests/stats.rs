@@ -37,6 +37,8 @@ struct Sim {
     updated_at: String,
     unauthorized: bool,
     model: String,
+    /// Whether the timeline of the second issue comes with `X-Timeline-Truncated: activity`.
+    truncated: bool,
 }
 
 impl Sim {
@@ -96,9 +98,52 @@ impl Sim {
                     9000
                 ),
             ])),
+            p if p.ends_with("/timeline") => self.timeline(p),
             _ => Reply::status(404),
         }
     }
+
+    /// The activity log of each issue: issue 1 was rejected once at `design_review`; issue 2
+    /// waited for the human and is done.
+    fn timeline(&self, path: &str) -> Reply {
+        let (log, cut) = if path.contains(ISSUE_1) {
+            let at = |t: &str| format!("2026-12-0{t}:00Z");
+            (
+                json!([
+                    change("a0000001", &at("2T08:00"), "todo", "spec_ready"),
+                    change("a0000002", &at("2T12:00"), "spec_ready", "design_review"),
+                    change("a0000003", &at("2T14:00"), "design_review", "spec_ready"),
+                    change("a0000004", &at("3T09:00"), "spec_ready", "design_review"),
+                    {"id": "c0000001", "type": "comment", "content": MARKER,
+                     "created_at": "2026-12-03T09:30:00Z"},
+                    change("a0000005", &at("3T11:00"), "design_review", "in_dev"),
+                ]),
+                false,
+            )
+        } else {
+            let (from, to) = ("security_review", "ready_for_human");
+            (
+                json!([
+                    change("b0000001", "2026-12-04T08:00:00Z", from, to),
+                    change("b0000002", "2026-12-04T12:00:00Z", to, "done"),
+                ]),
+                self.truncated,
+            )
+        };
+        let mut reply = Reply::json(200, &log.to_string());
+        if cut {
+            reply
+                .headers
+                .push(("X-Timeline-Truncated".into(), "activity".into()));
+        }
+        reply
+    }
+}
+
+fn change(id: &str, at: &str, from: &str, to: &str) -> Value {
+    json!({"id": id, "type": "activity", "action": "status_changed", "created_at": at,
+           "actor_type": "agent", "actor_id": MARKER,
+           "details": {"from": from, "to": to, "handoff_note": MARKER}})
 }
 
 struct World {
@@ -119,6 +164,7 @@ impl World {
             updated_at: "2026-12-05T10:00:00Z".into(),
             unauthorized: false,
             model: "claude-sonnet-5-5".into(),
+            truncated: false,
         }));
         let shared = Arc::clone(&sim);
         let server = Server::start(move |request| shared.lock().unwrap().handle(request));
@@ -262,7 +308,7 @@ fn ac1_ac12_collection_prints_the_summary_and_the_grand_total_of_the_period() {
     let lines: Vec<&str> = run.stdout.lines().collect();
     assert_eq!(
         lines[0],
-        "Period: 2026-12-01T00:00:00Z .. 2026-12-31T00:00:00Z  (collected: 2 issues, 2 fetched, 4 new runs, 0 updated)"
+        "Period: 2026-12-01T00:00:00Z .. 2026-12-31T00:00:00Z  (collected: 2 issues, 2 fetched, 4 new runs, 0 updated, 7 new status changes)"
     );
     // Three runs are in December (the fourth ran in November): 100 + 200 + 300 input tokens.
     let total = lines.iter().find(|l| l.starts_with("Total:")).unwrap();
@@ -341,7 +387,7 @@ fn ac14_json_is_one_object_and_nothing_else_on_stdout() {
     assert_eq!(
         value["collection"],
         json!({"issues_seen": 2, "issues_fetched": 2, "runs_added": 4,
-               "runs_updated": 0, "skipped": false})
+               "runs_updated": 0, "status_changes_added": 7, "skipped": false})
     );
     assert_eq!(
         value["total"],
@@ -414,9 +460,9 @@ fn ac4_ac6_a_second_collection_fetches_nothing_and_full_fetches_everything() {
     assert_eq!(world.run_requests(), 2);
     let again = world.stats(&PERIOD);
     assert!(
-        again
-            .stdout
-            .contains("(collected: 2 issues, 0 fetched, 0 new runs, 0 updated)"),
+        again.stdout.contains(
+            "(collected: 2 issues, 0 fetched, 0 new runs, 0 updated, 0 new status changes)"
+        ),
         "{}",
         again.stdout
     );
@@ -428,8 +474,9 @@ fn ac4_ac6_a_second_collection_fetches_nothing_and_full_fetches_everything() {
     );
     let full = world.stats(&[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--full"]);
     assert!(
-        full.stdout
-            .contains("(collected: 2 issues, 2 fetched, 0 new runs, 0 updated)"),
+        full.stdout.contains(
+            "(collected: 2 issues, 2 fetched, 0 new runs, 0 updated, 0 new status changes)"
+        ),
         "{}",
         full.stdout
     );
@@ -642,4 +689,117 @@ fn ac21_a_bad_billing_or_price_is_a_configuration_error_with_the_field_path() {
         assert_eq!(run.code, Some(2), "{}", run.stderr);
         assert!(run.stderr.contains(path), "{path}: {}", run.stderr);
     }
+}
+
+fn stage_of(value: &Value, name: &str) -> Value {
+    value["by_stage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["stage"] == name)
+        .expect("the stage is in by_stage")
+        .clone()
+}
+
+#[test]
+fn ac23_to_ac27_the_stage_table_rejections_and_human_wait_in_text_and_json() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&PERIOD);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let row = |name: &str| -> Vec<&str> {
+        run.stdout
+            .lines()
+            .skip_while(|l| !l.starts_with("By stage"))
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("{name} in {}", run.stdout))
+            .split_whitespace()
+            .collect()
+    };
+    // stage, time, issues, median, open, rejected, runs, tokens
+    assert_eq!(
+        row("design_review"),
+        [
+            "design_review",
+            "4h",
+            "0m",
+            "1",
+            "2h",
+            "0m",
+            "0",
+            "1",
+            "1",
+            "209"
+        ]
+    );
+    assert_eq!(row("spec_ready")[1..3], ["23h", "0m"]);
+    assert!(run.stdout.contains(
+        "Human wait (ready_for_human): 1 issues, 4h 0m in total, median 4h 0m, 0 still waiting"
+    ));
+    // `done` is final: nothing is measured there.
+    assert!(!run.stdout.lines().any(|l| l.starts_with("done")));
+
+    let json = world.stats(&[
+        PERIOD[0],
+        PERIOD[1],
+        PERIOD[2],
+        PERIOD[3],
+        "--no-collect",
+        "--json",
+    ]);
+    let value: Value = serde_json::from_str(&json.stdout).expect("JSON");
+    let review = stage_of(&value, "design_review");
+    assert_eq!(
+        (
+            review["seconds"].clone(),
+            review["rejections"].clone(),
+            review["runs"].clone()
+        ),
+        (json!(14_400), json!(1), json!(1))
+    );
+    assert_eq!(stage_of(&value, "spec_ready")["rejections"], Value::Null);
+    assert_eq!(stage_of(&value, "ready_for_human")["input_tokens"], 300);
+    assert_eq!(
+        value["human_wait"],
+        json!({"stage": "ready_for_human", "seconds": 14_400, "issues": 1,
+               "median_seconds": 14_400, "open": 0})
+    );
+    assert_eq!(value["incomplete_timelines"], json!([]));
+}
+
+#[test]
+fn ac28_a_cut_timeline_is_listed_as_incomplete() {
+    let world = World::new();
+    world.seed_state();
+    world.sim.lock().unwrap().truncated = true;
+    let text = world.stats(&PERIOD);
+    assert!(
+        text.stdout
+            .contains("Incomplete timelines (the orchestrator cut the activity log): FOGO-2."),
+        "{}",
+        text.stdout
+    );
+    let json = world.stats(&[
+        PERIOD[0],
+        PERIOD[1],
+        PERIOD[2],
+        PERIOD[3],
+        "--no-collect",
+        "--json",
+    ]);
+    let value: Value = serde_json::from_str(&json.stdout).expect("JSON");
+    assert_eq!(value["incomplete_timelines"], json!(["FOGO-2"]));
+}
+
+#[test]
+fn ac29_collecting_the_timeline_again_stores_each_change_once() {
+    let world = World::new();
+    world.seed_state();
+    world.stats(&PERIOD);
+    let again = world.stats(&[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--full"]);
+    assert!(
+        again.stdout.contains("0 new status changes"),
+        "{}",
+        again.stdout
+    );
 }

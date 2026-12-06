@@ -6,15 +6,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use fogon_core::factory::application::{Clock, Environment, sync_scope};
+use fogon_core::factory::application::{BrigadePack, Clock, Environment, sync_scope};
 use fogon_core::factory::domain::{StateScope, Timestamp};
 use fogon_core::metrics::application::{
-    CollectContext, CollectSummary, Group, UsageReport, collect_usage, usage_report,
+    CollectContext, CollectSummary, Group, ReportRules, Stage, UsageReport, collect_usage,
+    usage_report,
 };
-use fogon_core::metrics::domain::{Cost, CostRules, ModelId};
+use fogon_core::metrics::domain::{
+    Cost, CostRules, HUMAN_WAIT_STAGE, IssueKey, ModelId, StageRules, StageTime,
+};
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
+use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Map, Value, json};
 
 use crate::sync::{Setup, SystemClock};
@@ -234,7 +238,19 @@ async fn collect_and_report(
     };
     let since = Timestamp(period.since);
     let until = Timestamp(period.until);
-    match usage_report(&store, target.scope, since, until, target.rules).await {
+    let template = match EmbeddedBrigadePack.workflow_template() {
+        Ok(template) => template,
+        Err(error) => {
+            say(err, &format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let stages = StageRules::from_template(&template, SystemClock.now());
+    let rules = ReportRules {
+        costing: target.rules,
+        stages: &stages,
+    };
+    match usage_report(&store, target.scope, since, until, &rules).await {
         Ok(report) => {
             let text = if args.json {
                 render_json(period, summary.as_ref(), &report)
@@ -361,13 +377,101 @@ fn notes(report: &UsageReport) -> Vec<String> {
     notes
 }
 
+/// `3d 4h`, `1h 20m`, `45s`: the two biggest units of a span in milliseconds.
+fn duration(millis: u64) -> String {
+    let seconds = millis / 1000;
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3600 % 24, seconds / 60 % 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{}s", seconds % 60),
+        (0, 0, m) => format!("{m}m {}s", seconds % 60),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, h, _) => format!("{d}d {h}h"),
+    }
+}
+
+fn median_text(time: &StageTime) -> String {
+    time.median_millis.map_or_else(|| "—".to_owned(), duration)
+}
+
+/// The stage and gate table, the human wait line and the incomplete timelines.
+fn stage_section(text: &mut String, report: &UsageReport) {
+    if !report.by_stage.is_empty() {
+        let header = [
+            "stage", "time", "issues", "median", "open", "rejected", "runs", "tokens",
+        ];
+        let rows: Vec<[String; 8]> = report
+            .by_stage
+            .iter()
+            .map(|s| {
+                [
+                    clean(&s.name),
+                    duration(s.time.millis),
+                    s.time.issues.to_string(),
+                    median_text(&s.time),
+                    s.time.open.to_string(),
+                    s.rejections
+                        .map_or_else(|| "—".to_owned(), |n| n.to_string()),
+                    s.usage.runs.to_string(),
+                    s.usage.total_tokens.to_string(),
+                ]
+            })
+            .collect();
+        let widths: Vec<usize> = (0..8)
+            .map(|i| {
+                rows.iter()
+                    .map(|r| r[i].chars().count())
+                    .chain([header[i].len()])
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let line = |cells: &[&str]| {
+            let mut line = format!("{:<w$}", cells[0], w = widths[0]);
+            for (i, cell) in cells.iter().enumerate().skip(1) {
+                let _ = write!(line, "  {cell:>w$}", w = widths[i]);
+            }
+            line
+        };
+        let _ = write!(
+            text,
+            "\n\nBy stage (time from the status changes)\n{}",
+            line(&header)
+        );
+        for row in &rows {
+            let cells: Vec<&str> = row.iter().map(String::as_str).collect();
+            let _ = write!(text, "\n{}", line(&cells));
+        }
+    }
+    let wait = &report.human_wait;
+    let _ = write!(
+        text,
+        "\n\nHuman wait (ready_for_human): {} issues, {} in total, median {}, {} still waiting",
+        wait.issues,
+        duration(wait.millis),
+        median_text(wait),
+        wait.open
+    );
+    if !report.incomplete_timelines.is_empty() {
+        let keys: Vec<_> = report
+            .incomplete_timelines
+            .iter()
+            .map(|k| clean(k.as_str()))
+            .collect();
+        let _ = write!(
+            text,
+            "\nIncomplete timelines (the orchestrator cut the activity log): {}.",
+            keys.join(", ")
+        );
+    }
+}
+
 fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
     let collected = summary.map_or_else(
         || "not collected: --no-collect".to_owned(),
         |s| {
             format!(
-                "collected: {} issues, {} fetched, {} new runs, {} updated",
-                s.issues_seen, s.issues_fetched, s.runs_added, s.runs_updated
+                "collected: {} issues, {} fetched, {} new runs, {} updated, {} new status changes",
+                s.issues_seen, s.issues_fetched, s.runs_added, s.runs_updated, s.changes_added
             )
         },
     );
@@ -378,6 +482,7 @@ fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &Usage
     );
     if report.total.runs == 0 {
         text.push_str("\nNo runs in this period.");
+        stage_section(&mut text, report);
         return text;
     }
     let roles: Vec<_> = report.by_role.iter().map(|g| row(&g.key, g)).collect();
@@ -399,6 +504,7 @@ fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &Usage
         text.push_str("\n\n");
         text.push_str(&table(title, &rows));
     }
+    stage_section(&mut text, report);
     let total = report.total.tokens;
     let _ = write!(
         text,
@@ -443,12 +549,12 @@ fn render_json(period: &Period, summary: Option<&CollectSummary>, report: &Usage
     let collection = summary.map_or_else(
         || {
             json!({"issues_seen": 0, "issues_fetched": 0, "runs_added": 0,
-                   "runs_updated": 0, "skipped": true})
+                   "runs_updated": 0, "status_changes_added": 0, "skipped": true})
         },
         |s| {
             json!({"issues_seen": s.issues_seen, "issues_fetched": s.issues_fetched,
                    "runs_added": s.runs_added, "runs_updated": s.runs_updated,
-                   "skipped": false})
+                   "status_changes_added": s.changes_added, "skipped": false})
         },
     );
     let total = report.total.tokens;
@@ -476,10 +582,33 @@ fn render_json(period: &Period, summary: Option<&CollectSummary>, report: &Usage
         }).collect::<Vec<_>>(),
         "by_issue": report.by_issue.iter()
             .map(|g| group_json(g, labelled("issue", g.key.as_str()))).collect::<Vec<_>>(),
+        "by_stage": report.by_stage.iter().map(stage_json).collect::<Vec<_>>(),
+        "human_wait": time_json(HUMAN_WAIT_STAGE, &report.human_wait),
         "unpriced_models": report.unpriced_models.iter().map(ModelId::as_str).collect::<Vec<_>>(),
         "subscription_providers": report.subscription_providers,
+        "incomplete_timelines": report.incomplete_timelines.iter()
+            .map(IssueKey::as_str).collect::<Vec<_>>(),
     })
     .to_string()
+}
+
+fn time_json(stage: &str, time: &StageTime) -> Value {
+    json!({
+        "stage": stage,
+        "seconds": time.millis / 1000,
+        "issues": time.issues,
+        "median_seconds": time.median_millis.map(|millis| millis / 1000),
+        "open": time.open,
+    })
+}
+
+/// A stage: its time, its rejections (`null` for a status that is not a gate) and its tokens.
+fn stage_json(stage: &Stage) -> Value {
+    let Value::Object(mut head) = time_json(&stage.name, &stage.time) else {
+        return Value::Null;
+    };
+    head.insert("rejections".into(), json!(stage.rejections));
+    group_json(&stage.usage, head)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
-//! [`UsageSource`] over the Multica REST API, coded against contract 1.2.0 (`listIssues`,
-//! `listIssueRuns`).
+//! [`UsageSource`] over the Multica REST API, coded against contract 1.2.x (`listIssues`,
+//! `listIssueRuns`, `getIssueTimeline`).
 //!
 //! Only the fields the contract lists are deserialized, one record at a time: a record that is
 //! invalid is skipped with a warning naming its ID, and nothing else of it (titles, comments, run
@@ -13,8 +13,8 @@ use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
 use fogon_core::metrics::application::{Collected, UsageSource};
 use fogon_core::metrics::domain::{
-    IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusKey, TokenCounts,
-    UsageLine,
+    IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey,
+    Timeline, TokenCounts, UsageLine,
 };
 use fogon_core::shared::domain::{parse_rfc3339, quote};
 use reqwest::Method;
@@ -29,6 +29,9 @@ type Result<T> = std::result::Result<T, OrchestratorError>;
 
 const ISSUES: &str = "/api/issues";
 const RUNS: &str = "/api/issues/{id}/task-runs";
+const TIMELINE: &str = "/api/issues/{id}/timeline";
+/// Response header of the timeline: which kinds of entry the server cut (`activity`, `comment`).
+const TRUNCATED_HEADER: &str = "x-timeline-truncated";
 const PAGE_SIZE: usize = 100;
 /// 1 000 pages of 100 issues: a project with more is an error, not a silent cut.
 const MAX_PAGES: usize = 1_000;
@@ -70,6 +73,28 @@ struct UsageRow {
     output_tokens: Number,
     cache_read_tokens: Number,
     cache_write_tokens: Number,
+}
+
+/// An activity of the timeline. `details` is read only for `from` and `to`; comments and every
+/// other kind of entry are ignored by their `type` and `action`.
+#[derive(Deserialize)]
+struct EntryRow {
+    id: String,
+    created_at: String,
+    details: Option<Details>,
+}
+
+#[derive(Deserialize)]
+struct Details {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct KindOnly {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    action: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +179,16 @@ fn run_from(row: RunRow) -> std::result::Result<RemoteRun, &'static str> {
         started_at: optional(row.started_at.as_deref())?,
         completed_at: optional(row.completed_at.as_deref())?,
         usage,
+    })
+}
+
+fn change_from(row: EntryRow) -> std::result::Result<StatusChange, &'static str> {
+    let details = row.details.ok_or("no details")?;
+    Ok(StatusChange {
+        id: RemoteId::new(row.id).map_err(|_| "bad ID")?,
+        at: time(&row.created_at)?,
+        from: StatusKey::new(details.from.ok_or("no from status")?).map_err(|_| "bad status")?,
+        to: StatusKey::new(details.to.ok_or("no to status")?).map_err(|_| "bad status")?,
     })
 }
 
@@ -243,5 +278,40 @@ impl UsageSource for MulticaOrchestrator {
             }
         }
         Ok(collected)
+    }
+
+    async fn status_changes(&self, issue: &RemoteId) -> Result<Timeline> {
+        let id = uuid_text(issue.as_str())?;
+        let path = TIMELINE.replace("{id}", id);
+        let sent = self.call(Method::GET, TIMELINE, &path, None).await?;
+        // The server says it cut the log in a header: `activity`, `comment` or both. Only a cut
+        // of the activities makes the stage figures partial.
+        let truncated = sent
+            .header(TRUNCATED_HEADER)
+            .is_some_and(|value| value.split(',').any(|kind| kind.trim() == "activity"));
+        let rows: Vec<Box<RawValue>> = self.read(sent, MAX_PAGE_BYTES).await?;
+        let mut timeline = Timeline {
+            truncated,
+            ..Timeline::default()
+        };
+        for (position, raw) in rows.iter().enumerate() {
+            let is_status_change = serde_json::from_str::<KindOnly>(raw.get()).is_ok_and(|k| {
+                k.kind.as_deref() == Some("activity")
+                    && k.action.as_deref() == Some("status_changed")
+            });
+            if !is_status_change {
+                continue;
+            }
+            let name = label("activity", raw, position);
+            let Ok(row) = serde_json::from_str::<EntryRow>(raw.get()) else {
+                timeline.skipped.push(skipped(&name, "malformed record"));
+                continue;
+            };
+            match change_from(row) {
+                Ok(change) => timeline.changes.push(change),
+                Err(why) => timeline.skipped.push(skipped(&name, why)),
+            }
+        }
+        Ok(timeline)
     }
 }

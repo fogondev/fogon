@@ -15,8 +15,9 @@ use crate::factory::domain::{
     NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus,
-    StatusKey, StoreOutcome, StoredRun, TokenCounts, UsageLine,
+    IssueBatch, IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, RemoteIssue,
+    RemoteRun, RunStatus, StatusChange, StatusKey, StoreOutcome, StoredRun, Timeline, TokenCounts,
+    UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -69,10 +70,24 @@ struct FakeSource {
     gone: Mutex<Vec<String>>,
     broken: Mutex<Option<OrchestratorError>>,
     run_requests: Mutex<Vec<String>>,
+    timelines: Mutex<HashMap<String, Timeline>>,
 }
 
 #[async_trait]
 impl UsageSource for FakeSource {
+    async fn status_changes(&self, issue: &RemoteId) -> Result<Timeline, OrchestratorError> {
+        if self.gone.lock().unwrap().contains(&issue.to_string()) {
+            return Err(OrchestratorError::NotFound);
+        }
+        Ok(self
+            .timelines
+            .lock()
+            .unwrap()
+            .get(issue.as_str())
+            .cloned()
+            .unwrap_or_default())
+    }
+
     async fn issues(
         &self,
         project: &RemoteId,
@@ -120,6 +135,21 @@ struct FakeMetrics {
 
 #[async_trait]
 impl MetricsStore for FakeMetrics {
+    async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(batch, _)| IssueTimeline {
+                issue: batch.issue.id.clone(),
+                key: batch.issue.key.clone(),
+                truncated: batch.timeline_truncated,
+                changes: batch.changes.clone(),
+            })
+            .collect())
+    }
+
     async fn issue_cursors(&self, _: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
         Ok(self
             .issues
@@ -144,7 +174,17 @@ impl MetricsStore for FakeMetrics {
         let old = issues
             .get(batch.issue.id.as_str())
             .map_or_default(|(_, runs)| runs.clone());
-        let mut outcome = StoreOutcome::default();
+        let known: Vec<_> = issues
+            .get(batch.issue.id.as_str())
+            .map_or_default(|(before, _)| before.changes.iter().map(|c| c.id.clone()).collect());
+        let mut outcome = StoreOutcome {
+            changes_added: batch
+                .changes
+                .iter()
+                .filter(|c| !known.contains(&c.id))
+                .count() as u64,
+            ..StoreOutcome::default()
+        };
         for stored in &batch.runs {
             match old.iter().find(|o| o.run.id == stored.run.id) {
                 None => outcome.runs_added += 1,
@@ -522,4 +562,60 @@ async fn a_total_that_overflows_is_an_error() {
         usage_total(&f.store, &f.scope, Timestamp(0), Timestamp(1000)).await,
         Err(MetricsError::Overflow)
     );
+}
+
+fn change(id: &str, at: i64, from: &str, to: &str) -> StatusChange {
+    StatusChange {
+        id: remote(id),
+        at: Timestamp(at),
+        from: StatusKey::new(from).expect("status"),
+        to: StatusKey::new(to).expect("status"),
+    }
+}
+
+fn serve_timeline(f: &Fixture, issue: &str, changes: Vec<StatusChange>, truncated: bool) {
+    f.source.timelines.lock().unwrap().insert(
+        issue.to_owned(),
+        Timeline {
+            changes,
+            skipped: vec!["activity \"a9\" skipped: bad timestamp".into()],
+            truncated,
+        },
+    );
+}
+
+#[tokio::test]
+async fn ac28_ac29_status_changes_are_stored_once_and_a_cut_timeline_is_flagged() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    let changes = vec![
+        change("a1", 10, "todo", "spec_ready"),
+        change("a2", 20, "spec_ready", "design_review"),
+    ];
+    serve_timeline(&f, "i1", changes, true);
+    let first = f.collect(false).await.expect("collect");
+    assert_eq!(first.changes_added, 2);
+    assert!(first.warnings.iter().any(|w| w.contains("a9")));
+    let timelines = f.store.timelines(&f.scope).await.expect("timelines");
+    let cut: Vec<_> = timelines
+        .iter()
+        .filter(|t| t.truncated)
+        .map(|t| t.key.as_str())
+        .collect();
+    assert_eq!(cut, ["FOGO-1"]);
+    // The same log again (a full collection) stores nothing new.
+    let again = f.collect(true).await.expect("collect");
+    assert_eq!(again.changes_added, 0);
+}
+
+#[tokio::test]
+async fn an_issue_whose_timeline_is_gone_is_skipped_with_its_runs() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    f.source.gone.lock().unwrap().push("i2".into());
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!(summary.issues_fetched, 1);
+    assert!(summary.warnings.iter().any(|w| w.contains("i2")));
 }
