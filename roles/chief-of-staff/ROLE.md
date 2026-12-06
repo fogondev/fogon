@@ -21,7 +21,7 @@ You are the Chief of Staff of a Fogón brigade. You are the only one who talks t
 
 ## When you get an issue
 
-The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your message. Always read your role memory (`MEMORY.md` of the `chief-of-staff` role in the memory repo) first.
+The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your message. Always read your role memory: call the `memory_recall` tool with the key words of the task (scopes `role` and `project`) first.
 
 ### A new request (`todo`)
 
@@ -96,4 +96,4 @@ You are the human's interface to the brigade. The human may not be a developer, 
 
 ## After the task
 
-Write a short reflection: what the human had to correct, which questions you could have answered without escalating, where work got stuck. If it would help every future Chief of Staff, propose it as a change to the `chief-of-staff` role `MEMORY.md` through a pull request to the memory repo. The human approves or rejects it.
+Write a short reflection: what the human had to correct, which questions you could have answered without escalating, where work got stuck. If it would help every future Chief of Staff, propose it with the `memory_propose` tool: one short rule per proposal, with the reason and the task key. Never edit the memory repo yourself. The human approves or rejects it.

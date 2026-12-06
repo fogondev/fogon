@@ -14,9 +14,18 @@ struct Run {
     stderr: String,
 }
 
+/// A stand-in for `fogon-mcp`: only its path matters here.
+const MCP_SERVER: &str = "/bin/ls";
+
 fn fogon(args: &[&str], home: Option<&Path>) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
-    command.args(args).env_remove("HOME");
+    command
+        .args(args)
+        .env_remove("HOME")
+        .env_remove("FOGON_MEMORY_PATH");
+    if args.contains(&"install") && !args.contains(&"--mcp-server") {
+        command.args(["--mcp-server", MCP_SERVER]);
+    }
     if let Some(home) = home {
         command.env("HOME", home);
     }
@@ -32,6 +41,7 @@ fn fogon(args: &[&str], home: Option<&Path>) -> Run {
 fn setup() -> Option<(tempfile::TempDir, PathBuf, String)> {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
+    fs::create_dir_all(home.join(".fogon/memory")).unwrap();
     if fs::metadata(&home).unwrap().uid() == 0 {
         println!("skipped: running as root, the guard would count as owned by the installer");
         return None;
@@ -105,6 +115,8 @@ fn settings_with_factory(extra: &str) -> Option<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .args(["--config", config.to_str().unwrap()])
         .args(["permissions", "install", "--guard", &guard])
+        .args(["--mcp-server", MCP_SERVER])
+        .env_remove("FOGON_MEMORY_PATH")
         .env("HOME", &home)
         .env("MULTICA_API_TOKEN", "t")
         .output()
@@ -179,7 +191,7 @@ fn install_refuses_a_bad_stack_command_before_writing() {
                 "--stack-commands",
                 list,
             ],
-            None,
+            Some(&home),
         );
         assert_eq!(run.code, Some(1), "{list}");
         assert!(run.stderr.contains(message), "{list}: {}", run.stderr);
@@ -196,13 +208,16 @@ fn install_refuses_the_running_binary_as_guard_and_a_relative_dir() {
     // Without `--guard` the guard is this very binary, which the installing user owns.
     let run = fogon(
         &["permissions", "install", "--dir", dir.to_str().unwrap()],
-        None,
+        Some(&home),
     );
     assert_eq!(run.code, Some(1));
     assert!(run.stderr.contains("unsafe guard"), "{}", run.stderr);
     assert!(!dir.exists());
 
-    let run = fogon(&["permissions", "install", "--dir", "relative"], None);
+    let run = fogon(
+        &["permissions", "install", "--dir", "relative"],
+        Some(&home),
+    );
     assert_eq!(run.code, Some(1));
     assert!(
         run.stderr.contains("must be an absolute path"),
@@ -239,4 +254,171 @@ fn check_without_an_install_names_the_missing_manifest() {
         run.stderr.trim(),
         format!("manifest: missing {}/permissions.json", home.display())
     );
+}
+
+const FACTORY_HEAD: &str = "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  token: ${MULTICA_API_TOKEN}\n  workspace: ws\nproviders: [claude-code]\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagents:\n";
+
+fn agent_yaml(name: &str, role: &str) -> String {
+    format!("  - name: {name}\n    role: {role}\n    provider: claude-code\n    runtime: local\n")
+}
+
+/// `fogon permissions <args>` with a factory file made of `agents`.
+fn with_factory(home: &Path, agents: &str, args: &[&str]) -> Run {
+    let config = home.join("factory.yaml");
+    fs::write(&config, format!("{FACTORY_HEAD}{agents}")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["--config", config.to_str().unwrap(), "permissions"])
+        .args(args)
+        .env("HOME", home)
+        .env("MULTICA_API_TOKEN", "t")
+        .env_remove("FOGON_MEMORY_PATH")
+        .output()
+        .unwrap();
+    Run {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn install_args(guard: &str) -> Vec<&str> {
+    vec!["install", "--guard", guard, "--mcp-server", MCP_SERVER]
+}
+
+#[test]
+fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("arch", "architect") + &agent_yaml("dev", "developer");
+    let run = with_factory(&home, &agents, &install_args(&guard));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+
+    let path = home.join(".fogon/roles/architect/mcp.json");
+    assert!(run.stdout.contains(&format!("wrote {}", path.display())));
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let server = &value["mcpServers"]["fogon-memory"];
+    // The installed path is canonical: `/bin/ls` is a symlink on some systems.
+    let canonical = fs::canonicalize(MCP_SERVER).unwrap();
+    assert_eq!(server["command"], canonical.to_str().unwrap());
+    let memory = home.join(".fogon/memory");
+    assert_eq!(
+        server["args"],
+        serde_json::json!([
+            "serve",
+            "--role",
+            "architect",
+            "--agent",
+            "arch",
+            "--memory",
+            memory
+        ])
+    );
+    assert!(!home.join(".fogon/roles/ciso/mcp.json").exists());
+
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+
+    fs::write(&path, "{}").unwrap();
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(1));
+    assert!(check.stderr.contains("differs "), "{}", check.stderr);
+    fs::remove_file(&path).unwrap();
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(1));
+    assert!(
+        check
+            .stderr
+            .contains(&format!("missing {}", path.display())),
+        "{}",
+        check.stderr
+    );
+}
+
+#[test]
+fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev", "developer");
+    let read = |home: &Path| -> String {
+        let text = fs::read_to_string(home.join(".fogon/roles/developer/mcp.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["mcpServers"]["fogon-memory"]["args"][6]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let from_flag = home.join(".fogon/flag");
+    let from_env = home.join(".fogon/env");
+    fs::create_dir_all(&from_flag).unwrap();
+    fs::create_dir_all(&from_env).unwrap();
+
+    let mut args = install_args(&guard);
+    with_factory(&home, &agents, &args);
+    assert_eq!(read(&home), home.join(".fogon/memory").to_str().unwrap());
+
+    let config = home.join("factory.yaml");
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["--config", config.to_str().unwrap(), "permissions"])
+        .args(&args)
+        .env("HOME", &home)
+        .env("MULTICA_API_TOKEN", "t")
+        .env("FOGON_MEMORY_PATH", &from_env)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(read(&home), from_env.to_str().unwrap());
+
+    args.extend(["--memory", from_flag.to_str().unwrap()]);
+    let run = with_factory(&home, &agents, &args);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(read(&home), from_flag.to_str().unwrap());
+}
+
+#[test]
+fn a_memory_path_outside_the_fogon_directory_is_refused_and_nothing_is_written() {
+    let Some((tmp, home, guard)) = setup() else {
+        return;
+    };
+    let outside = tmp.path().canonicalize().unwrap().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, home.join(".fogon/link")).unwrap();
+    let agents = agent_yaml("dev", "developer");
+    let dir = home.join("out");
+    for chosen in [
+        outside.to_str().unwrap().to_owned(),
+        home.join(".fogon/../elsewhere").display().to_string(),
+        home.join(".fogon/link").display().to_string(),
+        home.join(".fogon").display().to_string(),
+        home.display().to_string(),
+    ] {
+        fs::create_dir_all(home.join("elsewhere")).unwrap();
+        let mut args = install_args(&guard);
+        args.extend(["--dir", dir.to_str().unwrap(), "--memory", &chosen]);
+        let run = with_factory(&home, &agents, &args);
+        assert_eq!(run.code, Some(1), "{chosen}");
+        assert!(run.stderr.contains("outside"), "{chosen}: {}", run.stderr);
+        assert!(!dir.exists(), "{chosen}");
+    }
+}
+
+#[test]
+fn a_role_with_two_agents_fails_install_naming_them() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev-a", "developer") + &agent_yaml("dev-b", "developer");
+    let dir = home.join("out");
+    let mut args = install_args(&guard);
+    args.extend(["--dir", dir.to_str().unwrap()]);
+    let run = with_factory(&home, &agents, &args);
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr.contains("developer") && run.stderr.contains("dev-a, dev-b"),
+        "{}",
+        run.stderr
+    );
+    assert!(!dir.exists());
 }

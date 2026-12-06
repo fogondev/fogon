@@ -11,11 +11,14 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
-    Drift, InstallOptions, InstallReport, PermissionsError, PermissionsInstaller, RolePolicy,
+    Drift, InstallOptions, InstallReport, McpSettings, PermissionsError, PermissionsInstaller,
+    RolePolicy,
 };
 use fogon_core::factory::domain::StackCommands;
 
-use self::render::{MANIFEST_FORMAT, Manifest, hook_command, policy_json, settings_json};
+use self::render::{
+    MANIFEST_FORMAT, Manifest, McpRecord, hook_command, mcp_json, policy_json, settings_json,
+};
 
 /// Largest manifest or generated file read back, in bytes.
 const MAX_READ: u64 = 64 * 1024;
@@ -98,9 +101,9 @@ struct Layout {
 fn layout(
     policies: &[RolePolicy],
     guard: &str,
-    dir: &Path,
-    dir_text: &str,
+    (dir, dir_text): (&Path, &str),
     attribution: bool,
+    mcp: Option<&McpSettings>,
 ) -> Layout {
     let mut dirs = vec![dir.to_path_buf(), dir.join("roles")];
     let mut files = Vec::new();
@@ -108,6 +111,12 @@ fn layout(
         let role_dir = dir.join("roles").join(&policy.role);
         let claude = role_dir.join("claude");
         files.push((role_dir.join("policy.json"), policy_json(policy)));
+        if let Some((mcp, agent)) = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?))) {
+            files.push((
+                role_dir.join("mcp.json"),
+                mcp_json(&policy.role, agent, mcp),
+            ));
+        }
         files.push((
             claude.join("settings.json"),
             settings_json(policy, guard, dir_text, attribution),
@@ -257,12 +266,16 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 "guard path is not canonical: {guard_text}"
             )));
         }
+        if let Some(mcp) = &options.mcp {
+            plain_path(&mcp.server, "--mcp-server")?;
+            plain_path(&mcp.memory, "--memory")?;
+        }
         let layout = layout(
             policies,
             guard_text,
-            &options.dir,
-            dir_text,
+            (&options.dir, dir_text),
             options.attribution,
+            options.mcp.as_ref(),
         );
         preflight(&layout, &options.dir)?;
 
@@ -306,6 +319,11 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             allow_group_writable_guard: options.allow_group_writable_guard,
             attribution: options.attribution,
             roles: policies.iter().map(|policy| policy.role.clone()).collect(),
+            mcp: options.mcp.as_ref().map(|mcp| McpRecord {
+                server: mcp.server.display().to_string(),
+                memory: mcp.memory.display().to_string(),
+                agents: mcp.agents.clone(),
+            }),
         };
         let manifest_path = options.dir.join(MANIFEST);
         write_atomic(&manifest_path, &manifest.to_json())?;
@@ -327,6 +345,11 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             stack_commands: StackCommands::new(manifest.stack_commands),
             allow_group_writable_guard: manifest.allow_group_writable_guard,
             attribution: manifest.attribution,
+            mcp: manifest.mcp.map(|mcp| McpSettings {
+                server: PathBuf::from(mcp.server),
+                memory: PathBuf::from(mcp.memory),
+                agents: mcp.agents,
+            }),
         })
     }
 
@@ -359,9 +382,9 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         let layout = layout(
             policies,
             guard_text,
-            &options.dir,
-            dir_text,
+            (&options.dir, dir_text),
             options.attribution,
+            options.mcp.as_ref(),
         );
         for path in &layout.dirs {
             check_mode(path, true, &mut problems);

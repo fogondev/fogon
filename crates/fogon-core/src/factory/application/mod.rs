@@ -7,6 +7,7 @@ mod doctor;
 mod doctor_host;
 mod init;
 mod init_project;
+mod init_projects;
 mod load;
 mod pack;
 mod permissions;
@@ -49,11 +50,15 @@ pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
     apply_init_project, plan_init_project,
 };
+pub use init_projects::{
+    AgentCli, CliLogin, ProjectCandidate, ProjectError, ProviderProbe, default_provider,
+    derive_project,
+};
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 pub use permissions::{
-    Drift, InstallOptions, InstallReport, PermissionsError, PermissionsInstaller,
-    check_role_permissions, install_role_permissions,
+    Drift, InstallOptions, InstallReport, McpSettings, PermissionsError, PermissionsInstaller,
+    check_role_permissions, install_role_permissions, role_agents,
 };
 pub use plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,

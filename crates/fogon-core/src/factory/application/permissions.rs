@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::factory::domain::{Role, StackCommands};
+use crate::factory::domain::{Agent, Role, StackCommands};
 
 use super::pack::{BrigadePack, PackError};
 use super::role_policy::{RolePolicy, role_policy};
@@ -19,6 +20,50 @@ pub struct InstallOptions {
     /// Add Fogón's attribution (commit trailer and pull request footer) to the generated
     /// settings (D49). The text is fixed by the adapter.
     pub attribution: bool,
+    /// How the memory MCP server starts for each role (ADR 0010); `None` writes no `mcp.json`.
+    pub mcp: Option<McpSettings>,
+}
+
+/// What the generated `mcp.json` of each role needs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct McpSettings {
+    /// The `fogon-mcp` executable (an absolute path).
+    pub server: PathBuf,
+    /// The memory repo working copy (an absolute path).
+    pub memory: PathBuf,
+    /// The one agent of each role, by role id. A role with no agent gets no `mcp.json`.
+    pub agents: BTreeMap<String, String>,
+}
+
+/// The one agent of each role of the factory, by role id.
+///
+/// # Errors
+/// [`PermissionsError::Refused`] naming the agents when a role has two or more: per-role
+/// config directories cannot tell them apart.
+pub fn role_agents(agents: &[Agent]) -> Result<BTreeMap<String, String>, PermissionsError> {
+    let mut by_role: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for agent in agents {
+        by_role
+            .entry(agent.role.id().to_owned())
+            .or_default()
+            .push(agent.name.as_str());
+    }
+    let mut found = BTreeMap::new();
+    for (role, names) in by_role {
+        match names.as_slice() {
+            [one] => {
+                found.insert(role, (*one).to_owned());
+            }
+            _ => {
+                return Err(PermissionsError::Refused(format!(
+                    "role {role} has {} agents ({}): the memory server needs exactly one per role",
+                    names.len(),
+                    names.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// What an install wrote.
@@ -175,7 +220,44 @@ mod tests {
             stack_commands: StackCommands::new(stack.iter().map(|s| (*s).to_owned()).collect()),
             allow_group_writable_guard: false,
             attribution: true,
+            mcp: None,
         }
+    }
+
+    fn agent(name: &str, role: Role) -> Agent {
+        Agent {
+            name: name.parse().expect("a valid name"),
+            display_name: None,
+            role,
+            provider: crate::factory::domain::Provider::ClaudeCode,
+            runtime: "rt".parse().expect("a valid name"),
+            personality: None,
+            autonomy: crate::factory::domain::Level::Medium,
+            verbosity: crate::factory::domain::Level::Medium,
+            strictness: crate::factory::domain::Level::Medium,
+        }
+    }
+
+    #[test]
+    fn each_role_resolves_to_its_one_agent() {
+        let found = role_agents(&[
+            agent("arch", Role::Architect),
+            agent("dev", Role::Developer),
+        ]);
+        let found = found.unwrap();
+        assert_eq!(found["architect"], "arch");
+        assert_eq!(found["developer"], "dev");
+    }
+
+    #[test]
+    fn a_role_with_two_agents_is_refused_naming_them() {
+        let error = role_agents(&[agent("d1", Role::Developer), agent("d2", Role::Developer)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("developer") && error.contains("d1, d2"),
+            "{error}"
+        );
     }
 
     #[test]

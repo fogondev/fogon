@@ -1,8 +1,10 @@
 //! The files an install writes: `policy.json`, `settings.json` and the manifest `permissions.json`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use fogon_core::factory::application::RolePolicy;
+use fogon_core::factory::application::{McpSettings, RolePolicy};
 
 /// Version of the manifest format.
 pub(super) const MANIFEST_FORMAT: u32 = 1;
@@ -129,6 +131,35 @@ pub(super) fn settings_json(
     })
 }
 
+/// `mcp.json` of a role: starts `fogon-mcp serve` with the role, agent and memory path the agent
+/// cannot choose (ADR 0010). Passed to the provider CLI with `--mcp-config`.
+pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings) -> String {
+    let args = [
+        "serve".to_owned(),
+        "--role".to_owned(),
+        role.to_owned(),
+        "--agent".to_owned(),
+        agent.to_owned(),
+        "--memory".to_owned(),
+        mcp.memory.display().to_string(),
+    ];
+    pretty(&serde_json::json!({
+        "mcpServers": { "fogon-memory": {
+            "command": mcp.server.display().to_string(),
+            "args": args,
+        } }
+    }))
+}
+
+/// The memory settings of an install, as recorded in the manifest.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct McpRecord {
+    pub(super) server: String,
+    pub(super) memory: String,
+    pub(super) agents: BTreeMap<String, String>,
+}
+
 /// `permissions.json`: the inputs of an install, so `check` can regenerate the same files.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +174,9 @@ pub(super) struct Manifest {
     #[serde(default)]
     pub(super) attribution: bool,
     pub(super) roles: Vec<String>,
+    /// Absent in manifests written before the memory server: those installs had no `mcp.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mcp: Option<McpRecord>,
 }
 
 impl Manifest {

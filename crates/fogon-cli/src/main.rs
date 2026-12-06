@@ -13,6 +13,7 @@ mod init_project;
 mod login;
 mod memory;
 mod permissions;
+mod qa;
 mod stats;
 mod store;
 mod sync;
@@ -82,6 +83,9 @@ enum Command {
     /// tokens.
     #[command(subcommand)]
     Eval(eval::EvalCommand),
+    /// The QA runner (D53): scenarios run against binaries built from the reviewed commit.
+    #[command(subcommand)]
+    Qa(qa::QaCommand),
     /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
     /// doctor.
     ///
@@ -224,6 +228,13 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
+        /// The memory repo working copy the memory servers read (default `$FOGON_MEMORY_PATH`,
+        /// then `$HOME/.fogon/memory`). It must resolve to a place under `$HOME/.fogon/`.
+        #[arg(long, value_name = "PATH")]
+        memory: Option<PathBuf>,
+        /// The `fogon-mcp` executable (default: next to this executable).
+        #[arg(long, value_name = "PATH")]
+        mcp_server: Option<PathBuf>,
     },
     /// Report when the installed files differ from what this build would generate.
     ///
@@ -272,12 +283,16 @@ fn permissions_command(
             stack_commands,
             guard,
             allow_group_writable_guard,
+            memory,
+            mcp_server,
         } => {
             let args = permissions::InstallArgs {
                 dir,
                 stack_commands,
                 guard,
                 allow_group_writable_guard,
+                memory,
+                mcp_server,
             };
             permissions::install(out, err, args, config, home.as_deref())
         }
@@ -311,11 +326,13 @@ fn init_command(
         );
         return ExitCode::from(2);
     };
+    let probe = fogon_host_runtime::CliProbe::from_process();
     let place = init::Place {
         config: &target,
         explicit: explicit.is_some(),
         state,
         host: init::system_host(),
+        probe: &probe,
     };
     init::run_init((out, err), &place, store, &args)
 }
@@ -334,6 +351,7 @@ fn main() -> ExitCode {
             return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
+        Some(Command::Qa(command)) => return qa::run(&mut err, command),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
             let paths = (cli.config, cli.state);
