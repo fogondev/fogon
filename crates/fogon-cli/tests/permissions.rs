@@ -422,3 +422,59 @@ fn a_role_with_two_agents_fails_install_naming_them() {
     );
     assert!(!dir.exists());
 }
+
+/// FOGO-79: the guard as the hook runs it, with the policy `install` wrote, refuses
+/// `multica agent update` for every role and still lets a comment through.
+#[test]
+fn the_installed_guard_refuses_multica_agent_update_for_every_role() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let run = fogon(&["permissions", "install", "--guard", &guard], Some(&home));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let dir = home.join(".fogon");
+    let hook = |role: &str, command: &str| {
+        let policy = dir.join(format!("roles/{role}/policy.json"));
+        let event = serde_json::json!({
+            "tool_name": "Bash", "tool_input": {"command": command}, "cwd": &home,
+        });
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fogon"))
+            .args(["guard", "--policy"])
+            .arg(policy)
+            .env("HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(event.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for role in ["chief-of-staff", "architect", "developer", "devops", "ciso"] {
+        let (code, stderr) = hook(
+            role,
+            "multica agent update ID --mcp-config-file /tmp/x.json",
+        );
+        assert_eq!(code, Some(2), "{role}");
+        assert!(
+            stderr.contains(&format!(
+                "fogon policy ({role}): multica subcommand not allowed for this role: agent update"
+            )),
+            "{role}: {stderr}"
+        );
+        let (code, stderr) = hook(role, "multica issue comment add X --content-file f");
+        assert_eq!(code, Some(0), "{role}: {stderr}");
+    }
+}

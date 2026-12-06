@@ -11,6 +11,8 @@ pub struct RolePermissions {
     pub deny_write: Vec<String>,
     /// Commands the role may run on top of the safe helpers.
     pub commands: Vec<String>,
+    /// The `multica` subcommands the role may run (FOGO-79).
+    pub multica: MulticaCommands,
     /// Whether the project's stack commands are added to `commands`.
     pub stack_commands: bool,
     /// Whether the network tools are allowed.
@@ -25,10 +27,136 @@ pub struct StackCommands(Vec<String>);
 
 /// Commands a stack list may never grant: the guard's forbidden commands, shells and `doas`
 /// (`fogon` is refused separately).
-const NOT_ALLOWED: [&str; 20] = [
-    "sudo", "su", "eval", "exec", "source", ".", "env", "printenv", "export", "declare", "set",
-    "typeset", "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh",
+const NOT_ALLOWED: [&str; 37] = [
+    "sudo",
+    "su",
+    "eval",
+    "exec",
+    "source",
+    ".",
+    "env",
+    "printenv",
+    "export",
+    "declare",
+    "set",
+    "typeset",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "csh",
+    "tcsh",
+    // Launchers: they run another command the guard cannot read (FOGO-79, L1).
+    "xargs",
+    "nohup",
+    "nice",
+    "timeout",
+    "gtimeout",
+    "time",
+    "command",
+    "builtin",
+    "stdbuf",
+    "watch",
+    "parallel",
+    "script",
+    "unbuffer",
+    "setsid",
+    "caffeinate",
+    "chroot",
+    "flock",
 ];
+
+/// The `multica` subcommand paths a role may ever be granted: every one is a leaf command of the
+/// `multica` CLI 0.11.1 (checked with `multica <path> --help`), except `issue pull-requests`,
+/// which has `link` and `unlink`: the guard refuses those two words. Everything else, in particular `agent`,
+/// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable.
+pub const GRANTABLE_MULTICA: [&str; 24] = [
+    "version",
+    "repo checkout",
+    "issue get",
+    "issue list",
+    "issue search",
+    "issue children",
+    "issue runs",
+    "issue timeline",
+    "issue usage",
+    "issue pull-requests",
+    "issue comment list",
+    "issue comment add",
+    "issue metadata get",
+    "issue metadata list",
+    "issue metadata set",
+    "issue status",
+    "issue assign",
+    "issue create",
+    "issue update",
+    "issue wakeup create",
+    "issue wakeup list",
+    "issue wakeup get",
+    "issue wakeup disable",
+    "issue wakeup checkin",
+];
+
+/// A validated list of `multica` subcommand paths, each in [`GRANTABLE_MULTICA`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MulticaCommands(Vec<String>);
+
+/// Why a `multica` list is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MulticaCommandsError {
+    /// Not one to three lowercase words separated by one space.
+    #[error("{0} is invalid")]
+    Invalid(String),
+    /// Well formed, but not in [`GRANTABLE_MULTICA`].
+    #[error("{0} is not grantable")]
+    NotGrantable(String),
+}
+
+fn is_valid_path(entry: &str) -> bool {
+    let words: Vec<&str> = entry.split(' ').collect();
+    (1..=3).contains(&words.len())
+        && words.iter().all(|word| {
+            let mut chars = word.chars();
+            chars.next().is_some_and(|c| c.is_ascii_lowercase())
+                && chars.all(|c| c.is_ascii_lowercase() || c == '-')
+        })
+}
+
+impl MulticaCommands {
+    /// Validates entries: each must equal a catalog path. Duplicates are dropped, order is kept.
+    ///
+    /// # Errors
+    /// [`MulticaCommandsError`] on the first entry that is malformed or not grantable.
+    pub fn parse(entries: &[String]) -> Result<Self, MulticaCommandsError> {
+        let mut names: Vec<String> = Vec::new();
+        for entry in entries {
+            if !is_valid_path(entry) {
+                return Err(MulticaCommandsError::Invalid(entry.clone()));
+            }
+            if !GRANTABLE_MULTICA.contains(&entry.as_str()) {
+                return Err(MulticaCommandsError::NotGrantable(entry.clone()));
+            }
+            if !names.contains(entry) {
+                names.push(entry.clone());
+            }
+        }
+        Ok(Self(names))
+    }
+
+    /// A list of paths, in order, trusted.
+    #[must_use]
+    pub fn new(names: Vec<String>) -> Self {
+        Self(names)
+    }
+
+    /// The paths, in order.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+}
 
 /// Why a stack command list is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -124,6 +252,86 @@ mod tests {
         }
         assert_eq!(names(&"a".repeat(32)).len(), 1);
         assert_eq!(names("g++,python3.12,c-x"), ["g++", "python3.12", "c-x"]);
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_catalog_entry_parses_and_duplicates_are_dropped() {
+        let all = strings(&GRANTABLE_MULTICA);
+        let parsed = MulticaCommands::parse(&all).map(|m| m.names().to_vec());
+        assert_eq!(parsed, Ok(all));
+        let twice = strings(&["issue get", "version", "issue get"]);
+        let parsed = MulticaCommands::parse(&twice).map(|m| m.names().to_vec());
+        assert_eq!(parsed, Ok(strings(&["issue get", "version"])));
+    }
+
+    #[test]
+    fn multica_refuses_what_is_not_in_the_catalog() {
+        for bad in [
+            "agent update",
+            "daemon stop",
+            "issue delete",
+            "issue comment",
+            "attachment download",
+            "agent",
+        ] {
+            assert_eq!(
+                MulticaCommands::parse(&strings(&[bad])),
+                Err(MulticaCommandsError::NotGrantable(bad.to_owned())),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn multica_refuses_malformed_entries() {
+        for bad in [
+            "Issue Get",
+            "issue  get",
+            "",
+            " issue",
+            "a b c d",
+            "issue_get",
+            "issue/get",
+        ] {
+            assert_eq!(
+                MulticaCommands::parse(&strings(&[bad])),
+                Err(MulticaCommandsError::Invalid(bad.to_owned())),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn stack_list_refuses_launchers() {
+        for bad in [
+            "xargs",
+            "nohup",
+            "nice",
+            "timeout",
+            "gtimeout",
+            "time",
+            "command",
+            "builtin",
+            "stdbuf",
+            "watch",
+            "parallel",
+            "script",
+            "unbuffer",
+            "setsid",
+            "caffeinate",
+            "chroot",
+            "flock",
+        ] {
+            assert_eq!(
+                StackCommands::parse(&format!("cargo,{bad}")),
+                Err(StackCommandsError::NotAllowed(bad.to_owned())),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

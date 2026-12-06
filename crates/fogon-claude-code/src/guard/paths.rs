@@ -244,6 +244,10 @@ fn matches(path: &str, patterns: &[String]) -> bool {
 /// Blocks a write unless the policy allows it.
 pub(super) fn check_write(path: &str, policy: &Policy, ctx: &Context) -> Check {
     let rel = relative_to_root(path, ctx)?;
+    // W1: git internals (hooks, `config`, a crafted repository) are never a write target.
+    if rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
+        return Err(Blocked::new("writing git internals"));
+    }
     let mut candidates = vec![rel.clone()];
     candidates.extend(repo_relative(&rel, ctx));
     if !candidates.iter().any(|c| matches(c, &policy.write)) {

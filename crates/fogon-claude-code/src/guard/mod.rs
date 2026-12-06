@@ -3,7 +3,9 @@
 //! Behavior parity with the retired `guard.py`, plus the stricter rules named in the spec of
 //! FOGO-26. It fails closed: any error blocks.
 
+mod arguments;
 mod bash;
+mod multica;
 mod paths;
 mod policy;
 mod protected;

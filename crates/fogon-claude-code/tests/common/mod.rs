@@ -54,7 +54,8 @@ impl Harness {
             let policy = role_policy(role, &doc.permissions, &stack);
             let json = json!({
                 "role": policy.role, "write": policy.write, "deny_write": policy.deny_write,
-                "commands": policy.commands, "network": policy.network,
+                "commands": policy.commands, "multica": policy.multica,
+                "network": policy.network,
             });
             std::fs::write(
                 policies.join(format!("{}.json", role.id())),

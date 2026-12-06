@@ -28,6 +28,7 @@ struct PolicyFile<'a> {
     write: &'a [String],
     deny_write: &'a [String],
     commands: &'a [String],
+    multica: &'a [String],
     network: bool,
 }
 
@@ -38,6 +39,7 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
         write: &policy.write,
         deny_write: &policy.deny_write,
         commands: &policy.commands,
+        multica: &policy.multica,
         network: policy.network,
     })
 }
@@ -46,9 +48,25 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
 struct Settings {
     permissions: Permissions,
     hooks: Hooks,
+    env: BTreeMap<&'static str, &'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attribution: Option<Attribution>,
 }
+
+/// E1 (FOGO-79): git configuration pinned at command-line scope for every command of the session.
+/// It outranks a repository's own `config`, so a crafted bare repository cannot start a
+/// `core.fsmonitor` or pager command, and git never discovers a bare repository by itself.
+const GIT_ENV: [(&str, &str); 9] = [
+    ("GIT_CONFIG_COUNT", "4"),
+    ("GIT_CONFIG_KEY_0", "safe.bareRepository"),
+    ("GIT_CONFIG_VALUE_0", "explicit"),
+    ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+    ("GIT_CONFIG_VALUE_1", "false"),
+    ("GIT_CONFIG_KEY_2", "protocol.ext.allow"),
+    ("GIT_CONFIG_VALUE_2", "never"),
+    ("GIT_CONFIG_KEY_3", "core.pager"),
+    ("GIT_CONFIG_VALUE_3", "cat"),
+];
 
 /// Claude Code's `attribution` setting (it replaces the deprecated `includeCoAuthoredBy`).
 /// The texts are fixed here: `factory.yaml` can only turn them on or off (D49).
@@ -127,6 +145,7 @@ pub(super) fn settings_json(
                 }],
             }],
         },
+        env: GIT_ENV.into_iter().collect(),
         attribution: attribution.then_some(FOGON_ATTRIBUTION),
     })
 }
