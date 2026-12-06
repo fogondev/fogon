@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub trait Files {
     /// Whether something (a file or a directory) exists at `path`.
     fn exists(&self, path: &Path) -> bool;
+    /// Whether `path` itself is a symbolic link (not following it, even when it dangles).
+    fn is_symlink(&self, path: &Path) -> bool;
     /// The content of a text file, or `None` when it does not exist or is not readable text.
     fn read(&self, path: &Path) -> Option<String>;
     /// Creates a directory and its missing parents.
@@ -46,6 +48,9 @@ pub enum FileAction {
     Keep,
     /// These lines are added at the end of the existing file.
     Append(Vec<String>),
+    /// The path, or one of its parents below the root, is a symbolic link (this one, relative to
+    /// the root): nothing is written through it.
+    SkipSymlink(PathBuf),
 }
 
 /// One path of the plan, relative to the repository root.
@@ -88,7 +93,9 @@ impl InitProjectPlan {
     /// Whether applying the plan changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.files.iter().all(|f| f.action == FileAction::Keep)
+        self.files
+            .iter()
+            .all(|f| matches!(f.action, FileAction::Keep | FileAction::SkipSymlink(_)))
     }
 
     /// The plan as the lines the user reads.
@@ -106,6 +113,13 @@ impl InitProjectPlan {
                 FileAction::Append(added) => {
                     format!("  append   {path}   (+{} lines)", added.len())
                 }
+                FileAction::SkipSymlink(link) if *link == file.path => {
+                    format!("  skip (symlink)   {path}   (is a symbolic link; nothing written)")
+                }
+                FileAction::SkipSymlink(link) => format!(
+                    "  skip (symlink)   {path}   ({} is a symbolic link; nothing written)",
+                    link.display()
+                ),
             });
         }
         if self.is_empty() {
@@ -145,8 +159,23 @@ pub fn plan_init_project(
     })
 }
 
+/// The first symbolic link on the way from the root to `relative` (itself included), relative to
+/// the root.
+fn symlink_on_path(files: &dyn Files, root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut walked = PathBuf::new();
+    for part in relative {
+        walked.push(part);
+        if files.is_symlink(&root.join(&walked)) {
+            return Some(walked);
+        }
+    }
+    None
+}
+
 fn create_missing(files: &dyn Files, root: &Path, relative: &str, content: &str) -> PlannedFile {
-    let action = if files.exists(&root.join(relative)) {
+    let action = if let Some(link) = symlink_on_path(files, root, Path::new(relative)) {
+        FileAction::SkipSymlink(link)
+    } else if files.exists(&root.join(relative)) {
         FileAction::Keep
     } else {
         FileAction::Create(content.to_owned())
@@ -160,6 +189,7 @@ fn create_missing(files: &dyn Files, root: &Path, relative: &str, content: &str)
 fn plan_gitignore(files: &dyn Files, root: &Path, template: &str) -> PlannedFile {
     let path = PathBuf::from(".gitignore");
     let action = match files.read(&root.join(&path)) {
+        _ if symlink_on_path(files, root, &path).is_some() => FileAction::SkipSymlink(path.clone()),
         None if files.exists(&root.join(&path)) => FileAction::Keep,
         None => FileAction::Create(template.to_owned()),
         Some(existing) => {
@@ -195,7 +225,7 @@ pub fn apply_init_project(
             reason,
         };
         match &file.action {
-            FileAction::Keep => {}
+            FileAction::Keep | FileAction::SkipSymlink(_) => {}
             FileAction::Create(content) => {
                 if let Some(parent) = full.parent() {
                     files.create_dir_all(parent).map_err(&io)?;
@@ -235,6 +265,7 @@ mod tests {
     struct FakeFiles {
         files: RefCell<BTreeMap<PathBuf, String>>,
         dirs: RefCell<Vec<PathBuf>>,
+        links: Vec<PathBuf>,
     }
 
     impl FakeFiles {
@@ -247,9 +278,17 @@ mod tests {
             }
             fake
         }
+
+        fn with_links(mut self, links: &[&str]) -> Self {
+            self.links = links.iter().map(PathBuf::from).collect();
+            self
+        }
     }
 
     impl Files for FakeFiles {
+        fn is_symlink(&self, path: &Path) -> bool {
+            self.links.iter().any(|link| link == path)
+        }
         fn exists(&self, path: &Path) -> bool {
             self.files.borrow().contains_key(path)
                 || self.dirs.borrow().iter().any(|d| d == path)
@@ -359,9 +398,61 @@ mod tests {
     }
 
     #[test]
+    fn a_symlinked_file_is_skipped_and_never_written() {
+        let files = FakeFiles::with(&[("/repo/.git", ""), ("/repo/.gitignore", "target\n")])
+            .with_links(&["/repo/.gitignore"]);
+        let plan = plan_init_project(&files, &root(), &TEMPLATES).unwrap();
+        assert!(
+            plan.render()
+                .iter()
+                .any(|l| l.starts_with("  skip (symlink)   .gitignore"))
+        );
+        apply_init_project(&files, &plan).unwrap();
+        assert_eq!(
+            files.files.borrow()[&PathBuf::from("/repo/.gitignore")],
+            "target\n"
+        );
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_skipped_too() {
+        let files = FakeFiles::with(&[("/repo/.git", "")]).with_links(&["/repo/.gitignore"]);
+        let plan = plan_init_project(&files, &root(), &TEMPLATES).unwrap();
+        apply_init_project(&files, &plan).unwrap();
+        assert!(
+            !files
+                .files
+                .borrow()
+                .contains_key(&PathBuf::from("/repo/.gitignore"))
+        );
+    }
+
+    #[test]
+    fn a_symlinked_parent_skips_everything_below_it() {
+        let files = FakeFiles::with(&[("/repo/.git", "")])
+            .with_links(&["/repo/.github", "/repo/.fogon/adr"]);
+        let plan = plan_init_project(&files, &root(), &TEMPLATES).unwrap();
+        let text = plan.render().join("\n");
+        assert!(text.contains(
+            "skip (symlink)   .github/workflows/security.yml   (.github is a symbolic link; nothing written)"
+        ));
+        assert!(text.contains(
+            "skip (symlink)   .fogon/adr/.gitkeep   (.fogon/adr is a symbolic link; nothing written)"
+        ));
+        apply_init_project(&files, &plan).unwrap();
+        let stored = files.files.borrow();
+        assert!(!stored.keys().any(|p| p.starts_with("/repo/.github")));
+        assert!(!stored.keys().any(|p| p.starts_with("/repo/.fogon/adr")));
+        assert!(stored.contains_key(&PathBuf::from("/repo/.fogon/contracts/.gitkeep")));
+    }
+
+    #[test]
     fn a_failing_write_names_the_path() {
         struct Failing;
         impl Files for Failing {
+            fn is_symlink(&self, _: &Path) -> bool {
+                false
+            }
             fn exists(&self, path: &Path) -> bool {
                 path.ends_with(".git")
             }

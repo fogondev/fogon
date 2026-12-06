@@ -127,3 +127,53 @@ fn a_directory_that_is_not_a_git_root_is_a_usage_error() {
     assert!(run.stderr.contains("is not the root of a git work tree"));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_gitignore_and_parent_are_skipped_and_nothing_is_written_outside() {
+    use std::os::unix::fs::symlink;
+
+    let dir = repo();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("ignore"), "keep\n").unwrap();
+    std::fs::create_dir(outside.path().join("github")).unwrap();
+    symlink(outside.path().join("ignore"), dir.path().join(".gitignore")).unwrap();
+    symlink(outside.path().join("github"), dir.path().join(".github")).unwrap();
+
+    let run = fogon(dir.path(), &["--yes", "--no-input"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stdout.contains("skip (symlink)   .gitignore"));
+    assert!(
+        run.stdout.contains(
+            "skip (symlink)   .github/workflows/security.yml   (.github is a symbolic link"
+        )
+    );
+    // Nothing went through the links.
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("ignore")).unwrap(),
+        "keep\n"
+    );
+    assert_eq!(
+        std::fs::read_dir(outside.path().join("github"))
+            .unwrap()
+            .count(),
+        0
+    );
+    // The rest was still created inside the repository.
+    assert!(dir.path().join(".fogon/adr/.gitkeep").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_fogon_directory_is_not_written_through() {
+    use std::os::unix::fs::symlink;
+
+    let dir = repo();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), dir.path().join(".fogon")).unwrap();
+
+    let run = fogon(dir.path(), &["--yes", "--no-input"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stdout.contains("skip (symlink)   .fogon/adr/.gitkeep"));
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
