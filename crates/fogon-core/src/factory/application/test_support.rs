@@ -11,8 +11,8 @@ use super::pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplat
 use super::ports::OrchestratorError;
 use super::state_store::{StateError, StateStore};
 use super::sync_port::{
-    AgentSpec, LiveResource, LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec,
-    RegistryWrite, WorkflowSpec,
+    AgentSpec, LiveAgent, LiveProject, LiveResource, LiveWorkflow, LiveWorkspace, NewStatus,
+    OrchestratorSync, ProjectSpec, RegistryEntry, RegistryWrite, WorkflowSpec,
 };
 use crate::factory::domain::{
     AgentState, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo, NewRuntime, NewSyncRun,
@@ -62,20 +62,42 @@ impl BrigadePack for FakePack {
     }
 }
 
-/// An orchestrator that serves a fixed workspace and records every write it is asked for.
+/// A simulated orchestrator: serves a workspace, applies every write to it and records it.
+/// `fail_write` makes the n-th write (1-based) fail.
 #[derive(Default)]
 pub(super) struct FakeOrchestrator {
     pub(super) workspace: Mutex<LiveWorkspace>,
     pub(super) resources: Mutex<HashMap<String, Vec<LiveResource>>>,
     pub(super) writes: Mutex<Vec<String>>,
+    pub(super) fail_write: Mutex<Option<usize>>,
+    /// IDs that are in the snapshot but answer 404 to every write that names them.
+    pub(super) gone: Mutex<Vec<String>>,
+    next_id: Mutex<u64>,
 }
 
 impl FakeOrchestrator {
+    /// Records the write; fails when it is the one that must fail.
     fn write(&self, what: String) -> Result<(), OrchestratorError> {
-        self.writes.lock().unwrap().push(what);
-        Err(OrchestratorError::Unreachable(
-            "writes are not simulated".into(),
-        ))
+        let mut writes = self.writes.lock().unwrap();
+        let gone = self.gone.lock().unwrap().iter().any(|id| what.contains(id));
+        writes.push(what);
+        if gone {
+            return Err(OrchestratorError::NotFound);
+        }
+        if *self.fail_write.lock().unwrap() == Some(writes.len()) {
+            return Err(OrchestratorError::Unreachable("injected failure".into()));
+        }
+        Ok(())
+    }
+
+    fn new_id(&self, prefix: &str) -> RemoteId {
+        let mut next = self.next_id.lock().unwrap();
+        *next += 1;
+        RemoteId::new(format!("{prefix}-{next}")).unwrap()
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut LiveWorkspace) -> R) -> R {
+        f(&mut self.workspace.lock().unwrap())
     }
 }
 
@@ -97,66 +119,189 @@ impl OrchestratorSync for FakeOrchestrator {
             .unwrap_or_default())
     }
     async fn create_status(&self, status: &NewStatus) -> Result<(), OrchestratorError> {
-        self.write(format!("create_status {}", status.key))
+        self.write(format!("create_status {}", status.key))?;
+        self.with(|w| w.statuses.push(status.key.clone()));
+        Ok(())
     }
-    async fn set_registry(&self, _: &[RegistryWrite]) -> Result<(), OrchestratorError> {
-        self.write("set_registry".into())
+    async fn set_registry(&self, entries: &[RegistryWrite]) -> Result<(), OrchestratorError> {
+        self.write("set_registry".into())?;
+        let registry = entries
+            .iter()
+            .map(|entry| match entry {
+                RegistryWrite::Keep(kept) => kept.clone(),
+                RegistryWrite::Add(url) => RegistryEntry {
+                    url: url.clone(),
+                    raw: format!("{{\"url\":\"{url}\"}}"),
+                },
+            })
+            .collect();
+        self.with(|w| w.registry = registry);
+        Ok(())
     }
     async fn create_agent(&self, agent: &AgentSpec) -> Result<RemoteId, OrchestratorError> {
-        self.write(format!("create_agent {}", agent.name))
-            .map(|()| unreachable_id())
+        self.write(format!("create_agent {}", agent.name))?;
+        let id = self.new_id("agent");
+        self.with(|w| {
+            w.agents.push(LiveAgent {
+                id: id.clone(),
+                name: agent.name.clone(),
+                description: agent.description.clone(),
+                instructions: agent.instructions.clone(),
+                runtime_id: agent.runtime_id.clone(),
+            });
+        });
+        Ok(id)
     }
-    async fn update_agent(&self, id: &RemoteId, _: &AgentSpec) -> Result<(), OrchestratorError> {
-        self.write(format!("update_agent {id}"))
+    async fn update_agent(
+        &self,
+        id: &RemoteId,
+        agent: &AgentSpec,
+    ) -> Result<(), OrchestratorError> {
+        self.write(format!("update_agent {id}"))?;
+        self.with(|w| {
+            let live = w.agents.iter_mut().find(|a| &a.id == id);
+            let live = live.ok_or(OrchestratorError::NotFound)?;
+            live.name = agent.name.clone();
+            live.description = agent.description.clone();
+            live.instructions = agent.instructions.clone();
+            live.runtime_id = agent.runtime_id.clone();
+            Ok(())
+        })
     }
     async fn archive_agent(&self, id: &RemoteId) -> Result<(), OrchestratorError> {
-        self.write(format!("archive_agent {id}"))
+        self.write(format!("archive_agent {id}"))?;
+        self.with(|w| {
+            let before = w.agents.len();
+            w.agents.retain(|a| &a.id != id);
+            (w.agents.len() < before)
+                .then_some(())
+                .ok_or(OrchestratorError::NotFound)
+        })
     }
     async fn create_workflow(
         &self,
         workflow: &WorkflowSpec,
     ) -> Result<RemoteId, OrchestratorError> {
-        self.write(format!("create_workflow {}", workflow.name))
-            .map(|()| unreachable_id())
+        self.write(format!("create_workflow {}", workflow.name))?;
+        let id = self.new_id("workflow");
+        self.with(|w| {
+            w.workflows.push(LiveWorkflow {
+                id: id.clone(),
+                name: workflow.name.clone(),
+                description: workflow.description.clone(),
+                is_default: false,
+                project_ids: Vec::new(),
+                steps: workflow.steps.clone(),
+            });
+        });
+        Ok(id)
     }
     async fn update_workflow(
         &self,
         id: &RemoteId,
-        _: &WorkflowSpec,
+        workflow: &WorkflowSpec,
     ) -> Result<(), OrchestratorError> {
-        self.write(format!("update_workflow {id}"))
+        self.write(format!("update_workflow {id}"))?;
+        self.with(|w| {
+            let live = w.workflows.iter_mut().find(|x| &x.id == id);
+            let live = live.ok_or(OrchestratorError::NotFound)?;
+            live.name = workflow.name.clone();
+            live.description = workflow.description.clone();
+            live.steps = workflow.steps.clone();
+            Ok(())
+        })
     }
     async fn create_project(&self, project: &ProjectSpec) -> Result<RemoteId, OrchestratorError> {
-        self.write(format!("create_project {}", project.title))
-            .map(|()| unreachable_id())
+        self.write(format!("create_project {}", project.title))?;
+        let id = self.new_id("project");
+        self.with(|w| {
+            w.projects.push(LiveProject {
+                id: id.clone(),
+                title: project.title.clone(),
+                workflow_id: Some(project.workflow_id.clone()),
+            });
+            if let Some(flow) = w.workflows.iter_mut().find(|f| f.id == project.workflow_id) {
+                flow.project_ids.push(id.clone());
+            }
+        });
+        let resources = project
+            .repos
+            .iter()
+            .map(|url| LiveResource {
+                id: self.new_id("resource"),
+                url: url.clone(),
+            })
+            .collect();
+        self.resources
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), resources);
+        Ok(id)
     }
-    async fn update_project_title(&self, id: &RemoteId, _: &str) -> Result<(), OrchestratorError> {
-        self.write(format!("update_project_title {id}"))
+    async fn update_project_title(
+        &self,
+        id: &RemoteId,
+        title: &str,
+    ) -> Result<(), OrchestratorError> {
+        self.write(format!("update_project_title {id}"))?;
+        self.with(|w| {
+            let live = w.projects.iter_mut().find(|p| &p.id == id);
+            live.ok_or(OrchestratorError::NotFound)?.title = title.to_owned();
+            Ok(())
+        })
     }
     async fn set_project_workflow(
         &self,
         id: &RemoteId,
-        _: &RemoteId,
+        workflow: &RemoteId,
     ) -> Result<(), OrchestratorError> {
-        self.write(format!("set_project_workflow {id}"))
+        self.write(format!("set_project_workflow {id}"))?;
+        self.with(|w| {
+            let live = w.projects.iter_mut().find(|p| &p.id == id);
+            live.ok_or(OrchestratorError::NotFound)?.workflow_id = Some(workflow.clone());
+            for flow in &mut w.workflows {
+                flow.project_ids.retain(|p| p != id);
+                if &flow.id == workflow {
+                    flow.project_ids.push(id.clone());
+                }
+            }
+            Ok(())
+        })
     }
-    async fn add_project_repo(&self, id: &RemoteId, _: &str) -> Result<(), OrchestratorError> {
-        self.write(format!("add_project_repo {id}"))
+    async fn add_project_repo(&self, id: &RemoteId, url: &str) -> Result<(), OrchestratorError> {
+        self.write(format!("add_project_repo {id}"))?;
+        let resource = LiveResource {
+            id: self.new_id("resource"),
+            url: url.to_owned(),
+        };
+        let mut resources = self.resources.lock().unwrap();
+        resources.entry(id.to_string()).or_default().push(resource);
+        Ok(())
     }
     async fn remove_project_resource(
         &self,
-        id: &RemoteId,
-        _: &RemoteId,
+        project: &RemoteId,
+        resource: &RemoteId,
     ) -> Result<(), OrchestratorError> {
-        self.write(format!("remove_project_resource {id}"))
+        self.write(format!("remove_project_resource {project}"))?;
+        let mut resources = self.resources.lock().unwrap();
+        let list = resources.entry(project.to_string()).or_default();
+        let before = list.len();
+        list.retain(|r| &r.id != resource);
+        (list.len() < before)
+            .then_some(())
+            .ok_or(OrchestratorError::NotFound)
     }
     async fn archive_project(&self, id: &RemoteId) -> Result<(), OrchestratorError> {
-        self.write(format!("archive_project {id}"))
+        self.write(format!("archive_project {id}"))?;
+        self.with(|w| {
+            let before = w.projects.len();
+            w.projects.retain(|p| &p.id != id);
+            (w.projects.len() < before)
+                .then_some(())
+                .ok_or(OrchestratorError::NotFound)
+        })
     }
-}
-
-fn unreachable_id() -> RemoteId {
-    RemoteId::new("never").unwrap()
 }
 
 #[derive(Default)]
@@ -167,6 +312,7 @@ struct Rows {
     projects: Vec<(StateScope, ProjectState)>,
     workflows: Vec<(StateScope, WorkflowState)>,
     registry: Vec<(StateScope, RegistryRepoState)>,
+    runs: Vec<SyncRun>,
 }
 
 impl Rows {
@@ -225,8 +371,19 @@ impl StateStore for FakeState {
             .map(|(_, r)| r.clone())
             .collect())
     }
-    async fn update_runtime(&self, _: &StateScope, _: RuntimeState) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn update_runtime(
+        &self,
+        scope: &StateScope,
+        runtime: RuntimeState,
+    ) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        replace(
+            &mut rows.runtimes,
+            scope,
+            runtime,
+            |r| &r.id,
+            EntityKind::Runtime,
+        )
     }
     async fn remove_runtime(&self, _: &StateScope, _: &FogonId) -> Result<(), StateError> {
         Err(unsupported())
@@ -270,11 +427,23 @@ impl StateStore for FakeState {
             .map(|(_, a)| a.clone())
             .collect())
     }
-    async fn update_agent(&self, _: &StateScope, _: AgentState) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn update_agent(&self, scope: &StateScope, agent: AgentState) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        replace(&mut rows.agents, scope, agent, |a| &a.id, EntityKind::Agent)
     }
-    async fn remove_agent(&self, _: &StateScope, _: &FogonId) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn remove_agent(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        let in_use = rows
+            .projects
+            .iter()
+            .any(|(s, p)| s == scope && p.team.contains(id));
+        if in_use {
+            return Err(StateError::InUse {
+                kind: EntityKind::Agent,
+                name: id.to_string(),
+            });
+        }
+        drop_row(&mut rows.agents, scope, id, |a| &a.id, EntityKind::Agent)
     }
     async fn insert_project(
         &self,
@@ -314,11 +483,31 @@ impl StateStore for FakeState {
             .map(|(_, p)| p.clone())
             .collect())
     }
-    async fn update_project(&self, _: &StateScope, _: ProjectState) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn update_project(
+        &self,
+        scope: &StateScope,
+        project: ProjectState,
+    ) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        replace(
+            &mut rows.projects,
+            scope,
+            project,
+            |p| &p.id,
+            EntityKind::Project,
+        )
     }
-    async fn remove_project(&self, _: &StateScope, _: &FogonId) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn remove_project(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        rows.workflows
+            .retain(|(s, w)| !(s == scope && &w.project == id));
+        drop_row(
+            &mut rows.projects,
+            scope,
+            id,
+            |p| &p.id,
+            EntityKind::Project,
+        )
     }
     async fn insert_workflow(
         &self,
@@ -356,14 +545,29 @@ impl StateStore for FakeState {
             .map(|(_, w)| w.clone())
             .collect())
     }
-    async fn update_workflow(&self, _: &StateScope, _: WorkflowState) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn update_workflow(
+        &self,
+        scope: &StateScope,
+        workflow: WorkflowState,
+    ) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        replace(
+            &mut rows.workflows,
+            scope,
+            workflow,
+            |w| &w.id,
+            EntityKind::Workflow,
+        )
     }
-    async fn remove_workflow(&self, _: &StateScope, id: &FogonId) -> Result<(), StateError> {
-        Err(StateError::NotFound {
-            kind: EntityKind::Workflow,
-            id: id.to_string(),
-        })
+    async fn remove_workflow(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        drop_row(
+            &mut rows.workflows,
+            scope,
+            id,
+            |w| &w.id,
+            EntityKind::Workflow,
+        )
     }
     async fn insert_registry_repo(
         &self,
@@ -393,13 +597,75 @@ impl StateStore for FakeState {
             .map(|(_, r)| r.clone())
             .collect())
     }
-    async fn remove_registry_repo(&self, _: &StateScope, _: &FogonId) -> Result<(), StateError> {
-        Err(unsupported())
+    async fn remove_registry_repo(
+        &self,
+        scope: &StateScope,
+        id: &FogonId,
+    ) -> Result<(), StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        drop_row(&mut rows.registry, scope, id, |r| &r.id, EntityKind::Repo)
     }
-    async fn record_sync_run(&self, _: NewSyncRun) -> Result<SyncRun, StateError> {
-        Err(unsupported())
+    async fn record_sync_run(&self, run: NewSyncRun) -> Result<SyncRun, StateError> {
+        let mut rows = self.rows.lock().unwrap();
+        let stored = SyncRun {
+            id: rows.id(),
+            scope: run.scope,
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+            outcome: run.outcome,
+            changes: run.changes,
+        };
+        rows.runs.push(stored.clone());
+        Ok(stored)
     }
-    async fn sync_runs(&self, _: &StateScope, _: u32) -> Result<Vec<SyncRun>, StateError> {
-        Ok(Vec::new())
+    async fn sync_runs(&self, scope: &StateScope, limit: u32) -> Result<Vec<SyncRun>, StateError> {
+        let rows = self.rows.lock().unwrap();
+        let mut runs: Vec<SyncRun> = rows
+            .runs
+            .iter()
+            .filter(|run| &run.scope == scope)
+            .cloned()
+            .collect();
+        runs.reverse();
+        runs.truncate(limit as usize);
+        Ok(runs)
+    }
+}
+
+fn not_found(kind: EntityKind, id: &FogonId) -> StateError {
+    StateError::NotFound {
+        kind,
+        id: id.to_string(),
+    }
+}
+
+fn replace<T>(
+    rows: &mut [(StateScope, T)],
+    scope: &StateScope,
+    new: T,
+    id: impl Fn(&T) -> &FogonId,
+    kind: EntityKind,
+) -> Result<(), StateError> {
+    let wanted = id(&new).clone();
+    let slot = rows
+        .iter_mut()
+        .find(|(s, row)| s == scope && id(row) == &wanted);
+    slot.ok_or_else(|| not_found(kind, &wanted))?.1 = new;
+    Ok(())
+}
+
+fn drop_row<T>(
+    rows: &mut Vec<(StateScope, T)>,
+    scope: &StateScope,
+    wanted: &FogonId,
+    id: impl Fn(&T) -> &FogonId,
+    kind: EntityKind,
+) -> Result<(), StateError> {
+    let before = rows.len();
+    rows.retain(|(s, row)| !(s == scope && id(row) == wanted));
+    if rows.len() < before {
+        Ok(())
+    } else {
+        Err(not_found(kind, wanted))
     }
 }

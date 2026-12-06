@@ -23,6 +23,15 @@ providers:
 runtimes:
   - name: local
     type: host
+    # Host name of the machine, as the Multica daemon there registers it (the part in
+    # parentheses of its runtime names, e.g. "Claude (fogon-mac-mini)"). `fogon sync` needs it
+    # to find the Multica runtime of every agent that uses this one.
+    # machine: fogon-mac-mini
+
+# Repository that holds the factory memory. `fogon sync` renders it into every workflow step and
+# needs it as soon as there are projects.
+# memory:
+#   repo: https://github.com/example/brigade-memory
 
 # The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso.
 # `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
@@ -33,6 +42,8 @@ agents:
     role: chief-of-staff
     provider: claude-code
     runtime: local
+    # Name of the agent in Multica; default: `name`.
+    # display_name: Chief of Staff
     personality: Calm and direct; explains trade-offs in plain words.
   - name: architect
     role: architect

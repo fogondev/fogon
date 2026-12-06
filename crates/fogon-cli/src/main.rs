@@ -2,14 +2,16 @@
 //!
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
+mod config;
 mod doctor;
+mod sync;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use fogon_core::factory::application::Environment;
+use fogon_core::factory::application::{AdoptTarget, Environment, ForgetTarget};
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
@@ -24,6 +26,10 @@ struct Cli {
     )]
     config: PathBuf,
 
+    /// Path to the state database (default: `$FOGON_STATE_PATH`, then `~/.fogon/state.db`).
+    #[arg(long, global = true, value_name = "PATH")]
+    state: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -37,6 +43,44 @@ enum Command {
     /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
     /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise.
     Doctor,
+    /// Make Multica match `factory.yaml`.
+    ///
+    /// Without options it prints the plan (what would be created, updated and deleted, with a
+    /// fingerprint) and changes nothing. `--apply <FINGERPRINT>` recomputes the plan and applies it
+    /// only if it has that fingerprint; a plan with deletes also needs `--confirm-deletes`. A
+    /// fingerprint is only valid for the Fogón version that printed it. Exit code 0 when the plan
+    /// was printed or applied, 1 when it has blockers, was refused or failed.
+    Sync {
+        /// Apply the plan with this fingerprint.
+        #[arg(long, value_name = "FINGERPRINT")]
+        apply: Option<String>,
+        /// Allow the plan to delete (archive) entities.
+        #[arg(long, requires = "apply")]
+        confirm_deletes: bool,
+    },
+    /// Put an entity that already exists in Multica under sync's control.
+    ///
+    /// Changes the local state only. `<KIND>` is agent, project, workflow or runtime; `<NAME>` is its
+    /// name in `factory.yaml` (the project for a workflow); `<ID>` is its ID in Multica (the daemon
+    /// ID for a runtime).
+    Adopt {
+        /// agent, project, workflow or runtime.
+        kind: String,
+        /// Name in `factory.yaml`.
+        name: String,
+        /// ID in Multica.
+        id: String,
+    },
+    /// Release an entity from sync's control without touching Multica.
+    ///
+    /// `<KIND>` is agent, project, workflow or repo; `<SUBJECT>` is its name in `factory.yaml` (the
+    /// URL for a repo).
+    Forget {
+        /// agent, project, workflow or repo.
+        kind: String,
+        /// Name in `factory.yaml`, or the URL of a repo.
+        subject: String,
+    },
 }
 
 /// The process environment, as the `Environment` port.
@@ -50,14 +94,45 @@ impl Environment for ProcessEnvironment {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
-        Some(Command::Doctor) => doctor::run(
-            &mut std::io::stdout(),
-            &mut std::io::stderr(),
-            &cli.config,
-            &ProcessEnvironment,
-        ),
-        None => ExitCode::SUCCESS,
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    let action = match cli.command {
+        Some(Command::Doctor) => {
+            return doctor::run(&mut out, &mut err, &cli.config, &ProcessEnvironment);
+        }
+        None => return ExitCode::SUCCESS,
+        Some(Command::Sync {
+            apply: None,
+            confirm_deletes: _,
+        }) => Ok(sync::Action::Plan),
+        Some(Command::Sync {
+            apply: Some(fingerprint),
+            confirm_deletes,
+        }) => Ok(sync::Action::Apply {
+            fingerprint,
+            confirm_deletes,
+        }),
+        // Arguments are validated before anything is read or contacted.
+        Some(Command::Adopt { kind, name, id }) => {
+            AdoptTarget::parse(&kind, &name, &id).map(sync::Action::Adopt)
+        }
+        Some(Command::Forget { kind, subject }) => {
+            ForgetTarget::parse(&kind, &subject).map(sync::Action::Forget)
+        }
+    };
+    match action {
+        Ok(action) => {
+            let setup = sync::Setup {
+                config: &cli.config,
+                state: cli.state,
+                env: &ProcessEnvironment,
+            };
+            sync::run(&mut out, &mut err, setup, action)
+        }
+        Err(error) => {
+            say(&mut err, &format!("error: {error}"));
+            ExitCode::FAILURE
+        }
     }
 }
 

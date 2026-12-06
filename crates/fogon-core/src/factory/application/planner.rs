@@ -164,6 +164,23 @@ impl<'a> Planner<'a> {
         })
     }
 
+    /// The snapshot this planner works on.
+    pub(super) fn live(&self) -> &LiveWorkspace {
+        &self.live
+    }
+
+    /// The runtime `(runtime, provider)` resolves to, or the blockers that say why not.
+    pub(super) fn runtime_for(
+        &mut self,
+        name: &Name,
+        provider: Provider,
+    ) -> Result<LiveRuntime, SyncError> {
+        match self.resolve_runtime(name, provider) {
+            Some(index) => Ok(self.live.runtimes[index].clone()),
+            None => Err(SyncError::Blocked(std::mem::take(&mut self.blockers))),
+        }
+    }
+
     fn blocker(&mut self, message: String) {
         if !self.blockers.contains(&message) {
             self.blockers.push(message);
