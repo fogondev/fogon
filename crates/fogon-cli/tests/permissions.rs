@@ -299,7 +299,9 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
     let value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     let server = &value["mcpServers"]["fogon-memory"];
-    assert_eq!(server["command"], MCP_SERVER);
+    // The installed path is canonical: `/bin/ls` is a symlink on some systems.
+    let canonical = fs::canonicalize(MCP_SERVER).unwrap();
+    assert_eq!(server["command"], canonical.to_str().unwrap());
     let memory = home.join(".fogon/memory");
     assert_eq!(
         server["args"],
