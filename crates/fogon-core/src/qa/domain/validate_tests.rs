@@ -325,3 +325,13 @@ fn messages_escape_control_characters_in_names() {
         assert!(!line.chars().any(char::is_control), "{line:?}");
     }
 }
+
+#[test]
+fn an_empty_wait_for_is_refused() {
+    let mut s = scenario("");
+    s.steps[0].input = vec![Input::Wait(WaitLine {
+        wait_for: Some(String::new()),
+        line: "x".to_owned(),
+    })];
+    assert!(refusals(&s)[0].contains("input[0].wait_for"));
+}

@@ -504,6 +504,9 @@ fn step_spec(
             format!("{}/keychain", values.tmp),
         ),
     ];
+    // The sandbox home is scenario-writable: no git configuration is read from it or the system.
+    env.push(("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()));
+    env.push(("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()));
     if step.tty {
         env.push(("TERM".to_owned(), TERM.to_owned()));
     }

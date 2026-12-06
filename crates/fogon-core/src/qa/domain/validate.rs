@@ -197,6 +197,9 @@ impl Check {
                 Input::Wait(wait) => {
                     self.value(&format!("{field}.line"), &wait.line);
                     if let Some(text) = &wait.wait_for {
+                        if text.is_empty() {
+                            self.refuse(&format!("{field}.wait_for"), "must not be empty");
+                        }
                         self.value(&format!("{field}.wait_for"), text);
                     }
                 }

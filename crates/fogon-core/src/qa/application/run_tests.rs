@@ -424,8 +424,16 @@ fn a_step_gets_the_cleared_environment_and_rendered_arguments() {
     let env: BTreeMap<_, _> = specs[0].env.iter().cloned().collect();
     assert_eq!(
         env.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["FOGON_TEST_CREDENTIAL_STORE", "HOME", "NO_COLOR", "PATH"]
+        [
+            "FOGON_TEST_CREDENTIAL_STORE",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "HOME",
+            "NO_COLOR",
+            "PATH"
+        ]
     );
+    assert_eq!(env["GIT_CONFIG_GLOBAL"], "/dev/null");
     assert_eq!(env["PATH"], "/tmp/qa1/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     assert_eq!(env["HOME"], "/tmp/qa1/home");
     assert_eq!(env["FOGON_TEST_CREDENTIAL_STORE"], "/tmp/qa1/keychain");

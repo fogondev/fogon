@@ -316,14 +316,22 @@ impl Sandbox for TempSandbox {
             .map_err(|e| refuse(e.kind().to_string()))?;
         let home = self.root.join("home");
         let git = |args: &[&str]| -> Result<(), String> {
-            // Never the caller's git configuration or credentials, never a terminal prompt.
+            // Never a git configuration (the caller's, or one a scenario copied into the sandbox
+            // home), hooks, a monitor or templates; never credentials or a terminal prompt.
             let status = Command::new(GIT)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
                 .args(args)
                 .current_dir(&repo)
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", &home)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .env("GIT_AUTHOR_NAME", "QA Runner")
                 .env("GIT_AUTHOR_EMAIL", "qa@fogon.invalid")
@@ -339,11 +347,20 @@ impl Sandbox for TempSandbox {
                 .then_some(())
                 .ok_or_else(|| format!("git {} failed", args.first().unwrap_or(&"")))
         };
-        git(&["-c", "init.defaultBranch=main", "init", "-q", "."]).map_err(refuse)?;
+        git(&[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "-q",
+            "--template=",
+            ".",
+        ])
+        .map_err(refuse)?;
         git(&[
             "commit",
             "-q",
             "--allow-empty",
+            "--no-verify",
             "--no-gpg-sign",
             "-m",
             "initial",

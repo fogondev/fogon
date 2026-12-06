@@ -640,18 +640,59 @@ fn a_terminal_step_that_blocks_times_out_and_leaves_nothing_running() {
 #[test]
 fn a_repo_fixture_has_one_commit_and_the_origin_and_ignores_the_callers_git_config() {
     let home = tmp();
-    // A caller configuration that would break any git command that read it.
-    std::fs::write(
-        home.path().join(".gitconfig"),
-        "[alias]\n\tinit = !false\n\tcommit = !false\n[commit]\n\tgpgsign = true\n",
-    )
-    .unwrap_or_default();
     let run = tmp();
     let sandbox = StdWorkspace::in_dir(run.path().to_path_buf())
         .sandbox()
         .unwrap_or_else(|e| unreachable!("{e}"));
+    // A configuration a scenario copied into the sandbox's own home (`files: to: home/.gitconfig`):
+    // hooks, a file system monitor and a template directory that would each run a command, and a
+    // signing requirement that would fail the commit. None of it may be read.
+    let marks = tmp();
+    let script = |name: &str| {
+        let path = marks.path().join(name);
+        let body = format!("#!/bin/sh\ntouch {}/ran-{name}\n", marks.path().display());
+        std::fs::write(&path, body).unwrap_or_default();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        path
+    };
+    let hooks = marks.path().join("hooks");
+    let template = marks.path().join("template/hooks");
+    std::fs::create_dir_all(&hooks).unwrap_or_default();
+    std::fs::create_dir_all(&template).unwrap_or_default();
+    for (dir, name) in [
+        (&hooks, "pre-commit"),
+        (&hooks, "post-commit"),
+        (&template, "post-commit"),
+    ] {
+        std::fs::copy(
+            script(&format!("{name}-{}", dir.display().to_string().len())),
+            dir.join(name),
+        )
+        .unwrap_or_default();
+    }
+    let fsmonitor = script("fsmonitor");
+    std::fs::write(
+        sandbox.root().join("home/.gitconfig"),
+        format!(
+            "[core]\n\thooksPath = {}\n\tfsmonitor = {}\n[init]\n\ttemplateDir = {}\n[commit]\n\tgpgsign = true\n",
+            hooks.display(),
+            fsmonitor.display(),
+            marks.path().join("template").display()
+        ),
+    )
+    .unwrap_or_default();
     let result = sandbox.init_repo("work/app", "git@github.com:example/app.git");
     assert_eq!(result, Ok(()));
+    let ran: Vec<_> = std::fs::read_dir(marks.path())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("ran-"))
+        .collect();
+    assert!(
+        ran.is_empty(),
+        "the sandbox's git config ran a command: {ran:?}"
+    );
     let repo = sandbox.root().join("work/app");
     let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
     assert!(
