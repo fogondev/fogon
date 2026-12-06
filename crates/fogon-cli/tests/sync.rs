@@ -1,11 +1,11 @@
 //! `fogon sync`, `fogon adopt` and `fogon forget` as a user runs them: the real binary, a
-//! temporary `factory.yaml` and state file, and a simulated Multica that keeps its own state.
-//! Never a real Multica.
+//! temporary `factory.yaml` and state file, and the Multica emulator (D48), which keeps its own
+//! state. Never a real Multica.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 // test code may panic
-// Test-only style lints: the numbers are tiny, the simulation is one big router and building a
-// YAML text with `format!` appends reads best.
+// Test-only style lints: the numbers are tiny and building a YAML text with `format!` appends
+// reads best.
 #![allow(
     clippy::assert_is_empty,
     clippy::cast_possible_truncation,
@@ -13,16 +13,11 @@
     clippy::too_many_lines
 )]
 
-#[path = "../../fogon-multica/tests/support/mod.rs"]
-mod support;
-
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 
+use fogon_multica_emulator::{Emulator, Seed};
 use serde_json::{Value, json};
-use support::{Recorded, Reply, Server};
 
 const TOKEN: &str = "mul_s3cr3t_t0k3n";
 const WORKSPACE: &str = "fogondev";
@@ -34,185 +29,29 @@ fn uuid(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
 }
 
-// ---- the simulated Multica -------------------------------------------------------------------
-
-struct Sim {
-    statuses: Vec<String>,
-    repos: Vec<Value>,
-    agents: Vec<Value>,
-    workflows: Vec<Value>,
-    projects: Vec<Value>,
-    resources: HashMap<String, Vec<Value>>,
-    next: u32,
-}
-
-impl Sim {
-    fn new() -> Self {
-        Self {
-            statuses: ["backlog", "todo", "blocked", "done", "cancelled"]
-                .map(String::from)
-                .to_vec(),
-            repos: Vec::new(),
-            agents: Vec::new(),
-            workflows: Vec::new(),
-            projects: Vec::new(),
-            resources: HashMap::new(),
-            next: 1000,
-        }
-    }
-
-    fn id(&mut self) -> String {
-        self.next += 1;
-        uuid(self.next)
-    }
-
-    fn find<'a>(items: &'a mut [Value], id: &str) -> Option<&'a mut Value> {
-        items.iter_mut().find(|item| item["id"] == id)
-    }
-
-    fn handle(&mut self, request: &Recorded) -> Reply {
-        let body: Value = serde_json::from_str(&request.body).unwrap_or(Value::Null);
-        let path = request.path.trim_start_matches('/');
-        let parts: Vec<&str> = path.split('/').collect();
-        let ok = |value: &Value| Reply::json(200, &value.to_string());
-        match (request.method.as_str(), parts.as_slice()) {
-            ("GET", ["api", "workspaces"]) => ok(&json!([{
-                "id": uuid(1), "slug": WORKSPACE, "repos": self.repos
-            }])),
-            ("PATCH", ["api", "workspaces", _]) => {
-                self.repos = body["repos"].as_array().cloned().unwrap_or_default();
-                ok(&json!({}))
-            }
-            ("GET", ["api", "issue-statuses"]) => {
-                let rows: Vec<Value> = self.statuses.iter().map(|k| json!({"key": k})).collect();
-                ok(&json!({"statuses": rows}))
-            }
-            ("POST", ["api", "issue-statuses"]) => {
-                self.statuses
-                    .push(body["key"].as_str().unwrap_or_default().to_owned());
-                Reply::json(201, "{}")
-            }
-            ("GET", ["api", "runtimes"]) => ok(&json!([{
-                "id": RUNTIME, "daemon_id": DAEMON, "name": "Claude (m1)", "custom_name": null,
-                "provider": "claude", "runtime_mode": "local", "status": "online"
-            }])),
-            ("GET", ["api", "agents"]) => ok(&Value::Array(self.agents.clone())),
-            ("POST", ["api", "agents"]) => {
-                let id = self.id();
-                let mut agent = body;
-                agent["id"] = json!(id);
-                agent["custom_env"] = json!({});
-                self.agents.push(agent);
-                Reply::json(201, &json!({"id": id}).to_string())
-            }
-            ("PUT", ["api", "agents", id]) => match Self::find(&mut self.agents, id) {
-                Some(agent) => {
-                    for (key, value) in body.as_object().cloned().unwrap_or_default() {
-                        agent[key] = value;
-                    }
-                    ok(&json!({}))
-                }
-                None => Reply::status(404),
-            },
-            ("POST", ["api", "agents", id, "archive"]) => match Self::find(&mut self.agents, id) {
-                Some(agent) => {
-                    agent["archived_at"] = json!("2026-12-06T00:00:00Z");
-                    ok(&json!({}))
-                }
-                None => Reply::status(404),
-            },
-            ("GET", ["api", "issue-workflows"]) => ok(&json!({"workflows": self.workflows})),
-            ("POST", ["api", "issue-workflows"]) => {
-                let id = self.id();
-                let mut workflow = body;
-                workflow["id"] = json!(id);
-                workflow["is_default"] = json!(false);
-                workflow["project_ids"] = json!([]);
-                self.workflows.push(workflow);
-                Reply::json(201, &json!({"id": id}).to_string())
-            }
-            ("PATCH", ["api", "issue-workflows", id]) => {
-                match Self::find(&mut self.workflows, id) {
-                    Some(workflow) => {
-                        for key in ["name", "description", "steps"] {
-                            workflow[key] = body[key].clone();
-                        }
-                        ok(&json!({}))
-                    }
-                    None => Reply::status(404),
-                }
-            }
-            ("GET", ["api", "projects"]) => ok(&json!({"projects": self.projects})),
-            ("POST", ["api", "projects"]) => self.create_project(&body),
-            ("PUT", ["api", "projects", id]) => match Self::find(&mut self.projects, id) {
-                Some(project) => {
-                    project["title"] = body["title"].clone();
-                    ok(&json!({}))
-                }
-                None => Reply::status(404),
-            },
-            ("POST", ["api", "projects", id, "archive"]) => {
-                match Self::find(&mut self.projects, id) {
-                    Some(project) => {
-                        project["archived_at"] = json!("2026-12-06T00:00:00Z");
-                        ok(&json!({}))
-                    }
-                    None => Reply::status(404),
-                }
-            }
-            ("POST", ["api", "projects", id, "workflow"]) => {
-                match Self::find(&mut self.projects, id) {
-                    Some(project) => {
-                        project["workflow_id"] = body["workflow_id"].clone();
-                        ok(&json!({}))
-                    }
-                    None => Reply::status(404),
-                }
-            }
-            ("GET", ["api", "projects", id, "resources"]) => {
-                let rows = self.resources.get(*id).cloned().unwrap_or_default();
-                ok(&json!({"resources": rows}))
-            }
-            ("POST", ["api", "projects", id, "resources"]) => {
-                let mut resource = body;
-                resource["id"] = json!(self.id());
-                self.resources
-                    .entry((*id).to_owned())
-                    .or_default()
-                    .push(resource);
-                Reply::json(201, "{}")
-            }
-            ("DELETE", ["api", "projects", id, "resources", resource]) => {
-                let list = self.resources.entry((*id).to_owned()).or_default();
-                list.retain(|r| r["id"] != *resource);
-                ok(&json!({}))
-            }
-            _ => Reply::status(404),
-        }
-    }
-
-    fn create_project(&mut self, body: &Value) -> Reply {
-        let id = self.id();
-        let workflow = body["workflow_id"].clone();
-        self.projects
-            .push(json!({"id": id, "title": body["title"], "workflow_id": workflow}));
-        let mut rows = Vec::new();
-        for resource in body["resources"].as_array().cloned().unwrap_or_default() {
-            let mut row = resource;
-            row["id"] = json!(self.id());
-            rows.push(row);
-        }
-        self.resources.insert(id.clone(), rows);
-        if let Some(flow) = self.workflows.iter_mut().find(|w| w["id"] == workflow) {
-            flow["project_ids"].as_array_mut().unwrap().push(json!(id));
-        }
-        Reply::json(201, &json!({"id": id}).to_string())
-    }
+/// A Multica with one workspace, the five fixed statuses and one online runtime: nothing else.
+fn empty_multica() -> Emulator {
+    let seed = json!({
+        "token": TOKEN,
+        "workspace": {"id": uuid(1), "name": "Fogón dev", "slug": WORKSPACE, "role": "owner", "repos": []},
+        "statuses": [
+            {"key": "backlog", "name": "Backlog", "category": "backlog"},
+            {"key": "todo", "name": "Todo", "category": "unstarted"},
+            {"key": "blocked", "name": "Blocked", "category": "started"},
+            {"key": "done", "name": "Done", "category": "done"},
+            {"key": "cancelled", "name": "Cancelled", "category": "closed"}
+        ],
+        "runtimes": [{
+            "id": RUNTIME, "daemon_id": DAEMON, "name": "Claude (m1)", "custom_name": null,
+            "provider": "claude", "runtime_mode": "local", "status": "online"
+        }]
+    });
+    let seed = Seed::from_json(&seed.to_string()).expect("the seed is valid");
+    Emulator::start(seed).expect("the emulator starts")
 }
 
 struct World {
-    server: Server,
-    sim: Arc<Mutex<Sim>>,
+    multica: Emulator,
     dir: tempfile::TempDir,
 }
 
@@ -224,11 +63,11 @@ struct Run {
 
 impl World {
     fn new() -> Self {
-        let sim = Arc::new(Mutex::new(Sim::new()));
-        let shared = Arc::clone(&sim);
-        let server = Server::start(move |request| shared.lock().unwrap().handle(request));
         let dir = tempfile::tempdir().unwrap();
-        let world = Self { server, sim, dir };
+        let world = Self {
+            multica: empty_multica(),
+            dir,
+        };
         world.write_config(&Self::config(true, true));
         world
     }
@@ -270,6 +109,11 @@ impl World {
         self.dir.path().join("state.db")
     }
 
+    /// Multica's state as the emulator holds it.
+    fn multica_state(&self) -> Value {
+        self.multica.state()
+    }
+
     fn fogon(&self, args: &[&str]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
         command
@@ -277,7 +121,7 @@ impl World {
             .args(args)
             .args(["--config", self.config_path().to_str().unwrap()])
             .args(["--state", self.state_path().to_str().unwrap()])
-            .env("MULTICA_URL", &self.server.url)
+            .env("MULTICA_URL", self.multica.url())
             .env("MULTICA_API_TOKEN", TOKEN)
             .env("MULTICA_WORKSPACE", WORKSPACE);
         let output = command.output().expect("the binary runs");
@@ -289,20 +133,43 @@ impl World {
         // AC21: the token is in neither stream, whatever happened.
         assert!(!run.stdout.contains(TOKEN), "stdout: {}", run.stdout);
         assert!(!run.stderr.contains(TOKEN), "stderr: {}", run.stderr);
+        // The emulator is strict: fogon never sends anything outside the contract.
+        assert_eq!(
+            self.multica.log()["unexpected"],
+            json!([]),
+            "{}{}",
+            run.stdout,
+            run.stderr
+        );
         run
     }
 
-    fn writes(&self) -> Vec<String> {
-        self.server
-            .requests()
+    /// Every request the emulator logged, as `(method, path)`.
+    fn logged(&self) -> Vec<(String, String)> {
+        let log = self.multica.log();
+        log["requests"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|r| r.method != "GET")
-            .map(|r| format!("{} {}", r.method, r.path))
+            .map(|r| {
+                (
+                    r["method"].as_str().unwrap().to_owned(),
+                    r["path"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.logged()
+            .into_iter()
+            .filter(|(method, _)| method != "GET")
+            .map(|(method, path)| format!("{method} {path}"))
             .collect()
     }
 
     fn requests(&self) -> usize {
-        self.server.requests().len()
+        self.logged().len()
     }
 
     /// The fingerprint printed by `fogon sync`.
@@ -334,6 +201,11 @@ impl World {
 
 fn state_bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_default()
+}
+
+/// The elements of an array of the emulator's state.
+fn list<'a>(state: &'a Value, key: &str) -> &'a Vec<Value> {
+    state[key].as_array().unwrap()
 }
 
 // ---- tests -----------------------------------------------------------------------------------
@@ -379,13 +251,12 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     );
     assert!(run.stdout.contains("(succeeded)"), "{}", run.stdout);
 
-    let sim = world.sim.lock().unwrap();
-    assert_eq!(sim.agents.len(), 5);
-    assert_eq!(sim.workflows.len(), 1);
-    assert_eq!(sim.projects.len(), 1);
-    assert_eq!(sim.repos.len(), 3);
-    assert_eq!(sim.agents[0]["visibility"], "workspace");
-    drop(sim);
+    let state = world.multica_state();
+    assert_eq!(list(&state, "agents").len(), 5);
+    assert_eq!(list(&state, "workflows").len(), 1);
+    assert_eq!(list(&state, "projects").len(), 1);
+    assert_eq!(state["workspace"]["repos"].as_array().unwrap().len(), 3);
+    assert_eq!(state["agents"][0]["visibility"], "workspace");
 
     let (again, _) = world.plan();
     assert_eq!(again.code, Some(0));
@@ -396,9 +267,9 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
         "{}",
         again.stdout
     );
-    let state = state_bytes(&world.state_path());
-    assert!(!state.is_empty());
-    let text = String::from_utf8_lossy(&state);
+    let saved = state_bytes(&world.state_path());
+    assert!(!saved.is_empty());
+    let text = String::from_utf8_lossy(&saved);
     assert!(!text.contains(TOKEN), "AC21: the token is never stored");
 }
 
@@ -468,7 +339,10 @@ fn ac16_deletes_need_the_flag_and_archive_never_delete() {
             .any(|w| w.starts_with("DELETE /api/projects/") && w.contains("/resources/"))
     );
     assert_eq!(
-        world.sim.lock().unwrap().repos.len(),
+        world.multica_state()["workspace"]["repos"]
+            .as_array()
+            .unwrap()
+            .len(),
         2,
         "the repo sync added is removed"
     );
@@ -486,47 +360,60 @@ fn ac16_deletes_need_the_flag_and_archive_never_delete() {
             .iter()
             .any(|w| w.starts_with("DELETE /api/projects/") && !w.contains("/resources/"))
     );
-    let sim = world.sim.lock().unwrap();
-    assert!(sim.projects.iter().all(|p| p["archived_at"].is_string()));
-    assert!(sim.agents.iter().all(|a| a["archived_at"].is_string()));
+    let state = world.multica_state();
+    assert!(
+        list(&state, "projects")
+            .iter()
+            .all(|p| p["archived_at"].is_string())
+    );
+    assert!(
+        list(&state, "agents")
+            .iter()
+            .all(|a| a["archived_at"].is_string())
+    );
 }
 
 #[test]
 fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() {
     let world = World::new();
-    {
-        let mut sim = world.sim.lock().unwrap();
-        sim.statuses.extend(
-            [
-                "spec_ready",
-                "design_review",
-                "in_dev",
-                "integration",
-                "security_review",
-                "ready_for_human",
-            ]
-            .map(String::from),
-        );
-        for (i, role) in ROLES.iter().enumerate() {
-            let id = uuid(10 + i as u32);
-            sim.agents.push(json!({
-                "id": id, "name": format!("Hand {role}"), "description": "by hand",
-                "instructions": "by hand", "runtime_id": RUNTIME,
-                "model": "opus", "custom_env": {"CLAUDE_CODE_OAUTH_TOKEN": "keep-me"}
-            }));
+    world.multica.with_state(|state| {
+        let statuses = state["statuses"].as_array_mut().unwrap();
+        for key in [
+            "spec_ready",
+            "design_review",
+            "in_dev",
+            "integration",
+            "security_review",
+            "ready_for_human",
+        ] {
+            statuses.push(json!({"key": key, "name": key, "category": "started"}));
         }
-        sim.workflows.push(json!({
+        let agents: Vec<Value> = ROLES
+            .iter()
+            .enumerate()
+            .map(|(i, role)| {
+                json!({
+                    "id": uuid(10 + i as u32), "name": format!("Hand {role}"),
+                    "description": "by hand", "instructions": "by hand", "runtime_id": RUNTIME,
+                    "archived_at": null, "model": "opus",
+                    "custom_env": {"CLAUDE_CODE_OAUTH_TOKEN": "keep-me"}
+                })
+            })
+            .collect();
+        state["agents"] = json!(agents);
+        state["workflows"] = json!([{
             "id": uuid(20), "name": "Fogón brigade (fogon)", "description": "by hand",
-            "is_default": false, "project_ids": [uuid(30)], "steps": []
-        }));
-        sim.projects
-            .push(json!({"id": uuid(30), "title": "fogon", "workflow_id": uuid(20)}));
-        sim.repos = vec![
-            json!({"url": "https://github.com/fogondev/fogon", "extra": 1}),
-            json!({"url": "https://github.com/fogondev/other"}),
-            json!({"url": "https://github.com/fogondev/brigade-memory"}),
-        ];
-        let resources = ["fogon", "other"]
+            "is_default": false, "steps": []
+        }]);
+        state["projects"] = json!([{
+            "id": uuid(30), "title": "fogon", "workflow_id": uuid(20), "archived_at": null
+        }]);
+        state["workspace"]["repos"] = json!([
+            {"url": "https://github.com/fogondev/fogon", "extra": 1},
+            {"url": "https://github.com/fogondev/other"},
+            {"url": "https://github.com/fogondev/brigade-memory"}
+        ]);
+        let resources: Vec<Value> = ["fogon", "other"]
             .iter()
             .enumerate()
             .map(|(i, name)| {
@@ -536,8 +423,8 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
                 })
             })
             .collect();
-        sim.resources.insert(uuid(30), resources);
-    }
+        state["resources"] = json!({ uuid(30): resources });
+    });
 
     // Arguments are validated before anything is read or contacted.
     let invalid = world.fogon(&["adopt", "agent", "architect", "not-a-uuid"]);
@@ -581,17 +468,16 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
 
     let run = world.apply(&fingerprint, false);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
-    let sim = world.sim.lock().unwrap();
-    for agent in &sim.agents {
+    let state = world.multica_state();
+    for agent in list(&state, "agents") {
         assert_eq!(agent["model"], "opus", "AC19: unowned fields survive");
         assert_eq!(agent["custom_env"]["CLAUDE_CODE_OAUTH_TOKEN"], "keep-me");
         assert_ne!(agent["instructions"], "by hand");
     }
     assert_eq!(
-        sim.repos[0]["extra"], 1,
+        state["workspace"]["repos"][0]["extra"], 1,
         "registry entries come back as received"
     );
-    drop(sim);
 
     let forget = world.fogon(&["forget", "project", "fogon"]);
     assert_eq!(forget.code, Some(0), "{}{}", forget.stdout, forget.stderr);
@@ -628,8 +514,11 @@ fn a_project_that_appears_after_the_plan_blocks_apply_before_any_write() {
     let world = World::new();
     let (_, fingerprint) = world.plan();
     // Someone creates an unmanaged project with the same title between plan and apply.
-    let collision = json!({"id": uuid(1), "title": "fogon", "workflow_id": null});
-    world.sim.lock().unwrap().projects.push(collision);
+    world.multica.with_state(|state| {
+        state["projects"] = json!([{
+            "id": uuid(31), "title": "fogon", "workflow_id": null, "archived_at": null
+        }]);
+    });
     let run = world.apply(&fingerprint, false);
     assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
     assert!(run.stderr.contains("the plan is blocked"), "{}", run.stderr);

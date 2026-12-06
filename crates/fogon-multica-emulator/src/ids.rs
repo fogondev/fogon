@@ -32,6 +32,11 @@ impl IdGenerator {
         }
     }
 
+    /// Marks more IDs as taken.
+    pub fn reserve(&mut self, taken: impl IntoIterator<Item = String>) {
+        self.taken.extend(taken);
+    }
+
     /// The next free ID.
     pub fn next_id(&mut self) -> String {
         loop {

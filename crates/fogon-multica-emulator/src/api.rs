@@ -330,6 +330,21 @@ impl State {
         }
     }
 
+    /// The token the emulator accepts (for `Emulator::with_state`, which puts it back).
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Replaces the document with a re-validated seed. The log, the unexpected requests and the
+    /// IDs already handed out are kept, so nothing generated before collides with what comes next.
+    pub(crate) fn reseed(&mut self, seed: Seed) {
+        let mut taken = Vec::new();
+        collect_ids(&Value::Object(seed.doc.clone()), &mut taken);
+        self.ids.reserve(taken);
+        self.token = seed.token;
+        self.doc = seed.doc;
+    }
+
     /// The whole state in the seed format, with the token redacted.
     pub(crate) fn dump(&self) -> Value {
         let mut state = self.doc.clone();

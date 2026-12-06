@@ -82,6 +82,27 @@ impl Emulator {
     pub fn log(&self) -> Value {
         http::lock(&self.state).log_value()
     }
+
+    /// Lets a test change the state between two commands (test-only convenience: the binary has
+    /// no equivalent). `change` gets the state in the seed format, as [`Emulator::state`] returns
+    /// it, and may edit it; the emulator re-validates the result as a seed and keeps its request
+    /// log and the IDs it already generated.
+    ///
+    /// # Panics
+    ///
+    /// Panics, so the test fails, when the changed state is not a valid seed.
+    // The spec asks for a panic: this is a test-only helper and a bad state must fail the test.
+    #[allow(clippy::panic)]
+    pub fn with_state(&self, change: impl FnOnce(&mut Value)) {
+        let mut guard = http::lock(&self.state);
+        let mut state = guard.dump();
+        change(&mut state);
+        state["token"] = Value::String(guard.token().to_owned());
+        let seed = Seed::from_json(&state.to_string()).unwrap_or_else(|errors| {
+            panic!("with_state: the changed state is not a seed:\n{errors}")
+        });
+        guard.reseed(seed);
+    }
 }
 
 impl Drop for Emulator {

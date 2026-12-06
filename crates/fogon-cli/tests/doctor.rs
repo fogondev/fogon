@@ -8,6 +8,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use fogon_multica_emulator::{Emulator, Seed};
+use serde_json::json;
 use support::{Reply, Server, dead_url};
 
 const TOKEN: &str = "mul_s3cr3t_t0k3n";
@@ -92,17 +94,31 @@ fn host_port(url: &str) -> &str {
     url.strip_prefix("http://").expect("a loopback http URL")
 }
 
+/// A healthy Multica for the `fogondev` workspace: the emulator, with the given server version.
+fn healthy_multica(version: Option<&str>) -> Emulator {
+    let mut seed = json!({
+        "token": TOKEN,
+        "workspace": {"id": "00000000-0000-4000-8000-000000000001", "slug": "fogondev"},
+        "statuses": [{"key": "todo"}, {"key": "done"}, {"key": "cancelled"}]
+    });
+    if let Some(version) = version {
+        seed["server_version"] = json!(version);
+    }
+    let seed = Seed::from_json(&seed.to_string()).expect("the seed is valid");
+    Emulator::start(seed).expect("the emulator starts")
+}
+
 #[test]
 fn a_healthy_multica_prints_the_destination_then_its_version() {
-    let server = Server::healthy("fogondev", "{\"server_version\":\"v0.11.1\"}");
+    let multica = healthy_multica(Some("v0.11.1"));
     let workspace = Workspace::with_file(FILE);
-    let run = doctor(&workspace, &server.url);
+    let run = doctor(&workspace, multica.url());
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert_eq!(
         run.stdout,
         format!(
             "orchestrator: {} (from {})\nok   orchestrator connection: version 0.11.1\n",
-            host_port(&server.url),
+            host_port(multica.url()),
             workspace.file().display()
         )
     );
@@ -130,16 +146,16 @@ fn the_destination_has_no_scheme_path_query_or_token() {
 
 #[test]
 fn without_config_it_reads_factory_yaml_from_the_current_directory() {
-    let server = Server::healthy("fogondev", "{\"server_version\":\"1.0.0\"}");
+    let multica = healthy_multica(Some("1.0.0"));
     let workspace = Workspace::with_file(FILE);
-    let run = fogon_in(workspace.path(), &["doctor"], &credentials(&server.url));
+    let run = fogon_in(workspace.path(), &["doctor"], &credentials(multica.url()));
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(run.stdout.contains("(from factory.yaml)"), "{}", run.stdout);
 }
 
 #[test]
 fn config_is_accepted_before_and_after_the_command() {
-    let server = Server::healthy("fogondev", "{}");
+    let multica = healthy_multica(None);
     let workspace = Workspace::with_file(FILE);
     let file = workspace.file();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -147,7 +163,7 @@ fn config_is_accepted_before_and_after_the_command() {
         vec!["--config", file.to_str().unwrap(), "doctor"],
         vec!["doctor", "--config", file.to_str().unwrap()],
     ] {
-        let run = fogon_in(elsewhere.path(), &args, &credentials(&server.url));
+        let run = fogon_in(elsewhere.path(), &args, &credentials(multica.url()));
         assert_eq!(run.code, Some(0), "{args:?}: {}", run.stderr);
     }
 }
