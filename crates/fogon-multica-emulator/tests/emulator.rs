@@ -230,7 +230,7 @@ fn ac6_what_is_outside_the_contract_answers_501_and_is_listed_as_unexpected() {
 }
 
 #[test]
-fn invalid_write_bodies_answer_400_and_valid_ones_wait_for_part_b() {
+fn invalid_write_bodies_answer_400_and_change_nothing() {
     let emulator = start();
     let addr = emulator.local_addr();
     let before = emulator.state();
@@ -264,20 +264,8 @@ fn invalid_write_bodies_answer_400_and_valid_ones_wait_for_part_b() {
             answer.body
         );
     }
-    let valid = r#"{"name": "n", "description": "", "instructions": "", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "visibility": "workspace", "max_concurrent_tasks": 1}"#;
-    assert_eq!(call(addr, "POST", "/api/agents", valid).status, 501);
-    assert_eq!(
-        call(
-            addr,
-            "POST",
-            "/api/agents/00000000-0000-4000-8000-00000000000a/archive",
-            ""
-        )
-        .status,
-        501
-    );
     assert_eq!(emulator.state(), before, "nothing changed");
-    assert_eq!(emulator.log()["unexpected"].as_array().unwrap().len(), 10);
+    assert_eq!(emulator.log()["unexpected"].as_array().unwrap().len(), 8);
 }
 
 #[test]
