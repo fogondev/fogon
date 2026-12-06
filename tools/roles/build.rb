@@ -72,8 +72,9 @@ Dir[File.join(ROOT, 'roles', '*', 'ROLE.md')].sort.each do |role_file|
     'network' => perms.fetch('network', false)
   }
 
+  # Claude Code blocks only on exit code 2: if the guard cannot even run, block anyway.
   hook = "/usr/bin/python3 #{options[:install_root]}/guard/guard.py " \
-         "--policy #{options[:install_root]}/roles/#{role}/policy.json"
+         "--policy #{options[:install_root]}/roles/#{role}/policy.json || exit 2"
   settings = {
     'permissions' => { 'deny' => deny_rules(perms, options[:install_root]) },
     'hooks' => {

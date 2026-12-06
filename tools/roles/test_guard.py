@@ -55,6 +55,14 @@ class GuardTest(unittest.TestCase):
             self.assertIn(f"/Users/fogon/.fogon/roles/{role}/policy.json", hook)
             self.assertIn("Bash(sudo:*)", settings["permissions"]["deny"])
 
+    def test_the_hook_blocks_when_the_guard_cannot_run(self):
+        # A missing interpreter or a broken guard file exits 127 or 1, which Claude Code allows.
+        with open(os.path.join(self.out, "roles", "developer", "claude", "settings.json")) as f:
+            hook = json.load(f)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        broken = hook.replace("/usr/bin/python3", "/nonexistent/python3")
+        proc = subprocess.run(["/bin/sh", "-c", broken], input="{}", capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+
     def test_developer_settings_deny_writing_contracts(self):
         with open(os.path.join(self.out, "roles", "developer", "claude", "settings.json")) as f:
             deny = json.load(f)["permissions"]["deny"]

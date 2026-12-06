@@ -181,12 +181,20 @@ def main(argv):
             raise ValueError("event is not an object")
         decide(event, policy)
     except Blocked as exc:
-        print(f"fogon policy ({policy.get('role', '?')}): {exc}", file=sys.stderr)
+        report(f"fogon policy ({policy.get('role', '?')}): {exc}")
         return 2
-    except Exception as exc:  # noqa: BLE001 - fail closed on anything unexpected
-        print(f"fogon policy: blocked: the guard could not check this call ({type(exc).__name__})", file=sys.stderr)
+    except BaseException as exc:  # noqa: BLE001 - fail closed on anything unexpected, interrupts included
+        report(f"fogon policy: blocked: the guard could not check this call ({type(exc).__name__})")
         return 2
     return 0
+
+
+def report(message):
+    # Writing the reason must never change the decision.
+    try:
+        print(message, file=sys.stderr)
+    except BaseException:  # noqa: BLE001
+        pass
 
 
 if __name__ == "__main__":
