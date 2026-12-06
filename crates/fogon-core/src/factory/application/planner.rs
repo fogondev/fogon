@@ -566,8 +566,10 @@ impl<'a> Planner<'a> {
         }
         // Only the URLs sync added are ever removed.
         for row in &self.known.registry {
-            let normalized = normalize_repo_url(&row.url);
-            if seen.contains(&normalized) || !live.contains(&normalized) {
+            // Only an entry byte-equal to what sync added is ever removed: a variant someone else
+            // added (`…/b.git` next to `…/b`) is theirs.
+            let ours_is_live = self.live.registry.iter().any(|entry| entry.url == row.url);
+            if seen.contains(&normalize_repo_url(&row.url)) || !ours_is_live {
                 continue;
             }
             self.registry_removals.push(PlannedChange {

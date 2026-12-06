@@ -15,7 +15,7 @@ use crate::factory::domain::{
     NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RemoteId, RuntimeState, SyncChange,
     SyncOutcome, WorkflowState,
 };
-use crate::shared::domain::{Name, normalize_repo_url};
+use crate::shared::domain::Name;
 
 /// What an apply did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +74,7 @@ pub async fn apply_sync(
     }
     if plan.fingerprint != expected {
         return Err(SyncError::FingerprintMismatch {
-            expected: expected.to_owned(),
+            expected: safe(expected),
             current: plan.fingerprint,
         });
     }
@@ -351,12 +351,7 @@ impl<'a> Applier<'a> {
         let entries: Vec<RegistryWrite> = live
             .registry
             .into_iter()
-            .filter(|entry| {
-                let url = normalize_repo_url(&entry.url);
-                !removals
-                    .iter()
-                    .any(|(_, gone)| normalize_repo_url(gone) == url)
-            })
+            .filter(|entry| !removals.iter().any(|(_, gone)| **gone == entry.url))
             .map(RegistryWrite::Keep)
             .collect();
         self.ctx.orchestrator.set_registry(&entries).await?;

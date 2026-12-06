@@ -820,3 +820,47 @@ async fn ac24_a_runtime_that_moves_needs_adopt_runtime() {
     assert_eq!(report.failure, None);
     assert!(world.plan().await.changes.is_empty());
 }
+
+// ---- registry removal only touches what sync added (CISO B1) ---------------------------------
+
+#[tokio::test]
+async fn b1_a_variant_someone_else_added_is_never_planned_for_removal() {
+    let mut world = World::new();
+    sync(&world, false).await;
+    // Someone added `…/other.git` by hand; the URL sync added (`…/other`) is gone.
+    world.live(|w| {
+        w.registry.retain(|e| e.url != OTHER);
+        w.registry.push(RegistryEntry {
+            url: format!("{OTHER}.git"),
+            raw: format!("{{\"url\":\"{OTHER}.git\"}}"),
+        });
+    });
+    reload(&mut world, |d| d.projects[0].repos.truncate(1));
+    let plan = world.plan().await;
+    assert!(
+        plan.changes
+            .iter()
+            .all(|c| !matches!(c.data, ChangeData::RegistryRemove { .. })),
+        "{:?}",
+        plan.changes
+    );
+}
+
+#[tokio::test]
+async fn b1_removal_drops_only_the_entry_that_is_byte_equal() {
+    let mut world = World::new();
+    sync(&world, false).await;
+    world.live(|w| {
+        w.registry.push(RegistryEntry {
+            url: format!("{OTHER}.git"),
+            raw: format!("{{\"url\":\"{OTHER}.git\",\"keep\":true}}"),
+        });
+    });
+    reload(&mut world, |d| d.projects[0].repos.truncate(1));
+    let plan = world.plan().await;
+    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
+    assert_eq!(report.failure, None);
+    let urls: Vec<String> = world.live(|w| w.registry.iter().map(|e| e.url.clone()).collect());
+    assert!(urls.contains(&format!("{OTHER}.git")), "{urls:?}");
+    assert!(!urls.contains(&OTHER.to_owned()), "{urls:?}");
+}
