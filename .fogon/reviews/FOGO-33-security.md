@@ -135,3 +135,35 @@ all pass: `semgrep`, `gitleaks`, `trivy`, and also architecture, coverage, deny,
 
 - `gh pr checks 14; ...; which semgrep gitleaks trivy` exited 1 because `which` failed. That was not the guard.
   The guard blocked nothing this round.
+
+---
+
+# Round 3 (head `70f51e0`, code `dce42f9`)
+
+Result: **approved**. No blocking findings.
+
+## Scanners
+
+Not installed in the CISO runtime (N1, still open). For the code commit `dce42f9`, the `security` workflow passed
+(semgrep `p/default`, gitleaks, trivy) and so did the `ci` workflow (architecture, coverage, deny, lint, test).
+The only commit after it, `70f51e0`, changes `.fogon/reviews/FOGO-33-integration.md` alone, and its runs were
+still in progress at review time. No high or critical result. There is no new dependency: `Cargo.toml` and
+`Cargo.lock` are unchanged against `develop`.
+
+## Findings
+
+| Finding | Status |
+| --- | --- |
+| F4 `$#` modifiers | **Closed.** `dollar()` runs `modifiers` whenever anything after `$` was consumed (`named \|\| j > i + 1`). That covers `$#`, `$#x` and every flag-only form. Tests: `$#:F:HOME=0:h` (in and out of double quotes) and `$#x:F:...` are blocked; `$# $#:h $#x` is allowed. |
+| N4 linear-time test | **Closed.** It now has a variant that ends with `}`. |
+| N1 scanners in the CISO runtime | Open, non-blocking: DevOps or the runtime owner. |
+
+## Residual risk and follow-ups (for the Chief of Staff and the human)
+
+- The zsh behavior behind F2–F4 (`F:expr:` modifiers, `$#` modifiers, glob qualifiers in a default word) was not
+  run on zsh by the CISO or by the Developer (`zsh -c` is refused by the guard). The guard refuses these forms
+  fail-closed either way, so if zsh does not behave this way the only cost is over-refusal.
+- Still open on `develop` and not in scope here: wildcard injection (`git *` with agent-created file names, Known gap 4),
+  here-documents (gap 1), and redirection operators inside quotes (gap 2, urgent: the `Co-authored-by` trailer
+  in `git commit -m` is refused for every role).
+- The installed guard is the old binary until this PR is merged and the human reinstalls it.
