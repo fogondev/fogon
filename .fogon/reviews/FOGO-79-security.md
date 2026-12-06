@@ -139,3 +139,49 @@ approval. It is not yet in the PR. The check needs:
 - the `gh config list`, `gh alias list` and `gh extension list` pre-check.
 
 The Developer cannot do this, and neither can DevOps.
+
+---
+
+# Round 3 (head `84a12be`): approved
+
+## Scanners (CI, head `84a12be`)
+
+| Scanner | Run | Outcome |
+| --- | --- | --- |
+| gitleaks | 47688487425 (job 146205368900) | pass |
+| semgrep `p/default` | 47688487425 (job 146205369056) | pass |
+| trivy | 47688487425 (job 146205368673) | pass |
+
+The quality workflow, run 47688487424, also passes: architecture, coverage, deny, lint and test.
+
+## Criterion 11: recorded on the issue by the human (2026-12-06 20:40)
+
+- The human installed a release built from `84a12be` (merged with develop): `/usr/local/bin/fogon`, root:wheel 0755.
+- `fogon permissions install` ran, and `fogon permissions check` returned exit 0.
+- The installed hook ran 17 events for each of the 5 roles, with no unexpected result. Refused: `agent update`,
+  `agent get`, `daemon stop`, `workspace list`, the override flags, the `MULTICA_SERVER_URL=` prefix, `env`, `&&`,
+  `xargs`, the quoted form, `gh config set browser`, `gh browse` and `--allow-external-file`.
+- The pinned git env is in every `settings.json`.
+- `gh config get` is empty for `browser`, `editor`, `pager` and `http_unix_socket`.
+
+## Independent check, in this CISO session under the installed guard
+
+- `git config --get safe.bareRepository` prints `explicit`, and `core.fsmonitor` prints `false`. So E1 reaches the
+  session.
+- These are refused, with the expected reasons:
+  - `multica agent get <id>`: `multica subcommand not allowed for this role`;
+  - `git ls-remote --upload-pa=false .`: `git option runs another command` (B1, live);
+  - `gh alias list`: `gh aliases and extensions run other commands`.
+
+## Remaining (non-blocking)
+
+- **N1.** `gh alias list` and `gh extension list` were not in the evidence, and the guard now refuses them for agents.
+  A `gh` alias or extension planted before this fix would still run as `gh <name>`. The human should run both once on
+  the agents' machine as user `fogon`; both should be empty. There is no sign of tampering: the `gh config` values are
+  empty.
+- **N3 (carried).** The Chief of Staff should file the follow-ups:
+  - a narrower Multica token (residual risk: `make`/`docker`/stack commands);
+  - F4: workflow moves and rejection counters;
+  - F5: pinning `repo checkout`;
+  - write-through-argument options;
+  - the flaky timing tests (DevOps N-F1).
