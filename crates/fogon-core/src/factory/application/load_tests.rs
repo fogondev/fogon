@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::factory::domain::{
-    AgentDraft, Factory, FactoryDraft, HumanDraft, Level, OrchestratorDraft, OrchestratorKind,
-    ProjectDraft, Provider, RepoDraft, Role, RuntimeDraft, RuntimeKind,
+    AgentDraft, Billing, Factory, FactoryDraft, HumanDraft, Level, OrchestratorDraft,
+    OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, Role, RuntimeDraft,
+    RuntimeKind,
 };
 
 const TOKEN: &str = "distinctive-token-value-42";
@@ -75,6 +76,8 @@ fn valid() -> FactoryDraft {
             workspace: "${MULTICA_WORKSPACE}".into(),
         },
         providers: vec!["claude-code".into()],
+        provider_billing: vec![],
+        pricing: vec![],
         runtimes: vec![RuntimeDraft {
             name: "local".into(),
             kind: Some("host".into()),
@@ -156,6 +159,77 @@ fn a_valid_draft_loads_into_typed_parts() {
     assert!(project.repos[0].home && !project.repos[1].home);
     assert_eq!(project.team.len(), 2);
     assert_eq!(factory.human().language.as_str(), "es-AR");
+}
+
+fn price_draft(model: &str, values: [Option<&str>; 4]) -> PriceDraft {
+    let [input, output, cache_read, cache_write] = values.map(|v| v.map(str::to_owned));
+    PriceDraft {
+        model: model.into(),
+        input,
+        output,
+        cache_read,
+        cache_write,
+    }
+}
+
+#[test]
+fn billing_and_pricing_load_and_old_files_stay_valid() {
+    let env = FakeEnv::standard();
+    let old = load(valid(), &env).unwrap();
+    assert_eq!(old.billing(Provider::ClaudeCode), Billing::Api);
+    assert_eq!(old.pricing().len(), 0);
+
+    let mut draft = valid();
+    draft.provider_billing = vec![Some("subscription".into())];
+    draft.pricing = vec![price_draft(
+        "my-model",
+        [Some("2"), Some("10.5"), Some("0.1"), Some("0.125")],
+    )];
+    let factory = load(draft, &env).unwrap();
+    assert_eq!(factory.billing(Provider::ClaudeCode), Billing::Subscription);
+    assert_eq!(factory.billing(Provider::Codex), Billing::Api);
+    let (model, price) = &factory.pricing()[0];
+    assert_eq!(model, "my-model");
+    assert_eq!(
+        (
+            price.input,
+            price.output,
+            price.cache_read,
+            price.cache_write
+        ),
+        (2_000_000, 10_500_000, 100_000, 125_000)
+    );
+}
+
+#[test]
+fn ac21_bad_billing_and_prices_fail_with_the_field_path() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.provider_billing = vec![Some("monthly".into())];
+    assert!(only_issue(draft, &env).starts_with("providers[0].billing: unknown billing"));
+
+    let cases: [([Option<&str>; 4], &str); 3] = [
+        (
+            [Some("1.1234567"), Some("1"), Some("1"), Some("1")],
+            "pricing.\"m\".input: must have at most 6 decimal places",
+        ),
+        (
+            [Some("1"), Some("-1"), Some("1"), Some("1")],
+            "pricing.\"m\".output: must be a non-negative decimal number",
+        ),
+        (
+            [Some("1"), Some("1"), Some("1"), None],
+            "pricing.\"m\".cache_write: is required",
+        ),
+    ];
+    for (values, expected) in cases {
+        let mut draft = valid();
+        draft.pricing = vec![price_draft("m", values)];
+        assert_eq!(only_issue(draft, &env), expected);
+    }
+    let mut draft = valid();
+    draft.pricing = vec![price_draft("a b", [Some("1"); 4])];
+    assert!(only_issue(draft, &env).starts_with("pricing: model id"));
 }
 
 #[test]

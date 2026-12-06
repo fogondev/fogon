@@ -1,16 +1,20 @@
 //! The shape of `factory.yaml`, as private serde types that map 1:1 into the core's draft.
 
 use fogon_core::factory::domain::{
-    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft, RepoDraft,
+    RuntimeDraft,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileDto {
     orchestrator: OrchestratorDto,
     #[serde(default)]
-    providers: Vec<String>,
+    providers: Vec<ProviderDto>,
+    #[serde(default)]
+    pricing: BTreeMap<String, PriceDto>,
     #[serde(default)]
     runtimes: Vec<RuntimeDto>,
     #[serde(default)]
@@ -20,6 +24,31 @@ pub(crate) struct FileDto {
     human: Option<HumanDto>,
     memory: Option<MemoryDto>,
     attribution: Option<bool>,
+}
+
+/// A provider: the id alone (billing `api`) or `{ id, billing }`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProviderDto {
+    Short(String),
+    Long(ProviderLongDto),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderLongDto {
+    id: String,
+    billing: Option<String>,
+}
+
+/// The four prices as the text of the file, so `0.1` stays exact (no `f64`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PriceDto {
+    input: Option<String>,
+    output: Option<String>,
+    cache_read: Option<String>,
+    cache_write: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -92,7 +121,33 @@ impl FileDto {
                 token: self.orchestrator.token,
                 workspace: self.orchestrator.workspace,
             },
-            providers: self.providers,
+            providers: self
+                .providers
+                .iter()
+                .map(|p| match p {
+                    ProviderDto::Short(id) => id.clone(),
+                    ProviderDto::Long(long) => long.id.clone(),
+                })
+                .collect(),
+            provider_billing: self
+                .providers
+                .into_iter()
+                .map(|p| match p {
+                    ProviderDto::Short(_) => None,
+                    ProviderDto::Long(long) => long.billing,
+                })
+                .collect(),
+            pricing: self
+                .pricing
+                .into_iter()
+                .map(|(model, price)| PriceDraft {
+                    model,
+                    input: price.input,
+                    output: price.output,
+                    cache_read: price.cache_read,
+                    cache_write: price.cache_write,
+                })
+                .collect(),
             runtimes: self
                 .runtimes
                 .into_iter()

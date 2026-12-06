@@ -9,6 +9,10 @@ pub struct FactoryDraft {
     pub orchestrator: OrchestratorDraft,
     /// The `providers` list.
     pub providers: Vec<String>,
+    /// `billing` of each provider, by position in `providers`; missing or `None` means `api`.
+    pub provider_billing: Vec<Option<String>>,
+    /// The `pricing` map, in file order.
+    pub pricing: Vec<PriceDraft>,
     /// The `runtimes` list.
     pub runtimes: Vec<RuntimeDraft>,
     /// The `agents` list.
@@ -88,6 +92,21 @@ pub struct RepoDraft {
     pub url: String,
     /// Whether it is the home repo; `false` when omitted.
     pub home: Option<bool>,
+}
+
+/// One entry of `pricing`, unvalidated: the four prices as the decimal text of the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PriceDraft {
+    /// Model id.
+    pub model: String,
+    /// USD per million input tokens; `None` when the key is missing.
+    pub input: Option<String>,
+    /// USD per million output tokens.
+    pub output: Option<String>,
+    /// USD per million cache-read tokens.
+    pub cache_read: Option<String>,
+    /// USD per million cache-write tokens.
+    pub cache_write: Option<String>,
 }
 
 /// The `human` section, unvalidated.

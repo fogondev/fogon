@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fogon_core::factory::application::{
     Environment, FactorySource, FactorySourceError, LoadFactoryError, load_factory,
 };
-use fogon_core::factory::domain::{Factory, FactoryDraft};
+use fogon_core::factory::domain::{Billing, Factory, FactoryDraft, Provider};
 use fogon_yaml::YamlFactoryFile;
 
 const TOKEN: &str = "distinctive-token-value-42";
@@ -477,4 +477,56 @@ fn the_sync_keys_are_validated_without_echoing_secrets() {
     .unwrap_err()
     .to_string();
     assert!(error.starts_with("runtimes[0].machine:"), "{error}");
+}
+
+#[test]
+fn providers_accept_both_forms_and_pricing_keeps_the_exact_text() {
+    let text = format!(
+        "{HEADER}providers:\n  - claude-code\n  - id: codex\n    billing: subscription\npricing:\n  m1: {{ input: 0.1, output: 10, cache_read: 0.01, cache_write: 2.50 }}\n"
+    );
+    let factory = load_all(&text).unwrap();
+    assert_eq!(factory.billing(Provider::ClaudeCode), Billing::Api);
+    assert_eq!(factory.billing(Provider::Codex), Billing::Subscription);
+    let (model, price) = &factory.pricing()[0];
+    assert_eq!(model, "m1");
+    assert_eq!(
+        (
+            price.input,
+            price.output,
+            price.cache_read,
+            price.cache_write
+        ),
+        (100_000, 10_000_000, 10_000, 2_500_000)
+    );
+}
+
+#[test]
+fn ac21_bad_billing_and_prices_fail_with_the_field_path() {
+    let cases = [
+        (
+            "providers:\n  - id: claude-code\n    billing: monthly\n".to_owned(),
+            "providers[0].billing",
+        ),
+        (
+            "pricing:\n  m: { input: 0.1234567, output: 1, cache_read: 1, cache_write: 1 }\n"
+                .to_owned(),
+            "pricing.\"m\".input",
+        ),
+        (
+            "pricing:\n  m: { input: -1, output: 1, cache_read: 1, cache_write: 1 }\n".to_owned(),
+            "pricing.\"m\".input",
+        ),
+        (
+            "pricing:\n  m: { input: 1, output: 1, cache_read: 1 }\n".to_owned(),
+            "pricing.\"m\".cache_write",
+        ),
+    ];
+    for (body, path) in cases {
+        let error = load_all(&format!("{HEADER}{body}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(path), "{path}: {error}");
+    }
+    let extra = "pricing:\n  m: { input: 1, output: 1, cache_read: 1, cache_write: 1, other: 1 }\n";
+    assert!(load_all(&format!("{HEADER}{extra}")).is_err());
 }

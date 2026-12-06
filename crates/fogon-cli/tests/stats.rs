@@ -36,6 +36,7 @@ const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", 
 struct Sim {
     updated_at: String,
     unauthorized: bool,
+    model: String,
 }
 
 impl Sim {
@@ -53,7 +54,7 @@ impl Sim {
                    "created_at": started, "started_at": started, "completed_at": started,
                    "result": {"output": MARKER}, "attribution": {"email": format!("{MARKER}@x.dev")},
                    "trigger_summary": MARKER,
-                   "usage": [{"provider": "claude", "model": "claude-sonnet-5-5", "input_tokens": input,
+                   "usage": [{"provider": "claude", "model": self.model, "input_tokens": input,
                               "output_tokens": 2, "cache_read_tokens": 3, "cache_write_tokens": 4}]})
         };
         let ok = |value: &Value| Reply::json(200, &value.to_string());
@@ -117,6 +118,7 @@ impl World {
         let sim = Arc::new(Mutex::new(Sim {
             updated_at: "2026-12-05T10:00:00Z".into(),
             unauthorized: false,
+            model: "claude-sonnet-5-5".into(),
         }));
         let shared = Arc::clone(&sim);
         let server = Server::start(move |request| shared.lock().unwrap().handle(request));
@@ -137,6 +139,13 @@ impl World {
         text.push_str("human:\n  language: es\n");
         std::fs::write(world.config_path(), text).unwrap();
         world
+    }
+
+    /// Replaces the `providers` list of `factory.yaml` and appends a `pricing` section.
+    fn set_billing(&self, providers: &str, pricing: &str) {
+        let text = std::fs::read_to_string(self.config_path()).unwrap();
+        let text = text.replace("providers:\n  - claude-code\n", providers);
+        std::fs::write(self.config_path(), format!("{text}{pricing}")).unwrap();
     }
 
     fn config_path(&self) -> PathBuf {
@@ -256,9 +265,10 @@ fn ac1_ac12_collection_prints_the_summary_and_the_grand_total_of_the_period() {
         "Period: 2026-12-01T00:00:00Z .. 2026-12-31T00:00:00Z  (collected: 2 issues, 2 fetched, 4 new runs, 0 updated)"
     );
     // Three runs are in December (the fourth ran in November): 100 + 200 + 300 input tokens.
+    let total = lines.iter().find(|l| l.starts_with("Total:")).unwrap();
     assert_eq!(
-        *lines.last().unwrap(),
-        "Total: 3 runs, input 600, output 6, cache_read 9, cache_write 12, total 627 tokens"
+        *total,
+        "Total: 3 runs, input 600, output 6, cache_read 9, cache_write 12, total 627 tokens, cost ~$0.00"
     );
 }
 
@@ -290,10 +300,11 @@ fn ac12_tables_by_role_model_and_issue_sorted_by_total_tokens() {
                 "output",
                 "cache_read",
                 "cache_write",
-                "total"
+                "total",
+                "cost"
             ],
-            vec!["developer", "2", "400", "4", "6", "8", "418"],
-            vec!["unmapped", "1", "200", "2", "3", "4", "209"],
+            vec!["developer", "2", "400", "4", "6", "8", "418", "~$0.00"],
+            vec!["unmapped", "1", "200", "2", "3", "4", "209", "~$0.00"],
         ]
     );
     let model = table("By model");
@@ -306,7 +317,8 @@ fn ac12_tables_by_role_model_and_issue_sorted_by_total_tokens() {
             "6",
             "9",
             "12",
-            "627"
+            "627",
+            "~$0.00"
         ]
     );
     let issue = table("By issue");
@@ -334,12 +346,14 @@ fn ac14_json_is_one_object_and_nothing_else_on_stdout() {
     assert_eq!(
         value["total"],
         json!({"runs": 3, "input_tokens": 600, "output_tokens": 6, "cache_read_tokens": 9,
-               "cache_write_tokens": 12, "total_tokens": 627})
+               "cache_write_tokens": 12, "total_tokens": 627,
+               "cost_usd_micros": 1_291, "cost_complete": true})
     );
     assert_eq!(
         value["by_role"][0],
         json!({"role": "developer", "runs": 2, "input_tokens": 400, "output_tokens": 4,
-               "cache_read_tokens": 6, "cache_write_tokens": 8, "total_tokens": 418})
+               "cache_read_tokens": 6, "cache_write_tokens": 8, "total_tokens": 418,
+               "cost_usd_micros": 861, "cost_complete": true})
     );
     assert_eq!(value["by_role"][1]["role"], "unmapped");
     assert_eq!(value["by_model"][0]["provider"], "claude");
@@ -508,5 +522,124 @@ fn ac13_the_default_period_is_seven_days_and_spans_are_accepted() {
         let run = world.stats(&args);
         assert_eq!(run.code, Some(0), "{args:?}: {}{}", run.stdout, run.stderr);
         assert!(run.stdout.starts_with("Period: "), "{}", run.stdout);
+    }
+}
+
+/// The cost cell of the table row that starts with `label`, and the whole stdout on failure.
+fn cost_of(stdout: &str, label: &str) -> String {
+    let line = stdout.lines().find(|l| l.starts_with(label));
+    let line = line.unwrap_or_else(|| unreachable!("{label} in {stdout}"));
+    line.split_whitespace().last().unwrap().to_owned()
+}
+
+#[test]
+fn ac17_ac18_costs_use_the_default_prices_and_the_overrides() {
+    let world = World::new();
+    world.seed_state();
+    let json = |world: &World| -> Value {
+        let run = world.stats(&[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--json"]);
+        assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+        serde_json::from_str(&run.stdout).unwrap()
+    };
+    // Default sonnet price: 2 + 10 + 0.10 + 2.50 per million of each counter.
+    assert_eq!(json(&world)["total"]["cost_usd_micros"], 1_291);
+    world.set_billing(
+        "providers:\n  - claude-code\n",
+        "pricing:\n  claude-sonnet-5-5: { input: 1000000, output: 0, cache_read: 0, cache_write: 0 }\n",
+    );
+    // 600 input tokens at 1 000 000 USD per million: exactly 600 USD.
+    let value = json(&world);
+    assert_eq!(value["total"]["cost_usd_micros"], 600_000_000);
+    let text = world.stats(&PERIOD);
+    assert_eq!(
+        cost_of(&text.stdout, "claude/claude-sonnet-5-5"),
+        "~$600.00"
+    );
+}
+
+#[test]
+fn ac19_a_subscription_provider_shows_tokens_and_no_cost() {
+    let world = World::new();
+    world.seed_state();
+    world.set_billing(
+        "providers:\n  - id: claude-code\n    billing: subscription\n",
+        "",
+    );
+    let text = world.stats(&PERIOD);
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert_eq!(cost_of(&text.stdout, "developer"), "subscription");
+    assert_eq!(
+        cost_of(&text.stdout, "claude/claude-sonnet-5-5"),
+        "subscription"
+    );
+    assert!(text.stdout.contains("cost subscription"), "{}", text.stdout);
+    assert!(
+        text.stdout
+            .contains("Tokens only for subscription providers: claude-code."),
+        "{}",
+        text.stdout
+    );
+    let json = world.stats(&[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--json"]);
+    let value: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(value["total"]["cost_usd_micros"], Value::Null);
+    assert_eq!(value["total"]["cost_complete"], false);
+    assert_eq!(value["by_model"][0]["billing"], "subscription");
+    assert_eq!(value["total"]["total_tokens"], 627);
+    assert_eq!(value["subscription_providers"], json!(["claude-code"]));
+}
+
+#[test]
+fn ac20_a_model_without_a_price_shows_tokens_and_is_listed() {
+    let world = World::new();
+    world.seed_state();
+    // The default table has no price for this model once it is overridden away: use a new id by
+    // pricing only a different one and pointing the simulated runs at an unknown model.
+    world.sim.lock().unwrap().model = "mystery-model".into();
+    let text = world.stats(&PERIOD);
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert_eq!(cost_of(&text.stdout, "developer"), "—");
+    assert!(
+        text.stdout.contains("No price for: mystery-model"),
+        "{}",
+        text.stdout
+    );
+    let json = world.stats(&[
+        PERIOD[0],
+        PERIOD[1],
+        PERIOD[2],
+        PERIOD[3],
+        "--json",
+        "--no-collect",
+    ]);
+    let value: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(value["unpriced_models"], json!(["mystery-model"]));
+    assert_eq!(value["total"]["cost_usd_micros"], Value::Null);
+    assert_eq!(value["total"]["total_tokens"], 627);
+}
+
+#[test]
+fn ac21_a_bad_billing_or_price_is_a_configuration_error_with_the_field_path() {
+    for (providers, pricing, path) in [
+        (
+            "providers:\n  - id: claude-code\n    billing: monthly\n",
+            "",
+            "providers[0].billing",
+        ),
+        (
+            "providers:\n  - claude-code\n",
+            "pricing:\n  m: { input: 0.1234567, output: 1, cache_read: 1, cache_write: 1 }\n",
+            "pricing.\"m\".input",
+        ),
+        (
+            "providers:\n  - claude-code\n",
+            "pricing:\n  m: { input: 1, output: 1, cache_read: 1 }\n",
+            "pricing.\"m\".cache_write",
+        ),
+    ] {
+        let world = World::new();
+        world.set_billing(providers, pricing);
+        let run = world.stats(&["--no-collect"]);
+        assert_eq!(run.code, Some(2), "{}", run.stderr);
+        assert!(run.stderr.contains(path), "{path}: {}", run.stderr);
     }
 }

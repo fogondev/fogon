@@ -3,6 +3,11 @@
 
 use std::fmt;
 
+mod cost;
+
+pub use crate::factory::domain::{Billing, Price};
+pub use cost::{Cost, CostRules, PriceTable, factory_provider};
+
 use crate::factory::domain::{RemoteId, Role, Timestamp};
 
 /// Why a text is not a valid metrics value.

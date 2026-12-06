@@ -3,16 +3,19 @@
 mod draft;
 mod model;
 mod permissions;
+mod price;
 mod state;
 
 pub use draft::{
-    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft, RepoDraft,
+    RuntimeDraft,
 };
 pub use model::{
     Agent, Factory, Human, LanguageTag, Level, Orchestrator, OrchestratorKind, Project, Provider,
     Repo, Role, Runtime, RuntimeKind,
 };
 pub use permissions::{RolePermissions, StackCommands, StackCommandsError};
+pub use price::{Billing, Price, PriceError, parse_micro_usd};
 pub use state::{
     AgentState, ChangeAction, EntityKind, FogonId, InvalidStateValue, NewAgent, NewProject,
     NewRegistryRepo, NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RegistryRepoState,
