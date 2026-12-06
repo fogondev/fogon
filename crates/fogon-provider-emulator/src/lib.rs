@@ -98,15 +98,39 @@ fn bad(err: &mut dyn Write, reason: &str) -> u8 {
     EXIT_BAD_SCRIPT
 }
 
-/// Answers one invocation. `env` looks up a variable; the returned value is the exit code.
+/// Name of the script file looked up next to the invoked path when the variable is unset.
+pub const SIBLING_SCRIPT: &str = "fogon-provider-emulator.json";
+
+/// The script path: the variable, else `fogon-provider-emulator.json` in the directory of
+/// `argv0` as given (not the resolved symlink target), only when `argv0` is absolute.
+fn script_path(argv0: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if let Some(path) = env(SCRIPT_VAR) {
+        return Some(path);
+    }
+    let path = std::path::Path::new(argv0);
+    if !path.is_absolute() {
+        return None;
+    }
+    let sibling = path.parent()?.join(SIBLING_SCRIPT);
+    sibling
+        .is_file()
+        .then(|| sibling.to_string_lossy().into_owned())
+}
+
+/// Answers one invocation. `argv0` is the path it was invoked by and `env` looks up a variable;
+/// the returned value is the exit code.
 pub fn run(
+    argv0: &str,
     args: &[String],
     env: &dyn Fn(&str) -> Option<String>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let Some(path) = env(SCRIPT_VAR) else {
-        let _ = writeln!(err, "fogon-provider-emulator: {SCRIPT_VAR} is not set");
+    let Some(path) = script_path(argv0, env) else {
+        let _ = writeln!(
+            err,
+            "fogon-provider-emulator: {SCRIPT_VAR} is not set and no {SIBLING_SCRIPT} next to {argv0}"
+        );
         return EXIT_BAD_SCRIPT;
     };
     let text = match std::fs::read_to_string(&path) {

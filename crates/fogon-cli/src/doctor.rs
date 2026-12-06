@@ -2,26 +2,44 @@
 //! the `run_doctor` use case and prints the report.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fogon_core::factory::application::{
-    CheckStatus, DoctorReport, DoctorState, Environment, StateStore, run_doctor, sync_scope,
+    CheckStatus, DoctorReport, DoctorState, HostTarget, StateStore, run_doctor, sync_scope,
 };
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
 
+use crate::doctor_host::{self, HostArgs};
+use crate::sync::Setup;
 use crate::{config, say};
 
 /// Runs the command with the given streams; returns the exit code.
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
-    path: &Path,
-    state: Option<PathBuf>,
-    env: &dyn Environment,
+    setup: Setup<'_>,
+    host: Option<HostArgs>,
 ) -> ExitCode {
+    let Setup {
+        config: path,
+        state,
+        env,
+    } = setup;
     let Some(factory) = config::load(err, path, env) else {
         return ExitCode::FAILURE;
+    };
+    // A usage error comes before any request and any process.
+    let host = match host {
+        None => None,
+        Some(args) => {
+            let home = std::env::var("HOME").ok();
+            let search_path = std::env::var_os("PATH").unwrap_or_default();
+            match doctor_host::resolve(err, args, &factory, home.as_deref(), search_path) {
+                Some(host) => Some(host),
+                None => return ExitCode::from(2),
+            }
+        }
     };
     let Some(orchestrator) = config::connect(err, path, &factory) else {
         return ExitCode::FAILURE;
@@ -49,7 +67,12 @@ pub(crate) fn run(
             factory.orchestrator().workspace(),
         )
         .await;
-        run_doctor(&orchestrator, &factory, &doctor_state).await
+        let target = host.as_ref().map(|host| HostTarget {
+            runtime: &host.runtime,
+            dir: &host.dir,
+            provider: &host.adapter,
+        });
+        run_doctor(&orchestrator, &factory, &doctor_state, target.as_ref()).await
     });
     print_report(out, &report);
     if report.is_healthy() {

@@ -93,7 +93,9 @@ fn bad_scripts_exit_98() {
     assert_eq!(unset.status.code(), Some(98));
     assert_eq!(
         text(&unset.stderr),
-        "fogon-provider-emulator: FOGON_PROVIDER_EMULATOR_SCRIPT is not set\n"
+        format!(
+            "fogon-provider-emulator: FOGON_PROVIDER_EMULATOR_SCRIPT is not set and no fogon-provider-emulator.json next to {BIN}\n"
+        )
     );
     let missing = run(BIN, Some(&dir.path().join("nope.json")), &[], &[]);
     assert_eq!(missing.status.code(), Some(98));
@@ -176,17 +178,74 @@ fn works_through_a_symlink_named_claude() {
     assert_eq!(text(&o.stdout), "v\n");
 }
 
+#[cfg(unix)]
 #[test]
-fn example_script_is_valid() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/claude-brigade.json");
-    let o = run(BIN, Some(&example), &["--version"], &[]);
-    assert_eq!(text(&o.stdout), "2.1.3 (Claude Code)\n");
-    let ciso = [("CLAUDE_CONFIG_DIR", "/t/roles/ciso/claude")];
-    let o = run(BIN, Some(&example), &["auth", "status"], &ciso);
-    assert_eq!(o.status.code(), Some(1));
-    let dev = [("CLAUDE_CONFIG_DIR", "/t/roles/developer/claude")];
-    let o = run(BIN, Some(&example), &["auth", "status"], &dev);
+fn the_script_is_found_next_to_the_invoked_path() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("fogon-provider-emulator.json"),
+        r#"{"version":1,"rules":[{"args":["--version"],"stdout":"sibling\n","exit":0}]}"#,
+    )
+    .expect("write");
+    let link = dir.path().join("claude");
+    std::os::unix::fs::symlink(BIN, &link).expect("symlink");
+    let o = run(link.to_str().expect("utf8"), None, &["--version"], &[]);
+    assert_eq!(text(&o.stdout), "sibling\n");
+
+    // The variable wins over the sibling file.
+    let other_dir = tempfile::tempdir().expect("dir");
+    let other = script(
+        &other_dir,
+        r#"{"version":1,"rules":[{"args":["--version"],"stdout":"variable\n","exit":0}]}"#,
+    );
+    let o = run(
+        link.to_str().expect("utf8"),
+        Some(&other),
+        &["--version"],
+        &[],
+    );
+    assert_eq!(text(&o.stdout), "variable\n");
+
+    // Neither: the extended message.
+    let empty = tempfile::tempdir().expect("dir");
+    let lonely = empty.path().join("claude");
+    std::os::unix::fs::symlink(BIN, &lonely).expect("symlink");
+    let o = run(lonely.to_str().expect("utf8"), None, &["--version"], &[]);
+    assert_eq!(o.status.code(), Some(98));
+    assert!(text(&o.stderr).contains("and no fogon-provider-emulator.json next to /"));
+}
+
+#[test]
+fn example_scripts_answer_like_the_real_cli() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let brigade = examples.join("claude-brigade.json");
+    let o = run(BIN, Some(&brigade), &["--version"], &[]);
+    assert_eq!(text(&o.stdout), "2.1.337 (Claude Code)\n");
+    let dir = [("CLAUDE_CONFIG_DIR", "/t/roles/ciso/claude")];
+    let with_token = [dir[0], ("CLAUDE_CODE_OAUTH_TOKEN", "t")];
+    let o = run(BIN, Some(&brigade), &["auth", "status"], &with_token);
     assert_eq!(o.status.code(), Some(0));
+    assert!(text(&o.stdout).contains(r#""authMethod": "oauth_token""#));
+    let o = run(BIN, Some(&brigade), &["auth", "status"], &dir);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stdout).contains(r#""loggedIn": false"#));
+
+    let mixed = examples.join("claude-mixed.json");
+    let status = |role: &str, token: bool| {
+        let config = format!("/t/roles/{role}/claude");
+        let mut envs = vec![("CLAUDE_CONFIG_DIR", config.as_str())];
+        if token {
+            envs.push(("CLAUDE_CODE_OAUTH_TOKEN", "t"));
+        }
+        let o = run(BIN, Some(&mixed), &["auth", "status"], &envs);
+        (o.status.code(), text(&o.stdout))
+    };
+    assert_eq!(status("ciso", true).0, Some(1));
+    assert_eq!(status("developer", true).0, Some(0));
+    let (code, stdout) = status("developer", false);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("claude.ai"));
+    assert_eq!(status("architect", false).0, Some(1));
 }
 
 #[test]
