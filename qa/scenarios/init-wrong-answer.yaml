@@ -20,10 +20,8 @@ steps:
     input:
       - { wait_for: "Multica token for", line: "{multica.token}" }
       - { wait_for: "Which machine runs the agents? [1] ", line: "9" }
-      - { wait_for: "that is not one of the machines listed", line: "" }
       - { wait_for: "Which machine runs the agents? [1] ", line: "2" }
       - { wait_for: "Add a project?", line: "work/missing" }
-      - { wait_for: "is not the root of a git work tree", line: "" }
       - { wait_for: "Add a project?", line: "work/app" }
       - { wait_for: "Create a new Fogón project there? [Y/n] ", line: "y" }
       - { wait_for: "Write? [Y/n] ", line: "y" }
@@ -35,6 +33,8 @@ steps:
     expect:
       exit: 0
       stdout_contains:
+        - "that is not one of the machines listed"
+        - "work/missing is not the root of a git work tree"
         - "project app (https://github.com/example/app)"
         - "Next: fogon sync"
       stdout_not_contains: ["FAIL", "no machine was chosen"]
