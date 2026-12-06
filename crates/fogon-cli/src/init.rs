@@ -14,7 +14,7 @@ use fogon_core::factory::application::{
     derive_project, host_match, load_factory, machine_choices, plan_factory_file, telemetry_answer,
 };
 use fogon_core::factory::domain::{FactoryDraft, Provider};
-use fogon_core::shared::domain::{Name, Secret};
+use fogon_core::shared::domain::{Name, Secret, check_repo_url};
 use fogon_multica::{MulticaOrchestrator, destination_of};
 use fogon_yaml::{parse_factory, render_factory};
 
@@ -388,10 +388,22 @@ impl Flow<'_, '_, '_> {
             && memory.is_none()
             && let Some(prompter) = self.session.prompter.as_mut()
         {
-            let answer = prompter
-                .line("Repository of the factory memory (empty for none): ")
-                .map_err(|_| interrupted(self.err))?;
-            memory = Some(answer.trim().to_owned()).filter(|url| !url.is_empty());
+            loop {
+                let answer = prompter
+                    .line("Repository of the factory memory (empty for none): ")
+                    .map_err(|_| interrupted(self.err))?;
+                let answer = answer.trim().to_owned();
+                if answer.is_empty() {
+                    break;
+                }
+                match check_repo_url(&answer) {
+                    Ok(()) => {
+                        memory = Some(answer);
+                        break;
+                    }
+                    Err(reason) => say(self.err, &format!("error: the memory repository {reason}")),
+                }
+            }
         }
         Ok(memory)
     }
@@ -1022,6 +1034,32 @@ mod tests {
         assert_eq!(asked[5], "Create a new Fogón project there? [Y/n] ");
         assert!(shown.contains("it has no .fogon/"), "{shown}");
         assert!(!file.unwrap().contains("home: true"));
+    }
+
+    #[test]
+    fn an_invalid_memory_repository_is_asked_again() {
+        let clone = clone_of("https://github.com/acme/web", true);
+        let path = clone.path().display().to_string();
+        let memory = "https://github.com/acme/memory";
+        let answers = [
+            "<URL>",
+            "acme",
+            TOKEN,
+            "2",
+            &path,
+            "",
+            "git@github.com:a/b",
+            memory,
+            "",
+            "",
+        ];
+        let (asked, _, file) = interactive(None, &answers);
+        let memory_questions = asked
+            .iter()
+            .filter(|question| question.starts_with("Repository of the factory memory"))
+            .count();
+        assert_eq!(memory_questions, 2, "{asked:?}");
+        assert!(file.unwrap().contains(memory));
     }
 
     #[test]

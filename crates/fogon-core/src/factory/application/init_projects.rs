@@ -3,7 +3,7 @@
 //! the adapters.
 
 use crate::factory::domain::Provider;
-use crate::shared::domain::{Name, check_repo_url, quote};
+use crate::shared::domain::{Name, check_repo_url, quote, redact_userinfo};
 
 /// Whether a login of an agent CLI is visible. Decided by file existence only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +102,9 @@ pub enum ProjectError {
 /// The URL is not valid, or the name is not a valid [`Name`].
 pub fn derive_project(origin: &str) -> Result<ProjectCandidate, ProjectError> {
     let url = origin.trim();
+    let shown = quote(&redact_userinfo(url));
     check_repo_url(url).map_err(|reason| ProjectError::BadUrl {
-        url: quote(url),
+        url: shown.clone(),
         reason,
     })?;
     let last = url.trim_end_matches('/').rsplit('/').next().unwrap_or("");
@@ -111,7 +112,7 @@ pub fn derive_project(origin: &str) -> Result<ProjectCandidate, ProjectError> {
     let name = last.to_lowercase();
     name.parse::<Name>()
         .map_err(|error| ProjectError::BadName {
-            url: quote(url),
+            url: shown,
             reason: error.to_string(),
         })?;
     Ok(ProjectCandidate {
@@ -146,6 +147,14 @@ mod tests {
             derive_project("https://github.com/acme/my_repo"),
             Err(ProjectError::BadName { .. })
         ));
+    }
+
+    #[test]
+    fn a_credential_in_the_url_is_not_in_the_error() {
+        let error = derive_project("https://ghp_DISTINCTIVE@github.com/acme/web").unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("must not have user info"), "{text}");
+        assert!(!text.contains("DISTINCTIVE"), "{text}");
     }
 
     #[test]

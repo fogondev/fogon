@@ -55,9 +55,42 @@ pub fn normalize_repo_url(url: &str) -> String {
     format!("{head}{path}")
 }
 
+/// The URL with everything before the last `@` of its authority part replaced by `***`, so an
+/// untrusted URL that carries a credential can be shown in a message. Over-redacts rather than
+/// risk showing a secret: an `@` anywhere before the query or fragment counts.
+#[must_use]
+pub fn redact_userinfo(url: &str) -> String {
+    let (scheme, rest) = url.find("://").map_or(("", url), |at| url.split_at(at + 3));
+    let limit = rest.find(['?', '#']).unwrap_or(rest.len());
+    match rest[..limit].rfind('@') {
+        Some(at) => format!("{scheme}***@{}", &rest[at + 1..]),
+        None => url.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn userinfo_is_never_shown() {
+        for (url, shown) in [
+            (
+                "https://ghp_SECRET@github.com/a/b",
+                "https://***@github.com/a/b",
+            ),
+            ("https://user:p/ss@host/a/b", "https://***@host/a/b"),
+            (
+                "https://gitlab-ci-token:SECRET@gitlab.com/a",
+                "https://***@gitlab.com/a",
+            ),
+            ("SECRET@host:a/b.git", "***@host:a/b.git"),
+            ("https://github.com/a/b", "https://github.com/a/b"),
+            ("https://host/a?x=SECRET@y", "https://host/a?x=SECRET@y"),
+        ] {
+            assert_eq!(redact_userinfo(url), shown, "{url}");
+        }
+    }
 
     #[test]
     fn accepts_plain_https_urls() {

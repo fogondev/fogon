@@ -426,6 +426,9 @@ fn clone_of(url: Option<&str>, home: bool) -> tempfile::TempDir {
 }
 
 const MEMORY: &str = "https://github.com/acme/memory";
+/// A distinctive value for the agent CLI's login variable and for a credential in an origin URL.
+const CLAUDE_TOKEN: &str = "sk-dummy-DISTINCTIVE-claude-login";
+const ORIGIN_SECRET: &str = "ghp_dummyDISTINCTIVEoriginSecret";
 
 #[test]
 fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
@@ -477,6 +480,10 @@ fn a_project_that_cannot_be_added_stops_with_a_usage_error_and_writes_nothing() 
     let plain = tempfile::tempdir().unwrap();
     let no_origin = clone_of(None, true);
     let bad_url = clone_of(Some("git@github.com:acme/web.git"), true);
+    let with_secret = clone_of(
+        Some(&format!("https://{ORIGIN_SECRET}@github.com/acme/web")),
+        true,
+    );
     let no_home = clone_of(Some("https://github.com/acme/web"), false);
     let first = clone_of(Some("https://github.com/acme/web"), true);
     let second = clone_of(Some("https://github.com/other/Web.git"), true);
@@ -487,6 +494,7 @@ fn a_project_that_cannot_be_added_stops_with_a_usage_error_and_writes_nothing() 
         (vec![sub.as_path()], "is not the root of a git work tree"),
         (vec![no_origin.path()], "has no origin remote"),
         (vec![bad_url.path()], "only https:// URLs are allowed"),
+        (vec![with_secret.path()], "must not have user info"),
         (
             vec![no_home.path()],
             "has no .fogon/: run 'fogon init project --path",
@@ -502,6 +510,8 @@ fn a_project_that_cannot_be_added_stops_with_a_usage_error_and_writes_nothing() 
         let run = setup.init(&format!("{TOKEN}\n"), &args, &[]);
         assert_eq!(run.code, Some(2), "{message}: {}", run.stderr);
         assert!(run.stderr.contains(message), "{message}: {}", run.stderr);
+        assert!(!run.stderr.contains(ORIGIN_SECRET), "{}", run.stderr);
+        assert!(!run.stdout.contains(ORIGIN_SECRET), "{}", run.stdout);
         assert!(!setup.file().exists());
         assert!(setup.stored().is_empty(), "the token was stored");
         assert_eq!(setup.requests(), 0, "{message}");
@@ -556,9 +566,13 @@ fn the_agent_clis_are_reported_by_file_existence_and_never_run() {
         &flags,
         &[
             ("PATH", path_env.as_str()),
-            ("CLAUDE_CODE_OAUTH_TOKEN", "x"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", CLAUDE_TOKEN),
         ],
     );
+    assert_eq!(logged.code, Some(0), "{}\n{}", logged.stdout, logged.stderr);
+    assert!(!logged.stdout.contains(CLAUDE_TOKEN));
+    assert!(!logged.stderr.contains(CLAUDE_TOKEN));
+    assert!(!found_in(setup.home.path(), CLAUDE_TOKEN));
     assert!(
         logged.stdout.contains("claude: found, logged in"),
         "{}",
