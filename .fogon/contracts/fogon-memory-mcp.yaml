@@ -111,6 +111,11 @@ tools:
     description: |
       Propose a change to your role's learned memory. Nothing changes until the human approves it. Propose general
       lessons that help every agent of your role, not facts about one task (those belong in .fogon/).
+      Plain visible text only: title, body and reason are refused if they contain invisible or format characters
+      (Unicode Cf, Default_Ignorable_Code_Point, private use, noncharacters, planes 4-14; the full table is in the
+      spec, "Hidden characters are refused") and title and body are refused if they contain "<!--" or "-->".
+      These rules are not expressible in JSON Schema; they are part of this contract all the same (revision of
+      2026-12-06, CISO F1 and N1, before any release).
     input_schema:
       type: object
       additionalProperties: false
