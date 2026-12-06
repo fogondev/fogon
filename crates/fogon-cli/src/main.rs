@@ -217,6 +217,13 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
+        /// The memory repo working copy the memory servers read (default `$FOGON_MEMORY_PATH`,
+        /// then `$HOME/.fogon/memory`). It must resolve to a place under `$HOME/.fogon/`.
+        #[arg(long, value_name = "PATH")]
+        memory: Option<PathBuf>,
+        /// The `fogon-mcp` executable (default: next to this executable).
+        #[arg(long, value_name = "PATH")]
+        mcp_server: Option<PathBuf>,
     },
     /// Report when the installed files differ from what this build would generate.
     ///
@@ -265,12 +272,16 @@ fn permissions_command(
             stack_commands,
             guard,
             allow_group_writable_guard,
+            memory,
+            mcp_server,
         } => {
             let args = permissions::InstallArgs {
                 dir,
                 stack_commands,
                 guard,
                 allow_group_writable_guard,
+                memory,
+                mcp_server,
             };
             permissions::install(out, err, args, config, home.as_deref())
         }

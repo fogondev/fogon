@@ -14,11 +14,13 @@ use std::path::{Path, PathBuf};
 
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    BrigadePack, Drift, InstallOptions, check_role_permissions, install_role_permissions,
+    BrigadePack, Drift, InstallOptions, McpSettings, check_role_permissions,
+    install_role_permissions,
 };
 use fogon_core::factory::domain::{Role, StackCommands};
 use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
 
@@ -53,6 +55,22 @@ impl Setup {
             stack_commands: StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]),
             allow_group_writable_guard: false,
             attribution: true,
+            mcp: None,
+        }
+    }
+
+    /// The options with the memory server for the architect and the developer.
+    fn with_mcp(&self) -> InstallOptions {
+        InstallOptions {
+            mcp: Some(McpSettings {
+                server: self.guard.clone(),
+                memory: self.root.join("home/.fogon/memory"),
+                agents: BTreeMap::from([
+                    ("architect".to_owned(), "arch".to_owned()),
+                    ("developer".to_owned(), "dev".to_owned()),
+                ]),
+            }),
+            ..self.options()
         }
     }
 
@@ -503,4 +521,64 @@ fn the_crate_spawns_no_process() {
         &mut hits,
     );
     assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
+fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
+    let Some(s) = setup() else { return };
+    let options = s.with_mcp();
+    install(&options).unwrap();
+
+    let path = s.file("roles/architect/mcp.json");
+    assert_eq!(mode(&path), 0o600);
+    let value = json(&path);
+    let server = &value["mcpServers"]["fogon-memory"];
+    assert_eq!(server["command"], s.guard.to_str().unwrap());
+    let memory = s.root.join("home/.fogon/memory");
+    assert_eq!(
+        server["args"],
+        serde_json::json!([
+            "serve",
+            "--role",
+            "architect",
+            "--agent",
+            "arch",
+            "--memory",
+            memory.to_str().unwrap()
+        ])
+    );
+    assert_eq!(
+        json(&s.file("roles/developer/mcp.json"))["mcpServers"]["fogon-memory"]["args"][4],
+        "dev"
+    );
+    // A role without an agent gets no file.
+    assert!(!s.file("roles/ciso/mcp.json").exists());
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
+#[test]
+fn check_reports_a_missing_or_changed_mcp_json() {
+    let Some(s) = setup() else { return };
+    install(&s.with_mcp()).unwrap();
+    let path = s.file("roles/developer/mcp.json");
+
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, "{}").unwrap();
+    assert_eq!(s.check(), [format!("differs {}", path.display())]);
+    fs::write(&path, original).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(s.check(), Vec::<String>::new());
+
+    fs::remove_file(&path).unwrap();
+    assert_eq!(s.check(), [format!("missing {}", path.display())]);
+}
+
+#[test]
+fn install_refuses_an_mcp_server_or_memory_path_that_needs_quoting() {
+    let Some(s) = setup() else { return };
+    let mut options = s.with_mcp();
+    options.mcp.as_mut().unwrap().memory = s.root.join("a b");
+    let error = install(&options).unwrap_err();
+    assert!(error.contains("need quoting"), "{error}");
+    assert!(!s.dir.exists());
 }
