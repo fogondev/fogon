@@ -8,6 +8,7 @@
 //! `.fogon/specs/FOGO-54.md`, decisions 6 and 7.
 
 mod answer;
+mod cli_probe;
 mod lookup;
 mod probe;
 mod sanitize;
@@ -22,6 +23,8 @@ use fogon_core::factory::application::{
     RuntimeProvider,
 };
 use fogon_core::factory::domain::Provider;
+
+pub use cli_probe::CliProbe;
 
 use answer::{Answer, Exit, interpret};
 use probe::{ChildEnv, Failure, Finished};

@@ -9,12 +9,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
     CredentialKey, CredentialStore, Environment, FactoryFileAction, FactorySource,
-    FactorySourceError, InitAnswers, LiveRuntime, LoadFactoryError, Orchestrator,
-    TELEMETRY_QUESTION, default_draft, host_match, load_factory, machine_choices,
-    plan_factory_file, telemetry_answer,
+    FactorySourceError, InitAnswers, LiveRuntime, LoadFactoryError, Orchestrator, ProjectCandidate,
+    ProjectError, ProviderProbe, TELEMETRY_QUESTION, default_draft, default_provider,
+    derive_project, host_match, load_factory, machine_choices, plan_factory_file, telemetry_answer,
 };
 use fogon_core::factory::domain::{FactoryDraft, Provider};
-use fogon_core::shared::domain::Secret;
+use fogon_core::shared::domain::{Name, Secret, check_repo_url};
 use fogon_multica::{MulticaOrchestrator, destination_of};
 use fogon_yaml::{parse_factory, render_factory};
 
@@ -23,7 +23,10 @@ use crate::login::{
     usage,
 };
 use crate::sync::Setup;
-use crate::{config, doctor, say};
+use crate::{config, doctor, init_project, say};
+
+/// How many wrong answers to a question with a terminal are tolerated before `init` gives up.
+const MAX_TRIES: usize = 3;
 
 /// A yes or no given as a flag value.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -45,8 +48,12 @@ pub(crate) struct InitArgs {
     #[arg(long)]
     pub(crate) token_stdin: bool,
     /// Provider of every agent of the brigade.
-    #[arg(long, value_name = "PROVIDER", default_value = "claude-code", value_parser = ["claude-code", "codex"])]
-    pub(crate) provider: String,
+    /// Without it: the first agent CLI found (claude first) when asking, else `claude-code`.
+    #[arg(long, value_name = "PROVIDER", value_parser = ["claude-code", "codex"])]
+    pub(crate) provider: Option<String>,
+    /// A local clone to add as a project (repeatable).
+    #[arg(long, value_name = "PATH")]
+    pub(crate) project: Vec<PathBuf>,
     /// Name of the runtime where the agents run.
     #[arg(long, value_name = "NAME", default_value = "local")]
     pub(crate) runtime: String,
@@ -90,6 +97,8 @@ pub(crate) struct Place<'a> {
     pub(crate) state: Option<PathBuf>,
     /// The name of this machine, as the system reports it.
     pub(crate) host: Option<String>,
+    /// Looks at the agent CLIs of this machine.
+    pub(crate) probe: &'a dyn ProviderProbe,
 }
 
 /// The name of this machine, from the `hostname` command; `None` when it cannot be read.
@@ -158,6 +167,11 @@ pub(crate) fn init(
         session,
         place,
         args,
+        provider: args
+            .provider
+            .clone()
+            .unwrap_or_else(|| "claude-code".to_owned()),
+        projects: Vec::new(),
     };
     match flow.steps(now) {
         Ok(()) => ExitCode::SUCCESS,
@@ -173,11 +187,17 @@ struct Flow<'o, 's, 'p> {
     session: Session<'s>,
     place: &'p Place<'p>,
     args: &'p InitArgs,
+    /// The provider of every agent, decided in step 1.
+    provider: String,
+    /// The projects added so far.
+    projects: Vec<ProjectCandidate>,
 }
 
 impl Flow<'_, '_, '_> {
     fn steps(&mut self, now: u64) -> Result<(), ExitCode> {
         let exists = self.place.config.exists();
+        self.cli_step();
+        self.flag_projects()?;
         let known = self.known_telemetry(exists)?;
         say(self.out, "2. Orchestrator and token");
         let target = resolve_target(
@@ -192,6 +212,7 @@ impl Flow<'_, '_, '_> {
             "3. factory.yaml: the default brigade of five roles",
         );
         let machine = self.machine_step(&target, exists)?;
+        let memory_repo = self.projects_step()?;
         say(self.out, "5. Usage data");
         let telemetry = match known {
             Some(answer) => answer,
@@ -214,15 +235,189 @@ impl Flow<'_, '_, '_> {
         let answers = InitAnswers {
             url: target.base_url,
             workspace: target.workspace,
-            provider: args.provider.clone(),
+            provider: self.provider.clone(),
             runtime: args.runtime.clone(),
             machine,
-            memory_repo: args.memory_repo.clone(),
-            projects: Vec::new(),
+            memory_repo,
+            projects: self
+                .projects
+                .iter()
+                .map(|project| (project.name.clone(), project.url.clone()))
+                .collect(),
             telemetry,
         };
         self.write_step(&action, &answers)?;
         self.finish()
+    }
+
+    /// Step 1: which agent CLIs this machine has. Informational: it never stops `init`.
+    fn cli_step(&mut self) {
+        say(self.out, "1. Agent CLIs");
+        let clis = self.place.probe.probe();
+        for cli in &clis {
+            say(self.out, &format!("  {}: {}", cli.binary(), cli.describe()));
+        }
+        if self.args.provider.is_none() && self.session.prompter.is_some() {
+            default_provider(&clis).id().clone_into(&mut self.provider);
+        }
+    }
+
+    /// The `--project` clones, checked before anything is stored or written.
+    fn flag_projects(&mut self) -> Result<(), ExitCode> {
+        for path in self.args.project.clone() {
+            self.add_project(&path)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the clone at `path` as a project, or stops with the reason.
+    fn add_project(&mut self, path: &Path) -> Result<(), ExitCode> {
+        let shown = path.display().to_string();
+        let url = match git_origin(path) {
+            Ok(url) => url,
+            Err(problem) => return Err(usage(self.err, &problem.message(&shown))),
+        };
+        let mut candidate = match derive_project(&url) {
+            Ok(candidate) => candidate,
+            Err(error @ ProjectError::BadUrl { .. }) => {
+                return Err(usage(self.err, &format!("{shown}: {error}")));
+            }
+            Err(error @ ProjectError::BadName { .. }) => {
+                let url = url.trim().to_owned();
+                self.rename(&shown, url, &error.to_string())?
+            }
+        };
+        if self
+            .projects
+            .iter()
+            .any(|known| known.name == candidate.name)
+        {
+            let reason = format!(
+                "{shown}: the project name {} is already taken",
+                candidate.name
+            );
+            candidate = self.rename(&shown, candidate.url, &reason)?;
+            if self
+                .projects
+                .iter()
+                .any(|known| known.name == candidate.name)
+            {
+                return Err(usage(self.err, &format!("{shown}: that name is taken too")));
+            }
+        }
+        if !path.join(".fogon").is_dir() && !self.offer_init_project(path, &shown)? {
+            return Ok(());
+        }
+        self.projects.push(candidate);
+        Ok(())
+    }
+
+    /// Asks for another project name when there is a terminal; a usage error otherwise.
+    fn rename(
+        &mut self,
+        shown: &str,
+        url: String,
+        reason: &str,
+    ) -> Result<ProjectCandidate, ExitCode> {
+        let Some(prompter) = self.session.prompter.as_mut() else {
+            return Err(usage(self.err, &format!("{shown}: {reason}")));
+        };
+        say(self.err, &format!("{shown}: {reason}"));
+        let name = prompter
+            .line("Project name: ")
+            .map_err(|_| interrupted(self.err))?;
+        let name = name.trim().to_owned();
+        if name.parse::<Name>().is_err() {
+            return Err(usage(self.err, "that is not a valid project name"));
+        }
+        Ok(ProjectCandidate { name, url })
+    }
+
+    /// A clone without `.fogon/`: offered `fogon init project` with a terminal, a usage error
+    /// without. `true` when `.fogon/` is there afterwards.
+    fn offer_init_project(&mut self, path: &Path, shown: &str) -> Result<bool, ExitCode> {
+        if self.session.prompter.is_none() {
+            return Err(usage(
+                self.err,
+                &format!("{shown} has no .fogon/: run 'fogon init project --path {shown}' first"),
+            ));
+        }
+        if !self.ask("Create a new Fogón project there? [Y/n] ", true)? {
+            say(self.out, &format!("skipped {shown}: it has no .fogon/"));
+            return Ok(false);
+        }
+        let args = init_project::Args {
+            path: path.to_owned(),
+            yes: false,
+            no_input: false,
+        };
+        // A failure or a declined plan leaves no `.fogon/`, which the caller checks.
+        let _ = init_project::run(&mut *self.out, &mut *self.err, &args);
+        Ok(path.join(".fogon").is_dir())
+    }
+
+    /// Step 4: shows the projects, asks for more when there is a terminal, and settles
+    /// `memory.repo`. Returns the memory repository.
+    fn projects_step(&mut self) -> Result<Option<String>, ExitCode> {
+        say(self.out, "4. Projects");
+        for project in &self.projects {
+            say(
+                self.out,
+                &format!("  project {} ({})", project.name, project.url),
+            );
+        }
+        let mut failures = 0;
+        while self.session.prompter.is_some() {
+            let Some(prompter) = self.session.prompter.as_mut() else {
+                break;
+            };
+            let path = prompter
+                .line("Add a project? Path of a local clone (empty to finish): ")
+                .map_err(|_| interrupted(self.err))?;
+            let path = path.trim();
+            if path.is_empty() {
+                break;
+            }
+            let before = self.projects.len();
+            // A wrong answer was already explained; with a terminal the person may try again.
+            if let Err(code) = self.add_project(Path::new(path)) {
+                failures += 1;
+                if code != ExitCode::from(2) || failures >= MAX_TRIES {
+                    return Err(code);
+                }
+                continue;
+            }
+            failures = 0;
+            if let Some(project) = self.projects.get(before) {
+                say(
+                    self.out,
+                    &format!("  project {} ({})", project.name, project.url),
+                );
+            }
+        }
+        let mut memory = self.args.memory_repo.clone();
+        if !self.projects.is_empty()
+            && memory.is_none()
+            && let Some(prompter) = self.session.prompter.as_mut()
+        {
+            loop {
+                let answer = prompter
+                    .line("Repository of the factory memory (empty for none): ")
+                    .map_err(|_| interrupted(self.err))?;
+                let answer = answer.trim().to_owned();
+                if answer.is_empty() {
+                    break;
+                }
+                match check_repo_url(&answer) {
+                    Ok(()) => {
+                        memory = Some(answer);
+                        break;
+                    }
+                    Err(reason) => say(self.err, &format!("error: the memory repository {reason}")),
+                }
+            }
+        }
+        Ok(memory)
     }
 
     /// Step 4: the machine whose Multica runtime runs the agents. `--machine` wins; else it is
@@ -236,8 +431,8 @@ impl Flow<'_, '_, '_> {
         if exists && !self.args.consent.replace && !asking {
             return Ok(None);
         }
-        say(self.out, "4. Machine");
-        let Some(provider) = Provider::parse(&self.args.provider) else {
+        say(self.out, "   Machine:");
+        let Some(provider) = Provider::parse(&self.provider) else {
             return Err(usage(self.err, "--provider is not a known provider"));
         };
         let live = self.live_runtimes(target)?;
@@ -247,7 +442,7 @@ impl Flow<'_, '_, '_> {
                 self.err,
                 &format!(
                     "error: Multica has no local {} runtime in this workspace: start its daemon on this machine, or pass --machine <HOST>",
-                    self.args.provider
+                    self.provider
                 ),
             );
             return Err(ExitCode::FAILURE);
@@ -280,20 +475,29 @@ impl Flow<'_, '_, '_> {
                 ),
             );
         }
-        let Some(prompter) = self.session.prompter.as_mut() else {
-            return Err(interrupted(self.err));
-        };
-        let answer = prompter
-            .line("Which machine runs the agents? [1] ")
-            .map_err(|_| interrupted(self.err))?;
-        let number = match answer.trim() {
-            "" => Some(1),
-            text => text.parse::<usize>().ok(),
-        };
-        match number.and_then(|number| choices.get(number.wrapping_sub(1))) {
-            Some(choice) => Ok(Some(choice.machine.clone())),
-            None => Err(usage(self.err, "that is not one of the machines listed")),
+        for _ in 0..MAX_TRIES {
+            let Some(prompter) = self.session.prompter.as_mut() else {
+                return Err(interrupted(self.err));
+            };
+            let answer = prompter
+                .line("Which machine runs the agents? [1] ")
+                .map_err(|_| interrupted(self.err))?;
+            let number = match answer.trim() {
+                "" => Some(1),
+                text => text.parse::<usize>().ok(),
+            };
+            if let Some(choice) = number.and_then(|number| choices.get(number.wrapping_sub(1))) {
+                return Ok(Some(choice.machine.clone()));
+            }
+            say(
+                self.err,
+                &format!(
+                    "error: that is not one of the machines listed: type a number from 1 to {}",
+                    choices.len()
+                ),
+            );
         }
+        Err(usage(self.err, "no machine was chosen"))
     }
 
     /// The runtimes of the workspace, asked with the stored token.
@@ -417,6 +621,15 @@ impl Flow<'_, '_, '_> {
         let path = self.place.config;
         say(self.out, "Plan:");
         say(self.out, &plan_line(action, path, answers));
+        if !answers.projects.is_empty()
+            && answers.memory_repo.is_none()
+            && *action != FactoryFileAction::Keep
+        {
+            say(
+                self.out,
+                "  note: fogon sync needs memory.repo once there are projects",
+            );
+        }
         let backup = match action {
             FactoryFileAction::Keep => return Ok(()),
             FactoryFileAction::Create => None,
@@ -469,6 +682,51 @@ impl Flow<'_, '_, '_> {
     }
 }
 
+/// Why the origin URL of a clone could not be read.
+enum GitProblem {
+    /// `git` is not installed.
+    NoGit,
+    /// The path is not the root of a git work tree.
+    NotRoot,
+    /// The clone has no `origin` remote.
+    NoOrigin,
+}
+
+impl GitProblem {
+    fn message(&self, path: &str) -> String {
+        match self {
+            Self::NoGit => "git is needed to read the project's origin URL".to_owned(),
+            Self::NotRoot => format!("{path} is not the root of a git work tree"),
+            Self::NoOrigin => format!("{path} has no origin remote"),
+        }
+    }
+}
+
+/// `git -C <path> remote get-url origin` for the root of a work tree. The only child process of
+/// `init`; it receives no secret.
+fn git_origin(path: &Path) -> Result<String, GitProblem> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+    };
+    let at_root = git(&["rev-parse", "--show-cdup"]).map_err(|_| GitProblem::NoGit)?;
+    if !at_root.status.success() || !at_root.stdout.trim_ascii().is_empty() {
+        return Err(GitProblem::NotRoot);
+    }
+    let origin = git(&["remote", "get-url", "origin"]).map_err(|_| GitProblem::NoGit)?;
+    let url = String::from_utf8_lossy(&origin.stdout).trim().to_owned();
+    if origin.status.success() && !url.is_empty() {
+        Ok(url)
+    } else {
+        Err(GitProblem::NoOrigin)
+    }
+}
+
 /// The text of the file for the answers, validated as `load_factory` would. The problems are
 /// returned as lines when the answers do not make a valid file.
 fn rendered(env: &dyn Environment, answers: &InitAnswers) -> Result<String, Vec<String>> {
@@ -488,11 +746,12 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
     let path = path.display();
     match action {
         FactoryFileAction::Create => format!(
-            "  create   {path}   ({}, workspace {}; runtime {}; 5 agents; {} projects)",
+            "  create   {path}   ({}, workspace {}; runtime {}; 5 agents; {} project{})",
             destination_of(&answers.url),
             answers.workspace,
             answers.runtime,
-            answers.projects.len()
+            answers.projects.len(),
+            if answers.projects.len() == 1 { "" } else { "s" }
         ),
         FactoryFileAction::Keep => {
             format!("  keep     {path}   (exists; pass --replace to replace it)")
@@ -612,6 +871,14 @@ mod tests {
         }
     }
 
+    struct NoClis;
+
+    impl ProviderProbe for NoClis {
+        fn probe(&self) -> Vec<fogon_core::factory::application::AgentCli> {
+            Vec::new()
+        }
+    }
+
     struct NoEnvironment;
 
     impl Environment for NoEnvironment {
@@ -625,7 +892,8 @@ mod tests {
             url: None,
             workspace: None,
             token_stdin: false,
-            provider: "claude-code".to_owned(),
+            provider: None,
+            project: Vec::new(),
             runtime: "local".to_owned(),
             machine: None,
             memory_repo: None,
@@ -685,6 +953,7 @@ mod tests {
             explicit: false,
             state: Some(dir.path().join("state.db")),
             host: Some("laptop".to_owned()),
+            probe: &NoClis,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = init(
@@ -704,15 +973,16 @@ mod tests {
 
     #[test]
     fn the_questions_come_in_order_and_enter_means_share_and_write() {
-        let answers = ["<URL>", "acme", TOKEN, "2", "", ""];
+        let answers = ["<URL>", "acme", TOKEN, "2", "", "", ""];
         let (asked, shown, file) = interactive(None, &answers);
-        assert_eq!(asked.len(), 6, "{asked:?}");
+        assert_eq!(asked.len(), 7, "{asked:?}");
         assert_eq!(asked[0], "Multica URL: ");
         assert_eq!(asked[1], "Multica workspace (slug): ");
         assert!(asked[2].starts_with("Multica token for "), "{asked:?}");
         assert_eq!(asked[3], "Which machine runs the agents? [1] ");
-        assert_eq!(asked[4], TELEMETRY_QUESTION);
-        assert_eq!(asked[5], "Write? [Y/n] ");
+        assert!(asked[4].starts_with("Add a project?"), "{asked:?}");
+        assert_eq!(asked[5], TELEMETRY_QUESTION);
+        assert_eq!(asked[6], "Write? [Y/n] ");
         assert!(!shown.contains(TOKEN));
         let file = file.expect("the file was written");
         assert!(file.contains("telemetry: true"), "{file}");
@@ -721,9 +991,10 @@ mod tests {
 
     #[test]
     fn the_machine_is_picked_among_two_and_the_onboarding_ends_in_a_passing_doctor() {
-        let answers = ["<URL>", "acme", TOKEN, "2", "", ""];
+        let answers = ["<URL>", "acme", TOKEN, "2", "", "", ""];
         let (_, shown, file) = interactive(None, &answers);
-        assert!(shown.contains("4. Machine"), "{shown}");
+        assert!(shown.contains("   Machine:"), "{shown}");
+        assert!(!shown.contains("4. Machine"), "{shown}");
         assert!(
             shown.contains("  1) desktop  (Claude (desktop), online)"),
             "{shown}"
@@ -740,11 +1011,162 @@ mod tests {
         assert!(shown.ends_with("Next: fogon sync\n"), "{shown}");
     }
 
+    /// A git clone whose `origin` is `url`, with `.fogon/` when `home`.
+    fn clone_of(url: &str, home: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for args in [vec!["init", "-q"], vec!["remote", "add", "origin", url]] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        if home {
+            std::fs::create_dir(dir.path().join(".fogon")).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_project_and_the_memory_repository_are_asked_after_the_machine() {
+        let clone = clone_of("https://github.com/acme/Web.git", true);
+        let path = clone.path().display().to_string();
+        let memory = "https://github.com/acme/memory";
+        let answers = ["<URL>", "acme", TOKEN, "2", &path, "", memory, "", ""];
+        let (asked, shown, file) = interactive(None, &answers);
+        assert!(asked[4].starts_with("Add a project?"), "{asked:?}");
+        assert!(asked[5].starts_with("Add a project?"), "{asked:?}");
+        assert!(asked[6].starts_with("Repository of the factory memory"));
+        assert_eq!(asked[7], TELEMETRY_QUESTION);
+        assert!(shown.contains("  project web (https://github.com/acme/Web.git)"));
+        assert!(shown.contains("5 agents; 1 project)"), "{shown}");
+        let file = file.unwrap();
+        assert!(file.contains("home: true"), "{file}");
+        assert!(file.contains(memory), "{file}");
+    }
+
+    #[test]
+    fn a_clone_without_fogon_is_offered_init_project_and_can_be_skipped() {
+        let clone = clone_of("https://github.com/acme/web", false);
+        let path = clone.path().display().to_string();
+        let answers = ["<URL>", "acme", TOKEN, "2", &path, "n", "", "", ""];
+        let (asked, shown, file) = interactive(None, &answers);
+        assert_eq!(asked[5], "Create a new Fogón project there? [Y/n] ");
+        assert!(shown.contains("it has no .fogon/"), "{shown}");
+        assert!(!file.unwrap().contains("home: true"));
+    }
+
+    #[test]
+    fn a_wrong_machine_answer_is_asked_again() {
+        let answers = ["<URL>", "acme", TOKEN, "y", "9", "2", "", "", ""];
+        let (asked, _, file) = interactive(None, &answers);
+        let machine_questions = asked
+            .iter()
+            .filter(|question| question.starts_with("Which machine"))
+            .count();
+        assert_eq!(machine_questions, 3, "{asked:?}");
+        assert!(file.unwrap().contains("machine: \"fogon-mac-mini\""));
+    }
+
+    #[test]
+    fn a_wrong_project_path_is_asked_again_with_the_reason() {
+        let clone = clone_of("git@github.com:acme/Web.git", true);
+        let path = clone.path().display().to_string();
+        let answers = ["<URL>", "acme", TOKEN, "2", "y", &path, "", "", "", ""];
+        let (asked, shown, file) = interactive(None, &answers);
+        let path_questions = asked
+            .iter()
+            .filter(|question| question.starts_with("Add a project?"))
+            .count();
+        assert_eq!(path_questions, 3, "{asked:?}");
+        assert!(shown.contains("  project web (https://github.com/acme/Web)"));
+        assert!(file.unwrap().contains("home: true"));
+    }
+
+    #[test]
+    fn three_wrong_project_paths_stop_init_with_a_usage_error() {
+        let multica = emulator();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".fogon/factory.yaml");
+        let mut prompter = Scripted {
+            answers: [multica.url(), "acme", TOKEN, "2", "y", "y", "y"]
+                .iter()
+                .map(|answer| (*answer).to_owned())
+                .collect(),
+            asked: Vec::new(),
+        };
+        let store = MemoryStore::default();
+        let session = Session {
+            config: &path,
+            env: &NoEnvironment,
+            store: &store,
+            stdin: &mut || Ok(String::new()),
+            prompter: Some(&mut prompter),
+        };
+        let place = Place {
+            config: &path,
+            explicit: false,
+            state: None,
+            host: Some("laptop".to_owned()),
+            probe: &NoClis,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = init((&mut out, &mut err), session, &place, &args(), 0);
+        assert_eq!(code, ExitCode::from(2));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_invalid_memory_repository_is_asked_again() {
+        let clone = clone_of("https://github.com/acme/web", true);
+        let path = clone.path().display().to_string();
+        let memory = "https://github.com/acme/memory";
+        let answers = [
+            "<URL>",
+            "acme",
+            TOKEN,
+            "2",
+            &path,
+            "",
+            "git@github.com:a/b",
+            memory,
+            "",
+            "",
+        ];
+        let (asked, _, file) = interactive(None, &answers);
+        let memory_questions = asked
+            .iter()
+            .filter(|question| question.starts_with("Repository of the factory memory"))
+            .count();
+        assert_eq!(memory_questions, 2, "{asked:?}");
+        assert!(file.unwrap().contains(memory));
+    }
+
+    #[test]
+    fn a_taken_name_is_asked_again_when_there_is_a_terminal() {
+        let (a, b) = (
+            clone_of("https://github.com/acme/web", true),
+            clone_of("https://github.com/other/web", true),
+        );
+        let (pa, pb) = (
+            a.path().display().to_string(),
+            b.path().display().to_string(),
+        );
+        let answers = [
+            "<URL>", "acme", TOKEN, "2", &pa, &pb, "web-two", "", "", "", "",
+        ];
+        let (asked, _, file) = interactive(None, &answers);
+        assert!(asked.contains(&"Project name: ".to_owned()), "{asked:?}");
+        assert!(file.unwrap().contains("name: \"web-two\""));
+    }
+
     #[test]
     fn enter_on_replace_keeps_the_existing_file() {
         let old = "# mine\norchestrator:\n  type: multica\n  url: <URL>\n  workspace: acme\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagents:\n  - name: developer\n    role: developer\n    provider: claude-code\n    runtime: local\n";
         // The existing file already says where Multica is, so only the token is asked first.
-        let answers = [TOKEN, "2", "", ""];
+        let answers = [TOKEN, "2", "", "", ""];
         let (asked, shown, file) = interactive(Some(old), &answers);
         assert!(
             asked.contains(&"Replace it? [y/N] ".to_owned()),

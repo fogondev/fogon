@@ -7,6 +7,7 @@ mod doctor;
 mod doctor_host;
 mod init;
 mod init_project;
+mod init_projects;
 mod load;
 mod pack;
 mod permissions;
@@ -48,6 +49,10 @@ pub use init::{
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
     apply_init_project, plan_init_project,
+};
+pub use init_projects::{
+    AgentCli, CliLogin, ProjectCandidate, ProjectError, ProviderProbe, default_provider,
+    derive_project,
 };
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
