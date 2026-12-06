@@ -89,6 +89,83 @@ async fn ac3_only_missing_migrations_are_applied() {
 }
 
 #[tokio::test]
+async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
+    use fogon_core::factory::application::StateStore;
+    use fogon_core::factory::domain::{
+        NewAgent, NewProject, NewRuntime, NewWorkflow, Provider, RemoteId, Role, RuntimeKind,
+        StateScope,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    let scope = StateScope::new("s").expect("scope");
+    let remote = |v: &str| RemoteId::new(v).expect("remote");
+    let name = |v: &str| v.parse().expect("name");
+    {
+        let v1 = SqliteStateStore::open_with(&path, &[m1()])
+            .await
+            .expect("open v1");
+        let runtime = v1
+            .insert_runtime(
+                &scope,
+                NewRuntime {
+                    name: name("local"),
+                    kind: RuntimeKind::Host,
+                    remote_id: remote("d1"),
+                },
+            )
+            .await
+            .expect("runtime");
+        v1.insert_agent(
+            &scope,
+            NewAgent {
+                name: name("dev"),
+                role: Role::Developer,
+                provider: Provider::ClaudeCode,
+                runtime: runtime.id,
+                remote_id: remote("a1"),
+            },
+        )
+        .await
+        .expect("agent");
+        v1.insert_project(
+            &scope,
+            NewProject {
+                name: name("fogon"),
+                home_repo: "https://github.com/fogondev/fogon".into(),
+                team: vec![],
+                remote_id: remote("p1"),
+            },
+        )
+        .await
+        .expect("project");
+    }
+    let v2 = SqliteStateStore::open(&path).await.expect("open v2");
+    assert_eq!(
+        versions(&path).await,
+        vec![
+            (1, "create_state_tables".into()),
+            (2, "add_sync_tables".into())
+        ]
+    );
+    assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
+    assert_eq!(v2.runtimes(&scope).await.expect("runtimes").len(), 1);
+    let project = v2
+        .project(&scope, &name("fogon"))
+        .await
+        .expect("project")
+        .expect("kept");
+    v2.insert_workflow(
+        &scope,
+        NewWorkflow {
+            project: project.id,
+            remote_id: remote("w1"),
+        },
+    )
+    .await
+    .expect("the new tables work");
+}
+
+#[tokio::test]
 async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = db_path(&dir);
@@ -109,7 +186,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
         error,
         StateError::NewerSchema {
             found: 9,
-            supported: 1
+            supported: 2
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));

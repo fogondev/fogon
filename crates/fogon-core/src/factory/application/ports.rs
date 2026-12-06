@@ -29,6 +29,17 @@ pub enum OrchestratorError {
     /// The orchestrator answered something Fogón does not understand.
     #[error("unexpected response from the orchestrator: {0}")]
     UnexpectedResponse(String),
+    /// The orchestrator answered 404 for an entity addressed by ID.
+    #[error("the orchestrator has no such entity (HTTP 404)")]
+    NotFound,
+    /// The orchestrator refused a write (a 4xx other than 401, 403 and 404).
+    #[error("the orchestrator rejected {operation} (HTTP {status})")]
+    Rejected {
+        /// The call, such as `PUT /api/agents/{id}`; never a body.
+        operation: String,
+        /// The HTTP status.
+        status: u16,
+    },
 }
 
 /// Port to where the configuration is stored (`factory.yaml` today).

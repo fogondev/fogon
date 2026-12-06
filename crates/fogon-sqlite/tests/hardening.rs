@@ -253,7 +253,7 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
         error,
         StateError::NewerSchema {
             found: 9,
-            supported: 1
+            supported: 2
         }
     );
     assert_eq!(std::fs::read(&path)?, before);
@@ -335,7 +335,7 @@ async fn ac9_metacharacters_round_trip_exactly() -> TestResult {
         let changes = vec![SyncChange {
             action: ChangeAction::Created,
             kind: EntityKind::Agent,
-            name,
+            subject: name.to_string(),
             fogon_id: None,
             remote_id: Some(RemoteId::new(format!("ag-{value}"))?),
         }];

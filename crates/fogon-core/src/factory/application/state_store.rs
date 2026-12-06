@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 
 use crate::factory::domain::{
-    AgentState, EntityKind, FogonId, NewAgent, NewProject, NewRuntime, NewSyncRun, ProjectState,
-    RuntimeState, StateScope, SyncRun,
+    AgentState, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo, NewRuntime, NewSyncRun,
+    NewWorkflow, ProjectState, RegistryRepoState, RuntimeState, StateScope, SyncRun, WorkflowState,
 };
 use crate::shared::domain::Name;
 
@@ -115,11 +115,77 @@ pub trait StateStore: Send + Sync {
         scope: &StateScope,
         project: ProjectState,
     ) -> Result<(), StateError>;
-    /// Removes a project and its team rows.
+    /// Removes a project, its team rows and its workflow row.
     ///
     /// # Errors
     /// `NotFound` when absent.
     async fn remove_project(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError>;
+
+    /// Stores the workflow of a project and gives it a new ID.
+    ///
+    /// # Errors
+    /// `NotFound` (kind project) when the project is not in the scope; `AlreadyExists` when the
+    /// project already has a workflow.
+    async fn insert_workflow(
+        &self,
+        scope: &StateScope,
+        workflow: NewWorkflow,
+    ) -> Result<WorkflowState, StateError>;
+    /// The workflow of a project, if any.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn workflow(
+        &self,
+        scope: &StateScope,
+        project: &FogonId,
+    ) -> Result<Option<WorkflowState>, StateError>;
+    /// Every workflow of the scope, ordered by project ID.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn workflows(&self, scope: &StateScope) -> Result<Vec<WorkflowState>, StateError>;
+    /// Replaces the remote ID of a workflow.
+    ///
+    /// # Errors
+    /// `NotFound` when the ID is not in the scope.
+    async fn update_workflow(
+        &self,
+        scope: &StateScope,
+        workflow: WorkflowState,
+    ) -> Result<(), StateError>;
+    /// Removes a workflow.
+    ///
+    /// # Errors
+    /// `NotFound` when absent.
+    async fn remove_workflow(&self, scope: &StateScope, id: &FogonId) -> Result<(), StateError>;
+
+    /// Stores a registry repository sync added and gives it a new ID.
+    ///
+    /// # Errors
+    /// `AlreadyExists` when the URL is already stored in the scope.
+    async fn insert_registry_repo(
+        &self,
+        scope: &StateScope,
+        repo: NewRegistryRepo,
+    ) -> Result<RegistryRepoState, StateError>;
+    /// Every registry repository sync added in the scope, ordered by URL.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn registry_repos(
+        &self,
+        scope: &StateScope,
+    ) -> Result<Vec<RegistryRepoState>, StateError>;
+    /// Removes a registry repository.
+    ///
+    /// # Errors
+    /// `NotFound` when absent.
+    async fn remove_registry_repo(
+        &self,
+        scope: &StateScope,
+        id: &FogonId,
+    ) -> Result<(), StateError>;
 
     /// Records a sync run and all its changes in one transaction.
     ///

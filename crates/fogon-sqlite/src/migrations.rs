@@ -15,7 +15,8 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ProjectMembers, Projects, Runtimes, SchemaMigrations, SyncChanges, SyncRuns,
+    Agents, ProjectMembers, Projects, RegistryRepos, Runtimes, SchemaMigrations, SyncChanges,
+    SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -141,7 +142,56 @@ pub(crate) fn schema_migrations_statements() -> Vec<SchemaStatement> {
 
 /// The migrations this build knows, in order, with versions 1, 2, 3 … and no gaps.
 pub(crate) fn migrations() -> Vec<Migration> {
-    vec![create_state_tables()]
+    vec![create_state_tables(), add_sync_tables()]
+}
+
+/// Migration 2: the workflows and registry repositories sync owns.
+fn add_sync_tables() -> Migration {
+    Migration {
+        version: 2,
+        name: "add_sync_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Workflows::Table)
+                    .col(text_col(Workflows::Id).primary_key())
+                    .col(text_col(Workflows::Scope))
+                    .col(text_col(Workflows::ProjectId))
+                    .col(text_col(Workflows::RemoteId))
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk_workflows_project")
+                            .from(Workflows::Table, Workflows::ProjectId)
+                            .to(Projects::Table, Projects::Id)
+                            .on_delete(ForeignKeyAction::Cascade),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_workflows_project")
+                    .table(Workflows::Table)
+                    .col(Workflows::ProjectId)
+                    .unique()
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(RegistryRepos::Table)
+                    .col(text_col(RegistryRepos::Id).primary_key())
+                    .col(text_col(RegistryRepos::Scope))
+                    .col(text_col(RegistryRepos::Url))
+                    .col(big_col(RegistryRepos::AddedAt))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_registry_repos_scope_url",
+                RegistryRepos::Table,
+                RegistryRepos::Scope,
+                RegistryRepos::Url,
+            ),
+        ],
+    }
 }
 
 fn create_state_tables() -> Migration {
