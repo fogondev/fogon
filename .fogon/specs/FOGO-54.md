@@ -423,9 +423,9 @@ and the "run it as the agents' user" note; `factory.example.yaml` comment for `r
 
 | Part | Sub-issue | Stage | Production lines (est.) | What |
 | --- | --- | --- | --- | --- |
-| A | doctor runtime lines | 1 | about 450 | `runtime_resolution` (moved from planner, ~150 net new), doctor use case (~150), `Orchestrator::runtimes` in fogon-multica (~40), read-only state read for doctor (~40), CLI printing and `--state` (~70) |
-| B | provider emulator | 2 | about 300 | script types and validation (~120), matching (~60), effects, log (~60), `main.rs` (~30), example script and demo |
-| C | host runtime + `--host` | 3 | about 550 | port types (~80), `fogon-host-runtime` adapter with bounded probes and sanitizer (~250), doctor host checks (~120), CLI flags and wiring (~100) |
+| A | FOGO-55, doctor runtime lines | 1 | about 450 | `runtime_resolution` (moved from planner, ~150 net new), doctor use case (~150), `Orchestrator::runtimes` in fogon-multica (~40), read-only state read for doctor (~40), CLI printing and `--state` (~70) |
+| B | FOGO-56, provider emulator | 2 | about 300 | script types and validation (~120), matching (~60), effects, log (~60), `main.rs` (~30), example script and demo |
+| C | FOGO-57, host runtime + `--host` | 3 | about 550 | port types (~80), `fogon-host-runtime` adapter with bounded probes and sanitizer (~250), doctor host checks (~120), CLI flags and wiring (~100) |
 
 Each is one behavior, testable and demoable on its own: A works with no host probing; B is a standalone tool; C uses
 both. All under the 800-line guideline. The sanitizer of decision 7 lives in the adapter (Part C); Part A prints
