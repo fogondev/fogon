@@ -63,4 +63,7 @@
 - [ ] Second provider adapter (Codex or OpenCode) with its permissions and usage metrics, before charging for anything (D51)
 - [ ] Paid team features: audit trail of gate decisions, shared memory, SSO, policy packs, multi-developer metrics (D51)
 - [ ] Fogón Cloud: hosted orchestrator and runtimes, the user brings their own API keys (D51)
+- [ ] Brigade presets to choose in `fogon init` and onboarding: solo, standard, secure (D52)
+- [ ] Custom brigades in `factory.yaml` (add or remove roles and gates, provider and model per role) with `fogon brigade check`, also run before `sync --apply` (D52)
+- [ ] Community brigade packs, certified by evals (D48, D52)
 - [ ] Open data telemetry (D50): anonymous summary to a Fogón collector, public page fogon.dev/data with CSV/JSON, `fogon telemetry disable`, `FOGON_TELEMETRY=0`, `DO_NOT_TRACK=1`, off in CI
