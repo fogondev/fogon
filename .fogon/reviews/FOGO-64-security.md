@@ -3,7 +3,8 @@
 - Gate: `security_review`
 - Pull request: #43 (`fogon/FOGO-64` → `develop`), head `e6ac19a` (code in `a0e2e49`)
 - Threat model: `.fogon/reviews/FOGO-64-design.md`
-- Verdict: **rejected** (rejection 1 of 3) for 2 blocking findings and 4 non-blocking ones
+- Verdict, first pass: **rejected** (rejection 1 of 3) for 2 blocking findings and 4 non-blocking ones
+- Verdict, second pass (head `fbb0f95`): **approved**. See "Second pass" at the end.
 
 ## Scanners (CI, `security` workflow, run 47669408679, head `e6ac19a`)
 
@@ -80,3 +81,41 @@ agent. This is hygiene only: it leaks nothing.
 
 B1 and B2 are fixed. `rg -n "u\{200b\}" crates/` finds nothing outside `format_char.rs` and tests. CI `security` is green on
 the new head.
+
+## Second pass (head `fbb0f95`, code in `3e09b26`)
+
+### Scanners (CI, `security` workflow, run 47670237075, head `fbb0f95`)
+
+| Scanner | Outcome |
+| --- | --- |
+| gitleaks | success: no leaks found |
+| semgrep (`p/default`) | success: 334 rules on 423 files, 0 findings |
+| trivy (HIGH, CRITICAL) | success: clean |
+
+### Blocking findings
+
+- **B1: fixed.** `plan::safe` now quotes any `is_control() || is_cf()` character, plus `"` and `\`. A new unit test,
+  `safe_quotes_every_hidden_character`, covers U+E0041, U+2060, U+FEFF, U+2028 and U+FE0F. In non-test code, the
+  only place a character list remains is `format_char.rs`.
+- **B2: fixed.** `s1_hostile_changed_path_and_metadata_value_are_escaped_and_valid_json` puts a tag character, an RLO and
+  ESC in a changed path and in a metadata value. It runs `grade` and `grade --json` with `assert_clean`, and the
+  `--json` output parses. The changed path comes out through `quote` (as `\u{e0041}` text), so this test does not use
+  the surrogate-pair path. That path is still correct by construction (`char::encode_utf16`) and is covered by the label, case and field
+  records in `s1_record_derived_strings_never_reach_the_terminal_raw`. The metadata value is never printed, so for it
+  the test only shows that the record is accepted. This is acceptable.
+
+### Non-blocking findings
+
+N1–N4 from the first pass are still open. The Developer deferred them, and none of them blocks.
+
+### N5 (new, non-blocking): `fogon stats` has its own terminal sanitizer without `is_cf`
+
+`crates/fogon-cli/src/stats.rs:258` (`clean`) replaces only `is_control()` characters, so bidi and zero-width
+characters in a label or model name from the local state reach the terminal. It is not blocking because that text is
+the user's own configuration and Multica names, not agent or model output, and ESC/CSI is already neutralized. I
+missed it in the first pass, because my search looked for the old range literals and not for sanitizer functions.
+Expected: `is_control() || is_cf()` in a follow-up.
+
+### Verdict
+
+Approved. There are no open blocking findings and the scanners are clean.
