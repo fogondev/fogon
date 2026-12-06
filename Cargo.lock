@@ -464,6 +464,7 @@ dependencies = [
  "clap",
  "fogon-claude-code",
  "fogon-core",
+ "fogon-host-runtime",
  "fogon-multica",
  "fogon-multica-emulator",
  "fogon-sqlite",
@@ -492,6 +493,12 @@ dependencies = [
 [[package]]
 name = "fogon-host-runtime"
 version = "0.1.0"
+dependencies = [
+ "fogon-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "fogon-markdown-memory"

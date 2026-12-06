@@ -54,8 +54,48 @@ FAIL runtime local (claude-code): "Claude (m1)" is offline; its agents will not 
 
 Doctor only reads: it asks Multica for `GET /api/config` and `GET /api/runtimes`, and opens the state (`--state`,
 default `$FOGON_STATE_PATH`, then `~/.fogon/state.db`) read-only. A state that does not exist yet is not an error
-(`not in the state yet`) and is never created. It ends with a `host checks: skipped` line: checks of the machine the
-agents run on come with `fogon doctor --host <runtime>`. Exit code 0 when every check passed, 1 otherwise.
+(`not in the state yet`) and is never created. Without `--host` it ends with a `host checks: skipped` line. Exit code
+0 when every check passed, 1 otherwise, 2 on a usage error.
+
+#### Checking the machine the agents run on: `fogon doctor --host <runtime>`
+
+Doctor cannot tell by itself whether it runs on a runtime's machine, so you say so: run it **on that machine, as the
+agents' user** (a login shell, so the user's environment is the one the agents get):
+
+```sh
+sudo -u fogon -i fogon doctor --host local          # the roles' config dirs are in ~fogon/.fogon
+fogon doctor --host local --dir /path/to/.fogon      # another Fogón directory (default $HOME/.fogon)
+```
+
+`--host` must name a runtime of `factory.yaml` of type `host` (otherwise exit 2, before any request or process). For
+the agents on that runtime it checks that the provider CLI is installed and prints its version, and, for each role
+of `claude-code`, whether it is logged in, probed with that role's `CLAUDE_CONFIG_DIR` (`<dir>/roles/<role>/claude`):
+
+```text
+ok   host claude-code CLI: 2.1.337 (Claude Code)
+ok   host login developer (claude-code): logged in (oauth_token), from the environment; its config dir alone is not logged in
+FAIL host login ciso (claude-code): not logged in (none)
+FAIL host login devops (claude-code): no config dir /home/fogon/.fogon/roles/devops/claude: missing
+ok   host logins (claude-code): all 5 roles log in with the same credential from this user's environment (...)
+```
+
+What the lines mean:
+
+- A login is checked twice with `claude auth status`: first in your environment (this decides pass or fail: it is what
+  the agents see), then, only for a role that is logged in, again with an empty environment (just `HOME`, `PATH` and
+  the role's config dir). **From the environment** means the role is logged in only because of a variable such as
+  `CLAUDE_CODE_OAUTH_TOKEN`; **its config dir alone is logged in too** means the role has a login of its own. The second
+  probe is informational and never fails the check.
+- When every role logs in from the environment, doctor says so in one line: they all share one credential, and if it
+  is revoked or unset every role is logged out.
+- The CLI is looked up in the absolute entries of `PATH` and run without a shell, with no stdin, a 10 s limit per
+  probe and a 64 KiB limit on its output. Fogón never sends a prompt, never reads or prints a token, and prints only
+  the validated login method; account data (e-mail, organization) from `claude auth status` is never read. Fogón's own
+  `MULTICA_*` and `FOGON_*` variables are not passed to the CLI.
+- Role dirs are checked without following symlinks: a missing dir, a file or a symlink is reported and not probed.
+- Limits: doctor sees its own environment, not the Multica daemon's or an agent's `custom_env`, so a credential set
+  only there is not seen. `claude auth status` reports local state: a revoked token can still read as logged in.
+  Only `claude-code` is probed today; another provider prints `not checked`.
 
 ### Attribution
 

@@ -4,6 +4,7 @@
 
 mod config;
 mod doctor;
+mod doctor_host;
 mod guard;
 mod init_project;
 mod permissions;
@@ -45,8 +46,23 @@ enum Command {
     ///
     /// The configuration comes from `factory.yaml` (see `--config`; the default is
     /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
-    /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise.
-    Doctor,
+    /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise, 2 on a usage
+    /// error.
+    ///
+    /// It also checks that every runtime of `factory.yaml` maps to an online Multica daemon. With
+    /// `--host <RUNTIME>`, run on that runtime's machine as the agents' user, it also checks that
+    /// the provider CLI is installed and that every role is logged in. It never sends a prompt and
+    /// never prints a credential.
+    Doctor {
+        /// Also check, from this machine, the provider CLIs and the logins of the agents of this
+        /// runtime (of type host).
+        #[arg(long, value_name = "RUNTIME")]
+        host: Option<String>,
+        /// The Fogón directory whose `roles/<role>/claude` are the role config dirs (default
+        /// `$HOME/.fogon`).
+        #[arg(long, value_name = "PATH", requires = "host")]
+        dir: Option<PathBuf>,
+    },
     /// Set up Fogón.
     #[command(subcommand)]
     Init(InitCommand),
@@ -223,14 +239,10 @@ fn main() -> ExitCode {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let action = match cli.command {
-        Some(Command::Doctor) => {
-            return doctor::run(
-                &mut out,
-                &mut err,
-                &cli.config,
-                cli.state,
-                &ProcessEnvironment,
-            );
+        Some(Command::Doctor { host, dir }) => {
+            let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
+            let setup = setup(&cli.config, cli.state);
+            return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Init(InitCommand::Project(args))) => {
             return init_project::run(&mut out, &mut err, &args);

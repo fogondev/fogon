@@ -1,3 +1,4 @@
+use super::doctor_host::{HostTarget, host_checks};
 use super::plan::{safe, short_id};
 use super::ports::Orchestrator;
 use super::runtime_resolution::{Known, RuntimeResolution, candidate_list, resolve_runtime};
@@ -59,10 +60,13 @@ const HOST_SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runt
 /// to one of its online runtimes, with the resolution `fogon sync` uses.
 ///
 /// Reads only: the orchestrator is asked for its version and its runtimes, nothing is written.
+/// With a `host` target it also checks, from this machine, the provider CLIs and the logins of
+/// the agents of that runtime; without one it ends with a note saying the host checks were skipped.
 pub async fn run_doctor(
     orchestrator: &dyn Orchestrator,
     factory: &Factory,
     state: &DoctorState,
+    host: Option<&HostTarget<'_>>,
 ) -> DoctorReport {
     let connection = match orchestrator.version().await {
         Ok(version) => CheckStatus::Passed(format!("version {version}")),
@@ -84,10 +88,14 @@ pub async fn run_doctor(
             runtime_checks(orchestrator, factory, state, &mut checks).await;
         }
     }
-    DoctorReport {
-        checks,
-        notes: vec![HOST_SKIPPED.to_owned()],
-    }
+    let notes = match host {
+        Some(target) => {
+            host_checks(factory, target, &mut checks);
+            Vec::new()
+        }
+        None => vec![HOST_SKIPPED.to_owned()],
+    };
+    DoctorReport { checks, notes }
 }
 
 async fn runtime_checks(
@@ -243,7 +251,7 @@ mod tests {
     }
 
     async fn run(fake: &FakeOrchestrator, state: &DoctorState) -> DoctorReport {
-        run_doctor(fake, &World::new().factory, state).await
+        run_doctor(fake, &World::new().factory, state, None).await
     }
 
     fn lines(report: &DoctorReport) -> Vec<String> {
@@ -341,7 +349,7 @@ mod tests {
         draft.runtimes[0].machine = None;
         let world = World::with(draft);
         let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run_doctor(&fake, &world.factory, &DoctorState::Missing).await;
+        let report = run_doctor(&fake, &world.factory, &DoctorState::Missing, None).await;
 
         assert_eq!(
             lines(&report)[1],
@@ -359,7 +367,7 @@ mod tests {
         });
         let world = World::with(draft);
         let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run_doctor(&fake, &world.factory, &DoctorState::Missing).await;
+        let report = run_doctor(&fake, &world.factory, &DoctorState::Missing, None).await;
 
         let lines = lines(&report);
         assert_eq!(lines.len(), 3, "{lines:?}");
@@ -428,7 +436,7 @@ mod tests {
             panic!("the factory without runtimes is valid");
         };
         let fake = FakeOrchestrator::new(vec![]);
-        let report = run_doctor(&fake, &factory, &DoctorState::Missing).await;
+        let report = run_doctor(&fake, &factory, &DoctorState::Missing, None).await;
 
         assert!(report.is_healthy());
         assert_eq!(fake.calls(), ["version"]);
