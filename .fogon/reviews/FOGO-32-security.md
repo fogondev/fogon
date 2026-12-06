@@ -53,6 +53,26 @@ The feature builds no image, so `trivy image` does not apply. This report relies
 
 Also noted: when this review was written, CI `coverage` was still pending. All other checks were green.
 
+## Round 2: credit for Fogón and Claude (`004a1ee`, head `fa747d2`)
+
+The human asked for this change: the attribution texts replace Claude Code's default instead of adding to it, so
+Claude's credit is now repeated in the fixed texts.
+
+- The diff since round 1 changes only the two `&'static str` constants in `install/render.rs`, the tests that assert
+  them, the README and `factory.example.yaml`. No logic, input handling, dependency or permission change.
+- `commit` now holds two trailers separated by `\n`. The value is a JSON string serialized by `serde_json`, so the
+  newline is escaped and cannot break the settings file. The text is still fixed and not taken from `factory.yaml`.
+- `attribution: false` is unchanged: no `attribution` key is written, so Claude Code falls back to its own default
+  attribution. The off test still asserts that no Fogón text appears.
+- N3 is closed: the PR description now says that `attribution` replaces `includeCoAuthoredBy` since Claude Code
+  v2.0.62 (agents run 2.1.337).
+- N1, N2 and N4 stay open as non-blocking findings. The human deferred them.
+- Scanners: still not installed on the agent host (N4). On CI for code commit `004a1ee`, the `security` workflow
+  (semgrep, gitleaks, trivy) and the `ci` workflow both succeeded. On head `fa747d2`, which only adds the integration
+  report, gitleaks and trivy pass and the other checks were still running when this was written.
+
+Verdict for round 2: **approved**, with zero blocking findings.
+
 ## Reflection
 
 The attack surface was small. The only lever an attacker has is the factory file, and it can carry only a boolean.
