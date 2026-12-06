@@ -10,14 +10,43 @@ The design is `.fogon/specs/FOGO-59.md` (D48).
 | --- | --- | --- | --- |
 | T0 static | cases, fixtures, rubric and records are valid and coherent | none | `fogon eval check` |
 | T1 grader goldens | the grader gives the expected grade on committed records | none | `fogon eval grade` |
+| T2 scripted replay | the whole harness end to end with scripted agents (no model) | none | `fogon eval replay` |
 
 `fogon eval compare <baseline-dir> <candidate-dir>` compares two directories of records (no tokens): it refuses
 sides that differ in a suite input (case, fixture, brief, rubric version, runner, provider, model), lists the
 brigade inputs under test (`ROLE.md` and workflow blobs), and prints pass rates, median tokens, cost and time with
 the percent change, and the rubric criteria that failed. Exit 1 when a case's pass rate dropped.
 
-Parts C and D of FOGO-59 add the agent CLI stand-ins and `replay` (T2). Real runs (T3) and model-graded prose (T4)
-wait for ADR 0011. Nothing in this directory spends tokens.
+## Replay (T2)
+
+`fogon eval replay [--case <id>]... [--out <dir>] [--keep]` materializes each case with a scripted agent in a
+temporary run directory: a bare `origin.git` (the fixture committed on `main` with a fixed identity and date, and the
+case's branch overlay), the stand-ins' `state.json`, an empty `HOME`, and `bin/` with the `multica` and `gh` stand-ins
+(`fogon-agent-cli-emulator`, which must sit next to the `fogon` binary: `cargo build -p fogon-agent-cli-emulator`).
+It runs the scripted agent, collects the effects (from the state and from `origin.git`: per branch, the commits and
+changed paths against the tip the run started from), writes `<out>/<case>.scripted.json` (default `evals/runs/`,
+git-ignored), grades it and removes the run directory unless `--keep`.
+
+There is no provider: the runner executes the script's steps itself, so replay cannot spend tokens. The agent's
+environment is rebuilt from an allowlist (`PATH` with the stand-ins first, `HOME`, `MULTICA_CLI_PATH`,
+`FOGON_AGENT_CLI_STATE`, `CLAUDE_CONFIG_DIR`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_TERMINAL_PROMPT`, `LANG`,
+`TMPDIR`); git reads only the run's config, which allows no remote but local paths.
+
+`harness/brief.md` is the brief the harness composes (version `BRIEF_VERSION`); it is rendered into the run directory
+as `CLAUDE.md` from the role's `ROLE.md` and the workflow step.
+
+`scripted/<case-id>.json` is a list of steps: `{"run": [...]}` (`multica`, `gh` or `git`, no shell),
+`{"write": {"path", "content" | "file"}}` (`file` is relative to `cases/<case-id>/`) and `{"sleep_ms": N}`; a step may
+set `"allow_failure": true`. **Scripted agents are trusted like code: review them like code.** `fogon eval check`
+rejects the obvious ways out of the run directory (git global options, `-C` outside the run, `--upload-pack`,
+`ext::` URLs, `.git` paths, `..`), but it is a lint, not a sandbox.
+
+`golden/<case-id>.scripted.json` is the replay record of each case with the wall time zeroed and the `ROLE.md` and
+workflow blobs replaced by `<blob>` (a role edit is what a brigade change measures; it must not break a golden). The
+`fogon-cli` replay test compares them. When a case or script changes on purpose, regenerate the golden from the new
+record in `evals/runs/`.
+
+Real runs (T3) and model-graded prose (T4) wait for ADR 0011. Nothing in this directory spends tokens.
 
 ## The rubric
 

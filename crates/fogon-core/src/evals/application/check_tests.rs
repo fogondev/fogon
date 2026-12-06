@@ -198,10 +198,13 @@ fn scripted_agents_are_validated() {
         run: Some(vec!["sh".into()]),
         ..ScriptStep::default()
     };
-    source.agents.insert("a".into(), Ok(agent("a", vec![bad_run])));
     source
         .agents
-        .insert("b".into(), Err("invalid scripted agent: unknown field".into()));
+        .insert("a".into(), Ok(agent("a", vec![bad_run])));
+    source.agents.insert(
+        "b".into(),
+        Err("invalid scripted agent: unknown field".into()),
+    );
     let found = problems(&source).join("\n");
     assert!(found.contains("scripted/a: step 1: run: sh is not multica, gh or git"));
     assert!(found.contains("scripted/b: invalid scripted agent"));

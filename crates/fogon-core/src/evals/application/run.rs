@@ -93,10 +93,7 @@ where
     W: CaseWorkspace,
     R: AgentRunner<W::Handle>,
 {
-    let Prepared {
-        handle,
-        mut inputs,
-    } = workspace.materialize(case)?;
+    let Prepared { handle, mut inputs } = workspace.materialize(case)?;
     inputs.rubric_version = options.rubric_version;
     inputs.runner = runner.kind();
     let turn = runner.run(&handle, case);
@@ -302,7 +299,10 @@ mod tests {
         };
         let outcome = run(&fake, &options).unwrap();
         assert_eq!(outcome.kept.as_deref(), Some("/kept"));
-        assert_eq!(fake.events.borrow().last().map(String::as_str), Some("keep"));
+        assert_eq!(
+            fake.events.borrow().last().map(String::as_str),
+            Some("keep")
+        );
     }
 
     #[test]
@@ -317,7 +317,10 @@ mod tests {
             Some("git failed")
         );
         assert_eq!(outcome.record.effects.final_status, "design_review");
-        assert_eq!(fake.events.borrow().last().map(String::as_str), Some("discard"));
+        assert_eq!(
+            fake.events.borrow().last().map(String::as_str),
+            Some("discard")
+        );
     }
 
     #[test]
@@ -327,7 +330,10 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(run(&fake, &RunOptions::default()).unwrap_err(), "disk full");
-        assert_eq!(fake.events.borrow().last().map(String::as_str), Some("discard"));
+        assert_eq!(
+            fake.events.borrow().last().map(String::as_str),
+            Some("discard")
+        );
     }
 
     #[test]

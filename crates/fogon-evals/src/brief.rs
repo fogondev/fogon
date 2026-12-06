@@ -35,15 +35,12 @@ pub(crate) fn fill(text: &str, values: &[(&str, &str)]) -> String {
                 .and_then(|t| t.strip_prefix('}'))
                 .map(|after| (*value, after))
         });
-        match hit {
-            Some((value, after)) => {
-                out.push_str(value);
-                rest = after;
-            }
-            None => {
-                out.push('{');
-                rest = &tail[1..];
-            }
+        if let Some((value, after)) = hit {
+            out.push_str(value);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &tail[1..];
         }
     }
     out.push_str(rest);
@@ -80,10 +77,7 @@ mod tests {
 
     #[test]
     fn placeholders_are_filled_once_and_unknown_braces_stay() {
-        let out = fill(
-            "{a} and {b} {c} {a{b}} {",
-            &[("a", "{b}"), ("b", "B")],
-        );
+        let out = fill("{a} and {b} {c} {a{b}} {", &[("a", "{b}"), ("b", "B")]);
         assert_eq!(out, "{b} and B {c} {aB} {");
     }
 

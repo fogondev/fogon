@@ -84,9 +84,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::evals::domain::{
-        CommentEffect, Inputs, PrEffect, StatusMove, Turn,
-    };
+    use crate::evals::domain::{CommentEffect, Inputs, PrEffect, StatusMove, Turn};
 
     fn record(text: &str) -> RunRecord {
         let t = || text.to_owned();

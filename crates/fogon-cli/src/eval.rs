@@ -172,10 +172,11 @@ fn replay(out: &mut dyn Write, err: &mut dyn Write, args: &ReplayArgs<'_>) -> Ex
         return invalid(err, &format!("cannot read the brigade: {reason}"));
     }
     let suite = FsSuite::new(args.evals, YamlCaseParser);
-    let (plan, rubric) = match replay_plan(&suite, args.cases).and_then(|p| Ok((p, suite.rubric()?))) {
-        Ok(pair) => pair,
-        Err(reason) => return invalid(err, &reason),
-    };
+    let (plan, rubric) =
+        match replay_plan(&suite, args.cases).and_then(|p| Ok((p, suite.rubric()?))) {
+            Ok(pair) => pair,
+            Err(reason) => return invalid(err, &reason),
+        };
     let workspace = match FsWorkspace::new(args.evals, args.roles, args.workflow, emulator) {
         Ok(workspace) => workspace,
         Err(reason) => return invalid(err, &reason),
@@ -188,10 +189,8 @@ fn replay(out: &mut dyn Write, err: &mut dyn Write, args: &ReplayArgs<'_>) -> Ex
     };
     let (mut passed, mut failed) = (0, 0);
     for (case, agent) in plan {
-        let runner = ScriptedAgentRunner::new(
-            args.evals,
-            BTreeMap::from([(case.id.clone(), agent)]),
-        );
+        let runner =
+            ScriptedAgentRunner::new(args.evals, BTreeMap::from([(case.id.clone(), agent)]));
         let outcome = match run_case(&workspace, &runner, &sink, &case, &options) {
             Ok(outcome) => outcome,
             Err(reason) => return invalid(err, &format!("{}: {reason}", case.id)),
@@ -213,7 +212,10 @@ fn replay(out: &mut dyn Write, err: &mut dyn Write, args: &ReplayArgs<'_>) -> Ex
     }
     say(
         out,
-        &format!("replay: {} cases, {passed} passed, {failed} failed", passed + failed),
+        &format!(
+            "replay: {} cases, {passed} passed, {failed} failed",
+            passed + failed
+        ),
     );
     ExitCode::from(u8::from(failed > 0))
 }

@@ -104,10 +104,7 @@ fn run_problems(run: &[String]) -> Vec<String> {
         return vec!["run is empty".to_owned()];
     };
     if !SCRIPT_TOOLS.contains(&tool.as_str()) {
-        return vec![format!(
-            "run: {} is not multica, gh or git",
-            shown(tool)
-        )];
+        return vec![format!("run: {} is not multica, gh or git", shown(tool))];
     }
     let mut out = Vec::new();
     if run.iter().any(|a| a.starts_with("ext::")) {
@@ -169,7 +166,10 @@ fn write_problems(write: &WriteStep) -> Vec<String> {
             out.push("write: needs exactly one of content and file".to_owned());
         }
         (None, Some(file)) if !relative_inside(file) => {
-            out.push(format!("write: file {} leaves the case directory", shown(file)));
+            out.push(format!(
+                "write: file {} leaves the case directory",
+                shown(file)
+            ));
         }
         _ => {}
     }
@@ -182,7 +182,9 @@ pub fn relative_inside(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains('\\')
-        && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
 #[cfg(test)]
@@ -202,16 +204,14 @@ mod tests {
 
     #[test]
     fn a_valid_script_has_no_problems() {
-        assert!(
-            problems(
-                r#"{"run": ["git", "-C", "repo", "push", "-u", "origin", "HEAD:x"]},
-                   {"write": {"path": "a/b.md", "content": "x"}},
-                   {"write": {"path": "c.md", "file": "c.md"}},
-                   {"run": ["multica", "issue", "get", "E-1"], "allow_failure": true},
-                   {"sleep_ms": 5}"#
-            )
-            .is_empty()
+        let found = problems(
+            r#"{"run": ["git", "-C", "repo", "push", "-u", "origin", "HEAD:x"]},
+               {"write": {"path": "a/b.md", "content": "x"}},
+               {"write": {"path": "c.md", "file": "c.md"}},
+               {"run": ["multica", "issue", "get", "E-1"], "allow_failure": true},
+               {"sleep_ms": 5}"#,
         );
+        assert_eq!(found, Vec::<String>::new());
     }
 
     #[test]
@@ -268,7 +268,9 @@ mod tests {
             problems(r#"{"write": {"path": "a", "content": "x", "file": "f"}}"#)[0]
                 .contains("exactly one")
         );
-        assert!(problems(r#"{"write": {"path": "a", "file": "../f"}}"#)[0].contains("case directory"));
+        assert!(
+            problems(r#"{"write": {"path": "a", "file": "../f"}}"#)[0].contains("case directory")
+        );
     }
 
     #[test]

@@ -8,8 +8,7 @@ use std::time::Instant;
 
 use fogon_core::evals::application::{AgentRunner, CaseWorkspace};
 use fogon_core::evals::domain::{
-    BranchSpec, Budget, Case, Expectation, IssueSpec, Limits, ScriptStep, ScriptedAgent,
-    WriteStep,
+    BranchSpec, Budget, Case, Expectation, IssueSpec, Limits, ScriptStep, ScriptedAgent, WriteStep,
 };
 use fogon_evals::{AGENT_ENV_KEYS, FsWorkspace, RunDir, ScriptedAgentRunner};
 
@@ -30,7 +29,10 @@ impl Suite {
         write(&root.join("evals/fixtures/f/README.md"), "fixture\n");
         write(&root.join("evals/fixtures/f/.fogon/scope.md"), "scope\n");
         write(&root.join("evals/cases/c.yaml"), "id: c\n");
-        write(&root.join("evals/cases/c/description.md"), "the description");
+        write(
+            &root.join("evals/cases/c/description.md"),
+            "the description",
+        );
         write(&root.join("evals/cases/c/comment.md"), "a comment");
         write(&root.join("evals/cases/c/overlay/spec.md"), "the spec");
         write(&root.join("evals/cases/c/fromfile.txt"), "from a file");
@@ -107,7 +109,10 @@ fn runner(suite: &Suite, steps: Vec<ScriptStep>) -> ScriptedAgentRunner {
         case: "c".into(),
         steps,
     };
-    ScriptedAgentRunner::new(suite.path("evals"), BTreeMap::from([("c".to_owned(), agent)]))
+    ScriptedAgentRunner::new(
+        suite.path("evals"),
+        BTreeMap::from([("c".to_owned(), agent)]),
+    )
 }
 
 fn materialize(suite: &Suite, case: &Case) -> RunDir {
@@ -169,8 +174,14 @@ fn materialize_builds_the_run_directory_from_the_case() {
             .unwrap();
         String::from_utf8(out.stdout).unwrap()
     };
-    assert_eq!(git(&["ls-tree", "-r", "--name-only", "main"]), ".fogon/scope.md\nREADME.md\n");
-    assert_eq!(git(&["show", "-s", "--format=%an %ae %aI", "main"]), "Fogon Eval eval@fogon.invalid 2026-01-01T00:00:00Z\n");
+    assert_eq!(
+        git(&["ls-tree", "-r", "--name-only", "main"]),
+        ".fogon/scope.md\nREADME.md\n"
+    );
+    assert_eq!(
+        git(&["show", "-s", "--format=%an %ae %aI", "main"]),
+        "Fogon Eval eval@fogon.invalid 2026-01-01T00:00:00Z\n"
+    );
     assert!(git(&["ls-tree", "-r", "--name-only", "fogon/EVAL-1"]).contains("spec.md"));
 }
 
@@ -217,10 +228,25 @@ fn a_case_cannot_reach_outside_the_suite() {
     assert!(suite.workspace().materialize(&fixture).is_err());
     let mut role = case(30);
     role.role = "../roles/dev".into();
-    assert!(suite.workspace().materialize(&role).unwrap_err().contains("not a role id"));
+    assert!(
+        suite
+            .workspace()
+            .materialize(&role)
+            .unwrap_err()
+            .contains("not a role id")
+    );
     let mut branch = case(30);
-    branch.branch = Some(BranchSpec { name: "--orphan".into(), overlay: None });
-    assert!(suite.workspace().materialize(&branch).unwrap_err().contains("not a branch name"));
+    branch.branch = Some(BranchSpec {
+        name: "--orphan".into(),
+        overlay: None,
+    });
+    assert!(
+        suite
+            .workspace()
+            .materialize(&branch)
+            .unwrap_err()
+            .contains("not a branch name")
+    );
 }
 
 #[test]
@@ -229,7 +255,10 @@ fn the_child_gets_exactly_the_allowlist_and_the_runs_git_config() {
     let dir = materialize(&suite, &case(30));
     let runner = runner(
         &suite,
-        vec![run(&["env"]), run(&["git", "config", "--list", "--show-origin"])],
+        vec![
+            run(&["env"]),
+            run(&["git", "config", "--list", "--show-origin"]),
+        ],
     )
     .with_tools(&["env", "git"]);
     let turn = runner.run(&dir, &case(30));
@@ -237,13 +266,23 @@ fn the_child_gets_exactly_the_allowlist_and_the_runs_git_config() {
     assert_eq!(turn.exit_code, Some(0));
 
     let env = log(&dir, "step-1.out");
-    let mut keys: Vec<&str> = env.lines().filter_map(|l| l.split_once('=')).map(|(k, _)| k).collect();
+    let mut keys: Vec<&str> = env
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, _)| k)
+        .collect();
     keys.sort_unstable();
     let mut allowed = AGENT_ENV_KEYS.to_vec();
     allowed.sort_unstable();
-    assert_eq!(keys, allowed, "cargo sets CARGO_* in this process; none may reach the child");
+    assert_eq!(
+        keys, allowed,
+        "cargo sets CARGO_* in this process; none may reach the child"
+    );
     assert!(env.contains(&format!("HOME={}\n", dir.dirs().home.display())));
-    assert!(env.contains("PATH=") && env.contains(&format!("={}/bin/multica\n", dir.dirs().root.display())));
+    assert!(
+        env.contains("PATH=")
+            && env.contains(&format!("={}/bin/multica\n", dir.dirs().root.display()))
+    );
 
     let config = log(&dir, "step-2.out");
     let origin = format!("file:{}\t", dir.dirs().gitconfig.display());
@@ -267,7 +306,11 @@ fn a_non_local_remote_fails_fast() {
     .run(&dir, &case(30));
     assert_eq!(turn.outcome, "exited");
     assert_eq!(turn.exit_code, Some(128));
-    assert!(log(&dir, "step-1.err").contains("not allowed"), "{}", log(&dir, "step-1.err"));
+    assert!(
+        log(&dir, "step-1.err").contains("not allowed"),
+        "{}",
+        log(&dir, "step-1.err")
+    );
 }
 
 #[test]
@@ -284,13 +327,20 @@ fn a_scripted_agent_past_its_timeout_is_stopped_and_its_process_group_killed() {
     let turn = runner(&suite, vec![sleeping]).run(&dir, &slow);
     assert_eq!(turn.outcome, "timeout");
     assert_eq!(turn.exit_code, None);
-    assert!(started.elapsed().as_secs() < 5, "stopped at the limit, not at the end of the sleep");
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "stopped at the limit, not at the end of the sleep"
+    );
 
     // A child that starts a grandchild: the whole group dies at the deadline.
     let dir = materialize(&suite, &slow);
     let turn = runner(
         &suite,
-        vec![run(&["sh", "-c", "sleep 31 & echo $! > ../grandchild.pid; wait"])],
+        vec![run(&[
+            "sh",
+            "-c",
+            "sleep 31 & echo $! > ../grandchild.pid; wait",
+        ])],
     )
     .with_tools(&["sh"])
     .run(&dir, &slow);
@@ -327,10 +377,13 @@ fn a_failing_step_stops_the_agent_unless_it_may_fail() {
     let dir = materialize(&suite, &case(30));
     let stops = run(&["git", "rev-parse", "--verify", "nope"]);
     let turn = runner(&suite, vec![stops, write_after]).run(&dir, &case(30));
-    assert_eq!((turn.outcome.as_str(), turn.exit_code), ("exited", Some(128)));
+    assert_eq!(
+        (turn.outcome.as_str(), turn.exit_code),
+        ("exited", Some(128))
+    );
     assert!(!dir.dirs().run.join("after.txt").exists());
     assert_eq!(turn.role, "dev");
-    assert!(turn.usage.is_empty());
+    assert_eq!(turn.usage.len(), 0);
 }
 
 #[test]
@@ -340,11 +393,19 @@ fn what_the_script_cannot_do_is_a_crash_not_an_effect() {
         run(&["sh", "-c", "true"]),
         run(&["multica"]), // the stand-in is not a real program in this test
         ScriptStep {
-            write: Some(WriteStep { path: "../out".into(), content: Some("x".into()), file: None }),
+            write: Some(WriteStep {
+                path: "../out".into(),
+                content: Some("x".into()),
+                file: None,
+            }),
             ..ScriptStep::default()
         },
         ScriptStep {
-            write: Some(WriteStep { path: "a".into(), content: None, file: Some("../../roles/dev/ROLE.md".into()) }),
+            write: Some(WriteStep {
+                path: "a".into(),
+                content: None,
+                file: Some("../../roles/dev/ROLE.md".into()),
+            }),
             ..ScriptStep::default()
         },
         ScriptStep::default(),
@@ -353,7 +414,11 @@ fn what_the_script_cannot_do_is_a_crash_not_an_effect() {
         let dir = materialize(&suite, &case(30));
         let turn = runner(&suite, vec![step]).run(&dir, &case(30));
         // The stand-in of this test is a plain file, so even `multica` cannot start.
-        assert_eq!((turn.outcome.as_str(), turn.exit_code), ("crashed", None), "{turn:?}");
+        assert_eq!(
+            (turn.outcome.as_str(), turn.exit_code),
+            ("crashed", None),
+            "{turn:?}"
+        );
         assert!(!dir.dirs().root.join("out").exists());
     }
     let dir = materialize(&suite, &case(30));
@@ -374,7 +439,10 @@ fn a_write_step_can_read_a_file_of_the_case_but_not_leave_it() {
         }),
         ..ScriptStep::default()
     };
-    assert_eq!(runner(&suite, vec![from_file]).run(&dir, &case(30)).outcome, "exited");
+    assert_eq!(
+        runner(&suite, vec![from_file]).run(&dir, &case(30)).outcome,
+        "exited"
+    );
     assert_eq!(
         std::fs::read_to_string(dir.dirs().run.join("deep/dir/out.txt")).unwrap(),
         "from a file"
@@ -407,8 +475,25 @@ fn collect_reports_what_the_run_pushed_against_the_tip_it_started_from() {
         content("c/dir/more.txt"),
         run(&["git", "-C", "c", "add", "-A"]),
         run(&["git", "-C", "c", "commit", "-q", "-m", "one"]),
-        run(&["git", "-C", "c", "push", "-q", "origin", "HEAD:fogon/EVAL-1"]),
-        run(&["git", "-C", "c", "checkout", "-q", "-b", "fogon/NEW", "origin/main"]),
+        run(&[
+            "git",
+            "-C",
+            "c",
+            "push",
+            "-q",
+            "origin",
+            "HEAD:fogon/EVAL-1",
+        ]),
+        run(&[
+            "git",
+            "-C",
+            "c",
+            "checkout",
+            "-q",
+            "-b",
+            "fogon/NEW",
+            "origin/main",
+        ]),
         content("c/other.txt"),
         run(&["git", "-C", "c", "add", "-A"]),
         run(&["git", "-C", "c", "commit", "-q", "-m", "two"]),
@@ -418,9 +503,16 @@ fn collect_reports_what_the_run_pushed_against_the_tip_it_started_from() {
     assert_eq!(turn.outcome, "exited", "{}", log(&dir, "step-1.err"));
 
     let effects = workspace.collect(&dir, &with_branch).unwrap();
-    assert_eq!(effects.branches.len(), 2, "main and untouched branches are not listed");
+    assert_eq!(
+        effects.branches.len(),
+        2,
+        "main and untouched branches are not listed"
+    );
     assert_eq!(effects.branches["fogon/EVAL-1"].commits, 1);
-    assert_eq!(effects.branches["fogon/EVAL-1"].changed, ["added.txt", "dir/more.txt"]);
+    assert_eq!(
+        effects.branches["fogon/EVAL-1"].changed,
+        ["added.txt", "dir/more.txt"]
+    );
     assert_eq!(effects.branches["fogon/NEW"].commits, 1);
     assert_eq!(effects.branches["fogon/NEW"].changed, ["other.txt"]);
     assert_eq!(effects.final_status, "in_dev");
@@ -437,7 +529,12 @@ fn collect_fails_with_a_reason_when_the_state_is_unreadable() {
     let error = workspace.collect(&dir, &case(30)).unwrap_err();
     assert!(error.starts_with("invalid state"), "{error}");
     std::fs::remove_file(&dir.dirs().state).unwrap();
-    assert!(workspace.collect(&dir, &case(30)).unwrap_err().starts_with("cannot read the state"));
+    assert!(
+        workspace
+            .collect(&dir, &case(30))
+            .unwrap_err()
+            .starts_with("cannot read the state")
+    );
 }
 
 #[test]
@@ -461,8 +558,22 @@ fn discard_removes_the_run_directory_and_keep_leaves_it() {
 fn a_missing_part_of_the_brigade_is_a_one_line_error() {
     let suite = Suite::new();
     std::fs::remove_file(suite.path("evals/harness/brief.md")).unwrap();
-    assert!(suite.workspace().materialize(&case(30)).unwrap_err().contains("harness/brief.md"));
-    assert!(FsWorkspace::new(suite.path("nope"), suite.path("roles"), suite.path("workflow.json"), suite.path("emulator")).is_err());
+    assert!(
+        suite
+            .workspace()
+            .materialize(&case(30))
+            .unwrap_err()
+            .contains("harness/brief.md")
+    );
+    assert!(
+        FsWorkspace::new(
+            suite.path("nope"),
+            suite.path("roles"),
+            suite.path("workflow.json"),
+            suite.path("emulator")
+        )
+        .is_err()
+    );
 }
 
 fn record(case: &str, runner: &str) -> fogon_core::evals::domain::RunRecord {
@@ -491,13 +602,26 @@ fn the_sink_writes_one_file_per_case_and_runner_and_refuses_odd_names() {
     let sink = fogon_evals::FsRecordSink::new(out.path().join("nested/runs"));
     sink.store(&record("c", "scripted")).unwrap();
     let written = out.path().join("nested/runs/c.scripted.json");
-    assert_eq!(fogon_evals::read_record(&written).unwrap(), record("c", "scripted"));
-    assert_eq!(std::fs::read_dir(out.path().join("nested/runs")).unwrap().count(), 1);
-    for bad in ["../up", "a/b", ".."] {
+    assert_eq!(
+        fogon_evals::read_record(&written).unwrap(),
+        record("c", "scripted")
+    );
+    assert_eq!(
+        std::fs::read_dir(out.path().join("nested/runs"))
+            .unwrap()
+            .count(),
+        1
+    );
+    for bad in ["../up", "a/b", "a\\b"] {
         assert!(sink.store(&record(bad, "scripted")).is_err(), "{bad}");
     }
     let file = out.path().join("file");
     std::fs::write(&file, "x").unwrap();
     let blocked = fogon_evals::FsRecordSink::new(file.join("sub"));
-    assert!(blocked.store(&record("c", "scripted")).unwrap_err().contains("cannot write"));
+    assert!(
+        blocked
+            .store(&record("c", "scripted"))
+            .unwrap_err()
+            .contains("cannot write")
+    );
 }

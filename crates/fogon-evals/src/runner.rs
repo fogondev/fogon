@@ -10,8 +10,8 @@ use fogon_core::evals::domain::{
     Case, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, Turn, relative_inside,
 };
 
-use crate::workspace::{RunDir, find_on_path};
 use crate::read_confined;
+use crate::workspace::{RunDir, find_on_path};
 
 /// How often a running child is checked against the deadline.
 const POLL: Duration = Duration::from_millis(10);
@@ -67,7 +67,7 @@ impl ScriptedAgentRunner {
             match result {
                 Ok(Some(0)) => {}
                 Ok(code) if step.allow_failure && code.is_some() => {}
-                Ok(None) => return crashed,
+                Ok(None) | Err(Stop::Failed) => return crashed,
                 Ok(code) => {
                     return Ended {
                         outcome: "exited",
@@ -80,7 +80,6 @@ impl ScriptedAgentRunner {
                         exit_code: None,
                     };
                 }
-                Err(Stop::Failed) => return crashed,
             }
         }
         Ended {
@@ -137,7 +136,12 @@ impl ScriptedAgentRunner {
         }
     }
 
-    fn write(&self, dir: &RunDir, case: &Case, write: &fogon_core::evals::domain::WriteStep) -> Result<(), Stop> {
+    fn write(
+        &self,
+        dir: &RunDir,
+        case: &Case,
+        write: &fogon_core::evals::domain::WriteStep,
+    ) -> Result<(), Stop> {
         if !relative_inside(&write.path) || write.path.split('/').any(|p| p == ".git") {
             return Err(Stop::Failed);
         }

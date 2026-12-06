@@ -87,7 +87,13 @@ impl FsWorkspace {
         })
     }
 
-    fn git(&self, run: &Run<'_>, cwd: &Path, args: &[&str], extra: &[(&str, &str)]) -> Result<String, String> {
+    fn git(
+        &self,
+        run: &Run<'_>,
+        cwd: &Path,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Result<String, String> {
         let output = Command::new(&self.git)
             .args(args)
             .current_dir(cwd)
@@ -118,16 +124,35 @@ impl FsWorkspace {
     /// The fixture, and the overlay branch when the case has one, committed to `origin.git`.
     fn build_origin(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
         let origin = run.dirs.origin.to_string_lossy().into_owned();
-        self.git(run, &run.dirs.root, &["init", "-q", "--bare", "--template=", &origin], &[])?;
+        self.git(
+            run,
+            &run.dirs.root,
+            &["init", "-q", "--bare", "--template=", &origin],
+            &[],
+        )?;
         let work = run.dirs.root.join("work");
         let fixture = self.evals.join("fixtures").join(&case.fixture);
-        self.git(run, &run.dirs.root, &["init", "-q", "--template=", "work"], &[])?;
+        self.git(
+            run,
+            &run.dirs.root,
+            &["init", "-q", "--template=", "work"],
+            &[],
+        )?;
         copy_tree(&self.evals, &fixture, &work)?;
         self.commit_all(run, &work, "fixture")?;
-        self.git(run, &work, &["push", "-q", &origin, "HEAD:refs/heads/main"], &[])?;
+        self.git(
+            run,
+            &work,
+            &["push", "-q", &origin, "HEAD:refs/heads/main"],
+            &[],
+        )?;
         if let Some(branch) = &case.branch {
             let name = branch.name.as_str();
-            if name.starts_with('-') || self.git(run, &work, &["check-ref-format", "--branch", name], &[]).is_err() {
+            if name.starts_with('-')
+                || self
+                    .git(run, &work, &["check-ref-format", "--branch", name], &[])
+                    .is_err()
+            {
                 return Err(format!("{} is not a branch name", printable(name)));
             }
             self.git(run, &work, &["checkout", "-q", "-b", name], &[])?;
@@ -136,7 +161,12 @@ impl FsWorkspace {
                 copy_tree(&self.evals, &from, &work)?;
             }
             self.commit_all(run, &work, "overlay")?;
-            self.git(run, &work, &["push", "-q", &origin, &format!("HEAD:refs/heads/{name}")], &[])?;
+            self.git(
+                run,
+                &work,
+                &["push", "-q", &origin, &format!("HEAD:refs/heads/{name}")],
+                &[],
+            )?;
         }
         std::fs::remove_dir_all(&work).map_err(|e| format!("cannot remove work: {}", e.kind()))
     }
@@ -145,7 +175,11 @@ impl FsWorkspace {
         let listing = self.git(
             run,
             &run.dirs.origin,
-            &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"],
+            &[
+                "for-each-ref",
+                "--format=%(refname:short) %(objectname)",
+                "refs/heads",
+            ],
             &[],
         )?;
         Ok(listing
@@ -189,7 +223,8 @@ impl FsWorkspace {
             "comments": comments,
         });
         let text = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
-        std::fs::write(&run.dirs.state, text).map_err(|e| format!("cannot write state: {}", e.kind()))
+        std::fs::write(&run.dirs.state, text)
+            .map_err(|e| format!("cannot write state: {}", e.kind()))
     }
 
     fn write_brief(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
@@ -283,22 +318,39 @@ impl CaseWorkspace for FsWorkspace {
             .canonicalize()
             .map_err(|e| format!("cannot create a run directory: {}", e.kind()))?;
         let dirs = RunDirs::under(&root);
-        for dir in [&dirs.home, &dirs.config, &dirs.bin, &dirs.run, &dirs.tmp, &dirs.logs] {
-            std::fs::create_dir(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
+        for dir in [
+            &dirs.home,
+            &dirs.config,
+            &dirs.bin,
+            &dirs.run,
+            &dirs.tmp,
+            &dirs.logs,
+        ] {
+            std::fs::create_dir(dir)
+                .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
         }
-        std::fs::write(&dirs.gitconfig, GIT_CONFIG).map_err(|e| format!("cannot write the git config: {}", e.kind()))?;
+        std::fs::write(&dirs.gitconfig, GIT_CONFIG)
+            .map_err(|e| format!("cannot write the git config: {}", e.kind()))?;
         for name in ["multica", "gh"] {
             link(&self.emulator, &dirs.bin.join(name))?;
         }
         let env = agent_env(&dirs, self.git.parent());
-        let run = Run { dirs: &dirs, env: &env };
+        let run = Run {
+            dirs: &dirs,
+            env: &env,
+        };
         self.build_origin(&run, case)?;
         let tips = self.tips(&run)?;
         self.write_state(&run, case)?;
         self.write_brief(&run, case)?;
         let inputs = self.inputs(&run, case)?;
         Ok(Prepared {
-            handle: RunDir { temp, dirs, env, tips },
+            handle: RunDir {
+                temp,
+                dirs,
+                env,
+                tips,
+            },
             inputs,
         })
     }
@@ -314,13 +366,19 @@ impl CaseWorkspace for FsWorkspace {
             .iter()
             .find(|i| i.identifier == key)
             .ok_or_else(|| "the issue is missing from the state".to_owned())?;
-        let run = Run { dirs: &handle.dirs, env: &handle.env };
+        let run = Run {
+            dirs: &handle.dirs,
+            env: &handle.env,
+        };
         Ok(Effects {
             status_changes: state
                 .status_changes
                 .iter()
                 .filter(|c| c.issue == key)
-                .map(|c| StatusMove { from: c.from.clone(), to: c.to.clone() })
+                .map(|c| StatusMove {
+                    from: c.from.clone(),
+                    to: c.to.clone(),
+                })
                 .collect(),
             final_status: issue.status.clone(),
             assignee: issue.assignee_id.clone(),
@@ -379,7 +437,12 @@ impl FsWorkspace {
         run: &Run<'_>,
         before: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, BranchEffect>, String> {
-        let safe = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+        let safe = [
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ];
         let git = |args: &[&str]| {
             let all: Vec<&str> = safe.iter().copied().chain(args.iter().copied()).collect();
             self.git(run, &run.dirs.origin, &all, &[])
@@ -493,7 +556,10 @@ fn copy_tree(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {}", from.display(), e.kind()))?;
     let root = root.canonicalize().map_err(|e| e.kind().to_string())?;
     if !real.starts_with(&root) || !real.is_dir() {
-        return Err(format!("{}: is not a directory of the suite", from.display()));
+        return Err(format!(
+            "{}: is not a directory of the suite",
+            from.display()
+        ));
     }
     copy_dir(&real, to)
 }
