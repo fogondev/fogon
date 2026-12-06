@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::memory::application::{MemoryError, MemoryPort, Recall};
@@ -10,23 +10,28 @@ use fogon_core::memory::domain::{
 use tokio::sync::Mutex;
 
 use crate::index::{Index, Item, words};
+use crate::project::{self, Stamp};
 use crate::{git, proposals};
 
-/// Role memory read from a memory repo working copy, searched with an FTS5 index.
+/// Role memory read from a memory repo working copy, and optionally the project's `.fogon/`,
+/// searched with an FTS5 index.
 #[derive(Debug)]
 pub struct MarkdownMemory {
     root: PathBuf,
+    project_dir: Option<PathBuf>,
     state: Mutex<Option<Loaded>>,
     lock_wait: Duration,
     pending_limit: usize,
 }
 
-/// What the last recall read: the file's fingerprint, its entries and the index over them.
+/// What the last recall read: the sources' fingerprint, their items and the index over them.
 struct Loaded {
     role: RoleId,
-    fingerprint: Option<(u64, SystemTime)>,
+    fingerprint: Vec<Stamp>,
     hits: Vec<Hit>,
     notes: Vec<String>,
+    project_hits: Vec<Hit>,
+    project_notes: Vec<String>,
     index: Index,
 }
 
@@ -44,10 +49,18 @@ impl MarkdownMemory {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            project_dir: None,
             state: Mutex::new(None),
             lock_wait: git::LOCK_WAIT,
             pending_limit: proposals::PENDING_LIMIT,
         }
+    }
+
+    /// Also search `<project_dir>/.fogon/`, read-only, as the project scope.
+    #[must_use]
+    pub fn with_project_dir(mut self, project_dir: impl AsRef<Path>) -> Self {
+        self.project_dir = Some(project_dir.as_ref().to_owned());
+        self
     }
 
     fn memory_file(&self, role: &RoleId) -> PathBuf {
@@ -93,14 +106,24 @@ impl MarkdownMemory {
         (hits, notes)
     }
 
-    fn fingerprint(&self, role: &RoleId) -> Option<(u64, SystemTime)> {
-        let meta = std::fs::metadata(self.memory_file(role)).ok()?;
-        Some((meta.len(), meta.modified().ok()?))
+    /// Size and modification time of the role file and every project source.
+    fn fingerprint(&self, role: &RoleId, listing: Option<&project::Listing>) -> Vec<Stamp> {
+        let mut stamps = Vec::new();
+        if let Ok(meta) = std::fs::metadata(self.memory_file(role)) {
+            stamps.push((format!("roles/{role}"), meta.len(), meta.modified().ok()));
+        }
+        if let Some(listing) = listing {
+            stamps.extend(listing.stamps());
+            stamps.push((format!("skipped:{}", listing.skipped), 0, None));
+            stamps.push((format!("available:{}", listing.available), 0, None));
+        }
+        stamps
     }
 
-    /// Make `state` current for `role`, rebuilding the index when the file changed.
+    /// Make `state` current for `role`, rebuilding the index when a source changed.
     async fn refresh(&self, state: &mut Option<Loaded>, role: &RoleId) -> Result<(), MemoryError> {
-        let fingerprint = self.fingerprint(role);
+        let listing = self.project_dir.as_deref().map(project::list);
+        let fingerprint = self.fingerprint(role, listing.as_ref());
         if let Some(loaded) = state
             && loaded.role == *role
             && loaded.fingerprint == fingerprint
@@ -108,13 +131,16 @@ impl MarkdownMemory {
             return Ok(());
         }
         let (hits, notes) = self.read(role);
-        let items: Vec<Item> = hits
-            .iter()
-            .map(|h| Item {
-                reference: h.reference.to_string(),
-                scope: "role",
-                title: h.title.clone(),
-                text: h.text.clone(),
+        let (project_hits, project_notes) = read_project(listing.as_ref());
+        let items: Vec<Item> = [(&hits, "role"), (&project_hits, "project")]
+            .into_iter()
+            .flat_map(|(hits, scope)| {
+                hits.iter().map(move |h| Item {
+                    reference: h.reference.to_string(),
+                    scope,
+                    title: h.title.clone(),
+                    text: h.text.clone(),
+                })
             })
             .collect();
         let index = Index::build(&items)
@@ -125,10 +151,35 @@ impl MarkdownMemory {
             fingerprint,
             hits,
             notes,
+            project_hits,
+            project_notes,
             index,
         });
         Ok(())
     }
+}
+
+/// The project hits and the notes about what was missing or skipped.
+fn read_project(listing: Option<&project::Listing>) -> (Vec<Hit>, Vec<String>) {
+    let Some(listing) = listing.filter(|l| l.available) else {
+        return (Vec::new(), vec!["project memory not available".into()]);
+    };
+    let mut hits = Vec::new();
+    let mut skipped = listing.skipped;
+    for source in &listing.sources {
+        match project::read(source) {
+            Some(text) => hits.extend(project::items(&source.shown, &text)),
+            None => skipped += 1,
+        }
+    }
+    let notes = if skipped > 0 {
+        vec![format!(
+            "{skipped} project files skipped (symbolic links, over 256 KiB, not UTF-8 or changed while reading)"
+        )]
+    } else {
+        Vec::new()
+    };
+    (hits, notes)
 }
 
 #[async_trait]
@@ -141,45 +192,52 @@ impl MemoryPort for MarkdownMemory {
         };
         let mut notes = loaded.notes.clone();
         if query.includes(MemoryScope::Project) {
-            notes.push("project memory not available".into());
+            notes.extend(loaded.project_notes.iter().cloned());
         }
         let limit = query.limit();
         let mut hits = Vec::new();
-        if query.includes(MemoryScope::Role) {
-            match query.query() {
-                None => {
-                    hits = loaded.hits.iter().take(limit).cloned().collect();
-                    let left = loaded.hits.len().saturating_sub(limit);
-                    if left > 0 {
-                        notes.push(format!("{left} more entries not shown; raise limit"));
-                    }
-                }
-                Some(text) => {
-                    let words = words(text);
-                    if words.is_empty() {
-                        notes.push("the query has no words to search".into());
-                    } else {
-                        let refs = loaded
-                            .index
-                            .search(&words, ["role", "role"], limit)
-                            .await
-                            .map_err(|e| {
-                                MemoryError::Backend(format!("memory search failed: {e}"))
-                            })?;
-                        let by_ref: HashMap<String, &Hit> = loaded
-                            .hits
-                            .iter()
-                            .map(|h| (h.reference.to_string(), h))
-                            .collect();
-                        hits = refs
-                            .iter()
-                            .filter_map(|r| by_ref.get(r).map(|h| (*h).clone()))
-                            .collect();
-                    }
+        match query.query() {
+            None if query.includes(MemoryScope::Role) => {
+                hits = loaded.hits.iter().take(limit).cloned().collect();
+                let left = loaded.hits.len().saturating_sub(limit);
+                if left > 0 {
+                    notes.push(format!("{left} more entries not shown; raise limit"));
                 }
             }
-        } else if query.query().is_some_and(|q| words(q).is_empty()) {
-            notes.push("the query has no words to search".into());
+            None => {}
+            Some(text) => {
+                let words = words(text);
+                if words.is_empty() {
+                    notes.push("the query has no words to search".into());
+                } else {
+                    // Both slots name a requested scope; one scope is repeated.
+                    let first = if query.includes(MemoryScope::Role) {
+                        "role"
+                    } else {
+                        "project"
+                    };
+                    let second = if query.includes(MemoryScope::Project) {
+                        "project"
+                    } else {
+                        "role"
+                    };
+                    let refs = loaded
+                        .index
+                        .search(&words, [first, second], limit)
+                        .await
+                        .map_err(|e| MemoryError::Backend(format!("memory search failed: {e}")))?;
+                    let by_ref: HashMap<String, &Hit> = loaded
+                        .hits
+                        .iter()
+                        .chain(&loaded.project_hits)
+                        .map(|h| (h.reference.to_string(), h))
+                        .collect();
+                    hits = refs
+                        .iter()
+                        .filter_map(|r| by_ref.get(r).map(|h| (*h).clone()))
+                        .collect();
+                }
+            }
         }
         Ok(Recall { hits, notes })
     }
@@ -397,6 +455,154 @@ mod tests {
         let recall = memory.recall(&role("architect"), &q).await.unwrap();
         assert_eq!(recall.hits, []);
         assert_eq!(recall.notes, ["project memory not available"]);
+    }
+
+    fn project_query(text: &str) -> RecallQuery {
+        RecallQuery::new(
+            Some(text.to_owned()),
+            Some(vec![MemoryScope::Role, MemoryScope::Project]),
+            Some(10),
+        )
+        .unwrap()
+    }
+
+    fn checkout() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let specs = dir.path().join(".fogon/specs");
+        fs::create_dir_all(&specs).unwrap();
+        fs::write(
+            specs.join("X-1.md"),
+            "# X-1\n\nintro\n\n## Data model\nThe zebra table has stripes.\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn project_sections_are_found_and_unsafe_files_are_never_returned() {
+        let memory_dir = repo("architect", MEMORY);
+        let project = checkout();
+        let fogon = project.path().join(".fogon");
+        fs::create_dir_all(fogon.join("tmp")).unwrap();
+        fs::write(fogon.join("tmp/secret.md"), "## Zebra\nzebra tmp\n").unwrap();
+        fs::write(
+            fogon.join("specs/big.md"),
+            format!("## Zebra\n{}", "zebra ".repeat(50_000)),
+        )
+        .unwrap();
+        fs::write(fogon.join("specs/bad.md"), [0xff, 0xfe, b'z']).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("o.md"), "## Zebra\nzebra outside\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path().join("o.md"), fogon.join("specs/link.md"))
+                .unwrap();
+            std::os::unix::fs::symlink(outside.path(), fogon.join("adr")).unwrap();
+        }
+        let memory = MarkdownMemory::new(memory_dir.path()).with_project_dir(project.path());
+        let recall = memory
+            .recall(&role("architect"), &project_query("zebra"))
+            .await
+            .unwrap();
+        let refs: Vec<_> = recall
+            .hits
+            .iter()
+            .map(|h| h.reference.to_string())
+            .collect();
+        assert_eq!(refs, ["project:.fogon/specs/X-1.md#data-model"]);
+        assert!(
+            recall
+                .notes
+                .iter()
+                .any(|n| n.contains("project files skipped")),
+            "{:?}",
+            recall.notes
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_fogon_dir_gives_role_hits_and_a_note() {
+        let memory_dir = repo("architect", MEMORY);
+        let project = tempfile::tempdir().unwrap();
+        let memory = MarkdownMemory::new(memory_dir.path()).with_project_dir(project.path());
+        let recall = memory
+            .recall(&role("architect"), &project_query("dependency"))
+            .await
+            .unwrap();
+        assert_eq!(recall.hits.len(), 2);
+        assert_eq!(recall.notes, ["project memory not available"]);
+    }
+
+    #[tokio::test]
+    async fn a_project_file_changed_between_recalls_is_seen_and_scopes_are_respected() {
+        let memory_dir = repo("architect", MEMORY);
+        let project = checkout();
+        let memory = MarkdownMemory::new(memory_dir.path()).with_project_dir(project.path());
+        let architect = role("architect");
+        let project_only = RecallQuery::new(
+            Some("giraffe".into()),
+            Some(vec![MemoryScope::Project]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            memory.recall(&architect, &project_only).await.unwrap().hits,
+            []
+        );
+        fs::write(
+            project.path().join(".fogon/scope.md"),
+            "# Scope\n\n## Animals\nA giraffe.\n",
+        )
+        .unwrap();
+        let again = memory.recall(&architect, &project_only).await.unwrap();
+        assert_eq!(again.hits.len(), 1);
+        assert_eq!(
+            again.hits[0].reference.to_string(),
+            "project:.fogon/scope.md#animals"
+        );
+        let role_only = memory
+            .recall(&architect, &query(Some("giraffe")))
+            .await
+            .unwrap();
+        assert_eq!(role_only.hits, []);
+    }
+
+    #[tokio::test]
+    async fn recall_over_three_hundred_project_files_is_fast() {
+        let memory_dir = repo("architect", MEMORY);
+        let project = tempfile::tempdir().unwrap();
+        let specs = project.path().join(".fogon/specs");
+        fs::create_dir_all(&specs).unwrap();
+        for i in 0..300 {
+            fs::write(
+                specs.join(format!("F-{i}.md")),
+                format!("# F\n\n## Part {i}\nbody of topic{} here\n", i % 20),
+            )
+            .unwrap();
+        }
+        let memory = MarkdownMemory::new(memory_dir.path()).with_project_dir(project.path());
+        let architect = role("architect");
+        let start = std::time::Instant::now();
+        let first = memory
+            .recall(&architect, &project_query("topic3"))
+            .await
+            .unwrap();
+        assert!(
+            start.elapsed().as_millis() < 500,
+            "built in {:?}",
+            start.elapsed()
+        );
+        assert_eq!(first.hits.len(), 10);
+        let start = std::time::Instant::now();
+        memory
+            .recall(&architect, &project_query("topic3"))
+            .await
+            .unwrap();
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "cached in {:?}",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]

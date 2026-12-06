@@ -116,7 +116,8 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
         .build()
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
-        let memory = Arc::new(MarkdownMemory::new(&settings.memory));
+        let memory =
+            Arc::new(MarkdownMemory::new(&settings.memory).with_project_dir(&settings.project_dir));
         let server = MemoryServer::new(settings.role, &settings.agent, memory);
         let running = server
             .serve(rmcp::transport::stdio())

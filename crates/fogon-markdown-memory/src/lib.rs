@@ -7,6 +7,7 @@
 mod git;
 mod index;
 mod memory;
+mod project;
 mod proposals;
 
 pub use memory::MarkdownMemory;
