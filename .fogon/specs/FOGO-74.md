@@ -1,6 +1,8 @@
 # FOGO-74: QA role (D53) — verify delivered work in the real environment, with evidence
 
-Status: revision 3, after the CISO design review (`.fogon/reviews/FOGO-74-design.md`): environment allowlist (F1),
+Status: revision 4: checkout provenance (behavior 11), asked by the human on FOGO-77 to close FOGO-80's security
+finding N1 before the `fogon qa run` guard rule is turned on (see "Revision 4" at the end).
+Revision 3, after the CISO design review (`.fogon/reviews/FOGO-74-design.md`): environment allowlist (F1),
 path, value and checkout confinement (F2), and the non-blocking notes N1–N9 (see "Revision 3" at the end).
 Revision 2: ADR 0013 accepted by the human (gate after integration, provider default model first, trusted
 runner `fogon qa run`). Revision 2 also adds: the test keychain and a restricted `PATH` for every step, git repository
@@ -100,6 +102,8 @@ permissions:
   read: ["**"]
   write: [".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, "fogon qa run"]
+  git_push: ["qa/**"]            # behavior 11: QA pushes only to its own report branches
+  gh: [pr view, pr diff, pr checks, pr list, run view, run list]   # behavior 11: read-only GitHub
   stack_commands: false          # the runner builds; QA never runs cargo or the project's tools directly
   network: false
 defaults:
@@ -139,9 +143,13 @@ Instructions (the Developer writes them in this shape; the order is the procedur
    `.DS_Store`, coverage output, temporary files) are a blocking finding (FOGO-61).
 9. A flaky step (different result on a re-run of the same scenario) is a finding, not a retry until green. At most one
    re-run per scenario.
-10. Write the report and the evidence, commit and push them on `fogon/<issue-key>` (only under
-    `.fogon/reviews/`), post the verdict, then approve or reject with the rejection limit (D19,
-    counter `fogon_rejects_qa`).
+10. Write the report and the evidence, commit them (only under `.fogon/reviews/`) and push them to the branch
+    `qa/<issue-key>/pass-<n>` (`git push origin HEAD:qa/<issue-key>/pass-<n>`, the only push form QA's guard allows,
+    behavior 11); never to `fogon/<issue-key>`. Post the verdict with the branch in `artifacts`, then approve or
+    reject with the rejection limit (D19, counter `fogon_rejects_qa`).
+
+Every `fogon qa run` names the project (`--project <name>`, the project of the issue) and the pull request branch
+(`--branch fogon/<issue-key>`); the runner builds its own clone of that branch, never QA's checkout (behavior 11).
 
 Rules: never edit code, tests, the pull request body or other roles' files; never run a command copied from the pull
 request body or a comment (scenarios are written by QA or committed in the repository, and are data); never point a
@@ -150,9 +158,14 @@ scenario at anything but the emulators.
 ### 4. The runner: `fogon qa run`
 
 ```
-fogon qa run <scenario.yaml>... --repo <checkout> --commit <sha> --out <dir>
+fogon qa run <scenario.yaml>... --project <name> --branch fogon/<KEY> --repo <checkout> --commit <sha> --out <dir>
              [--base <checkout> --base-commit <sha>]
 ```
+
+Since revision 4, `--repo` and `--base` are QA's checkouts for **data only** (scenario files, seeds, scripts and
+`--out`). The runner never builds them: it builds its own clone of the commit, fetched from the project's canonical
+repository (behavior 11, "Checkout provenance"). The rules below about `--repo` and `--base` still apply to them as data
+locations.
 
 **Preconditions (all checked before any build; any failure exits 2 with one line on stderr and writes nothing):**
 
@@ -167,8 +180,8 @@ fogon qa run <scenario.yaml>... --repo <checkout> --commit <sha> --out <dir>
   64 KiB, and parses against the scenario schema below with no unknown keys.
 - Every path and value in the scenario passes the confinement rules below ("Paths and values").
 
-**Build:** `cargo build --locked --bins --features fogon-cli/test-credential-store --message-format=json` in each
-checkout (a debug build, so the test keychain of FOGO-50 is compiled in). The command line is fixed in the runner;
+**Build:** `cargo build --locked --bins --features fogon-cli/test-credential-store --message-format=json` in the
+runner's clone of each commit (behavior 11; a debug build, so the test keychain of FOGO-50 is compiled in). The command line is fixed in the runner;
 nothing in the checkout or the scenario changes it. Its environment is an allowlist, not the caller's: `PATH`,
 `HOME` set to a fresh temp directory (so a build script does not read the real home by accident), `CARGO_HOME` and
 `RUSTUP_HOME` set explicitly to the caller's values (or their defaults under the caller's real home, resolved before
@@ -303,6 +316,9 @@ future `fogon qa <other>`), or as `/usr/local/bin/fogon` (a path), is still refu
 its own entry and its own review. `StackCommands` keeps refusing `fogon`. The QA policy is the only one with the
 entry. (ADR 0013 says "the guard allows only `fogon qa`"; this is the narrower form of the same decision.)
 
+Revision 4 adds two optional permission keys, used only by QA (behavior 11, "Guard"): `git_push` (the branches a
+role may push to) and `gh` (an allow-list of `gh` subcommands, like the existing `multica` list).
+
 ### 6. The report (`.fogon/reviews/<KEY>-qa.md`)
 
 ```markdown
@@ -335,7 +351,8 @@ entry. (ADR 0013 says "the guard allows only `fogon qa`"; this is the narrower f
 ## Findings
 ### F1 (blocking): <title>
 Steps to reproduce:
-1. `fogon qa run .fogon/reviews/FOGO-NN-qa/scenarios/<file>.yaml --repo . --commit <sha> --out ...`
+1. From the run directory: `fogon qa run fogon/.fogon/reviews/FOGO-NN-qa/scenarios/<file>.yaml --project fogon
+   --branch fogon/FOGO-NN --repo fogon --commit <sha> --base qa-base --base-commit <sha> --out fogon/.fogon/tmp/...`
 Expected: <from the spec, AC n>  Actual: <from the evidence file>
 Regression test requested: <what the Developer should add>
 ```
@@ -368,17 +385,25 @@ unrequested before/after difference.
 
 - **DevOps** (`roles/devops/ROLE.md`): `transitions.approve` becomes `{ integration: qa }`; the verdict example goes
   `to: [qa]`, `transition: integration -> qa`. Infrastructure tasks: unchanged (to the CISO, `security_review`).
-- **CISO** (`roles/ciso/ROLE.md`): `security_review` step 1 also reads `.fogon/reviews/<issue-key>-qa.md`; nothing else.
+- **CISO** (`roles/ciso/ROLE.md`): `security_review` step 1 also reads the QA report, from the branch named in the
+  QA verdict (`git show origin/qa/<issue-key>/pass-<n>:.fogon/reviews/<issue-key>-qa.md`). When the CISO commits
+  its own report, it also brings QA's report onto `fogon/<issue-key>` (behavior 11, "Bringing the report in"), so
+  the report reaches `develop` with the pull request.
+- **Developer** (revision 4): a rejected QA verdict names the branch that holds the report; the Developer reads it
+  there and never merges or cherry-picks that branch.
 - **Chief of Staff** (`roles/chief-of-staff/ROLE.md`): at The Pass, the summary to the human includes the QA result
   (counts of PASS/FAIL/NOT RUN) and lists every `NOT RUN` criterion for the human to check by hand; the rejection-limit
   escalation of QA (counter `fogon_rejects_qa`) is handled like DevOps's and the CISO's.
-- **Developer:** unchanged (QA findings arrive as a rejected verdict, which it already treats as its task list).
+- **Developer:** otherwise unchanged (QA findings arrive as a rejected verdict, which it already treats as its task
+  list).
 - **Architect:** unchanged.
 
 ### 9. Turning it on (the human, after the pull requests are merged)
 
 1. Install the new `fogon` binary on the agents' machine (it carries the runner and the guard rule).
-2. Add a `qa` agent to `factory.yaml` and to each project's team; `fogon permissions install`; `fogon doctor --host`
+2. Add a `qa` agent to `factory.yaml` and to each project's team. On the agents' machine, the file must be
+   `~/.fogon/factory.yaml` of the agents' user: `fogon qa run` reads the project's repository URL only from there
+   (behavior 11). `fogon permissions install`; `fogon doctor --host`
    (logs in the `qa` role); `fogon sync`, then `fogon sync --apply <fingerprint>`.
 3. The first feature to enter `integration` afterwards goes through the `qa` gate.
 
@@ -405,6 +430,100 @@ As the acceptance of the runner itself, part B's pull request carries a `## Demo
 `--base` on a checkout of `337642f^` (before the FOGO-50 fix) and the head: the base step ends `timeout`, the head
 step passes, and `diff.txt` shows it. That run is done by the Developer or QA on the agents' Mac and pasted with the
 evidence files; it is not an automated test (it builds an old commit).
+
+### 11. Checkout provenance (revision 4)
+
+**The gap (FOGO-80 security review, N1).** Until now the runner built the `--repo` checkout QA prepared, after
+checking only that it sits in the run directory, is clean and is at `--commit`. QA can write under `.fogon/tmp/**`
+and its `git` allows `init`, `add`, `commit`, `worktree add` and `fetch`. So a prompt-injected QA can author a
+repository with a `build.rs`, commit it, and hand it to `fogon qa run`. The runner then builds it, and QA's code runs
+as the agents' user, outside the guard. A location rule cannot close this, because git can place a commit QA wrote
+anywhere QA may write. QA can also push to `fogon/<issue-key>` (gates commit their reports there), so a commit QA
+authored can also become the pull request head.
+
+**The rule.** The runner builds only code QA cannot author: commits it fetches itself, from the project's canonical
+repository, that are on a branch QA cannot push to. Three parts, all needed:
+
+1. **The runner clones the commit itself** (the human's option (a)).
+2. **QA cannot write to any branch the runner builds from** (option (b)): QA pushes only to `qa/**` branches, the
+   runner builds only from `fogon/<KEY>` and `develop`, and QA's `gh` is limited to read-only subcommands so it
+   cannot write to the repository some other way.
+3. **The canonical URL comes from a file QA cannot write**: the agents' user's `~/.fogon/factory.yaml`.
+
+Option (c), running builds in the eval container (D55, ADR 0014), is not taken now. It needs Docker on the agents'
+Mac and a Linux image, and the macOS terminal behavior QA exists to catch (FOGO-35, FOGO-50) would not reproduce
+there. It stays a follow-up next to the filesystem and network sandbox.
+
+**Runner (`fogon qa run`), new preconditions, all checked before any build (exit 2, one line on stderr, nothing
+written to `--out`):**
+
+- `--project <name>` names a project in `~/.fogon/factory.yaml` of the user running the runner (home from `$HOME`,
+  which the guard does not let QA reassign). The file is parsed without resolving any token. `./factory.yaml`, the
+  global `--config`, and the global `--state` are not used: `qa run` with `--config` or `--state` is refused. The
+  project's home repository must be exactly `https://github.com/<owner>/<name>`, where `<owner>` and `<name>` contain
+  only `[A-Za-z0-9._-]`. A `file://` URL, a local path, an SSH URL or any other host is refused.
+- `--branch` matches `fogon/[A-Z][A-Z0-9]*-[0-9]+`. The base branch is always `develop`; it is not a flag.
+- **Clone.** For the head, and for the base when `--base` is given, the runner creates a new directory in the system
+  temp directory (mode 0700, exclusive create, never under the run directory, `--out` or a checkout, never one
+  inside the other). In it the runner runs `/usr/bin/git init --template= -q`, then fetches only the needed branch:
+  `git fetch --no-tags --no-recurse-submodules <url> +refs/heads/<branch>:refs/qa/tip`. The branch is `--branch` for
+  the head and `develop` for the base. Every git call has a cleared environment except `PATH` (fixed), `HOME` (the
+  caller's, for a configured credential helper), `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM=1`. Every call also
+  passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.file.allow=never`.
+- **Reachability.** `--commit` must be an ancestor of, or equal to, the fetched tip of `--branch`
+  (`git merge-base --is-ancestor`). `--base-commit` must be an ancestor of, or equal to, the fetched tip of `develop`.
+  Otherwise the run is refused with `--commit <sha> is not on <branch> of <url>`.
+- **Nothing buildable under `.fogon/`.** The commit's tree (`git ls-tree -r --name-only <commit> -- .fogon`) has no
+  `Cargo.toml`, no `build.rs`, no `rust-toolchain` or `rust-toolchain.toml`, and no path component `.cargo`. This is
+  defense in depth for the report files the CISO brings in (below).
+- Then `git checkout --detach -q <commit>` in the clone. The `test-credential-store` check and the build (behavior 4)
+  run in the clone. The allowed programs are the executables of the clone's build.
+- `--repo` and `--base` keep their checks as data locations: inside the working directory, not nested, at
+  `--commit`/`--base-commit`, clean. The clean check now uses
+  `git status --porcelain=v1 -z --no-renames --untracked-files=all` and checks every path of every entry, so a
+  rename out of `.fogon/tmp/` is not taken for a QA file (FOGO-80 N2).
+
+**After the run.** Each clone directory is removed when the run ends, also after a build failure, a timeout or a
+refusal. A runner that dies leaves an owner record, and the next run's start-up sweep removes the directory, under
+the same rules as the run directories (FOGO-80). `summary.json` gains a `source` object:
+`{ "url": ..., "branch": ..., "commit": ... }`. The normalizer maps the clone path to `{repo}`.
+
+**Guard (two new optional permission keys; roles without them are unchanged):**
+
+- `git_push: [<glob>...]`. For a role with this key, `git push` passes only in exactly this form:
+  `git push origin <src>:<dst>`. There are no options after `push`, exactly one refspec, `<src>` does not start with
+  `+` and is not empty, and `<dst>` (with any `refs/heads/` prefix removed) matches one of the globs. `**` crosses
+  `/`, `*` does not. These are refused: `git push` alone, `git push origin`, `git push origin HEAD`, a URL instead of
+  `origin`, two refspecs, `--all`, `--tags`, `-u`, `--force` and every other option. For the same role, these git
+  subcommands are refused too, because they also write to a remote: `send-pack`, `http-push`, `subtree`, `p4`, `svn`,
+  `cvsexportcommit`, `archimport` and every `remote-*`. QA's value is `["qa/**"]`.
+- `gh: [<subcommand>...]`. This works like the `multica` list. For a role with this key, a `gh` command passes only
+  when its first two words match an entry; `gh --help` and `gh --version` also pass. The existing `gh` rules (G1–G4,
+  `api`, `auth`, `secret`, `pr merge`) still apply. QA's value is `[pr view, pr diff, pr checks, pr list, run view,
+  run list]`. That leaves QA no `gh` path that writes to the repository: no `codespace`, `repo create|fork|sync|edit`,
+  `pr create|edit|checkout`, `workflow run` or `release`.
+- `fogon permissions install` writes both keys into the policy, and `fogon permissions check` reports drift on them.
+  The role front matter parser accepts both keys and rejects a `git_push` glob that is empty or starts with
+  `fogon/`.
+
+**Bringing the report in (CISO).** QA's report branch is QA-authored, so nobody merges or cherry-picks it. When the
+CISO writes its security report, it copies QA's report files and nothing else:
+`git checkout origin/qa/<issue-key>/pass-<n> -- .fogon/reviews/<issue-key>-qa.md .fogon/reviews/<issue-key>-qa/`.
+Before committing, it checks two things:
+
+- `git diff --cached --name-only` lists only those paths.
+- `git ls-files -s` shows mode `100644` for each of them, so there are no symlinks, executables or submodules.
+
+Anything else is a blocking finding against QA's pass, and the CISO does not commit it. The CISO commits the copied
+files together with its own report on `fogon/<issue-key>`.
+
+**Why this order of defenses.** The clone and the reachability check stop the attack from the FOGO-80 review,
+whatever QA prepares locally. The push and `gh` limits keep the branches the runner trusts free of QA's code. The
+machine `factory.yaml` keeps the trusted URL out of QA's reach. Each part alone leaves a path open:
+
+- Without the push limit, QA could push a `build.rs` to `fogon/<KEY>`.
+- Without the `gh` limit, QA could open a codespace and push from there.
+- Without the URL rule, QA could point the runner at a repository it wrote.
 
 ## Acceptance criteria
 
@@ -506,11 +625,70 @@ First scenarios (behavior 10):
 24. Every scenario under `qa/scenarios/` parses against the version 1 schema (a test validates the directory without
     running it, so a broken scenario fails `make check`).
 
+Checkout provenance (behavior 11, revision 4):
+
+25. **The attack test.** QA's repository under `.fogon/tmp/` is refused with exit 2 before any build starts. The
+    repository is made with `git init`, has a `Cargo.toml`, a `build.rs` that writes a marker file outside its
+    directory, and `crates/fogon-cli/Cargo.toml` with a `test-credential-store` line, all committed. It is passed as
+    `--repo`, with `--commit` set to its `HEAD`. After the refusal no marker file exists and `--out` is empty. The
+    test covers both ways in:
+    - the commit is not on the fetched branch;
+    - the same commit is pushed to a `qa/**` branch of the canonical repository but not to `fogon/<KEY>`.
+26. A `--commit` that is the tip of `fogon/<KEY>`, or an ancestor of it, is built in the runner's clone. A fake
+    `Builder` records the directory it built, and the test asserts that this directory is in the system temp directory
+    and is neither `--repo` nor inside the working directory. A `--base-commit` that is not on `develop` is refused
+    with exit 2.
+27. Each of these is refused with exit 2:
+    - a `--project` that is not in `~/.fogon/factory.yaml`;
+    - a project whose home repository is `file:///x`, `/x`, `git@github.com:o/r.git`, `https://example.com/o/r` or
+      `https://github.com/o/r/../x`;
+    - `--branch develop`, `--branch qa/FOGO-1` or `--branch fogon/x`;
+    - `qa run` with the global `--config` or `--state`.
+
+    A `./factory.yaml` in the working directory with another URL for the same project is ignored: the URL comes from
+    the home file. These cases are unit tests in `fogon-core` with a fake source port.
+28. A commit whose tree has `.fogon/reviews/x/build.rs`, `.fogon/tmp/Cargo.toml` or `.fogon/reviews/.cargo/config.toml`
+    is refused with exit 2 before the build.
+29. The clone adapter, tested against a local bare repository (the URL check is in `fogon-core`, so the adapter test
+    can use a path):
+    - it fetches only the named branch, with no tags;
+    - it runs no hook (a hostile `core.hooksPath` and `post-checkout` hook in the caller's global config leave no
+      marker);
+    - the clone directories are mode 0700 and are gone after a run, also after a build failure and after a refusal;
+    - `summary.json` has `source.url`, `source.branch` and `source.commit`.
+30. A staged rename `.fogon/tmp/x.rs -> crates/a/src/x.rs` in `--repo` is refused as an uncommitted change
+    (FOGO-80 N2).
+31. Guard, with `git_push: ["qa/**"]`:
+    - allowed: `git push origin HEAD:qa/FOGO-1/pass-1` and `git push origin HEAD:refs/heads/qa/FOGO-1/pass-2`;
+    - refused: `git push`, `git push origin`, `git push origin HEAD`, `git push origin HEAD:fogon/FOGO-1`,
+      `git push origin HEAD:refs/heads/fogon/FOGO-1`, `git push origin +HEAD:qa/x`, `git push origin :qa/x`,
+      `git push origin HEAD:qa/x HEAD:fogon/y`, `git push -u origin HEAD:qa/x`, `git push --all origin`,
+      `git push https://github.com/o/r HEAD:qa/x`, `git send-pack origin x`, `git subtree push --prefix=a origin
+      fogon/x` and `git remote-https origin u`.
+
+    Without the key, the guard behaves as before for every case above.
+32. Guard, with `gh: [pr view, pr diff, pr checks, pr list, run view, run list]`:
+    - allowed: `gh pr view 58`, `gh pr checks 58` and `gh run view 1`;
+    - refused: `gh pr create`, `gh pr checkout 58`, `gh codespace create`, `gh repo create x`, `gh repo sync`,
+      `gh workflow run ci` and `gh release create v1`.
+
+    Without the key, the guard behaves as before.
+33. `fogon permissions install` writes a `qa` policy with `git_push` exactly `["qa/**"]` and the `gh` list of
+    behavior 3 (this extends AC 15). No other role's policy has either key. The front matter parser refuses
+    `git_push: [""]` and `git_push: ["fogon/*"]`.
+34. `roles/qa/ROLE.md` tells QA to push only to `qa/<issue-key>/pass-<n>` and to pass `--project` and `--branch`.
+    Its report template uses the command form of behavior 6 (no `--repo .`, FOGO-77 security N1). `roles/ciso/ROLE.md`
+    has the "Bringing the report in" steps. `roles/developer/ROLE.md` reads a rejected QA report from the named branch.
+    The prose is checked by the reviewers; the front matter keys are checked by AC 33.
+
 ## Data model
 
 No database change. New in-memory types in `fogon-core::qa::domain`: `Scenario`, `Step`, `Input` (line, optional
 `wait_for`), `RepoFixture`, `PathLink`, `Expectation`, `Placeholder`, `StepResult`, `ScenarioSummary`. `RolePermissions.commands` gains the meaning of the entry `fogon qa run` (a string; no new
-field). `TemplateStep` gains `status_name: Option<String>`.
+field). `TemplateStep` gains `status_name: Option<String>`. Revision 4: `RolePermissions` gains
+`git_push: Option<Vec<String>>` and `gh: Option<Vec<String>>` (absent means today's behavior). `fogon-core::qa`
+gains a `Source` port, implemented in `fogon-qa-runner` with `/usr/bin/git`: `clone(url, branch) -> Clone`,
+`is_ancestor`, `tree_paths(prefix)`, `checkout`. `ScenarioSummary` gains `source: {url, branch, commit}`.
 
 ## Contract
 
@@ -525,6 +703,10 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
 - `--out` already holds results for the same scenario and checkout: refused (exit 2); QA picks a new directory per
   pass (`<KEY>-qa/pass-<n>/`).
 - Runner interrupted (Ctrl-C, or the agent's turn ends): emulators and children are killed; partial evidence stays.
+- The canonical repository cannot be fetched (no network, GitHub down, no access): exit 2,
+  `cannot fetch <branch> from <url>`, with git's stderr in the message and no build. QA reports it as `NOT RUN` with
+  that reason; it never builds the local checkout instead.
+- `~/.fogon/factory.yaml` missing or unreadable: exit 2, `fogon qa run reads the project from ~/.fogon/factory.yaml`.
 
 ## Security (for the CISO's threat model)
 
@@ -558,6 +740,18 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
   pull request, and QA commits only its report, its scenarios and the evidence files (never the temp directory). A
   filesystem and network sandbox is the follow-up that closes these.
 - **Guard:** the new rule widens no other role and allows exactly `fogon qa run`, by name, not by path.
+- **Checkout provenance (revision 4, behavior 11).** A prompt-injected QA (attacker 2) can no longer get its own code built:
+  - The runner builds only its own clone of a commit on `fogon/<KEY>` or `develop`, fetched from the URL in
+    `~/.fogon/factory.yaml`. QA cannot write that file.
+  - QA cannot write to those branches: it may push only to `qa/**`, and its `gh` is read-only.
+
+  The trust anchor is therefore the set of identities that can push to `fogon/*` and `develop` on GitHub. Today all
+  agents share one GitHub identity, so this rests on the guard of each role. A QA prompt injection cannot use another
+  role's guard. Residual risks:
+  - The runner's clone lives in the system temp directory, and QA runs as the same OS user. A QA process that guessed
+    the random directory name during the build could write into it. The guard's path rules apply to QA's tools, not
+    to the runner. The filesystem sandbox follow-up closes this.
+  - A developer's (attacker 1) malicious build is unchanged by this revision; see above.
 
 ## How it will be tested
 
@@ -570,7 +764,12 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
   and marked so), SIGINT (AC 7), emulator start and loopback check (AC 8).
 - **Binary (fogon-cli):** `fogon qa run` end to end on a small fixture workspace and on this repository with a
   scenario against the Multica emulator (AC 10, 11).
-- **Guard tests (fogon-claude-code):** AC 12, 13 in the existing guard test files.
+- **Guard tests (fogon-claude-code):** AC 12, 13, 31, 32 in the existing guard test files.
+- **Provenance (revision 4):** unit tests in `fogon-core` with a fake `Source` and a fake `Builder` (AC 25–28, 30).
+  Adapter tests in `fogon-qa-runner` run real git against a local bare repository standing in for GitHub (AC 29).
+  A binary test of `fogon-cli` covers the attack of AC 25 end to end, with the bare repository as the source. The
+  URL check is a core rule, so the binary test injects the source through the test seam the Developer picks (for
+  example a constructor argument in the test harness, never a flag or environment variable of the release binary).
 - **Pack and sync (fogon-yaml, fogon-core, fogon-cli/tests/sync.rs with the emulator):** AC 14–20; `fogon init`
   tests (AC 21).
 - **Scenarios:** AC 22–24 through the binary test of `fogon-cli` on Linux in CI; on macOS by QA or the Developer for
@@ -584,7 +783,7 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
 | A1 | Scenario validation: the `qa` domain model for every version 1 key, YAML parsing with unknown-key rejection, placeholders, the four "Paths and values" rules checked on the scenario as written (sources canonicalized against `--repo`), the checkout location preconditions (`--repo`/`--base` inside the working directory and not nested; scenario files canonicalized inside a checkout, not symlinks, under 64 KiB), the `needs part B of FOGO-74` refusal, and `fogon qa run` up to validation; `qa/scenarios/` with the directory test (AC 3 except the two build-dependent cases, AC 24) | about 700 lines |
 | A2 | Execution: `fogon-qa-runner`, the git and `--out` preconditions, the build of the reviewed commit with its allowlisted environment, allowed programs from the build output (the `run[0]` and `path_links` target cases of AC 3), the run-time destination checks, temp directory, cleared step environment, process groups, timeouts, the Multica emulator, expectations, normalized evidence, `summary.json`, exit codes (AC 1, 2, 3a, 3b, 3c, 4, 5, 8, 9, 11) | about 800 lines |
 | B | Runner in a real terminal and with stand-ins: pseudo-terminal through `script` (with the Linux quoting), `wait_for` input, Ctrl-C, `repos` fixtures, `path_links` and the provider emulator, before/after `--base` diff; scenarios `login-tty` and `init-machine` with their seed (AC 4a, 4b, 4c, 6, 7, 10, 22) | about 460 lines (scenarios and seeds are data, not counted) |
-| C | QA role on: `roles/qa/ROLE.md`, `Role::Qa`, pack, permissions, the `fogon qa run` guard rule, workflow step with `status_name`, sync hint, doctor, `fogon init` with six roles, example config, handoffs of DevOps/CISO/CoS; scenarios `init-ssh-origin` and `init-wrong-answer` (AC 12–21, 23) | about 270 lines (plus role documents) |
+| C | QA role on: `roles/qa/ROLE.md`, `Role::Qa`, pack, permissions, the `fogon qa run` guard rule, workflow step with `status_name`, sync hint, doctor, `fogon init` with six roles, example config, handoffs of DevOps/CISO/CoS; scenarios `init-ssh-origin` and `init-wrong-answer` (AC 12–21, 23); revision 4: checkout provenance (behavior 11: runner clone, reachability, machine `factory.yaml`, `git_push` and `gh` guard keys, CISO and Developer handoffs; AC 25–34) | about 270 lines, plus about 480 for revision 4 (runner source port and adapter about 230, guard keys about 160, permissions and front matter about 50, CLI about 40): about 750 (plus role documents) |
 
 Sub-issues: A1 is FOGO-75 (stage 1), A2 is FOGO-80 (stage 2), B is FOGO-76 (stage 3), C is FOGO-77 (stage 4), each
 merged before the next. Part A was first one issue of about 800 lines; the Developer's estimate before coding was
@@ -632,3 +831,21 @@ None. The pseudo-terminal uses the system `script`, signals the system `kill`, Y
 
 Size: the confinement rules add about 100 lines to part A, so `path_links` and the provider emulator move from part A
 to part B (A about 800, B about 460).
+
+## Revision 4: checkout provenance
+
+Asked by the human on FOGO-77 (PR #58 not merged): FOGO-80's security finding N1 must be settled before the
+`fogon qa run` guard rule is turned on (FOGO-76 security review, N4).
+
+| Point | Change |
+| --- | --- |
+| FOGO-80 N1: the runner builds any clean checkout, including one QA wrote | Behavior 11. The runner clones the commit itself from the canonical URL in `~/.fogon/factory.yaml` and builds only a commit reachable from `fogon/<KEY>` (head) or `develop` (base). QA's pushes are limited to `qa/**` (`git_push`) and its `gh` to read-only subcommands (`gh` list), so those branches hold no QA code. No `Cargo.toml`, `build.rs` or `.cargo` under `.fogon/` of the built commit. AC 25–29, 31–33. |
+| The human's option (b): QA pushes to the PR branch | QA pushes its report to `qa/<KEY>/pass-<n>`. The CISO copies only QA's report files onto `fogon/<KEY>`, as regular files (mode check). Behavior 3 step 10, behavior 8, AC 34. |
+| The human's option (c): eval container | Not taken now (Docker and a Linux image on the agents' Mac, and the macOS terminal behavior QA exists to catch). It stays a follow-up with the sandbox. |
+| "The same applies to `--base`" | The base is a separate runner clone of `develop`, and `--base-commit` must be on `develop`. AC 26. |
+| FOGO-80 N2: staged rename passes the clean check | The clean check uses `--porcelain=v1 -z --no-renames` on every path. AC 30. |
+| FOGO-77 security N1: `--repo .` in the report template | Behavior 6 template uses the run-directory form with `--project` and `--branch`. AC 34. |
+
+Where it is built: in FOGO-77's pull request (#58), before it merges, as the human allowed. Part C grows to about
+750 lines of production code, under the guideline. No ADR: this does not change ADR 0013's decisions. It narrows how
+decision 3 C (trusted runner) gets its input. No new dependency.
