@@ -402,3 +402,172 @@ fn without_a_machine_and_without_a_terminal_init_names_the_flag() {
     assert!(run.stderr.contains("m1"), "{}", run.stderr);
     assert!(!setup.file().exists());
 }
+
+/// A git clone whose `origin` is `url`; with `.fogon/` when `home`.
+fn clone_of(url: Option<&str>, home: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let mut commands = vec![vec!["init", "-q"]];
+    if let Some(url) = url {
+        commands.push(vec!["remote", "add", "origin", url]);
+    }
+    for args in commands {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    if home {
+        std::fs::create_dir(dir.path().join(".fogon")).unwrap();
+    }
+    dir
+}
+
+const MEMORY: &str = "https://github.com/acme/memory";
+
+#[test]
+fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
+    let setup = Setup::new();
+    let clone = clone_of(Some("https://github.com/acme/Web.git"), true);
+    let path = clone.path().to_str().unwrap();
+    let run = setup.init(
+        &format!("{TOKEN}\n"),
+        &[
+            "--token-stdin",
+            "--telemetry",
+            "no",
+            "--yes",
+            "--project",
+            path,
+            "--memory-repo",
+            MEMORY,
+        ],
+        &[],
+    );
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
+    let steps = [
+        "1. Agent CLIs",
+        "2. Orch",
+        "4. Projects",
+        "  project web (",
+        "6. Plan",
+    ];
+    let positions: Vec<usize> = steps.iter().map(|s| position(&run.stdout, s)).collect();
+    assert!(positions.is_sorted(), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("5 agents; 1 project)"),
+        "{}",
+        run.stdout
+    );
+    let text = std::fs::read_to_string(setup.file()).unwrap();
+    assert!(text.contains("home: true"), "{text}");
+    assert!(text.contains(MEMORY), "{text}");
+    for role in ["chief-of-staff", "architect", "developer", "devops", "ciso"] {
+        assert!(text.matches(&format!("\"{role}\"")).count() >= 2, "{text}");
+    }
+    let again = setup.run(&["doctor"], "", &[]);
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+}
+
+#[test]
+fn a_project_that_cannot_be_added_stops_with_a_usage_error_and_writes_nothing() {
+    let setup = Setup::new();
+    let plain = tempfile::tempdir().unwrap();
+    let no_origin = clone_of(None, true);
+    let bad_url = clone_of(Some("git@github.com:acme/web.git"), true);
+    let no_home = clone_of(Some("https://github.com/acme/web"), false);
+    let first = clone_of(Some("https://github.com/acme/web"), true);
+    let second = clone_of(Some("https://github.com/other/Web.git"), true);
+    let sub = first.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let cases: Vec<(Vec<&Path>, &str)> = vec![
+        (vec![plain.path()], "is not the root of a git work tree"),
+        (vec![sub.as_path()], "is not the root of a git work tree"),
+        (vec![no_origin.path()], "has no origin remote"),
+        (vec![bad_url.path()], "only https:// URLs are allowed"),
+        (
+            vec![no_home.path()],
+            "has no .fogon/: run 'fogon init project --path",
+        ),
+        (vec![first.path(), second.path()], "already taken"),
+    ];
+    for (paths, message) in cases {
+        let mut args = vec!["--token-stdin", "--telemetry", "no", "--yes"];
+        for path in &paths {
+            args.push("--project");
+            args.push(path.to_str().unwrap());
+        }
+        let run = setup.init(&format!("{TOKEN}\n"), &args, &[]);
+        assert_eq!(run.code, Some(2), "{message}: {}", run.stderr);
+        assert!(run.stderr.contains(message), "{message}: {}", run.stderr);
+        assert!(!setup.file().exists());
+        assert!(setup.stored().is_empty(), "the token was stored");
+        assert_eq!(setup.requests(), 0, "{message}");
+    }
+}
+
+#[test]
+fn the_agent_clis_are_reported_by_file_existence_and_never_run() {
+    let setup = Setup::new();
+    let bin = tempfile::tempdir().unwrap();
+    let marker = bin.path().join("ran");
+    let stub = |name: &str| {
+        let path = bin.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let path_env = bin.path().to_str().unwrap().to_owned();
+    let env = [("PATH", path_env.as_str()), ("CLAUDE_CODE_OAUTH_TOKEN", "")];
+    let flags = [
+        "--token-stdin",
+        "--telemetry",
+        "no",
+        "--yes",
+        "--skip-doctor",
+    ];
+    let stdin = format!("{TOKEN}\n");
+
+    let none = setup.init(&stdin, &flags, &env);
+    assert_eq!(none.code, Some(0), "{}\n{}", none.stdout, none.stderr);
+    assert!(none.stdout.contains("claude: not found"), "{}", none.stdout);
+    assert!(none.stdout.contains("codex: not found"), "{}", none.stdout);
+
+    stub("claude");
+    stub("codex");
+    let found = setup.init(&stdin, &flags, &env);
+    assert!(
+        found.stdout.contains("claude: found, not logged in")
+            || found.stdout.contains("claude: found, login unknown"),
+        "{}",
+        found.stdout
+    );
+    assert!(
+        found.stdout.contains("codex: found, not logged in"),
+        "{}",
+        found.stdout
+    );
+
+    std::fs::create_dir_all(setup.home.path().join(".codex")).unwrap();
+    std::fs::write(setup.home.path().join(".codex/auth.json"), "{}").unwrap();
+    let logged = setup.init(
+        &stdin,
+        &flags,
+        &[
+            ("PATH", path_env.as_str()),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "x"),
+        ],
+    );
+    assert!(
+        logged.stdout.contains("claude: found, logged in"),
+        "{}",
+        logged.stdout
+    );
+    assert!(
+        logged.stdout.contains("codex: found, logged in"),
+        "{}",
+        logged.stdout
+    );
+    assert!(!marker.exists(), "an agent CLI was run");
+}
