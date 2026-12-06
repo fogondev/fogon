@@ -13,7 +13,7 @@ use crate::factory::domain::{
     EntityKind, Factory, FogonId, InvalidStateValue, Provider, RemoteId, Role, StateScope,
     Timestamp,
 };
-use crate::shared::domain::{Name, quote};
+use crate::shared::domain::{Name, is_cf, quote};
 
 /// Why a sync use case failed. Messages are one line and never hold a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -271,16 +271,9 @@ pub async fn plan_sync(ctx: &SyncContext<'_>) -> Result<SyncPlan, SyncError> {
 /// quoted otherwise.
 pub(crate) fn safe(text: &str) -> String {
     let plain = text.chars().count() <= 256
-        && text.chars().all(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '"' | '\\'
-                        | '\u{200b}'..='\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-        });
+        && text
+            .chars()
+            .all(|c| !c.is_control() && !is_cf(c) && !matches!(c, '"' | '\\'));
     if plain { text.to_owned() } else { quote(text) }
 }
 

@@ -316,6 +316,47 @@ fn s1_record_derived_strings_never_reach_the_terminal_raw() {
 }
 
 #[test]
+fn s1_hostile_changed_path_and_metadata_value_are_escaped_and_valid_json() {
+    let (dir, evals) = suite_copy();
+    // A tag character (U+E0041, a surrogate pair in JSON), a bidi override and ESC.
+    let hostile = "p\\udb40\\udc41\\u202e\\u001bq";
+    let record = dir.path().join("hostile.json");
+    std::fs::copy(
+        evals.join("records/developer-small-feature.fail.json"),
+        &record,
+    )
+    .unwrap();
+    edit(
+        &record,
+        "\"changed\": [\"src/lib.rs\"",
+        &format!("\"changed\": [\"{hostile}\", \"src/lib.rs\""),
+    );
+    edit(
+        &record,
+        "\"metadata\": {}",
+        &format!("\"metadata\": {{\"k\": \"{hostile}\"}}"),
+    );
+    for json in [false, true] {
+        let mut args = vec!["eval", "grade", "--evals", s(&evals)];
+        if json {
+            args.push("--json");
+        }
+        args.push(s(&record));
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert_clean(&out);
+        if json {
+            let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            // The character is not lost: it is in the data, written out as an escape.
+            assert!(
+                parsed.to_string().contains("u{e0041}"),
+                "the tag character is kept as data: {parsed}"
+            );
+        }
+    }
+}
+
+#[test]
 fn s1_compare_output_is_clean_too() {
     let (_dir, base, cand) = sides(
         &["cos-new-request.pass.json"],

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use super::plan::safe;
 use super::test_support::{FakeOrchestrator, FakePack, FakeState};
 use super::*;
 use crate::factory::domain::{
@@ -1148,4 +1149,14 @@ fn sync_errors_have_one_line_messages() {
         SyncError::Blocked(vec!["a".into(), "b".into()]).to_string(),
         "the plan is blocked: a; b"
     );
+}
+
+#[test]
+fn safe_quotes_every_hidden_character() {
+    assert_eq!(safe("plain text"), "plain text");
+    for hidden in ['\u{e0041}', '\u{2060}', '\u{feff}', '\u{2028}', '\u{fe0f}'] {
+        let shown = safe(&format!("a{hidden}b"));
+        assert!(shown.starts_with('"'), "{shown}");
+        assert!(!shown.contains(hidden), "{shown}");
+    }
 }
