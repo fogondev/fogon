@@ -153,6 +153,10 @@ fn hostile_values_are_refused_everywhere_they_can_appear() {
         "--config=/tmp/x",
         "~/x",
         "work/../../x",
+        "--config=../x",
+        "--dir=..",
+        "-o../x",
+        "-vo/abs",
         "-o/abs",
         "-C~/x",
         "file:///etc/passwd",
@@ -170,10 +174,10 @@ fn hostile_values_are_refused_everywhere_they_can_appear() {
             "input {bad}"
         );
         let mut s = scenario("");
-        s.steps[0].input = vec![Input::Wait {
+        s.steps[0].input = vec![Input::Wait(WaitLine {
             wait_for: Some(bad.to_owned()),
             line: "y".to_owned(),
-        }];
+        })];
         assert!(
             refusals(&s).iter().any(|r| r.contains("wait_for")),
             "wait_for {bad}"

@@ -198,9 +198,9 @@ impl Check {
             let field = format!("{at}.input[{n}]");
             match input {
                 Input::Line(line) => self.value(&field, line),
-                Input::Wait { wait_for, line } => {
-                    self.value(&format!("{field}.line"), line);
-                    if let Some(text) = wait_for {
+                Input::Wait(wait) => {
+                    self.value(&format!("{field}.line"), &wait.line);
+                    if let Some(text) = &wait.wait_for {
                         self.value(&format!("{field}.wait_for"), text);
                     }
                 }
@@ -302,9 +302,15 @@ fn value_violation(value: &str) -> Option<&'static str> {
         .filter(|rest| !rest.starts_with('-') && rest.len() > 1)
         .map(|rest| &rest[rest.chars().next().map_or(0, char::len_utf8)..]);
     let candidates = [Some(value), after_eq, attached];
+    if value.starts_with('-') && !value.starts_with("--") && value.contains(['/', '~']) {
+        return Some("a short option must not carry a path");
+    }
     for candidate in candidates.into_iter().flatten() {
         if candidate.starts_with('/') || candidate.starts_with('~') {
             return Some("must not be an absolute or home path");
+        }
+        if segments_have_dotdot(candidate) {
+            return Some("must not contain a .. segment");
         }
         if candidate
             .get(..5)
@@ -312,9 +318,6 @@ fn value_violation(value: &str) -> Option<&'static str> {
         {
             return Some("must not be a file: URL");
         }
-    }
-    if segments_have_dotdot(value) {
-        return Some("must not contain a .. segment");
     }
     None
 }

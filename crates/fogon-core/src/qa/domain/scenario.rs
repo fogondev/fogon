@@ -108,12 +108,17 @@ pub enum Input {
     /// A line sent right after the previous one.
     Line(String),
     /// A line sent once `wait_for` shows in the output.
-    Wait {
-        /// Text to wait for.
-        wait_for: Option<String>,
-        /// The line to send.
-        line: String,
-    },
+    Wait(WaitLine),
+}
+
+/// An input line that waits for some output first.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitLine {
+    /// Text to wait for.
+    pub wait_for: Option<String>,
+    /// The line to send.
+    pub line: String,
 }
 
 /// Expectations on a step.

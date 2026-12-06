@@ -49,7 +49,7 @@ fn every_key_of_version_one_parses() {
     assert_eq!(step.timeout_s, Some(20));
     assert_eq!(step.input.len(), 2);
     assert!(matches!(&step.input[1], Input::Line(l) if l == "y"));
-    assert!(matches!(&step.input[0], Input::Wait { wait_for: Some(w), .. } if w == "Token"));
+    assert!(matches!(&step.input[0], Input::Wait(w) if w.wait_for.as_deref() == Some("Token")));
     assert_eq!(scenario.path_links["claude"], "fogon-provider-emulator");
     assert_eq!(scenario.files[0].mode.as_deref(), Some("0600"));
 }
@@ -66,6 +66,9 @@ fn unknown_keys_are_refused_at_every_level() {
         let error = parse(text).err().unwrap_or_default();
         assert!(error.contains("unknown field"), "{text}: {error}");
     }
+    // An untagged input line reports no key name, but an extra key is still refused.
+    let extra = "version: 1\nname: a\nsteps:\n  - { name: s, run: [fogon], input: [{ line: y, extra: 1 }] }\n";
+    assert!(parse(extra).is_err());
 }
 
 #[test]
