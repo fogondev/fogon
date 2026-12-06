@@ -22,6 +22,7 @@ fn scope() -> StateScope {
 
 fn run(id: &str, agent: Option<&str>, status: &str, started: i64, input: u64) -> StoredRun {
     StoredRun {
+        issue_key: IssueKey::new("FOGO-1").expect("key"),
         role: None,
         run: RemoteRun {
             id: remote(id),

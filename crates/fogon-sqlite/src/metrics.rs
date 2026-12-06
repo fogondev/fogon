@@ -7,8 +7,8 @@ use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueCursor, ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome, StoredRun,
-    TokenCounts, UsageLine,
+    IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome,
+    StoredRun, TokenCounts, UsageLine,
 };
 use sea_query::{Expr, ExprTrait, Func, Query};
 use sqlx::SqliteConnection;
@@ -430,8 +430,23 @@ impl MetricsStore for SqliteStateStore {
             .and_where(started_or_created().gte(since.0))
             .and_where(started_or_created().lt(until.0))
             .order_by(MetricRuns::RemoteId, sea_query::Order::Asc);
+        let mut keys_select = Query::select();
+        keys_select
+            .columns([MetricIssues::RemoteId, MetricIssues::IssueKey])
+            .from(MetricIssues::Table)
+            .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()));
+        let mut keys = BTreeMap::new();
+        for row in fetch(&mut conn, &keys_select).await? {
+            keys.insert(text(&row, "remote_id")?, text(&row, "issue_key")?);
+        }
         let mut runs = Vec::new();
         for row in fetch(&mut conn, &select).await? {
+            let issue_id = text(&row, "remote_issue_id")?;
+            let issue_key = keys
+                .get(&issue_id)
+                .ok_or_else(|| corrupt("issue", &issue_id, "run without an issue"))?;
+            let issue_key = IssueKey::new(issue_key)
+                .map_err(|_| corrupt("issue key", issue_key, "not valid"))?;
             let usage = stored_usage(&mut conn, &text(&row, "id")?).await?;
             let role = opt_text(&row, "role")?
                 .map(|id| Role::parse(&id).ok_or_else(|| corrupt("role", &id, "unknown")))
@@ -459,6 +474,7 @@ impl MetricsStore for SqliteStateStore {
                 })
                 .collect::<Result<Vec<_>, StateError>>()?;
             runs.push(StoredRun {
+                issue_key,
                 role,
                 run: RemoteRun {
                     id: read_remote(&text(&row, "remote_id")?)?,

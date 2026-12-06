@@ -76,8 +76,9 @@ enum Command {
         #[arg(long, requires = "apply")]
         confirm_deletes: bool,
     },
-    /// Collect the token usage of the brigade's runs from Multica into the state, then print the
-    /// collection summary and the grand total of a period.
+    /// Collect the token usage of the brigade's runs from Multica into the state, then report the
+    /// runs and tokens of a period by role, model and issue (text tables, or `--json`).
+    /// `--no-collect` reports from the state alone.
     ///
     /// `<WHEN>` is an RFC 3339 timestamp (`2026-12-01T00:00:00Z`), a date (`2026-12-01`, 00:00 UTC)
     /// or a span back from now (`7d`, `24h`; 1 hour to 3650 days). Only what changed in Multica is
@@ -93,6 +94,12 @@ enum Command {
         /// Fetch every issue again, not only the ones that changed.
         #[arg(long)]
         full: bool,
+        /// Print one JSON object (`fogon.stats/v1`) instead of tables.
+        #[arg(long)]
+        json: bool,
+        /// Report from the state only: no request to Multica, no token needed.
+        #[arg(long)]
+        no_collect: bool,
     },
     /// Put an entity that already exists in Multica under sync's control.
     ///
@@ -209,11 +216,19 @@ fn main() -> ExitCode {
             };
         }
         None => return ExitCode::SUCCESS,
-        Some(Command::Stats { since, until, full }) => {
+        Some(Command::Stats {
+            since,
+            until,
+            full,
+            json,
+            no_collect,
+        }) => {
             let args = stats::Args {
                 since: &since,
                 until: until.as_deref(),
                 full,
+                json,
+                no_collect,
             };
             return stats::command(&mut out, &mut err, setup(&cli.config, cli.state), &args);
         }
