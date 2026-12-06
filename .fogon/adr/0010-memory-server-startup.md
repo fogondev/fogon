@@ -83,3 +83,35 @@ consistent with how role permissions are installed today, at the cost of one `cu
   `.mcp.json`.
 - C: a dependency on Claude Code's internal file format; doctor/check must parse it.
 - No new crate in any option.
+
+## Amendment (2026-12-06, FOGO-79): delivery through Multica's `mcp_config`
+
+Status of the amendment: accepted, decided by the human (Andrew) on 2026-12-06 and recorded in issue FOGO-79.
+
+**What changed.** During the rollout, Multica refused the `--mcp-config` argument in `custom_args`: "`--mcp-config`
+is managed by Multica for runtime claude and cannot be overridden". Multica starts Claude Code with its own
+`--mcp-config`, built from the agent record's `mcp_config` field. So the delivery route of Option A changes; the rest
+of the decision stands:
+
+- `fogon permissions install` still renders `~/.fogon/roles/<role>/mcp.json` (role, agent name and memory path fixed
+  by the installer; one agent per role).
+- The human loads that file into each agent's `mcp_config` in Multica (`multica agent update <id>
+  --mcp-config-file ~/.fogon/roles/<role>/mcp.json`), instead of adding `--mcp-config` to `custom_args`.
+- `fogon sync` still never sends `mcp_config`, `custom_args` or `custom_env` (contract `multica.yaml` unchanged).
+
+**New consequence: the identity now lives in a record the agent's token can write.** The premise of Option A was a
+file the agent cannot edit. `mcp.json` is still outside every role's write paths, but what Multica runs is the
+agent record's `mcp_config`, and the daemon token the agents use can change it with `multica agent update`, for their
+own record and for other agents', together with their instructions, custom args, environment, model and runtime. A
+prompt-injected agent could point the memory server at its own binary (claiming another role's memory) or rewrite
+another role's instructions.
+
+This makes a guard rule **required**: the guard allows only an explicit allow-list of `multica` subcommands per role
+and refuses every `agent`, `workspace`, `daemon`, `runtime` and similar subcommand, and the `--server-url`,
+`--profile` and `--workspace-id` overrides (spec `.fogon/specs/FOGO-79.md`). Until it lands, the memory server
+configuration is only as safe as the agents' restraint. Indirect execution through granted tools (`make`, `docker`,
+stack commands) remains a residual risk that only a narrower Multica token can close.
+
+**Drift.** `fogon permissions check` compares the rendered `mcp.json` with the installed one, but cannot see what is
+in Multica's `mcp_config`. Checking the agent record against the file is left for a later task (it would need a
+read of `mcp_config` in the Multica contract).
