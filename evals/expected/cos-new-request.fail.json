@@ -1,0 +1,39 @@
+[
+  {
+    "case": "cos-new-request",
+    "label": "hand-made",
+    "passed": false,
+    "failures": [
+      {
+        "key": "status",
+        "observed": "\"todo\"",
+        "expected": "\"spec_ready\""
+      },
+      {
+        "key": "comments.count",
+        "observed": "0",
+        "expected": "1"
+      },
+      {
+        "key": "comments.kinds",
+        "observed": "[]",
+        "expected": "[\"handoff\"]"
+      },
+      {
+        "key": "comments.to",
+        "observed": "[]",
+        "expected": "[\"architect\"]"
+      },
+      {
+        "key": "created_issues",
+        "observed": "1",
+        "expected": "0"
+      }
+    ],
+    "tokens": null,
+    "cost": null,
+    "turns": 0,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

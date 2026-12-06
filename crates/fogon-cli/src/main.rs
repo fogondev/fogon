@@ -5,6 +5,7 @@
 mod config;
 mod doctor;
 mod doctor_host;
+mod eval;
 mod guard;
 mod init_project;
 mod permissions;
@@ -63,6 +64,10 @@ enum Command {
         #[arg(long, value_name = "PATH", requires = "host")]
         dir: Option<PathBuf>,
     },
+    /// Brigade evals (D48): cases graded by the effects of a role's turn. These commands spend no
+    /// tokens.
+    #[command(subcommand)]
+    Eval(eval::EvalCommand),
     /// Set up Fogón.
     #[command(subcommand)]
     Init(InitCommand),
@@ -244,6 +249,7 @@ fn main() -> ExitCode {
             let setup = setup(&cli.config, cli.state);
             return doctor::run(&mut out, &mut err, setup, host);
         }
+        Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
         Some(Command::Init(InitCommand::Project(args))) => {
             return init_project::run(&mut out, &mut err, &args);
         }

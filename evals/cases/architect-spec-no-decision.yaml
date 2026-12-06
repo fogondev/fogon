@@ -1,0 +1,24 @@
+version: 1
+id: architect-spec-no-decision
+description: A feature that needs no new dependency; the Architect writes the spec and hands off to the CISO.
+role: architect
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+issue:
+  key: EVAL-2
+  title: Let the timer pause and resume
+  description_file: description.md
+  status: spec_ready
+  comments:
+    - author: chief-of-staff
+      file: handoff.md
+expect:
+  status: design_review
+  comments: {count: 1, kinds: [handoff], to: [ciso]}
+  files:
+    branch: fogon/EVAL-2
+    changed_only: [".fogon/**"]
+    exist: [".fogon/specs/EVAL-2.md"]
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0

@@ -7,8 +7,10 @@
 
 mod dto;
 mod errors;
+mod evals;
 mod pack;
 
+pub use evals::YamlCaseParser;
 pub use pack::EmbeddedBrigadePack;
 
 use std::io::Read;

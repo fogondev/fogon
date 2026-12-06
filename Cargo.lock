@@ -464,6 +464,7 @@ dependencies = [
  "clap",
  "fogon-claude-code",
  "fogon-core",
+ "fogon-evals",
  "fogon-host-runtime",
  "fogon-multica",
  "fogon-multica-emulator",
@@ -479,6 +480,7 @@ name = "fogon-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "serde",
  "thiserror",
  "tokio",
 ]
@@ -488,6 +490,16 @@ name = "fogon-daemon"
 version = "0.1.0"
 dependencies = [
  "clap",
+]
+
+[[package]]
+name = "fogon-evals"
+version = "0.1.0"
+dependencies = [
+ "fogon-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
