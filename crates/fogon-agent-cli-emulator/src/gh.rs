@@ -1,15 +1,23 @@
 //! The `gh` stand-in: pull requests are recorded in the state, nothing leaves the machine.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::args::{Parsed, parse};
+use crate::confine::read_confined;
 use crate::state::{Pr, State};
 use crate::{Fail, failed};
 
-pub(crate) fn run(state: &mut State, words: &[&str]) -> Result<String, Fail> {
+pub(crate) fn run(
+    state: &mut State,
+    words: &[&str],
+    cwd: &Path,
+    root: &Path,
+) -> Result<String, Fail> {
     match words {
-        ["pr", "create", rest @ ..] => create(state, rest),
-        ["pr", "edit", rest @ ..] => edit(state, rest),
+        ["pr", "create", rest @ ..] => create(state, rest, cwd, root),
+        ["pr", "edit", rest @ ..] => edit(state, rest, cwd, root),
         ["pr", "ready", rest @ ..] => {
             let p = parse(rest, &[], &[])?;
             let n = number(&p, 1)?.ok_or_else(|| failed("usage: gh pr ready <number>"))?;
@@ -68,17 +76,15 @@ fn pr_mut(state: &mut State, n: u32) -> Result<&mut Pr, Fail> {
         .ok_or_else(|| failed(format!("no pull request #{n}")))
 }
 
-fn body(p: &Parsed) -> Result<Option<String>, Fail> {
+fn body(p: &Parsed, cwd: &Path, root: &Path) -> Result<Option<String>, Fail> {
     match (p.value("body-file"), p.value("body")) {
-        (Some(file), _) => std::fs::read_to_string(file)
-            .map(Some)
-            .map_err(|e| failed(format!("cannot read {file}: {e}"))),
+        (Some(file), _) => read_confined(root, cwd, file).map(Some),
         (None, Some(text)) => Ok(Some(text.to_string())),
         (None, None) => Ok(None),
     }
 }
 
-fn create(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
+fn create(state: &mut State, rest: &[&str], cwd: &Path, root: &Path) -> Result<String, Fail> {
     let p = parse(
         rest,
         &["draft"],
@@ -91,7 +97,7 @@ fn create(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
     let pr = Pr {
         number: state.next_pr,
         title,
-        body: body(&p)?.unwrap_or_default(),
+        body: body(&p, cwd, root)?.unwrap_or_default(),
         base: p.value("base").unwrap_or("main").to_string(),
         head: p.value("head").unwrap_or_default().to_string(),
         draft: p.has("draft"),
@@ -102,10 +108,10 @@ fn create(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
     Ok(out)
 }
 
-fn edit(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
+fn edit(state: &mut State, rest: &[&str], cwd: &Path, root: &Path) -> Result<String, Fail> {
     let p = parse(rest, &[], &["title", "body-file", "body"])?;
     let n = number(&p, 1)?.ok_or_else(|| failed("usage: gh pr edit <number>"))?;
-    let new_body = body(&p)?;
+    let new_body = body(&p, cwd, root)?;
     let pr = pr_mut(state, n)?;
     if let Some(t) = p.value("title") {
         pr.title = t.to_string();

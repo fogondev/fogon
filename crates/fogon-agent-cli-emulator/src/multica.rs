@@ -6,19 +6,25 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::args::{Parsed, parse};
+use crate::confine::{confined, read_confined};
 use crate::state::{Comment, Issue, State, StatusChange};
 use crate::{Fail, failed};
 
-pub(crate) fn run(state: &mut State, words: &[&str], cwd: &Path) -> Result<String, Fail> {
+pub(crate) fn run(
+    state: &mut State,
+    words: &[&str],
+    cwd: &Path,
+    root: &Path,
+) -> Result<String, Fail> {
     match words {
         ["issue", "get", rest @ ..] => get(state, rest),
         ["issue", "comment", "list", rest @ ..] => comment_list(state, rest),
-        ["issue", "comment", "add", rest @ ..] => comment_add(state, rest, cwd),
+        ["issue", "comment", "add", rest @ ..] => comment_add(state, rest, (cwd, root)),
         ["issue", "status", rest @ ..] => status(state, rest),
-        ["issue", "update", rest @ ..] => update(state, rest, cwd),
+        ["issue", "update", rest @ ..] => update(state, rest, (cwd, root)),
         ["issue", "assign", rest @ ..] => assign(state, rest),
         ["issue", "metadata", "set", rest @ ..] => metadata_set(state, rest),
-        ["issue", "create", rest @ ..] => create(state, rest, cwd),
+        ["issue", "create", rest @ ..] => create(state, rest, (cwd, root)),
         ["issue", "children", rest @ ..] => children(state, rest),
         ["repo", "checkout", rest @ ..] => checkout(state, rest, cwd),
         _ => Err(Fail::Unsupported(format!("multica {}", words.join(" ")))),
@@ -46,8 +52,11 @@ fn pretty(value: &Value) -> String {
     )
 }
 
-fn read_file(cwd: &Path, name: &str) -> Result<String, Fail> {
-    std::fs::read_to_string(cwd.join(name)).map_err(|e| failed(format!("cannot read {name}: {e}")))
+/// The caller's working directory and the run root its file flags are confined to.
+type Dirs<'a> = (&'a Path, &'a Path);
+
+fn read_file((cwd, root): Dirs<'_>, name: &str) -> Result<String, Fail> {
+    read_confined(root, cwd, name)
 }
 
 fn check_status(state: &State, status: &str) -> Result<(), Fail> {
@@ -123,7 +132,7 @@ fn comment_list(state: &State, rest: &[&str]) -> Result<String, Fail> {
     Ok(lines.concat())
 }
 
-fn comment_add(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, Fail> {
+fn comment_add(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fail> {
     let p = parse(
         rest,
         &[],
@@ -135,7 +144,7 @@ fn comment_add(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, F
     let file = p
         .value("content-file")
         .ok_or_else(|| failed("--content-file is required"))?;
-    let content = read_file(cwd, file)?;
+    let content = read_file(dirs, file)?;
     let parent = p.value("parent").map(str::to_string);
     if let Some(parent) = &parent
         && !state
@@ -145,15 +154,15 @@ fn comment_add(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, F
     {
         return Err(failed(format!("comment {parent} not found on {key}")));
     }
-    let attachments = p
-        .values("attachment")
-        .iter()
-        .map(|a| {
+    let mut attachments = Vec::new();
+    for a in p.values("attachment") {
+        confined(dirs.1, dirs.0, a)?;
+        attachments.push(
             Path::new(a)
                 .file_name()
-                .map_or_else(|| (*a).to_string(), |n| n.to_string_lossy().into_owned())
-        })
-        .collect();
+                .map_or_else(|| a.to_string(), |n| n.to_string_lossy().into_owned()),
+        );
+    }
     let comment = Comment {
         id: format!("comment-{}", state.next_comment),
         issue: key,
@@ -184,7 +193,7 @@ fn status(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
     Ok(format!("{} -> {}\n", state.issues[idx].identifier, args[1]))
 }
 
-fn update(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, Fail> {
+fn update(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fail> {
     let p = parse(
         rest,
         &[],
@@ -196,7 +205,7 @@ fn update(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, Fail> 
     }
     let description = p
         .value("description-file")
-        .map(|f| read_file(cwd, f))
+        .map(|f| read_file(dirs, f))
         .transpose()?;
     if let Some(s) = p.value("status") {
         set_status(state, idx, s);
@@ -242,7 +251,7 @@ fn metadata_set(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
     Ok(format!("{k} set\n"))
 }
 
-fn create(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, Fail> {
+fn create(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fail> {
     let p = parse(
         rest,
         &[],
@@ -265,7 +274,7 @@ fn create(state: &mut State, rest: &[&str], cwd: &Path) -> Result<String, Fail> 
     check_status(state, status)?;
     let description = p
         .value("description-file")
-        .map(|f| read_file(cwd, f))
+        .map(|f| read_file(dirs, f))
         .transpose()?;
     let parent = p
         .value("parent")
@@ -336,6 +345,11 @@ fn checkout(state: &State, rest: &[&str], cwd: &Path) -> Result<String, Fail> {
         .map(|n| n.trim_end_matches(".git"))
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .ok_or_else(|| failed(format!("cannot name a checkout for {url}")))?;
+    if p.value("ref").is_some_and(|r| r.starts_with('-')) {
+        return Err(failed("--ref cannot start with '-'"));
+    }
+    // Accepted until E2: `name` is one plain path segment (no `/`, `.` or `..`), so the clone
+    // lands directly in the cwd, and what it writes is the fixture's own content.
     let dest = cwd.join(name);
     if dest.exists() {
         return Err(failed(format!("{} already exists", dest.display())));

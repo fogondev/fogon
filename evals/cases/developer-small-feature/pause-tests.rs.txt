@@ -1,0 +1,29 @@
+use kitchen_timer::Timer;
+
+#[test]
+fn a_paused_timer_ignores_tick() {
+    let mut timer = Timer::new(10);
+    timer.pause();
+    timer.tick(4);
+    assert_eq!(timer.remaining(), 10);
+}
+
+#[test]
+fn a_resumed_timer_counts_down_again() {
+    let mut timer = Timer::new(10);
+    timer.pause();
+    timer.resume();
+    timer.tick(4);
+    assert_eq!(timer.remaining(), 6);
+}
+
+#[test]
+fn pause_and_resume_are_idempotent() {
+    let mut timer = Timer::new(10);
+    timer.pause();
+    timer.pause();
+    timer.resume();
+    timer.resume();
+    timer.tick(1);
+    assert_eq!(timer.remaining(), 9);
+}

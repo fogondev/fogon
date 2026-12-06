@@ -13,6 +13,17 @@ pub enum CheckStatus {
     Passed(String),
     /// The check failed, with the reason.
     Failed(String),
+    /// The check was not run, with the reason. It is not a failure.
+    Skipped(String),
+}
+
+/// How `run_doctor` reaches the orchestrator.
+#[derive(Clone, Copy)]
+pub enum OrchestratorAccess<'a> {
+    /// Connect to this orchestrator and check it.
+    Connect(&'a dyn Orchestrator),
+    /// Do not touch the orchestrator; say why in the report.
+    Skip(&'a str),
 }
 
 /// One `doctor` check: what was checked and how it went.
@@ -34,12 +45,12 @@ pub struct DoctorReport {
 }
 
 impl DoctorReport {
-    /// Whether every check passed.
+    /// Whether no check failed (a skipped check is not a failure).
     #[must_use]
     pub fn is_healthy(&self) -> bool {
         self.checks
             .iter()
-            .all(|check| matches!(check.status, CheckStatus::Passed(_)))
+            .all(|check| !matches!(check.status, CheckStatus::Failed(_)))
     }
 }
 
@@ -62,21 +73,47 @@ const HOST_SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runt
 /// Reads only: the orchestrator is asked for its version and its runtimes, nothing is written.
 /// With a `host` target it also checks, from this machine, the provider CLIs and the logins of
 /// the agents of that runtime; without one it ends with a note saying the host checks were skipped.
+///
+/// With [`OrchestratorAccess::Skip`] the orchestrator is never called: the report has one skipped
+/// check, then the host checks.
 pub async fn run_doctor(
-    orchestrator: &dyn Orchestrator,
+    access: OrchestratorAccess<'_>,
     factory: &Factory,
     state: &DoctorState,
     host: Option<&HostTarget<'_>>,
 ) -> DoctorReport {
+    let mut checks = Vec::new();
+    match access {
+        OrchestratorAccess::Connect(orchestrator) => {
+            orchestrator_checks(orchestrator, factory, state, &mut checks).await;
+        }
+        OrchestratorAccess::Skip(reason) => checks.push(Check {
+            name: "orchestrator connection".to_owned(),
+            status: CheckStatus::Skipped(reason.to_owned()),
+        }),
+    }
+    let notes = match host {
+        Some(target) => host_checks(factory, target, &mut checks),
+        None => vec![HOST_SKIPPED.to_owned()],
+    };
+    DoctorReport { checks, notes }
+}
+
+async fn orchestrator_checks(
+    orchestrator: &dyn Orchestrator,
+    factory: &Factory,
+    state: &DoctorState,
+    checks: &mut Vec<Check>,
+) {
     let connection = match orchestrator.version().await {
         Ok(version) => CheckStatus::Passed(format!("version {version}")),
         Err(error) => CheckStatus::Failed(error.to_string()),
     };
     let connected = matches!(connection, CheckStatus::Passed(_));
-    let mut checks = vec![Check {
+    checks.push(Check {
         name: "orchestrator connection".to_owned(),
         status: connection,
-    }];
+    });
     if connected {
         if let DoctorState::Unreadable(reason) = state {
             checks.push(Check {
@@ -85,17 +122,9 @@ pub async fn run_doctor(
             });
         }
         if !factory.runtimes().is_empty() {
-            runtime_checks(orchestrator, factory, state, &mut checks).await;
+            runtime_checks(orchestrator, factory, state, checks).await;
         }
     }
-    let notes = match host {
-        Some(target) => {
-            host_checks(factory, target, &mut checks);
-            Vec::new()
-        }
-        None => vec![HOST_SKIPPED.to_owned()],
-    };
-    DoctorReport { checks, notes }
 }
 
 async fn runtime_checks(
@@ -251,7 +280,13 @@ mod tests {
     }
 
     async fn run(fake: &FakeOrchestrator, state: &DoctorState) -> DoctorReport {
-        run_doctor(fake, &World::new().factory, state, None).await
+        run_doctor(
+            OrchestratorAccess::Connect(fake),
+            &World::new().factory,
+            state,
+            None,
+        )
+        .await
     }
 
     fn lines(report: &DoctorReport) -> Vec<String> {
@@ -261,6 +296,7 @@ mod tests {
             .map(|check| match &check.status {
                 CheckStatus::Passed(detail) => format!("ok   {}: {detail}", check.name),
                 CheckStatus::Failed(reason) => format!("FAIL {}: {reason}", check.name),
+                CheckStatus::Skipped(reason) => format!("skip {}: {reason}", check.name),
             })
             .collect()
     }
@@ -349,7 +385,13 @@ mod tests {
         draft.runtimes[0].machine = None;
         let world = World::with(draft);
         let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run_doctor(&fake, &world.factory, &DoctorState::Missing, None).await;
+        let report = run_doctor(
+            OrchestratorAccess::Connect(&fake),
+            &world.factory,
+            &DoctorState::Missing,
+            None,
+        )
+        .await;
 
         assert_eq!(
             lines(&report)[1],
@@ -367,7 +409,13 @@ mod tests {
         });
         let world = World::with(draft);
         let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
-        let report = run_doctor(&fake, &world.factory, &DoctorState::Missing, None).await;
+        let report = run_doctor(
+            OrchestratorAccess::Connect(&fake),
+            &world.factory,
+            &DoctorState::Missing,
+            None,
+        )
+        .await;
 
         let lines = lines(&report);
         assert_eq!(lines.len(), 3, "{lines:?}");
@@ -423,6 +471,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_skipped_orchestrator_is_never_called_and_is_not_a_failure() {
+        let fake = FakeOrchestrator::new(vec![claude_m1(true)]);
+        let world = World::new();
+        let report = run_doctor(
+            OrchestratorAccess::Skip("MULTICA_URL is not set (not needed for the host checks)"),
+            &world.factory,
+            &state_row(DAEMON),
+            None,
+        )
+        .await;
+
+        assert_eq!(
+            lines(&report),
+            [
+                "skip orchestrator connection: MULTICA_URL is not set (not needed for the host checks)"
+            ]
+        );
+        assert!(report.is_healthy());
+        assert_eq!(fake.calls(), Vec::<&str>::new());
+        assert_eq!(report.notes, [HOST_SKIPPED]);
+    }
+
+    #[test]
+    fn a_failure_next_to_a_skip_is_still_unhealthy() {
+        let report = DoctorReport {
+            checks: vec![
+                Check {
+                    name: "a".into(),
+                    status: CheckStatus::Skipped("why".into()),
+                },
+                Check {
+                    name: "b".into(),
+                    status: CheckStatus::Failed("no".into()),
+                },
+            ],
+            notes: Vec::new(),
+        };
+        assert!(!report.is_healthy());
+    }
+
+    #[tokio::test]
     async fn a_factory_without_runtimes_asks_for_no_runtimes() {
         let mut draft = crate::factory::application::plan_tests::draft();
         draft.runtimes.clear();
@@ -436,7 +525,13 @@ mod tests {
             panic!("the factory without runtimes is valid");
         };
         let fake = FakeOrchestrator::new(vec![]);
-        let report = run_doctor(&fake, &factory, &DoctorState::Missing, None).await;
+        let report = run_doctor(
+            OrchestratorAccess::Connect(&fake),
+            &factory,
+            &DoctorState::Missing,
+            None,
+        )
+        .await;
 
         assert!(report.is_healthy());
         assert_eq!(fake.calls(), ["version"]);

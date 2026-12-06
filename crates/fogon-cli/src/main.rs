@@ -7,9 +7,13 @@ mod doctor;
 mod doctor_host;
 mod eval;
 mod guard;
+mod init;
 mod init_project;
+mod login;
+mod memory;
 mod permissions;
 mod stats;
+mod store;
 mod sync;
 
 use std::io::Write;
@@ -17,20 +21,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use fogon_core::factory::application::{AdoptTarget, Environment, ForgetTarget};
+use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment, ForgetTarget};
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
 #[command(name = "fogon", version, about)]
 struct Cli {
-    /// Path to the factory configuration file.
-    #[arg(
-        long,
-        global = true,
-        value_name = "PATH",
-        default_value = "factory.yaml"
-    )]
-    config: PathBuf,
+    /// Path to the factory configuration file (default: `./factory.yaml`, else
+    /// `~/.fogon/factory.yaml`).
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
 
     /// Path to the state database (default: `$FOGON_STATE_PATH`, then `~/.fogon/state.db`).
     #[arg(long, global = true, value_name = "PATH")]
@@ -64,13 +64,32 @@ enum Command {
         #[arg(long, value_name = "PATH", requires = "host")]
         dir: Option<PathBuf>,
     },
+    /// Check a Multica token and keep it in the system keychain.
+    ///
+    /// The token is read from a prompt without echo, or from one line of stdin with
+    /// `--token-stdin`; it is never an argument. The URL and workspace come from the options, else
+    /// from `factory.yaml`, else from a prompt. Exit code 0 when stored, 1 when Multica or the
+    /// keychain refused, 2 on a usage error.
+    Login(login::LoginArgs),
+    /// Remove the stored Multica token from the system keychain. Never contacts Multica.
+    Logout {
+        /// Base URL of Multica (default: `orchestrator.url` of `factory.yaml`).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+    },
     /// Brigade evals (D48): cases graded by the effects of a role's turn. These commands spend no
     /// tokens.
     #[command(subcommand)]
     Eval(eval::EvalCommand),
-    /// Set up Fogón.
-    #[command(subcommand)]
-    Init(InitCommand),
+    /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
+    /// doctor.
+    ///
+    /// Asks only when stdin is a terminal (and without `--no-input`); every question has a flag.
+    /// Prints the plan before writing; an existing `factory.yaml` is kept unless `--replace`.
+    /// The token goes to the system keychain and never to the file. Exit code 0 when done or when
+    /// only the plan was printed, 1 when Multica, the keychain, a file or the doctor failed, 2 on a
+    /// usage error.
+    Init(InitCommandArgs),
     /// The `PreToolUse` hook of an agent: reads one tool call as JSON on stdin and allows it
     /// (exit 0, no output) or blocks it (exit 2, one line on stderr).
     ///
@@ -86,6 +105,11 @@ enum Command {
     /// `sudo` itself.
     #[command(subcommand)]
     Permissions(PermissionsCommand),
+    /// Review and decide what the agents propose to add to the role memory.
+    ///
+    /// Every decision is one commit in the local memory repo. Exit code 0 when done, 1 when the
+    /// proposal or entry is unknown or the decision was refused, 2 on a usage error.
+    Memory(memory::MemoryArgs),
     /// Make Multica match `factory.yaml`.
     ///
     /// Without options it prints the plan (what would be created, updated and deleted, with a
@@ -109,6 +133,11 @@ enum Command {
     /// or a span back from now (`7d`, `24h`; 1 hour to 3650 days). Only what changed in Multica is
     /// fetched again; `--full` fetches every issue. Exit code 0 when printed, 1 when collection or
     /// the state failed, 2 on a usage error or an invalid `factory.yaml`.
+    ///
+    /// Costs are estimates. Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate;
+    /// Fogón stores token usage per run, not per request, so it cannot tell which requests crossed
+    /// that line and uses the base rate: the estimated cost of Haiku 5.5 runs with prompts over
+    /// 100K tokens is lower than the bill.
     Stats {
         /// Start of the period (default: 7d).
         #[arg(long, value_name = "WHEN", default_value = "7d")]
@@ -149,6 +178,16 @@ enum Command {
         /// Name in `factory.yaml`, or the URL of a repo.
         subject: String,
     },
+}
+
+/// `fogon init`, or one of its subcommands.
+#[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct InitCommandArgs {
+    #[command(subcommand)]
+    command: Option<InitCommand>,
+    #[command(flatten)]
+    args: init::InitArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -204,12 +243,18 @@ impl Environment for ProcessEnvironment {
     }
 }
 
-/// What the commands that talk to Multica need: the files and the process environment.
-fn setup(config: &std::path::Path, state: Option<PathBuf>) -> sync::Setup<'_> {
+/// What the commands that talk to Multica need: the files, the process environment and the
+/// keychain.
+fn setup<'a>(
+    config: &'a std::path::Path,
+    state: Option<PathBuf>,
+    store: &'a dyn CredentialStore,
+) -> sync::Setup<'a> {
     sync::Setup {
         config,
         state,
         env: &ProcessEnvironment,
+        store,
     }
 }
 
@@ -239,31 +284,72 @@ fn permissions_command(
     }
 }
 
+/// `fogon init`: writes the machine file `~/.fogon/factory.yaml` unless `--config` says otherwise.
+/// `paths` are the `--config` and `--state` options.
+fn init_command(
+    (out, err): (&mut dyn Write, &mut dyn Write),
+    init: InitCommandArgs,
+    paths: (Option<PathBuf>, Option<PathBuf>),
+    (home, store): (Option<&std::path::Path>, &dyn CredentialStore),
+) -> ExitCode {
+    let args = match init {
+        InitCommandArgs {
+            command: Some(InitCommand::Project(args)),
+            ..
+        } => return init_project::run(out, err, &args),
+        InitCommandArgs { args, .. } => args,
+    };
+    let (explicit, state) = paths;
+    let target = explicit
+        .clone()
+        .or_else(|| home.map(|home| home.join(".fogon/factory.yaml")));
+    let Some(target) = target else {
+        say(
+            err,
+            "error: cannot decide where factory.yaml lives: pass --config",
+        );
+        return ExitCode::from(2);
+    };
+    let place = init::Place {
+        config: &target,
+        explicit: explicit.is_some(),
+        state,
+        host: init::system_host(),
+    };
+    init::run_init((out, err), &place, store, &args)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    let config = config::locate(cli.config.clone(), home_dir.as_deref());
+    let keychain = store::open(&mut err);
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
             let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
-            let setup = setup(&cli.config, cli.state);
+            let setup = setup(&config, cli.state, &*keychain);
             return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
-        Some(Command::Init(InitCommand::Project(args))) => {
-            return init_project::run(&mut out, &mut err, &args);
+        Some(Command::Init(init)) => {
+            let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
+            let paths = (cli.config, cli.state);
+            return init_command(streams, init, paths, (home_dir.as_deref(), &*keychain));
         }
-        Some(Command::Guard { policy }) => {
-            let home = std::env::var("HOME").ok();
-            return guard::run(
-                &mut err,
-                &mut std::io::stdin().lock(),
-                policy.as_deref(),
-                home.as_deref(),
-            );
+        Some(Command::Login(args)) => {
+            return login::run_login((&mut out, &mut err), &config, &*keychain, args);
+        }
+        Some(Command::Logout { url }) => {
+            return login::run_logout((&mut out, &mut err), &config, &*keychain, url);
+        }
+        Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
+        Some(Command::Memory(args)) => {
+            return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
         Some(Command::Permissions(command)) => {
-            return permissions_command(&mut out, &mut err, command, &cli.config);
+            return permissions_command(&mut out, &mut err, command, &config);
         }
         None => return ExitCode::SUCCESS,
         Some(Command::Stats {
@@ -280,7 +366,8 @@ fn main() -> ExitCode {
                 json,
                 no_collect,
             };
-            return stats::command(&mut out, &mut err, setup(&cli.config, cli.state), &args);
+            let setup = setup(&config, cli.state, &*keychain);
+            return stats::command(&mut out, &mut err, setup, &args);
         }
         Some(Command::Sync {
             apply: None,
@@ -302,12 +389,21 @@ fn main() -> ExitCode {
         }
     };
     match action {
-        Ok(action) => sync::run(&mut out, &mut err, setup(&cli.config, cli.state), action),
+        Ok(action) => {
+            let setup = setup(&config, cli.state, &*keychain);
+            sync::run(&mut out, &mut err, setup, action)
+        }
         Err(error) => {
             say(&mut err, &format!("error: {error}"));
             ExitCode::FAILURE
         }
     }
+}
+
+/// The `PreToolUse` hook, reading the tool call from standard input.
+fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitCode {
+    let home = std::env::var("HOME").ok();
+    guard::run(err, &mut std::io::stdin().lock(), policy, home.as_deref())
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.

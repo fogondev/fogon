@@ -25,6 +25,8 @@ pub struct FactoryDraft {
     pub memory_repo: Option<String>,
     /// The top-level `attribution` key; absent means on (D49).
     pub attribution: Option<bool>,
+    /// The top-level `telemetry` key (D50): the answer to the usage-data question. Only stored.
+    pub telemetry: Option<bool>,
 }
 
 /// The `orchestrator` section, unvalidated.
@@ -34,8 +36,9 @@ pub struct OrchestratorDraft {
     pub kind: String,
     /// Base URL; may hold `${VAR}` references.
     pub url: String,
-    /// Token; must be a single `${VAR}` reference.
-    pub token: String,
+    /// Token; when present it must be a single `${VAR}` reference. Absent means the system
+    /// keychain.
+    pub token: Option<String>,
     /// Workspace slug; may hold `${VAR}` references.
     pub workspace: String,
 }

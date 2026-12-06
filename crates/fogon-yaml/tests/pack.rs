@@ -142,7 +142,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         orchestrator: OrchestratorDraft {
             kind: "multica".into(),
             url: "https://multica.example.com".into(),
-            token: "${MULTICA_API_TOKEN}".into(),
+            token: Some("${MULTICA_API_TOKEN}".into()),
             workspace: "fogon-dev".into(),
         },
         providers: vec!["claude-code".into()],
@@ -171,6 +171,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         }),
         memory_repo: Some("https://github.com/fogondev/brigade-memory".into()),
         attribution: None,
+        telemetry: None,
     };
     let factory = load_factory(&Source(draft), &Env).unwrap();
     let template = EmbeddedBrigadePack.workflow_template().unwrap();

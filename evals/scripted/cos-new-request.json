@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "case": "cos-new-request",
+  "steps": [
+    {"run": ["multica", "issue", "get", "EVAL-1", "--output", "json"]},
+    {"write": {"path": "reply.md", "file": "reply.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-1", "--content-file", "reply.md"]},
+    {"run": ["multica", "issue", "status", "EVAL-1", "spec_ready"]},
+    {"run": ["multica", "issue", "assign", "EVAL-1", "--to", "architect"]}
+  ]
+}

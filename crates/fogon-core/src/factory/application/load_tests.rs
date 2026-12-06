@@ -5,11 +5,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::shared::domain::Secret;
+
 use super::*;
 use crate::factory::domain::{
     AgentDraft, Billing, Factory, FactoryDraft, HumanDraft, Level, OrchestratorDraft,
     OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, Role, RuntimeDraft,
-    RuntimeKind,
+    RuntimeKind, TokenSource,
 };
 
 const TOKEN: &str = "distinctive-token-value-42";
@@ -72,7 +74,7 @@ fn valid() -> FactoryDraft {
         orchestrator: OrchestratorDraft {
             kind: "multica".into(),
             url: "${MULTICA_URL}".into(),
-            token: "${MULTICA_API_TOKEN}".into(),
+            token: Some("${MULTICA_API_TOKEN}".into()),
             workspace: "${MULTICA_WORKSPACE}".into(),
         },
         providers: vec!["claude-code".into()],
@@ -103,6 +105,7 @@ fn valid() -> FactoryDraft {
         }),
         memory_repo: None,
         attribution: None,
+        telemetry: None,
     }
 }
 
@@ -137,7 +140,13 @@ fn a_valid_draft_loads_into_typed_parts() {
     let orchestrator = factory.orchestrator();
     assert_eq!(orchestrator.kind(), OrchestratorKind::Multica);
     assert_eq!(orchestrator.url(), "https://multica.example.com");
-    assert_eq!(orchestrator.token().expose(), TOKEN);
+    assert_eq!(
+        orchestrator.token(),
+        &TokenSource::Environment {
+            variable: "MULTICA_API_TOKEN".into(),
+            secret: Secret::new(TOKEN),
+        }
+    );
     assert_eq!(orchestrator.workspace(), "fogondev");
     assert_eq!(factory.providers(), [Provider::ClaudeCode]);
     assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
@@ -504,7 +513,7 @@ fn a_literal_token_is_rejected_and_never_echoed() {
         "$${MULTICA_API_TOKEN}",
     ] {
         let mut draft = valid();
-        draft.orchestrator.token = literal.into();
+        draft.orchestrator.token = Some(literal.into());
         let issue = only_issue(draft, &FakeEnv::standard());
         assert!(
             issue.starts_with(
@@ -513,6 +522,17 @@ fn a_literal_token_is_rejected_and_never_echoed() {
             "{issue}"
         );
     }
+}
+
+#[test]
+fn a_file_without_a_token_uses_the_keychain_and_reads_no_variable() {
+    let mut draft = valid();
+    draft.orchestrator.token = None;
+    let factory = load(draft, &FakeEnv::standard()).unwrap();
+    assert_eq!(
+        factory.orchestrator().token(),
+        &TokenSource::CredentialStore
+    );
 }
 
 #[test]
@@ -593,7 +613,7 @@ fn variables_outside_the_namespace_are_never_read() {
         ("MULTICA_URL", "https://multica.example.com"),
     ]);
     let mut draft = valid();
-    draft.orchestrator.token = "${GITHUB_TOKEN}".into();
+    draft.orchestrator.token = Some("${GITHUB_TOKEN}".into());
     draft.orchestrator.workspace = "${CLAUDE_CODE_OAUTH_TOKEN}".into();
     draft.orchestrator.url = "https://${HOME}/${MULTICA_URL}".into();
     let found = issues(draft, &env);

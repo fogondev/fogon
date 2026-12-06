@@ -46,6 +46,8 @@ struct World {
     bin: tempfile::TempDir,
     /// The Fogón directory, with a config dir per role.
     fogon_dir: tempfile::TempDir,
+    /// The test keychain (dummy entries only); `calls.log` says what was asked of it.
+    keychain: tempfile::TempDir,
 }
 
 impl World {
@@ -65,6 +67,7 @@ impl World {
             dir: tempfile::tempdir().unwrap(),
             bin: tempfile::tempdir().unwrap(),
             fogon_dir: tempfile::tempdir().unwrap(),
+            keychain: tempfile::tempdir().unwrap(),
         };
         let mut agents = String::new();
         for role in ROLES {
@@ -145,8 +148,16 @@ impl World {
     }
 
     fn fogon(&self, args: &[&str], envs: &[(&str, &str)]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        self.fogon_without(args, envs, &[])
+    }
+
+    /// Like `fogon`, with these variables removed from the environment.
+    fn fogon_without(&self, args: &[&str], envs: &[(&str, &str)], unset: &[&str]) -> Run {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
+        command
             .current_dir(self.dir.path())
+            .env("FOGON_TEST_CREDENTIAL_STORE", self.keychain.path())
+            .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
             .args(args)
             .args([
                 "--config",
@@ -161,9 +172,11 @@ impl World {
             .env("MULTICA_URL", self.multica.url())
             .env("MULTICA_API_TOKEN", TOKEN)
             .env("MULTICA_WORKSPACE", WORKSPACE)
-            .envs(envs.iter().copied())
-            .output()
-            .expect("the binary runs");
+            .envs(envs.iter().copied());
+        for name in unset {
+            command.env_remove(name);
+        }
+        let output = command.output().expect("the binary runs");
         let run = Run {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -370,4 +383,130 @@ fn host_checks_still_run_when_the_orchestrator_is_down() {
     assert!(run.stdout.contains("FAIL orchestrator connection"));
     assert!(!run.stdout.contains("runtime local"));
     assert_eq!(host_lines(&run).len(), 7);
+}
+
+const ORCHESTRATOR_VARIABLES: [&str; 3] = ["MULTICA_URL", "MULTICA_API_TOKEN", "MULTICA_WORKSPACE"];
+
+impl World {
+    fn keychain_calls(&self) -> String {
+        std::fs::read_to_string(self.keychain.path().join("calls.log")).unwrap_or_default()
+    }
+
+    /// The file with its token line removed and the URL and workspace written out.
+    fn use_the_keychain_for_the_token(&self) {
+        let path = self.dir.path().join("factory.yaml");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("  token: ${MULTICA_API_TOKEN}\n", "")
+            .replace("${MULTICA_URL}", self.multica.url())
+            .replace("${MULTICA_WORKSPACE}", WORKSPACE);
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn host_without(&self, envs: &[(&str, &str)], unset: &[&str]) -> Run {
+        let dir = self.fogon_dir.path().to_str().unwrap().to_owned();
+        let args = ["doctor", "--host", "local", "--dir", &dir];
+        self.fogon_without(&args, envs, unset)
+    }
+}
+
+#[test]
+fn without_the_orchestrator_variables_the_host_checks_run_and_nothing_is_sent() {
+    let world = World::new(&example("claude-brigade.json"));
+    let requests = world.requests().len();
+    let calls = world.keychain_calls();
+    let run = world.host_without(
+        &[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)],
+        &ORCHESTRATOR_VARIABLES,
+    );
+
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains(
+        "skip orchestrator connection: MULTICA_URL, MULTICA_API_TOKEN, MULTICA_WORKSPACE are not set (not needed for the host checks)"
+    ), "{}", run.stdout);
+    assert_eq!(host_lines(&run).len(), 7, "{}", run.stdout);
+    assert!(
+        !run.stdout.lines().any(|l| l.starts_with("orchestrator:")),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("credentials:") && !run.stdout.contains("runtime local"));
+    assert_eq!(world.requests().len(), requests, "no request was sent");
+    assert_eq!(world.keychain_calls(), calls, "the keychain was not read");
+}
+
+#[test]
+fn one_unset_variable_is_named_in_the_singular() {
+    let world = World::new(&example("claude-brigade.json"));
+    let run = world.host_without(
+        &[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)],
+        &["MULTICA_API_TOKEN"],
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains(
+        "skip orchestrator connection: MULTICA_API_TOKEN is not set (not needed for the host checks)"
+    ));
+}
+
+#[test]
+fn without_a_token_line_and_an_empty_keychain_the_orchestrator_is_skipped() {
+    let world = World::new(&example("claude-brigade.json"));
+    world.use_the_keychain_for_the_token();
+    let requests = world.requests().len();
+    let run = world.host_without(
+        &[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)],
+        &ORCHESTRATOR_VARIABLES,
+    );
+
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout
+            .contains("skip orchestrator connection: no Multica token for "),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains(" for this user (not needed for the host checks)")
+    );
+    assert!(world.keychain_calls().contains("get"));
+    assert_eq!(world.requests().len(), requests, "no request was sent");
+    assert_eq!(host_lines(&run).len(), 7);
+
+    // The keychain that cannot be read is told apart.
+    let run = world.host_without(
+        &[
+            ("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH),
+            ("FOGON_TEST_CREDENTIAL_STORE_FAIL", "unavailable"),
+        ],
+        &ORCHESTRATOR_VARIABLES,
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout
+            .contains("skip orchestrator connection: cannot read the token from the test keychain"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("(not needed for the host checks)"));
+}
+
+#[test]
+fn any_other_problem_of_the_file_still_fails_and_no_host_check_runs() {
+    let world = World::new(&example("claude-brigade.json"));
+    let path = world.dir.path().join("factory.yaml");
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "  - claude-code\nruntimes",
+        "  - claude-code\n  - nope\nruntimes",
+    );
+    std::fs::write(&path, text).unwrap();
+    let run = world.host_without(
+        &[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)],
+        &ORCHESTRATOR_VARIABLES,
+    );
+
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("error: "), "{}", run.stderr);
+    assert_eq!(host_lines(&run), Vec::<&str>::new());
+    assert_eq!(world.invocations(), Vec::<Value>::new());
 }

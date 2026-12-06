@@ -22,6 +22,8 @@ pub(crate) enum ChildEnv {
     /// The process environment, without Fogón's own variables (`MULTICA_*`, `FOGON_*`), plus
     /// the given one.
     Inherited { config_dir: Option<PathBuf> },
+    /// No variable at all.
+    Empty,
     /// Exactly `HOME` (when set), `PATH` and `CLAUDE_CONFIG_DIR`.
     Cleared {
         home: Option<OsString>,
@@ -45,6 +47,18 @@ pub(crate) enum Failure {
     TimedOut,
 }
 
+/// The names among `names` that are Fogón's own (`MULTICA_*`, `FOGON_*`). Compared as bytes, so a
+/// name that is not valid text is still found, and returned as it was.
+pub(crate) fn fogon_variables(names: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    names
+        .into_iter()
+        .filter(|name| {
+            let bytes = name.as_encoded_bytes();
+            bytes.starts_with(b"MULTICA_") || bytes.starts_with(b"FOGON_")
+        })
+        .collect()
+}
+
 fn build(program: &Path, args: &[&str], env: &ChildEnv) -> Command {
     let mut command = Command::new(program);
     command
@@ -56,15 +70,15 @@ fn build(program: &Path, args: &[&str], env: &ChildEnv) -> Command {
         ChildEnv::Inherited { config_dir } => {
             // Fogón's own credentials (the Multica token, whatever name `factory.yaml` gave
             // it) are not the provider's business.
-            for (name, _) in std::env::vars_os() {
-                let name = name.to_string_lossy();
-                if name.starts_with("MULTICA_") || name.starts_with("FOGON_") {
-                    command.env_remove(&*name);
-                }
+            for name in fogon_variables(std::env::vars_os().map(|(name, _)| name)) {
+                command.env_remove(name);
             }
             if let Some(dir) = config_dir {
                 command.env(CONFIG_DIR_VAR, dir);
             }
+        }
+        ChildEnv::Empty => {
+            command.env_clear();
         }
         ChildEnv::Cleared {
             home,
@@ -123,4 +137,31 @@ pub(crate) fn run(
     let stdout = receiver.recv_timeout(left).map_err(|_| Failure::TimedOut)?;
     let exit = status.code().map_or(Exit::Signal, Exit::Code);
     Ok(Finished { exit, stdout })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fogons_variables_are_found_by_their_bytes_even_when_not_text() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let odd = std::ffi::OsStr::from_bytes(b"MULTICA_\xff").to_owned();
+        let names = [
+            OsString::from("MULTICA_X"),
+            OsString::from("FOGON_X"),
+            OsString::from("PATH"),
+            OsString::from("XMULTICA_X"),
+            OsString::from("multica_x"),
+            odd.clone(),
+        ];
+        let found = fogon_variables(names);
+        assert_eq!(
+            found,
+            [OsString::from("MULTICA_X"), OsString::from("FOGON_X"), odd]
+        );
+        assert_eq!(found[2].as_encoded_bytes(), b"MULTICA_\xff");
+    }
 }

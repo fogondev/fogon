@@ -16,6 +16,7 @@ pub struct Factory {
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
     pub(crate) attribution: bool,
+    pub(crate) telemetry: Option<bool>,
 }
 
 impl Factory {
@@ -84,6 +85,13 @@ impl Factory {
     pub fn attribution(&self) -> bool {
         self.attribution
     }
+
+    /// The answer to the usage-data question (D50), when the file has one. Nothing is sent in this
+    /// version: the answer is only stored.
+    #[must_use]
+    pub fn telemetry(&self) -> Option<bool> {
+        self.telemetry
+    }
 }
 
 /// Kind of orchestrator (D5, D27).
@@ -98,8 +106,22 @@ pub enum OrchestratorKind {
 pub struct Orchestrator {
     pub(crate) kind: OrchestratorKind,
     pub(crate) url: String,
-    pub(crate) token: Secret,
+    pub(crate) token: TokenSource,
     pub(crate) workspace: String,
+}
+
+/// Where the orchestrator's API token comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    /// `orchestrator.token: ${VAR}`: the value of the variable, already read.
+    Environment {
+        /// The variable's name.
+        variable: String,
+        /// Its value.
+        secret: Secret,
+    },
+    /// `orchestrator.token` is absent: the system keychain, read when the adapter is built.
+    CredentialStore,
 }
 
 impl Orchestrator {
@@ -115,9 +137,9 @@ impl Orchestrator {
         &self.url
     }
 
-    /// API token.
+    /// Where the API token comes from.
     #[must_use]
-    pub fn token(&self) -> &Secret {
+    pub fn token(&self) -> &TokenSource {
         &self.token
     }
 

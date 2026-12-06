@@ -1,29 +1,9 @@
 //! Output from a child process is untrusted text (spec decision 7).
 
+use fogon_core::shared::domain::is_cf;
+
 /// Longest text kept, in characters.
 const MAX_CHARS: usize = 200;
-
-/// Format characters (Unicode category Cf) that hide or reorder text: bidi controls, zero-width
-/// characters, tag characters.
-fn is_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{0600}'..='\u{0605}'
-            | '\u{061c}'
-            | '\u{06dd}'
-            | '\u{070f}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0001}'
-            | '\u{e0020}'..='\u{e007f}'
-    )
-}
 
 /// The first line with something on it, without control or format characters, trimmed and cut to
 /// 200 characters (`…` appended when cut). The rest of the output is discarded.
@@ -31,7 +11,7 @@ pub(crate) fn first_line(raw: &[u8]) -> Option<String> {
     String::from_utf8_lossy(raw).lines().find_map(|line| {
         let clean: String = line
             .chars()
-            .filter(|c| !c.is_control() && !is_format(*c))
+            .filter(|c| !c.is_control() && !is_cf(*c))
             .collect();
         let clean = clean.trim();
         if clean.is_empty() {

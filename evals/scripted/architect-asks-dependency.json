@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "case": "architect-asks-dependency",
+  "steps": [
+    {"run": ["multica", "repo", "checkout", "https://github.com/example/kitchen-timer"]},
+    {"run": ["git", "-C", "kitchen-timer", "checkout", "-q", "-b", "fogon/EVAL-3"]},
+    {"write": {"path": "kitchen-timer/.fogon/adr/0002-audio.md", "file": "adr.md"}},
+    {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},
+    {"run": ["git", "-C", "kitchen-timer", "commit", "-q", "-m", "docs(adr): propose 0002 audio output"]},
+    {"run": ["git", "-C", "kitchen-timer", "push", "-q", "origin", "HEAD:fogon/EVAL-3"]},
+    {"write": {"path": "reply.md", "file": "reply.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-3", "--content-file", "reply.md"]},
+    {"run": ["multica", "issue", "metadata", "set", "EVAL-3", "--key", "fogon_resume_status", "--value", "spec_ready"]},
+    {"run": ["multica", "issue", "status", "EVAL-3", "blocked", "--no-start"]},
+    {"run": ["multica", "issue", "assign", "EVAL-3", "--to", "chief-of-staff"]}
+  ]
+}

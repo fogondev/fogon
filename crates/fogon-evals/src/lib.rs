@@ -8,8 +8,20 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use fogon_core::evals::application::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
-use fogon_core::evals::domain::{BrigadeView, Case, Rubric, RunRecord, printable};
+use fogon_core::evals::domain::{BrigadeView, Case, Rubric, RunRecord, ScriptedAgent, printable};
 use serde::Deserialize;
+
+mod brief;
+mod env;
+mod runner;
+mod sink;
+mod workspace;
+
+pub use brief::BRIEF_VERSION;
+pub use env::{AGENT_ENV_KEYS, RunDirs, agent_env};
+pub use runner::ScriptedAgentRunner;
+pub use sink::FsRecordSink;
+pub use workspace::{FsWorkspace, RunDir};
 
 /// Largest suite file read, in bytes.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -31,10 +43,22 @@ impl<P: CaseParser> FsSuite<P> {
         }
     }
 
+    /// Reads a file of the suite whose real path, symlinks resolved, is inside the evals
+    /// directory. Every listed or named file goes through here.
+    fn read_inside(&self, path: &Path) -> Result<String, String> {
+        read_confined(&self.root, path)
+    }
+
     fn files(&self, dir: &str, extension: &str) -> Result<Vec<(String, PathBuf)>, SuiteError> {
         let path = self.root.join(dir);
         let unreadable =
             |reason: String| SuiteError(format!("evals: cannot read {}: {reason}", path.display()));
+        if let Ok(real) = path.canonicalize()
+            && let Ok(root) = self.root.canonicalize()
+            && !real.starts_with(&root)
+        {
+            return Err(unreadable("leaves the evals directory".to_owned()));
+        }
         let entries = match std::fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && dir != "cases" => {
@@ -116,14 +140,31 @@ fn read_text(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
+/// Reads a file only when its real path, with symlinks resolved, is inside `root`.
+///
+/// # Errors
+/// A one-line reason when the file is unreadable, leaves `root`, or is too large.
+pub fn read_confined(root: &Path, path: &Path) -> Result<String, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|_| "suite is unreadable".to_owned())?;
+    let real = path.canonicalize().map_err(|e| e.kind().to_string())?;
+    if !real.starts_with(&root) {
+        return Err("leaves the evals directory".to_owned());
+    }
+    read_text(&real)
+}
+
+fn parse_record(text: &str) -> Result<RunRecord, String> {
+    serde_json::from_str(text).map_err(|e| format!("invalid record: {}", printable(&e.to_string())))
+}
+
 /// Reads one run record.
 ///
 /// # Errors
 /// A one-line reason when the file is unreadable or not a valid record.
 pub fn read_record(path: &Path) -> Result<RunRecord, String> {
-    let text = read_text(path)?;
-    serde_json::from_str(&text)
-        .map_err(|e| format!("invalid record: {}", printable(&e.to_string())))
+    parse_record(&read_text(path)?)
 }
 
 /// Reads every `*.json` record directly inside `dir`, sorted by file name.
@@ -150,7 +191,9 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
             .files("cases", "yaml")?
             .into_iter()
             .map(|(name, path)| CaseFile {
-                case: read_text(&path).and_then(|t| self.parser.parse_case(&t)),
+                case: self
+                    .read_inside(&path)
+                    .and_then(|t| self.parser.parse_case(&t)),
                 name,
             })
             .collect())
@@ -162,12 +205,14 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
             return Err(format!("{id:?} is not a case id"));
         }
         let path = self.root.join("cases").join(format!("{id}.yaml"));
-        let text = read_text(&path).map_err(|e| format!("case {id}: {e}"))?;
+        let text = self
+            .read_inside(&path)
+            .map_err(|e| format!("case {id}: {e}"))?;
         self.parser.parse_case(&text)
     }
 
     fn rubric(&self) -> Result<Rubric, String> {
-        let text = read_text(&self.root.join("rubric.yaml"))?;
+        let text = self.read_inside(&self.root.join("rubric.yaml"))?;
         self.parser.parse_rubric(&text)
     }
 
@@ -176,7 +221,7 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
             .files("records", "json")?
             .into_iter()
             .map(|(name, path)| RecordFile {
-                record: read_record(&path),
+                record: self.read_inside(&path).and_then(|t| parse_record(&t)),
                 name,
             })
             .collect())
@@ -188,6 +233,17 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
             .into_iter()
             .map(|(n, _)| n)
             .collect())
+    }
+
+    fn scripted_agent(&self, id: &str) -> Result<ScriptedAgent, String> {
+        let name = Path::new(id).file_name().and_then(|n| n.to_str());
+        if name != Some(id) || id.is_empty() {
+            return Err(format!("{} is not a case id", printable(id)));
+        }
+        let path = self.root.join("scripted").join(format!("{id}.json"));
+        let text = self.read_inside(&path)?;
+        serde_json::from_str(&text)
+            .map_err(|e| format!("invalid scripted agent: {}", printable(&e.to_string())))
     }
 
     fn file_problems(&self, case: &Case) -> Vec<String> {

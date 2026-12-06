@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use fogon_core::factory::application::{
     Environment, FactorySource, FactorySourceError, LoadFactoryError, load_factory,
 };
-use fogon_core::factory::domain::{Billing, Factory, FactoryDraft, Provider};
+use fogon_core::factory::domain::{Billing, Factory, FactoryDraft, Provider, TokenSource};
 use fogon_yaml::YamlFactoryFile;
 
 const TOKEN: &str = "distinctive-token-value-42";
@@ -65,7 +65,11 @@ fn the_documented_example_loads_into_the_expected_factory() {
     let factory = load_factory(&YamlFactoryFile::new(example_path()), &Env).unwrap();
 
     assert_eq!(factory.orchestrator().url(), "https://multica.example.com");
-    assert_eq!(factory.orchestrator().token().expose(), TOKEN);
+    assert!(matches!(
+        factory.orchestrator().token(),
+        TokenSource::Environment { variable, secret }
+            if variable == "MULTICA_API_TOKEN" && secret.expose() == TOKEN
+    ));
     assert_eq!(factory.orchestrator().workspace(), "fogondev");
     assert_eq!(factory.providers().len(), 1);
     assert_eq!(factory.runtimes().len(), 1);
@@ -150,15 +154,17 @@ fn an_unknown_field_is_named_at_every_level() {
 }
 
 #[test]
+fn the_token_is_optional_in_the_file() {
+    let draft = parse(&HEADER.replace("  token: ${MULTICA_API_TOKEN}\n", "")).unwrap();
+    assert_eq!(draft.orchestrator.token, None);
+}
+
+#[test]
 fn a_missing_required_field_is_named() {
     let agent = "name: a\n    role: r\n    provider: p\n    runtime: l\n";
     let cases = [
         ("providers: []\n".to_owned(), "orchestrator"),
         (HEADER.replace("  url: ${MULTICA_URL}\n", ""), "url"),
-        (
-            HEADER.replace("  token: ${MULTICA_API_TOKEN}\n", ""),
-            "token",
-        ),
         (
             HEADER.replace("  workspace: ${MULTICA_WORKSPACE}\n", ""),
             "workspace",
