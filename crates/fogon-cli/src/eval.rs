@@ -358,15 +358,21 @@ fn safe(text: &str) -> String {
 
 /// Writes the non-ASCII control and format characters of JSON text as `\uXXXX`.
 fn escape_hidden(json: &str) -> String {
-    json.chars()
-        .map(|c| {
-            if !c.is_ascii() && fogon_core::evals::domain::is_hidden(c) {
-                format!("\\u{:04x}", u32::from(c))
-            } else {
-                c.to_string()
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if !c.is_ascii() && fogon_core::evals::domain::is_hidden(c) {
+            // Above U+FFFF JSON needs a UTF-16 surrogate pair.
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04x}");
             }
-        })
-        .collect()
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn compare(
