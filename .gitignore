@@ -11,3 +11,7 @@ mutants.out*/
 
 # Brigade scratch files
 .fogon/tmp/
+
+# Coverage artifacts
+*.profraw
+*.profdata
