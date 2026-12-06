@@ -1,0 +1,177 @@
+# Contract of the fogon-memory MCP server (FOGO-58, spec .fogon/specs/FOGO-58.md).
+#
+# Not OpenAPI: the server speaks MCP (JSON-RPC 2.0) over stdio and has no HTTP endpoint. This file fixes what the
+# agents see: the server name, the tools, their input schemas (JSON Schema 2020-12, as MCP's `tools/list` returns
+# them) and their results. The contract test of `fogon-mcp` compares `tools/list` with this file: names, required
+# fields, types, enums, patterns and length limits must match exactly. Descriptions may differ in wording.
+#
+# Versioning: semver on this file. Adding an optional input field or an output field is minor; removing or renaming
+# a tool or field, or tightening a limit, is major and needs an ADR.
+#
+# Status: accepted with ADRs 0007 to 0010 (2026-12-06, D54).
+contract: fogon-memory-mcp
+version: 1.0.0
+server:
+  name: fogon-memory
+  transport: stdio            # newline-delimited JSON-RPC 2.0 on stdin/stdout; logs only on stderr
+  capabilities: [tools]       # no resources, prompts, sampling or logging capabilities in 1.0.0
+  launched_as: "fogon-mcp serve --role <role> --agent <agent name> --memory <path> [--project-dir <path>]"
+  identity: |
+    Role, agent name and memory path come from the command line written by `fogon permissions install` (ADR 0010),
+    never from tool arguments. Every tool acts on the server's own role only.
+
+# Shared result shapes.
+definitions:
+  Ref:
+    description: |
+      Stable reference of one memory item. Role entries: `role:<role>#<slug>`, where slug is the entry title
+      lowercased, ASCII letters and digits kept, every other run of characters turned into one `-`, trimmed
+      (`## Prefer the simplest design` -> `prefer-the-simplest-design`). Project items:
+      `project:<path relative to the project dir>#<slug of the ## heading>` or `project:<path>` for a whole file.
+    type: string
+    maxLength: 300
+  Source:
+    description: Who contributed a role entry and in which task (D13); absent for project items.
+    type: object
+    required: [agent, task, date]
+    properties:
+      agent: { type: string }
+      task: { type: string, description: "<project>/<issue key> as written in the entry's Source line" }
+      date: { type: string, format: date }
+  Hit:
+    type: object
+    required: [ref, scope, title, text]
+    properties:
+      ref: { $ref: "#/definitions/Ref" }
+      scope: { type: string, enum: [role, project] }
+      title: { type: string, description: "Entry title, or the heading / file name of a project item" }
+      text:
+        type: string
+        maxLength: 4000
+        description: Full entry body for role entries; for project items, the section text cut to 4000 characters.
+      source: { $ref: "#/definitions/Source" }
+  ProposalSummary:
+    type: object
+    required: [id, kind, title, target, agent, task, created_at]
+    properties:
+      id: { type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" }
+      kind: { type: string, enum: [add, replace, remove] }
+      title: { type: string }
+      target: { type: [string, "null"], description: "Ref of the entry replaced or removed; null for add" }
+      agent: { type: string }
+      task: { type: string }
+      created_at: { type: string, format: date-time }
+
+tools:
+  - name: memory_recall
+    description: |
+      Search your role's learned memory and this project's memory (.fogon/). Call it at the start of a task with no
+      query to get every entry of your role memory, then with a query when you need something specific.
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Plain words. Search operators are not supported and are treated as words.
+        scopes:
+          type: array
+          items: { type: string, enum: [role, project] }
+          minItems: 1
+          uniqueItems: true
+          default: [role, project]
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+    result:
+      structured_content:
+        type: object
+        required: [hits, notes]
+        properties:
+          hits:
+            type: array
+            items: { $ref: "#/definitions/Hit" }
+            description: |
+              With a query: best first (BM25), at most `limit`. Without a query: every entry of the role scope in
+              file order (at most `limit`, then `notes` says how many were left out); project scope is not listed
+              without a query.
+          notes:
+            type: array
+            items: { type: string }
+            description: |
+              Human-readable notes, for example "project memory not available: no .fogon/ in <dir>" or
+              "12 more entries not shown; raise limit".
+      text_content: The same hits rendered as markdown, one `## <title>` block per hit with its ref and source.
+
+  - name: memory_propose
+    description: |
+      Propose a change to your role's learned memory. Nothing changes until the human approves it. Propose general
+      lessons that help every agent of your role, not facts about one task (those belong in .fogon/).
+      Plain visible text only: title, body and reason are refused if they contain invisible or format characters
+      (Unicode Cf, Default_Ignorable_Code_Point, private use, noncharacters, planes 4-14; the full table is in the
+      spec, "Hidden characters are refused") and title and body are refused if they contain "<!--" or "-->".
+      These rules are not expressible in JSON Schema; they are part of this contract all the same (revision of
+      2026-12-06, CISO F1 and N1, before any release).
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [kind, reason, task]
+      properties:
+        kind: { type: string, enum: [add, replace, remove] }
+        title:
+          type: string
+          minLength: 3
+          maxLength: 120
+          description: Required for add and replace; one line, written as a rule.
+        body:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Required for add and replace; one to three short lines; no line may start with "#".
+        target:
+          $ref: "#/definitions/Ref"
+          description: Required for replace and remove; must be an existing entry of your role.
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Your reflection; why every agent of your role should know this.
+        task:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}/[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$"
+          description: "<project>/<issue key>, for example fogon/FOGO-58."
+    result:
+      structured_content:
+        type: object
+        required: [proposal]
+        properties:
+          proposal: { $ref: "#/definitions/ProposalSummary" }
+      text_content: "Proposal <id> recorded; waiting for the human's approval."
+
+  - name: memory_proposals
+    description: List the pending proposals of your role, so you do not propose the same lesson twice.
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties: {}
+    result:
+      structured_content:
+        type: object
+        required: [proposals]
+        properties:
+          proposals:
+            type: array
+            items: { $ref: "#/definitions/ProposalSummary" }
+            description: Oldest first; at most 20 (the pending limit per role).
+
+errors:
+  description: |
+    Invalid input (schema or the rules in the spec's "Error cases") is a tool result with `isError: true` and one
+    line of text saying which field and why; it is never a JSON-RPC protocol error, so the agent can read and fix it.
+    Unknown tool names and malformed JSON-RPC are protocol errors (`-32601`, `-32700`, `-32600`) as MCP specifies.
+    No error text contains file contents outside the memory being asked for, absolute paths of other users, or
+    environment values.
