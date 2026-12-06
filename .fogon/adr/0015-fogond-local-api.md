@@ -1,7 +1,8 @@
-# ADR 0015: The `fogond` local API — HTTP framework, event stream, authentication and first writes
+# ADR 0015: The `fogond` local API — HTTP framework, event stream, authentication, writes, GitHub and titles
 
 Status: proposed
-Date: 2026-12-06
+Date: 2026-12-06 (revision 2: Andrew's app concept adds screens, human writes including merge, GitHub reads and
+writes, and a resumable stream; Decisions 2 and 4 revised, Decisions 5 and 6 added)
 Issue: FOGO-85 (spec: `.fogon/specs/FOGO-85.md`, contract: `.fogon/contracts/fogond.yaml`)
 Deciders: the human (D39: a new framework and new production dependencies). The Architect recommends; the Chief of
 Staff presents the options.
@@ -20,8 +21,13 @@ an HTTP server with routing, JSON bodies and a streaming response, and a source 
 `tokio` (1.54.1), `hyper` (1.13.0, client side), `hyper-util`, `tower`, `http`, `futures-util` and `tokio-stream`
 are already in `Cargo.lock` through `reqwest` and `sqlx`.
 
-This ADR has four decisions. Decisions 1 and 2 add production dependencies (D39) and need the human. Decision 3
-applies D47 and records the details. Decision 4 is the v1 scope the issue asks the ADR to settle.
+The app concept (FOGO-85, 2026-12-06) makes the event stream the core of the API (the app animates from it), adds
+a board, a live view of each agent's actions, a brigade view, a per-issue "pass" with PRs, CI status and gate
+verdicts, and four human writes: memory approve/reject, send back, fire a ticket and merge.
+
+This ADR has six decisions. Decisions 1 and 2 add production dependencies (D39). Decision 3 applies D47 and records
+the details. Decision 4 is which human writes v1 has. Decision 5 is how Fogón reaches GitHub (an external service
+Fogón has not talked to directly before). Decision 6 changes what Fogón keeps from Multica (issue titles).
 
 The dependency trees below were resolved in a scratch copy of `develop` at `4a39e15` with `cargo add` (no build, no
 code of the candidates run), then `cargo tree -e normal` and `cargo deny check licenses` against the project's
@@ -92,6 +98,12 @@ app does not use it).
   app needs; built into `axum`. D47 says "HTTP/WebSocket": SSE is HTTP, so this stays inside D47.
 - Cons: one-way only; if the app ever needs to send messages on the same channel (a terminal, D30's `xterm.js`
   views), that feature adds a WebSocket endpoint.
+- Ordering, reconnection and a resume point, which the concept requires, come with SSE itself: every event has an
+  `id` (`<epoch>-<seq>`, `epoch` random per daemon start), one appender gives the order, and a client that reconnects
+  sends `Last-Event-ID`. The daemon keeps the last 1,024 events in memory and replays the ones after that id; when the
+  id is from another daemon start or too old, it sends `resync` and the client reloads. No event is persisted:
+  a restart costs one reload, and nothing about the stream needs a database. (The same resume design would have to
+  be built by hand on a WebSocket.)
 
 ### Option B: WebSocket
 
@@ -144,46 +156,120 @@ Option A.
 
 Option A. It is D47 written down; Option B is listed because the issue names it.
 
-## Decision 4: memory approve and reject in v1
+## Decision 4: human writes in v1
 
-### Option A (recommended): yes, approve and reject are in v1; `forget` is not
+The concept asks for memory approve/reject, send back, fire a ticket and merge; onboarding reuses `fogon login` and
+`fogon init project`, which also write.
 
-- `POST /v1/memory/proposals/{id}/approve` and `/reject` call the same `MemoryPort` (`fogon-markdown-memory`) as
-  `fogon memory approve` and `reject`, so every decision is the same single commit in the memory repo, with the same
-  message.
-- Pros: memory review is the human's most frequent chore and the first screen where the app saves a trip to the
-  terminal; the use cases already exist, so it is little code (about 150 lines).
-- Cons: the first write path; it needs the CSRF protections of Decision 3 to be right, which v1 needs anyway.
+### Option A (recommended): all six writes in v1, each its own sub-issue and CISO review, after the reads
 
-### Option B: read-only v1
+- Memory approve/reject (`MemoryPort`, one commit each, as `fogon memory`), send back (the human's comment with a
+  `fogon: verdict` header, then the workflow's return status), fire a ticket (a new issue in `todo`), merge (every
+  linked PR through the human's `gh`, never `--admin`, then `done`), connect the orchestrator (`fogon login`), bring a
+  project (`fogon init project`).
+- Shared rules: the human's local session token, the JSON content type (browser preflight), the state the human saw
+  (`expected_status`, PR head SHAs; `409 conflict` when it changed), an `Idempotency-Key` for creates, one write at a
+  time per target, and the human's own identities (Multica token, `gh` session).
+- Pros: the app does what the concept shows; every write reuses an existing use case or one upstream call; each
+  lands and is reviewed alone, after the read parts it depends on.
+- Cons: six write paths for the CISO; merge is the most sensitive (it ships code), mitigated by
+  `--match-head-commit` (merges only what the human saw) and by GitHub's own rules (no `--admin`: the `human-merges`
+  ruleset of D40 still applies).
 
-- The app shows proposals and diffs; the human copies the `fogon memory approve <id>` command.
-- Smaller v1 by about 150 lines; the app's memory screen feels unfinished.
+### Option B: memory approve/reject only in v1; the rest later
+
+- The app shows the pass and the board read-only; send back, merge and fire a ticket stay in Multica and GitHub.
+- About 800 fewer production lines and four fewer reviews; the app's main actions are missing in v1.
+
+### Option C: read-only v1
+
+- No write path at all; the app is a dashboard.
 
 ### Recommendation
 
-Option A, as the last part of the split, so the read-only parts can land and be used first.
+Option A, in the last stage of the split, so the reads land and are used first.
+
+## Decision 5: how `fogond` reaches GitHub (the pass: PRs, CI status, gate verdicts; merge)
+
+The gate verdicts (`.fogon/reviews/`) live in each project's home repo on GitHub, and CI status and merge are
+GitHub's. D48 requires an emulator for every external integration.
+
+### Option A (recommended): the human's `gh` CLI, through a new adapter crate `fogon-github`
+
+- `gh pr view --json state,headRefOid,reviewDecision,statusCheckRollup,...`, `gh api
+  repos/{o}/{r}/contents/{path}?ref=...`, `gh pr merge --merge --match-head-commit <sha>`, `gh auth status`. Run with
+  `tokio::process`, as `fogon-docker` runs `docker`.
+- New production dependencies: none (`tokio`'s `process` feature).
+- Pros: Fogón never reads, stores or sends a GitHub token: it stays in `gh`'s own store, and every action is the
+  human's own, with their GitHub permissions and rulesets. The `gh` stand-in in `fogon-agent-cli-emulator` already
+  exists (`pr view`, `pr list`); it needs `pr view --json` fields, `pr merge`, `api` contents and `auth status` (D48).
+- Cons: `gh` must be installed and signed in (onboarding checks it; without it the pass shows Multica's PR links
+  only); a process per call (bounded per collector cycle); parsing `gh`'s JSON ties Fogón to its field names.
+
+### Option B: GitHub REST API with `reqwest` and a token in the keychain
+
+- Pros: no external program; precise control of requests.
+- Cons: Fogón stores a second high-value secret (a GitHub token that can merge), needs a login flow for it, and a
+  GitHub HTTP emulator would have to be built from scratch.
+
+### Option C: a local clone of each home repo, read with `git`
+
+- Pros: verdict files without GitHub's API.
+- Cons: covers neither CI status nor merge; needs a fetch per refresh and a folder per project.
+
+### Recommendation
+
+Option A.
+
+## Decision 6: keep issue titles from Multica
+
+The board, the pass and activity show issues. `fogon-multica` today reads no title on purpose (its contract says
+titles are ignored), so the app could show only keys like `FOGO-85`.
+
+### Option A (recommended): read and keep titles, as untrusted text
+
+- `fogon-multica` reads `title` and `created_at` from `listIssues`; the state keeps them (one migration, nullable
+  columns). Every title is escaped (hidden and format characters as `<U+XXXX>`), cut to 200 characters, returned as
+  JSON text only.
+- Pros: a usable board; no new request (same list call).
+- Cons: Fogón stores agent- and human-written text it did not keep before; the CISO reviews it in C2.
+
+### Option B: keys only, with a link to Multica
+
+- Nothing new stored; the board is hard to read.
+
+### Recommendation
+
+Option A.
 
 ## Decision
 
-Pending the human's choice. The Architect recommends 1A, 2A, 3A and 4A.
+Pending the human's choice. The Architect recommends 1A, 2A, 3A, 4A, 5A and 6A.
 
 ## Consequences
 
-If 1A, 2A, 3A and 4A are accepted:
+If 1A to 6A are accepted:
 
 - `fogon-daemon` gets these direct production dependencies, exact versions and features:
   - `axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }` (new)
   - `tokio-stream = { version = "0.1.19", default-features = false, features = ["sync"] }` (already in the tree)
   - `getrandom = "0.4.3"` (already in the tree)
-  - `tokio` (workspace) with features `rt-multi-thread`, `net`, `sync`, `time`, `signal`, `macros`
+  - `tokio` (workspace) with features `rt-multi-thread`, `net`, `sync`, `time`, `signal`, `macros`, `process`
   - existing workspace crates: `serde`, `serde_json`, `thiserror`, `fogon-core` and the adapters it wires
-    (`fogon-yaml`, `fogon-multica`, `fogon-sqlite`, `fogon-keyring`, `fogon-markdown-memory`).
+    (`fogon-yaml`, `fogon-multica`, `fogon-sqlite`, `fogon-keyring`, `fogon-markdown-memory`,
+    `fogon-host-runtime`, and the new `fogon-github`).
   - The Developer adds them to `[workspace.dependencies]` with a comment naming this ADR, as the other entries do.
+- New adapter crate `fogon-github` (depends on `fogon-core` and `tokio` with `process`); no new external crate.
+- `multica.yaml` gains, each with the part that first uses it (minor bumps): `title` and `created_at` on
+  `IssueSummary`, run messages, linked PRs, add a comment, change a status, create an issue; the emulator gains the
+  same. The `gh` stand-in gains `pr view --json` fields, `pr merge`, `api` contents and `auth status`.
+- The human's writes go out with the human's identities; agents (another macOS user, D32) cannot reach them.
 - `deny.toml` needs `{ allow = ["BSD-3-Clause"], crate = "matchit" }` before the first part merges: an
   infrastructure sub-issue for DevOps.
 - `axum` is pinned; an upgrade to 0.9 is its own change with a CISO look at the middleware.
 - The event stream is one-way; terminals in the app (later) add a WebSocket endpoint and its own authentication
   design.
-- Server mode (binding beyond loopback, TLS, remote clients) needs a new ADR; nothing in v1 prepares it beyond the
-  allow-lists being configurable.
+- Server mode (binding beyond loopback, TLS, remote clients, the concept's "existing `fogond`" onboarding choice)
+  needs a new ADR; nothing in v1 prepares it beyond the allow-lists being configurable.
+- Chat with the Chief of Staff, live approval cards and editing the brigade are not decided here (spec, "Needs a
+  decision").

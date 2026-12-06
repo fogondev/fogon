@@ -1,12 +1,13 @@
-# Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md, ADR 0015).
+# Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 2, ADR 0015).
 #
 # Status: draft until ADR 0015 is accepted.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
-# an optional query parameter, a response field or an event type is minor (clients ignore unknown fields and event
-# types). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
+# an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
+# event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
 #
-# `x-fogon-untrusted: true` marks text that comes from Multica or from files agents write. Clients render it as text,
-# or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
+# `x-fogon-untrusted: true` marks text that comes from Multica, GitHub or files agents write. Clients render it as
+# text, or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
+# `x-fogon-part` names the sub-issue of the spec's split that implements each operation.
 openapi: 3.1.0
 info:
   title: fogond local API
@@ -14,7 +15,8 @@ info:
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
-    `localhost:<port>`) and, when it has an `Origin` header, an allowed origin. See the spec, "Request checks".
+    `localhost:<port>`) and, when it has an `Origin` header, an allowed origin. Every POST needs
+    `Content-Type: application/json` and at most 16 KiB of body. See the spec, "Request checks" and "Writes".
 servers:
   - url: http://127.0.0.1:{port}
     variables:
@@ -25,10 +27,15 @@ security:
   - bearer: []
 tags:
   - name: daemon
+  - name: setup
   - name: kitchen
-  - name: work
-  - name: stats
+  - name: service
+  - name: line
+  - name: activity
+  - name: brigade
+  - name: pass
   - name: memory
+  - name: writes
   - name: events
 
 paths:
@@ -36,20 +43,22 @@ paths:
     get:
       tags: [daemon]
       operationId: getHealth
-      summary: The daemon and its collector.
+      x-fogon-part: C1
+      summary: The daemon, the contract version it implements, and its collector. Answers in setup mode too.
       responses:
         "200":
           description: OK.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
 
   /v1/kitchen:
     get:
       tags: [kitchen]
       operationId: getKitchen
+      x-fogon-part: C1
       summary: The factory of `factory.yaml`, as loaded at start. Never the orchestrator token or its source.
       responses:
         "200":
@@ -57,13 +66,27 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Kitchen" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/kitchen/state:
+    get:
+      tags: [kitchen]
+      operationId: getKitchenState
+      x-fogon-part: C3
+      summary: The kitchen state for the mascot (sidebar, tray, notifications).
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KitchenState" }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/doctor:
     get:
       tags: [kitchen]
       operationId: runDoctor
+      x-fogon-part: C8
       summary: Runs the doctor checks against the orchestrator now (no host checks). One at a time.
       responses:
         "200":
@@ -71,51 +94,28 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DoctorReport" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        default: { $ref: "#/components/responses/Error" }
 
-  /v1/projects/{project}/issues:
+  /v1/setup/check:
     get:
-      tags: [work]
-      operationId: listProjectIssues
-      summary: The issues of a project as last collected, newest activity first, with up to 5 latest runs each.
-      parameters:
-        - name: project
-          in: path
-          required: true
-          description: The project's name in `factory.yaml`.
-          schema: { type: string, minLength: 1, maxLength: 64 }
+      tags: [setup]
+      operationId: getSetupCheck
+      x-fogon-part: C8
+      summary: Onboarding step 1 (stove check). Provider CLIs and `gh`, installed and signed in. Never a token.
       responses:
         "200":
-          description: OK. Empty before the first successful collection.
+          description: OK.
           content:
             application/json:
-              schema:
-                type: object
-                required: [project, collected_at, issues]
-                properties:
-                  project: { type: string }
-                  collected_at:
-                    description: End of the last successful collector cycle; null before the first.
-                    oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }]
-                  issues:
-                    type: array
-                    items: { $ref: "#/components/schemas/BoardIssue" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+              schema: { $ref: "#/components/schemas/SetupCheck" }
+        default: { $ref: "#/components/responses/Error" }
 
-  /v1/issues/{key}/runs:
+  /v1/setup/orchestrator:
     get:
-      tags: [work]
-      operationId: listIssueRuns
-      summary: Every stored run of an issue, newest first.
-      parameters:
-        - name: key
-          in: path
-          required: true
-          description: The issue key, such as `FOGO-85`.
-          schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
+      tags: [setup]
+      operationId: getSetupOrchestrator
+      x-fogon-part: C8
+      summary: The orchestrator in `factory.yaml` and whether a token is stored. Never the token.
       responses:
         "200":
           description: OK.
@@ -123,59 +123,382 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [issue, runs]
+                required: [url, workspace, token_stored]
                 properties:
-                  issue: { type: string }
-                  runs:
+                  url: { type: [string, "null"] }
+                  workspace: { type: [string, "null"] }
+                  token_stored: { type: boolean }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [setup, writes]
+      operationId: connectOrchestrator
+      x-fogon-part: W5
+      summary: The `fogon login` use case. The body is never logged and the token is never echoed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url, workspace, token]
+              properties:
+                url: { type: string, minLength: 1, maxLength: 2048 }
+                workspace: { type: string, minLength: 1, maxLength: 128 }
+                token: { type: string, minLength: 1, maxLength: 4096, writeOnly: true }
+      responses:
+        "200":
+          description: Checked with the orchestrator, stored in the keychain, written to `factory.yaml`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, workspace, orchestrator_version]
+                properties:
+                  url: { type: string }
+                  workspace: { type: string }
+                  orchestrator_version: { type: string, x-fogon-untrusted: true }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/setup/projects/inspect:
+    post:
+      tags: [setup]
+      operationId: inspectProjectFolder
+      x-fogon-part: C8
+      summary: Onboarding "bring a project". Read only; a POST because a path is not a resource.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PathBody" }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FolderInspection" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/setup/projects:
+    post:
+      tags: [setup, writes]
+      operationId: bringProject
+      x-fogon-part: W6
+      summary: "`fogon init project` on the folder, then adds the project to `factory.yaml`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path, name]
+              properties:
+                path: { type: string, minLength: 1, maxLength: 1024 }
+                name: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200":
+          description: Done. `created` lists the `.fogon/` parts that were missing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, created]
+                properties:
+                  name: { type: string }
+                  created: { type: array, items: { type: string } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/service:
+    get:
+      tags: [service]
+      operationId: getService
+      x-fogon-part: C2
+      summary: The board (screen 3) as last collected.
+      parameters:
+        - name: project
+          in: query
+          description: A project name of `factory.yaml`; all projects when absent.
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200":
+          description: OK. Empty lists before the first successful collection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Service" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/line:
+    get:
+      tags: [line]
+      operationId: getLine
+      x-fogon-part: C5
+      summary: One card per station with its last 3 action lines (screen 4).
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stations]
+                properties:
+                  stations: { type: array, items: { $ref: "#/components/schemas/LineCard" } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/line/{agent}/actions:
+    get:
+      tags: [line]
+      operationId: getStationActions
+      x-fogon-part: C5
+      summary: The full action log of a run of the station, and the files it touched. Summarized, never raw.
+      parameters:
+        - $ref: "#/components/parameters/Agent"
+        - name: run
+          in: query
+          description: A run id of this agent; default its current or latest run.
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent, run, issue, actions, files_touched]
+                properties:
+                  agent: { type: string }
+                  run: { type: [string, "null"] }
+                  issue: { type: [string, "null"], x-fogon-untrusted: true }
+                  actions: { type: array, items: { $ref: "#/components/schemas/ActionLine" } }
+                  files_touched:
                     type: array
-                    items: { $ref: "#/components/schemas/Run" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+                    items: { type: string, x-fogon-untrusted: true }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/activity:
+    get:
+      tags: [activity]
+      operationId: listActivity
+      x-fogon-part: C4
+      summary: Every stored run, newest first (screen 5).
+      parameters:
+        - { name: agent, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: issue, in: query, schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" } }
+        - name: status
+          in: query
+          schema: { type: string, enum: [waiting_on_you, running, failed, completed] }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, description: "Opaque, from `next_cursor`.", schema: { type: string, maxLength: 256 } }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs, next_cursor]
+                properties:
+                  runs: { type: array, items: { $ref: "#/components/schemas/ActivityRun" } }
+                  next_cursor: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/stats:
     get:
-      tags: [stats]
+      tags: [activity]
       operationId: getStats
+      x-fogon-part: C4
       summary: The `fogon.stats/v1` document for a period, from the state.
       parameters:
-        - name: since
-          in: query
-          description: Start, RFC 3339 (default now minus 7 days).
-          schema: { type: string, format: date-time }
-        - name: until
-          in: query
-          description: End, excluded, RFC 3339 (default now). Must be after `since`.
-          schema: { type: string, format: date-time }
+        - { name: since, in: query, description: Default now minus 7 days., schema: { type: string, format: date-time } }
+        - { name: until, in: query, description: Excluded; default now., schema: { type: string, format: date-time } }
       responses:
         "200":
           description: OK.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/StatsDocument" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/brigade:
+    get:
+      tags: [brigade]
+      operationId: listStations
+      x-fogon-part: C6
+      summary: The stations (screen 6), read-only.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stations]
+                properties:
+                  stations: { type: array, items: { $ref: "#/components/schemas/Station" } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/brigade/{agent}:
+    get:
+      tags: [brigade]
+      operationId: getStation
+      x-fogon-part: C6
+      parameters:
+        - $ref: "#/components/parameters/Agent"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StationDetail" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/issues/{key}/pass:
+    get:
+      tags: [pass]
+      operationId: getPass
+      x-fogon-part: C7
+      summary: The pass of one issue (screen 7) - linked PRs with CI, what each station checked, its memory proposals.
+      parameters:
+        - $ref: "#/components/parameters/IssueKey"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Pass" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/issues/{key}/send-back:
+    post:
+      tags: [pass, writes]
+      operationId: sendBack
+      x-fogon-part: W2
+      summary: >-
+        Posts the human's comment (`fogon: verdict`, `from: human`, `verdict: rejected`) and moves the issue to the
+        return status of its current workflow step.
+      parameters:
+        - $ref: "#/components/parameters/IssueKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_status, comment]
+              properties:
+                expected_status: { type: string, maxLength: 64 }
+                comment: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        "200":
+          description: Commented and moved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issue, from, to]
+                properties:
+                  issue: { type: string }
+                  from: { type: string }
+                  to: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/issues/{key}/merge:
+    post:
+      tags: [pass, writes]
+      operationId: mergeIssue
+      x-fogon-part: W4
+      summary: Merges every linked PR through the human's `gh` with `--match-head-commit`, never `--admin`; then `done`.
+      parameters:
+        - $ref: "#/components/parameters/IssueKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_status, prs]
+              properties:
+                expected_status: { type: string, maxLength: 64 }
+                prs:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [url, head_sha]
+                    properties:
+                      url: { type: string, maxLength: 512 }
+                      head_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+      responses:
+        "200":
+          description: Every PR is merged (or was already) and the issue is `done`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MergeResult" }
+        "207":
+          description: Some PR failed; earlier ones may be merged; the issue status did not change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MergeResult" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}/tickets:
+    post:
+      tags: [service, writes]
+      operationId: fireTicket
+      x-fogon-part: W3
+      summary: Creates an issue in the project with status `todo` (hands it to the Chief of Staff), authored by the human.
+      parameters:
+        - name: project
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 64 }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string, maxLength: 8000, default: "" }
+      responses:
+        "201":
+          description: Created (or the stored answer of a repeated `Idempotency-Key`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issue, status]
+                properties:
+                  issue: { type: string, description: The new issue key. }
+                  status: { type: string, const: todo }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/memory/proposals:
     get:
       tags: [memory]
       operationId: listProposals
+      x-fogon-part: W1
       summary: The pending proposals, oldest first, and the files that could not be read.
       parameters:
-        - name: role
-          in: query
-          description: Only this role's proposals.
-          schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" }
+        - { name: role, in: query, schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,63}$" } }
       responses:
         "200":
           description: OK.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Inbox" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/memory/proposals/{id}:
     parameters:
@@ -183,6 +506,7 @@ paths:
     get:
       tags: [memory]
       operationId: previewProposal
+      x-fogon-part: W1
       summary: One proposal and the change approving it would make to the role's `MEMORY.md`.
       responses:
         "200":
@@ -190,16 +514,15 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Preview" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/memory/proposals/{id}/approve:
     parameters:
       - $ref: "#/components/parameters/ProposalId"
     post:
-      tags: [memory]
+      tags: [memory, writes]
       operationId: approveProposal
+      x-fogon-part: W1
       summary: Apply the proposal to `MEMORY.md` and commit it, as `fogon memory approve`.
       requestBody:
         required: true
@@ -212,19 +535,15 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Decided" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Refused" }
-        "413": { $ref: "#/components/responses/PayloadTooLarge" }
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/memory/proposals/{id}/reject:
     parameters:
       - $ref: "#/components/parameters/ProposalId"
     post:
-      tags: [memory]
+      tags: [memory, writes]
       operationId: rejectProposal
+      x-fogon-part: W1
       summary: Delete the proposal and commit the decision with its reason, as `fogon memory reject`.
       requestBody:
         required: true
@@ -242,39 +561,58 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Decided" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "413": { $ref: "#/components/responses/PayloadTooLarge" }
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        default: { $ref: "#/components/responses/Error" }
 
   /v1/events:
     get:
       tags: [events]
       operationId: streamEvents
-      summary: Server-Sent Events of changes. Read with `fetch` (the `Authorization` header is required).
+      x-fogon-part: C3
+      summary: Server-Sent Events, ordered and resumable. Read with `fetch` (the `Authorization` header is required).
       description: |
-        Each event is `id: <n>`, `event: <type>`, `data: <one line of JSON>` (the `data` of `Event`). The first event
-        is `hello`. A `: keep-alive` comment comes at least every 15 seconds. `Last-Event-ID` is ignored: there is no
-        replay; after `hello` or `resync` the client refetches its lists.
+        Each event is `id: <epoch>-<seq>`, `event: <type>`, `data: <one line of JSON>` (the `data` of `Event`).
+        Without a resume point the first event is `hello`. With `Last-Event-ID` (or `last_event_id`) of this epoch
+        and within the last 1,024 events, the stream replays every later event in order, then continues live;
+        otherwise it starts with `resync`. A client more than 256 events behind gets `resync`. A
+        `: keep-alive` comment comes at least every 15 seconds.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          schema: { $ref: "#/components/schemas/EventId" }
+        - name: last_event_id
+          in: query
+          description: The same as the header, for clients that cannot set it.
+          schema: { $ref: "#/components/schemas/EventId" }
       responses:
         "200":
           description: The stream.
           content:
             text/event-stream:
               schema: { $ref: "#/components/schemas/Event" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        default: { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
-      description: The `token` of `~/.fogon/fogond.json`; 64 lowercase hex characters, new at every daemon start.
+      description: |
+        The `token` of `~/.fogon/fogond.json`: 64 lowercase hex characters, new at every daemon start. It is the
+        human's local session; every write requires it.
 
   parameters:
+    Agent:
+      name: agent
+      in: path
+      required: true
+      description: An agent name of `factory.yaml`.
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    IssueKey:
+      name: key
+      in: path
+      required: true
+      description: An issue key, such as `FOGO-85`.
+      schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
     ProposalId:
       name: id
       in: path
@@ -283,43 +621,21 @@ components:
       schema:
         type: string
         pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: A repeated key within 24 hours returns the stored answer instead of acting again.
+      schema: { type: string, pattern: "^[A-Za-z0-9-]{1,64}$" }
 
   responses:
-    BadRequest:
-      description: "`invalid_period`, `invalid_role` or `invalid_reason`."
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    Unauthorized:
-      description: "`unauthorized`: missing or wrong token. Has `WWW-Authenticate: Bearer`."
-      headers:
-        WWW-Authenticate:
-          schema: { type: string, const: Bearer }
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    Forbidden:
-      description: "`host_not_allowed` or `origin_not_allowed`."
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    NotFound:
-      description: "`not_found`: unknown, or not a valid project name, issue key or proposal id."
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    Refused:
-      description: "`refused`: the proposal breaks a rule or no longer applies; it stays pending."
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    PayloadTooLarge:
-      description: "`payload_too_large`: body over 4 KiB."
-      content:
-        application/json:
-          schema: { $ref: "#/components/schemas/Error" }
-    UnsupportedMediaType:
-      description: "`unsupported_media_type`: a POST without `Content-Type: application/json`."
+    Error:
+      description: |
+        Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
+        `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`;
+        401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`, `origin_not_allowed`;
+        404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`; 413 `payload_too_large`;
+        415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 500 `internal`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -330,6 +646,9 @@ components:
       format: date-time
       description: RFC 3339, UTC.
 
+    NullableTimestamp:
+      oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }]
+
     Error:
       type: object
       required: [error]
@@ -338,33 +657,37 @@ components:
           type: object
           required: [code, message]
           properties:
-            code:
-              type: string
-              enum: [unauthorized, host_not_allowed, origin_not_allowed, not_found, invalid_period, invalid_role,
-                     invalid_reason, refused, payload_too_large, unsupported_media_type, orchestrator_unavailable,
-                     internal]
+            code: { type: string, description: See `components.responses.Error`. }
             message:
               type: string
-              description: One line. Never a token, a keychain value or a file's content.
+              description: One line. Never a token, a keychain value, a file's content or tool output.
               x-fogon-untrusted: true
+            details: { type: object, description: "Code-specific; for `conflict`, the current state." }
 
     Health:
       type: object
-      required: [version, started_at, pid, collector]
+      required: [version, contract_version, started_at, pid, setup_mode, collector]
       properties:
         version: { type: string, description: The binary's version. }
+        contract_version: { type: string, description: The `info.version` of this contract it implements. }
         started_at: { $ref: "#/components/schemas/Timestamp" }
         pid: { type: integer }
+        setup_mode: { type: boolean, description: "No `factory.yaml`; only health, setup and events answer." }
         collector:
           type: object
           required: [poll_interval_seconds, last_success_at, last_error]
           properties:
-            poll_interval_seconds: { type: integer, minimum: 10, maximum: 600 }
-            last_success_at:
-              oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }]
-            last_error:
-              description: The last cycle's error, null when it succeeded.
-              oneOf: [{ type: string, x-fogon-untrusted: true }, { type: "null" }]
+            poll_interval_seconds: { type: integer, minimum: 5, maximum: 600 }
+            last_success_at: { $ref: "#/components/schemas/NullableTimestamp" }
+            last_error: { type: [string, "null"], x-fogon-untrusted: true }
+
+    Role:
+      type: string
+      enum: [chief-of-staff, architect, developer, devops, ciso, qa]
+
+    StationState:
+      type: string
+      enum: [cooking, listening, waiting_on_you, handed_off, idle]
 
     Kitchen:
       type: object
@@ -396,16 +719,7 @@ components:
               team: { type: array, items: { type: string } }
         agents:
           type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [name, display_name, role, provider, runtime]
-            properties:
-              name: { type: string }
-              display_name: { type: [string, "null"] }
-              role: { $ref: "#/components/schemas/Role" }
-              provider: { type: string }
-              runtime: { type: string }
+          items: { $ref: "#/components/schemas/Station" }
         runtimes:
           type: array
           items:
@@ -416,15 +730,27 @@ components:
               kind: { type: string }
               machine: { type: [string, "null"] }
 
-    Role:
-      type: string
-      enum: [chief-of-staff, architect, developer, devops, ciso]
+    KitchenState:
+      type: object
+      required: [agents_active, waiting_at_pass, task_blocked, stations]
+      properties:
+        agents_active: { type: integer, minimum: 0 }
+        waiting_at_pass: { type: boolean }
+        task_blocked: { type: boolean }
+        stations:
+          type: array
+          items:
+            type: object
+            required: [agent, state]
+            properties:
+              agent: { type: string }
+              state: { $ref: "#/components/schemas/StationState" }
 
     DoctorReport:
       type: object
       required: [healthy, checks, notes]
       properties:
-        healthy: { type: boolean, description: No check failed (skipped is not a failure). }
+        healthy: { type: boolean }
         checks:
           type: array
           items:
@@ -434,9 +760,58 @@ components:
               name: { type: string }
               status: { type: string, enum: [passed, failed, skipped] }
               detail: { type: string, x-fogon-untrusted: true }
-        notes:
+        notes: { type: array, items: { type: string } }
+
+    SetupCheck:
+      type: object
+      required: [providers, gh]
+      properties:
+        providers:
           type: array
-          items: { type: string }
+          items:
+            type: object
+            required: [name, installed, signed_in]
+            properties:
+              name: { type: string, enum: [claude, codex, gemini] }
+              installed: { type: boolean }
+              signed_in: { type: [boolean, "null"], description: Null when Fogón cannot tell (gemini in v1). }
+        gh:
+          type: object
+          required: [installed, signed_in]
+          properties:
+            installed: { type: boolean }
+            signed_in: { type: boolean }
+
+    PathBody:
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Absolute, canonical, under `$HOME`, no symlink at any level.
+
+    FolderInspection:
+      type: object
+      required: [path, git_root, fogon, home_repo, linked_repos, project, station_count]
+      properties:
+        path: { type: string }
+        git_root: { type: boolean }
+        fogon:
+          type: object
+          required: [present, adr, contracts, specs, scope]
+          properties:
+            present: { type: boolean }
+            adr: { type: boolean }
+            contracts: { type: boolean }
+            specs: { type: boolean }
+            scope: { type: boolean }
+        home_repo: { type: [string, "null"], description: The `origin` remote URL., x-fogon-untrusted: true }
+        linked_repos: { type: array, items: { type: string } }
+        project: { type: [string, "null"], description: "The factory project with this home repo, if any." }
+        station_count: { type: integer, minimum: 0 }
 
     Tokens:
       type: object
@@ -446,49 +821,122 @@ components:
         output: { type: integer, minimum: 0 }
         cache_read: { type: integer, minimum: 0 }
         cache_write: { type: integer, minimum: 0 }
-        total: { type: [integer, "null"], minimum: 0, description: Null when the sum overflows. }
+        total: { type: [integer, "null"], minimum: 0 }
+
+    IssueRef:
+      type: object
+      required: [key, title, project, status]
+      properties:
+        key: { type: string, x-fogon-untrusted: true }
+        title:
+          type: [string, "null"]
+          maxLength: 200
+          description: Escaped and cut; null until collected after the title migration.
+          x-fogon-untrusted: true
+        project: { type: string }
+        status: { type: string, x-fogon-untrusted: true }
 
     Run:
       type: object
       required: [id, agent, role, status, in_flight, created_at, started_at, completed_at, tokens]
       properties:
         id: { type: string, x-fogon-untrusted: true }
-        agent:
-          description: The agent's name in `factory.yaml`; null when the orchestrator agent is not mapped.
-          type: [string, "null"]
+        agent: { type: [string, "null"], description: The `factory.yaml` name; null when unmapped. }
         role:
           oneOf: [{ $ref: "#/components/schemas/Role" }, { type: "null" }]
         status: { type: string, x-fogon-untrusted: true }
-        in_flight: { type: boolean, description: "Not `completed`, `failed` or `cancelled`." }
+        in_flight: { type: boolean }
         created_at: { $ref: "#/components/schemas/Timestamp" }
-        started_at:
-          oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }]
-        completed_at:
-          oneOf: [{ $ref: "#/components/schemas/Timestamp" }, { type: "null" }]
+        started_at: { $ref: "#/components/schemas/NullableTimestamp" }
+        completed_at: { $ref: "#/components/schemas/NullableTimestamp" }
         tokens: { $ref: "#/components/schemas/Tokens" }
 
-    BoardIssue:
+    Service:
       type: object
-      required: [id, key, status, updated_at, last_activity_at, runs]
+      required: [collected_at, rail, burners, pass, today]
       properties:
-        id: { type: string, x-fogon-untrusted: true }
-        key: { type: string, x-fogon-untrusted: true }
-        status:
-          type: string
-          description: The workflow status key, such as `spec_ready`.
-          x-fogon-untrusted: true
-        updated_at: { $ref: "#/components/schemas/Timestamp" }
-        last_activity_at: { $ref: "#/components/schemas/Timestamp" }
-        runs:
+        collected_at: { $ref: "#/components/schemas/NullableTimestamp" }
+        rail:
           type: array
-          maxItems: 5
-          items: { $ref: "#/components/schemas/Run" }
+          items:
+            allOf:
+              - $ref: "#/components/schemas/IssueRef"
+              - type: object
+                required: [fired_at, repo]
+                properties:
+                  fired_at: { $ref: "#/components/schemas/NullableTimestamp" }
+                  repo: { type: [string, "null"] }
+        burners:
+          type: array
+          items:
+            type: object
+            required: [agent, role, state, issue, on_burner_seconds]
+            properties:
+              agent: { type: string }
+              role: { $ref: "#/components/schemas/Role" }
+              state: { $ref: "#/components/schemas/StationState" }
+              issue:
+                oneOf: [{ $ref: "#/components/schemas/IssueRef" }, { type: "null" }]
+              on_burner_seconds: { type: [integer, "null"], minimum: 0 }
+        pass:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/IssueRef"
+              - type: object
+                required: [pr_count, waiting_seconds]
+                properties:
+                  pr_count: { type: integer, minimum: 0 }
+                  waiting_seconds: { type: [integer, "null"], minimum: 0 }
+        today:
+          type: object
+          required: [served, sent_back, burned]
+          properties:
+            served: { type: integer, minimum: 0 }
+            sent_back: { type: integer, minimum: 0 }
+            burned: { type: integer, minimum: 0 }
+
+    ActionLine:
+      type: object
+      required: [seq, at, text, failed]
+      properties:
+        seq: { type: integer, minimum: 0, description: The run message's sequence number. }
+        at: { $ref: "#/components/schemas/NullableTimestamp" }
+        text:
+          type: string
+          maxLength: 120
+          description: Built from a fixed template and allow-listed fields (spec, "The action summarizer"); scrubbed.
+          x-fogon-untrusted: true
+        failed: { type: boolean }
+
+    LineCard:
+      type: object
+      required: [agent, role, state, issue, branch, last_actions]
+      properties:
+        agent: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        state: { $ref: "#/components/schemas/StationState" }
+        issue:
+          oneOf: [{ $ref: "#/components/schemas/IssueRef" }, { type: "null" }]
+        branch: { type: [string, "null"], description: "`fogon/<issue key>`." }
+        last_actions: { type: array, maxItems: 3, items: { $ref: "#/components/schemas/ActionLine" } }
+
+    ActivityRun:
+      allOf:
+        - $ref: "#/components/schemas/Run"
+        - type: object
+          required: [issue, description, activity_status, duration_seconds]
+          properties:
+            issue: { $ref: "#/components/schemas/IssueRef" }
+            description: { type: string, description: "`<role> on <issue key>`." }
+            activity_status: { type: string, enum: [waiting_on_you, running, failed, completed] }
+            duration_seconds: { type: [integer, "null"], minimum: 0 }
 
     StatsDocument:
       type: object
       description: |
         Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v1`); its fields are defined by that
-        command. Here `collection` describes the daemon's last collector cycle (`skipped: true` before the first).
+        command. `collection` describes the daemon's last collector cycle (`skipped: true` before the first).
       required: [schema, period, collection, total, by_role, by_model, by_issue, by_stage, human_wait,
                  unpriced_models, subscription_providers, incomplete_timelines]
       properties:
@@ -510,6 +958,106 @@ components:
         subscription_providers: { type: array, items: { type: string } }
         incomplete_timelines: { type: array, items: { type: string } }
 
+    Station:
+      type: object
+      required: [name, display_name, role, provider, runtime, tagline]
+      properties:
+        name: { type: string }
+        display_name: { type: [string, "null"] }
+        role: { $ref: "#/components/schemas/Role" }
+        provider: { type: string }
+        runtime: { type: string }
+        tagline: { type: [string, "null"], description: The `description` of the role's `ROLE.md`. }
+
+    StationDetail:
+      allOf:
+        - $ref: "#/components/schemas/Station"
+        - type: object
+          required: [personality, memory, recipe, permissions, skills, subagents, provider_config]
+          properties:
+            personality:
+              type: object
+              additionalProperties: false
+              required: [autonomy, verbosity, strictness]
+              properties:
+                autonomy: { type: string }
+                verbosity: { type: string }
+                strictness: { type: "null", description: Not in the factory model yet. }
+            memory:
+              type: array
+              items:
+                type: object
+                required: [ref, title, body, agent, task, date]
+                properties:
+                  ref: { type: string }
+                  title: { type: string, x-fogon-untrusted: true }
+                  body: { type: string, x-fogon-untrusted: true }
+                  agent: { type: [string, "null"], x-fogon-untrusted: true }
+                  task: { type: [string, "null"], x-fogon-untrusted: true }
+                  date: { type: [string, "null"], x-fogon-untrusted: true }
+            recipe: { type: string, description: The role's `ROLE.md` from the embedded pack. }
+            permissions:
+              type: array
+              items:
+                type: object
+                required: [rule, source]
+                properties:
+                  rule: { type: string }
+                  source: { type: string, enum: [role, stack_commands, factory] }
+            skills: { type: array, maxItems: 0, items: { type: string } }
+            subagents: { type: array, maxItems: 0, items: { type: string } }
+            provider_config:
+              type: object
+              description: The generated provider settings (Claude Code `settings.json`), without environment values.
+
+    PullRequest:
+      type: object
+      required: [url, number, repo, title, state, head_sha, review_decision, ci]
+      properties:
+        url: { type: string, x-fogon-untrusted: true }
+        number: { type: integer }
+        repo: { type: string, x-fogon-untrusted: true }
+        title: { type: [string, "null"], maxLength: 200, x-fogon-untrusted: true }
+        state: { type: string, enum: [open, merged, closed] }
+        head_sha: { type: [string, "null"], pattern: "^[0-9a-f]{40}$" }
+        review_decision: { type: [string, "null"], enum: [approved, changes_requested, review_required, null] }
+        ci: { type: string, enum: [passing, failing, pending, none] }
+
+    Pass:
+      type: object
+      required: [issue, github, prs, checks, memory]
+      properties:
+        issue: { $ref: "#/components/schemas/IssueRef" }
+        github: { type: string, enum: [available, unavailable] }
+        prs: { type: array, items: { $ref: "#/components/schemas/PullRequest" } }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [gate, verdict, pass, head]
+            properties:
+              gate: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$" }
+              verdict: { type: string, enum: [approved, rejected, unknown] }
+              pass: { type: [integer, "null"], minimum: 1 }
+              head: { type: [string, "null"], pattern: "^[0-9a-f]{7,40}$" }
+        memory: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
+
+    MergeResult:
+      type: object
+      required: [issue, status, prs]
+      properties:
+        issue: { type: string }
+        status: { type: string, description: The issue status after the request. }
+        prs:
+          type: array
+          items:
+            type: object
+            required: [url, result, message]
+            properties:
+              url: { type: string }
+              result: { type: string, enum: [merged, already_merged, failed, not_tried] }
+              message: { type: [string, "null"], description: "One line, never `gh` output.", x-fogon-untrusted: true }
+
     Proposal:
       type: object
       required: [id, role, kind, title, body, target, reason, agent, task, created_at]
@@ -517,9 +1065,9 @@ components:
         id: { type: string }
         role: { type: string }
         kind: { type: string, enum: [add, replace, remove] }
-        title: { type: [string, "null"], description: Null for a removal., x-fogon-untrusted: true }
-        body: { type: [string, "null"], description: Null for a removal., x-fogon-untrusted: true }
-        target: { type: [string, "null"], description: The entry replaced or removed., x-fogon-untrusted: true }
+        title: { type: [string, "null"], x-fogon-untrusted: true }
+        body: { type: [string, "null"], x-fogon-untrusted: true }
+        target: { type: [string, "null"], x-fogon-untrusted: true }
         reason: { type: string, x-fogon-untrusted: true }
         agent: { type: string, x-fogon-untrusted: true }
         task: { type: string, x-fogon-untrusted: true }
@@ -529,9 +1077,7 @@ components:
       type: object
       required: [pending, unreadable]
       properties:
-        pending:
-          type: array
-          items: { $ref: "#/components/schemas/Proposal" }
+        pending: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
         unreadable:
           type: array
           items:
@@ -546,66 +1092,93 @@ components:
       required: [proposal, path, diff, refusal]
       properties:
         proposal: { $ref: "#/components/schemas/Proposal" }
-        path: { type: string, description: The file it changes, relative to the memory repo. }
-        diff:
-          description: Unified diff of the file, as `fogon memory show`; null when approval would refuse.
-          type: [string, "null"]
-          x-fogon-untrusted: true
-        refusal:
-          description: Why approval would refuse; null when it would apply.
-          type: [string, "null"]
-          x-fogon-untrusted: true
+        path: { type: string }
+        diff: { type: [string, "null"], x-fogon-untrusted: true }
+        refusal: { type: [string, "null"], x-fogon-untrusted: true }
 
     Decided:
       type: object
       required: [role, kind, label, commit]
       properties:
-        role: { type: [string, "null"], description: Null for a malformed proposal that was rejected. }
+        role: { type: [string, "null"] }
         kind: { type: [string, "null"], enum: [add, replace, remove, null] }
         label: { type: string, x-fogon-untrusted: true }
-        commit: { type: string, description: Short id of the commit. }
+        commit: { type: string }
+
+    EventId:
+      type: string
+      pattern: "^[0-9a-f]{8}-[0-9]{1,19}$"
+      description: "`<epoch>-<seq>`: epoch random per daemon start, seq increasing from 1."
 
     Event:
-      description: One event. On the wire, `type` is the SSE `event:` field, `id` the `id:` field, and `data` the
-        `data:` line.
       type: object
+      description: On the wire, `type` is the SSE `event:` field, `id` the `id:` field, `data` the `data:` line.
       required: [id, type, data]
       properties:
-        id: { type: integer, minimum: 1, description: Increasing within one daemon process. }
+        id: { $ref: "#/components/schemas/EventId" }
         type:
           type: string
-          enum: [hello, issue.added, issue.status_changed, run.started, run.finished, memory.decided,
-                 collector.failed, collector.recovered, resync]
+          enum: [hello, resync, issue.added, issue.status_changed, run.started, run.finished, station.changed,
+                 station.action, kitchen.changed, pr.shipped, pass.changed, memory.decided, ticket.fired,
+                 issue.sent_back, collector.failed, collector.recovered]
         data:
           oneOf:
             - title: hello
               type: object
-              required: [started_at, last_event_id]
+              required: [epoch, last_event_id, started_at, contract_version]
               properties:
+                epoch: { type: string, pattern: "^[0-9a-f]{8}$" }
+                last_event_id: { type: [string, "null"] }
                 started_at: { $ref: "#/components/schemas/Timestamp" }
-                last_event_id: { type: integer, minimum: 0 }
+                contract_version: { type: string }
+            - title: resync / collector.recovered
+              type: object
+              additionalProperties: false
             - title: issue.added
               type: object
-              required: [project, issue, status]
+              required: [issue]
               properties:
-                project: { type: string }
-                issue: { type: string, x-fogon-untrusted: true }
-                status: { type: string, x-fogon-untrusted: true }
-            - title: issue.status_changed
+                issue: { $ref: "#/components/schemas/IssueRef" }
+            - title: issue.status_changed / issue.sent_back
               type: object
-              required: [project, issue, from, to]
+              required: [issue, from, to]
               properties:
-                project: { type: string }
-                issue: { type: string, x-fogon-untrusted: true }
+                issue: { $ref: "#/components/schemas/IssueRef" }
                 from: { type: string, x-fogon-untrusted: true }
                 to: { type: string, x-fogon-untrusted: true }
             - title: run.started / run.finished
               type: object
-              required: [project, issue, run]
+              required: [issue, run]
               properties:
-                project: { type: string }
-                issue: { type: string, x-fogon-untrusted: true }
+                issue: { $ref: "#/components/schemas/IssueRef" }
                 run: { $ref: "#/components/schemas/Run" }
+            - title: station.changed
+              type: object
+              required: [agent, from, to]
+              properties:
+                agent: { type: string }
+                from: { $ref: "#/components/schemas/StationState" }
+                to: { $ref: "#/components/schemas/StationState" }
+            - title: station.action
+              type: object
+              required: [agent, run, line]
+              properties:
+                agent: { type: string }
+                run: { type: string }
+                line: { $ref: "#/components/schemas/ActionLine" }
+            - title: kitchen.changed
+              allOf: [{ $ref: "#/components/schemas/KitchenState" }]
+            - title: pr.shipped
+              type: object
+              required: [issue, prs]
+              properties:
+                issue: { $ref: "#/components/schemas/IssueRef" }
+                prs: { type: array, items: { type: string } }
+            - title: pass.changed
+              type: object
+              required: [issue]
+              properties:
+                issue: { $ref: "#/components/schemas/IssueRef" }
             - title: memory.decided
               type: object
               required: [proposal, decision, decided]
@@ -613,11 +1186,13 @@ components:
                 proposal: { type: string }
                 decision: { type: string, enum: [approved, rejected] }
                 decided: { $ref: "#/components/schemas/Decided" }
+            - title: ticket.fired
+              type: object
+              required: [issue]
+              properties:
+                issue: { $ref: "#/components/schemas/IssueRef" }
             - title: collector.failed
               type: object
               required: [message]
               properties:
                 message: { type: string, x-fogon-untrusted: true }
-            - title: collector.recovered / resync
-              type: object
-              additionalProperties: false

@@ -1,333 +1,623 @@
 # FOGO-85: `fogond` local API v1 for the desktop app
 
-Revision 1 (2026-12-06). Depends on ADR 0015 (`Status: proposed`): this spec assumes its recommended options 1A, 2A,
-3A and 4A and is updated when the human decides. Contract: `.fogon/contracts/fogond.yaml` (OpenAPI 3.1, version
-`1.0.0`).
+Revision 2 (2026-12-06): rewritten for Andrew's app concept (screens 1 to 8, comment of 2026-12-06 22:34 on
+FOGO-85) and the scope note before it. Depends on ADR 0015 (`Status: proposed`); this spec assumes its
+recommendations (1A, 2A, 3A, 4A, 5A, 6A) and is updated when the human decides. Contract:
+`.fogon/contracts/fogond.yaml` (OpenAPI 3.1, `1.0.0`, draft).
 
 ## Problem
 
-The basic desktop app (Tauri 2 + React) is next in Phase 2 (D56). D26 and D47 require that its UI reads and changes
-everything through `fogond`'s API, never through Tauri commands and never by calling Multica itself. Today
-`fogond` only parses its arguments, and the CLI runs the `fogon-core` use cases in process (D41). The app's first
-screens need a small, read-mostly local API that exposes those same use cases, plus a stream of changes so the app
-does not poll.
+The desktop app (Tauri 2 + React) is next in Phase 2 (D56). D26 and D47 require that its UI reads and changes
+everything through `fogond`'s API, never through Tauri commands and never by calling Multica or GitHub itself.
+Today `fogond` only parses its arguments, and the CLI runs the `fogon-core` use cases in process (D41). The app
+animates from a stream of changes, so the stream is the core of the API.
 
 ## Scope
 
-v1 serves what the first app screens need:
+v1 = the screen-independent core + read models for screens 1 to 8 + the human writes, each write its own sub-issue
+with its own CISO review.
 
-1. **Kitchen:** the factory of `factory.yaml` (orchestrator URL and workspace, projects, agents, runtimes) and the
-   `doctor` checks.
-2. **Work:** the issues of a project as last collected from Multica (key, workflow status, times) with their latest
-   runs, and every run of one issue (agent, role, status, times, tokens).
-3. **Stats:** the `fogon stats --json` document (`fogon.stats/v1`) for a period.
-4. **Memory:** pending proposals, one proposal with the diff it would make, approve and reject (ADR 0015, 4A).
-5. **Live updates:** a Server-Sent Events stream: issues appearing, status changes, runs starting and finishing,
-   memory decisions, collector failures and recoveries.
-
-`fogond` runs as the human's user, on their machine, on `127.0.0.1`, with the security envelope of D47 (ADR 0015,
-3A).
+- **Core:** process, binding and authentication, error model, versioning, the ordered and resumable event stream,
+  the collector that feeds it, and the kitchen state (mascot).
+- **Read models:** setup checks (1), service board (3), the line (4), activity and stats (5), brigade (6, read-only),
+  the pass (7), kitchen state (8).
+- **Human writes:** memory approve and reject, send back, fire a ticket, merge; and, for onboarding, connect the
+  orchestrator and bring a project (they reuse `fogon login` and `fogon init project`).
 
 ## Non-goals (v1)
 
-- **Gate verdicts (`.fogon/reviews/`).** They live in each project's home repo on GitHub; `fogond` has no checkout
-  of it and no GitHub adapter. A later issue adds them (a local clone or the forge API, with its own design).
-- **Issue titles and comments.** `fogon-multica`'s usage adapter deliberately reads no titles or comments (only the
-  contract fields, see `crates/fogon-multica/src/usage.rs`). Showing titles changes what Fogón keeps from Multica and
-  needs its own CISO review; the app shows the issue key and links to Multica.
-- **Server mode:** binding beyond loopback, TLS, remote or mobile clients, serving the React app from `fogond`.
-- **Other writes:** `sync`, `adopt`, `forget`, `memory forget`, `login`, `init`. The CLI keeps them.
-- **`doctor --host`:** host checks need the agents' user; the daemon runs as the human. The report says they were
-  skipped, as the CLI does.
-- **Hot reload of `factory.yaml`:** a change needs a daemon restart.
-- **Running as a service** (launchd, systemd) and the CLI talking to the daemon (D41 stays as it is).
-- **Event replay:** the stream has no history; a client that reconnects refetches the lists.
+- **The three items under "Needs a decision"** at the end: chat with the Chief of Staff, live approval cards, editing
+  the brigade.
+- **A remote kitchen** (onboarding step 2, "an existing `fogond`, for example the Mac mini"). The app only ever needs
+  a URL and a token, but serving them beyond loopback is D26's server mode: TLS, pairing a device, binding beyond
+  `127.0.0.1`. It needs its own ADR. v1 onboarding offers "this computer" only.
+- **Personality "strictness" knob:** `factory.yaml` has `autonomy` and `verbosity` only; the API returns
+  `strictness: null` until the factory model gains it.
+- **Skills and subagents per station:** Fogón does not define them yet; the API returns empty lists.
+- **`doctor --host`** (needs the agents' user), hot reload of `factory.yaml`, running as a service, the CLI talking
+  to the daemon (D41 unchanged), `sync`, `adopt`, `forget`, `memory forget`.
+- **Persisting events or action lines across restarts.** After a daemon restart the app gets `resync` and refetches.
 
-## Design
+## Core design
 
-### Shape
+### Shape (D41, D42)
 
-- `fogon-daemon` stays a thin entry point (D42). It wires the same adapters the CLI wires (`fogon-yaml`,
-  `fogon-multica`, `fogon-sqlite`, `fogon-keyring`, `fogon-markdown-memory`) into the same `fogon-core` use cases. The
+- `fogon-daemon` stays a thin entry point. It wires the adapters the CLI wires (`fogon-yaml`, `fogon-multica`,
+  `fogon-sqlite`, `fogon-keyring`, `fogon-markdown-memory`, `fogon-host-runtime`) plus a new `fogon-github`. The
   wiring (locate and load `factory.yaml`, read the token, open the state) is repeated in the daemon: an entry point
-  cannot depend on another entry point (`scripts/check_architecture.py`, rule 3), and wiring holds no rules. Every
-  rule (what a status change is, what goes into a report, how a proposal is applied) lives in `fogon-core`.
-- New code in `fogon-core` (pure, unit-tested with fakes):
-  - `metrics::application::board`: the work view use case, reading a new `MetricsStore` method.
-  - `metrics::domain::changes`: `fn changes(before: &Board, after: &Board) -> Vec<WorkEvent>`, the diff that becomes
-    the event stream.
-  - `metrics::application::stats_document`: the `fogon.stats/v1` document as a `serde::Serialize` type, moved out of
-    `fogon-cli/src/stats.rs` so the CLI and the daemon print the same object from one definition (the CLI's
-    `--json` output does not change).
-- New in `fogon-sqlite`: the board reads, and a busy timeout so the CLI and the daemon can use the state at the same
-  time.
+  cannot depend on another (`scripts/check_architecture.py`, rule 3), and wiring holds no rules.
+- Every rule lives in `fogon-core`, as pure functions and use cases tested with fakes: the board, station states,
+  kitchen state, the change diff, the action summarizer and redaction, verdict parsing, send-back validation.
+- New adapter crate `fogon-github` (ADR 0015, 5A): runs the human's `gh` CLI (`tokio::process`), as `fogon-docker`
+  runs `docker`. It never reads or stores a GitHub token.
+- `fogon-multica` gains the reads and writes listed in "Orchestrator and GitHub operations"; every one is added to
+  `.fogon/contracts/multica.yaml` (to `1.3.0`) and to `fogon-multica-emulator` in the same part that first uses it
+  (D48).
 
 ### Process and options
 
 `fogond [--config PATH] [--state PATH] [--memory PATH] [--port N] [--poll-interval SECONDS] [--allow-origin ORIGIN]...`
 
-- `--config`, `--state`, `--memory`: same meaning and defaults as the CLI (`./factory.yaml`, else
-  `~/.fogon/factory.yaml`; `$FOGON_STATE_PATH`, else `~/.fogon/state.db`; `$FOGON_MEMORY_PATH`, else
-  `~/.fogon/memory`).
-- `--port`: default `0` (the OS picks a free port). `--poll-interval`: default `30`, accepted `10` to `600`.
-- `--allow-origin`: an exact origin (`scheme://host[:port]`, no path) added to the default allow-list; repeatable.
-- Start order: parse options → load and validate `factory.yaml` → read the Multica token (keychain or the variable
-  the file names) → open the state → bind → write the connection file → serve → start the collector.
-  Any failure before serving prints one `error:` line on stderr and exits 1 (2 for a usage error), and writes no
-  connection file.
-- Stop: on `SIGINT` or `SIGTERM`, stop accepting, end open event streams, delete the connection file, exit 0.
+- `--config`, `--state`, `--memory`: same meaning and defaults as the CLI.
+- `--port`: default `0` (the OS picks). `--poll-interval`: default `15`, accepted `5` to `600`.
+- `--allow-origin`: an exact origin (`scheme://host[:port]`, no path, not `null`, not `*`), repeatable.
+- Start order: options → `factory.yaml` → Multica token (keychain or the file's variable) → state → bind →
+  connection file → serve → collector. A failure before serving prints one `error:` line, exits 1 (2 for usage),
+  and writes no connection file. Without a `factory.yaml` the daemon still starts in **setup mode**: only `health`,
+  `setup/*` and `events` answer; every other route is `409 setup_required` (onboarding runs before any factory).
+- `SIGINT`/`SIGTERM`: stop accepting, end streams, delete the connection file, exit 0.
 
 ### Connection file
 
-`~/.fogon/fogond.json`, mode `0600`, one JSON object:
+`~/.fogon/fogond.json`, mode `0600`:
 `{"schema": "fogon.daemon/v1", "url": "http://127.0.0.1:<port>", "token": "<64 hex>", "pid": <n>, "started_at": "<RFC 3339>"}`.
 
-- Written only after the bind succeeds, by writing a temporary file with mode `0600` in the same directory and
-  renaming it over the old one (never readable by others, even for a moment).
-- Refused (exit 1) when `~/.fogon` is not a directory owned by the user, or is writable by group or others.
-- When the file already exists and a TCP connection to its `url` succeeds within 500 ms, `fogond` exits 1 with
+- Written after the bind, through a `0600` temporary file in the same directory renamed over the old one.
+- Refused (exit 1) when `~/.fogon` is not a directory owned by the user or is writable by group or others; created
+  with mode `0700` when missing.
+- If the file exists and a TCP connection to its `url` succeeds within 500 ms: exit 1,
   `error: fogond is already running at <url>`. Otherwise the stale file is replaced.
-- The token is new at every start: 32 bytes from `getrandom`, lowercase hex.
+- The token is new at every start: 32 bytes from `getrandom`, lowercase hex. This token is **the human's local
+  session**: every write requires it, and only the human's user can read the file. Agents run as another macOS user
+  (D32) and cannot read it.
 
 ### Request checks (every request, in this order)
 
-1. `Host` must be exactly `127.0.0.1:<port>` or `localhost:<port>` → else `403 host_not_allowed`.
-2. `Origin`, when present, must equal an allowed origin (defaults `tauri://localhost`, `http://tauri.localhost`,
-   `https://tauri.localhost`, plus `--allow-origin`) → else `403 origin_not_allowed`. The literal `null` origin is
-   never allowed.
-3. `OPTIONS` from an allowed origin is a CORS preflight: `204` with `Access-Control-Allow-Origin: <origin>`,
-   `Access-Control-Allow-Methods: GET, POST`, `Access-Control-Allow-Headers: authorization, content-type`,
-   `Access-Control-Max-Age: 600`, `Vary: Origin`. No token needed for a preflight.
-4. `Authorization: Bearer <token>`, compared in constant time → else `401 unauthorized` with
-   `WWW-Authenticate: Bearer`.
-5. `POST` must have `Content-Type: application/json` → else `415 unsupported_media_type`; body at most 4 KiB →
-   else `413 payload_too_large`.
+1. `Host` is exactly `127.0.0.1:<port>` or `localhost:<port>` → else `403 host_not_allowed`.
+2. `Origin`, when present, equals an allowed origin (`tauri://localhost`, `http://tauri.localhost`,
+   `https://tauri.localhost`, plus `--allow-origin`) → else `403 origin_not_allowed`.
+3. `OPTIONS` from an allowed origin is a CORS preflight: `204`, `Access-Control-Allow-Origin: <origin>`,
+   `Access-Control-Allow-Methods: GET, POST`, `Access-Control-Allow-Headers: authorization, content-type,
+   idempotency-key, last-event-id`, `Access-Control-Max-Age: 600`, `Vary: Origin`. No token needed.
+4. `Authorization: Bearer <token>`, constant-time compare → else `401 unauthorized`, `WWW-Authenticate: Bearer`.
+5. `POST`: `Content-Type: application/json` → else `415`; body at most 16 KiB → else `413`.
 
-Every response: `Content-Type: application/json` (or `text/event-stream`), `Cache-Control: no-store`,
-`X-Content-Type-Options: nosniff`, and, for an allowed `Origin`, `Access-Control-Allow-Origin: <origin>` and
-`Vary: Origin`. `Access-Control-Allow-Credentials` is never sent.
+Every response: `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and for an allowed `Origin`,
+`Access-Control-Allow-Origin: <origin>` + `Vary: Origin`. Never `Access-Control-Allow-Origin: *`, never
+`Access-Control-Allow-Credentials`.
 
-Errors are `{"error": {"code": "<snake_case>", "message": "<one line>"}}`. A message never contains a token, a
-keychain value, or a file's content.
+### Error model
 
-### Collector and events
+`{"error": {"code": "<snake_case>", "message": "<one line>", "details": {...}?}}`. Codes are in the contract and
+stable within `v1`. A message never contains a token, a keychain value, a file's content or tool output. Upstream
+failures map to `502 orchestrator_unavailable` / `502 github_unavailable` with a one-line reason.
 
-- A background task runs `collect_usage` (incremental, as `fogon stats` without `--full`) every poll interval, then
-  reads the board of every project of `factory.yaml` and computes `changes(previous, current)`.
-- The first successful cycle sets the baseline and emits nothing. Each later cycle emits one event per change.
-- A failed cycle keeps the previous board; the first failure of a streak emits `collector.failed` with the error's
-  one-line message, and the next success emits `collector.recovered`. The interval does not change on failure.
-- Events are broadcast to every open `/v1/events` stream (`tokio::sync::broadcast`, capacity 256). A stream that
-  falls behind gets one `resync` event and continues from the newest event; the client refetches its lists.
-- Event ids are a counter per daemon process, from 1. `Last-Event-ID` is ignored; a new stream starts with a
-  `hello` event carrying `started_at` and the newest id, so a client knows to refetch after a restart.
-- A comment line (`: keep-alive`) is sent every 15 seconds.
-- Event types and payloads are in the contract (`components.schemas.Event`): `hello`, `issue.added`,
-  `issue.status_changed`, `run.started`, `run.finished`, `memory.decided`, `collector.failed`,
-  `collector.recovered`, `resync`.
-- `run.started`: a run that is new to the board or whose `started_at` became set, and that is in flight.
-  `run.finished`: a run whose status became final (`completed`, `failed`, `cancelled`). A run that appears already
-  final emits only `run.finished`.
+### Versioning
 
-### Endpoints (v1; full schemas in the contract)
+The path prefix `/v1` and `info.version` (semver) of the contract. Adding an endpoint, an optional parameter, a
+response field, an event type or an error code is minor; clients ignore unknown fields and event types. Removing or
+renaming anything, or tightening a limit, is a new major version and needs an ADR. `GET /v1/health` reports the
+contract version the daemon implements.
 
-| Method and path | Use case | Notes |
-| --- | --- | --- |
-| `GET /v1/health` | none | version, `started_at`, collector state (last success, last error) |
-| `GET /v1/kitchen` | `factory::load` | orchestrator `url` and `workspace` (never the token or its source), projects, agents, runtimes |
-| `GET /v1/doctor` | `run_doctor` (no host target) | contacts Multica; one doctor at a time (a second request waits) |
-| `GET /v1/projects/{project}/issues` | `board` | issues of a project, newest activity first, with up to 5 latest runs each |
-| `GET /v1/issues/{key}/runs` | `board` | every stored run of the issue, newest first, with tokens |
-| `GET /v1/stats?since&until` | `usage_report` | `fogon.stats/v1`; RFC 3339 only; default the last 7 days; `collection` is the last collector cycle |
-| `GET /v1/memory/proposals?role` | `MemoryPort::inbox` | pending and unreadable proposals |
-| `GET /v1/memory/proposals/{id}` | `MemoryPort::preview` | the proposal, the file, a unified diff or why approval would refuse |
-| `POST /v1/memory/proposals/{id}/approve` | `MemoryPort::approve` | one commit, as the CLI |
-| `POST /v1/memory/proposals/{id}/reject` | `MemoryPort::reject` | body `{"reason": "..."}`, 1 to 500 characters |
-| `GET /v1/events` | collector | `text/event-stream` |
+### Writes: the shared rules
 
-Memory writes are serialized inside the daemon (one at a time). A concurrent `fogon memory` from the terminal is
-handled by the memory repo's own checks (a proposal already decided is "no pending proposal").
+Every human write:
 
-### Untrusted text
+- needs the bearer token (the human's local session) and the JSON content type (a browser page off the allow-list
+  cannot send one: preflight);
+- carries the state the human saw (`expected_status`, PR head SHAs), and fails with `409 conflict` when it changed;
+- with an `Idempotency-Key` header (1 to 64 `[A-Za-z0-9-]`), returns the stored result for a repeated key within 24
+  hours instead of acting twice (kept in memory);
+- is serialized per target (one write at a time per issue or per proposal);
+- emits its event after it succeeds;
+- acts with the human's own identities: Multica with the human's token (the comment or issue is authored by the
+  human), GitHub through the human's `gh` session, memory through the same `MemoryPort` as `fogon memory`.
 
-Everything that comes from Multica (ids, keys, statuses) or from files agents write (memory proposals and
-`MEMORY.md`) is untrusted. The daemon:
+### Event stream (the core)
 
-- returns it as JSON strings only (never HTML), with hidden and format characters shown as `<U+XXXX>` by the same
-  `escape_hidden` the CLI uses (CISO F1 on the memory CLI: the human sees what the models read);
-- marks those fields in the contract with `x-fogon-untrusted: true`. The app must render them as text, or as
-  markdown with raw HTML disabled and links not followed automatically. That rule is the desktop app's to test.
+`GET /v1/events`, Server-Sent Events, read by the app with `fetch` (the `Authorization` header).
 
-### Data model
+- **One ordered log.** Every event goes through one appender that assigns the id under a lock, so ids are strictly
+  increasing and the order is the order of the log. Producers: the collector, the write handlers, the line tracker.
+- **Ids.** `<epoch>-<seq>`: `epoch` is 8 random hex characters drawn at daemon start; `seq` starts at 1.
+- **Resume point.** The daemon keeps the last 1,024 events in a ring buffer. A client that reconnects with
+  `Last-Event-ID: <epoch>-<seq>` (header, or `?last_event_id=` for clients that cannot set it) receives every event
+  after `seq`, in order, then live events. If the epoch differs (daemon restarted) or `seq` is older than the buffer,
+  the stream starts with `resync` and then live events; the client refetches the read models.
+- **First event.** A stream without a resume point starts with `hello` (`epoch`, `last_event_id`, `started_at`,
+  `contract_version`); the client loads the read models, then applies events with a larger `seq`.
+- **Slow clients.** Each stream has a 256-event queue; when it overflows the daemon sends `resync` and continues
+  from the newest event. Memory per client is bounded.
+- **Keep-alive:** a `: keep-alive` comment every 15 seconds.
+- **Event types** (payloads in the contract): `hello`, `resync`, `issue.added`, `issue.status_changed`,
+  `run.started`, `run.finished`, `station.changed`, `station.action`, `kitchen.changed`, `pr.shipped`,
+  `pass.changed`, `memory.decided`, `ticket.fired`, `issue.sent_back`, `collector.failed`, `collector.recovered`.
 
-No new tables. `fogon-sqlite` adds:
+### Collector
 
-- `MetricsStore::board(scope, project_remote_id, runs_per_issue) -> Vec<BoardIssue>` and
-  `MetricsStore::issue_runs(scope, issue_key) -> Option<Vec<StoredRun>>`, reading `metric_issues`, `metric_runs` and
-  `metric_usage`;
-- a busy timeout of 5 seconds on its connections.
+A background task, every poll interval:
 
-`BoardIssue { id, key, status, updated_at, last_activity_at, runs: Vec<StoredRun> }`. An agent's name comes from
-the state's agent mapping (Multica agent id → `factory.yaml` agent name); `null` when unknown.
+1. `collect_usage` (incremental, as `fogon stats` without `--full`) for every project of `factory.yaml`.
+2. Builds the board from the state; for every issue in `ready_for_human`, refreshes its linked PRs from Multica.
+3. For every in-flight run, fetches the run messages after the last sequence seen and summarizes them (the line).
+4. Diffs the previous and the new models in `fogon-core` and appends one event per change.
 
-### Inputs, trust boundaries and secrets (for the threat model)
+The first successful cycle is the baseline and emits nothing. A failed cycle keeps the last models; the first
+failure of a streak emits `collector.failed` (one line), the next success `collector.recovered`. Upstream calls
+per cycle are bounded: at most 20 in-flight runs and 20 `ready_for_human` issues (the rest wait for the next cycle,
+oldest first) so a busy workspace cannot flood Multica.
 
-- **Inputs:** HTTP requests on loopback (headers, path segments `{project}`, `{key}`, `{id}`, query `since`,
-  `until`, `role`, JSON body `reason`); `factory.yaml`; the state database; the memory repo files; Multica responses
-  (through `fogon-multica`, unchanged).
-- **Boundaries:** (1) other local users and processes vs. the human's daemon: the `0600` connection file and the
-  token; (2) web pages in any browser on the machine vs. the daemon: `Host`, `Origin`, CORS and the JSON content type
-  on writes; (3) the app's webview vs. untrusted text: escaping in the daemon and text rendering in the app;
-  (4) Multica vs. Fogón: unchanged from `fogon-multica`.
-- **Secrets:** the API token (held in memory and in the `0600` file only; never logged, never in any response);
-  the Multica token (read once at start, held only by `fogon-multica`, never in a response, log or error).
-- **Path segments** are parsed into their domain types (`Name`, `IssueKey`, `ProposalId`, `RoleId`) before any
-  lookup; a value that does not parse is `404 not_found`, never a file path.
-- **Residual risk:** a stale connection file after a crash names a port another local user could then bind; the app
-  would send the old token to that process. The old token is worthless (a new daemon has a new token), but the
-  impostor could show the app false data. Accepted for v1; the app shows the daemon's `started_at` and `pid`.
+### Kitchen state (screen 8, the mascot)
+
+`GET /v1/kitchen/state` and the `kitchen.changed` event (emitted when any value changes):
+
+- `agents_active`: number of stations whose state is `cooking`.
+- `waiting_at_pass`: some issue is in `ready_for_human`.
+- `task_blocked`: some issue is in `blocked`.
+- `stations`: `[{agent, state}]` for every agent of `factory.yaml`.
+- `pr.shipped` is a separate event (a trigger, not a state): emitted once per issue when it moves to `done` with at
+  least one linked PR, or when the app's merge action succeeds (deduplicated per issue).
+
+**Station state** (rule in `fogon-core`, first match wins):
+
+1. `cooking`: the agent has a run with status `running`.
+2. `listening`: the agent has an in-flight run that is not running yet (`queued`, `dispatched`, or any other
+   non-final status).
+3. `waiting_on_you`: the issue of the agent's latest run is now in `ready_for_human` or `blocked`.
+4. `handed_off`: the agent's latest run finished less than 10 minutes ago.
+5. `idle`: otherwise.
+
+## Read models (screens)
+
+### 1. Welcome and onboarding
+
+- `GET /v1/setup/check`: `fogond` up (implicit), and for each provider CLI whether it is installed and signed in:
+  `claude` and `codex` through `fogon-host-runtime`'s `CliProbe`, the probe `fogon init` uses (it never runs the
+  CLIs); `gemini` as installed (found in `PATH`) with `signed_in: null` until the probe learns its login; `gh`
+  installed and signed in (`gh auth status` exit code only, nothing of its output). Never a token.
+- `GET /v1/setup/orchestrator`: the orchestrator URL and workspace from `factory.yaml` (or `null`), and whether a
+  token is stored in the keychain (boolean). Never the token.
+- `POST /v1/setup/projects/inspect` `{"path": "<absolute>"}` (a POST because a path is not a resource): whether the
+  folder exists, is the root of a git work tree, has `.fogon/` (and which of `adr/`, `contracts/`, `specs/`,
+  `scope.md`), its `origin` remote URL (the home repo), linked repos (the project's other repos in `factory.yaml`,
+  when it is already a project), and the station count (agents on that project's team, else 0). The path must be
+  absolute, canonical, under `$HOME`, not a symlink at any level; it reads only directory entries and
+  `.git/config`, never file contents.
+
+### 3. Service (board)
+
+`GET /v1/service?project=<name>` (all projects when absent):
+
+- `rail`: issues in `todo`, oldest `created_at` first, with `key`, `title`, `fired_at` (= `created_at`), `project`,
+  `repo` (the project's home repo URL).
+- `burners`: one per agent (station): its state, its current issue (the issue of its in-flight run, else of its
+  latest run), that issue's status, and `on_burner_seconds` (since the current run's `started_at`, else `null`).
+- `pass`: issues in `ready_for_human`, oldest first: `key`, `title`, `pr_count` (linked PRs as last fetched),
+  `waiting_seconds` (since the status change into `ready_for_human`).
+- `today`: for the local day of the daemon's machine: `served` (status changes into `done`), `sent_back` (status
+  changes from a gate back to an earlier step, the D19 rejection rule `fogon stats` uses), `burned` (issues in
+  `blocked` now).
+
+### 4. The line
+
+- `GET /v1/line`: one card per station: state, current issue, branch (`fogon/<issue-key>`, the brigade's branch
+  rule; `null` without an issue), and the last 3 action lines.
+- `GET /v1/line/{agent}/actions?run=<id>`: the full action log of a run (default: the current or latest run of the
+  agent) and the files it touched. Built on demand from Multica's run messages through the same summarizer; not
+  stored.
+- `station.action` events carry each new line as the collector sees it.
+
+**The action summarizer and its redaction rule** (`fogon-core`, pure). The daemon never forwards tool input or
+output. It builds each line from a fixed template and a few allow-listed fields:
+
+| Message | Line |
+| --- | --- |
+| Tool `Read`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit` with a `file_path` | `Read <path>` / `Edited <path>` / `Wrote <path>` |
+| Tool `Grep`, `Glob` | `Searched the code` |
+| Tool `Bash` | `Ran <program>` when the first word is in the allow-list (`cargo`, `git`, `gh`, `multica`, `make`, `npm`, `pnpm`, `node`, `python3`, `ls`, `cat`, `grep`, `find`, `rustc`, `fogon`), else `Ran a command` |
+| Tool `Task` / `Agent` | `Started a helper` |
+| Any MCP tool `mcp__<server>__<tool>` | `Used <server> <tool>` when both match `[a-z0-9_-]{1,32}`, else `Used a tool` |
+| Any other tool | `Used <tool>` when it matches `[A-Za-z]{1,32}`, else `Used a tool` |
+| Assistant text, tool results, errors, thinking | no line (a failed tool gives `… (failed)` on its line) |
+
+- **Paths.** Shown relative to the run's work directory, only when they match `[A-Za-z0-9._/-]{1,160}`, contain no
+  `..` segment, and no segment is on the deny-list: `.env*`, `*.pem`, `*.key`, `id_*`, `.ssh`, `.gnupg`, `.aws`,
+  `.netrc`, `.npmrc`, `.pypirc`, `credentials*`, `secrets*`, `*.p12`, `fogond.json`, `.claude`, `keychain*`. Any
+  other path becomes `a file`. "Files touched" lists only paths that passed this rule, from `Edit`/`Write`-type tools.
+- **Defense in depth.** Every finished line goes through `scrub`: any substring that starts with a known secret
+  prefix (`ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`, `sk-`, `sk-ant-`, `xox`, `AKIA`, `-----BEGIN`, `mul_`,
+  `eyJ`) or is a run of 24 or more characters of `[A-Za-z0-9+/_=-]` is replaced by `[redacted]`; then hidden and
+  format characters become `<U+XXXX>` (`escape_hidden`); then the line is cut to 120 characters.
+- Lines are produced in the order of the run messages' sequence numbers.
+- The adapter deserializes only `seq`, `type`, `tool` and the tool input's `file_path`/`path`/`command` (first 256
+  bytes) and `is_error`; it never keeps, logs or returns any other field.
+
+### 5. Activity and stats
+
+- `GET /v1/activity?agent=&issue=&status=&since=&until=&cursor=&limit=`: every stored run, newest first, with time,
+  station (agent and role), issue, `description` (`<role> on <issue key>`: Multica runs carry no description Fogón
+  reads), status (`waiting_on_you` when the run is final and its issue is in `ready_for_human` or `blocked`,
+  `running` when in flight, else `failed` or `completed`), duration and tokens. `status` filters on those four
+  values; `limit` 1 to 200 (default 50); `cursor` is opaque.
+- `GET /v1/stats?since=&until=`: the `fogon.stats/v1` document (`fogon stats --json`), RFC 3339 only, default the
+  last 7 days; `collection` is the last collector cycle. The document type moves from `fogon-cli/src/stats.rs` into
+  `fogon-core` (`serde::Serialize`) so CLI and daemon print one definition; the CLI's output is unchanged.
+
+### 6. Brigade (read-only)
+
+- `GET /v1/brigade`: stations: name, display name, role, provider, runtime, and `tagline` (the `description` of the
+  role's `ROLE.md` front matter in the embedded brigade pack).
+- `GET /v1/brigade/{agent}`: the station plus
+  - `personality`: `autonomy`, `verbosity` (from `factory.yaml`), `strictness: null`; never the free-text
+    `personality` (untrusted prompt content stays out of v1);
+  - `memory`: the role's entries from `MemoryPort::recall` (title, body, `source` agent, task, date);
+  - `recipe`: the role's `ROLE.md` from the embedded pack;
+  - `permissions`: the generated policy rules for that role with their source (`role`, `stack_commands`,
+    `factory`), as `fogon permissions install` computes them — computed, never read from the agents' home;
+  - `skills: []`, `subagents: []`;
+  - `provider_config`: the generated provider settings (Claude Code `settings.json` content) as computed by the same
+    use case, with any environment value removed.
+
+### 7. The pass (per issue)
+
+`GET /v1/issues/{key}/pass`:
+
+- `prs`: every PR linked to the issue in Multica: URL, number, repo, title, state (`open`, `merged`, `closed`),
+  `head_sha`, review decision, and CI status (`passing`, `failing`, `pending`, `none`) from `gh pr view --json`.
+- `checks`: "what each station checked": one entry per `.fogon/reviews/<KEY>-<gate>.md` found on the issue's branch
+  (`fogon/<KEY>`) of the project's home repo, else on its default branch: `gate` (the file suffix: `design`,
+  `integration`, `security`, `qa`, ...), `verdict` (`approved`, `rejected`, or `unknown`), `pass` number, `head`
+  (short SHA) — parsed only from the newest heading matching `## Pass <n>: head \`<sha>\`: **<verdict>**`. The file
+  body is not returned in v1.
+- `memory`: pending memory proposals whose `task` is this issue (`<project>/<KEY>`).
+- `pass.changed` is emitted when the PR states or CI statuses of an issue in `ready_for_human` change.
+
+### Issue titles (ADR 0015, 6A)
+
+The service, pass and activity views show the issue title. `fogon-multica` starts reading `title` and `created_at`
+from `listIssues`; C2 adds both to `IssueSummary` in `multica.yaml` (minor bump; the description that says titles
+are ignored changes) and to the emulator, and the state keeps them in `metric_issues` (new nullable columns,
+filled on the next fetch of each issue). A title is untrusted text: hidden and format characters escaped, cut to
+200 characters, never interpreted.
+
+## Human writes
+
+Each is its own sub-issue and its own CISO review.
+
+| Write | Endpoint | Does | Event |
+| --- | --- | --- | --- |
+| Memory approve | `POST /v1/memory/proposals/{id}/approve` | `MemoryPort::approve`: one commit, as `fogon memory approve` | `memory.decided` |
+| Memory reject | `POST /v1/memory/proposals/{id}/reject` `{reason}` | `MemoryPort::reject`: one commit with the reason | `memory.decided` |
+| Send back | `POST /v1/issues/{key}/send-back` `{expected_status, comment}` | posts the human's comment with a `fogon: verdict` header (`from: human`, `verdict: rejected`), then moves the issue to the "needs changes" status of its current step in the project's workflow; refuses when the step has none | `issue.sent_back` |
+| Fire a ticket | `POST /v1/projects/{project}/tickets` `{title, description}` + `Idempotency-Key` | creates an issue in the project with status `todo` (which hands it to the Chief of Staff), authored by the human | `ticket.fired` |
+| Merge | `POST /v1/issues/{key}/merge` `{expected_status, prs: [{url, head_sha}]}` | for every linked PR, in order: `gh pr merge <url> --merge --match-head-commit <sha>` (never `--admin`; GitHub's rules decide); stops at the first failure and reports each PR; when all merged, moves the issue to `done` | `pr.shipped`, `issue.status_changed` |
+| Connect the orchestrator | `POST /v1/setup/orchestrator` `{url, workspace, token}` | the `fogon login` use case: checks the token with Multica, stores it in the keychain, writes the `orchestrator` section through `fogon init`'s writer | `kitchen.changed` |
+| Bring a project | `POST /v1/setup/projects` `{path, name}` | `fogon init project` on the folder (creates only what is missing), then adds the project to `factory.yaml` through `fogon init`'s writer | `kitchen.changed` |
+
+Write details:
+
+- Memory: the proposal `id` parses as a UUID v7 before any path is built; reason 1 to 500 characters.
+- Send back: `comment` 1 to 4,000 characters; `expected_status` must equal the current status (`409 conflict`);
+  the target status comes from the workflow template, never from the request.
+- Fire a ticket: `title` 1 to 200, `description` 0 to 8,000 characters; repeated `Idempotency-Key` → same answer.
+- Merge: `prs` must equal the linked PRs (same URLs, same head SHAs) → else `409 conflict`; a PR already merged is
+  reported `already_merged` and counts as merged. `gh` errors are reported per PR in one line, without its output.
+- Connect: `token` 1 to 4,096 characters; the request body is never logged; the response never echoes it; a
+  refused token is `400 invalid_token` with Multica's status code only.
+- Bring a project: same path rules as inspect; `name` must be a valid factory `Name`; refuses a name already used.
+
+## Orchestrator and GitHub operations (D48: emulator coverage)
+
+| Operation | Used by | In `multica.yaml` 1.2.1 | In the emulator |
+| --- | --- | --- | --- |
+| `listIssues`, `listIssueRuns`, `getIssueTimeline`, `listAgents`, `listProjects`, `listRuntimes` | collector, board, activity | yes | yes |
+| `listIssues` `title`, `created_at` fields | titles, rail | **missing** from `IssueSummary` (the contract says titles are ignored) | **missing** from the issue records |
+| List a run's messages (what `multica issue run-messages` reads) | the line | **missing** | **missing** |
+| List an issue's linked PRs (`multica issue pull-requests`) | pass, merge | **missing** | **missing** |
+| Add a comment (`multica issue comment add`) | send back | **missing** | **missing** |
+| Change an issue's status | send back, merge | **missing** | **missing** |
+| Create an issue | fire a ticket | **missing** | **missing** |
+| The project's workflow (statuses and return statuses) | send back | `listWorkflows` yes | yes |
+
+`gh` operations, all run as the human through `fogon-github`; the stand-in in `fogon-agent-cli-emulator` has `pr
+view` and `pr list`, and needs **`pr view --json` with `statusCheckRollup`, `reviewDecision`, `headRefOid`,
+`state`**, **`pr merge --match-head-commit`**, **`api repos/{o}/{r}/contents/{path}?ref=`** and **`auth status`**.
+
+The exact REST paths of the five missing Multica operations are not in Fogón's contract or docs. The first part that
+uses each one confirms the path and payload against the Multica server version in use (as Phase 0 did), adds it to
+`multica.yaml` (minor version bump) and to the emulator, in the same PR.
+
+## Data model
+
+- `metric_issues`: new nullable `title` and `created_at` columns (one migration).
+- New `MetricsStore` reads: the board (issues of a project with their latest runs), runs with filters and a cursor,
+  and status changes since a time (today's service). A busy timeout of 5 seconds on the state's connections, so the
+  CLI and the daemon can use it together.
+- In daemon memory only: the event ring buffer, the last action lines per station (50), linked PRs of
+  `ready_for_human` issues, idempotency results (24 h), the last run-message sequence per run.
+
+## Inputs, trust boundaries and secrets (for the threat model)
+
+- **Inputs:** loopback HTTP (headers, path segments, query, JSON bodies: reason, comment, title, description, path,
+  name, URL, token); `factory.yaml`; the state; the memory repo; Multica responses (now including titles and run
+  messages); `gh` output (JSON of PRs, review file contents).
+- **Boundaries:** (1) other local users and processes vs. the daemon: the `0600` connection file and token;
+  (2) browser pages vs. the daemon: `Host`, `Origin`, CORS, JSON content type; (3) agent-written text vs. the
+  human's screen: escaping, the summarizer's allow-lists and scrub, titles cut and escaped; (4) Multica and GitHub
+  vs. Fogón: parse only listed fields; (5) the human's writes vs. the brigade's work: expected state, idempotency,
+  no `--admin` merge.
+- **Secrets:** the API token (memory and the `0600` file only); the Multica token (keychain, held by
+  `fogon-multica`; received once by `POST /v1/setup/orchestrator` and never logged or echoed); the human's GitHub
+  session (stays inside `gh`; Fogón never reads it); secrets agents may have read (never forwarded: only summarized
+  lines).
+- **Residual risk:** a stale connection file after a crash names a port another local user could bind; the app
+  would send an old, already worthless token and could be shown false data. Accepted for v1; the app shows `pid`
+  and `started_at`.
 
 ## Acceptance criteria
 
-Every AC is checked by a test through the crate's public interface or by running the binary (`crates/fogon-daemon/
-tests/`, against `fogon-multica-emulator` and temporary directories).
+Each AC is checked by a test through the crate's public interface (`fogon-core` with fakes, adapters with contract
+tests) or by running `fogond` (`crates/fogon-daemon/tests/`) against `fogon-multica-emulator`, the `gh` stand-in
+and temporary directories.
 
-**Part 1 — server, security envelope, health, kitchen**
+**C1 — server and security envelope**
 
-- AC1. `fogond` with a valid `factory.yaml` listens on `127.0.0.1` only and writes `~/.fogon/fogond.json` with mode
-  `0600`, `schema` `fogon.daemon/v1`, its `url`, a 64-character lowercase hex `token`, its `pid` and `started_at`.
-- AC2. Two starts give two different tokens; the file of the first start no longer works for the second.
-- AC3. With `~/.fogon` writable by group or others, or not owned by the user, `fogond` exits 1 and writes no file.
-- AC4. With a connection file whose `url` accepts TCP connections, a second `fogond` exits 1 with
-  `error: fogond is already running at <url>`; with a file whose `url` refuses connections, it starts and replaces it.
-- AC5. With an invalid `factory.yaml` or no Multica token, it exits 1 (2 for a usage error) with one `error:` line
-  and writes no file. Invalid `--poll-interval` (9, 601, `x`) or `--allow-origin` (with a path, `null`, `*`) is a
-  usage error (exit 2).
-- AC6. On `SIGTERM` it exits 0 and the connection file is gone.
-- AC7. Without `Authorization`, with a wrong token, or with a token of a different length, every endpoint answers
-  `401 unauthorized` with `WWW-Authenticate: Bearer`.
-- AC8. `Host: evil.example:<port>` or `Host: 127.0.0.1:<other port>` answers `403 host_not_allowed`, even with a
-  valid token.
-- AC9. `Origin: https://evil.example` or `Origin: null` answers `403 origin_not_allowed`, even with a valid token;
-  `Origin: tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost` and an `--allow-origin` value are
-  accepted and echoed in `Access-Control-Allow-Origin` with `Vary: Origin`; a request without `Origin` and a valid
-  token is accepted and has no `Access-Control-Allow-Origin`.
-- AC10. A preflight `OPTIONS` from an allowed origin answers 204 with the headers of "Request checks"; from any other
-  origin, 403. No response ever has `Access-Control-Allow-Origin: *` or `Access-Control-Allow-Credentials`.
-- AC11. Every response has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; every error body matches
-  the contract's `Error` schema.
-- AC12. `GET /v1/health` answers the version of the binary, `started_at`, and a `collector` object.
-- AC13. `GET /v1/kitchen` answers the orchestrator `url` and `workspace`, every project (name, repos with `home`,
-  team), every agent (name, display name, role, provider, runtime), every runtime (name, kind, machine), in file
-  order. It has no `personality` field.
-- AC14. With a known Multica token (seeded in the test keychain and, separately, in the environment variable the file
-  names), no response body of any endpoint and no line on stdout or stderr contains it, and no response body
-  contains the API token.
+- AC1. `fogond` listens on `127.0.0.1` only and writes `~/.fogon/fogond.json` (mode `0600`, `fogon.daemon/v1`, `url`,
+  64 lowercase hex `token`, `pid`, `started_at`).
+- AC2. Two starts give two different tokens; the first token is refused by the second daemon.
+- AC3. `~/.fogon` writable by group or others, or not owned by the user: exit 1, no file.
+- AC4. A file whose `url` accepts TCP: exit 1 `error: fogond is already running at <url>`; refusing: replaced.
+- AC5. Invalid `factory.yaml`, missing token: exit 1 (2 for usage), one `error:` line, no file. No `factory.yaml`:
+  setup mode (`health` 200, `kitchen` `409 setup_required`). Bad `--poll-interval` (4, 601, `x`) or `--allow-origin`
+  (with a path, `null`, `*`): exit 2.
+- AC6. `SIGTERM`: exit 0, file gone.
+- AC7. No `Authorization`, a wrong token, a token of another length: `401` + `WWW-Authenticate: Bearer` on every
+  route.
+- AC8. `Host: evil.example:<port>` or `127.0.0.1:<other port>`: `403 host_not_allowed`, even with a valid token.
+- AC9. `Origin: https://evil.example` or `null`: `403 origin_not_allowed`; the three Tauri origins and an
+  `--allow-origin` value are echoed with `Vary: Origin`; no `Origin` + valid token: accepted, no
+  `Access-Control-Allow-Origin`.
+- AC10. Preflight from an allowed origin: `204` with the headers above; from another: `403`. Never `*`, never
+  `Allow-Credentials`.
+- AC11. Every response has `Cache-Control: no-store` and `nosniff`; every error matches the contract's `Error`.
+- AC12. `GET /v1/health`: version, contract version, `started_at`, `pid`, collector state.
+- AC13. `GET /v1/kitchen`: orchestrator `url`, `workspace`, projects, agents, runtimes in file order; no
+  `personality` field.
+- AC14. With a known Multica token (in the test keychain, and separately in the file's variable), no response body,
+  event and stdout or stderr line contains it or the API token.
+- AC15. A contract test checks that the daemon's routes and `.fogon/contracts/fogond.yaml` list the same paths and
+  methods.
 
-**Part 2 — the work: collector, board, runs, doctor**
+**C2 — collector, board and service**
 
-- AC15. After the first collector cycle against the emulator, `GET /v1/projects/{project}/issues` lists every issue
-  of that project with `key`, `status`, `updated_at`, `last_activity_at`, newest `last_activity_at` first, each with
-  at most 5 runs, newest first.
-- AC16. `GET /v1/issues/{key}/runs` lists every stored run of the issue with `agent` (the `factory.yaml` name, or
-  `null` when unmapped), `role`, `status`, `created_at`, `started_at`, `completed_at`, `in_flight` and token counts.
-- AC17. An unknown project name or issue key, or one that fails its domain type (`../x`, 300 characters), answers
-  `404 not_found`. Before the first successful cycle, the issue list is empty and `health.collector.last_success_at`
-  is `null`.
-- AC18. `GET /v1/doctor` answers every check with `name`, `status` (`passed`, `failed`, `skipped`) and `detail`, the
-  notes, and `healthy`, matching `fogon doctor` for the same `factory.yaml` and emulator.
-- AC19. While the daemon collects, `fogon stats --no-collect` on the same state succeeds (busy timeout).
-- AC20. When the emulator stops answering, `health.collector.last_error` holds a one-line message and the board keeps
-  the last good data; when it answers again, `last_error` is `null`.
+- AC16. After the first cycle against the emulator, `GET /v1/service` returns `rail` (issues in `todo`, oldest
+  first, with `fired_at` and `repo`), `burners` (one per agent with state, issue, `on_burner_seconds`), `pass`
+  (issues in `ready_for_human` with `waiting_seconds`; `pr_count` is `0` until C7) and `today` (`served`,
+  `sent_back`, `burned`) matching the seeded timeline.
+- AC17. (Core) The station-state rule gives each of `cooking`, `listening`, `waiting_on_you`, `handed_off` (9 min
+  59 s after the end) and `idle` (10 min) for a fixture per case, first match wins.
+- AC18. `fogon stats --no-collect` succeeds while the daemon collects (busy timeout).
+- AC19. With the emulator down, `health.collector.last_error` is set and the models keep the last data; when it
+  answers again, `last_error` is `null`. Per cycle, at most 20 in-flight runs and 20 `ready_for_human` issues are
+  fetched.
+- AC20. Titles: an issue whose title holds U+202E, U+200B and 300 characters comes back escaped and cut to 200;
+  issues collected before the migration show `title: null` until fetched again.
 
-**Part 3 — events and stats**
+**C3 — event stream and kitchen state**
 
-- AC21. (Core, unit) `changes` emits `issue.added` for a new issue, `issue.status_changed` with `from` and `to` for a
-  status change, `run.started` for a new in-flight run or one whose `started_at` became set, `run.finished` for a run
-  that became final, and only `run.finished` for a run that appears final; equal boards give no events.
-- AC22. `GET /v1/events` answers `text/event-stream` and first sends `hello` with `started_at` and `last_event_id`.
-  After the emulator changes an issue's status and starts and completes a run, the stream carries
-  `issue.status_changed`, `run.started` and `run.finished` with the contract's payloads, with increasing ids, within
-  two poll intervals (tests use `--poll-interval 10` and a paused clock or the minimum interval).
-- AC23. The first cycle emits no events. A failing cycle emits one `collector.failed` per failure streak, and the
-  next success emits `collector.recovered`.
-- AC24. A client that does not read while more than 256 events are emitted receives `resync` and then newer events;
-  the daemon's memory does not grow with the backlog.
-- AC25. A keep-alive comment arrives at least every 15 seconds on an idle stream.
-- AC26. `GET /v1/stats?since=...&until=...` answers a `fogon.stats/v1` document equal to `fogon stats --no-collect
-  --json` for the same period and state, except `collection`, which is the last collector cycle. Without `since` the
-  period is the last 7 days. A `since` that is not RFC 3339, or `until` not after `since`, is `400 invalid_period`.
-- AC27. `fogon stats --json` prints the same bytes as before the move to `fogon-core` (the CLI's existing JSON tests
-  pass unchanged).
+- AC21. (Core) The diff emits `issue.added`, `issue.status_changed` (`from`, `to`), `run.started`, `run.finished`
+  (only `run.finished` for a run that appears final), `station.changed`, `kitchen.changed`; equal models emit none.
+- AC22. A stream without a resume point starts with `hello` (`epoch`, `last_event_id`, `started_at`,
+  `contract_version`). After the emulator changes a status and starts and completes a run, the stream carries the
+  events with strictly increasing `seq`, within two poll intervals.
+- AC23. Reconnecting with `Last-Event-ID: <epoch>-<n>` replays exactly the events after `n`, in order, then live
+  ones; with another epoch or an `n` older than the 1,024-event buffer, the first event is `resync`;
+  `?last_event_id=` behaves the same.
+- AC24. A client that stops reading while more than 256 events are emitted gets `resync` and then newer events; the
+  daemon's memory does not grow with the backlog.
+- AC25. Keep-alive at least every 15 seconds; the first cycle emits no events; `collector.failed` once per failure
+  streak and `collector.recovered` after it.
+- AC26. `GET /v1/kitchen/state` returns `agents_active`, `waiting_at_pass`, `task_blocked` and per-station states;
+  `kitchen.changed` is emitted when any of them changes; `pr.shipped` once when an issue with a linked PR moves to
+  `done`.
 
-**Part 4 — memory**
+**C4 — activity and stats**
 
-- AC28. `GET /v1/memory/proposals` answers the pending proposals oldest first (id, role, kind, title, body, target,
-  reason, agent, task, created_at) and the unreadable files (file, reason); `?role=` filters; an invalid role is
-  `400 invalid_role`.
-- AC29. `GET /v1/memory/proposals/{id}` answers the proposal, the file path, and either `diff` (unified diff) or
-  `refusal` (why approval would refuse); an unknown or malformed id is `404 not_found`.
-- AC30. `POST .../approve` applies the proposal in exactly one new commit of the memory repo with the same message
-  `fogon memory approve` writes, answers the `Decided` object (role, kind, label, commit), and emits
-  `memory.decided`; a proposal that breaks a rule answers `409 refused` with the reason and stays pending.
-- AC31. `POST .../reject` with `{"reason": "..."}` deletes the proposal in one commit recording the reason, as
-  `fogon memory reject`; a missing, empty or over-500-character reason is `400 invalid_reason`.
-- AC32. A `POST` without `Content-Type: application/json` is `415`; with a body over 4 KiB, `413`; neither writes.
-- AC33. Text fields from proposals and `MEMORY.md` show hidden and format characters as `<U+XXXX>` (a proposal body
-  with U+202E and U+200B comes back escaped).
+- AC27. `GET /v1/activity` lists runs newest first with station, issue, `description`, status, duration and tokens;
+  `agent`, `issue`, `status`, `since`, `until` filter; `limit` and `cursor` page without gaps or repeats while new
+  runs arrive; `limit=0`, `201` or a bad cursor is `400 invalid_query`.
+- AC28. `GET /v1/stats` equals `fogon stats --no-collect --json` for the same period and state except `collection`;
+  a bad period is `400 invalid_period`. `fogon stats --json` prints the same bytes as before the move.
+
+**C5 — the line**
+
+- AC29. (Core) Each row of the summarizer table produces its line for a fixture; a `Bash` command `curl -H
+  "Authorization: token ghp_x…"` gives `Ran a command`; `cat .env` gives `Ran cat`; a `Read` of `~/.ssh/id_ed25519`,
+  `../x` or `a/.env.local` gives `Read a file`; assistant text and tool output give no line.
+- AC30. (Core) `scrub` replaces every listed prefix and any 24-character run with `[redacted]`, escapes hidden
+  characters and cuts at 120; a property test feeds random strings with an embedded fixture secret and the secret
+  never appears in any line.
+- AC31. Against the emulator's run messages (seeded with a fake Multica token, a fake GitHub token and an
+  `-----BEGIN` block in tool inputs and outputs), no response of `/v1/line`, `/v1/line/{agent}/actions` and no
+  `station.action` event contains any of them.
+- AC32. `GET /v1/line` returns one card per station with state, issue, branch and up to 3 lines, newest last; the
+  actions endpoint returns every line of the run in sequence order and the files touched (only allowed paths).
+
+**C6 — brigade**
+
+- AC33. `GET /v1/brigade` lists every agent with role, provider, runtime and the role's tagline.
+- AC34. `GET /v1/brigade/{agent}` returns personality (`autonomy`, `verbosity`, `strictness: null`), memory entries
+  with source, the recipe, permissions with sources, empty skills and subagents, and the provider config, and these
+  equal what `fogon permissions install` would generate for that role; no environment value and no free-text
+  personality appears.
+
+**C7 — the pass**
+
+- AC35. `GET /v1/issues/{key}/pass` returns the linked PRs with state, `head_sha`, review decision and CI status from
+  the `gh` stand-in; `pass.changed` is emitted when a PR's CI status changes; the service `pass[].pr_count` is filled.
+- AC36. `checks` lists one entry per review file of the issue's branch, verdict from the newest `## Pass` heading;
+  a file without one gives `unknown`; the file body is not in the response.
+- AC37. `memory` lists the pending proposals whose `task` is the issue.
+- AC38. With `gh` not installed or signed out, `prs` and `checks` are empty and the response has
+  `github: "unavailable"`; `GET /v1/setup/check` says why.
+
+**C8 — setup reads**
+
+- AC39. `GET /v1/setup/check` reports `claude`, `codex` and `gh` as installed and signed in or not, and `gemini` as
+  installed or not with `signed_in: null`, against test `PATH`s with stubs (as `CliProbe`'s tests do) and the `gh`
+  stand-in; no output of those CLIs appears in the response.
+- AC39b. `GET /v1/doctor` returns every check (`name`, `status` `passed`/`failed`/`skipped`, `detail`), the notes
+  and `healthy`, matching `fogon doctor` for the same `factory.yaml` and emulator; concurrent requests run one doctor
+  at a time; `GET /v1/setup/orchestrator` returns URL, workspace and `token_stored` without the token.
+- AC40. `POST /v1/setup/projects/inspect` reports `.fogon/` contents, `origin`, linked repos and station count for a
+  temporary git repo; a relative path, a path outside `$HOME`, a symlink at any level or a missing folder is `400
+  invalid_path`; no file content is read but `.git/config`.
+
+**W1 — memory**
+
+- AC41. `GET /v1/memory/proposals` (pending, unreadable; `?role=`), `GET /v1/memory/proposals/{id}` (proposal, path,
+  `diff` or `refusal`), hidden characters escaped.
+- AC42. Approve: one new commit with `fogon memory approve`'s message, the `Decided` object, `memory.decided`; a rule
+  breach is `409 refused` and stays pending. Reject: one commit with the reason; reason missing, empty or over 500 is
+  `400 invalid_reason`. Unknown or malformed id: `404`.
+
+**W2 — send back**
+
+- AC43. From `ready_for_human`, a send-back posts one comment authored by the token's user with the `fogon: verdict`
+  header and the text, then moves the issue to the workflow's return status; `issue.sent_back` is emitted.
+- AC44. A stale `expected_status` is `409 conflict` and posts nothing; a step without a return status is `409
+  not_allowed`; an empty or over-4,000-character comment is `400 invalid_comment`.
+
+**W3 — fire a ticket**
+
+- AC45. Creates one issue in the project with status `todo`, the title and description given, and emits
+  `ticket.fired`; the same `Idempotency-Key` twice creates one issue and returns the same body twice.
+- AC46. Title empty or over 200, description over 8,000: `400`; unknown project: `404`.
+
+**W4 — merge**
+
+- AC47. With two linked PRs whose head SHAs match, both are merged with `--match-head-commit` and never `--admin`
+  (the stand-in records the arguments), the issue moves to `done`, and `pr.shipped` is emitted once.
+- AC48. A head SHA that differs from GitHub's, or a PR list that differs from the linked PRs, is `409 conflict` and
+  merges nothing; when the second PR's merge fails, the first is reported `merged`, the second `failed` with one
+  line, and the issue status does not change.
+
+**W5 — connect the orchestrator**
+
+- AC49. A valid token is checked against the emulator, stored in the test keychain, and the `orchestrator` section
+  is written; a refused token is `400 invalid_token`; in neither case does the token appear in any response, event
+  or log line.
+
+**W6 — bring a project**
+
+- AC50. Creates only the missing `.fogon/` parts of the folder (as `fogon init project`) and adds the project to
+  `factory.yaml`; a name already used is `409 conflict`; path rules as AC40.
 
 ## Testing
 
-- **Unit (`fogon-core`):** `changes` (AC21), the board use case with a fake `MetricsStore`, the stats document
-  serialization (AC27 through the CLI's tests).
-- **Adapter contract (`fogon-sqlite`):** `board` and `issue_runs` against a temporary database; the busy timeout with
-  two connections.
-- **Binary (`fogon-daemon/tests/`):** start `fogond` on a temporary `HOME` with `factory.yaml` pointing to
-  `fogon-multica-emulator` and the test credential store; call it with `reqwest` (already a workspace dependency, as
-  a dev-dependency) for AC1 to AC20 and AC22 to AC33. The SSE tests read the stream with a timeout.
-- **Contract:** a test loads `.fogon/contracts/fogond.yaml` and checks that every route the daemon serves is in it,
-  and the reverse (paths and methods), so the two cannot drift.
-- **Coverage:** at least 80% of lines, as `make check` requires.
+- **Unit (`fogon-core`):** station state, kitchen state, the diff, the summarizer and `scrub` (with a property test),
+  verdict heading parsing, send-back target from a workflow template, the board use case with a fake store.
+- **Adapter contract:** `fogon-sqlite` (board, activity paging, migration of the title columns, busy timeout);
+  `fogon-multica` (each new operation against the emulator); `fogon-github` (each `gh` call against the stand-in).
+- **Binary:** `fogond` on a temporary `HOME` against the emulators, called with `reqwest` (dev-dependency) for every
+  endpoint; SSE read with a timeout.
+- **Contract:** daemon routes vs. `fogond.yaml` (AC15).
+- **Coverage:** at least 80% of lines (`make check`).
 
-## Demo plan (first PR, Part 1)
+## Demo plan (first PR, C1)
 
-In the PR description, with the output pasted:
+In the PR description, with the real output pasted:
 
-1. Start the emulator with a seed of one workspace, one project, two issues and runs (the seed file is added to the
-   daemon's test fixtures and reused here): `cargo run -p fogon-multica-emulator -- --seed <seed.json> --port 18080`.
+1. Start the emulator with the daemon's test seed: `cargo run -p fogon-multica-emulator -- --seed <seed.json>
+   --port 18080`.
 2. A temporary `HOME` with `factory.yaml` pointing to `http://127.0.0.1:18080` and the token in the variable it
    names.
 3. `HOME=$TMP cargo run -p fogon-daemon --bin fogond -- --allow-origin http://localhost:1420`.
-4. `ls -l $TMP/.fogon/fogond.json` (shows `-rw-------`), then read `url` and `token` from it.
-5. `curl -i $URL/v1/health -H "Authorization: Bearer $TOKEN"` → 200.
-6. `curl -i $URL/v1/kitchen -H "Authorization: Bearer $TOKEN"` → 200, no token in the body
-   (`| grep -c "$MULTICA_TOKEN"` prints 0).
-7. `curl -i $URL/v1/health` → 401; with `-H "Origin: https://evil.example"` → 403; with
-   `-H "Host: evil.example"` → 403; preflight `curl -i -X OPTIONS -H "Origin: tauri://localhost" ...` → 204.
-8. `kill -TERM <pid>`; the file is gone.
+4. `ls -l $TMP/.fogon/fogond.json` (`-rw-------`); read `url` and `token`.
+5. `curl -i $URL/v1/health -H "Authorization: Bearer $TOKEN"` → 200; `curl -s $URL/v1/kitchen -H ... | grep -c
+   "$MULTICA_TOKEN"` → `0`.
+6. `curl -i $URL/v1/health` → 401; `-H "Origin: https://evil.example"` → 403; `-H "Host: evil.example"` → 403;
+   `curl -i -X OPTIONS -H "Origin: tauri://localhost" -H "Access-Control-Request-Method: GET" $URL/v1/health` → 204.
+7. `kill -TERM <pid>`; the file is gone.
 
-Later parts add their own `curl` lines (`/v1/projects/fogon/issues`, `curl -N /v1/events` while the emulator changes
-a status, approve and reject against a temporary memory repo).
+Each later part adds its `curl` lines (`curl -N $URL/v1/events` while the emulator changes a status, a reconnect with
+`Last-Event-ID`, `/v1/line` against messages seeded with fake secrets, each write against the emulators).
 
 ## New production dependencies (ADR 0015, pending the human)
 
-- `axum` 0.8.9 (`http1`, `tokio`, `json`, `query`): HTTP routing, JSON, SSE and middleware for the API.
-- `tokio-stream` 0.1.19 (`sync`): turns the event broadcast into the SSE body (already in the tree).
-- `getrandom` 0.4.3: the API token from the OS random source (already in the tree).
-- `tokio` gains features `rt-multi-thread`, `net`, `sync`, `time`, `signal`, `macros` in `fogon-daemon`.
-- License: `matchit` 0.8.4 (`MIT AND BSD-3-Clause`, via `axum`) needs a `deny.toml` crate exception (DevOps).
+- `axum` 0.8.9 (`http1`, `tokio`, `json`, `query`): routing, JSON, SSE and middleware.
+- `tokio-stream` 0.1.19 (`sync`): the event broadcast as an SSE body (already in the tree).
+- `getrandom` 0.4.3: the API token and the event epoch (already in the tree).
+- `tokio` gains `rt-multi-thread`, `net`, `sync`, `time`, `signal`, `macros`, `process` in `fogon-daemon` and
+  `fogon-github`.
+- License: `matchit` 0.8.4 (`MIT AND BSD-3-Clause`, via `axum`) needs a `deny.toml` exception (DevOps).
 
+New workspace crate `fogon-github` (adapter, depends on `fogon-core` and `tokio`); no new external crate.
 Dev-dependencies: `reqwest` (workspace) for the binary tests.
 
-## Split (one behavior per sub-issue; created when ADR 0015 is accepted)
+## Split
 
-Each part is a pull request to `develop`. Order: after the QA parts (FOGO-80, FOGO-76, FOGO-77), then 1 → 2 → 3 → 4.
-Estimates count production lines only (no tests, docs or lock file). No review findings are carried yet.
+Created when ADR 0015 is accepted (D39). One behavior per part; production lines only. No review findings carried
+yet. Order: after the QA parts (FOGO-80 is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are
+independent.
 
-| Part | Behavior | ACs | Size estimate |
-| --- | --- | --- | --- |
-| 0 (DevOps) | `deny.toml` exception for `matchit` | `cargo deny check licenses` passes with the Part 1 tree | about 2 lines (config) |
-| 1 | `fogond` serves health and kitchen behind the security envelope | AC1–AC14 | about 420 lines: options and start 70, connection file 70, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 40 |
-| 2 | The work: collector loop, board and runs, doctor | AC15–AC20 | about 430 lines: core board use case 60, `fogon-sqlite` reads and busy timeout 130, collector loop and state 70, Multica wiring 50, two endpoints 70, doctor 50 |
-| 3 | Live events and stats | AC21–AC27 | about 380 lines: core `changes` 100, broadcast and SSE endpoint 90, collector events 30, stats document moved to core 120, stats endpoint 40 |
-| 4 | Memory review and decisions | AC28–AC33 | about 230 lines: inbox 50, preview and diff 50, approve 40, reject 40, write lock and event 30, mapping 20 |
+| Stage | Part | Behavior | ACs | Size estimate |
+| --- | --- | --- | --- | --- |
+| 0 | D0 (DevOps) | `deny.toml` exception for `matchit` | `cargo deny check licenses` passes with C1's tree | about 2 lines (config) |
+| 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 430: options and start 70, connection file 70, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
+| 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 420: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 80 |
+| 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 | about 400: core diff and kitchen state 130, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, collector events 40, kitchen state endpoint 30 |
+| 4 | C4 | Activity and stats | AC27–AC28 | about 330: `fogon-sqlite` paging query 90, core activity status 40, activity endpoint 70, stats document moved to core 90, stats endpoint 40 |
+| 4 | C5 | The line | AC29–AC32 | about 440: core summarizer, path rule, scrub 170, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
+| 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
+| 4 | C7 | The pass | AC35–AC38 | about 450: `fogon-github` crate (`gh` runner, PR view, contents) 170, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `gh` stand-in additions (not counted) |
+| 4 | C8 | Setup reads and doctor | AC39–AC40 | about 310: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules 140 |
+| 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
+| 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
+| 5 | W3 | Fire a ticket | AC45–AC46 | about 130: `fogon-multica` create issue 50, endpoint 80 (reuses W2's write rules; if W3 lands first it carries them, about +100) |
+| 5 | W4 | Merge | AC47–AC48 | about 200: `fogon-github` merge 50, endpoint, checks and per-PR report 150 |
+| 5 | W5 | Connect the orchestrator | AC49 | about 150: endpoint over the login use case and `fogon init`'s writer |
+| 5 | W6 | Bring a project | AC50 | about 150: endpoint over `fogon init project` and the factory writer |
+
+Each write (W1 to W6) has its own CISO design check on its sub-issue before code, as asked.
+
+## Needs a decision (Andrew) — not split, no sub-issues
+
+### Chat with the Chief of Staff
+
+- Multica has chat (`multica chat`, and chat wakeups). Fogón's contract (`multica.yaml` 1.2.1) and the emulator have
+  nothing for it, and this run could not check its API or its cost: the Architect's permissions do not include
+  `multica chat`, and the run has no network. To verify, as Phase 0 did: whether a chat message to an agent starts an
+  agent run, whether that run keeps the conversation's context or reloads it, and its tokens per message.
+- Expected cost if each message starts a run (to confirm): one Chief of Staff turn per human message, measured like
+  any run by `fogon stats` (tokens of a full context load each time, unless Multica keeps the session).
+- API shape if chosen: `POST /v1/chat/messages`, `GET /v1/chat/messages?cursor=`, `chat.message` events; the CoS's
+  replies are untrusted text. Needs the chat endpoints in the emulator (D48).
+
+### Live approval cards
+
+- Agents run headless as another macOS user behind the guard (D32); the guard can only allow or block. A real "Allow
+  once / Always allow / Deny" needs a channel from the agent's process to the human: for Claude Code, a permission
+  prompt tool (an MCP tool the CLI calls to ask), which would call `fogond`. That crosses the D32 user boundary: the
+  agents' user would need a way to reach the human's daemon, which v1's design forbids (loopback + a token only the
+  human can read). It needs its own ADR: a second, narrower token for the agents' user, request timeouts (a run waits
+  for the human), and what "Always allow" writes (the role policy, which D46 keeps out of the brigade's hands).
+
+### Editing the brigade from the app
+
+- Saving would open a PR to `.fogon/` (project rules) or `roles/` (role definitions). D46: until the MVP, the factory
+  definition is changed by Andrew and his assistant; after it, a fixed published version of Fogón runs the brigade
+  and updating it is a human step, so an edit from the app must never change the version the running brigade uses.
+  A PR opened by the human through `gh` fits D46 (the human reviews and merges it); applying it to the running
+  brigade stays a separate, explicit step. Needs a decision on what is editable (personality knobs only, or
+  `ROLE.md`) and on `strictness`, which the factory model does not have.
