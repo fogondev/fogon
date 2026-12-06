@@ -16,8 +16,8 @@ use super::sync_port::{
 };
 use crate::factory::domain::{
     AgentState, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo, NewRuntime, NewSyncRun,
-    NewWorkflow, ProjectState, RegistryRepoState, RemoteId, Role, RuntimeState, StateScope,
-    SyncRun, WorkflowState,
+    NewWorkflow, ProjectState, RegistryRepoState, RemoteId, Role, RolePermissions, RuntimeState,
+    StateScope, SyncRun, WorkflowState,
 };
 use crate::shared::domain::Name;
 
@@ -33,6 +33,7 @@ impl BrigadePack for FakePack {
                 role.id(),
                 role.id()
             ),
+            permissions: RolePermissions::default(),
         })
     }
 

@@ -4,6 +4,7 @@
 
 mod config;
 mod doctor;
+mod guard;
 mod sync;
 
 use std::io::Write;
@@ -43,6 +44,15 @@ enum Command {
     /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
     /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise.
     Doctor,
+    /// The `PreToolUse` hook of an agent: reads one tool call as JSON on stdin and allows it
+    /// (exit 0, no output) or blocks it (exit 2, one line on stderr).
+    ///
+    /// Anything it cannot read or understand blocks, including a missing or unreadable policy.
+    Guard {
+        /// The role policy to enforce (`policy.json`).
+        #[arg(long, value_name = "PATH")]
+        policy: Option<PathBuf>,
+    },
     /// Make Multica match `factory.yaml`.
     ///
     /// Without options it prints the plan (what would be created, updated and deleted, with a
@@ -99,6 +109,15 @@ fn main() -> ExitCode {
     let action = match cli.command {
         Some(Command::Doctor) => {
             return doctor::run(&mut out, &mut err, &cli.config, &ProcessEnvironment);
+        }
+        Some(Command::Guard { policy }) => {
+            let home = std::env::var("HOME").ok();
+            return guard::run(
+                &mut err,
+                &mut std::io::stdin().lock(),
+                policy.as_deref(),
+                home.as_deref(),
+            );
         }
         None => return ExitCode::SUCCESS,
         Some(Command::Sync {

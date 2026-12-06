@@ -1,0 +1,179 @@
+//! The `PreToolUse` guard: reads one tool call as JSON and allows or blocks it.
+//!
+//! Behavior parity with the retired `guard.py`, plus the stricter rules named in the spec of
+//! FOGO-26. It fails closed: any error blocks.
+
+mod bash;
+mod paths;
+mod policy;
+mod shell;
+
+use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use self::paths::{Context, check_glob, check_read, check_write};
+use self::policy::Policy;
+
+/// Largest event accepted on stdin, in bytes.
+const MAX_EVENT_BYTES: u64 = 1024 * 1024;
+
+/// Tools that touch neither the filesystem nor the network.
+const FREE_TOOLS: [&str; 9] = [
+    "TodoWrite",
+    "Task",
+    "Agent",
+    "ExitPlanMode",
+    "ToolSearch",
+    "Skill",
+    "BashOutput",
+    "KillShell",
+    "KillBash",
+];
+
+/// Why a tool call is blocked: one line of text.
+#[derive(Debug)]
+pub(crate) struct Blocked(String);
+
+impl Blocked {
+    pub(crate) fn new(reason: impl Into<String>) -> Self {
+        Self(reason.into())
+    }
+}
+
+pub(crate) type Check = Result<(), Blocked>;
+
+/// The decision of the guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The tool call may run.
+    Allow,
+    /// The tool call is blocked.
+    Block {
+        /// The role of the policy, or `?` when it could not be read.
+        role: String,
+        /// Why.
+        reason: String,
+    },
+}
+
+impl Verdict {
+    /// The exit code of the hook: 0 allows, 2 blocks.
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Allow => 0,
+            Self::Block { .. } => 2,
+        }
+    }
+
+    /// The single line for stderr, when blocked. Control characters are replaced so it stays one line.
+    #[must_use]
+    pub fn message(&self) -> Option<String> {
+        match self {
+            Self::Allow => None,
+            Self::Block { role, reason } => {
+                let line = format!("fogon policy ({role}): {reason}");
+                Some(line.replace(char::is_control, "?"))
+            }
+        }
+    }
+
+    fn block(role: &str, reason: Blocked) -> Self {
+        Self::Block {
+            role: role.to_owned(),
+            reason: reason.0,
+        }
+    }
+}
+
+/// Decides one tool call: the policy at `policy_path`, the event read from `stdin`, and the
+/// user's `home` (for `~`).
+#[must_use]
+pub fn run_guard(policy_path: Option<&Path>, stdin: &mut dyn Read, home: Option<&str>) -> Verdict {
+    let run = AssertUnwindSafe(|| {
+        let policy = match policy::load(policy_path) {
+            Ok(policy) => policy,
+            Err(blocked) => return Verdict::block("?", blocked),
+        };
+        match event_and_decide(&policy, stdin, home) {
+            Ok(()) => Verdict::Allow,
+            Err(blocked) => Verdict::block(&policy.role, blocked),
+        }
+    });
+    catch_unwind(run).unwrap_or_else(|_| Verdict::block("?", Blocked::new("internal error")))
+}
+
+fn malformed() -> Blocked {
+    Blocked::new("malformed event")
+}
+
+/// A string field of the tool input; absent or null is the empty string, any other type is an error.
+fn text<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, Blocked> {
+    match input.get(key) {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(text)) => Ok(text),
+        Some(_) => Err(malformed()),
+    }
+}
+
+fn event_and_decide(policy: &Policy, stdin: &mut dyn Read, home: Option<&str>) -> Check {
+    let mut bytes = Vec::new();
+    stdin
+        .take(MAX_EVENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| malformed())?;
+    if bytes.len() as u64 > MAX_EVENT_BYTES {
+        return Err(malformed());
+    }
+    let Ok(Value::Object(event)) = serde_json::from_slice(&bytes) else {
+        return Err(malformed());
+    };
+    let tool = text(&event, "tool_name")?;
+    let cwd = PathBuf::from(text(&event, "cwd")?);
+    if !cwd.is_absolute() {
+        return Err(malformed());
+    }
+    let empty = Map::new();
+    let input = match event.get("tool_input") {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(input)) => input,
+        Some(_) => return Err(malformed()),
+    };
+    let ctx = Context {
+        cwd,
+        home: home.filter(|home| home.starts_with('/')).map(str::to_owned),
+    };
+    decide(tool, input, policy, &ctx)
+}
+
+fn first<'a>(input: &'a Map<String, Value>, keys: [&str; 2]) -> Result<&'a str, Blocked> {
+    let (a, b) = (text(input, keys[0])?, text(input, keys[1])?);
+    Ok(if a.is_empty() { b } else { a })
+}
+
+fn decide(tool: &str, input: &Map<String, Value>, policy: &Policy, ctx: &Context) -> Check {
+    if FREE_TOOLS.contains(&tool) || tool.starts_with("mcp__") {
+        return Ok(());
+    }
+    match tool {
+        "Bash" => bash::check_bash(text(input, "command")?, policy, ctx),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            check_write(first(input, ["file_path", "notebook_path"])?, policy, ctx)
+        }
+        "Read" | "Grep" | "Glob" | "LS" => {
+            let rules = bash::rules()?;
+            let path = first(input, ["file_path", "path"])?;
+            check_read(path, ctx, rules)?;
+            if tool == "Glob" {
+                check_glob(text(input, "pattern")?, path, ctx, rules)?;
+            }
+            Ok(())
+        }
+        "WebFetch" | "WebSearch" if policy.network => Ok(()),
+        "WebFetch" | "WebSearch" => Err(Blocked::new("network not allowed for this role")),
+        other => Err(Blocked::new(format!("tool not allowed: {other}"))),
+    }
+}

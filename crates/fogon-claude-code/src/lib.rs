@@ -1,3 +1,9 @@
-//! Claude Code provider adapter: turns ROLE.md permissions into Claude Code settings and the guard hook.
+//! Claude Code provider adapter: the `PreToolUse` guard that enforces each role's permissions.
 //!
-//! Driven adapter (D17); replaces `tools/roles/` when it lands. Empty until its first task.
+//! Driven adapter (D17). The guard replaces `tools/roles/guard.py`.
+
+#![forbid(unsafe_code)]
+
+mod guard;
+
+pub use guard::{Verdict, run_guard};
