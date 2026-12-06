@@ -33,6 +33,26 @@ fn expand(path: &str, home: Option<&str>) -> Expanded {
     }
 }
 
+/// Whether the guard must not touch `path` on this platform: on macOS `/home` and `/net` are
+/// autofs automounts, and opening them waits on `automountd` for minutes. Such paths are judged
+/// by their text only (the lexical rules already cover `/home/<name>`).
+pub(super) fn automounted(path: &Path) -> bool {
+    automounted_on(path, cfg!(target_os = "macos"))
+}
+
+fn automounted_on(path: &Path, macos: bool) -> bool {
+    if !macos {
+        return false;
+    }
+    let lowered = path.to_string_lossy().to_ascii_lowercase();
+    let parts: Vec<&str> = lowered.split('/').filter(|p| !p.is_empty()).collect();
+    let parts = match parts.as_slice() {
+        ["system", "volumes", "data", rest @ ..] => rest,
+        all => all,
+    };
+    matches!(parts.first(), Some(&("home" | "net")))
+}
+
 /// Like Python's `os.path.realpath`: symlinks are resolved for the part that exists, the rest is
 /// normalized lexically.
 pub(super) fn realpath(path: &Path) -> PathBuf {
@@ -52,7 +72,8 @@ pub(super) fn realpath_limited(path: &Path) -> (PathBuf, bool) {
             continue;
         }
         let next = done.join(&part);
-        let is_link = fs::symlink_metadata(&next).is_ok_and(|meta| meta.file_type().is_symlink());
+        let is_link = !automounted(&next)
+            && fs::symlink_metadata(&next).is_ok_and(|meta| meta.file_type().is_symlink());
         exceeded |= is_link && links >= 40;
         let target = (is_link && links < 40)
             .then(|| fs::read_link(&next).ok())
@@ -287,4 +308,40 @@ pub(super) fn check_glob(
         }
     }
     Protected::new(ctx).check_glob_tool(pattern, base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automounted_locations_are_recognised_on_macos_only() {
+        for path in [
+            "/home",
+            "/home/agent/.ssh",
+            "/HOME/x",
+            "/net/host",
+            "/System/Volumes/Data/home/agent",
+        ] {
+            assert!(automounted_on(Path::new(path), true), "{path}");
+            assert!(!automounted_on(Path::new(path), false), "{path}");
+        }
+        for path in [
+            "/",
+            "/Users/fogon",
+            "/homework",
+            "/tmp/home",
+            "/System/Volumes/Data/Users",
+        ] {
+            assert!(!automounted_on(Path::new(path), true), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_under_an_automount_is_never_touched() {
+        // `/home/<name>` stays refused by its text, without a single file system call.
+        let (real, exceeded) = realpath_limited(Path::new("/home/agent/../agent/x"));
+        assert!(!exceeded);
+        assert!(real.starts_with("/home") || !cfg!(target_os = "macos"));
+    }
 }

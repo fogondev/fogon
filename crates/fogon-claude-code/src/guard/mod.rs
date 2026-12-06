@@ -12,11 +12,17 @@ mod shell;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
 use self::paths::{Context, check_glob, check_read, check_write};
 use self::policy::Policy;
+
+/// How long the guard may take to decide before it blocks.
+const DECISION_LIMIT: Duration = Duration::from_secs(5);
 
 /// Largest event accepted on stdin, in bytes.
 const MAX_EVENT_BYTES: u64 = 1024 * 1024;
@@ -92,19 +98,54 @@ impl Verdict {
 
 /// Decides one tool call: the policy at `policy_path`, the event read from `stdin`, and the
 /// user's `home` (for `~`).
+///
+/// It always answers within five seconds: a file system call that never returns (a network
+/// or automounted location) must not turn into a hook timeout, which Claude Code treats as
+/// "allow". Past the limit the answer is a block.
 #[must_use]
 pub fn run_guard(policy_path: Option<&Path>, stdin: &mut dyn Read, home: Option<&str>) -> Verdict {
-    let run = AssertUnwindSafe(|| {
-        let policy = match policy::load(policy_path) {
-            Ok(policy) => policy,
-            Err(blocked) => return Verdict::block("?", blocked),
-        };
-        match event_and_decide(&policy, stdin, home) {
-            Ok(()) => Verdict::Allow,
-            Err(blocked) => Verdict::block(&policy.role, blocked),
-        }
+    let mut bytes = Vec::new();
+    let read = stdin
+        .take(MAX_EVENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map(|_| bytes);
+    let policy_path = policy_path.map(Path::to_path_buf);
+    let home = home.map(str::to_owned);
+    within(DECISION_LIMIT, move || {
+        let run = AssertUnwindSafe(|| {
+            let policy = match policy::load(policy_path.as_deref()) {
+                Ok(policy) => policy,
+                Err(blocked) => return Verdict::block("?", blocked),
+            };
+            match event_and_decide(&policy, read, home.as_deref()) {
+                Ok(()) => Verdict::Allow,
+                Err(blocked) => Verdict::block(&policy.role, blocked),
+            }
+        });
+        catch_unwind(run).unwrap_or_else(|_| Verdict::block("?", Blocked::new("internal error")))
+    })
+}
+
+/// Runs `decide` on its own thread and waits at most `limit` for the verdict. A thread that
+/// does not finish is left behind: the process exits right after answering.
+fn within(limit: Duration, decide: impl FnOnce() -> Verdict + Send + 'static) -> Verdict {
+    let (sender, receiver) = mpsc::channel();
+    let spawned = thread::Builder::new().spawn(move || {
+        // The receiver is gone when the limit passed: nobody is waiting for this answer.
+        let _ = sender.send(decide());
     });
-    catch_unwind(run).unwrap_or_else(|_| Verdict::block("?", Blocked::new("internal error")))
+    if spawned.is_err() {
+        return Verdict::block("?", Blocked::new("internal error"));
+    }
+    match receiver.recv_timeout(limit) {
+        Ok(verdict) => verdict,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Verdict::block("?", Blocked::new("the guard could not decide in time"))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Verdict::block("?", Blocked::new("internal error"))
+        }
+    }
 }
 
 fn malformed() -> Blocked {
@@ -120,12 +161,8 @@ fn text<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, Blocked
     }
 }
 
-fn event_and_decide(policy: &Policy, stdin: &mut dyn Read, home: Option<&str>) -> Check {
-    let mut bytes = Vec::new();
-    stdin
-        .take(MAX_EVENT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| malformed())?;
+fn event_and_decide(policy: &Policy, bytes: std::io::Result<Vec<u8>>, home: Option<&str>) -> Check {
+    let bytes = bytes.map_err(|_| malformed())?;
     if bytes.len() as u64 > MAX_EVENT_BYTES {
         return Err(malformed());
     }
@@ -176,5 +213,35 @@ fn decide(tool: &str, input: &Map<String, Value>, policy: &Policy, ctx: &Context
         "WebFetch" | "WebSearch" if policy.network => Ok(()),
         "WebFetch" | "WebSearch" => Err(Blocked::new("network not allowed for this role")),
         other => Err(Blocked::new(format!("tool not allowed: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_that_never_returns_blocks_in_time() {
+        let started = std::time::Instant::now();
+        let verdict = within(Duration::from_millis(50), || {
+            thread::sleep(Duration::from_secs(30));
+            Verdict::Allow
+        });
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            verdict.message().as_deref(),
+            Some("fogon policy (?): the guard could not decide in time")
+        );
+        assert_eq!(verdict.exit_code(), 2);
+    }
+
+    #[test]
+    fn a_decision_in_time_is_returned_and_a_panic_blocks() {
+        assert_eq!(
+            within(Duration::from_secs(5), || Verdict::Allow),
+            Verdict::Allow
+        );
+        let panicked = within(Duration::from_secs(5), || panic!("boom"));
+        assert_eq!(panicked.exit_code(), 2);
     }
 }

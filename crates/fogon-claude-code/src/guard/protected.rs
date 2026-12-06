@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::paths::{Context, fnmatch, realpath, realpath_limited};
+use super::paths::{Context, automounted, fnmatch, realpath, realpath_limited};
 use super::{Blocked, Check};
 
 /// The protected locations below a home, as components.
@@ -94,6 +94,9 @@ fn identity_of(path: &Path) -> std::io::Result<(u64, u64)> {
 
 /// `Ok(None)` when the path does not exist (or a parent is not a directory).
 fn id_of(path: &Path) -> Result<Option<(u64, u64)>, Blocked> {
+    if automounted(path) {
+        return Ok(None);
+    }
     match identity_of(path) {
         Ok(id) => Ok(Some(id)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(20) => {
@@ -133,10 +136,11 @@ impl<'a> Protected<'a> {
             .iter()
             .map(|h| fold_all(&normalize(&h.to_string_lossy())));
         let context_homes: Vec<Vec<String>> = context_homes.collect();
-        for parent in ["/Users", "/home"] {
-            let listed = fs::read_dir(parent).into_iter().flatten().flatten();
-            homes.extend(listed.take(1000).map(|entry| entry.path()));
-        }
+        // Only `/Users` is listed. `/home` is an autofs automount on macOS and may be a network
+        // file system elsewhere: opening it can block for minutes. A home there is covered by
+        // the context home (identity) and by the `/home/<name>` text rule.
+        let listed = fs::read_dir("/Users").into_iter().flatten().flatten();
+        homes.extend(listed.take(1000).map(|entry| entry.path()));
         let mut ids = HashMap::new();
         for home in &homes {
             for location in LOCATIONS {
@@ -256,7 +260,7 @@ impl<'a> Protected<'a> {
     /// Expands a glob against the file system, checking every symlink it reaches.
     fn expand(&self, dir: &Path, comps: &[&str], bash: bool) -> Check {
         let Some((first, rest)) = comps.split_first() else {
-            if dir.is_dir() && self.found.borrow().len() < MAX_PAIRS {
+            if !automounted(dir) && dir.is_dir() && self.found.borrow().len() < MAX_PAIRS {
                 self.found.borrow_mut().push(dir.to_path_buf());
             }
             return Ok(());
@@ -267,7 +271,7 @@ impl<'a> Protected<'a> {
             self.refuse(&next)?;
             return self.expand(&next, rest, bash);
         }
-        if !dir.is_dir() {
+        if automounted(dir) || !dir.is_dir() {
             return Ok(());
         }
         let listing = fs::read_dir(dir).map_err(|_| credentials())?;
