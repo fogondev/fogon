@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    IssueBatch, IssueCursor, RemoteIssue, RemoteRun, StoreOutcome, StoredRun,
+    IssueBatch, IssueCursor, IssueTimeline, RemoteIssue, RemoteRun, StoreOutcome, StoredRun,
+    Timeline,
 };
 
 /// Records an adapter accepted, plus the records it refused. A refused record is named by its
@@ -40,6 +41,12 @@ pub trait UsageSource: Send + Sync {
     /// # Errors
     /// [`OrchestratorError::NotFound`] when the issue is gone; any other error stops collection.
     async fn runs(&self, issue: &RemoteId) -> Result<Collected<RemoteRun>, OrchestratorError>;
+
+    /// The status changes of an issue, and whether the orchestrator cut its activity log.
+    ///
+    /// # Errors
+    /// [`OrchestratorError::NotFound`] when the issue is gone; any other error stops collection.
+    async fn status_changes(&self, issue: &RemoteId) -> Result<Timeline, OrchestratorError>;
 }
 
 /// Port to where metrics are kept: the state (`fogon-sqlite`).
@@ -85,4 +92,11 @@ pub trait MetricsStore: Send + Sync {
         since: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<StoredRun>, StateError>;
+
+    /// The stored status changes of every issue of the scope that has any, each issue's changes
+    /// in time order.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn timelines(&self, scope: &StateScope) -> Result<Vec<IssueTimeline>, StateError>;
 }

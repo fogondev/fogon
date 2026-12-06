@@ -113,6 +113,19 @@ pub(crate) enum MetricIssues {
     UpdatedAt,
     LastActivityAt,
     CollectedAt,
+    TimelineTruncated,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricStatusChanges {
+    Table,
+    Id,
+    Scope,
+    RemoteId,
+    RemoteIssueId,
+    FromStatus,
+    ToStatus,
+    ChangedAt,
 }
 
 #[derive(Iden, Clone, Copy)]

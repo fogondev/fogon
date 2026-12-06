@@ -11,4 +11,4 @@ mod report_tests;
 
 pub use collect::{CollectContext, CollectSummary, MetricsError, collect_usage, usage_total};
 pub use ports::{Collected, MetricsStore, UsageSource};
-pub use report::{Group, ModelKey, UNMAPPED_ROLE, UsageReport, usage_report};
+pub use report::{Group, ModelKey, ReportRules, Stage, UNMAPPED_ROLE, UsageReport, usage_report};

@@ -149,5 +149,6 @@ fn the_known_names_cover_every_object_of_migration_1() {
     }
     // Every statement of migration 1 yields a name: none is silently skipped.
     let count: usize = migrations().iter().map(|m| m.statements.len()).sum();
-    assert_eq!(names.len(), count + 2);
+    // Plus the runner's two; minus the one `ALTER TABLE` (migration 4), which creates no object.
+    assert_eq!(names.len(), count + 1);
 }

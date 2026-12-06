@@ -7,14 +7,15 @@ use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome,
-    StoredRun, TokenCounts, UsageLine,
+    IssueBatch, IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, RemoteRun, RunStatus,
+    StatusChange, StatusKey, StoreOutcome, StoredRun, TokenCounts, UsageLine,
 };
 use sea_query::{Expr, ExprTrait, Func, Query};
+use sqlx::Row;
 use sqlx::SqliteConnection;
 
 use crate::db::{exec, fetch, int, opt_int, opt_text, text};
-use crate::schema::{MetricIssues, MetricRuns, MetricUsage};
+use crate::schema::{MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage};
 use crate::store::{SqliteStateStore, corrupt, new_id, read_remote};
 
 /// What a stored run looked like: the columns `store_issue` compares to decide whether to write.
@@ -150,6 +151,7 @@ async fn store_issue_row(
             MetricIssues::Status,
             MetricIssues::UpdatedAt,
             MetricIssues::LastActivityAt,
+            MetricIssues::TimelineTruncated,
         ])
         .from(MetricIssues::Table)
         .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
@@ -169,6 +171,7 @@ async fn store_issue_row(
                 MetricIssues::UpdatedAt,
                 MetricIssues::LastActivityAt,
                 MetricIssues::CollectedAt,
+                MetricIssues::TimelineTruncated,
             ])
             .values_panic([
                 new_id()?.as_str().into(),
@@ -180,6 +183,7 @@ async fn store_issue_row(
                 issue.updated_at.0.into(),
                 issue.last_activity_at.0.into(),
                 batch.collected_at.0.into(),
+                batch.timeline_truncated.into(),
             ]);
         exec(conn, &insert).await?;
         return Ok(());
@@ -188,7 +192,8 @@ async fn store_issue_row(
         && text(row, "remote_project_id")? == batch.project.as_str()
         && text(row, "status")? == issue.status.as_str()
         && int(row, "updated_at")? == issue.updated_at.0
-        && int(row, "last_activity_at")? == issue.last_activity_at.0;
+        && int(row, "last_activity_at")? == issue.last_activity_at.0
+        && flag(row, "timeline_truncated")? == batch.timeline_truncated;
     if !same {
         let mut update = Query::update();
         update
@@ -203,11 +208,71 @@ async fn store_issue_row(
                     issue.last_activity_at.0.into(),
                 ),
                 (MetricIssues::CollectedAt, batch.collected_at.0.into()),
+                (
+                    MetricIssues::TimelineTruncated,
+                    batch.timeline_truncated.into(),
+                ),
             ])
             .and_where(Expr::col(MetricIssues::Id).eq(text(row, "id")?));
         exec(conn, &update).await?;
     }
     Ok(())
+}
+
+fn flag(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<bool, StateError> {
+    row.try_get::<bool, _>(column)
+        .map_err(|e| StateError::Corrupt(fogon_core::shared::domain::quote(&e.to_string())))
+}
+
+/// Stores the status changes the issue does not have yet (an activity never changes once
+/// written); returns how many were new.
+async fn store_changes(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    batch: &IssueBatch,
+) -> Result<u64, StateError> {
+    let mut select = Query::select();
+    select
+        .column(MetricStatusChanges::RemoteId)
+        .from(MetricStatusChanges::Table)
+        .and_where(Expr::col(MetricStatusChanges::Scope).eq(scope.as_str()))
+        .and_where(Expr::col(MetricStatusChanges::RemoteIssueId).eq(batch.issue.id.as_str()));
+    let known: HashSet<String> = fetch(conn, &select)
+        .await?
+        .iter()
+        .map(|row| text(row, "remote_id"))
+        .collect::<Result<_, _>>()?;
+    let mut added = 0;
+    for change in batch
+        .changes
+        .iter()
+        .filter(|c| !known.contains(c.id.as_str()))
+    {
+        let mut insert = Query::insert();
+        insert
+            .into_table(MetricStatusChanges::Table)
+            .columns([
+                MetricStatusChanges::Id,
+                MetricStatusChanges::Scope,
+                MetricStatusChanges::RemoteId,
+                MetricStatusChanges::RemoteIssueId,
+                MetricStatusChanges::FromStatus,
+                MetricStatusChanges::ToStatus,
+                MetricStatusChanges::ChangedAt,
+            ])
+            .values_panic([
+                new_id()?.as_str().into(),
+                scope.as_str().into(),
+                change.id.as_str().into(),
+                batch.issue.id.as_str().into(),
+                change.from.as_str().into(),
+                change.to.as_str().into(),
+                change.at.0.into(),
+            ]);
+        exec(conn, &insert).await?;
+        added += 1;
+    }
+    Ok(added)
 }
 
 async fn insert_run(
@@ -376,7 +441,10 @@ impl MetricsStore for SqliteStateStore {
     ) -> Result<StoreOutcome, StateError> {
         let mut tx = self.write().await?;
         store_issue_row(&mut tx, scope, &batch).await?;
-        let mut outcome = StoreOutcome::default();
+        let mut outcome = StoreOutcome {
+            changes_added: store_changes(&mut tx, scope, &batch).await?,
+            ..StoreOutcome::default()
+        };
         for stored in &batch.runs {
             let (added, updated) = store_run(&mut tx, scope, stored).await?;
             outcome.runs_added += u64::from(added);
@@ -384,6 +452,64 @@ impl MetricsStore for SqliteStateStore {
         }
         tx.commit().await.map_err(|e| crate::db::driver_error(&e))?;
         Ok(outcome)
+    }
+
+    async fn timelines(&self, scope: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
+        let mut conn = self.read().await?;
+        let mut issues = Query::select();
+        issues
+            .columns([
+                MetricIssues::RemoteId,
+                MetricIssues::IssueKey,
+                MetricIssues::TimelineTruncated,
+            ])
+            .from(MetricIssues::Table)
+            .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
+            .order_by(MetricIssues::RemoteId, sea_query::Order::Asc);
+        let mut found = Vec::new();
+        let mut index = BTreeMap::new();
+        for row in fetch(&mut conn, &issues).await? {
+            let remote = text(&row, "remote_id")?;
+            let key = text(&row, "issue_key")?;
+            index.insert(remote.clone(), found.len());
+            found.push(IssueTimeline {
+                issue: read_remote(&remote)?,
+                key: IssueKey::new(&key).map_err(|_| corrupt("issue key", &key, "not valid"))?,
+                truncated: flag(&row, "timeline_truncated")?,
+                changes: Vec::new(),
+            });
+        }
+        let mut changes = Query::select();
+        changes
+            .columns([
+                MetricStatusChanges::RemoteId,
+                MetricStatusChanges::RemoteIssueId,
+                MetricStatusChanges::FromStatus,
+                MetricStatusChanges::ToStatus,
+                MetricStatusChanges::ChangedAt,
+            ])
+            .from(MetricStatusChanges::Table)
+            .and_where(Expr::col(MetricStatusChanges::Scope).eq(scope.as_str()))
+            .order_by(MetricStatusChanges::ChangedAt, sea_query::Order::Asc)
+            .order_by(MetricStatusChanges::RemoteId, sea_query::Order::Asc);
+        for row in fetch(&mut conn, &changes).await? {
+            let issue = text(&row, "remote_issue_id")?;
+            let status = |column: &str| {
+                let value = text(&row, column)?;
+                StatusKey::new(&value).map_err(|_| corrupt("status", &value, "not valid"))
+            };
+            let change = StatusChange {
+                id: read_remote(&text(&row, "remote_id")?)?,
+                at: Timestamp(int(&row, "changed_at")?),
+                from: status("from_status")?,
+                to: status("to_status")?,
+            };
+            let at = index
+                .get(&issue)
+                .ok_or_else(|| corrupt("issue", &issue, "status change without an issue"))?;
+            found[*at].changes.push(change);
+        }
+        Ok(found)
     }
 
     async fn assign_role(

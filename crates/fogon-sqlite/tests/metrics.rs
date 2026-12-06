@@ -5,8 +5,8 @@
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusKey,
-    StoredRun, TokenCounts, UsageLine,
+    IssueBatch, IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange,
+    StatusKey, StoredRun, TokenCounts, UsageLine,
 };
 use fogon_sqlite::SqliteStateStore;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -57,7 +57,18 @@ fn batch(updated: i64, runs: Vec<StoredRun>) -> IssueBatch {
             last_activity_at: Timestamp(updated),
         },
         runs,
+        changes: vec![],
+        timeline_truncated: false,
         collected_at: Timestamp(updated + 1000),
+    }
+}
+
+fn change(id: &str, at: i64, from: &str, to: &str) -> StatusChange {
+    StatusChange {
+        id: remote(id),
+        at: Timestamp(at),
+        from: StatusKey::new(from).expect("status"),
+        to: StatusKey::new(to).expect("status"),
     }
 }
 
@@ -90,6 +101,8 @@ async fn dump(path: &std::path::Path) -> Vec<String> {
         "SELECT issue_key||'|'||status||'|'||updated_at||'|'||collected_at AS l FROM metric_issues",
         "SELECT remote_id||'|'||coalesce(role,'-')||'|'||status||'|'||created_at AS l FROM metric_runs",
         "SELECT provider||'|'||model||'|'||input_tokens||'|'||output_tokens AS l FROM metric_usage",
+        "SELECT remote_id||'|'||from_status||'|'||to_status||'|'||changed_at AS l FROM metric_status_changes",
+        "SELECT issue_key||'|'||timeline_truncated AS l FROM metric_issues",
     ] {
         for row in sqlx::query(sql).fetch_all(&mut conn).await.expect("rows") {
             lines.push(row.get::<String, _>("l"));
@@ -302,4 +315,58 @@ async fn a_token_count_above_i64_max_is_refused_and_nothing_is_stored() {
         .expect_err("too big");
     assert!(error.to_string().contains("i64::MAX"));
     assert_eq!(dump(&f.path).await.len(), 0, "the transaction rolled back");
+}
+
+#[tokio::test]
+async fn ac28_ac29_status_changes_are_stored_once_in_time_order_with_the_cut_flag() {
+    let f = fixture().await;
+    let mut first = batch(10, vec![]);
+    first.changes = vec![
+        change("a2", 20, "spec_ready", "design_review"),
+        change("a1", 10, "todo", "spec_ready"),
+    ];
+    first.timeline_truncated = true;
+    let outcome = f
+        .store
+        .store_issue(&scope(), first.clone())
+        .await
+        .expect("store");
+    assert_eq!(outcome.changes_added, 2);
+    let before = dump(&f.path).await;
+    // The same log again adds nothing and changes no row.
+    let again = f
+        .store
+        .store_issue(&scope(), first.clone())
+        .await
+        .expect("store");
+    assert_eq!(again.changes_added, 0);
+    assert_eq!(dump(&f.path).await, before);
+    // A new activity is added; the flag follows the latest read.
+    first
+        .changes
+        .push(change("a3", 30, "design_review", "in_dev"));
+    first.timeline_truncated = false;
+    let third = f.store.store_issue(&scope(), first).await.expect("store");
+    assert_eq!(third.changes_added, 1);
+
+    let timelines = f.store.timelines(&scope()).await.expect("timelines");
+    assert_eq!(timelines.len(), 1);
+    let ids: Vec<_> = timelines[0].changes.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["a1", "a2", "a3"]);
+    assert_eq!(timelines[0].key.as_str(), "FOGO-1");
+    assert!(!timelines[0].truncated);
+    let other = StateScope::new("ws-two").expect("scope");
+    let elsewhere = f.store.timelines(&other).await.expect("timelines");
+    assert_eq!(elsewhere.len(), 0);
+}
+
+#[tokio::test]
+async fn an_issue_without_changes_still_reports_its_cut_flag() {
+    let f = fixture().await;
+    let mut cut = batch(10, vec![]);
+    cut.timeline_truncated = true;
+    f.store.store_issue(&scope(), cut).await.expect("store");
+    let timelines = f.store.timelines(&scope()).await.expect("timelines");
+    assert_eq!((timelines.len(), timelines[0].truncated), (1, true));
+    assert_eq!(timelines[0].changes.len(), 0);
 }

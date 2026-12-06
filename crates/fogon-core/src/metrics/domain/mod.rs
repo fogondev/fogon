@@ -4,9 +4,14 @@
 use std::fmt;
 
 mod cost;
+mod stages;
 
 pub use crate::factory::domain::{Billing, Price};
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
+pub use stages::{
+    Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
+    UNKNOWN_STAGE, rejections, stage_at, stage_times,
+};
 
 use crate::factory::domain::{RemoteId, Role, Timestamp};
 
@@ -245,6 +250,10 @@ pub struct IssueBatch {
     pub issue: RemoteIssue,
     /// Every run of the issue, roles resolved.
     pub runs: Vec<StoredRun>,
+    /// Every status change of the issue.
+    pub changes: Vec<StatusChange>,
+    /// Whether the orchestrator cut the issue's activity log.
+    pub timeline_truncated: bool,
     /// When the collection ran.
     pub collected_at: Timestamp,
 }
@@ -256,6 +265,8 @@ pub struct StoreOutcome {
     pub runs_added: u64,
     /// Stored runs whose data (or usage) changed.
     pub runs_updated: u64,
+    /// Status changes that were not stored before.
+    pub changes_added: u64,
 }
 
 /// Runs and tokens of a period.

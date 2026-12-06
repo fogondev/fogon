@@ -294,7 +294,7 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         .lines()
         .filter(|l| l.starts_with("$ fogon "))
         .collect();
-    assert_eq!(commands.len(), 10, "{}", run.stdout);
+    assert_eq!(commands.len(), 12, "{}", run.stdout);
     assert_eq!(commands[0], "$ fogon doctor");
     assert_eq!(commands[7], "$ fogon sync");
     assert!(
@@ -302,9 +302,24 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         "{commands:?}"
     );
     assert_eq!(commands[9], "$ fogon sync");
+    assert_eq!(
+        commands[10],
+        "$ fogon stats --since 2026-01-01 --until 2026-02-01"
+    );
+    assert_eq!(
+        commands[11],
+        "$ fogon stats --since 2026-01-01 --until 2026-02-01 --json"
+    );
     // `fogon sync` prints its fingerprint even when there is nothing to do, so the line comes
-    // last only before it.
-    let (_, finale) = run.stdout.rsplit_once("$ fogon sync\n").unwrap();
+    // last only before the two `fogon stats` commands.
+    let (_, after_sync) = run.stdout.rsplit_once("$ fogon sync\n").unwrap();
+    let (finale, stats) = after_sync.split_once("$ fogon stats").unwrap();
+    assert!(stats.contains("By stage"), "{stats}");
+    assert!(stats.contains("\"schema\":\"fogon.stats/v1\""), "{stats}");
+    assert!(
+        !stats.contains("warning:"),
+        "the adapter skipped an entry: {stats}"
+    );
     let mut tail = finale.lines().filter(|l| !l.is_empty()).rev();
     assert!(
         tail.next().unwrap().starts_with("Plan fingerprint: "),
@@ -339,4 +354,45 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         0,
         "the temporary directory is left behind"
     );
+}
+
+#[test]
+fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
+    let world = World::new();
+    for (role, id) in ROLES {
+        let id = format!("00000000-0000-4000-8000-0000000000{id}");
+        assert_eq!(world.fogon(&["adopt", "agent", role, &id]).code, Some(0));
+    }
+    assert_eq!(
+        world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
+        Some(0)
+    );
+    let run = world.fogon(&[
+        "stats",
+        "--since",
+        "2026-01-01",
+        "--until",
+        "2026-02-01",
+        "--json",
+    ]);
+    assert_eq!(run.code, Some(0), "{}", say(&run));
+    assert!(!run.stderr.contains("warning:"), "{}", run.stderr);
+    let report: Value = serde_json::from_str(&run.stdout).expect("JSON on stdout");
+    let stages = report["by_stage"].as_array().unwrap();
+    assert!(stages.len() > 3, "{stages:?}");
+    let rejected = |name: &str| {
+        stages
+            .iter()
+            .find(|s| s["stage"] == name)
+            .map(|s| s["rejections"].clone())
+    };
+    assert_eq!(rejected("design_review"), Some(serde_json::json!(1)));
+    assert_eq!(report["human_wait"]["stage"], "ready_for_human");
+    assert!(report["human_wait"]["issues"].as_u64().unwrap() >= 1);
+    assert_eq!(
+        report["incomplete_timelines"],
+        serde_json::json!(["FOGO-3"])
+    );
+    assert_eq!(report["collection"]["status_changes_added"], 16);
+    assert_eq!(world.log()["unexpected"], serde_json::json!([]));
 }

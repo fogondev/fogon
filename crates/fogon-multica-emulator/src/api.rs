@@ -86,6 +86,9 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("PATCH", "/api/workspaces/{}", "updateWorkspaceRepos"),
     ("GET", "/api/issue-statuses", "listIssueStatuses"),
     ("POST", "/api/issue-statuses", "createIssueStatus"),
+    ("GET", "/api/issues", "listIssues"),
+    ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
+    ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
     ("GET", "/api/runtimes", "listRuntimes"),
     ("GET", "/api/agents", "listAgents"),
     ("POST", "/api/agents", "createAgent"),
@@ -315,6 +318,48 @@ pub(crate) struct State {
     ids: IdGenerator,
     log: Vec<Logged>,
     unexpected: Vec<String>,
+    /// The `X-Timeline-Truncated` value of the answer being built (taken by `handle`).
+    truncated: Option<String>,
+}
+
+/// The four parameters of `listIssues`, once validated.
+struct IssueQuery<'a> {
+    workspace: &'a str,
+    project: &'a str,
+    offset: u64,
+}
+
+/// `workspace_id`, `project_id`, `limit=100` and `offset`, each once, in any order, with plain
+/// values (no percent-encoding): the query the real adapter sends. Anything else is `None`.
+fn parse_issue_query(query: &str) -> Option<IssueQuery<'_>> {
+    let (mut workspace, mut project, mut limit, mut offset) = (None, None, None, None);
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=')?;
+        let slot = match name {
+            "workspace_id" => &mut workspace,
+            "project_id" => &mut project,
+            "limit" => &mut limit,
+            "offset" => &mut offset,
+            _ => return None,
+        };
+        if slot.replace(value).is_some() {
+            return None;
+        }
+    }
+    let plain_number = |text: &str| {
+        (1..=10).contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0'))
+    };
+    let (workspace, project, limit, offset) = (workspace?, project?, limit?, offset?);
+    (is_uuid(workspace) && is_uuid(project) && limit == "100" && plain_number(offset))
+        .then(|| offset.parse().ok())
+        .flatten()
+        .map(|offset| IssueQuery {
+            workspace,
+            project,
+            offset,
+        })
 }
 
 impl State {
@@ -327,6 +372,7 @@ impl State {
             ids: IdGenerator::new(taken),
             log: Vec::new(),
             unexpected: Vec::new(),
+            truncated: None,
         }
     }
 
@@ -364,12 +410,20 @@ impl State {
         json!({"requests": requests, "unexpected": self.unexpected})
     }
 
-    /// Answers one request; returns the status and the JSON body.
-    pub(crate) fn handle(&mut self, request: &Request) -> (u16, Value) {
-        let found = route(&request.method, &request.path);
+    /// Answers one request; returns the status, the JSON body and the value of the
+    /// `X-Timeline-Truncated` header when the answer has one.
+    pub(crate) fn handle(&mut self, request: &Request) -> (u16, Value, Option<String>) {
+        // Only `listIssues` takes a query string; on any other route it is outside the contract.
+        let (bare, query) = match request.path.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (request.path.as_str(), None),
+        };
+        let found = route(&request.method, bare)
+            .filter(|(operation, _)| query.is_none() || *operation == "listIssues");
         let inspection = matches!(found, Some(("getEmulatorState" | "getEmulatorLog", _)));
+        self.truncated = None;
         let outcome = match &found {
-            Some((operation, ids)) => self.serve(operation, ids, request),
+            Some((operation, ids)) => self.serve(operation, ids, query, request),
             None => Err(unexpected(
                 501,
                 format!("not in the contract: {} {}", request.method, request.path),
@@ -388,6 +442,7 @@ impl State {
                 if failure.unexpected {
                     self.unexpected.push(line);
                 }
+                self.truncated = None;
                 (failure.status, json!({"error": failure.reason}))
             }
         };
@@ -399,10 +454,16 @@ impl State {
                 body: String::from_utf8_lossy(&request.body).into_owned(),
             });
         }
-        (status, body)
+        (status, body, self.truncated.take())
     }
 
-    fn serve(&mut self, operation: &str, ids: &[&str], request: &Request) -> Outcome {
+    fn serve(
+        &mut self,
+        operation: &str,
+        ids: &[&str],
+        query: Option<&str>,
+        request: &Request,
+    ) -> Outcome {
         if operation == "getConfig" {
             return ok!(self.config());
         }
@@ -424,6 +485,12 @@ impl State {
         }
         match operation {
             "listIssueStatuses" => ok!(json!({"statuses": self.doc["statuses"]})),
+            "listIssues" => self.list_issues(query.unwrap_or_default()),
+            "listIssueRuns" => {
+                let id = ids.first().copied().unwrap_or_default();
+                ok!(self.issue_data("task_runs", id, json!([]))?)
+            }
+            "getIssueTimeline" => self.timeline(ids.first().copied().unwrap_or_default()),
             "listRuntimes" => ok!(self.doc["runtimes"].clone()),
             "listAgents" => ok!(self.live("agents")),
             "listWorkflows" => ok!(json!({"workflows": self.workflows()})),
@@ -431,6 +498,50 @@ impl State {
             "listProjectResources" => self.resources(ids.first().copied().unwrap_or_default()),
             _ => self.write(operation, ids, request),
         }
+    }
+
+    /// `listIssues`: one page of the issues of a project, in seed order.
+    fn list_issues(&self, query: &str) -> Outcome {
+        let Some(query) = parse_issue_query(query) else {
+            // The reason is fixed: the (escaped) query is already in the log line.
+            return Err(unexpected(
+                400,
+                "the query does not follow listIssues in the contract".to_owned(),
+            ));
+        };
+        if self.workspace()["id"] != query.workspace {
+            return Err(refuse(403, "not a member of this workspace"));
+        }
+        let issues: Vec<&Value> = self.doc["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|issue| issue["project_id"] == query.project)
+            .collect();
+        let total = issues.len() as u64;
+        let skip = usize::try_from(query.offset).unwrap_or(usize::MAX);
+        let page: Vec<Value> = issues.into_iter().skip(skip).take(100).cloned().collect();
+        ok!(
+            json!({"issues": page, "has_more": query.offset + 100 < total, "total": total,
+            "limit": 100, "offset": query.offset})
+        )
+    }
+
+    /// The per-issue data of the seed under `key`, or `empty` for a seeded issue without any.
+    fn issue_data(&self, key: &str, id: &str, empty: Value) -> Result<Value, Failure> {
+        if !self.has("issues", id) {
+            return Err(refuse(404, "issue not found"));
+        }
+        Ok(self.doc[key].get(id).cloned().unwrap_or(empty))
+    }
+
+    /// `getIssueTimeline`: the seeded entries, and the header when the seed says the log was cut.
+    fn timeline(&mut self, id: &str) -> Outcome {
+        let answer = self.issue_data("timelines", id, json!({"entries": []}))?;
+        if let Some(cut) = answer["truncated"].as_str().filter(|cut| !cut.is_empty()) {
+            self.truncated = Some(cut.to_owned());
+        }
+        ok!(answer["entries"].clone())
     }
 
     /// A write operation: the body is validated against the contract, then the state changes.
@@ -890,7 +1001,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 21);
+        assert_eq!(operations.len(), 24);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),

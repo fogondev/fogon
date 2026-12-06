@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use super::ports::{MetricsStore, UsageSource};
+use super::ports::{Collected, MetricsStore, UsageSource};
 use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
-use crate::metrics::domain::{IssueBatch, StoredRun, TokenCounts, UsageTotal};
+use crate::metrics::domain::{IssueBatch, RemoteRun, StoredRun, Timeline, TokenCounts, UsageTotal};
 
 /// Everything `collect_usage` needs.
 pub struct CollectContext<'a> {
@@ -32,6 +32,8 @@ pub struct CollectSummary {
     pub runs_added: u64,
     /// Stored runs that changed.
     pub runs_updated: u64,
+    /// Status changes stored for the first time.
+    pub changes_added: u64,
     /// One line per record or issue that was skipped.
     pub warnings: Vec<String>,
 }
@@ -53,9 +55,21 @@ pub enum MetricsError {
     Overflow,
 }
 
-/// Reads the runs of every issue of the factory's projects into the metrics store.
+/// The runs and the status changes of one issue.
+async fn read_issue(
+    source: &dyn UsageSource,
+    issue: &RemoteId,
+) -> Result<(Collected<RemoteRun>, Timeline), OrchestratorError> {
+    Ok((
+        source.runs(issue).await?,
+        source.status_changes(issue).await?,
+    ))
+}
+
+/// Reads the runs and status changes of every issue of the factory's projects into the metrics
+/// store.
 ///
-/// An issue's runs are fetched when it is new, when its markers changed, when a stored run is
+/// An issue's runs and timeline are fetched when it is new, when its markers changed, when a stored run is
 /// still in flight, or when `full` is set. The issue list is always read.
 ///
 /// # Errors
@@ -101,8 +115,8 @@ pub async fn collect_usage(
             if unchanged && !full {
                 continue;
             }
-            let fetched = match ctx.source.runs(&issue.id).await {
-                Ok(fetched) => fetched,
+            let (fetched, timeline) = match read_issue(ctx.source, &issue.id).await {
+                Ok(read) => read,
                 Err(OrchestratorError::NotFound) => {
                     summary.warnings.push(format!(
                         "issue {}: no longer in the orchestrator, skipped",
@@ -114,15 +128,13 @@ pub async fn collect_usage(
             };
             summary.issues_fetched += 1;
             summary.warnings.extend(fetched.skipped);
+            summary.warnings.extend(timeline.skipped);
             let runs = fetched
                 .items
                 .into_iter()
                 .map(|run| StoredRun {
                     issue_key: issue.key.clone(),
-                    role: run
-                        .agent
-                        .as_ref()
-                        .and_then(|agent| roles.get(agent).copied()),
+                    role: run.agent.as_ref().and_then(|a| roles.get(a).copied()),
                     run,
                 })
                 .collect();
@@ -130,9 +142,12 @@ pub async fn collect_usage(
                 project: project.remote_id.clone(),
                 issue,
                 runs,
+                changes: timeline.changes,
+                timeline_truncated: timeline.truncated,
                 collected_at: ctx.clock.now(),
             };
             let outcome = ctx.store.store_issue(ctx.scope, batch).await?;
+            summary.changes_added += outcome.changes_added;
             summary.runs_added += outcome.runs_added;
             summary.runs_updated += outcome.runs_updated;
         }

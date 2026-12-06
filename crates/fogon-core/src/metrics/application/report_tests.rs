@@ -2,18 +2,23 @@
 
 use async_trait::async_trait;
 
-use super::{MetricsError, MetricsStore, UNMAPPED_ROLE, usage_report};
+use super::{MetricsError, MetricsStore, ReportRules, UNMAPPED_ROLE, usage_report};
 use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    Billing, CostRules, IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteRun,
-    RunStatus, StoreOutcome, StoredRun, TokenCounts, UsageLine,
+    Billing, CostRules, Gate, IssueBatch, IssueCursor, IssueKey, IssueTimeline, ModelId,
+    ProviderName, RemoteRun, RunStatus, StageRules, StatusChange, StatusKey, StoreOutcome,
+    StoredRun, TokenCounts, UsageLine,
 };
 
-struct Runs(Vec<StoredRun>);
+struct Runs(Vec<StoredRun>, Vec<IssueTimeline>);
 
 #[async_trait]
 impl MetricsStore for Runs {
+    async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
+        Ok(self.1.clone())
+    }
+
     async fn issue_cursors(&self, _: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
         Ok(vec![])
     }
@@ -86,7 +91,22 @@ async fn report_with(
     runs: Vec<StoredRun>,
     rules: &CostRules,
 ) -> Result<super::UsageReport, MetricsError> {
-    usage_report(&Runs(runs), &scope(), Timestamp(100), Timestamp(200), rules).await
+    let none = StageRules {
+        order: vec![],
+        gates: vec![],
+        now: Timestamp(1_000),
+    };
+    usage_report(
+        &Runs(runs, vec![]),
+        &scope(),
+        Timestamp(100),
+        Timestamp(200),
+        &ReportRules {
+            costing: rules,
+            stages: &none,
+        },
+    )
+    .await
 }
 
 fn priced(provider: &str, model: &str, each: u64) -> UsageLine {
@@ -292,4 +312,249 @@ async fn tokens_that_do_not_fit_in_64_bits_are_an_error_not_a_wrap() {
         stored("A-2", None, 101, vec![line("m", 5)]),
     ];
     assert_eq!(report(runs).await, Err(MetricsError::Overflow));
+}
+
+// ---- Stages, rejections and human wait (FOGO-41 part D) ----
+
+fn status_change(id: &str, at: i64, from: &str, to: &str) -> StatusChange {
+    StatusChange {
+        id: RemoteId::new(id).expect("id"),
+        at: Timestamp(at),
+        from: StatusKey::new(from).expect("status"),
+        to: StatusKey::new(to).expect("status"),
+    }
+}
+
+fn timeline(key: &str, truncated: bool, changes: Vec<StatusChange>) -> IssueTimeline {
+    IssueTimeline {
+        issue: RemoteId::new(key).expect("id"),
+        key: IssueKey::new(key).expect("key"),
+        truncated,
+        changes,
+    }
+}
+
+fn workflow(now: i64) -> StageRules {
+    let gate = |status: &str, back: &str| Gate {
+        status: status.into(),
+        back: back.into(),
+    };
+    StageRules {
+        order: [
+            "todo",
+            "spec_ready",
+            "design_review",
+            "in_dev",
+            "integration",
+            "ready_for_human",
+            "done",
+        ]
+        .map(String::from)
+        .to_vec(),
+        gates: vec![
+            gate("design_review", "spec_ready"),
+            gate("integration", "in_dev"),
+            gate("security_review", "in_dev"),
+        ],
+        now: Timestamp(now),
+    }
+}
+
+async fn staged(
+    runs: Vec<StoredRun>,
+    timelines: Vec<IssueTimeline>,
+    (since, until, now): (i64, i64, i64),
+) -> super::UsageReport {
+    usage_report(
+        &Runs(runs, timelines),
+        &scope(),
+        Timestamp(since),
+        Timestamp(until),
+        &ReportRules {
+            costing: &CostRules::default(),
+            stages: &workflow(now),
+        },
+    )
+    .await
+    .expect("report")
+}
+
+fn stage<'a>(report: &'a super::UsageReport, name: &str) -> &'a super::Stage {
+    report
+        .by_stage
+        .iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("no stage {name}"))
+}
+
+/// The AC 23 issue: `todo→spec_ready` at t1 .. `design_review→in_dev` at t5.
+fn ac23_timeline() -> IssueTimeline {
+    timeline(
+        "FOGO-1",
+        false,
+        vec![
+            status_change("a1", 1_000, "todo", "spec_ready"),
+            status_change("a2", 2_000, "spec_ready", "design_review"),
+            status_change("a3", 3_000, "design_review", "spec_ready"),
+            status_change("a4", 4_000, "spec_ready", "design_review"),
+            status_change("a5", 5_000, "design_review", "in_dev"),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn ac23_time_per_stage_adds_every_interval_and_skips_the_unknown_first_one() {
+    let report = staged(vec![], vec![ac23_timeline()], (0, 6_000, 6_000)).await;
+    assert_eq!(stage(&report, "spec_ready").time.millis, 1_000 + 1_000);
+    assert_eq!(stage(&report, "design_review").time.millis, 1_000 + 1_000);
+    assert_eq!(stage(&report, "design_review").rejections, Some(1));
+    assert_eq!(stage(&report, "spec_ready").rejections, None);
+    assert_eq!(stage(&report, "design_review").time.issues, 1);
+    assert_eq!(
+        stage(&report, "design_review").time.median_millis,
+        Some(1_000)
+    );
+    // Nothing before t1 is measured: there is no `todo` row.
+    assert!(report.by_stage.iter().all(|s| s.name != "todo"));
+}
+
+#[tokio::test]
+async fn ac24_intervals_are_clipped_and_the_last_one_is_open_until_the_end() {
+    let report = staged(vec![], vec![ac23_timeline()], (2_500, 5_500, 9_999)).await;
+    // design_review: 2_500..3_000 and 4_000..5_000 clipped to the period.
+    assert_eq!(stage(&report, "design_review").time.millis, 500 + 1_000);
+    // Unclipped lengths overlap the period: median of 1_000 and 1_000.
+    assert_eq!(
+        stage(&report, "design_review").time.median_millis,
+        Some(1_000)
+    );
+    // `in_dev` opened at 5_000 and runs to the end of the period, not to `now`.
+    let in_dev = &stage(&report, "in_dev").time;
+    assert_eq!((in_dev.millis, in_dev.open), (500, 1));
+    // An open interval ends at `now` when that is earlier than the period's end.
+    let early = staged(vec![], vec![ac23_timeline()], (0, 9_000, 7_000)).await;
+    assert_eq!(stage(&early, "in_dev").time.millis, 2_000);
+}
+
+#[tokio::test]
+async fn ac25_only_a_change_back_to_the_previous_status_is_a_rejection() {
+    let moves = timeline(
+        "FOGO-2",
+        false,
+        vec![
+            status_change("b1", 1_000, "in_dev", "integration"),
+            status_change("b2", 2_000, "integration", "in_dev"),
+            status_change("b3", 3_000, "in_dev", "security_review"),
+            status_change("b4", 4_000, "security_review", "in_dev"),
+            status_change("b5", 5_000, "in_dev", "design_review"),
+            status_change("b6", 6_000, "design_review", "blocked"),
+        ],
+    );
+    let report = staged(vec![], vec![moves.clone()], (0, 7_000, 7_000)).await;
+    assert_eq!(stage(&report, "integration").rejections, Some(1));
+    assert_eq!(stage(&report, "security_review").rejections, Some(1));
+    assert_eq!(stage(&report, "design_review").rejections, Some(0));
+    // A rejection counts in the period of its change.
+    let late = staged(vec![], vec![moves], (2_500, 7_000, 7_000)).await;
+    assert_eq!(stage(&late, "integration").rejections, Some(0));
+    assert_eq!(stage(&late, "security_review").rejections, Some(1));
+}
+
+#[tokio::test]
+async fn ac26_a_run_counts_under_the_stage_its_issue_was_in_when_it_was_created() {
+    let during_review = stored("FOGO-1", Some(Role::Ciso), 2_500, vec![line("m", 5)]);
+    let before_any_change = stored("FOGO-1", None, 500, vec![line("m", 7)]);
+    let unknown_issue = stored("FOGO-9", None, 150, vec![line("m", 1)]);
+    let report = staged(
+        vec![during_review, before_any_change, unknown_issue],
+        vec![ac23_timeline()],
+        (0, 6_000, 6_000),
+    )
+    .await;
+    assert_eq!(stage(&report, "design_review").usage.runs, 1);
+    assert_eq!(stage(&report, "design_review").usage.tokens.input, 5);
+    // Before the first change the issue was in that change's `from` status.
+    assert_eq!(stage(&report, "todo").usage.tokens.input, 7);
+    assert_eq!(stage(&report, "unknown").usage.runs, 1);
+    // Stages come in workflow order, unknown ones last.
+    let names: Vec<_> = report.by_stage.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "todo",
+            "spec_ready",
+            "design_review",
+            "in_dev",
+            "integration",
+            "security_review",
+            "unknown"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ac27_human_wait_is_the_time_in_ready_for_human() {
+    let waited = timeline(
+        "FOGO-3",
+        false,
+        vec![
+            status_change("c1", 1_000, "security_review", "ready_for_human"),
+            status_change("c2", 4_000, "ready_for_human", "done"),
+        ],
+    );
+    let still = timeline(
+        "FOGO-4",
+        false,
+        vec![status_change(
+            "d1",
+            5_000,
+            "security_review",
+            "ready_for_human",
+        )],
+    );
+    let report = staged(vec![], vec![waited, still], (0, 8_000, 9_000)).await;
+    let wait = &report.human_wait;
+    assert_eq!((wait.millis, wait.issues, wait.open), (3_000 + 3_000, 2, 1));
+    assert_eq!(wait.median_millis, Some(3_000));
+    // `done` is final: the open interval there is not measured.
+    assert!(report.by_stage.iter().all(|s| s.name != "done"));
+    let none = staged(vec![], vec![], (0, 8_000, 9_000)).await;
+    assert_eq!(none.human_wait.issues, 0);
+    assert_eq!(none.human_wait.median_millis, None);
+}
+
+#[tokio::test]
+async fn ac28_a_cut_timeline_is_listed_as_incomplete() {
+    let report = staged(
+        vec![],
+        vec![
+            timeline("FOGO-7", true, vec![]),
+            timeline("FOGO-2", false, vec![]),
+            timeline("FOGO-5", true, vec![]),
+        ],
+        (0, 1_000, 1_000),
+    )
+    .await;
+    let keys: Vec<_> = report
+        .incomplete_timelines
+        .iter()
+        .map(IssueKey::as_str)
+        .collect();
+    assert_eq!(keys, ["FOGO-5", "FOGO-7"]);
+}
+
+#[tokio::test]
+async fn changes_with_the_same_time_are_ordered_by_activity_id() {
+    let tied = timeline(
+        "FOGO-1",
+        false,
+        vec![
+            status_change("z2", 1_000, "b", "c"),
+            status_change("z1", 1_000, "a", "b"),
+        ],
+    );
+    let report = staged(vec![], vec![tied], (0, 2_000, 2_000)).await;
+    // a→b then b→c at the same instant: `b` lasts zero time, `c` is open.
+    assert_eq!(stage(&report, "b").time.millis, 0);
+    assert_eq!(stage(&report, "c").time.millis, 1_000);
 }

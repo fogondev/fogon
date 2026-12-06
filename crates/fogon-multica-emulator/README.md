@@ -13,6 +13,12 @@ Part A of three. Every **read** operation works, with authentication, the worksp
 (`501` for anything outside the contract, `400` for invalid bodies) and the inspection endpoints. Write operations
 check their body and then answer `501` until part B.
 
+The metrics reads are served too (contract 1.2.1): `listIssues` (the only route with a query string: exactly
+`workspace_id`, `project_id`, `limit=100` and `offset`, each once; anything else is `400`, a foreign workspace `403`),
+`listIssueRuns` and `getIssueTimeline`. They read the seed keys `issues`, `task_runs` and `timelines` (all optional,
+so a 1.0.0 seed still loads). A timeline entry with a `truncated` value is answered with the `X-Timeline-Truncated`
+header. `fogon stats` runs against them in the demo.
+
 ## Run the demo
 
 Demos run only through the committed script. It starts the emulator, runs `fogon` against it with a cleared
