@@ -1,6 +1,7 @@
 # ADR 0005: Pattern matching for the Rust guard
 
-Status: proposed
+Status: accepted (2026-12-06, by the human on FOGO-26: "Elijo la opción A: `regex` 1.13.2 con los features `std`,
+`perf` y `unicode-perl`, y sus 4 crates ... Aprobado como dependencia de producción.")
 Date: 2026-12-06
 Issue: FOGO-26
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -134,9 +135,30 @@ pull request grows by about 250 lines.
 
 ## Decision
 
-Pending: the human chooses through the Chief of Staff (D39).
+**Option A, `regex`**, chosen by the human (D39), with the cost presented to them (4 new crates, no gate change):
+
+1. Production dependency approved, and only this one: `regex` 1.x (1.13.2 or the latest 1.x at implementation
+   time), `default-features = false`, `features = ["std", "perf", "unicode-perl"]`, declared once in
+   `[workspace.dependencies]` and used only by `fogon-claude-code`. Its transitive tree is the one listed under
+   Option A (`regex-automata`, `regex-syntax`, `aho-corasick`, plus `memchr` already in the lock; patch versions may
+   move).
+2. No license exception and no `deny.toml` change.
+
+Rules that follow:
+
+- No other feature of `regex` (`unicode` tables beyond `unicode-perl`, `unstable`, ...). Turning one on is a new
+  production dependency question.
+- `regex-automata`, `regex-syntax` and `aho-corasick` come in transitively and are never direct dependencies.
+- The tokenizer (`shlex` rules), the `fnmatch` glob matcher and path resolution stay hand-written in
+  `fogon-claude-code`, as described above.
+- If `cargo deny` rejects anything once the crate is in the real workspace, the Developer stops and asks through the
+  Chief of Staff; nobody widens the allowlist on their own.
 
 ## Consequences
 
-To be written when the decision is made. With Option A: `[workspace.dependencies]` gains `regex` with the features
-above, used only by `fogon-claude-code`; `fogon-core` gains no dependency; no change to `deny.toml`.
+- `[workspace.dependencies]` gains `regex`, used only by the adapter crate `fogon-claude-code`. `fogon-core` gains no
+  dependency (the architecture check keeps it out).
+- The `git config` rule, the only one with a lookahead, is implemented as a pattern plus code, with the semantics
+  written in `.fogon/specs/FOGO-26.md`.
+- Matching is linear time, so the guard's cost on a crafted command is bounded (spec acceptance criterion 6).
+- Switching to Option B later only touches `fogon-claude-code`.

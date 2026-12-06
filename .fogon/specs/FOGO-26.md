@@ -1,9 +1,11 @@
 # FOGO-26: Role permissions from Rust: `fogon-claude-code` generates and installs the guard
 
-Status: draft, waiting for ADR 0005 (`.fogon/adr/0005-guard-pattern-matching.md`, `proposed`: the pattern matching
-library of the guard, a new production dependency, D39). Not ready for design review until that ADR is accepted.
+Status: ready for design review. Depends on ADR 0005 (`.fogon/adr/0005-guard-pattern-matching.md`, **accepted**
+2026-12-06: `regex` for the guard's patterns). Design decisions 1–4 below were presented to the human and accepted
+without objections (FOGO-26, 2026-12-06).
 Contract: none. The feature adds no HTTP endpoint; its interfaces are CLI commands and files, defined below.
-New production dependencies: `regex` (pending, ADR 0005). Reused, already approved: `serde`, `serde_json` (ADR 0002),
+New production dependencies: `regex` 1.x, `default-features = false`, features `std`, `perf`, `unicode-perl`
+(approved, ADR 0005), used only by `fogon-claude-code`. Reused, already approved: `serde`, `serde_json` (ADR 0002),
 `thiserror`, `clap`. Quality gate changes: none in parts 1 and 2; part 3 removes the Python guard tests from the
 `scripts` target of the `Makefile` (DevOps, infrastructure sub-issue at that time).
 
@@ -192,7 +194,7 @@ newline, search anywhere in the string.
 
 | # | Today (`guard.py`) | `fogon guard` |
 | --- | --- | --- |
-| S1 | Unreadable or non-JSON policy, missing `--policy`, non-JSON event, wrong types (`command` not a string, `tool_input` not an object): Python raises, exits 1, and Claude Code treats exit 1 as a non-blocking error: **the tool call runs** | Blocked, exit 2: `unreadable policy`, `invalid policy`, `malformed event` |
+| S1 | Unreadable or non-JSON policy, missing `--policy`, non-JSON event, wrong types (`command` not a string, `tool_input` not an object): Python raises, exits 1, and Claude Code treats exit 1 as a non-blocking error: **the tool call runs** (the human's assistant is fixing this in `guard.py` for the current brigade; the Rust guard must block regardless of that fix) | Blocked, exit 2: `unreadable policy`, `invalid policy`, `malformed event` |
 | S2 | Policy keys optional, unknown keys ignored | `role`, `write`, `deny_write`, `commands`, `network` required with their types; unknown keys → `invalid policy` |
 | S3 | `FOGON_POLICY` environment variable as fallback for `--policy` | Only `--policy` |
 | S4 | Event without `cwd`: uses the process directory | `cwd` must be an absolute path, else `malformed event` |
@@ -248,7 +250,7 @@ Part 1, the guard:
    header order followed by the stack commands).
 3. `fogon guard` through the binary: allow → exit 0, empty stdout and stderr; block → exit 2, empty stdout, exactly
    one stderr line `fogon policy (<role>): <reason>`.
-4. S1–S9 each have a test that fails with `guard.py`'s behavior and passes with the Rust one (S1 includes: missing
+4. S1–S9 each have a test that asserts the stricter decision of the table (S1 includes: missing
    `--policy`, nonexistent policy, policy that is not JSON, event that is not JSON, `command` as a number).
 5. `git config --get a; git config b c` is blocked; `git config --get-all x`, `git config -l`, `git config --list`
    are allowed.
@@ -333,7 +335,8 @@ Part 3, retirement:
 
 ## Delivery: three sub-issues, one pull request each, in order
 
-Created when the spec is handed off (after ADR 0005 is accepted).
+Sub-issues of FOGO-26, one per row (keys in the handoff comment). Part 1 also adds `regex` to
+`[workspace.dependencies]` as ADR 0005 states.
 
 | Stage | Sub-issue | Behavior | Production lines (estimate) |
 | --- | --- | --- | --- |
