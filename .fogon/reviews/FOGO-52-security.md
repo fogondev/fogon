@@ -72,3 +72,27 @@ checking it with `check_repo_url` at the prompt and asking again would be kinder
 
 The interactive path in a real pseudo-terminal (`script`), as the Developer reported. My role cannot run it either;
 the human should run `fogon init` under `script` once before merging, as requested on the issue.
+
+## Re-review 1: head `eda52ac` (fix commit `9981208`)
+
+**Result: approved.** Zero blocking findings; one new non-blocking.
+
+Scanners: `security` run `47675108868` on `eda52ac`, conclusion `success`: gitleaks job 146162977252 pass, semgrep
+job 146162977269 pass, trivy job 146162977087 pass (run `47674919816` on `9981208` also `success`). The `ci` run
+`47675108839` is green. No new dependency (`Cargo.lock` and `Cargo.toml` files unchanged).
+
+| Finding | Fix | Verdict |
+| --- | --- | --- |
+| B1 | `redact_userinfo` in `fogon-core` `repo_url.rs` replaces everything before the last `@` of the authority with `***`; `derive_project` quotes only the redacted URL in both `BadUrl` and `BadName`. A unit test covers PAT, `user:pass`, `gitlab-ci-token`, scp-like and clean URLs, and the binary test of criterion 23 has a clone with a distinctive token in `origin` and asserts exit 2, `must not have user info`, and the token in neither stdout nor stderr | fixed |
+| S1 | `CLAUDE_CODE_OAUTH_TOKEN` is set to a distinctive value; the test asserts it is absent from stdout, stderr and every file under `HOME` | fixed |
+| S2 | No change asked | stands |
+| S3 | The interactive `memory.repo` answer is checked with `check_repo_url` and asked again; the error prints only the reason, not the answer | fixed |
+
+`--memory-repo` given as a flag is validated by `load_factory`, whose message prints only the reason, so it does not
+echo a credential either.
+
+- **S4 (hygiene):** `redact_userinfo` stops looking for `@` at the first `?` or `#`. A URL whose userinfo itself has a
+  raw `?` or `#` (`https://user:pa?ss@host/x`) is not redacted, and `check_repo_url` then rejects it for the query
+  and prints the start of the password. Tokens issued by GitHub and GitLab never contain these characters, and git
+  needs them percent-encoded, so the risk is low. If it is touched again: look for the last `@` before the first `/`
+  after the scheme instead (or redact when any `@` is present).
