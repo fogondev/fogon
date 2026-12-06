@@ -6,3 +6,9 @@ Commit checked: f6341ea. The project has no docker compose or E2E environment; t
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`: clean.
 - PR #55 checks: semgrep, test, architecture, deny, gitleaks, lint, trivy pass; coverage was still running at report time (developer measured 90.9% locally).
 - Note: runner Ctrl-C is not handled (needs a signal crate, D39); flagged for the Chief of Staff.
+
+## Re-run after human rejection (commit 979367e)
+
+Fixes: shipped doctor scenario passes; a test runs every shipped scenario.
+- fmt, clippy clean. nextest: 1133/1137; `fogon-evals materialize...` fails on this machine (pre-existing). Three `fogon-host-runtime` probe tests failed under full-suite load and passed when run alone (timing flake in code this change does not touch).
+- CI at report time: lint, architecture, deny, gitleaks, semgrep, trivy pass; test and coverage pending.
