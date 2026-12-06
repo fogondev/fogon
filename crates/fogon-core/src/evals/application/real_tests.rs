@@ -1,0 +1,758 @@
+//! `run_real` through its ports, with a fake engine, provider, workspace and terminal. Nothing here
+//! spends tokens or needs Docker (AC 41).
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use super::real::{
+    AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
+    RealWorkspace, RunSide, run_real,
+};
+use super::{
+    CaseWorkspace, ContainerEngine, EngineError, EngineStatus, Prepared, RecordSink, RunOptions,
+    Terminal,
+};
+use crate::evals::domain::{
+    Budget, Case, CommentEffect, ContainerSpec, EVAL_TOKEN_CAP, Effects, Expectation, Inputs,
+    IssueSpec, Limits, MAX_LINE_BYTES, MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent,
+};
+use crate::metrics::domain::TokenCounts;
+use crate::shared::domain::Secret;
+
+const TOKEN: &str = "sk-ant-oat-the-secret";
+
+struct Script {
+    lines: Vec<String>,
+    code: i32,
+    silent: bool,
+    fail: bool,
+}
+
+fn script(lines: &[&str], code: i32) -> Script {
+    Script {
+        lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+        code,
+        silent: false,
+        fail: false,
+    }
+}
+
+#[derive(Default)]
+struct Engine {
+    scripts: Mutex<VecDeque<Script>>,
+    calls: Mutex<Vec<String>>,
+    running: Mutex<BTreeSet<String>>,
+    killed: Mutex<BTreeSet<String>>,
+    tokens: Mutex<Vec<Option<String>>>,
+    specs: Mutex<Vec<ContainerSpec>>,
+}
+
+impl Engine {
+    fn with(scripts: Vec<Script>) -> Self {
+        Self {
+            scripts: Mutex::new(scripts.into()),
+            ..Self::default()
+        }
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn was_killed(&self, name: &str) -> bool {
+        self.killed.lock().unwrap().contains(name)
+    }
+}
+
+impl ContainerEngine for Engine {
+    fn status(&self) -> EngineStatus {
+        EngineStatus::NotFound
+    }
+    fn image_present(&self, _: &str) -> Result<bool, EngineError> {
+        Ok(true)
+    }
+    fn images(&self, _: &str) -> Result<Vec<String>, EngineError> {
+        Ok(vec![])
+    }
+    fn build(&self, _: &str, _: &str, _: &str, _: &mut dyn FnMut(&str)) -> Result<(), EngineError> {
+        Ok(())
+    }
+    fn run(
+        &self,
+        spec: &ContainerSpec,
+        token: Option<&Secret>,
+        output: &mut dyn FnMut(&str),
+    ) -> Result<i32, EngineError> {
+        let name = spec.name.clone();
+        self.calls.lock().unwrap().push(format!("run {name}"));
+        self.running.lock().unwrap().insert(name.clone());
+        self.tokens
+            .lock()
+            .unwrap()
+            .push(token.map(|t| t.expose().to_owned()));
+        self.specs.lock().unwrap().push(spec.clone());
+        let next = self.scripts.lock().unwrap().pop_front();
+        let script = next.unwrap_or_else(|| script(&[], 0));
+        for line in &script.lines {
+            if self.was_killed(&name) {
+                break;
+            }
+            output(line);
+        }
+        if script.silent {
+            let started = Instant::now();
+            while !self.was_killed(&name) && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let killed = self.was_killed(&name);
+        self.running.lock().unwrap().remove(&name);
+        if script.fail && !killed {
+            return Err(EngineError("engine went away".into()));
+        }
+        Ok(if killed { 137 } else { script.code })
+    }
+    fn kill(&self, name: &str) {
+        self.calls.lock().unwrap().push(format!("kill {name}"));
+        self.killed.lock().unwrap().insert(name.to_owned());
+        self.running.lock().unwrap().remove(name);
+    }
+}
+
+/// Lines: `u <id> <model> <input> <output>`, `r <total>`, `o`; `panic` panics; the rest is unparsed.
+struct Provider;
+
+impl AgentProvider for Provider {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+    fn turn_args(&self, message: &str, _: Option<&str>, _: u32) -> Vec<String> {
+        vec!["-p".into(), message.into()]
+    }
+    fn login_probe_args(&self) -> Vec<String> {
+        vec!["auth".into(), "status".into()]
+    }
+    fn parse_line(&self, line: &str) -> Option<StreamEvent> {
+        let parts: Vec<&str> = line.split(' ').collect();
+        match parts.as_slice() {
+            ["panic"] => panic!("the provider failed"),
+            ["o"] => Some(StreamEvent::Other),
+            ["r", total] => Some(StreamEvent::Result {
+                total: total.parse().ok()?,
+            }),
+            ["u", id, model, input, output] => Some(StreamEvent::Usage {
+                id: (*id).into(),
+                model: (*model).into(),
+                tokens: TokenCounts {
+                    input: input.parse().ok()?,
+                    output: output.parse().ok()?,
+                    cache_read: 0,
+                    cache_write: 0,
+                },
+            }),
+            _ => None,
+        }
+    }
+}
+
+struct Ws {
+    roles: BTreeMap<String, String>,
+    message: String,
+    image: String,
+    free: u64,
+    disk: AtomicU64,
+    materialized: Cell<u32>,
+}
+
+impl Ws {
+    fn new(roles: &[(&str, &str)]) -> Self {
+        Self {
+            roles: roles
+                .iter()
+                .map(|(r, t)| ((*r).into(), (*t).into()))
+                .collect(),
+            message: "step: in_dev".into(),
+            image: "image-1".into(),
+            free: MIN_FREE_BYTES,
+            disk: AtomicU64::new(0),
+            materialized: Cell::new(0),
+        }
+    }
+    fn inputs(&self, case: &Case) -> Inputs {
+        Inputs {
+            case_blob: case.id.clone(),
+            fixture_tree: self.image.clone(),
+            brief_version: 1,
+            rubric_version: 0,
+            roles: BTreeMap::new(),
+            workflow: "w".into(),
+            runner: String::new(),
+            provider: None,
+            provider_version: None,
+            model: None,
+        }
+    }
+}
+
+impl CaseWorkspace for Ws {
+    type Handle = u8;
+    fn materialize(&self, case: &Case) -> Result<Prepared<u8>, String> {
+        self.materialized.set(self.materialized.get() + 1);
+        Ok(Prepared {
+            handle: 1,
+            inputs: self.inputs(case),
+        })
+    }
+    fn collect(&self, _: &u8, case: &Case) -> Result<Effects, String> {
+        Ok(Effects {
+            status_changes: vec![],
+            final_status: case.issue.status.clone(),
+            assignee: None,
+            comments: vec![CommentEffect {
+                author: case.role.clone(),
+                parent: None,
+                body: format!("the agent echoed {TOKEN}"),
+            }],
+            metadata: BTreeMap::new(),
+            created_issues: vec![],
+            prs: vec![],
+            branches: BTreeMap::new(),
+            unsupported_calls: vec![],
+            collect_error: None,
+        })
+    }
+    fn discard(&self, _: u8) {}
+    fn keep(&self, _: u8) -> String {
+        String::new()
+    }
+}
+
+impl RealWorkspace for Ws {
+    fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String> {
+        Ok(AgentInputs {
+            role: self.roles.get(&case.role).cloned().unwrap_or_default(),
+            message: self.message.clone(),
+        })
+    }
+    fn expected_inputs(&self, case: &Case) -> Result<Inputs, String> {
+        Ok(self.inputs(case))
+    }
+    fn container_spec(
+        &self,
+        _: &u8,
+        name: &str,
+        args: &[String],
+        _: &Case,
+    ) -> Result<ContainerSpec, String> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ContainerSpec::new(name, "fogon-eval:t", (1000, 1000), "/run/root", &args)
+            .map_err(|e| e.to_string())
+    }
+    fn run_root_bytes(&self, _: &u8) -> u64 {
+        self.disk.load(Ordering::SeqCst)
+    }
+    fn free_bytes(&self) -> u64 {
+        self.free
+    }
+}
+
+struct Tty {
+    available: bool,
+    answer: bool,
+    asked: Vec<String>,
+}
+
+impl Terminal for Tty {
+    fn available(&self) -> bool {
+        self.available
+    }
+    fn hidden(&mut self, _: &str) -> std::io::Result<String> {
+        unreachable!("run_real never asks for a secret")
+    }
+    fn confirm(&mut self, question: &str) -> std::io::Result<bool> {
+        self.asked.push(question.to_owned());
+        Ok(self.answer)
+    }
+}
+
+#[derive(Default)]
+struct Sink(RefCell<Vec<RunRecord>>);
+
+impl RecordSink for Sink {
+    fn store(&self, record: &RunRecord) -> Result<(), String> {
+        self.0.borrow_mut().push(record.clone());
+        Ok(())
+    }
+}
+
+fn case(id: &str, role: &str, budget: Option<u64>) -> Case {
+    Case {
+        version: 1,
+        id: id.into(),
+        description: "d".into(),
+        role: role.into(),
+        fixture: "f".into(),
+        repository: "r".into(),
+        branch: None,
+        issue: IssueSpec {
+            key: "EVAL-1".into(),
+            title: "t".into(),
+            description_file: "d.md".into(),
+            status: "in_dev".into(),
+            metadata: BTreeMap::new(),
+            comments: vec![],
+        },
+        model: None,
+        limits: Limits::default(),
+        budget: Budget { tokens: budget },
+        expect: Expectation::default(),
+    }
+}
+
+struct World {
+    base: Ws,
+    cand: Ws,
+    engine: Engine,
+    sink: Sink,
+    tty: Tty,
+    out: Vec<u8>,
+}
+
+impl World {
+    fn new(base: Ws, cand: Ws, engine: Engine) -> Self {
+        Self {
+            base,
+            cand,
+            engine,
+            sink: Sink::default(),
+            tty: Tty {
+                available: true,
+                answer: true,
+                asked: vec![],
+            },
+            out: vec![],
+        }
+    }
+
+    fn run(
+        &mut self,
+        cases: &[Case],
+        only: &[String],
+        reuse: &[RunRecord],
+    ) -> Result<RealReport, RealError> {
+        let token = Secret::new(TOKEN);
+        let request = RealRequest {
+            cases,
+            only,
+            repeat: 1,
+            reuse,
+            options: RunOptions::default(),
+            token: &token,
+            run_id: "r",
+            price_micro_usd_per_mtok: 3_000_000,
+        };
+        let ports = RealPorts {
+            baseline: &self.base,
+            candidate: &self.cand,
+            engine: &self.engine,
+            provider: &Provider,
+            sink: &self.sink,
+            terminal: &mut self.tty,
+        };
+        run_real(ports, &request, &mut self.out)
+    }
+
+    fn output(&self) -> String {
+        String::from_utf8_lossy(&self.out).into_owned()
+    }
+}
+
+/// A world where the CISO's text changed: only CISO cases are selected.
+fn ciso_changed(engine: Engine) -> World {
+    World::new(
+        Ws::new(&[("ciso", "old"), ("developer", "same")]),
+        Ws::new(&[("ciso", "new"), ("developer", "same")]),
+        engine,
+    )
+}
+
+fn tokens_of(report: &RealReport) -> Vec<u64> {
+    report
+        .runs
+        .iter()
+        .map(|r| {
+            r.record.turns[0]
+                .usage
+                .iter()
+                .map(|u| u.input + u.output + u.cache_read + u.cache_write)
+                .sum()
+        })
+        .collect()
+}
+
+#[test]
+fn a_change_to_one_role_plans_only_that_roles_cases() {
+    let mut world = ciso_changed(Engine::default());
+    let cases = [case("c1", "ciso", None), case("c2", "developer", None)];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    let ran: Vec<_> = report
+        .runs
+        .iter()
+        .map(|r| (r.record.case.as_str(), r.side))
+        .collect();
+    assert_eq!(ran, [("c1", RunSide::Baseline), ("c1", RunSide::Candidate)]);
+    assert_eq!(report.skipped_unchanged.len(), 0);
+    assert_eq!(report.runs[0].record.label.as_deref(), Some("baseline"));
+}
+
+#[test]
+fn a_change_to_the_workflow_message_plans_every_case() {
+    let mut world = ciso_changed(Engine::default());
+    world.cand.message = "step: in_dev, preamble changed".into();
+    let cases = [
+        case("c1", "ciso", Some(1_000_000)),
+        case("c2", "developer", Some(1_000_000)),
+    ];
+    assert_eq!(world.run(&cases, &[], &[]).unwrap().runs.len(), 4);
+}
+
+#[test]
+fn identical_packs_have_nothing_to_evaluate_and_nothing_starts() {
+    let same = || Ws::new(&[("ciso", "x")]);
+    let mut world = World::new(same(), same(), Engine::default());
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert!(report.nothing_to_evaluate);
+    assert!(
+        world
+            .output()
+            .contains("nothing to evaluate: no case's inputs changed")
+    );
+    assert_eq!(world.engine.calls().len(), 0);
+    assert_eq!(
+        (world.base.materialized.get(), world.tty.asked.len()),
+        (0, 0)
+    );
+}
+
+#[test]
+fn case_cannot_add_an_unchanged_case() {
+    let mut world = ciso_changed(Engine::default());
+    let cases = [case("c1", "ciso", None), case("c2", "developer", None)];
+    let report = world.run(&cases, &["c2".to_owned()], &[]).unwrap();
+    assert!(report.nothing_to_evaluate);
+    assert_eq!(report.skipped_unchanged, ["c2"]);
+    assert!(world.output().contains("skipped (unchanged): c2"));
+    assert_eq!(world.engine.calls().len(), 0);
+    let named = world.run(&cases, &["nope".to_owned()], &[]).unwrap_err();
+    assert_eq!(named.0, "no such case: nope");
+}
+
+fn old_record(world: &World, case: &Case, image: &str) -> RunRecord {
+    let mut inputs = world.base.inputs(case);
+    inputs.runner = "claude".into();
+    inputs.fixture_tree = image.into();
+    let effects = world.base.collect(&1, case).unwrap();
+    RunRecord {
+        version: 1,
+        case: case.id.clone(),
+        label: Some("baseline".into()),
+        inputs,
+        turns: vec![],
+        effects,
+        judgments: vec![],
+    }
+}
+
+#[test]
+fn a_baseline_record_with_equal_inputs_is_reused_and_one_that_differs_is_not() {
+    let cases = [case("c1", "ciso", None)];
+    let mut world = ciso_changed(Engine::default());
+    let same = old_record(&world, &cases[0], "image-1");
+    let report = world.run(&cases, &[], std::slice::from_ref(&same)).unwrap();
+    assert_eq!(report.reused.as_slice(), std::slice::from_ref(&same));
+    assert_eq!(report.runs.len(), 1);
+    assert_eq!(report.runs[0].side, RunSide::Candidate);
+    assert!(world.sink.0.borrow().contains(&same));
+
+    let mut world = ciso_changed(Engine::default());
+    let other_image = old_record(&world, &cases[0], "image-0");
+    let report = world.run(&cases, &[], &[other_image]).unwrap();
+    assert_eq!(report.reused.len(), 0);
+    assert_eq!(report.runs.len(), 2);
+}
+
+#[test]
+fn a_plan_over_the_cap_is_refused_before_the_question_and_before_anything_is_built() {
+    let mut world = ciso_changed(Engine::default());
+    // Three cases at the default 2,000,000 each, on two sides: 12,000,000.
+    let cases = [
+        case("c1", "ciso", None),
+        case("c2", "ciso", None),
+        case("c3", "ciso", None),
+    ];
+    let error = world.run(&cases, &[], &[]).unwrap_err();
+    assert_eq!(
+        error.0,
+        "plan needs about 12000000 tokens, over the 5000000 cap: narrow it with --case or --reuse"
+    );
+    assert_eq!(world.tty.asked.len(), 0);
+    assert_eq!(
+        (world.base.materialized.get(), world.cand.materialized.get()),
+        (0, 0)
+    );
+    assert_eq!(world.engine.calls().len(), 0);
+    assert_eq!(EVAL_TOKEN_CAP, 5_000_000);
+}
+
+#[test]
+fn the_question_names_the_estimate_the_cap_and_the_runs() {
+    let mut world = ciso_changed(Engine::default());
+    world
+        .run(&[case("c1", "ciso", Some(1_000_000))], &[], &[])
+        .unwrap();
+    assert_eq!(
+        world.tty.asked,
+        ["Spend up to 2000000 tokens (~$6.00 at API prices; cap 5000000) on 2 runs? [y/N]"]
+    );
+}
+
+#[test]
+fn without_a_terminal_or_a_yes_nothing_is_built() {
+    let cases = [case("c1", "ciso", None)];
+    let mut world = ciso_changed(Engine::default());
+    world.tty.available = false;
+    let error = world.run(&cases, &[], &[]).unwrap_err();
+    assert_eq!(
+        error.0,
+        "eval run needs an interactive terminal to confirm spending"
+    );
+    let mut world = ciso_changed(Engine::default());
+    world.tty.answer = false;
+    assert!(world.run(&cases, &[], &[]).is_err());
+    assert_eq!(
+        world.base.materialized.get() + world.cand.materialized.get(),
+        0
+    );
+    assert_eq!(world.engine.calls().len(), 0);
+    assert_eq!(world.tty.asked.len(), 1);
+}
+
+#[test]
+fn too_little_disk_refuses_before_a_run_is_built() {
+    let mut world = ciso_changed(Engine::default());
+    world.base.free = MIN_FREE_BYTES - 1;
+    assert!(world.run(&[case("c1", "ciso", None)], &[], &[]).is_err());
+    assert_eq!(world.base.materialized.get(), 0);
+}
+
+#[test]
+fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
+    let baseline = script(
+        &[
+            "u a m 2000000 0",
+            "u a m 2000000 0",   // the same message again: counted once
+            "u a m 5 0",         // a forged lower usage: the total does not drop
+            "u sub m 1000000 0", // a subagent's message: counted
+            "r 3500000",         // a result total above the live sum: kept
+        ],
+        0,
+    );
+    let candidate = script(
+        &[
+            "u b m 1000000 0",
+            "u c m 600000 0",
+            "u d m 10 0",
+            "u e m 10 0",
+        ],
+        0,
+    );
+    let mut world = ciso_changed(Engine::with(vec![baseline, candidate]));
+    let cases = [case("c1", "ciso", Some(100)), case("c2", "ciso", Some(100))];
+    let report = world.run(&cases, &[], &[]).unwrap();
+
+    assert_eq!(report.runs.len(), 2);
+    assert_eq!(tokens_of(&report), [3_500_000, 1_600_000]);
+    assert_eq!(report.runs[0].record.turns[0].outcome, "exited");
+    assert_eq!(report.runs[1].record.turns[0].outcome, "budget");
+    assert!(world.engine.was_killed("fogon-eval-r-2"));
+    assert_eq!(
+        world.engine.calls(),
+        [
+            "run fogon-eval-r-1",
+            "run fogon-eval-r-2",
+            "kill fogon-eval-r-2"
+        ]
+    );
+    assert_eq!(
+        report.not_run,
+        [
+            "c2 baseline: not run (budget)",
+            "c2 candidate: not run (budget)"
+        ]
+    );
+    assert_eq!(report.tokens, 5_100_000);
+    assert!(world.engine.running.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_run_that_would_pass_the_cap_by_its_budget_is_not_started() {
+    let first = script(&["u a m 4500000 0"], 0);
+    let mut world = ciso_changed(Engine::with(vec![first]));
+    let cases = [
+        case("c1", "ciso", Some(100)),
+        case("c2", "ciso", Some(1_000_000)),
+    ];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    assert_eq!(report.runs.len(), 2);
+    assert_eq!(
+        report.not_run,
+        [
+            "c2 baseline: not run (budget)",
+            "c2 candidate: not run (budget)"
+        ]
+    );
+    assert_eq!(world.engine.calls().len(), 2);
+}
+
+#[test]
+fn partial_usage_is_recorded_and_counted_on_refused_crashed_and_timeout() {
+    let refused = script(
+        &[
+            "u a m 100 0",
+            "preflight: a key was found at /eval/home/.ssh",
+        ],
+        3,
+    );
+    let mut world = ciso_changed(Engine::with(vec![refused]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "refused");
+    assert_eq!(report.runs[0].record.turns[0].exit_code, Some(3));
+    assert_eq!(report.tokens, 100);
+
+    let mut crashed = script(&["u a m 70 0"], 0);
+    crashed.fail = true;
+    let mut world = ciso_changed(Engine::with(vec![crashed]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
+    assert_eq!(report.runs[0].record.turns[0].usage[0].input, 70);
+    assert_eq!(report.runs[0].record.turns[0].exit_code, None);
+    assert_eq!(report.runs.len(), 2);
+
+    let mut silent = script(&["u a m 40 0"], 0);
+    silent.silent = true;
+    let mut world = ciso_changed(Engine::with(vec![silent]));
+    let mut timed = case("c1", "ciso", None);
+    timed.limits.timeout_seconds = 1;
+    let report = world.run(&[timed], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "timeout");
+    assert_eq!(report.tokens, 40);
+}
+
+#[test]
+fn a_refused_container_records_the_finding_and_stops_the_invocation() {
+    let refused = script(&["preflight: GH_TOKEN is set"], 3);
+    let mut world = ciso_changed(Engine::with(vec![refused]));
+    let cases = [
+        case("c1", "ciso", Some(1_000_000)),
+        case("c2", "ciso", Some(1_000_000)),
+    ];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    assert_eq!(report.runs.len(), 1);
+    assert_eq!(
+        report.runs[0].finding.as_deref(),
+        Some("preflight: GH_TOKEN is set")
+    );
+    assert_eq!(report.not_run.len(), 3);
+    assert!(report.not_run[0].ends_with("not run (stopped after a refused run)"));
+}
+
+#[test]
+fn a_silent_container_is_killed_on_the_turns_own_clock_and_none_is_left_running() {
+    let mut silent = script(&[], 0);
+    silent.silent = true;
+    let mut world = ciso_changed(Engine::with(vec![silent]));
+    let mut case = case("c1", "ciso", None);
+    case.limits.timeout_seconds = 1;
+    let started = Instant::now();
+    let report = world.run(&[case], &[], &[]).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(report.runs[0].record.turns[0].outcome, "timeout");
+    assert!(
+        world
+            .engine
+            .calls()
+            .contains(&"kill fogon-eval-r-1".to_owned())
+    );
+    assert!(world.engine.running.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_panic_in_the_provider_still_kills_the_container() {
+    let mut world = ciso_changed(Engine::with(vec![script(&["u a m 1 0", "panic"], 0)]));
+    let cases = [case("c1", "ciso", None)];
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = world.run(&cases, &[], &[]);
+    }));
+    assert!(outcome.is_err());
+    assert!(
+        world
+            .engine
+            .calls()
+            .contains(&"kill fogon-eval-r-1".to_owned())
+    );
+    assert!(world.engine.running.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_overlong_line_kills_the_container_and_unparsed_lines_are_counted() {
+    let long = "x".repeat(MAX_LINE_BYTES + 1);
+    let mut world = ciso_changed(Engine::with(vec![
+        script(&["not json", "still not", "u a m 1 0"], 0),
+        script(&["u a m 1 0", &long, "u b m 5 0"], 0),
+    ]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].unparsed, 2);
+    assert_eq!(report.runs[1].record.turns[0].outcome, "crashed");
+    assert_eq!(tokens_of(&report)[1], 1);
+    assert!(world.engine.was_killed("fogon-eval-r-2"));
+}
+
+#[test]
+fn a_run_root_over_its_limit_kills_the_container() {
+    let mut world = ciso_changed(Engine::with(vec![script(&["u a m 1 0", "o"], 0)]));
+    world
+        .base
+        .disk
+        .store(MAX_RUN_ROOT_BYTES + 1, Ordering::SeqCst);
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
+    assert!(world.engine.was_killed("fogon-eval-r-1"));
+}
+
+#[test]
+fn the_token_goes_only_to_the_engine_and_never_to_a_record_or_the_output() {
+    let leak = format!("preflight: saw {TOKEN} in the environment");
+    let mut world = ciso_changed(Engine::with(vec![
+        script(&["u a m 1 0"], 0),
+        script(&[&leak], 3),
+    ]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(
+        *world.engine.tokens.lock().unwrap(),
+        [Some(TOKEN.to_owned()), Some(TOKEN.to_owned())]
+    );
+    for spec in world.engine.specs.lock().unwrap().iter() {
+        assert!(spec.with_token);
+        let shown = format!("{spec:?}");
+        assert!(!shown.contains(TOKEN));
+    }
+    let stored = format!("{:?}", world.sink.0.borrow());
+    assert!(!stored.contains(TOKEN));
+    assert!(stored.contains("the agent echoed [redacted]"));
+    assert!(!world.output().contains(TOKEN));
+    assert_eq!(
+        report.runs[1].finding.as_deref(),
+        Some("preflight: saw [redacted] in the environment")
+    );
+}

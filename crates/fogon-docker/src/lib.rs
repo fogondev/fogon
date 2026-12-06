@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use fogon_core::evals::application::{ContainerEngine, EngineError, EngineStatus};
 use fogon_core::evals::domain::{
-    CPUS, ContainerSpec, EVAL_MOUNT, MEMORY, PIDS_LIMIT, TMPFS, TOKEN_ENV,
+    CPUS, ContainerSpec, EVAL_MOUNT, MAX_LINE_BYTES, MEMORY, PIDS_LIMIT, TMPFS, TOKEN_ENV,
 };
 use fogon_core::shared::domain::Secret;
 
@@ -156,7 +156,8 @@ impl DockerEngine {
         // The command still holds the write ends: drop them so the reader sees the end.
         drop(command);
         let mut tail: Vec<String> = Vec::new();
-        for line in BufReader::new(reader).lines().map_while(Result::ok) {
+        let mut reader = BufReader::new(reader);
+        while let Some(line) = read_bounded_line(&mut reader) {
             output(&line);
             tail.push(line);
             if tail.len() > TAIL_LINES {
@@ -166,6 +167,39 @@ impl DockerEngine {
         let status = child.wait().map_err(|e| EngineError(e.to_string()))?;
         Ok((status.code().unwrap_or(-1), tail))
     }
+}
+
+/// The next line, at most `MAX_LINE_BYTES + 1` bytes of it: the rest of a longer line is read and
+/// dropped, so a hostile stream cannot grow the host's memory. A line of exactly that length is
+/// what the caller treats as too long. `None` at the end of the stream.
+fn read_bounded_line(reader: &mut impl BufRead) -> Option<String> {
+    let limit = MAX_LINE_BYTES + 1;
+    let mut line: Vec<u8> = Vec::new();
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf().ok()?;
+        if chunk.is_empty() {
+            break;
+        }
+        any = true;
+        let (used, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (chunk.len(), false),
+        };
+        let room = limit.saturating_sub(line.len());
+        line.extend_from_slice(&chunk[..used.min(room)]);
+        reader.consume(used);
+        if done {
+            break;
+        }
+    }
+    if !any {
+        return None;
+    }
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+    Some(String::from_utf8_lossy(&line).into_owned())
 }
 
 enum ProbeError {
@@ -251,5 +285,10 @@ impl ContainerEngine for DockerEngine {
             command.env(TOKEN_ENV, token.expose());
         }
         Self::stream(command, output).map(|(code, _)| code)
+    }
+
+    fn kill(&self, name: &str) {
+        // The container may already be gone (`--rm`): the answer does not matter.
+        let _ = self.probe(&["kill", name]);
     }
 }

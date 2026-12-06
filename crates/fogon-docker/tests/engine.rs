@@ -171,3 +171,48 @@ fn a_missing_client_and_a_stopped_engine_are_told_apart() {
     );
     assert_eq!(stopped.status(), EngineStatus::NotRunning);
 }
+
+#[test]
+fn kill_runs_docker_kill_by_name_and_a_missing_container_is_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let engine = fake_docker(
+        dir.path(),
+        &format!("echo \"$@\" >> {}; exit 1", log.display()),
+    );
+    engine.kill("fogon-eval-r-1");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "kill fogon-eval-r-1\n"
+    );
+}
+
+#[test]
+fn run_passes_each_line_and_returns_the_exit_code_of_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = fake_docker(dir.path(), "printf 'one\\r\\ntwo\\nlast'; exit 3");
+    let mut lines = Vec::new();
+    let code = engine
+        .run(&spec(), None, &mut |l| lines.push(l.to_owned()))
+        .unwrap();
+    assert_eq!(code, 3);
+    assert_eq!(lines, ["one", "two", "last"]);
+}
+
+#[test]
+fn a_line_longer_than_the_limit_is_cut_so_memory_stays_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let too_long = fogon_core::evals::domain::MAX_LINE_BYTES * 3;
+    let engine = fake_docker(
+        dir.path(),
+        &format!("head -c {too_long} /dev/zero | tr '\\0' x; echo; echo after"),
+    );
+    let mut lens = Vec::new();
+    engine
+        .run(&spec(), None, &mut |l| lens.push(l.len()))
+        .unwrap();
+    assert_eq!(
+        lens,
+        [fogon_core::evals::domain::MAX_LINE_BYTES + 1, "after".len()]
+    );
+}

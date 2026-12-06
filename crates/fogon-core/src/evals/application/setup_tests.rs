@@ -99,6 +99,9 @@ impl ContainerEngine for Engine {
         output(self.smoke.1);
         Ok(self.smoke.0)
     }
+    fn kill(&self, name: &str) {
+        self.calls.borrow_mut().push(format!("kill {name}"));
+    }
 }
 
 struct Tty {

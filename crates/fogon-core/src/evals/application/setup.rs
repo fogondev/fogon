@@ -77,6 +77,11 @@ pub trait ContainerEngine {
         token: Option<&crate::shared::domain::Secret>,
         output: &mut dyn FnMut(&str),
     ) -> Result<i32, EngineError>;
+
+    /// Kills a running container by name (`docker kill <name>`). It takes `&self`, so a turn's
+    /// line callback and its watchdog thread can call it while [`ContainerEngine::run`] is
+    /// blocked. A container that is already gone is not an error.
+    fn kill(&self, name: &str);
 }
 
 /// The person at the terminal, only through `/dev/tty`.
