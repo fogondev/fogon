@@ -1,8 +1,8 @@
 //! Claude Code provider adapter: the `PreToolUse` guard that enforces each role's permissions.
 //!
-//! Driven adapter (D17). The guard replaces `tools/roles/guard.py`; the installer replaces
-//! `tools/roles/build.rb` and `install.sh`: it writes each role's `policy.json`, `settings.json`
-//! and a manifest, and reports drift.
+//! Driven adapter (D17). The guard (`fogon guard`) and the installer (`fogon permissions install`
+//! and `check`) write and enforce each role's `policy.json`, `settings.json` and manifest, and
+//! report drift. They replaced the Phase 1 scripts under `tools/roles/`, now removed.
 
 #![forbid(unsafe_code)]
 

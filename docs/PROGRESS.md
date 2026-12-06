@@ -21,7 +21,7 @@
 ## Phase 1: the process by hand (fogon.dev as test project)
 
 - [x] Write the 5 `ROLE.md` files (chief-of-staff, architect, developer, devops, ciso)
-- [x] Write the per-role Claude Code `settings.json`: generated from each ROLE.md by `tools/roles/build.rb`, guard hook `tools/roles/guard.py`, installed with `tools/roles/install.sh` (end-to-end probe passed)
+- [x] Write the per-role Claude Code `settings.json`: generated from each ROLE.md by `tools/roles/build.rb`, guard hook `tools/roles/guard.py`, installed with `tools/roles/install.sh` (end-to-end probe passed) (retired in FOGO-29; replaced by `fogon permissions install` and `fogon guard`)
 - [x] Agent runtime for `fogon`: own Docker (Colima) and GitHub access (D37)
 - [x] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions): `fogondev/brigade-memory`
 - [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done): docs/phase1/fogon-dev-scope.md
@@ -48,7 +48,7 @@
 - [ ] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run by provider and model (from the `usage` Multica records per run), human wait time; `fogon stats` (D48, D50)
 - [ ] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48)
 - [ ] Brigade evals: cases on a fixture repo graded by effects, plus a versioned rubric for prose, run before changing a `ROLE.md` (D48)
-- [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; retiring `tools/roles/` (FOGO-29) pending
+- [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
 - [ ] Memory MCP server (`fogon-mcp`, `fogon-markdown-memory`)
 - [ ] `fogon init` and `fogon login` (`init` asks once about open data telemetry, D50)
 - [ ] Basic Tauri 2 + React desktop app

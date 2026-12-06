@@ -261,7 +261,7 @@ defaults:
 You are responsible for security...
 ```
 
-**Permisos con dientes:** a partir de `permissions`, Fogón genera la configuración de cada provider (por ejemplo, el `settings.json` de Claude Code con herramientas y rutas permitidas, y el sandbox de Codex). Si un agente intenta algo fuera de sus permisos, el provider lo bloquea; las instrucciones del `ROLE.md` son un complemento, no la barrera. En la Fase 1 (Claude Code bajo Multica, que fuerza `bypassPermissions`) la configuración de cada rol va en su `CLAUDE_CONFIG_DIR`: reglas `deny` más un hook `PreToolUse` (`tools/roles/guard.py`) que actúa como lista blanca de comandos y rutas de escritura.
+**Permisos con dientes:** a partir de `permissions`, Fogón genera la configuración de cada provider (por ejemplo, el `settings.json` de Claude Code con herramientas y rutas permitidas, y el sandbox de Codex). Si un agente intenta algo fuera de sus permisos, el provider lo bloquea; las instrucciones del `ROLE.md` son un complemento, no la barrera. En la Fase 1 (Claude Code bajo Multica, que fuerza `bypassPermissions`) la configuración de cada rol va en su `CLAUDE_CONFIG_DIR`: reglas `deny` más un hook `PreToolUse` (`fogon guard`) que actúa como lista blanca de comandos y rutas de escritura.
 
 **Personalidad:** va en el agente, dentro de `factory.yaml`, como texto libre más tres perillas.
 
