@@ -15,7 +15,8 @@ fogon-core = { path = "../fogon-core" }
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value` (a feature of the approved crate): registry entries go back byte for byte.
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 
 [dev-dependencies]
