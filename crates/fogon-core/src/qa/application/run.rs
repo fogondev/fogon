@@ -1,0 +1,514 @@
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::check::{RunRequest, check_request};
+use super::exec_ports::{
+    Builder, BuiltBinaries, Emulator, EvidenceStore, ProcessRunner, Sandbox, StepSpec, Workspace,
+};
+use super::ports::{QaFilesystem, ScenarioParser};
+use crate::qa::domain::{
+    ExitKind, Normalizer, PlaceholderValues, Refusal, Scenario, ScenarioSummary, Step, StepOutcome,
+    StepRecord, StepStatus, ValidatedScenario, classify, evidence_text, render, slug,
+};
+use crate::shared::domain::quote;
+
+/// The fixed `PATH` of every step after its own `bin/`.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// Timeout of a step that sets none, in seconds.
+const DEFAULT_TIMEOUT_S: u32 = 30;
+/// The Multica emulator, a binary of the build.
+const MULTICA_EMULATOR: &str = "fogon-multica-emulator";
+
+/// Everything `fogon qa run` talks to.
+#[derive(Clone, Copy)]
+pub struct RunDeps<'a> {
+    /// Read-only filesystem checks.
+    pub fs: &'a dyn QaFilesystem,
+    /// YAML scenarios.
+    pub parser: &'a dyn ScenarioParser,
+    /// Git facts and temporary directories.
+    pub workspace: &'a dyn Workspace,
+    /// The build of a checkout.
+    pub builder: &'a dyn Builder,
+    /// Steps and emulators.
+    pub runner: &'a dyn ProcessRunner,
+    /// Evidence files.
+    pub store: &'a dyn EvidenceStore,
+}
+
+/// What `fogon qa run` prints and exits with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutcome {
+    /// Exit code: 0 all good, 1 a step failed, 2 refused, 3 build failed.
+    pub code: u8,
+    /// Lines for stdout.
+    pub stdout: Vec<String>,
+    /// The one line for stderr when the run was refused or the build failed.
+    pub stderr: Option<String>,
+}
+
+impl RunOutcome {
+    fn refused(refusal: &Refusal) -> Self {
+        Self {
+            code: 2,
+            stdout: Vec::new(),
+            stderr: Some(format!("qa: {refusal}")),
+        }
+    }
+}
+
+struct Checkout {
+    label: &'static str,
+    path: PathBuf,
+    commit: String,
+}
+
+/// Runs a request: first cleans up what earlier, interrupted runs left behind, then checks the
+/// request, builds each checkout, runs every scenario on each and writes the evidence.
+/// `caller_home` is the caller's real home, shown as `~` in the evidence.
+#[must_use]
+pub fn run_request(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> RunOutcome {
+    // Before anything else: no handler can catch `kill -9` or a crash, so recovery is at start.
+    let note = match deps.workspace.sweep() {
+        Ok(0) => None,
+        Ok(swept) => Some(format!("swept {swept} earlier interrupted run(s)")),
+        Err(reason) => Some(format!(
+            "warning: earlier runs were not cleaned up: {reason}"
+        )),
+    };
+    let mut outcome = run_checked(request, caller_home, deps);
+    if let Some(note) = note {
+        outcome.stdout.insert(0, note);
+    }
+    outcome
+}
+
+fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> RunOutcome {
+    let scenarios = match check_request(request, deps.fs, deps.parser) {
+        Ok(scenarios) => scenarios,
+        Err(refusal) => return RunOutcome::refused(&refusal),
+    };
+    let (checkouts, out) = match preflight(request, &scenarios, deps) {
+        Ok(ready) => ready,
+        Err(refusal) => return RunOutcome::refused(&refusal),
+    };
+    let mut builds = Vec::new();
+    for checkout in &checkouts {
+        match deps.builder.build(&checkout.path) {
+            Ok(built) => builds.push(built),
+            Err(failure) => {
+                let file = if checkout.label == "head" {
+                    "build.log"
+                } else {
+                    "build-base.log"
+                };
+                let _ = deps.store.write(&out, file, &failure.0);
+                return RunOutcome {
+                    code: 3,
+                    stdout: Vec::new(),
+                    stderr: Some(format!(
+                        "qa: the build of the {} failed; see {}",
+                        checkout.label,
+                        out.join(file).display()
+                    )),
+                };
+            }
+        }
+    }
+    for built in &builds {
+        for scenario in &scenarios {
+            if let Err(refusal) = check_programs(scenario.scenario(), built) {
+                return RunOutcome::refused(&refusal);
+            }
+        }
+    }
+    let mut result = RunOutcome {
+        code: 0,
+        stdout: Vec::new(),
+        stderr: None,
+    };
+    let mut keep_out: Vec<PathBuf> = checkouts.iter().map(|c| c.path.clone()).collect();
+    keep_out.push(out.clone());
+    for scenario in &scenarios {
+        for (checkout, built) in checkouts.iter().zip(&builds) {
+            let ctx = Context {
+                checkout,
+                built,
+                keep_out: &keep_out,
+                out: &out,
+                caller_home,
+                deps,
+            };
+            match run_scenario(scenario.scenario(), &ctx, &mut result.stdout) {
+                Ok(true) => {}
+                Ok(false) => result.code = 1,
+                Err(reason) => {
+                    result.code = 1;
+                    result.stdout.push(format!(
+                        "ERROR {}/{}: {reason}",
+                        scenario.scenario().name,
+                        checkout.label
+                    ));
+                }
+            }
+        }
+    }
+    result.stdout.push(format!("evidence: {}", out.display()));
+    result
+}
+
+/// Every precondition that needs no build: the commits, the checkouts' state, `--out`.
+fn preflight(
+    request: &RunRequest,
+    scenarios: &[ValidatedScenario],
+    deps: &RunDeps<'_>,
+) -> Result<(Vec<Checkout>, PathBuf), Refusal> {
+    let mut named = vec![("--repo", "head", &request.repo, &request.commit)];
+    if let Some((path, commit)) = &request.base {
+        named.push(("--base", "base", path, commit));
+    }
+    let mut checkouts = Vec::new();
+    for (flag, label, path, commit) in named {
+        let refuse = |reason: &str| Refusal::new(format!("{flag}: {reason}"));
+        if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(refuse("the commit must be the full 40 hexadecimal digits"));
+        }
+        let head = deps.workspace.head(path).map_err(|r| refuse(&r))?;
+        if !head.eq_ignore_ascii_case(commit) {
+            return Err(refuse("HEAD is not the commit given"));
+        }
+        let dirty = deps.workspace.status(path).map_err(|r| refuse(&r))?;
+        if dirty.iter().any(|line| !is_qa_path(line)) {
+            return Err(refuse("the checkout has uncommitted changes"));
+        }
+        if !deps.workspace.has_test_credential_store(path) {
+            return Err(refuse(
+                "the checkout has no test-credential-store feature in fogon-cli",
+            ));
+        }
+        let path = deps.fs.canonicalize(path).map_err(|r| refuse(&r))?;
+        checkouts.push(Checkout {
+            label,
+            path,
+            commit: commit.to_ascii_lowercase(),
+        });
+    }
+    let out = deps
+        .workspace
+        .resolve_out(&checkouts[0].path, &request.out)
+        .map_err(|r| Refusal::new(format!("--out: {r}")))?;
+    for scenario in scenarios {
+        for checkout in &checkouts {
+            let dir = evidence_dir(&out, &scenario.scenario().name, checkout.label);
+            if deps.store.exists(&dir) {
+                return Err(Refusal::new(format!(
+                    "--out already holds results for scenario {} on the {}",
+                    quote(&scenario.scenario().name),
+                    checkout.label
+                )));
+            }
+        }
+    }
+    Ok((checkouts, out))
+}
+
+/// A `git status --porcelain` line for a path where QA works.
+fn is_qa_path(line: &str) -> bool {
+    let path = line.get(3..).unwrap_or("").trim_matches('"');
+    path.starts_with(".fogon/reviews/") || path.starts_with(".fogon/tmp/")
+}
+
+fn evidence_dir(out: &Path, scenario: &str, label: &str) -> PathBuf {
+    out.join(scenario).join(label)
+}
+
+/// The programs a scenario names must be executables of the build, never anything else.
+///
+/// # Errors
+/// A [`Refusal`] naming the scenario and the field.
+pub fn check_programs(scenario: &Scenario, built: &BuiltBinaries) -> Result<(), Refusal> {
+    let refuse = |field: String| {
+        Refusal::new(format!(
+            "scenario {}: {field}: not an executable of the build",
+            quote(&scenario.name)
+        ))
+    };
+    for (link, target) in &scenario.path_links {
+        if built.get(target).is_none() {
+            return Err(refuse(format!("path_links.{}", quote(link))));
+        }
+    }
+    for (i, step) in scenario.steps.iter().enumerate() {
+        if step.run.first().is_none_or(|p| built.get(p).is_none()) {
+            return Err(refuse(format!("steps[{i}].run[0]")));
+        }
+    }
+    Ok(())
+}
+
+struct Context<'a> {
+    checkout: &'a Checkout,
+    built: &'a BuiltBinaries,
+    /// Where the temporary directory must never be: the checkouts and `--out`.
+    keep_out: &'a [PathBuf],
+    out: &'a Path,
+    caller_home: &'a str,
+    deps: &'a RunDeps<'a>,
+}
+
+/// What a scenario needs while its steps run. Dropping it stops the emulator, then removes the
+/// temporary directory.
+struct Prepared {
+    /// Held for its `Drop`; declared before `sandbox` so it stops first.
+    _emulator: Option<Box<dyn Emulator>>,
+    sandbox: Box<dyn Sandbox>,
+    values: PlaceholderValues,
+    normalizer: Normalizer,
+    dir: PathBuf,
+}
+
+/// The temporary directory with its files, the emulator and the values of the placeholders.
+fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
+    let checkout = ctx.checkout;
+    let sandbox = ctx.deps.workspace.sandbox()?;
+    if ctx.keep_out.iter().any(|p| sandbox.root().starts_with(p)) {
+        return Err("the temporary directory is inside a checkout or --out".to_owned());
+    }
+    for file in &scenario.files {
+        let mode = file
+            .mode
+            .as_deref()
+            .and_then(|m| u32::from_str_radix(m, 8).ok());
+        sandbox.copy_in(&checkout.path, &file.from, &file.to, mode)?;
+    }
+    let emulator = match &scenario.emulators.multica {
+        None => None,
+        Some(multica) => {
+            let program = ctx
+                .built
+                .get(MULTICA_EMULATOR)
+                .ok_or("the build has no fogon-multica-emulator")?;
+            let seed = sandbox.source(&checkout.path, &multica.seed)?;
+            Some(
+                ctx.deps
+                    .runner
+                    .start_multica(program, &seed, sandbox.run_dir())?,
+            )
+        }
+    };
+    let tmp = sandbox.root().display().to_string();
+    let values = PlaceholderValues {
+        home: format!("{tmp}/home"),
+        tmp: tmp.clone(),
+        multica_url: emulator
+            .as_ref()
+            .map_or_else(String::new, |e| e.url().to_owned()),
+        multica_token: emulator
+            .as_ref()
+            .map_or_else(String::new, |e| e.token().to_owned()),
+    };
+    let normalizer = Normalizer {
+        replacements: vec![
+            (values.multica_token.clone(), "{multica.token}".to_owned()),
+            (tmp.clone(), "{tmp}".to_owned()),
+            (checkout.path.display().to_string(), "{repo}".to_owned()),
+            (ctx.caller_home.to_owned(), "~".to_owned()),
+        ],
+    };
+    Ok(Prepared {
+        _emulator: emulator,
+        sandbox,
+        values,
+        normalizer,
+        dir: evidence_dir(ctx.out, &scenario.name, checkout.label),
+    })
+}
+
+/// Runs one scenario on one checkout. `Ok(true)` when every step passed or is evidence.
+fn run_scenario(
+    scenario: &Scenario,
+    ctx: &Context<'_>,
+    lines: &mut Vec<String>,
+) -> Result<bool, String> {
+    let checkout = ctx.checkout;
+    let prepared = prepare(scenario, ctx)?;
+    let mut records: Vec<StepRecord> = Vec::new();
+    let mut stopped = false;
+    for (index, step) in scenario.steps.iter().enumerate() {
+        let record = if stopped {
+            StepRecord {
+                name: step.name.clone(),
+                status: StepStatus::Skipped,
+                exit: None,
+                duration_ms: 0,
+                failed_expectations: Vec::new(),
+            }
+        } else {
+            let spec = step_spec(scenario, index, &prepared, ctx);
+            let record = run_step(step, index, &spec, &prepared, ctx)?;
+            stopped = record.status == StepStatus::Timeout;
+            record
+        };
+        lines.push(format!(
+            "{} {}/{}: {}",
+            record.status.label(),
+            scenario.name,
+            checkout.label,
+            record.name
+        ));
+        for missed in &record.failed_expectations {
+            lines.push(format!("  {missed}"));
+        }
+        records.push(record);
+    }
+    let all_ok = records.iter().all(|r| r.status.is_ok());
+    let summary = ScenarioSummary {
+        scenario: scenario.name.clone(),
+        checkout: checkout.label.to_owned(),
+        commit: checkout.commit.clone(),
+        steps: records,
+    };
+    ctx.deps
+        .store
+        .write(&prepared.dir, "summary.json", &summary_json(&summary))?;
+    Ok(all_ok)
+}
+
+/// Runs one step (or records why it was refused), writes its evidence file and returns its record.
+fn run_step(
+    step: &Step,
+    index: usize,
+    spec: &Result<StepSpec, String>,
+    prepared: &Prepared,
+    ctx: &Context<'_>,
+) -> Result<StepRecord, String> {
+    let (outcome, status, missed) = match spec {
+        Ok(spec) => {
+            let outcome = ctx.deps.runner.run(spec);
+            let (status, missed) = classify(step.expect.as_ref(), &outcome);
+            (outcome, status, missed)
+        }
+        Err(reason) => {
+            let outcome = StepOutcome {
+                exit: ExitKind::Code(-1),
+                stdout: String::new(),
+                stderr: format!("step refused: {reason}"),
+                duration_ms: 0,
+            };
+            (
+                outcome,
+                StepStatus::Fail,
+                vec![format!("step refused: {reason}")],
+            )
+        }
+    };
+    let cwd = step
+        .cwd
+        .as_deref()
+        .map_or("{tmp}".to_owned(), |c| format!("{{tmp}}/{c}"));
+    let text = evidence_text(&step.run, &cwd, &outcome, &prepared.normalizer);
+    let file = format!("{:02}-{}.txt", index + 1, slug(&step.name));
+    ctx.deps.store.write(&prepared.dir, &file, &text)?;
+    Ok(StepRecord {
+        name: step.name.clone(),
+        status,
+        exit: match outcome.exit {
+            ExitKind::Code(code) => Some(code),
+            _ => None,
+        },
+        duration_ms: outcome.duration_ms,
+        failed_expectations: missed,
+    })
+}
+
+fn step_spec(
+    scenario: &Scenario,
+    index: usize,
+    prepared: &Prepared,
+    ctx: &Context<'_>,
+) -> Result<StepSpec, String> {
+    let (sandbox, values) = (prepared.sandbox.as_ref(), &prepared.values);
+    let step = &scenario.steps[index];
+    let cwd = match &step.cwd {
+        Some(cwd) => sandbox.dir(cwd)?,
+        None => sandbox.root().to_path_buf(),
+    };
+    let program = step
+        .run
+        .first()
+        .and_then(|name| ctx.built.get(name))
+        .ok_or("not an executable of the build")?
+        .to_path_buf();
+    let mut env = vec![
+        (
+            "PATH".to_owned(),
+            format!("{}/bin:{SYSTEM_PATH}", values.tmp),
+        ),
+        ("HOME".to_owned(), values.home.clone()),
+        (
+            "FOGON_TEST_CREDENTIAL_STORE".to_owned(),
+            format!("{}/keychain", values.tmp),
+        ),
+    ];
+    env.extend(
+        scenario
+            .env
+            .iter()
+            .map(|(key, value)| (key.clone(), render(value, values))),
+    );
+    Ok(StepSpec {
+        program,
+        args: step.run[1..].iter().map(|a| render(a, values)).collect(),
+        cwd,
+        env,
+        timeout: Duration::from_secs(u64::from(step.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S))),
+    })
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `summary.json`: scenario, checkout, commit and one entry per step.
+fn summary_json(summary: &ScenarioSummary) -> String {
+    let steps: Vec<String> = summary
+        .steps
+        .iter()
+        .map(|step| {
+            let failed: Vec<String> = step
+                .failed_expectations
+                .iter()
+                .map(|m| json_string(m))
+                .collect();
+            format!(
+                "    {{\"name\": {}, \"result\": {}, \"exit\": {}, \"duration_ms\": {}, \"failed_expectations\": [{}]}}",
+                json_string(&step.name),
+                json_string(&step.status.label().to_ascii_lowercase()),
+                step.exit.map_or("null".to_owned(), |e| e.to_string()),
+                step.duration_ms,
+                failed.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"scenario\": {},\n  \"checkout\": {},\n  \"commit\": {},\n  \"steps\": [\n{}\n  ]\n}}\n",
+        json_string(&summary.scenario),
+        json_string(&summary.checkout),
+        json_string(&summary.commit),
+        steps.join(",\n")
+    )
+}

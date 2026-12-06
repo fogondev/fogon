@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 fogon-core = { path = "../fogon-core" }
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,12 +1,17 @@
-//! The scenario model (schema version 1), placeholders and the validator.
+//! The scenario model (schema version 1), placeholders, the validator and step results.
 
 mod placeholder;
+mod result;
 mod scenario;
 mod validate;
 #[cfg(test)]
 mod validate_tests;
 
 pub use placeholder::{Placeholder, PlaceholderError, PlaceholderValues, placeholders_in, render};
+pub use result::{
+    EVIDENCE_CAP, ExitKind, Normalizer, ScenarioSummary, StepOutcome, StepRecord, StepStatus,
+    check_expectation, classify, evidence_text, slug,
+};
 pub use scenario::{
     Emulators, Expectation, FileCopy, Input, MulticaEmulator, ProviderEmulator, RepoFixture,
     Scenario, Step, WaitLine,
