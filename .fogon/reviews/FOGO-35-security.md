@@ -65,3 +65,47 @@ the scanners on the host so that the CISO can run them, as the role requires.
 - **N11 (symlink defaults not verified)**: I could not confirm on the host that the `Grep`/`Glob` tools and
   `semgrep`/`trivy fs` do not follow symlinks. There is no symlink in the workspaces to test with, and the scanners
   are not installed. The guard still relies on that (residual gap 4). Verify it once the scanners are installed.
+
+---
+
+# Round 2 (production code at 58b04b3)
+
+Result: **rejected**, 1 blocking finding. Rejection 2 of 3.
+
+## Scanners
+
+Still not installed on the host. CI on PR #16 at 58b04b3 ran `semgrep`, `gitleaks` and `trivy`, and all passed (see
+the integration re-run). No high or critical result.
+
+## Round 1 findings
+
+- **F2, closed.** `expand` now refuses every literal join (so `link/..` is resolved through the link) and every
+  entry that a plain component matches. Under `**` only symlinks are checked. That is sound: a non-symlink entry
+  inside a directory that is not protected cannot itself be protected, and every literal component after `**`
+  goes through the join check. Tests: `cat s?b/*/link/id*`, `cat d?ink/../.ssh/id_ed25519`.
+- **N10, closed.** The scan refuses `$"`, with a test.
+- **F1, partly closed.** A glob operand of `cd`/`pushd` is refused, so the reported command is fixed. For other
+  glob words, the fix took the weaker of the two alternatives I offered: it refuses a glob word only next to a
+  relative candidate with `..`. That alternative was not enough, and I should not have offered it. See F3.
+
+## Blocking finding
+
+### F3: a glob word is still never a directory for the relative words
+
+- **Where**: `crates/fogon-claude-code/src/guard/protected.rs`, `check_command` (`dirs` are built only from
+  `!has_glob` candidates; the new guard only looks at `..`).
+- **Impact**: a relative word that goes through a symlink inside the directory a glob names is checked only from
+  the other directories. Suppose a lasting symlink `fogon/link` → `~/.ssh` (same precondition as F2, created by
+  `git apply`):
+  - `git -C f[o]gon hash-object -w link/id_ed25519` writes the key as a blob. `git hash-object` opens the path,
+    which follows the link.
+  - `git cat-file -p <sha>` then prints it.
+
+  The guard resolves `link/id_ed25519` only against the run directory and the non-glob words. `<run>/link` does not
+  exist, so the word is allowed. The non-glob form `git -C fogon hash-object …` is refused, because `<run>/fogon`
+  is in `D` and the `realpath` of the path is protected. So the glob form is the only one that gets through.
+- **Fix**: expand every glob candidate that passes its own check, with the existing `expand` machinery and the
+  entry cap, and add its matches (directories) to `D`, the same way every non-glob word is added. The pair cap
+  then applies as usual. Drop the `..` special case or keep it as an extra. Test: a temporary tree with
+  `sub/link` → protected, then `git -C s?b hash-object link/id_ed25519` (developer) is refused, while
+  `git -C s?b status`, `grep x *.rs` and `cat src/*.rs` stay allowed.
