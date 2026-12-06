@@ -4,6 +4,7 @@ mod adopt;
 mod apply;
 mod desired;
 mod doctor;
+mod init_project;
 mod load;
 mod pack;
 mod permissions;
@@ -34,6 +35,10 @@ pub use desired::{
     personality_block, placeholders, render_preamble,
 };
 pub use doctor::{Check, CheckStatus, DoctorReport, run_doctor};
+pub use init_project::{
+    FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
+    apply_init_project, plan_init_project,
+};
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 pub use permissions::{

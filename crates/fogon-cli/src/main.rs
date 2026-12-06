@@ -5,6 +5,7 @@
 mod config;
 mod doctor;
 mod guard;
+mod init_project;
 mod permissions;
 mod stats;
 mod sync;
@@ -46,6 +47,9 @@ enum Command {
     /// `./factory.yaml`), in its `orchestrator` section. Before the first request it prints the
     /// host it is going to contact. Exit code 0 when every check passes, 1 otherwise.
     Doctor,
+    /// Set up Fogón.
+    #[command(subcommand)]
+    Init(InitCommand),
     /// The `PreToolUse` hook of an agent: reads one tool call as JSON on stdin and allows it
     /// (exit 0, no output) or blocks it (exit 2, one line on stderr).
     ///
@@ -127,6 +131,18 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum InitCommand {
+    /// Turn a git work tree into a new Fogón home repository.
+    ///
+    /// Prints the plan, asks (or needs `--yes`), then creates only what is missing: `.fogon/adr/`,
+    /// `.fogon/contracts/`, `.github/workflows/security.yml` and the lines of `.gitignore` that
+    /// are not there. Never overwrites or deletes, and never runs git. Exit code 0 when done or
+    /// when only the plan was printed, 1 when a file operation failed, 2 when the directory is
+    /// not the root of a git work tree.
+    Project(init_project::Args),
+}
+
+#[derive(Debug, Subcommand)]
 enum PermissionsCommand {
     /// Generate `policy.json` and `settings.json` of every role, and a manifest, into the
     /// `.fogon` directory of the user that runs the command.
@@ -176,6 +192,32 @@ fn setup(config: &std::path::Path, state: Option<PathBuf>) -> sync::Setup<'_> {
     }
 }
 
+fn permissions_command(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    command: PermissionsCommand,
+    config: &std::path::Path,
+) -> ExitCode {
+    let home = std::env::var("HOME").ok();
+    match command {
+        PermissionsCommand::Install {
+            dir,
+            stack_commands,
+            guard,
+            allow_group_writable_guard,
+        } => {
+            let args = permissions::InstallArgs {
+                dir,
+                stack_commands,
+                guard,
+                allow_group_writable_guard,
+            };
+            permissions::install(out, err, args, config, home.as_deref())
+        }
+        PermissionsCommand::Check { dir } => permissions::check(out, err, dir, home.as_deref()),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
@@ -183,6 +225,9 @@ fn main() -> ExitCode {
     let action = match cli.command {
         Some(Command::Doctor) => {
             return doctor::run(&mut out, &mut err, &cli.config, &ProcessEnvironment);
+        }
+        Some(Command::Init(InitCommand::Project(args))) => {
+            return init_project::run(&mut out, &mut err, &args);
         }
         Some(Command::Guard { policy }) => {
             let home = std::env::var("HOME").ok();
@@ -194,26 +239,7 @@ fn main() -> ExitCode {
             );
         }
         Some(Command::Permissions(command)) => {
-            let home = std::env::var("HOME").ok();
-            return match command {
-                PermissionsCommand::Install {
-                    dir,
-                    stack_commands,
-                    guard,
-                    allow_group_writable_guard,
-                } => {
-                    let args = permissions::InstallArgs {
-                        dir,
-                        stack_commands,
-                        guard,
-                        allow_group_writable_guard,
-                    };
-                    permissions::install(&mut out, &mut err, args, &cli.config, home.as_deref())
-                }
-                PermissionsCommand::Check { dir } => {
-                    permissions::check(&mut out, &mut err, dir, home.as_deref())
-                }
-            };
+            return permissions_command(&mut out, &mut err, command, &cli.config);
         }
         None => return ExitCode::SUCCESS,
         Some(Command::Stats {
