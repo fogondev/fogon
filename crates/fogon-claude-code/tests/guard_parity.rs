@@ -390,14 +390,17 @@ fn git_config_is_blocked_when_any_occurrence_changes_it() {
 }
 
 #[test]
-fn a_one_mebibyte_command_is_decided_in_under_a_second() {
+fn a_one_mebibyte_command_is_decided_in_linear_time() {
     let h = Harness::new();
     // Just under the 1 MiB bound of the whole event.
     let command = "git -x ".repeat((1024 * 1024 - 1024) / 7);
     let started = std::time::Instant::now();
     h.bash_allowed("developer", &command);
+    // Linear matching takes well under a second here, but CI runners (and the coverage build) are
+    // several times slower, so a tight bound made this test flaky. Quadratic or backtracking
+    // matching on 1 MiB would take minutes, so a generous bound still catches the regression.
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
+        started.elapsed() < std::time::Duration::from_secs(15),
         "{:?}",
         started.elapsed()
     );
