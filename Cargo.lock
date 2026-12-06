@@ -772,6 +772,7 @@ dependencies = [
  "clap",
  "fogon-claude-code",
  "fogon-core",
+ "fogon-docker",
  "fogon-evals",
  "fogon-host-runtime",
  "fogon-keyring",
@@ -803,6 +804,14 @@ name = "fogon-daemon"
 version = "0.1.0"
 dependencies = [
  "clap",
+]
+
+[[package]]
+name = "fogon-docker"
+version = "0.1.0"
+dependencies = [
+ "fogon-core",
+ "tempfile",
 ]
 
 [[package]]

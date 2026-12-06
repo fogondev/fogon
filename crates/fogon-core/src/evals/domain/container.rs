@@ -1,0 +1,189 @@
+//! The eval container's values (FOGO-59 Part E): the image tag, the run's `docker run` description,
+//! the token's shape and the barriers against an agent starting a real run.
+
+use crate::shared::domain::Secret;
+
+/// The repository name of the eval image: `fogon-eval:<tag>`.
+pub const EVAL_IMAGE: &str = "fogon-eval";
+/// Where the run root is mounted inside the container: the only bind mount.
+pub const EVAL_MOUNT: &str = "/eval";
+/// The environment variable that carries the token, by name, into the container.
+pub const TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+/// The one prefix every Claude Code token starts with.
+pub const TOKEN_PREFIX: &str = "sk-ant-oat";
+/// Size of the container's `/tmp`.
+pub const TMPFS: &str = "/tmp:rw,nosuid,nodev,size=512m";
+/// Process limit of the container.
+pub const PIDS_LIMIT: &str = "512";
+/// Memory limit of the container.
+pub const MEMORY: &str = "4g";
+/// CPU limit of the container.
+pub const CPUS: &str = "2";
+
+/// The environment variables whose presence means an agent session started this command.
+const AGENT_MARKERS: [&str; 4] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "MULTICA_CLI_PATH",
+    "FOGON_AGENT_CLI_STATE",
+];
+/// The OS account the brigade's agents run as (D32).
+const AGENT_ACCOUNT: &str = "fogon";
+
+/// The image tag: 12 hex digits of a hash of every file of the build context, so a stale image is
+/// detected. `files` is each admitted path with its working-tree content; order does not matter.
+///
+/// The hash (FNV-1a, 64 bits) only detects change; it is not a security measure.
+#[must_use]
+pub fn image_tag(files: &[(&str, &[u8])]) -> String {
+    let mut sorted: Vec<_> = files.iter().collect();
+    sorted.sort_by_key(|(path, _)| *path);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (path, content) in sorted {
+        feed(&(path.len() as u64).to_le_bytes());
+        feed(path.as_bytes());
+        feed(&(content.len() as u64).to_le_bytes());
+        feed(content);
+    }
+    format!("{hash:016x}")[..12].to_owned()
+}
+
+/// Whether a Docker endpoint stays on this machine. A `tcp://` endpoint or a remote context would
+/// take the token off it (N17).
+#[must_use]
+pub fn is_local_endpoint(endpoint: &str) -> bool {
+    endpoint.starts_with("unix://") || endpoint.starts_with("npipe://")
+}
+
+/// Why a token was refused. The messages never contain the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TokenProblem {
+    /// Nothing was typed.
+    #[error("the token is empty")]
+    Empty,
+    /// The token has a space or a line break inside.
+    #[error("the token must be one word, without spaces or line breaks")]
+    Whitespace,
+    /// It does not start with [`TOKEN_PREFIX`].
+    #[error("that does not look like a Claude Code token (it should start with {TOKEN_PREFIX})")]
+    Prefix,
+}
+
+/// A typed token: surrounding whitespace (a pasted CRLF) trimmed, then checked for its shape.
+///
+/// # Errors
+///
+/// [`TokenProblem`] when it is empty, has whitespace inside or has the wrong prefix.
+pub fn parse_token(typed: &str) -> Result<Secret, TokenProblem> {
+    let token = typed.trim();
+    if token.is_empty() {
+        Err(TokenProblem::Empty)
+    } else if token.chars().any(char::is_whitespace) {
+        Err(TokenProblem::Whitespace)
+    } else if !token.starts_with(TOKEN_PREFIX) {
+        Err(TokenProblem::Prefix)
+    } else {
+        Ok(Secret::new(token))
+    }
+}
+
+/// What the process knows about who started it.
+pub trait HostContext {
+    /// Whether the variable is set.
+    fn is_set(&self, name: &str) -> bool;
+    /// Whether any variable starts with `prefix`.
+    fn any_with_prefix(&self, prefix: &str) -> bool;
+    /// The OS user name, when it can be told.
+    fn os_user(&self) -> Option<String>;
+}
+
+/// Why a real run or its setup must not start, or `None` when nothing says an agent did it. These
+/// are tripwires against accidental starts, not a barrier against an agent that evades them.
+#[must_use]
+pub fn refuse_agent_context(context: &dyn HostContext) -> Option<&'static str> {
+    if AGENT_MARKERS.iter().any(|name| context.is_set(name)) || context.any_with_prefix("MULTICA_")
+    {
+        return Some("real runs cannot start inside an agent session");
+    }
+    if context.os_user().as_deref() == Some(AGENT_ACCOUNT) {
+        return Some("real runs cannot start as the agents' account (fogon)");
+    }
+    None
+}
+
+/// Why a [`ContainerSpec`] was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SpecError {
+    /// The host user is root: the container would run as root.
+    #[error("refusing to run the container as root: use a normal user's account")]
+    Root,
+}
+
+/// One `docker run` of the eval image, as data (E12). The adapter turns it into the flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerSpec {
+    /// The container's name.
+    pub name: String,
+    /// The image reference, `fogon-eval:<tag>`.
+    pub image: String,
+    /// The user and group the container runs as: the host's.
+    pub user: (u32, u32),
+    /// The host directory mounted at [`EVAL_MOUNT`]: the run root.
+    pub run_root: String,
+    /// Non-secret variables, with their values.
+    pub env: Vec<(String, String)>,
+    /// Whether the token variable is passed, by name only.
+    pub with_token: bool,
+    /// Arguments after the image: the entrypoint's.
+    pub args: Vec<String>,
+}
+
+impl ContainerSpec {
+    /// A spec with the standard environment and no token.
+    ///
+    /// # Errors
+    ///
+    /// [`SpecError::Root`] when the user is root.
+    pub fn new(
+        name: &str,
+        image: &str,
+        user: (u32, u32),
+        run_root: &str,
+        args: &[&str],
+    ) -> Result<Self, SpecError> {
+        if user.0 == 0 {
+            return Err(SpecError::Root);
+        }
+        let env = [
+            ("HOME", "/eval/home"),
+            ("CARGO_NET_OFFLINE", "true"),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+            ("DISABLE_TELEMETRY", "1"),
+            ("DISABLE_ERROR_REPORTING", "1"),
+        ];
+        Ok(Self {
+            name: name.to_owned(),
+            image: image.to_owned(),
+            user,
+            run_root: run_root.to_owned(),
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            with_token: false,
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        })
+    }
+
+    /// The same spec, passing the token variable by name.
+    #[must_use]
+    pub fn with_token(mut self) -> Self {
+        self.with_token = true;
+        self
+    }
+}

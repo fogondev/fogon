@@ -100,3 +100,66 @@ Every key is optional; every present key must hold.
 | `created_issues`, `unsupported_calls` | exactly that many |
 
 Globs use `*` (inside one path segment) and `**` (any number of segments); both match dotfiles.
+
+## Real runs: the eval container (setup)
+
+A real run lets a model with a shell act on one case. It runs in a Docker container, never on your machine's
+accounts (FOGO-59 Part E, ADR 0014). `fogon eval run` itself comes with the next part; this part prepares everything
+it needs. **`fogon eval setup` and `fogon eval run` are typed by you, in a plain terminal.** They exit 2 inside an
+agent session (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_*`, `FOGON_AGENT_CLI_STATE`) and as the agents' OS
+account (`fogon`). Be honest about what that is: a tripwire against accidental starts, not a barrier against an agent
+that deliberately evades it. For your own assistant, which runs as you, it is only a tripwire.
+
+### Set up on macOS (Colima)
+
+```sh
+brew install colima docker && colima start
+claude setup-token          # ideally a token used only for evals
+cargo build --release       # optional: only to have `fogon`; or use `cargo run -- eval setup`
+fogon eval setup            # from the repository root
+fogon doctor                # three `eval ...` lines: engine, image, token
+```
+
+`fogon eval setup` asks for the token on `/dev/tty` with no echo, stores it in the system keychain
+(`dev.fogon.eval` / `claude-code`), builds the image `fogon-eval:<tag>` from `evals/harness/Dockerfile` (the first
+build takes minutes and the image is about 2 GB), and runs a smoke check: the image's preflight, inside the container,
+must print `preflight: ok`. `--rebuild` builds again and offers to replace the token; `--forget` deletes the token.
+Old `fogon-eval:*` images are listed with the command to remove them, never removed for you.
+
+### Set up on Linux
+
+Install Docker Engine, **preferably rootless**, then run the same two commands: `fogon eval setup` from the repository
+root. On a rootful engine, every member of the `docker` group can read a running container's environment (the token)
+with `docker inspect`, and `fogon eval setup` refuses an engine that is not on this machine (a `tcp://` endpoint or a
+remote context would take the token off it).
+
+### What the container can and cannot see
+
+- One bind mount, `/eval` (the case's run directory). No home directory, no credential, no host socket, no Docker
+  socket. It runs as your user id, not root, with a read-only root file system, no capabilities, `no-new-privileges`,
+  512 processes, 4 GB and 2 CPUs.
+- Inside the container, before Claude Code starts, a preflight refuses to run (exit 3, one line naming what it found,
+  never a value) when it finds a credential file, a forbidden variable (`GH_TOKEN`, `GITHUB_TOKEN`,
+  `GH_ENTERPRISE_TOKEN`, `MULTICA_*`, `SSH_AUTH_SOCK`, `DOCKER_HOST`), a socket, an unexpected mount, a writable root
+  file system, root, or capabilities.
+- `multica` and `gh` are the stand-ins of `fogon-agent-cli-emulator`; `git` and the Rust toolchain are real.
+
+### Network
+
+The container uses Docker's default bridge network, with Claude Code's non-essential traffic (telemetry, error
+reports, auto-update) turned off. It needs only HTTPS to `api.anthropic.com`; nothing else is needed, but nothing else
+is blocked either (ADR 0014, decision 2A). That means the default bridge can also reach host services (the Linux
+gateway, Colima's `host.lima.internal`), the local network and a cloud metadata endpoint if there is one. If you run
+unauthenticated services on your machine, know that a run could reach them. An allow-list proxy waits until community
+brigades are evaluated (D52).
+
+### What is not checked yet
+
+Only the checks of this part exist: the live token cap, the disk cap of `/eval`, the tamper check of `config/` and the
+rule that the agent cannot start `claude` inside the container come with `fogon eval run`.
+
+### Opt-in tests with a real engine
+
+`FOGON_TEST_DOCKER=1 FOGON_TEST_IMAGE=fogon-eval:<tag> cargo test -p fogon-cli --test eval_setup` runs the built
+image's preflight under the run flags, and with a mounted key, a forbidden variable, the Docker socket and root. It
+never calls the Anthropic API and is not part of `make check`.

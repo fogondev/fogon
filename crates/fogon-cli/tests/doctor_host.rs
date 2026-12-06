@@ -155,6 +155,7 @@ impl World {
     fn fogon_without(&self, args: &[&str], envs: &[(&str, &str)], unset: &[&str]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
         command
+            .env("FOGON_DOCKER", "/nonexistent/docker")
             .current_dir(self.dir.path())
             .env("FOGON_TEST_CREDENTIAL_STORE", self.keychain.path())
             .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
@@ -355,6 +356,7 @@ fn dir_without_host_and_home_unset_without_dir_are_usage_errors() {
     assert_eq!(run.code, Some(2));
 
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .env("FOGON_DOCKER", "/nonexistent/docker")
         .current_dir(world.dir.path())
         .args(["doctor", "--host", "local", "--config"])
         .arg(world.dir.path().join("factory.yaml"))
@@ -389,7 +391,13 @@ const ORCHESTRATOR_VARIABLES: [&str; 3] = ["MULTICA_URL", "MULTICA_API_TOKEN", "
 
 impl World {
     fn keychain_calls(&self) -> String {
-        std::fs::read_to_string(self.keychain.path().join("calls.log")).unwrap_or_default()
+        std::fs::read_to_string(self.keychain.path().join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            // The doctor also reads the eval token, a different entry: not what these tests watch.
+            .filter(|line| !line.ends_with("dev.fogon.eval"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The file with its token line removed and the URL and workspace written out.

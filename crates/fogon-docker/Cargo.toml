@@ -1,0 +1,19 @@
+[package]
+name = "fogon-docker"
+description = "Docker adapter: the ContainerEngine port over the docker CLI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+fogon-core = { path = "../fogon-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

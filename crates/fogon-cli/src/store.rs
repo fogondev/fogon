@@ -54,13 +54,13 @@ mod test_store {
             Self { dir }
         }
 
-        fn begin(&self, call: &str) -> Result<(), CredentialError> {
+        fn begin(&self, call: &str, key: &CredentialKey) -> Result<(), CredentialError> {
             if let Ok(mut log) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(self.dir.join("calls.log"))
             {
-                let _ = writeln!(log, "{call}");
+                let _ = writeln!(log, "{call} {}", key.service());
             }
             match std::env::var("FOGON_TEST_CREDENTIAL_STORE_FAIL").as_deref() {
                 Ok("unavailable") => Err(CredentialError::Unavailable),
@@ -81,7 +81,7 @@ mod test_store {
 
     impl CredentialStore for DirectoryStore {
         fn get(&self, key: &CredentialKey) -> Result<Option<Secret>, CredentialError> {
-            self.begin("get")?;
+            self.begin("get", key)?;
             match std::fs::read_to_string(self.file(key)) {
                 Ok(value) => Ok(Some(Secret::new(value))),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -90,12 +90,12 @@ mod test_store {
         }
 
         fn set(&self, key: &CredentialKey, secret: &Secret) -> Result<(), CredentialError> {
-            self.begin("set")?;
+            self.begin("set", key)?;
             std::fs::write(self.file(key), secret.expose()).map_err(|_| CredentialError::Failed)
         }
 
         fn delete(&self, key: &CredentialKey) -> Result<bool, CredentialError> {
-            self.begin("delete")?;
+            self.begin("delete", key)?;
             match std::fs::remove_file(self.file(key)) {
                 Ok(()) => Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),

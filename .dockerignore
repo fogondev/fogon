@@ -1,0 +1,13 @@
+# The build context of the eval image (evals/harness/Dockerfile), as an allow-list: a new file at the
+# root is not in the context until it is listed here, and `fogon eval setup` hashes exactly these
+# paths into the image tag. Never list target/, .git/, .env*, .fogon/tmp/ or evals/runs/.
+# This file sits at the root because every Docker builder reads it there (only BuildKit reads
+# one next to the Dockerfile).
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+!roles
+!templates
+!evals/harness

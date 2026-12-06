@@ -75,6 +75,21 @@ pub(crate) enum EvalCommand {
         #[arg(long, value_name = "DIR", default_value = "evals")]
         evals: PathBuf,
     },
+    /// Prepare real eval runs: store the Claude Code token in the system keychain and build the
+    /// eval container image `fogon-eval:<tag>` from `evals/harness/Dockerfile`.
+    ///
+    /// Type it yourself in a plain terminal: it refuses inside an agent session, and the token is
+    /// read from `/dev/tty` with no echo. It builds the image (the first build takes minutes),
+    /// then proves with a smoke check that the container sees no credential or socket. Run it
+    /// from the repository root. Exit code 0 when ready, 2 on any refusal or failure.
+    Setup(crate::eval_setup::SetupArgs),
+    /// The eval container's entrypoint. Only runs inside the container.
+    #[command(hide = true)]
+    ContainerTurn {
+        /// Run the preflight and stop.
+        #[arg(long)]
+        preflight_only: bool,
+    },
     /// Replay the scripted agents end to end: no provider, no tokens.
     ///
     /// Each case is materialized in a temporary run directory, its scripted agent runs against the
@@ -221,8 +236,17 @@ fn replay(out: &mut dyn Write, err: &mut dyn Write, args: &ReplayArgs<'_>) -> Ex
 }
 
 /// Runs an eval subcommand.
-pub(crate) fn run(out: &mut dyn Write, err: &mut dyn Write, command: EvalCommand) -> ExitCode {
+pub(crate) fn run(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    store: &dyn fogon_core::factory::application::CredentialStore,
+    command: EvalCommand,
+) -> ExitCode {
     match command {
+        EvalCommand::Setup(args) => crate::eval_setup::setup(out, err, store, &args),
+        EvalCommand::ContainerTurn { preflight_only } => {
+            crate::eval_setup::container_turn(out, err, preflight_only)
+        }
         EvalCommand::Check {
             evals,
             roles,
