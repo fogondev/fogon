@@ -1,4 +1,4 @@
-# ADR 0006: MCP library for `fogon-mcp`
+# ADR 0007: MCP library for `fogon-mcp`
 
 Status: proposed
 Date: 2026-12-06
@@ -30,7 +30,7 @@ entries.
 Declarations (`[workspace.dependencies]`, used by `fogon-mcp` alone):
 
 ```toml
-# MCP server over stdio for the memory server (D9, D30, ADR 0006); `fogon-mcp` alone.
+# MCP server over stdio for the memory server (D9, D30, ADR 0007); `fogon-mcp` alone.
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io", "macros"] }
 ```
 

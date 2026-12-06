@@ -1,16 +1,16 @@
 # FOGO-58: Memory MCP server — `fogon-memory` with the markdown backend
 
-Status: **draft, waiting for the human's decisions** on ADRs 0006 to 0009 (all `proposed`). This spec is written
+Status: **draft, waiting for the human's decisions** on ADRs 0007 to 0010 (all `proposed`; renumbered from 0006–0009 on 2026-12-06 at the human's request, FOGO-59). This spec is written
 for the recommended option of each ADR; it is updated to the human's choices before design review.
 Contracts: `.fogon/contracts/fogon-memory-mcp.yaml` **1.0.0 (new, draft)**: the MCP tools the agents see. No HTTP
 endpoint is added or changed; `multica.yaml` 1.2.1 is unchanged.
-ADRs: 0006 MCP library (`rmcp`), 0007 search index, 0008 memory repo / commits / approval / migration, 0009 how the
+ADRs: 0007 MCP library (`rmcp`), 0008 search index, 0009 memory repo / commits / approval / migration, 0010 how the
 server is started per agent.
 Depends on: FOGO-26/29 (role permissions install, the guard), FOGO-54 (conventions for host probes with
 `std::process`).
-New production dependencies (pending ADR 0006): **`rmcp` 3.12.1** (`server`, `transport-io`, `macros`; 24 new lock
+New production dependencies (pending ADR 0007): **`rmcp` 3.12.1** (`server`, `transport-io`, `macros`; 24 new lock
 entries, no license exception) — the MCP protocol for `fogon-mcp`, as D30 already names. Reused, already approved:
-`sqlx` in a second crate (ADR 0007, for the in-memory FTS5 index), `tokio`, `serde`, `serde_json`, `thiserror`,
+`sqlx` in a second crate (ADR 0008, for the in-memory FTS5 index), `tokio`, `serde`, `serde_json`, `thiserror`,
 `async-trait`, `clap`, `uuid`. Development-only: none new.
 Quality gate changes: none.
 
@@ -39,7 +39,7 @@ What exists today:
    role's pending proposals.
 4. **Decide**: the human lists, reads, approves or rejects proposals, and forgets an entry, with `fogon memory`.
    Every write is a commit in the local memory repo with the agent and task recorded (D13).
-5. **Startup**: `fogon permissions install` writes each role's MCP server configuration (ADR 0009).
+5. **Startup**: `fogon permissions install` writes each role's MCP server configuration (ADR 0010).
 
 ## Non-goals
 
@@ -47,10 +47,10 @@ What exists today:
   (the trait has no implementor outside the workspace, so adding it later breaks nobody). Follow-up issue.
 - Writing project memory through MCP. Project memory is `.fogon/`, written by the roles as artifacts in their branches
   and reviewed in pull requests; the server only reads it.
-- Vectors / embeddings (ADR 0007 option C), Graphiti or any other backend (Phase 4).
+- Vectors / embeddings (ADR 0008 option C), Graphiti or any other backend (Phase 4).
 - Skills as memory (D10 "un cambio a su `MEMORY.md` o una skill nueva"): proposals change `MEMORY.md` entries only.
-- Fetching, pulling or pushing the memory repo; any network access (ADR 0008).
-- `fogon sync` managing Multica `custom_args`/`mcp_config` (ADR 0009: the human sets `--mcp-config`).
+- Fetching, pulling or pushing the memory repo; any network access (ADR 0009).
+- `fogon sync` managing Multica `custom_args`/`mcp_config` (ADR 0010: the human sets `--mcp-config`).
 - The desktop app's decision inbox; it will call the same use cases.
 - **Rollout to the live brigade**: no change to `fogondev/brigade-memory`, to `roles/` or `tools/roles/`, or to the
   agents' Multica configuration in this feature. See "Rollout" for the human's checklist.
@@ -73,7 +73,7 @@ What exists today:
 `fogon memory` (human CLI, in `fogon-cli`, runs the use cases in process, D41) takes `--memory <path>`, default
 `$FOGON_MEMORY_PATH`, then `$HOME/.fogon/memory`.
 
-### Memory repo format (ADR 0008 option A)
+### Memory repo format (ADR 0009 option A)
 
 ```text
 <memory>/
@@ -147,7 +147,7 @@ Titles in commit subjects are cut to 72 characters; trailer values have newlines
   (`"word"`, inner quotes doubled) joined with `OR`; no other input reaches the `MATCH` expression. Results are
   ranked with `bm25()` across the requested scopes, best first, up to `limit`. A query with no words returns no hits
   and a note.
-- Index (ADR 0007 option A): one in-memory SQLite database per server process with an FTS5 table
+- Index (ADR 0008 option A): one in-memory SQLite database per server process with an FTS5 table
   (`tokenize = 'porter unicode61 remove_diacritics 2'`) over: role entries (title, body) and project items. It is
   built on the first recall and rebuilt when the fingerprint (sorted list of path, size, modification time of every
   source file) changes; the fingerprint is computed on every recall.
@@ -301,7 +301,7 @@ depends only on `fogon-core` among workspace crates; `fogon-mcp` and `fogon-cli`
 
 ## Data model
 
-No change to Fogón's SQLite state (ADR 0008 option A keeps proposals in the memory repo; the `memory_proposals` row
+No change to Fogón's SQLite state (ADR 0009 option A keeps proposals in the memory repo; the `memory_proposals` row
 of `docs/DESIGN.md` is dropped if the human accepts it). Persistent data is the memory repo format above; the FTS5
 index is per-process memory:
 
@@ -327,7 +327,7 @@ Inputs:
   control is that nothing enters `MEMORY.md` without the human's approval, and `show` displays the exact text
   (control characters removed) before approve.
 - Command-line flags of `serve`: written by `fogon permissions install` into the role dir, outside every role's
-  write paths (ADR 0009).
+  write paths (ADR 0010).
 
 Trust boundaries:
 - Agent (Claude Code, tool calls) → `fogon-mcp` (same OS user, stdio). The server trusts its flags, not its input.
@@ -335,7 +335,7 @@ Trust boundaries:
   symlinks, canonical path check).
 - Human (`fogon memory`, run as the agents' user) → memory repo `roles/` (the only path that changes approved
   memory).
-- Residual risk (ADR 0008 option A): the agent and the memory repo share the OS user. An agent with `git` in its
+- Residual risk (ADR 0009 option A): the agent and the memory repo share the OS user. An agent with `git` in its
   allowlist (every role today) could in principle edit `~/.fogon/memory` through git subcommands that write the
   working tree (`git -C ... apply`, `checkout`). Mitigations to consider in design review: a guard rule that blocks
   any command naming the memory path, and `fogon memory` printing commits on `roles/` not made by `fogon memory`
@@ -364,7 +364,7 @@ wait capped at 10 seconds.
 - **Emulator and demo (D48)**: in the recommended options the feature has no external integration (local git and
   local files only), so no new emulator is needed. Each pull request's "Demo" section shows real output: a
   JSON-RPC session piped into `fogon-mcp serve` against a fixture memory repo (`tools/list`, a recall, a propose) and
-  the `fogon memory proposals/show/approve` output. If the human picks ADR 0008 option B, a GitHub emulator becomes a
+  the `fogon memory proposals/show/approve` output. If the human picks ADR 0009 option B, a GitHub emulator becomes a
   prerequisite sub-issue.
 
 ## Delivery plan (sub-issues, created after the ADRs are accepted)

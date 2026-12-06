@@ -8,7 +8,7 @@
 # Versioning: semver on this file. Adding an optional input field or an output field is minor; removing or renaming
 # a tool or field, or tightening a limit, is major and needs an ADR.
 #
-# Status: draft until ADRs 0006 to 0009 are accepted.
+# Status: draft until ADRs 0007 to 0010 are accepted.
 contract: fogon-memory-mcp
 version: 1.0.0
 server:
@@ -17,7 +17,7 @@ server:
   capabilities: [tools]       # no resources, prompts, sampling or logging capabilities in 1.0.0
   launched_as: "fogon-mcp serve --role <role> --agent <agent name> --memory <path> [--project-dir <path>]"
   identity: |
-    Role, agent name and memory path come from the command line written by `fogon permissions install` (ADR 0009),
+    Role, agent name and memory path come from the command line written by `fogon permissions install` (ADR 0010),
     never from tool arguments. Every tool acts on the server's own role only.
 
 # Shared result shapes.

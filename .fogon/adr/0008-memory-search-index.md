@@ -1,4 +1,4 @@
-# ADR 0007: Search index of the markdown memory
+# ADR 0008: Search index of the markdown memory
 
 Status: proposed
 Date: 2026-12-06
@@ -28,7 +28,7 @@ What the index must give:
 - Pick up changes without a manual step: project files change during a run (the Architect writes a spec), role
   memory changes when the human approves a proposal.
 
-How the trees were obtained: as in ADR 0006, `cargo add` in a throwaway worktree of `develop` (`876ca2d`), then
+How the trees were obtained: as in ADR 0007, `cargo add` in a throwaway worktree of `develop` (`876ca2d`), then
 `cargo tree` and `cargo deny check licenses`. Nothing was built or run.
 
 ## Options considered
@@ -71,7 +71,7 @@ invest; the work is thrown away when a real index is needed. Also amends D10 ("Ã
 Option A plus semantic search: `sqlite-vec` 0.1.9 for vector search and `fastembed` 7.8.0 to compute embeddings with
 a local ONNX model.
 
-- Resolved tree: **176 new lock entries** (the lock grows from 267, with `rmcp` of ADR 0006 option A, to 443), including `ort` 2.0.0-rc.15 (ONNX
+- Resolved tree: **176 new lock entries** (the lock grows from 267, with `rmcp` of ADR 0007 option A, to 443), including `ort` 2.0.0-rc.15 (ONNX
   Runtime; a release candidate whose build script downloads prebuilt native binaries), `hf-hub` (downloads the model
   from Hugging Face at first use: network access from the agents' machine), `image`, `rav1e`, `aws-lc-sys` and a
   second TLS stack.

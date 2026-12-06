@@ -1,4 +1,4 @@
-# ADR 0009: How the memory MCP server is started for each agent
+# ADR 0010: How the memory MCP server is started for each agent
 
 Status: proposed
 Date: 2026-12-06

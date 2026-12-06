@@ -1,4 +1,4 @@
-# ADR 0008: Where the memory repo lives, how it is committed, and how proposals are approved
+# ADR 0009: Where the memory repo lives, how it is committed, and how proposals are approved
 
 Status: proposed
 Date: 2026-12-06
