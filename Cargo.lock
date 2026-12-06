@@ -528,6 +528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fogon-provider-emulator"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "fogon-sqlite"
 version = "0.1.0"
 dependencies = [
