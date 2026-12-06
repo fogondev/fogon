@@ -1,5 +1,35 @@
 # FOGO-58 design review (CISO): memory MCP server `fogon-memory`
 
+## Revision 2: approved (0 blocking, 0 open non-blocking)
+
+Spec revision 2 at `51d1558` on `fogon/FOGO-58` (contract `fogon-memory-mcp.yaml` 1.0.0, description amended;
+ADRs unchanged). Every finding of revision 1 (below) is resolved:
+
+| Finding | Resolution in revision 2 | Status |
+| --- | --- | --- |
+| F1 hidden Unicode | Hidden set (Cf, Default_Ignorable_Code_Point incl. variation selectors and Hangul fillers, Co, noncharacters, planes 4–14) refused at propose with `U+XXXX`; `<U+XXXX>` escapes in `proposals`/`show` with a warning; refused again at approve; table checked against Unicode 16.0 data files; AC 13a, 23a, 23b | Resolved |
+| F2 write barrier | Guard protected location `.fogon` stated as the control; `permissions install` canonicalizes and refuses a memory path outside `<home>/.fogon/` (no `mcp.json` for any role); guard tests pin `git -C` (absolute and relative), Write/Edit of `MEMORY.md`, Read of a proposal; rollout keeps the repo under `~/.fogon/`; trailer warning dropped; AC 28, 29 | Resolved |
+| N1 comment markers | `<!--`/`-->` refused at propose and approve; AC 13b, 23a | Resolved |
+| N2 identifiers from disk | Only `<uuid v7>.json` read; CLI id parsed as `ProposalId`; `role` parsed as `RoleId`, `id` must equal the file name; AC 23c | Resolved |
+| N3 check-then-open | `symlink_metadata` regular file, then the opened file's device/inode compared, reads capped at 256 KiB | Resolved |
+| N4 approve re-validation | Full propose validation re-run on the stored proposal; AC 23a | Resolved |
+
+**Deviation accepted: unassigned (Cn) code points inside planes 0–3 are not refused.** Reason: covering them needs
+the full Unicode database (a new direct production dependency, D39) for little gain. They are not invisible: a
+terminal shows a replacement glyph, so the human sees that something is there, while the F1 threat is text the human
+cannot see. The large unassigned areas (planes 4–14) and all tag characters are refused. If a later Unicode version
+assigns a new invisible character in planes 0–3, the table needs an update; the security review of FOGO-68 checks
+that the code comment names the Unicode version and data files.
+
+**For the security reviews of FOGO-66..70**: AC 13a/23a/23b check stdout byte by byte (no raw hidden characters);
+AC 29 tests live in the existing guard suite and are not weakened; `permissions install` compares canonical path
+components, not a string prefix (`<home>/.fogonx` must not pass); error texts carry no environment values; `git`
+runs from argv with `--` before paths.
+
+---
+
+## Revision 1: rejected (kept for the record)
+
 Spec: `.fogon/specs/FOGO-58.md` at `b43ada3` on `fogon/FOGO-58`. Contract `.fogon/contracts/fogon-memory-mcp.yaml`
 1.0.0 (new). ADRs 0007–0010 `accepted` (D54). New production dependency `rmcp` 3.12.1 approved by the human.
 
