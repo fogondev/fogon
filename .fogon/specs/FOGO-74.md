@@ -581,15 +581,20 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
 
 | Part | Behavior | Production code |
 | --- | --- | --- |
-| A | Runner core: scenario model and validation with the environment allowlist and the path, value and checkout confinement, build of the reviewed commit with the test keychain and the allowlisted build environment, cleared step environment with the fixed `PATH`, process groups, the Multica emulator, timeouts, temp directory handling, captured and normalized evidence, `fogon qa run` (AC 1–5, 3a–3c, 8, 9, 11, 24) | about 800 lines |
+| A1 | Scenario validation: the `qa` domain model for every version 1 key, YAML parsing with unknown-key rejection, placeholders, the four "Paths and values" rules checked on the scenario as written (sources canonicalized against `--repo`), the checkout location preconditions (`--repo`/`--base` inside the working directory and not nested; scenario files canonicalized inside a checkout, not symlinks, under 64 KiB), the `needs part B of FOGO-74` refusal, and `fogon qa run` up to validation; `qa/scenarios/` with the directory test (AC 3 except the two build-dependent cases, AC 24) | about 700 lines |
+| A2 | Execution: `fogon-qa-runner`, the git and `--out` preconditions, the build of the reviewed commit with its allowlisted environment, allowed programs from the build output (the `run[0]` and `path_links` target cases of AC 3), the run-time destination checks, temp directory, cleared step environment, process groups, timeouts, the Multica emulator, expectations, normalized evidence, `summary.json`, exit codes (AC 1, 2, 3a, 3b, 3c, 4, 5, 8, 9, 11) | about 800 lines |
 | B | Runner in a real terminal and with stand-ins: pseudo-terminal through `script` (with the Linux quoting), `wait_for` input, Ctrl-C, `repos` fixtures, `path_links` and the provider emulator, before/after `--base` diff; scenarios `login-tty` and `init-machine` with their seed (AC 4a, 4b, 4c, 6, 7, 10, 22) | about 460 lines (scenarios and seeds are data, not counted) |
 | C | QA role on: `roles/qa/ROLE.md`, `Role::Qa`, pack, permissions, the `fogon qa run` guard rule, workflow step with `status_name`, sync hint, doctor, `fogon init` with six roles, example config, handoffs of DevOps/CISO/CoS; scenarios `init-ssh-origin` and `init-wrong-answer` (AC 12–21, 23) | about 270 lines (plus role documents) |
 
-Sub-issues: A is FOGO-75 (stage 1), B is FOGO-76 (stage 2), C is FOGO-77 (stage 3), all parked in `backlog` until
-this design review passes. C goes last because turning the gate on before the runner exists would leave QA unable
-to run anything; A and B are useful on their own (the runner can produce a D48 demo transcript). A possible
-infrastructure sub-issue: `scripts/check_architecture.py` accepting `fogon-qa-runner` (the Chief of Staff creates it
-if part A's Developer finds the check refuses the crate).
+Sub-issues: A1 is FOGO-75 (stage 1), A2 is FOGO-80 (stage 2), B is FOGO-76 (stage 3), C is FOGO-77 (stage 4), each
+merged before the next. Part A was first one issue of about 800 lines; the Developer's estimate before coding was
+about 1,500, so it was split by behavior: A1 refuses every invalid or hostile scenario before anything runs (the
+security-critical confinement, reviewed alone), A2 runs valid ones. Until A2 is merged, A1's `fogon qa run` refuses a
+valid scenario with exit 2 and `needs part A2 of FOGO-74`, so nothing can look like a passing run. C goes last because
+turning the gate on before the runner exists would leave QA unable to run anything; A and B are useful on their own
+(the runner can produce a D48 demo transcript). A1 creates the adapter crate `fogon-qa-runner` (for its filesystem
+port) and A2 extends it. A possible infrastructure sub-issue: `scripts/check_architecture.py` accepting
+`fogon-qa-runner` (the Chief of Staff creates it if A1's Developer finds the check refuses the crate).
 
 ## Follow-ups (not part of this issue)
 
