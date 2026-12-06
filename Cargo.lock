@@ -775,6 +775,7 @@ dependencies = [
  "fogon-evals",
  "fogon-host-runtime",
  "fogon-keyring",
+ "fogon-markdown-memory",
  "fogon-multica",
  "fogon-multica-emulator",
  "fogon-sqlite",

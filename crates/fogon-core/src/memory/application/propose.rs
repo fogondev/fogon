@@ -40,8 +40,8 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::memory::application::Recall;
-    use crate::memory::domain::{ChangeKind, ProposalId, RecallQuery};
+    use crate::memory::application::{Decided, Inbox, Preview, Recall};
+    use crate::memory::domain::{ChangeKind, MemoryRef, ProposalId, Reason, RecallQuery};
 
     #[derive(Default)]
     struct Fake(Mutex<Vec<Proposal>>);
@@ -64,6 +64,26 @@ mod tests {
                 .into_iter()
                 .filter(|p| role.is_none_or(|r| p.role == *r))
                 .collect())
+        }
+
+        async fn inbox(&self, _: Option<&RoleId>) -> Result<Inbox, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn preview(&self, _: &ProposalId) -> Result<Preview, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn approve(&self, _: &ProposalId) -> Result<Decided, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn reject(&self, _: &ProposalId, _: &Reason) -> Result<Decided, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn forget(&self, _: &MemoryRef, _: &Reason) -> Result<Decided, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
         }
     }
 

@@ -10,6 +10,7 @@ mod guard;
 mod init;
 mod init_project;
 mod login;
+mod memory;
 mod permissions;
 mod stats;
 mod store;
@@ -104,6 +105,11 @@ enum Command {
     /// `sudo` itself.
     #[command(subcommand)]
     Permissions(PermissionsCommand),
+    /// Review and decide what the agents propose to add to the role memory.
+    ///
+    /// Every decision is one commit in the local memory repo. Exit code 0 when done, 1 when the
+    /// proposal or entry is unknown or the decision was refused, 2 on a usage error.
+    Memory(memory::MemoryArgs),
     /// Make Multica match `factory.yaml`.
     ///
     /// Without options it prints the plan (what would be created, updated and deleted, with a
@@ -339,6 +345,9 @@ fn main() -> ExitCode {
             return login::run_logout((&mut out, &mut err), &config, &*keychain, url);
         }
         Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
+        Some(Command::Memory(args)) => {
+            return memory::run(&mut out, &mut err, args, home_dir.as_deref());
+        }
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, &config);
         }
