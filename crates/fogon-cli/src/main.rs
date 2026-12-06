@@ -7,6 +7,7 @@ mod doctor;
 mod doctor_host;
 mod eval;
 mod guard;
+mod init;
 mod init_project;
 mod login;
 mod permissions;
@@ -79,9 +80,15 @@ enum Command {
     /// tokens.
     #[command(subcommand)]
     Eval(eval::EvalCommand),
-    /// Set up Fogón.
-    #[command(subcommand)]
-    Init(InitCommand),
+    /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
+    /// doctor.
+    ///
+    /// Asks only when stdin is a terminal (and without `--no-input`); every question has a flag.
+    /// Prints the plan before writing; an existing `factory.yaml` is kept unless `--replace`.
+    /// The token goes to the system keychain and never to the file. Exit code 0 when done or when
+    /// only the plan was printed, 1 when Multica, the keychain, a file or the doctor failed, 2 on a
+    /// usage error.
+    Init(InitCommandArgs),
     /// The `PreToolUse` hook of an agent: reads one tool call as JSON on stdin and allows it
     /// (exit 0, no output) or blocks it (exit 2, one line on stderr).
     ///
@@ -165,6 +172,16 @@ enum Command {
         /// Name in `factory.yaml`, or the URL of a repo.
         subject: String,
     },
+}
+
+/// `fogon init`, or one of its subcommands.
+#[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct InitCommandArgs {
+    #[command(subcommand)]
+    command: Option<InitCommand>,
+    #[command(flatten)]
+    args: init::InitArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -261,12 +278,47 @@ fn permissions_command(
     }
 }
 
+/// `fogon init`: writes the machine file `~/.fogon/factory.yaml` unless `--config` says otherwise.
+/// `paths` are the `--config` and `--state` options.
+fn init_command(
+    (out, err): (&mut dyn Write, &mut dyn Write),
+    init: InitCommandArgs,
+    paths: (Option<PathBuf>, Option<PathBuf>),
+    (home, store): (Option<&std::path::Path>, &dyn CredentialStore),
+) -> ExitCode {
+    let args = match init {
+        InitCommandArgs {
+            command: Some(InitCommand::Project(args)),
+            ..
+        } => return init_project::run(out, err, &args),
+        InitCommandArgs { args, .. } => args,
+    };
+    let (explicit, state) = paths;
+    let target = explicit
+        .clone()
+        .or_else(|| home.map(|home| home.join(".fogon/factory.yaml")));
+    let Some(target) = target else {
+        say(
+            err,
+            "error: cannot decide where factory.yaml lives: pass --config",
+        );
+        return ExitCode::from(2);
+    };
+    let place = init::Place {
+        config: &target,
+        explicit: explicit.is_some(),
+        state,
+        host: init::system_host(),
+    };
+    init::run_init((out, err), &place, store, &args)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
-    let config = config::locate(cli.config, home_dir.as_deref());
+    let config = config::locate(cli.config.clone(), home_dir.as_deref());
     let keychain = store::open(&mut err);
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
@@ -275,8 +327,10 @@ fn main() -> ExitCode {
             return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
-        Some(Command::Init(InitCommand::Project(args))) => {
-            return init_project::run(&mut out, &mut err, &args);
+        Some(Command::Init(init)) => {
+            let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
+            let paths = (cli.config, cli.state);
+            return init_command(streams, init, paths, (home_dir.as_deref(), &*keychain));
         }
         Some(Command::Login(args)) => {
             return login::run_login((&mut out, &mut err), &config, &*keychain, args);

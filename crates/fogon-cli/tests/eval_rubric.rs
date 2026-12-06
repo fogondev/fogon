@@ -268,8 +268,8 @@ fn assert_clean(output: &Output) {
         assert!(
             !shown
                 .chars()
-                .any(|c| c == '\u{1b}' || ('\u{200b}'..='\u{202e}').contains(&c)),
-            "raw control or bidi character in {shown:?}"
+                .any(|c| (c.is_control() && c != '\n') || fogon_core::shared::domain::is_cf(c)),
+            "raw control or format character in {shown:?}"
         );
     }
 }
@@ -277,7 +277,8 @@ fn assert_clean(output: &Output) {
 #[test]
 fn s1_record_derived_strings_never_reach_the_terminal_raw() {
     let (dir, evals) = suite_copy();
-    let hostile = "x\\u001b[31m\\u202ey";
+    // ESC, CR, NEL, bidi override and isolate, and a tag character (a surrogate pair in JSON).
+    let hostile = "x\\u001b[31m\\r\\u0085\\u202e\\u2067\\udb40\\udc41y";
     let label = dir.path().join("label.json");
     std::fs::copy(evals.join("records/cos-new-request.fail.json"), &label).unwrap();
     edit(
@@ -308,10 +309,51 @@ fn s1_record_derived_strings_never_reach_the_terminal_raw() {
     }
     let out = run(&["eval", "grade", "--evals", s(&evals), s(&label)]);
     assert!(
-        text(&out.stdout).contains("x?[31m?y"),
+        text(&out.stdout).contains("x?[31m?????y"),
         "{}",
         text(&out.stdout)
     );
+}
+
+#[test]
+fn s1_hostile_changed_path_and_metadata_value_are_escaped_and_valid_json() {
+    let (dir, evals) = suite_copy();
+    // A tag character (U+E0041, a surrogate pair in JSON), a bidi override and ESC.
+    let hostile = "p\\udb40\\udc41\\u202e\\u001bq";
+    let record = dir.path().join("hostile.json");
+    std::fs::copy(
+        evals.join("records/developer-small-feature.fail.json"),
+        &record,
+    )
+    .unwrap();
+    edit(
+        &record,
+        "\"changed\": [\"src/lib.rs\"",
+        &format!("\"changed\": [\"{hostile}\", \"src/lib.rs\""),
+    );
+    edit(
+        &record,
+        "\"metadata\": {}",
+        &format!("\"metadata\": {{\"k\": \"{hostile}\"}}"),
+    );
+    for json in [false, true] {
+        let mut args = vec!["eval", "grade", "--evals", s(&evals)];
+        if json {
+            args.push("--json");
+        }
+        args.push(s(&record));
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert_clean(&out);
+        if json {
+            let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            // The character is not lost: it is in the data, written out as an escape.
+            assert!(
+                parsed.to_string().contains("u{e0041}"),
+                "the tag character is kept as data: {parsed}"
+            );
+        }
+    }
 }
 
 #[test]

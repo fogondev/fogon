@@ -5,6 +5,7 @@ mod apply;
 mod desired;
 mod doctor;
 mod doctor_host;
+mod init;
 mod init_project;
 mod load;
 mod pack;
@@ -40,6 +41,10 @@ pub use desired::{
 };
 pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, OrchestratorAccess, run_doctor};
 pub use doctor_host::HostTarget;
+pub use init::{
+    FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION, default_draft, host_match,
+    machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
+};
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
     apply_init_project, plan_init_project,

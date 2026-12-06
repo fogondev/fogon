@@ -105,6 +105,7 @@ fn valid() -> FactoryDraft {
         }),
         memory_repo: None,
         attribution: None,
+        telemetry: None,
     }
 }
 

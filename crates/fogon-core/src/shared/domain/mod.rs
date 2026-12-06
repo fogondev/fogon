@@ -1,11 +1,13 @@
 //! Shared value objects.
 
+mod format_char;
 mod name;
 mod quote;
 mod repo_url;
 mod rfc3339;
 mod secret;
 
+pub use format_char::is_cf;
 pub use name::{InvalidName, Name};
 pub use quote::quote;
 pub use repo_url::{check_repo_url, normalize_repo_url};

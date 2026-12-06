@@ -1,5 +1,7 @@
 //! Text from files and records, made safe to print.
 
+use crate::shared::domain::is_cf;
+
 /// Replaces control (Cc) and format (Cf: bidi, zero-width, BOM) characters with `?`.
 ///
 /// Everything a record, a case or a parse error carries is untrusted; this keeps an ESC/CSI or a
@@ -14,18 +16,7 @@ pub fn printable(text: &str) -> String {
 /// Whether `c` is a control (Cc) or format (Cf) character that [`printable`] hides.
 #[must_use]
 pub fn is_hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{ad}'
-                | '\u{61c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206f}'
-                | '\u{feff}'
-        )
+    c.is_control() || is_cf(c)
 }
 
 #[cfg(test)]

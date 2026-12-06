@@ -16,6 +16,7 @@ pub struct Factory {
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
     pub(crate) attribution: bool,
+    pub(crate) telemetry: Option<bool>,
 }
 
 impl Factory {
@@ -83,6 +84,13 @@ impl Factory {
     #[must_use]
     pub fn attribution(&self) -> bool {
         self.attribution
+    }
+
+    /// The answer to the usage-data question (D50), when the file has one. Nothing is sent in this
+    /// version: the answer is only stored.
+    #[must_use]
+    pub fn telemetry(&self) -> Option<bool> {
+        self.telemetry
     }
 }
 

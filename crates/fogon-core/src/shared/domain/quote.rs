@@ -1,5 +1,7 @@
 use std::fmt::Write as _;
 
+use super::is_cf;
+
 /// Most characters of file text that a message quotes.
 const MAX_QUOTED: usize = 64;
 
@@ -15,11 +17,7 @@ pub fn quote(text: &str) -> String {
             out.push('…');
             break;
         }
-        let invisible = matches!(
-            c,
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        );
-        if c.is_control() || invisible {
+        if c.is_control() || is_cf(c) {
             let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
         } else {
             out.extend(c.escape_debug());
@@ -46,6 +44,14 @@ mod tests {
         );
         assert_eq!(quote("x\u{85}y\u{202e}z"), "\"x\\u{85}y\\u{202e}z\"");
         assert!(!quote("\x1b\n").contains(['\x1b', '\n']));
+    }
+
+    #[test]
+    fn format_characters_beyond_the_old_lists_are_escaped() {
+        assert_eq!(
+            quote("a\u{e0041}\u{600}\u{fff9}"),
+            "\"a\\u{e0041}\\u{600}\\u{fff9}\""
+        );
     }
 
     #[test]
