@@ -224,7 +224,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
     assert_eq!(
         in_dev.instructions,
         format!(
-            "{preamble}\n\nImplement the spec on the branch fogon/<issue-key> against the contract, test first. Run every local check, push, open or update the draft pull request, post the handoff to DevOps and move the issue to integration."
+            "{preamble}\n\nImplement the spec on the branch fogon/<issue-key> against the contract, test first. Before writing code, estimate its size as your instructions say and stop to ask for a split when it is too big. Run every local check, push, open or update the draft pull request, post the handoff to DevOps and move the issue to integration."
         )
     );
     let design = &workflow.steps[3];
