@@ -376,3 +376,29 @@ fn a_bad_runtime_name_is_a_usage_error_and_writes_nothing() {
     assert_eq!(run.code, Some(2), "{}\n{}", run.stdout, run.stderr);
     assert!(!setup.file().exists());
 }
+
+#[test]
+fn without_a_machine_and_without_a_terminal_init_names_the_flag() {
+    let setup = Setup::new();
+    let run = setup.run(
+        &[
+            "init",
+            "--url",
+            setup.multica.url(),
+            "--workspace",
+            "acme",
+            "--token-stdin",
+            "--no-input",
+            "--telemetry",
+            "no",
+            "--yes",
+        ],
+        &format!("{TOKEN}\n"),
+        &[],
+    );
+    assert_eq!(run.code, Some(2), "{}\n{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("4. Machine"), "{}", run.stdout);
+    assert!(run.stderr.contains("--machine"), "{}", run.stderr);
+    assert!(run.stderr.contains("m1"), "{}", run.stderr);
+    assert!(!setup.file().exists());
+}

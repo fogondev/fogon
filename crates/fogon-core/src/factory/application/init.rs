@@ -2,8 +2,10 @@
 //! to do with an existing file. Asking, writing and printing belong to the entry point.
 
 use super::ports::Environment;
+use super::runtime_resolution::multica_provider;
+use super::sync_port::LiveRuntime;
 use crate::factory::domain::{
-    AgentDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentDraft, FactoryDraft, OrchestratorDraft, ProjectDraft, Provider, RepoDraft, RuntimeDraft,
 };
 
 /// The question about anonymous usage data (D50), word for word.
@@ -101,6 +103,66 @@ pub fn telemetry_answer(
     flag.or(stored)
 }
 
+/// A machine that has a local runtime of the provider in the orchestrator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineChoice {
+    /// The machine, as it goes in `runtimes[].machine`: the part in parentheses of the runtime's
+    /// name (`Claude (fogon-mac-mini)`).
+    pub machine: String,
+    /// The name of the runtime shown to humans.
+    pub runtime: String,
+    /// Whether its daemon is connected.
+    pub online: bool,
+}
+
+/// The machines that have a local runtime of `provider` among the workspace's runtimes, one per
+/// machine (an online runtime wins), in the order of the orchestrator.
+#[must_use]
+pub fn machine_choices(live: &[LiveRuntime], provider: Provider) -> Vec<MachineChoice> {
+    let wanted = multica_provider(provider);
+    let mut choices: Vec<MachineChoice> = Vec::new();
+    for runtime in live.iter().filter(|rt| rt.local && rt.provider == wanted) {
+        let Some(machine) = runtime
+            .name
+            .strip_suffix(')')
+            .and_then(|head| head.rsplit_once(" ("))
+            .map(|(_, machine)| machine.to_owned())
+            .filter(|machine| !machine.is_empty())
+        else {
+            continue;
+        };
+        match choices.iter_mut().find(|c| c.machine == machine) {
+            Some(known) if !known.online && runtime.online => {
+                known.runtime.clone_from(&runtime.display_name);
+                known.online = true;
+            }
+            Some(_) => {}
+            None => choices.push(MachineChoice {
+                machine,
+                runtime: runtime.display_name.clone(),
+                online: runtime.online,
+            }),
+        }
+    }
+    choices
+}
+
+/// The index of the one choice whose machine is this host (`host`, as the system reports it; the
+/// case and a domain part such as `.local` do not matter). `None` when none or several match.
+#[must_use]
+pub fn host_match(choices: &[MachineChoice], host: &str) -> Option<usize> {
+    let short = |name: &str| name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let host = short(host);
+    let mut matching = choices
+        .iter()
+        .enumerate()
+        .filter(|(_, choice)| !host.is_empty() && short(&choice.machine) == host);
+    match (matching.next(), matching.next()) {
+        (Some((index, _)), None) => Some(index),
+        _ => None,
+    }
+}
+
 /// What `fogon init` does with `factory.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FactoryFileAction {
@@ -161,6 +223,7 @@ mod tests {
 
     use super::*;
     use crate::factory::application::{FactorySource, FactorySourceError, load_factory};
+    use crate::factory::domain::RemoteId;
 
     struct Vars(HashMap<&'static str, &'static str>);
 
@@ -233,6 +296,49 @@ mod tests {
                 backup: "factory.yaml.bak.20261206T104500Z".to_owned()
             }
         );
+    }
+
+    fn live(name: &str, provider: &str, local: bool, online: bool) -> LiveRuntime {
+        LiveRuntime {
+            id: RemoteId::new("00000000-0000-4000-8000-0000000000a1").unwrap(),
+            daemon_id: String::new(),
+            name: name.to_owned(),
+            display_name: name.to_owned(),
+            provider: provider.to_owned(),
+            local,
+            online,
+        }
+    }
+
+    #[test]
+    fn the_machines_are_the_local_runtimes_of_the_provider() {
+        let runtimes = [
+            live("Claude (desktop)", "claude", true, false),
+            live("Claude (fogon-mac-mini)", "claude", true, true),
+            live("Codex (desktop)", "codex", true, true),
+            live("Claude (cloud)", "claude", false, true),
+            live("Claude (desktop)", "claude", true, true),
+            live("Claude", "claude", true, true),
+        ];
+        let choices = machine_choices(&runtimes, Provider::ClaudeCode);
+        let machines: Vec<_> = choices
+            .iter()
+            .map(|c| (c.machine.as_str(), c.online))
+            .collect();
+        assert_eq!(machines, [("desktop", true), ("fogon-mac-mini", true)]);
+    }
+
+    #[test]
+    fn the_host_matches_one_machine_ignoring_case_and_domain() {
+        let runtimes = [
+            live("Claude (Desktop)", "claude", true, true),
+            live("Claude (fogon-mac-mini)", "claude", true, true),
+        ];
+        let choices = machine_choices(&runtimes, Provider::ClaudeCode);
+        assert_eq!(host_match(&choices, "fogon-mac-mini.local"), Some(1));
+        assert_eq!(host_match(&choices, "DESKTOP"), Some(0));
+        assert_eq!(host_match(&choices, "laptop"), None);
+        assert_eq!(host_match(&choices, ""), None);
     }
 
     #[test]

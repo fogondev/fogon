@@ -303,6 +303,7 @@ fn init_command(
         config: &target,
         explicit: explicit.is_some(),
         state,
+        host: init::system_host(),
     };
     init::run_init((out, err), &place, store, &args)
 }

@@ -9,10 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
     CredentialKey, CredentialStore, Environment, FactoryFileAction, FactorySource,
-    FactorySourceError, InitAnswers, LoadFactoryError, TELEMETRY_QUESTION, default_draft,
-    load_factory, plan_factory_file, telemetry_answer,
+    FactorySourceError, InitAnswers, LiveRuntime, LoadFactoryError, Orchestrator,
+    TELEMETRY_QUESTION, default_draft, host_match, load_factory, machine_choices,
+    plan_factory_file, telemetry_answer,
 };
-use fogon_core::factory::domain::FactoryDraft;
+use fogon_core::factory::domain::{FactoryDraft, Provider};
 use fogon_core::shared::domain::Secret;
 use fogon_multica::{MulticaOrchestrator, destination_of};
 use fogon_yaml::{parse_factory, render_factory};
@@ -87,6 +88,16 @@ pub(crate) struct Place<'a> {
     pub(crate) explicit: bool,
     /// The state database, for the doctor.
     pub(crate) state: Option<PathBuf>,
+    /// The name of this machine, as the system reports it.
+    pub(crate) host: Option<String>,
+}
+
+/// The name of this machine, from the `hostname` command; `None` when it cannot be read.
+pub(crate) fn system_host() -> Option<String> {
+    let output = std::process::Command::new("hostname").output().ok()?;
+    let name = String::from_utf8(output.stdout).ok()?;
+    let name = name.trim();
+    (output.status.success() && !name.is_empty()).then(|| name.to_owned())
 }
 
 /// An in-memory `factory.yaml`, to validate what was rendered.
@@ -180,6 +191,7 @@ impl Flow<'_, '_, '_> {
             self.out,
             "3. factory.yaml: the default brigade of five roles",
         );
+        let machine = self.machine_step(&target, exists)?;
         say(self.out, "5. Usage data");
         let telemetry = match known {
             Some(answer) => answer,
@@ -204,13 +216,111 @@ impl Flow<'_, '_, '_> {
             workspace: target.workspace,
             provider: args.provider.clone(),
             runtime: args.runtime.clone(),
-            machine: args.machine.clone(),
+            machine,
             memory_repo: args.memory_repo.clone(),
             projects: Vec::new(),
             telemetry,
         };
         self.write_step(&action, &answers)?;
         self.finish()
+    }
+
+    /// Step 4: the machine whose Multica runtime runs the agents. `--machine` wins; else it is
+    /// looked up among the workspace's runtimes: the one that is this host, or the one the person
+    /// picks. `None` when the file is going to be kept and needs no machine.
+    fn machine_step(&mut self, target: &Target, exists: bool) -> Result<Option<String>, ExitCode> {
+        if let Some(machine) = &self.args.machine {
+            return Ok(Some(machine.clone()));
+        }
+        let asking = self.session.prompter.is_some();
+        if exists && !self.args.consent.replace && !asking {
+            return Ok(None);
+        }
+        say(self.out, "4. Machine");
+        let Some(provider) = Provider::parse(&self.args.provider) else {
+            return Err(usage(self.err, "--provider is not a known provider"));
+        };
+        let live = self.live_runtimes(target)?;
+        let choices = machine_choices(&live, provider);
+        if choices.is_empty() {
+            say(
+                self.err,
+                &format!(
+                    "error: Multica has no local {} runtime in this workspace: start its daemon on this machine, or pass --machine <HOST>",
+                    self.args.provider
+                ),
+            );
+            return Err(ExitCode::FAILURE);
+        }
+        let host = self.place.host.as_deref();
+        if let Some(index) = host.and_then(|host| host_match(&choices, host)) {
+            let machine = choices[index].machine.clone();
+            say(self.out, &format!("machine: {machine} (this host)"));
+            return Ok(Some(machine));
+        }
+        if !asking {
+            let names: Vec<&str> = choices.iter().map(|c| c.machine.as_str()).collect();
+            return Err(usage(
+                self.err,
+                &format!(
+                    "cannot tell which machine this is ({}): pass --machine <HOST>",
+                    names.join(", ")
+                ),
+            ));
+        }
+        for (number, choice) in choices.iter().enumerate() {
+            let state = if choice.online { "online" } else { "offline" };
+            say(
+                self.out,
+                &format!(
+                    "  {}) {}  ({}, {state})",
+                    number + 1,
+                    choice.machine,
+                    choice.runtime
+                ),
+            );
+        }
+        let Some(prompter) = self.session.prompter.as_mut() else {
+            return Err(interrupted(self.err));
+        };
+        let answer = prompter
+            .line("Which machine runs the agents? [1] ")
+            .map_err(|_| interrupted(self.err))?;
+        let number = match answer.trim() {
+            "" => Some(1),
+            text => text.parse::<usize>().ok(),
+        };
+        match number.and_then(|number| choices.get(number.wrapping_sub(1))) {
+            Some(choice) => Ok(Some(choice.machine.clone())),
+            None => Err(usage(self.err, "that is not one of the machines listed")),
+        }
+    }
+
+    /// The runtimes of the workspace, asked with the stored token.
+    fn live_runtimes(&mut self, target: &Target) -> Result<Vec<LiveRuntime>, ExitCode> {
+        let key = CredentialKey::orchestrator(&target.base_url);
+        let name = self.session.store.name();
+        let secret = match self.session.store.get(&key) {
+            Ok(Some(secret)) => secret,
+            Ok(None) => return Err(interrupted(self.err)),
+            Err(reason) => {
+                return Err(store_failed(self.err, "read the token from", name, reason));
+            }
+        };
+        let adapter =
+            MulticaOrchestrator::new(&target.base_url, secret.expose(), &target.workspace)
+                .map_err(|_| ExitCode::FAILURE)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| {
+                say(self.err, "error: could not start the async runtime");
+                ExitCode::FAILURE
+            })?;
+        runtime.block_on(adapter.runtimes()).map_err(|error| {
+            say(self.err, &format!("error: {error}"));
+            ExitCode::FAILURE
+        })
     }
 
     /// The usage-data answer that needs no question, `None` when it must be asked. Without a
@@ -525,14 +635,20 @@ mod tests {
                 yes: false,
                 no_input: false,
             },
-            skip_doctor: true,
+            skip_doctor: false,
         }
     }
 
     fn emulator() -> Emulator {
         let seed = format!(
             r#"{{"token": "{TOKEN}", "workspace": {{"id": "00000000-0000-4000-8000-000000000001", "slug": "acme"}},
-                "statuses": [{{"key": "todo"}}, {{"key": "done"}}, {{"key": "cancelled"}}]}}"#
+                "statuses": [{{"key": "todo"}}, {{"key": "done"}}, {{"key": "cancelled"}}],
+                "runtimes": [
+                  {{"id": "00000000-0000-4000-8000-0000000000a1", "daemon_id": "00000000-0000-4000-8000-0000000000d1",
+                    "name": "Claude (desktop)", "custom_name": null, "provider": "claude", "runtime_mode": "local", "status": "online"}},
+                  {{"id": "00000000-0000-4000-8000-0000000000a2", "daemon_id": "00000000-0000-4000-8000-0000000000d2",
+                    "name": "Claude (fogon-mac-mini)", "custom_name": null, "provider": "claude", "runtime_mode": "local", "status": "online"}}
+                ]}}"#
         );
         Emulator::start(Seed::from_json(&seed).unwrap()).unwrap()
     }
@@ -547,7 +663,7 @@ mod tests {
         let path = dir.path().join(".fogon/factory.yaml");
         if let Some(content) = existing {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, content).unwrap();
+            std::fs::write(&path, content.replace("<URL>", multica.url())).unwrap();
         }
         let mut prompter = Scripted {
             answers: answers
@@ -567,7 +683,8 @@ mod tests {
         let place = Place {
             config: &path,
             explicit: false,
-            state: None,
+            state: Some(dir.path().join("state.db")),
+            host: Some("laptop".to_owned()),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = init(
@@ -587,13 +704,15 @@ mod tests {
 
     #[test]
     fn the_questions_come_in_order_and_enter_means_share_and_write() {
-        let (asked, shown, file) = interactive(None, &["<URL>", "acme", TOKEN, "", ""]);
-        assert_eq!(asked.len(), 5, "{asked:?}");
+        let answers = ["<URL>", "acme", TOKEN, "2", "", ""];
+        let (asked, shown, file) = interactive(None, &answers);
+        assert_eq!(asked.len(), 6, "{asked:?}");
         assert_eq!(asked[0], "Multica URL: ");
         assert_eq!(asked[1], "Multica workspace (slug): ");
         assert!(asked[2].starts_with("Multica token for "), "{asked:?}");
-        assert_eq!(asked[3], TELEMETRY_QUESTION);
-        assert_eq!(asked[4], "Write? [Y/n] ");
+        assert_eq!(asked[3], "Which machine runs the agents? [1] ");
+        assert_eq!(asked[4], TELEMETRY_QUESTION);
+        assert_eq!(asked[5], "Write? [Y/n] ");
         assert!(!shown.contains(TOKEN));
         let file = file.expect("the file was written");
         assert!(file.contains("telemetry: true"), "{file}");
@@ -601,15 +720,38 @@ mod tests {
     }
 
     #[test]
+    fn the_machine_is_picked_among_two_and_the_onboarding_ends_in_a_passing_doctor() {
+        let answers = ["<URL>", "acme", TOKEN, "2", "", ""];
+        let (_, shown, file) = interactive(None, &answers);
+        assert!(shown.contains("4. Machine"), "{shown}");
+        assert!(
+            shown.contains("  1) desktop  (Claude (desktop), online)"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  2) fogon-mac-mini  (Claude (fogon-mac-mini), online)"),
+            "{shown}"
+        );
+        assert!(file.unwrap().contains("machine: \"fogon-mac-mini\""));
+        assert!(
+            shown.contains("ok   runtime local (claude-code): \"Claude (fogon-mac-mini)\""),
+            "{shown}"
+        );
+        assert!(shown.ends_with("Next: fogon sync\n"), "{shown}");
+    }
+
+    #[test]
     fn enter_on_replace_keeps_the_existing_file() {
-        let old = "# mine\n";
-        let (asked, shown, file) = interactive(Some(old), &["<URL>", "acme", TOKEN, "", ""]);
+        let old = "# mine\norchestrator:\n  type: multica\n  url: <URL>\n  workspace: acme\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagents:\n  - name: developer\n    role: developer\n    provider: claude-code\n    runtime: local\n";
+        // The existing file already says where Multica is, so only the token is asked first.
+        let answers = [TOKEN, "2", "", ""];
+        let (asked, shown, file) = interactive(Some(old), &answers);
         assert!(
             asked.contains(&"Replace it? [y/N] ".to_owned()),
             "{asked:?}"
         );
         assert!(!asked.contains(&"Write? [Y/n] ".to_owned()), "{asked:?}");
         assert!(shown.contains("keep "), "{shown}");
-        assert_eq!(file.as_deref(), Some(old));
+        assert!(file.unwrap().starts_with("# mine\n"));
     }
 }

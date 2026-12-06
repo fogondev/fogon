@@ -42,8 +42,8 @@ pub use desired::{
 pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, run_doctor};
 pub use doctor_host::HostTarget;
 pub use init::{
-    FactoryFileAction, InitAnswers, TELEMETRY_QUESTION, default_draft, plan_factory_file,
-    telemetry_answer, utc_stamp,
+    FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION, default_draft, host_match,
+    machine_choices, plan_factory_file, telemetry_answer, utc_stamp,
 };
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
