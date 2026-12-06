@@ -16,15 +16,13 @@ fn run(program: &str, args: &[&str], dir: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-#[test]
-fn every_shipped_scenario_passes_on_the_committed_tree() {
+/// The committed tree as a clean one-commit checkout `head` in `run_dir`; returns its commit.
+fn committed_tree(run_dir: &Path) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let run_dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
-    let scratch = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
-    let head = run_dir.path().join("head");
+    let head = run_dir.join("head");
     std::fs::create_dir_all(&head).unwrap_or_default();
     // The committed tree as a clean one-commit checkout: no history needed (CI clones are shallow).
-    let archive = run_dir.path().join("tree.tar");
+    let archive = run_dir.join("tree.tar");
     run(
         "/usr/bin/git",
         &["archive", "-o", &archive.display().to_string(), "HEAD"],
@@ -33,7 +31,7 @@ fn every_shipped_scenario_passes_on_the_committed_tree() {
     run(
         "/usr/bin/tar",
         &["-xf", &archive.display().to_string(), "-C", "head"],
-        run_dir.path(),
+        run_dir,
     );
     run("/usr/bin/git", &["init", "-q"], &head);
     run("/usr/bin/git", &["add", "-A"], &head);
@@ -51,8 +49,15 @@ fn every_shipped_scenario_passes_on_the_committed_tree() {
         ],
         &head,
     );
-    let sha = run("/usr/bin/git", &["rev-parse", "HEAD"], &head);
+    run("/usr/bin/git", &["rev-parse", "HEAD"], &head)
+}
 
+#[test]
+fn every_shipped_scenario_passes_on_the_committed_tree() {
+    let run_dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+    let scratch = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+    let sha = committed_tree(run_dir.path());
+    let head = run_dir.path().join("head");
     let mut files: Vec<String> = std::fs::read_dir(head.join("qa/scenarios"))
         .into_iter()
         .flatten()
