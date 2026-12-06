@@ -43,9 +43,9 @@
 - [x] `factory.yaml` parsing: FOGO-17 (`serde-saphyr`, ADR 0003), license exception in FOGO-18 through the new infrastructure path
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
-- [ ] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48)
+- [x] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48): FOGO-31 (PRs #20, #22, #24); serves contract 1.2.1 since FOGO-45 (PR #26). Open: the roles' policies cannot run `examples/demo.sh`, so the human runs it (a `make demo` target is a policy decision)
 - [ ] QA role (D53): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`
-- [ ] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run by provider and model (from the `usage` Multica records per run), human wait time; `fogon stats` (D48, D50)
+- [~] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run by provider and model (from the `usage` Multica records per run), human wait time; `fogon stats` (D48, D50): FOGO-41 done (FOGO-42 PR #21, FOGO-43 PR #23, FOGO-44 PR #25, FOGO-45 PR #26). Open: run `fogon stats` against the brigade's own Multica (needs Andrew's token); PR size and "% merged without changes" need GitHub (out of FOGO-41's scope)
 - [ ] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48)
 - [ ] Brigade evals: cases on a fixture repo graded by effects, plus a versioned rubric for prose, run before changing a `ROLE.md` (D48)
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
