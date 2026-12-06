@@ -57,8 +57,9 @@ struct Attribution {
 }
 
 const FOGON_ATTRIBUTION: Attribution = Attribution {
-    commit: "Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>",
-    pr: "Built with [Fogón](https://fogon.dev)",
+    // These texts replace Claude Code's own default, so Claude's credit is repeated here.
+    commit: "Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    pr: "Built with [Fogón](https://fogon.dev) · 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
 };
 
 #[derive(Serialize)]

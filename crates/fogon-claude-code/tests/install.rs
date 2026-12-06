@@ -451,8 +451,8 @@ fn attribution_on_writes_the_fixed_fogon_texts_in_every_role() {
         assert_eq!(
             settings["attribution"],
             serde_json::json!({
-                "commit": "Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>",
-                "pr": "Built with [Fogón](https://fogon.dev)",
+                "commit": "Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>\nCo-Authored-By: Claude <noreply@anthropic.com>",
+                "pr": "Built with [Fogón](https://fogon.dev) · 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
             }),
             "{role}"
         );

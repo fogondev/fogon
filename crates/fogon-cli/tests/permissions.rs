@@ -121,6 +121,8 @@ fn attribution_is_on_by_default_and_a_factory_key_turns_it_off() {
             "{settings}"
         );
         assert!(settings.contains("Built with [Fogón](https://fogon.dev)"));
+        assert!(settings.contains("Co-Authored-By: Claude <noreply@anthropic.com>"));
+        assert!(settings.contains("Generated with [Claude Code](https://claude.com/claude-code)"));
     }
     if let Some(settings) = settings_with_factory("attribution: true\n") {
         assert!(settings.contains("fogondev-agent"));
