@@ -1,0 +1,247 @@
+//! [`UsageSource`] over the Multica REST API, coded against contract 1.2.0 (`listIssues`,
+//! `listIssueRuns`).
+//!
+//! Only the fields the contract lists are deserialized, one record at a time: a record that is
+//! invalid is skipped with a warning naming its ID, and nothing else of it (titles, comments, run
+//! results, attributions) is read, kept or printed.
+
+use std::collections::BTreeMap;
+use std::sync::PoisonError;
+
+use async_trait::async_trait;
+use fogon_core::factory::application::OrchestratorError;
+use fogon_core::factory::domain::{RemoteId, Timestamp};
+use fogon_core::metrics::application::{Collected, UsageSource};
+use fogon_core::metrics::domain::{
+    IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusKey, TokenCounts,
+    UsageLine,
+};
+use fogon_core::shared::domain::{parse_rfc3339, quote};
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::Number;
+use serde_json::value::RawValue;
+
+use crate::MulticaOrchestrator;
+use crate::sync::{unexpected, uuid_text};
+
+type Result<T> = std::result::Result<T, OrchestratorError>;
+
+const ISSUES: &str = "/api/issues";
+const RUNS: &str = "/api/issues/{id}/task-runs";
+const PAGE_SIZE: usize = 100;
+/// 1 000 pages of 100 issues: a project with more is an error, not a silent cut.
+const MAX_PAGES: usize = 1_000;
+const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct IssuePage {
+    issues: Vec<Box<RawValue>>,
+    has_more: bool,
+}
+
+#[derive(Deserialize)]
+struct IssueRow {
+    id: String,
+    identifier: String,
+    project_id: Option<String>,
+    status: String,
+    updated_at: String,
+    last_activity_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RunRow {
+    id: String,
+    issue_id: String,
+    agent_id: Option<String>,
+    status: String,
+    created_at: String,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    usage: Option<Vec<UsageRow>>,
+}
+
+#[derive(Deserialize)]
+struct UsageRow {
+    provider: String,
+    model: String,
+    input_tokens: Number,
+    output_tokens: Number,
+    cache_read_tokens: Number,
+    cache_write_tokens: Number,
+}
+
+#[derive(Deserialize)]
+struct IdOnly {
+    id: String,
+}
+
+/// The name of a record in a warning: its ID (escaped and shortened), else its position.
+fn label(kind: &str, raw: &RawValue, position: usize) -> String {
+    match serde_json::from_str::<IdOnly>(raw.get()) {
+        Ok(IdOnly { id }) => format!("{kind} {}", quote(&id)),
+        Err(_) => format!("{kind} #{position}"),
+    }
+}
+
+fn skipped(what: &str, why: &str) -> String {
+    format!("{what} skipped: {why}")
+}
+
+fn time(text: &str) -> std::result::Result<Timestamp, &'static str> {
+    parse_rfc3339(text).map(Timestamp).ok_or("bad timestamp")
+}
+
+fn tokens(value: &Number) -> std::result::Result<u64, &'static str> {
+    value
+        .as_u64()
+        .filter(|n| i64::try_from(*n).is_ok())
+        .ok_or("bad token count")
+}
+
+fn issue_from(row: IssueRow) -> std::result::Result<RemoteIssue, &'static str> {
+    let updated_at = time(&row.updated_at)?;
+    Ok(RemoteIssue {
+        id: RemoteId::new(row.id).map_err(|_| "bad ID")?,
+        key: IssueKey::new(row.identifier).map_err(|_| "bad issue key")?,
+        status: StatusKey::new(row.status).map_err(|_| "bad status")?,
+        updated_at,
+        last_activity_at: row
+            .last_activity_at
+            .as_deref()
+            .map_or(Ok(updated_at), time)?,
+    })
+}
+
+fn run_from(row: RunRow) -> std::result::Result<RemoteRun, &'static str> {
+    let optional = |value: Option<&str>| value.map(time).transpose();
+    // The sum of repeated (provider, model) lines must fit too.
+    let mut lines: BTreeMap<(String, String), TokenCounts> = BTreeMap::new();
+    for line in row.usage.unwrap_or_default() {
+        let counts = TokenCounts {
+            input: tokens(&line.input_tokens)?,
+            output: tokens(&line.output_tokens)?,
+            cache_read: tokens(&line.cache_read_tokens)?,
+            cache_write: tokens(&line.cache_write_tokens)?,
+        };
+        let total = lines.entry((line.provider, line.model)).or_default();
+        *total = total
+            .checked_add(counts)
+            .filter(|sum| sum.total().is_some_and(|n| i64::try_from(n).is_ok()))
+            .ok_or("bad token count")?;
+    }
+    let usage = lines
+        .into_iter()
+        .map(|((provider, model), tokens)| {
+            Ok(UsageLine {
+                provider: ProviderName::new(provider).map_err(|_| "bad provider")?,
+                model: ModelId::new(model).map_err(|_| "bad model")?,
+                tokens,
+            })
+        })
+        .collect::<std::result::Result<_, &'static str>>()?;
+    Ok(RemoteRun {
+        id: RemoteId::new(row.id).map_err(|_| "bad ID")?,
+        issue: RemoteId::new(row.issue_id).map_err(|_| "bad issue ID")?,
+        agent: row
+            .agent_id
+            .map(RemoteId::new)
+            .transpose()
+            .map_err(|_| "bad agent ID")?,
+        status: RunStatus::new(row.status).map_err(|_| "bad status")?,
+        created_at: time(&row.created_at)?,
+        started_at: optional(row.started_at.as_deref())?,
+        completed_at: optional(row.completed_at.as_deref())?,
+        usage,
+    })
+}
+
+impl MulticaOrchestrator {
+    /// The workspace `id`, read once from `GET /api/workspaces` and kept.
+    async fn workspace_id(&self) -> Result<String> {
+        if let Some(id) = self
+            .workspace_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Ok(id);
+        }
+        let id =
+            self.workspace_row().await?.id.ok_or_else(|| {
+                unexpected("GET /api/workspaces returned a workspace without an ID")
+            })?;
+        uuid_text(&id)?;
+        *self
+            .workspace_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
+        Ok(id)
+    }
+}
+
+#[async_trait]
+impl UsageSource for MulticaOrchestrator {
+    async fn issues(&self, project: &RemoteId) -> Result<Collected<RemoteIssue>> {
+        let workspace = self.workspace_id().await?;
+        let project_id = uuid_text(project.as_str())?;
+        let mut collected = Collected::default();
+        let mut offset = 0;
+        for _ in 0..MAX_PAGES {
+            let path = format!(
+                "{ISSUES}?workspace_id={workspace}&project_id={project_id}&limit={PAGE_SIZE}&offset={offset}"
+            );
+            let sent = self.call(Method::GET, ISSUES, &path, None).await?;
+            let page: IssuePage = self.read(sent, MAX_PAGE_BYTES).await?;
+            for (position, raw) in page.issues.iter().enumerate() {
+                let name = label("issue", raw, offset + position);
+                let Ok(row) = serde_json::from_str::<IssueRow>(raw.get()) else {
+                    collected.skipped.push(skipped(&name, "malformed record"));
+                    continue;
+                };
+                // Issues of other projects, if a server ever sends them, are not ours.
+                if row.project_id.as_deref() != Some(project_id) {
+                    continue;
+                }
+                match issue_from(row) {
+                    Ok(issue) => collected.items.push(issue),
+                    Err(why) => collected.skipped.push(skipped(&name, why)),
+                }
+            }
+            offset += page.issues.len();
+            if !page.has_more || page.issues.is_empty() {
+                return Ok(collected);
+            }
+        }
+        Err(unexpected(format!(
+            "GET {ISSUES} has more than {MAX_PAGES} pages for one project"
+        )))
+    }
+
+    async fn runs(&self, issue: &RemoteId) -> Result<Collected<RemoteRun>> {
+        let id = uuid_text(issue.as_str())?;
+        let path = RUNS.replace("{id}", id);
+        let sent = self.call(Method::GET, RUNS, &path, None).await?;
+        let rows: Vec<Box<RawValue>> = self.read(sent, MAX_PAGE_BYTES).await?;
+        let mut collected = Collected::default();
+        for (position, raw) in rows.iter().enumerate() {
+            let name = label("run", raw, position);
+            let Ok(row) = serde_json::from_str::<RunRow>(raw.get()) else {
+                collected.skipped.push(skipped(&name, "malformed record"));
+                continue;
+            };
+            if !row.issue_id.eq_ignore_ascii_case(id) {
+                collected
+                    .skipped
+                    .push(skipped(&name, "it belongs to another issue"));
+                continue;
+            }
+            match run_from(row) {
+                Ok(run) => collected.items.push(run),
+                Err(why) => collected.skipped.push(skipped(&name, why)),
+            }
+        }
+        Ok(collected)
+    }
+}
