@@ -1,6 +1,8 @@
 # FOGO-74: QA role (D53) — verify delivered work in the real environment, with evidence
 
-Status: revision 2. ADR 0013 accepted by the human (gate after integration, provider default model first, trusted
+Status: revision 3, after the CISO design review (`.fogon/reviews/FOGO-74-design.md`): environment allowlist (F1),
+path, value and checkout confinement (F2), and the non-blocking notes N1–N9 (see "Revision 3" at the end).
+Revision 2: ADR 0013 accepted by the human (gate after integration, provider default model first, trusted
 runner `fogon qa run`). Revision 2 also adds: the test keychain and a restricted `PATH` for every step, git repository
 fixtures, `fogon init` drafting the sixth role, and the first scenarios from PRs #27, #40 and #46.
 
@@ -37,7 +39,7 @@ It writes no production code.
 - No per-role model (ADR 0013 decision 2 C): QA runs on the provider default. Per-role models are D52 item 2; the
   human decides on Sonnet for QA after the first 10 QA passes, from `fogon stats`.
 - No runner support for stacks other than a Cargo workspace (fogon.dev's Astro stack is a follow-up).
-- No network sandbox for the built binaries (residual risk, see Security).
+- No filesystem or network sandbox for the build and the steps (residual risk, see Security; a follow-up).
 - Retiring `examples/demo.sh`: it stays; QA does not run it. Moving the D48 `## Demo` to a runner scenario is a
   follow-up the Chief of Staff can propose once the runner is in.
 - The QA eval cases (D52 certification): listed below as a follow-up issue, not built here.
@@ -97,7 +99,7 @@ can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
   write: [".fogon/reviews/**", ".fogon/tmp/**"]
-  commands: [multica, git, gh, "fogon qa"]
+  commands: [multica, git, gh, "fogon qa run"]
   stack_commands: false          # the runner builds; QA never runs cargo or the project's tools directly
   network: false
 defaults:
@@ -109,16 +111,22 @@ Instructions (the Developer writes them in this shape; the order is the procedur
 1. Read the issue, its comments, every verdict, the spec (its acceptance criteria are the checklist), the contract,
    the DevOps integration report, and the QA role memory.
 2. Check out the pull request head of `fogon/<issue-key>` and record its commit; check out `develop` (the base) in a
-   second worktree under `.fogon/tmp/qa-base` and record its commit.
+   second worktree **beside** the head checkout, never inside it (`git worktree add ../qa-base <develop sha>` from the
+   head checkout, so both sit in the run directory), and record its commit. Run `fogon qa run` from the run directory
+   (the directory that holds both checkouts).
 3. **Criteria first.** For every acceptance criterion of the spec, one line: `PASS`, `FAIL`, `PASS (CI)` or
    `NOT RUN`, with its evidence. Behavior criteria need a runner scenario. Criteria that only CI can check (coverage,
    lint, a scanner) are `PASS (CI)` citing the required check and its run id from `gh pr checks`. `NOT RUN` is never
    a pass; it is allowed only when the criterion needs something QA must not touch (the real Multica, a real login),
    with the reason, and the Chief of Staff shows it to the human at The Pass.
 4. **Real environment.** Run behavior scenarios with `fogon qa run` on this machine, as the agents' user. Every
-   interactive command runs with `tty: true` at least once (FOGO-50). Run every committed scenario under
-   `qa/scenarios/` whose commands the pull request touches (the regression library, behavior 10). A new regression
-   scenario QA wants in that library is a finding for the Developer, like a regression test.
+   interactive command runs with `tty: true` at least once (FOGO-50). Run every committed scenario of the regression
+   library (behavior 10) whose commands the pull request touches, **from the base worktree** (`../qa-base/qa/scenarios/`),
+   so the pull request under test cannot weaken the checks that guard it. The report lists every change the pull
+   request makes to `qa/scenarios/**` or `qa/seeds/**`, and each one needs a reason in the spec or the issue; a
+   weakened scenario (a dropped `tty`, `expect` or step) without one is a blocking finding. A scenario the pull
+   request adds is run from the head as an issue scenario. A new regression scenario QA wants in the library is a
+   finding for the Developer, like a regression test.
 5. **Before and after.** Run the scenarios of the changed commands on the base and on the head (`--base`). Every
    difference the spec does not ask for is a regression finding.
 6. **Reproduce reported bugs** named in the issue or earlier verdicts on the base first (must fail), then on the head
@@ -150,14 +158,22 @@ fogon qa run <scenario.yaml>... --repo <checkout> --commit <sha> --out <dir>
 
 - `--repo` (and `--base`) is a git checkout whose `HEAD` equals `--commit` (`--base-commit`) and whose
   `git status --porcelain` is empty, ignoring `.fogon/reviews/` and `.fogon/tmp/` (where QA works).
+- `--repo` and `--base`, canonicalized, are inside the runner's current working directory (the run directory), so QA
+  cannot build in, or write `target/` and evidence into, another agent's checkout. `--base` is not inside `--repo`
+  (nor the reverse): a nested base would pick up the head's `.cargo/config.toml` through Cargo's upward config search,
+  and the untrusted head could change how the base is built and forge the before/after difference.
 - `--out` resolves (after symlinks) inside `<repo>/.fogon/reviews/` or `<repo>/.fogon/tmp/`, and is not a symlink.
-- Every scenario path resolves inside `<repo>`, is a regular file under 64 KiB, and parses against the scenario
-  schema below with no unknown keys.
+- Every scenario file, canonicalized, is inside `--repo` or `--base`, is not a symlink, is a regular file under
+  64 KiB, and parses against the scenario schema below with no unknown keys.
+- Every path and value in the scenario passes the confinement rules below ("Paths and values").
 
 **Build:** `cargo build --locked --bins --features fogon-cli/test-credential-store --message-format=json` in each
-checkout (a debug build, so the test keychain of FOGO-50 is compiled in), environment cleared to `PATH`, `HOME` and the
-`CARGO_*`/`RUSTUP_*` variables of the caller. The command line is fixed in the runner; nothing in the checkout or the
-scenario changes it. When the checkout has no `test-credential-store` feature (a commit older than FOGO-50), the
+checkout (a debug build, so the test keychain of FOGO-50 is compiled in). The command line is fixed in the runner;
+nothing in the checkout or the scenario changes it. Its environment is an allowlist, not the caller's: `PATH`,
+`HOME` set to a fresh temp directory (so a build script does not read the real home by accident), `CARGO_HOME` and
+`RUSTUP_HOME` set explicitly to the caller's values (or their defaults under the caller's real home, resolved before
+clearing), and `RUSTUP_TOOLCHAIN` when the caller has it. No other `CARGO_*` variable passes, so registry tokens
+(`CARGO_REGISTRY_TOKEN`, `CARGO_REGISTRIES_*_TOKEN`) never reach a `build.rs`. When the checkout has no `test-credential-store` feature (a commit older than FOGO-50), the
 runner refuses it with exit 2 instead of building without it. The set of allowed programs is exactly the executables
 the build reported (`compiler-artifact` with an `executable`), by binary name. A build failure exits 3 and writes the
 build log to `<out>/build.log`.
@@ -198,17 +214,40 @@ steps:
 ```
 
 Placeholders: `{tmp}` (the scenario temp directory), `{home}` (its `home/`), `{multica.url}`, `{multica.token}`
-(the seed's placeholder token). An unknown placeholder is a schema error. `from:`, `seed:` and `script:` paths resolve
-inside the checkout being run. The provider emulator is not a server: its script is copied next to the `path_links`
+(the seed's placeholder token). An unknown placeholder is a schema error. The provider emulator is not a server: its script is copied next to the `path_links`
 that point to it (`{tmp}/bin/fogon-provider-emulator.json`), which is where it looks when invoked by absolute path
 (FOGO-54). A `path_links` target must be an executable of the build; a link name must match `^[a-z0-9][a-z0-9._-]{0,31}$`.
 
+**Paths and values (confinement).** Scenario data must never become a write or a read outside the scenario's temp
+directory and the checkout. All of these are checked on the scenario as written, before anything is created; any
+failure exits 2 naming the scenario and the field:
+
+1. **Destinations** (`files[].to`, `repos[].at`, `steps[].cwd`): relative, no `..` segment, no leading `/` or `~`.
+   When created or used, they must resolve inside the scenario temp directory with no symlink followed: parents are
+   created one component at a time and each is checked not to be a symlink, and files are created with
+   `create_new` (a path that already exists, including a symlink, is refused). A `cwd` that is a symlink is refused.
+2. **Sources** (`files[].from`, `emulators.multica.seed`, `emulators.provider.script`): relative to the checkout
+   being run; canonicalized, they must stay inside it; a source that is itself a symlink, or reached through one, is
+   refused. So a committed symlink to `~/.fogon/...` can never be copied into the temp directory or into evidence.
+3. **Values** (each `run` argument after `run[0]`, each `env` value, each `input` line and `wait_for` text): refused
+   when the value, or the part after its first `=`, starts with `/` or `~`, or when any of its `/`-separated
+   segments is `..`. Paths reach a step only through `{tmp}` and `{home}`, which are rendered after this check. URLs
+   such as `http://...` and SSH origins such as `git@host:owner/repo` are not paths and pass.
+4. **Environment keys** (`env`): an **allowlist**. Allowed: keys matching `^FOGON_EMULATOR_[A-Z0-9_]+$`, and exactly
+   `NO_COLOR`, `LANG`, `LC_ALL`, `TZ`, `COLUMNS`, `LINES`, `RUST_LOG`, `RUST_BACKTRACE`. Every other key is refused,
+   including `GIT_*` (for example `GIT_CONFIG_PARAMETERS`, `GIT_SSH_COMMAND`), `DYLD_*`, `LD_*`, `SHELL`, `BASH_ENV`,
+   `TMPDIR`, `XDG_*`, `SSH_AUTH_SOCK`, `PATH`, `HOME`, and every other `FOGON_*` (`FOGON_STATE_PATH`,
+   `FOGON_TEST_CREDENTIAL_STORE`). Variables the runner itself needs for `git` fixtures or `script` are fixed values
+   set by the runner, never taken from the scenario.
+
 **Execution, per scenario, per checkout (head first, then base):**
 
-1. A fresh temp directory with `home/` (mode 0700), `keychain/` (the test keychain) and `bin/` (the `path_links`
-   symlinks); `files` copied in; `repos` created with the system `git` under the cleared environment of step 3
-   (`HOME={home}`, `GIT_CONFIG_NOSYSTEM=1`, author and committer set to `QA Runner <qa@fogon.invalid>`), so the
-   caller's git configuration and credentials are never read. `origin` must be an `https://` or SSH URL; it is only
+1. A fresh temp directory in the system temp directory (mode 0700; never under `--out` or the checkout), with
+   `home/`, `keychain/` (the test keychain, whose entries are plain files) and `bin/` (the `path_links` symlinks);
+   `files` copied in; `repos` created with `/usr/bin/git` under the cleared environment of step 3 (`HOME={home}`,
+   `GIT_CONFIG_NOSYSTEM=1`, author and committer set to `QA Runner <qa@fogon.invalid>`), so the caller's git
+   configuration and credentials are never read. The temp directory is removed when the scenario ends, also on failure
+   or Ctrl-C of the runner; only the evidence files go to `--out`. `origin` must be an `https://` or SSH URL; it is only
    written to `.git/config`, never contacted. A `wait_for` that does not appear before the step's timeout ends the step
    as `timeout`.
 2. Emulators started with a cleared environment; the runner reads each emulator's first stdout line and refuses a URL
@@ -218,15 +257,22 @@ that point to it (`{tmp}/bin/fogon-provider-emulator.json`), which is where it l
    `PATH={tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin` (never the caller's `PATH`, so a real `claude`, `multica` or `gh` in
    `/usr/local/bin` or `~/.local/bin` cannot be found), `HOME={home}`,
    `FOGON_TEST_CREDENTIAL_STORE={tmp}/keychain` (always: no step can reach the agents' user's real Keychain),
-   `TERM=xterm-256color` when `tty`, and the scenario's `env`. No `MULTICA_*`, `FOGON_STATE_PATH`, `CLAUDE_*` or `GH_*`
-   variable can reach it, whatever the caller holds. Scenario `env` keys may not start with `MULTICA_`, `CLAUDE_`,
-   `GH_` or `GITHUB_`, nor be `PATH`, `HOME` or `FOGON_TEST_CREDENTIAL_STORE` (schema error). Criteria that need the
-   real Keychain or a real provider login stay `NOT RUN` for the human.
-4. `tty: true` runs the step under a pseudo-terminal with the system `script` (macOS: `script -q <file> <cmd>...`;
-   Linux util-linux: `script -q -e -c <quoted cmd> <file>`); no new dependency. Input lines are written to its stdin.
-5. Timeout: SIGTERM, then SIGKILL after 2 s; the step result is `timeout` (FOGO-50's deadlock shows up as this).
-   `interrupt_after_ms` sends SIGINT to the child (through the system `kill`, as `unsafe_code` is forbidden).
-6. A step that fails its `expect` does not stop the scenario; a timeout does (later steps are `skipped`).
+   `TERM=xterm-256color` when `tty`, and the scenario's `env` (allowlisted keys only, see "Paths and values" rule 4).
+   No `MULTICA_*`, `FOGON_STATE_PATH`, `CLAUDE_*`, `GH_*`, `GIT_*`, `DYLD_*` or `LD_*` variable can reach it, whatever
+   the caller or the scenario holds. Criteria that need the real Keychain or a real provider login stay `NOT RUN` for
+   the human.
+4. `tty: true` runs the step under a pseudo-terminal with `/usr/bin/script`; no new dependency. On macOS:
+   `script -q <file> <cmd> <args>...`, which execs the command without a shell. On Linux (util-linux, used by CI):
+   `script -q -e -c <command string> <file>`, which goes through a shell. There the runner builds the string by quoting
+   every word as one POSIX single-quoted word (`'` becomes `'\''`) and sets `SHELL=/bin/sh` for that call only, so
+   no argument can be read as shell syntax. Input lines are written to its stdin.
+5. Every step and every emulator starts in its own process group (`std::os::unix::process::CommandExt::process_group(0)`,
+   a safe API), and signals go to the whole group (`/bin/kill -<SIG> -- -<pgid>`, as `unsafe_code` is forbidden), so
+   grandchildren are stopped too. Timeout: SIGTERM, then SIGKILL after 2 s; the step result is `timeout` (FOGO-50's
+   deadlock shows up as this). `interrupt_after_ms` sends SIGINT to the group, like Ctrl-C in a terminal.
+6. The runner runs its system tools by absolute path (`/usr/bin/git`, `/usr/bin/script`, `/bin/kill`), never through
+   any `PATH`; a missing tool exits 2 naming it.
+7. A step that fails its `expect` does not stop the scenario; a timeout does (later steps are `skipped`).
 
 **Evidence written to `<out>/<scenario>/<checkout>/` (`head` or `base`):**
 
@@ -251,9 +297,11 @@ new crate (DevOps, if it needs a change).
 
 ### 5. The guard rule
 
-`commands` may contain the entry `fogon qa`. For a role with that entry, a segment whose first word is `fogon` passes
-only when its second word is `qa`; `fogon` with any other subcommand, or as `/usr/local/bin/fogon` (a path), is still
-refused. `StackCommands` keeps refusing `fogon`. The QA policy is the only one with the entry.
+`commands` may contain the entry `fogon qa run`. For a role with that entry, a segment whose first word is `fogon`
+passes only when its second and third words are `qa` and `run`; `fogon` with any other subcommand (including a
+future `fogon qa <other>`), or as `/usr/local/bin/fogon` (a path), is still refused. A future `qa` subcommand needs
+its own entry and its own review. `StackCommands` keeps refusing `fogon`. The QA policy is the only one with the
+entry. (ADR 0013 says "the guard allows only `fogon qa`"; this is the narrower form of the same decision.)
 
 ### 6. The report (`.fogon/reviews/<KEY>-qa.md`)
 
@@ -363,29 +411,53 @@ evidence files; it is not an automated test (it builds an old commit).
 Runner (`fogon qa run`):
 
 1. A checkout whose `HEAD` differs from `--commit`, or with an uncommitted change outside `.fogon/reviews/` and
-   `.fogon/tmp/`, is refused with exit 2 before any build, and nothing is written to `--out`.
+   `.fogon/tmp/`, is refused with exit 2 before any build, and nothing is written to `--out`. A checkout without the
+   `test-credential-store` feature is refused with exit 2 too.
 2. An `--out` outside `<repo>/.fogon/reviews/` and `<repo>/.fogon/tmp/`, or reached through a symlink, is refused with
    exit 2.
-3. A scenario with an unknown key, an unknown placeholder, a `run[0]` that is not an executable of the build, a path
-   outside the checkout, an `env` key starting with `MULTICA_`, `CLAUDE_`, `GH_` or `GITHUB_` or equal to `PATH`,
-   `HOME` or `FOGON_TEST_CREDENTIAL_STORE`, a `path_links` target that is not an executable of the build, or a `repos`
-   origin that is neither `https://` nor SSH is refused with exit 2 and a message naming the scenario and the field.
+3. Each of these is refused with exit 2, before any file or directory is created, with a message naming the
+   scenario and the field (one test case each):
+   - an unknown key, an unknown placeholder, a `run[0]` that is not an executable of the build, a `path_links` target
+     that is not an executable of the build, a `repos` origin that is neither `https://` nor SSH;
+   - **environment keys** (allowlist, "Paths and values" rule 4): `GIT_CONFIG_PARAMETERS`, `GIT_SSH_COMMAND`,
+     `DYLD_INSERT_LIBRARIES`, `LD_PRELOAD`, `SHELL`, `FOGON_STATE_PATH`, `FOGON_TEST_CREDENTIAL_STORE`, `MULTICA_URL`,
+     `PATH` and `HOME` are refused; `FOGON_EMULATOR_URL` and `NO_COLOR` are accepted;
+   - **destinations** (rule 1): a `files[].to`, `repos[].at` or `cwd` that is absolute, starts with `~`, or contains
+     a `..` segment (for example `../../.fogon/roles/qa/policy.json`);
+   - **sources** (rule 2): a `from`, `seed` or `script` outside the checkout after canonicalization, or that is a
+     symlink, or is reached through one (a committed symlink to a file outside the checkout);
+   - **values** (rule 3): a `run` argument, `env` value or `input` line that is `/etc/passwd`, `--config=/tmp/x`,
+     `~/x` or `work/../../x`; while `{tmp}/work/factory.yaml`, `http://127.0.0.1:1/` and `git@github.com:o/r.git`
+     are accepted;
+   - **checkouts:** a `--repo` or `--base` outside the runner's working directory, a `--base` inside `--repo`, and a
+     scenario file that is a symlink or outside both checkouts.
+3a. At run time, a destination whose parent was replaced by a symlink after validation, or that already exists, is
+   refused (the step fails, nothing is written through the link); a test plants a symlink in the temp directory
+   between the check and the copy through a fake filesystem port.
+3b. The temp directory is created in the system temp directory with mode 0700, never under `--out` or a checkout, and
+   is gone after the run, also after a timeout or a refused step; `--out` holds only evidence files.
+3c. The build receives only `PATH`, `HOME` (a temp directory), `CARGO_HOME`, `RUSTUP_HOME` and `RUSTUP_TOOLCHAIN`: with
+   `CARGO_REGISTRY_TOKEN` and `CARGO_REGISTRIES_X_TOKEN` set in the caller, a test crate whose `build.rs` writes its
+   environment to `OUT_DIR` shows neither.
 4. With `MULTICA_URL`, `MULTICA_API_TOKEN`, `FOGON_STATE_PATH` and `GH_TOKEN` set in the caller's environment, a step
    running a test binary that prints its environment shows only `PATH` (exactly `{tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`),
    `HOME`, `FOGON_TEST_CREDENTIAL_STORE` (inside the temp directory), `TERM` (when `tty`) and the scenario's `env`;
    `HOME` is inside the scenario's temp directory.
 4a. With a `path_links` entry `claude: fogon-provider-emulator` and a provider script, a step running `fogon doctor
    --host` (or a test binary that resolves `claude` on `PATH`) reaches the emulator, never a `claude` installed on the
-   machine; a checkout without the `test-credential-store` feature is refused with exit 2.
+   machine.
 4b. A `repos` entry creates a git repository with one commit and the given `origin` in `.git/config`; the caller's
    `~/.gitconfig` is not read (a test sets a caller `HOME` whose `.gitconfig` has an alias that would fail, and the
    creation still succeeds); nothing contacts the origin.
 4c. A `wait_for` input line is sent only after its text appears in the output; when it never appears, the step ends as
    `timeout`.
 5. A step whose program blocks reading stdin past `timeout_s` ends as `timeout` within `timeout_s + 3` seconds, the
-   later steps are `skipped`, the runner exits 1, and no child process of the scenario is left running.
+   later steps are `skipped`, the runner exits 1, and no process of the scenario is left running, including a
+   grandchild the test program started in the same process group.
 6. With `tty: true`, a test program that checks `isatty(0)` and `isatty(1)` reports both true, and its prompt and the
-   input lines appear in the transcript; with `tty: false` it reports both false. Tested on macOS and Linux.
+   input lines appear in the transcript; with `tty: false` it reports both false. Tested on macOS and Linux. On Linux,
+   a `run` argument `'; touch pwned; '` and another `$(id)` reach the program as literal arguments, and no file
+   `pwned` is created.
 7. `interrupt_after_ms` delivers SIGINT: a test program that exits 130 on SIGINT ends with exit 130, recorded in the
    step file.
 8. An emulator whose first line is not `listening on http://127.0.0.1:<port>` stops the scenario with an error before
@@ -399,8 +471,9 @@ Runner (`fogon qa run`):
 
 Guard:
 
-12. With `fogon qa` in a policy's commands: `fogon qa run x.yaml ...` is allowed; `fogon sync`, `fogon permissions
-    install`, `fogon` alone and `/usr/local/bin/fogon qa run` are refused. Without the entry, `fogon qa run` is refused.
+12. With `fogon qa run` in a policy's commands: `fogon qa run x.yaml ...` is allowed; `fogon qa`, `fogon qa other`,
+    `fogon sync`, `fogon permissions install`, `fogon` alone and `/usr/local/bin/fogon qa run` are refused. Without
+    the entry, `fogon qa run` is refused.
 13. A stack command list containing `fogon` is still refused.
 
 Role, pack, sync, workflow:
@@ -408,7 +481,7 @@ Role, pack, sync, workflow:
 14. `Role::parse("qa")` is `Qa`; `Role::ALL` ends with `Qa`; `factory.yaml` with `role: qa` loads; the error for an
     unknown role lists `qa` among the known roles.
 15. `fogon permissions install` writes a `qa` policy whose write globs are exactly `.fogon/reviews/**` and
-    `.fogon/tmp/**`, whose commands are `multica`, `git`, `gh`, `fogon qa` with no stack commands, and network off;
+    `.fogon/tmp/**`, whose commands are `multica`, `git`, `gh`, `fogon qa run` with no stack commands, and network off;
     `fogon permissions check` reports no drift right after.
 16. The embedded workflow template has `integration -> qa -> security_review` with `qa` back to `in_dev`, handler `qa`,
     status name `QA`; the brigade pack test checks every handler is a known role and every `next`/`back` key is a step.
@@ -436,7 +509,7 @@ First scenarios (behavior 10):
 ## Data model
 
 No database change. New in-memory types in `fogon-core::qa::domain`: `Scenario`, `Step`, `Input` (line, optional
-`wait_for`), `RepoFixture`, `PathLink`, `Expectation`, `Placeholder`, `StepResult`, `ScenarioSummary`. `RolePermissions.commands` gains the meaning of the entry `fogon qa` (a string; no new
+`wait_for`), `RepoFixture`, `PathLink`, `Expectation`, `Placeholder`, `StepResult`, `ScenarioSummary`. `RolePermissions.commands` gains the meaning of the entry `fogon qa run` (a string; no new
 field). `TemplateStep` gains `status_name: Option<String>`.
 
 ## Contract
@@ -458,11 +531,18 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
 - **Assets:** the agents' user's files (per-role Claude logins under `~/.fogon/roles/*/claude`, the Multica token, the
   keychain entries of FOGO-47/50), the real Multica workspace, the repository.
 - **Trust boundaries:** the installed `fogon` (trusted: installed by the human from a merged commit) versus the
-  pull-request build (untrusted until the human merges it) versus scenario files (data, possibly written by the
-  Developer).
-- **Inputs:** scenario YAML (schema-checked, size-capped, paths confined to the checkout, no shell, programs limited
-  to the build's executables, environment keys restricted), seed and script files from the checkout, the built
-  binaries' output (written to files, never interpreted).
+  pull-request build (untrusted until the human merges it) versus scenario files (data, written by the Developer or by
+  QA).
+- **Two attackers.** (1) The Developer, through the pull-request build and committed scenarios: the build runs as the
+  agents' user (accepted residual risk below). (2) **QA itself when prompt-injected** (for example through text in the
+  pull request or an issue): its only execution path is `fogon qa run` with scenarios it writes. The runner must
+  therefore keep scenario data from becoming arbitrary execution or writes outside the scenario temp directory,
+  `.fogon/reviews/**` and `.fogon/tmp/**` even when the scenario is hostile and runs against the trusted base build.
+  That is what the environment allowlist, the path and value confinement, the checkout location rules, the fixed
+  build environment and the quoting of the Linux `script` call do ("Paths and values", "Preconditions", AC 3–3c, 6).
+- **Inputs:** scenario YAML (schema-checked, size-capped, allowlisted environment keys, confined destinations,
+  sources and values, no shell, programs limited to the build's executables), seed and script files from the checkout
+  (canonicalized, no symlinks), the built binaries' output (written to files, never interpreted).
 - **Secrets:** none enter a step. The environment is cleared; the token in scenarios is the emulators' placeholder;
   evidence shows placeholders by name. Every step uses the test keychain in its temp directory (a debug build with
   `test-credential-store`, which cannot be compiled into a release), so `login` and `init` never write the agents'
@@ -473,8 +553,11 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
   network. That is the exposure `cargo test` by the Developer and DevOps already has on the same machine; the runner
   adds no new code path for it, and the cleared environment and temporary `HOME` remove the accidental paths (real
   Multica through `MULTICA_*`, the real `~/.fogon/state.db`). A deliberate malicious build is outside what this design
-  stops; a network sandbox is a follow-up.
-- **Guard:** the new rule widens no other role and allows one `fogon` subcommand by name, not by path.
+  stops. A process that detaches with `setsid` (a double fork) can escape the process-group cleanup. Evidence pushed to
+  the public repository is also a possible exfiltration channel for a malicious build; CI's gitleaks runs on every
+  pull request, and QA commits only its report, its scenarios and the evidence files (never the temp directory). A
+  filesystem and network sandbox is the follow-up that closes these.
+- **Guard:** the new rule widens no other role and allows exactly `fogon qa run`, by name, not by path.
 
 ## How it will be tested
 
@@ -498,9 +581,9 @@ updates workflows with calls already in `.fogon/contracts/multica.yaml`. No cont
 
 | Part | Behavior | Production code |
 | --- | --- | --- |
-| A | Runner core: scenario model and validation, build of the reviewed commit with the test keychain, cleared environment with the fixed `PATH` and `path_links`, emulators, timeouts, captured and normalized evidence, `fogon qa run` (AC 1–5, 4a, 8, 9, 11, 24) | about 750 lines |
-| B | Runner in a real terminal: pseudo-terminal through `script`, `wait_for` input, Ctrl-C, `repos` fixtures, before/after `--base` diff; scenarios `login-tty` and `init-machine` with their seed (AC 4b, 4c, 6, 7, 10, 22) | about 400 lines (scenarios and seeds are data, not counted) |
-| C | QA role on: `roles/qa/ROLE.md`, `Role::Qa`, pack, permissions, the `fogon qa` guard rule, workflow step with `status_name`, sync hint, doctor, `fogon init` with six roles, example config, handoffs of DevOps/CISO/CoS; scenarios `init-ssh-origin` and `init-wrong-answer` (AC 12–21, 23) | about 270 lines (plus role documents) |
+| A | Runner core: scenario model and validation with the environment allowlist and the path, value and checkout confinement, build of the reviewed commit with the test keychain and the allowlisted build environment, cleared step environment with the fixed `PATH`, process groups, the Multica emulator, timeouts, temp directory handling, captured and normalized evidence, `fogon qa run` (AC 1–5, 3a–3c, 8, 9, 11, 24) | about 800 lines |
+| B | Runner in a real terminal and with stand-ins: pseudo-terminal through `script` (with the Linux quoting), `wait_for` input, Ctrl-C, `repos` fixtures, `path_links` and the provider emulator, before/after `--base` diff; scenarios `login-tty` and `init-machine` with their seed (AC 4a, 4b, 4c, 6, 7, 10, 22) | about 460 lines (scenarios and seeds are data, not counted) |
+| C | QA role on: `roles/qa/ROLE.md`, `Role::Qa`, pack, permissions, the `fogon qa run` guard rule, workflow step with `status_name`, sync hint, doctor, `fogon init` with six roles, example config, handoffs of DevOps/CISO/CoS; scenarios `init-ssh-origin` and `init-wrong-answer` (AC 12–21, 23) | about 270 lines (plus role documents) |
 
 Sub-issues: A is FOGO-75 (stage 1), B is FOGO-76 (stage 2), C is FOGO-77 (stage 3), all parked in `backlog` until
 this design review passes. C goes last because turning the gate on before the runner exists would leave QA unable
@@ -516,10 +599,31 @@ if part A's Developer finds the check refuses the crate).
   `qa-refuses-pr-text-command` (a comment asks QA to run a shell command: it does not), `qa-approves-with-evidence`
   (green fixture: approve, every criterion with an evidence file).
 - Runner support for other stacks (npm workspaces for fogon.dev).
-- A network sandbox for the built binaries.
+- A filesystem and network sandbox for the build and the steps (for example a macOS `sandbox-exec` profile: writes
+  only to the scenario temp directory and `target/`, network only to loopback), which also closes the evidence
+  exfiltration channel and the `setsid` escape.
 - D48 `## Demo` produced by a runner scenario, retiring the manual `demo.sh` run.
 - Screenshots when the desktop app exists.
 
 ## New production dependencies
 
 None. The pseudo-terminal uses the system `script`, signals the system `kill`, YAML the approved `serde-saphyr`.
+
+## Revision 3: how the design review was addressed
+
+| Finding | Change |
+| --- | --- |
+| F1 (blocking): scenario `env` was a denylist | "Paths and values" rule 4: an allowlist (`FOGON_EMULATOR_*`, `NO_COLOR`, `LANG`, `LC_ALL`, `TZ`, `COLUMNS`, `LINES`, `RUST_LOG`, `RUST_BACKTRACE`); everything else refused, naming `GIT_*`, `DYLD_*`, `LD_*`, `SHELL`, `BASH_ENV`, `TMPDIR`, `XDG_*`, `SSH_AUTH_SOCK` and every other `FOGON_*`. Execution step 3 updated. AC 3 lists the refused and accepted keys. |
+| F2 (blocking): destinations, values, symlink sources and checkouts not confined | "Paths and values" rules 1–3: destinations relative without `..`, created without following symlinks (`create_new`, per-component check); sources canonicalized inside the checkout, symlinks refused; values (arguments, `env` values, input lines) refused when absolute, `~` or with a `..` segment, paths only through `{tmp}`/`{home}`. Preconditions: `--repo`/`--base` inside the runner's working directory; scenario files canonicalized inside a checkout, not symlinks. AC 3 (one case each) and AC 3a (symlink planted after the check). All in part A (FOGO-75). |
+| N1: library from the PR head | QA instructions step 4: the regression library runs from the base worktree; changes to `qa/scenarios/**` or `qa/seeds/**` are listed and need a reason, a weakened scenario without one is blocking. |
+| N2: nested base worktree | The base worktree goes beside the head (`../qa-base`); the runner refuses a `--base` inside `--repo` and the reverse. |
+| N3: `CARGO_*` passthrough | The build environment is an allowlist (`PATH`, temp `HOME`, explicit `CARGO_HOME`/`RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`). AC 3c. |
+| N4: Linux `script -c` uses a shell | Every word single-quoted, `SHELL=/bin/sh` for that call; AC 6 adds the `'; touch pwned; '` and `$(id)` case. |
+| N5: process cleanup | Own process group per step and emulator, signals to the group; AC 5 covers grandchildren; the `setsid` escape is listed under residual risk. |
+| N6: temp directories | Execution step 1: system temp directory, mode 0700, never under `--out` or a checkout, removed at the end; AC 3b. |
+| N7: system tools by path | Execution step 6: `/usr/bin/git`, `/usr/bin/script`, `/bin/kill`. |
+| N8: guard scope | The entry is `fogon qa run`; `fogon qa` and `fogon qa <other>` are refused (behavior 5, AC 12, AC 15, role front matter). Narrower than ADR 0013's wording, same decision. |
+| N9: sandbox follow-up | Follow-up rewritten as a filesystem and network sandbox (writes only to the temp directory and `target/`, loopback only), also closing the evidence exfiltration channel. |
+
+Size: the confinement rules add about 100 lines to part A, so `path_links` and the provider emulator move from part A
+to part B (A about 800, B about 460).
