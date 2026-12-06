@@ -6,5 +6,6 @@
 
 mod index;
 mod memory;
+mod project;
 
 pub use memory::MarkdownMemory;

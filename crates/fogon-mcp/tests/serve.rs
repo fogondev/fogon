@@ -44,9 +44,18 @@ struct Session {
 
 impl Session {
     fn start(role: &str, memory: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"))
+        Self::start_in(role, memory, None)
+    }
+
+    fn start_in(role: &str, memory: &Path, project_dir: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
+        command
             .args(["serve", "--role", role, "--agent", "arch-1", "--memory"])
-            .arg(memory)
+            .arg(memory);
+        if let Some(dir) = project_dir {
+            command.arg("--project-dir").arg(dir);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -316,9 +325,10 @@ fn a_server_never_returns_another_roles_entries() {
 }
 
 #[test]
-fn the_project_scope_says_it_is_not_available_yet() {
+fn a_project_dir_without_fogon_says_project_memory_is_not_available() {
     let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
+    let empty = tempfile::tempdir().unwrap();
+    let mut session = Session::start_in("architect", repo.path(), Some(empty.path()));
     session.initialize();
     let result = session.recall(&json!({"scopes": ["project"]}));
     assert_eq!(titles(&result), Vec::<String>::new());
@@ -326,6 +336,26 @@ fn the_project_scope_says_it_is_not_available_yet() {
         result["structuredContent"]["notes"],
         json!(["project memory not available"])
     );
+}
+
+#[test]
+fn recall_returns_a_project_hit_from_the_checkout() {
+    let repo = memory_repo();
+    let checkout = tempfile::tempdir().unwrap();
+    let specs = checkout.path().join(".fogon/specs");
+    std::fs::create_dir_all(&specs).unwrap();
+    std::fs::write(
+        specs.join("X-1.md"),
+        "# X-1\n\n## Data model\nThe zebra table has stripes.\n",
+    )
+    .unwrap();
+    let mut session = Session::start_in("architect", repo.path(), Some(checkout.path()));
+    session.initialize();
+    let result = session.recall(&json!({"query": "zebra"}));
+    let hits = &result["structuredContent"]["hits"];
+    assert_eq!(hits[0]["ref"], "project:.fogon/specs/X-1.md#data-model");
+    assert_eq!(hits[0]["scope"], "project");
+    assert_eq!(hits.as_array().unwrap().len(), 1);
 }
 
 #[test]
