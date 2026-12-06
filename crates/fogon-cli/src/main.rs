@@ -304,11 +304,13 @@ fn init_command(
         );
         return ExitCode::from(2);
     };
+    let probe = fogon_host_runtime::CliProbe::from_process();
     let place = init::Place {
         config: &target,
         explicit: explicit.is_some(),
         state,
         host: init::system_host(),
+        probe: &probe,
     };
     init::run_init((out, err), &place, store, &args)
 }
