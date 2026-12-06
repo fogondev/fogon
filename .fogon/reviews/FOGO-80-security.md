@@ -1,5 +1,85 @@
 # FOGO-80 security review (CISO)
 
+## Pass 3: head `d59ebcf`: **rejected** (rejection 1 of 3 at this gate)
+
+New since pass 2: `15a7fd1`, the human's option C for interrupted runs, which cleans up at the start of the next
+run. Run directories now live under `<run dir>/.fogon/tmp/qa-run/<id>/` with an `owner` record, an
+`emulator.pid` record and `tmp/`. `fogon qa run` sweeps dead runs first: it kills the recorded emulator, then removes
+the directory.
+
+The new code turns files in `.fogon/tmp/**` of the run directory into inputs of a privileged action: deleting
+directories and killing processes. Agents may write that path; it is where the step instructions put comment files.
+So the actor that matters is again a prompt-injected QA, plus any other role with the same write glob.
+
+Scanners, CI workflow `security` run 47705922817 on `d59ebcf`: gitleaks pass (job 146260326299), semgrep pass
+(146260326573), trivy pass (146260326524). No new dependency.
+
+### B1 (blocking): the sweep follows a symlink at `.fogon`, `.fogon/tmp` or `qa-run` and deletes directories outside the run
+- **Where:** `crates/fogon-qa-runner/src/sweep.rs`, `sweep()`: `fs::read_dir(base)` and `remove_dir_all` on its
+  entries. `base` comes from `run_base()` in `workspace.rs`, `canonicalize(cwd).join(".fogon/tmp/qa-run")`.
+  `TempSandbox::create` refuses symlinks in that chain (`ensure_dir`), but the sweep runs before it and checks
+  nothing.
+- **Impact:** if `<run dir>/.fogon/tmp/qa-run` (or `.fogon` or `tmp`) is a symlink to, say, `~/.fogon/roles` or
+  `~`, the sweep lists the target. Every real subdirectory there has no `owner` record and is older than 60 s, so
+  each is renamed to `*.sweeping` and removed with `remove_dir_all`. The trusted runner deletes the agents' user's
+  role logins and policies, or home folders. QA can plant that symlink without a symlink tool, with only commands
+  its guard allows: `git init <run dir>/.fogon/tmp`, a symlink entry staged with
+  `git update-index --cacheinfo 120000,...`, and `git checkout`. I confirmed this sequence under the CISO guard in
+  a scratch repository under `.fogon/tmp/`; it produced a real symlink. This is destructive and outside every write
+  glob, and it is the "runner as a policy bypass" the threat model rules out.
+- **Expected fix:** before reading `base`, walk `.fogon`, `tmp` and `qa-run` from the canonical run directory with
+  `symlink_metadata`, and skip the sweep with a stderr warning if any component is a symlink or not a directory. Use
+  the same rule as `ensure_dir`, ideally shared. Keep `is_real_dir` for the entries. Add a test: a `qa-run` symlink
+  to a directory holding an old ownerless subdirectory, which must survive the sweep.
+
+### B2 (blocking): the emulator kill trusts a record file that agents can write; the executable is never checked
+- **Where:** `crates/fogon-qa-runner/src/sweep.rs`, `stop_orphan_emulator()`.
+- **Impact:** the pid, start time and command line all come from `emulator.pid`, which any agent with the
+  `.fogon/tmp/**` write glob can create inside a fake `qa-run/<x>/`. The runner sends `kill -KILL` to that pid when
+  `ps` shows the same `lstart` and `command`. Both are public facts, and an attacker can enumerate them: for
+  example, `multica daemon status --output json` gives the daemon's pid, and one directory per candidate second
+  covers the start time. A prompt-injected QA can therefore make the trusted runner SIGKILL any process of the
+  agents' user, such as the Multica daemon or another agent's run. The human's decision required the opposite:
+  "kills a pid only if it is still a `fogon-multica-emulator` started from that run's directory: check the
+  executable path". The code compares against the record, not against what an emulator must be.
+- **Expected fix:** kill only if the live process's executable is a file named exactly `fogon-multica-emulator`,
+  canonicalized inside the canonical run directory (that is, a build under a checkout of this run). Check the
+  executable through `ps -o comm=` or the first word of `command`, without trusting the record for this. Check also
+  that its arguments are `--seed <path inside the run directory>`, and that its start time matches the record. Add
+  tests: a record naming a live non-emulator process with its real start time and command line (for example a
+  `sleep` the test starts) is never killed.
+
+### Non-blocking
+- **N7, forged owner of a live run.** QA can overwrite the `owner` file of a live run with a dead pid, and the next
+  sweep removes that run's directory and stops its emulator. The impact is limited to QA disrupting runs it can
+  already influence. Consider keeping `owner` and `emulator.pid` read-only (0400) and checking their uid and mode
+  before trusting them.
+- **N8, the emulator is no longer killed as a group.** `Drop` now only kills the child, so a process the emulator
+  forks survives. This is acceptable for the emulator in this repository. Note it in the residual risk.
+- Pass 1's N1–N6 stand. N5 is superseded by option C once B1 and B2 are fixed.
+
+## Pass 2: head `9fd27e6`: approved (never posted; superseded by pass 3)
+
+The human did not merge after pass 1 because the shipped scenario `qa/scenarios/doctor.yaml` failed through the
+runner. Since `d7f000c`, three commits have landed: `e0886d9`, `979367e` and `9fd27e6`, the integration re-run.
+
+- `qa/scenarios/doctor.yaml` drops `stderr_empty`. The step now expects `stdout_contains` with the orchestrator check
+  and `stdout_not_contains: [FAIL]`. The test-keychain warning on stderr stays, as the human asked. Only the
+  expectation changed: the scenario's env, programs and paths are the same, so A1's confinement is untouched.
+- `crates/fogon-cli/tests/qa_scenarios.rs` is test-only. It extracts the committed tree with `git archive` into a
+  `tempfile` directory, commits it there, and runs every `qa/scenarios/*.yaml` through the real `fogon qa run`. The
+  runner gets a cleared environment and an allowlisted toolchain environment. `TMPDIR` is a separate scratch
+  directory, so the runner's "temp directory not inside the working directory" check holds. Git and tar are called
+  by absolute path, and nothing is written outside the test's temp directories. `git -c user.*` sets only the
+  identity of the throwaway commit. No production code changed.
+- Scanners, CI workflow `security` run 47705003028 on `9fd27e6`: gitleaks pass (job 146257407592), trivy pass
+  (146257407736), semgrep pass (146257407838).
+
+Pass 1's findings stand unchanged: no blocking finding, and N1–N6 are non-blocking. N1 must still be settled before
+FOGO-77, and the Chief of Staff has routed it to the Architect.
+
+## Pass 1: head `b81efa5`: approved
+
 - Pull request: #55 (`fogon/FOGO-80` -> `develop`), head `b81efa5594f547e29bcdd7e512494ddc8d380581`.
 - Threat model: `.fogon/reviews/FOGO-74-design.md` (pass 2, approved) and the spec section "Security" of
   `.fogon/specs/FOGO-74.md` on `fogon/FOGO-74`.
