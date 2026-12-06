@@ -267,6 +267,11 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
         "{}",
         again.stdout
     );
+    assert!(
+        !again.stdout.contains("Plan fingerprint"),
+        "{}",
+        again.stdout
+    );
     let saved = state_bytes(&world.state_path());
     assert!(!saved.is_empty());
     let text = String::from_utf8_lossy(&saved);
