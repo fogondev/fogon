@@ -26,7 +26,7 @@ use crate::{Failure, MAX_BODY_BYTES, MAX_LIST_BYTES, MulticaOrchestrator, WORKSP
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
 /// A request that was answered with a 2xx, whose body is still unread.
-struct Sent {
+pub(crate) struct Sent {
     response: reqwest::Response,
     operation: String,
 }
@@ -50,8 +50,8 @@ const RESOURCE: &str = "/api/projects/{id}/resources/{resourceId}";
 // ---- response shapes: only the fields the contract lists ----
 
 #[derive(Deserialize)]
-struct WorkspaceRow {
-    id: Option<String>,
+pub(crate) struct WorkspaceRow {
+    pub(crate) id: Option<String>,
     slug: String,
     repos: Option<Vec<Box<RawValue>>>,
 }
@@ -160,7 +160,7 @@ struct Created {
 
 // ---- helpers ----
 
-fn unexpected(reason: impl Into<String>) -> OrchestratorError {
+pub(crate) fn unexpected(reason: impl Into<String>) -> OrchestratorError {
     OrchestratorError::UnexpectedResponse(reason.into())
 }
 
@@ -186,7 +186,7 @@ fn uuid(id: &RemoteId) -> Result<&str> {
     uuid_text(id.as_str())
 }
 
-fn uuid_text(text: &str) -> Result<&str> {
+pub(crate) fn uuid_text(text: &str) -> Result<&str> {
     let canonical = text.len() == 36
         && text.bytes().enumerate().all(|(at, byte)| {
             if matches!(at, 8 | 13 | 18 | 23) {
@@ -271,7 +271,7 @@ fn step_from(row: StepRow) -> Result<WorkflowStep> {
 impl MulticaOrchestrator {
     /// One authenticated request; non-2xx answers are mapped to errors here. The answer body is
     /// left unread (writes whose body the contract does not read just drop the [`Sent`]).
-    async fn call(
+    pub(crate) async fn call(
         &self,
         method: Method,
         template: &str,
@@ -317,7 +317,11 @@ impl MulticaOrchestrator {
     }
 
     /// Reads the answer body, failing as soon as it passes `cap` bytes.
-    async fn read<T: for<'de> Deserialize<'de>>(&self, sent: Sent, cap: usize) -> Result<T> {
+    pub(crate) async fn read<T: for<'de> Deserialize<'de>>(
+        &self,
+        sent: Sent,
+        cap: usize,
+    ) -> Result<T> {
         let body = self
             .read_capped(sent.response, &sent.operation, cap)
             .await
@@ -401,7 +405,7 @@ impl MulticaOrchestrator {
         Ok(projects)
     }
 
-    async fn workspace_row(&self) -> Result<WorkspaceRow> {
+    pub(crate) async fn workspace_row(&self) -> Result<WorkspaceRow> {
         let rows: Vec<WorkspaceRow> = self.list(WORKSPACES).await?;
         rows.into_iter()
             .find(|row| row.slug == self.workspace)

@@ -1,0 +1,304 @@
+//! Contract tests of the SQLite metrics store, through the `MetricsStore` port.
+
+#![allow(clippy::expect_used)] // a test helper may panic
+
+use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
+use fogon_core::metrics::application::MetricsStore;
+use fogon_core::metrics::domain::{
+    IssueBatch, IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusKey,
+    StoredRun, TokenCounts, UsageLine,
+};
+use fogon_sqlite::SqliteStateStore;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Row};
+
+fn remote(value: &str) -> RemoteId {
+    RemoteId::new(value).expect("remote id")
+}
+
+fn scope() -> StateScope {
+    StateScope::new("ws-one").expect("scope")
+}
+
+fn run(id: &str, agent: Option<&str>, status: &str, started: i64, input: u64) -> StoredRun {
+    StoredRun {
+        role: None,
+        run: RemoteRun {
+            id: remote(id),
+            issue: remote("i1"),
+            agent: agent.map(remote),
+            status: RunStatus::new(status).expect("status"),
+            created_at: Timestamp(started),
+            started_at: Some(Timestamp(started)),
+            completed_at: None,
+            usage: vec![UsageLine {
+                provider: ProviderName::new("claude").expect("provider"),
+                model: ModelId::new("claude-sonnet-5-5").expect("model"),
+                tokens: TokenCounts {
+                    input,
+                    output: 2,
+                    cache_read: 3,
+                    cache_write: 4,
+                },
+            }],
+        },
+    }
+}
+
+fn batch(updated: i64, runs: Vec<StoredRun>) -> IssueBatch {
+    IssueBatch {
+        project: remote("p1"),
+        issue: RemoteIssue {
+            id: remote("i1"),
+            key: IssueKey::new("FOGO-1").expect("key"),
+            status: StatusKey::new("in_dev").expect("status"),
+            updated_at: Timestamp(updated),
+            last_activity_at: Timestamp(updated),
+        },
+        runs,
+        collected_at: Timestamp(updated + 1000),
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+    store: SqliteStateStore,
+}
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.db");
+    let store = SqliteStateStore::open(&path).await.expect("open");
+    Fixture {
+        _dir: dir,
+        path,
+        store,
+    }
+}
+
+/// Every row of the three metrics tables, as text, ignoring Fogón's own IDs.
+async fn dump(path: &std::path::Path) -> Vec<String> {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(path)
+        .connect()
+        .await
+        .expect("connect");
+    let mut lines = Vec::new();
+    for sql in [
+        "SELECT issue_key||'|'||status||'|'||updated_at||'|'||collected_at AS l FROM metric_issues",
+        "SELECT remote_id||'|'||coalesce(role,'-')||'|'||status||'|'||created_at AS l FROM metric_runs",
+        "SELECT provider||'|'||model||'|'||input_tokens||'|'||output_tokens AS l FROM metric_usage",
+    ] {
+        for row in sqlx::query(sql).fetch_all(&mut conn).await.expect("rows") {
+            lines.push(row.get::<String, _>("l"));
+        }
+    }
+    lines.sort();
+    lines
+}
+
+#[tokio::test]
+async fn ac1_runs_and_usage_are_stored_and_read_back_exactly() {
+    let f = fixture().await;
+    let outcome = f
+        .store
+        .store_issue(
+            &scope(),
+            batch(10, vec![run("r1", Some("a1"), "completed", 100, 7)]),
+        )
+        .await
+        .expect("store");
+    assert_eq!((outcome.runs_added, outcome.runs_updated), (1, 0));
+    let runs = f
+        .store
+        .runs_between(&scope(), Timestamp(100), Timestamp(101))
+        .await
+        .expect("runs");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].run.usage[0].tokens,
+        TokenCounts {
+            input: 7,
+            output: 2,
+            cache_read: 3,
+            cache_write: 4
+        }
+    );
+    assert_eq!(runs[0].run.agent, Some(remote("a1")));
+    assert_eq!(runs[0].role, None);
+    // Another scope sees nothing.
+    let other = StateScope::new("ws-two").expect("scope");
+    let elsewhere = f
+        .store
+        .runs_between(&other, Timestamp(0), Timestamp(1000))
+        .await
+        .expect("runs");
+    assert_eq!(elsewhere.len(), 0);
+}
+
+#[tokio::test]
+async fn ac11_the_period_is_half_open() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            batch(
+                10,
+                vec![
+                    run("r1", None, "completed", 100, 1),
+                    run("r2", None, "completed", 200, 1),
+                ],
+            ),
+        )
+        .await
+        .expect("store");
+    let ids = |runs: Vec<StoredRun>| {
+        runs.iter()
+            .map(|r| r.run.id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(f
+            .store
+            .runs_between(&scope(), Timestamp(100), Timestamp(200))
+            .await
+            .expect("runs")),
+        ["r1"]
+    );
+    assert_eq!(
+        ids(f
+            .store
+            .runs_between(&scope(), Timestamp(101), Timestamp(201))
+            .await
+            .expect("runs")),
+        ["r2"]
+    );
+}
+
+#[tokio::test]
+async fn ac4_storing_the_same_data_again_changes_no_row() {
+    let f = fixture().await;
+    let same = || batch(10, vec![run("r1", Some("a1"), "completed", 100, 7)]);
+    f.store.store_issue(&scope(), same()).await.expect("first");
+    let before = dump(&f.path).await;
+    let outcome = f.store.store_issue(&scope(), same()).await.expect("again");
+    assert_eq!((outcome.runs_added, outcome.runs_updated), (0, 0));
+    assert_eq!(dump(&f.path).await, before);
+}
+
+#[tokio::test]
+async fn ac5_a_changed_run_is_updated_and_its_usage_replaced_not_duplicated() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            batch(10, vec![run("r1", None, "running", 100, 7)]),
+        )
+        .await
+        .expect("first");
+    let outcome = f
+        .store
+        .store_issue(
+            &scope(),
+            batch(20, vec![run("r1", None, "completed", 100, 99)]),
+        )
+        .await
+        .expect("second");
+    assert_eq!((outcome.runs_added, outcome.runs_updated), (0, 1));
+    let dumped = dump(&f.path).await;
+    assert_eq!(
+        dumped.iter().filter(|l| l.starts_with("claude|")).count(),
+        1
+    );
+    assert!(dumped.contains(&"claude|claude-sonnet-5-5|99|2".to_owned()));
+    assert!(dumped.contains(&"FOGO-1|in_dev|20|1020".to_owned()));
+}
+
+#[tokio::test]
+async fn cursors_report_markers_and_runs_in_flight() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            batch(10, vec![run("r1", None, "running", 100, 1)]),
+        )
+        .await
+        .expect("store");
+    let cursors = f.store.issue_cursors(&scope()).await.expect("cursors");
+    assert_eq!(cursors.len(), 1);
+    assert_eq!(
+        (cursors[0].updated_at, cursors[0].has_in_flight_run),
+        (Timestamp(10), true)
+    );
+    f.store
+        .store_issue(
+            &scope(),
+            batch(10, vec![run("r1", None, "completed", 100, 1)]),
+        )
+        .await
+        .expect("store");
+    assert!(!f.store.issue_cursors(&scope()).await.expect("cursors")[0].has_in_flight_run);
+}
+
+#[tokio::test]
+async fn ac2_assign_role_fills_only_runs_without_one() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            batch(
+                10,
+                vec![
+                    run("r1", Some("a1"), "completed", 100, 1),
+                    run("r2", Some("a2"), "completed", 101, 1),
+                ],
+            ),
+        )
+        .await
+        .expect("store");
+    assert_eq!(
+        f.store
+            .assign_role(&scope(), &remote("a1"), Role::Developer)
+            .await
+            .expect("assign"),
+        1
+    );
+    assert_eq!(
+        f.store
+            .assign_role(&scope(), &remote("a1"), Role::Ciso)
+            .await
+            .expect("again"),
+        0
+    );
+    let runs = f
+        .store
+        .runs_between(&scope(), Timestamp(0), Timestamp(1000))
+        .await
+        .expect("runs");
+    assert_eq!(
+        runs.iter().map(|r| r.role).collect::<Vec<_>>(),
+        [Some(Role::Developer), None]
+    );
+}
+
+#[tokio::test]
+async fn a_token_count_above_i64_max_is_refused_and_nothing_is_stored() {
+    let f = fixture().await;
+    let error = f
+        .store
+        .store_issue(
+            &scope(),
+            batch(
+                10,
+                vec![
+                    run("r1", None, "completed", 100, 1),
+                    run("r2", None, "completed", 101, u64::MAX),
+                ],
+            ),
+        )
+        .await
+        .expect_err("too big");
+    assert!(error.to_string().contains("i64::MAX"));
+    assert_eq!(dump(&f.path).await.len(), 0, "the transaction rolled back");
+}

@@ -11,6 +11,7 @@
 
 mod config;
 mod sync;
+mod usage;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -59,6 +60,8 @@ pub struct MulticaOrchestrator {
     timeouts: Timeouts,
     /// Agents as the latest snapshot saw them, so `update_agent` sends only what differs.
     agents: Mutex<HashMap<String, AgentSpec>>,
+    /// The workspace `id`, read once for the issue list of a collection.
+    workspace_id: Mutex<Option<String>>,
 }
 
 impl fmt::Debug for MulticaOrchestrator {
@@ -164,6 +167,7 @@ impl MulticaOrchestrator {
             workspace_header,
             timeouts,
             agents: Mutex::new(HashMap::new()),
+            workspace_id: Mutex::new(None),
         })
     }
 

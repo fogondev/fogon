@@ -100,3 +100,45 @@ pub(crate) enum SyncChanges {
     FogonId,
     RemoteId,
 }
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricIssues {
+    Table,
+    Id,
+    Scope,
+    RemoteId,
+    IssueKey,
+    RemoteProjectId,
+    Status,
+    UpdatedAt,
+    LastActivityAt,
+    CollectedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricRuns {
+    Table,
+    Id,
+    Scope,
+    RemoteId,
+    RemoteIssueId,
+    RemoteAgentId,
+    Role,
+    Status,
+    CreatedAt,
+    StartedAt,
+    CompletedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricUsage {
+    Table,
+    Id,
+    RunId,
+    Provider,
+    Model,
+    InputTokens,
+    OutputTokens,
+    CacheReadTokens,
+    CacheWriteTokens,
+}

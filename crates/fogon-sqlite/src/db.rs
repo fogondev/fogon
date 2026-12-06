@@ -54,3 +54,9 @@ pub(crate) fn int(row: &SqliteRow, column: &str) -> Result<i64, StateError> {
     row.try_get::<i64, _>(column)
         .map_err(|e| StateError::Corrupt(quote(&e.to_string())))
 }
+
+/// Reads a nullable integer column.
+pub(crate) fn opt_int(row: &SqliteRow, column: &str) -> Result<Option<i64>, StateError> {
+    row.try_get::<Option<i64>, _>(column)
+        .map_err(|e| StateError::Corrupt(quote(&e.to_string())))
+}

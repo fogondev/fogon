@@ -4,6 +4,7 @@
 mod db;
 mod inspect;
 mod location;
+mod metrics;
 mod migrations;
 mod schema;
 mod store;

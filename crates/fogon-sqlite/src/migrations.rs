@@ -15,8 +15,8 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ProjectMembers, Projects, RegistryRepos, Runtimes, SchemaMigrations, SyncChanges,
-    SyncRuns, Workflows,
+    Agents, MetricIssues, MetricRuns, MetricUsage, ProjectMembers, Projects, RegistryRepos,
+    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -142,7 +142,117 @@ pub(crate) fn schema_migrations_statements() -> Vec<SchemaStatement> {
 
 /// The migrations this build knows, in order, with versions 1, 2, 3 … and no gaps.
 pub(crate) fn migrations() -> Vec<Migration> {
-    vec![create_state_tables(), add_sync_tables()]
+    vec![create_state_tables(), add_sync_tables(), add_usage_tables()]
+}
+
+fn null_big_col(name: impl sea_query::IntoIden) -> ColumnDef {
+    let mut column = ColumnDef::new(name);
+    column.big_integer();
+    column
+}
+
+fn null_text_col(name: impl sea_query::IntoIden) -> ColumnDef {
+    let mut column = ColumnDef::new(name);
+    column.text();
+    column
+}
+
+/// Migration 3: the runs of the factory's issues and their token usage (FOGO-41).
+fn add_usage_tables() -> Migration {
+    Migration {
+        version: 3,
+        name: "add_usage_tables",
+        statements: [
+            create_table(
+                Table::create()
+                    .table(MetricIssues::Table)
+                    .col(text_col(MetricIssues::Id).primary_key())
+                    .col(text_col(MetricIssues::Scope))
+                    .col(text_col(MetricIssues::RemoteId))
+                    .col(text_col(MetricIssues::IssueKey))
+                    .col(text_col(MetricIssues::RemoteProjectId))
+                    .col(text_col(MetricIssues::Status))
+                    .col(big_col(MetricIssues::UpdatedAt))
+                    .col(big_col(MetricIssues::LastActivityAt))
+                    .col(big_col(MetricIssues::CollectedAt))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_metric_issues_scope_remote",
+                MetricIssues::Table,
+                MetricIssues::Scope,
+                MetricIssues::RemoteId,
+            ),
+            create_table(
+                Table::create()
+                    .table(MetricRuns::Table)
+                    .col(text_col(MetricRuns::Id).primary_key())
+                    .col(text_col(MetricRuns::Scope))
+                    .col(text_col(MetricRuns::RemoteId))
+                    .col(text_col(MetricRuns::RemoteIssueId))
+                    .col(null_text_col(MetricRuns::RemoteAgentId))
+                    .col(null_text_col(MetricRuns::Role))
+                    .col(text_col(MetricRuns::Status))
+                    .col(big_col(MetricRuns::CreatedAt))
+                    .col(null_big_col(MetricRuns::StartedAt))
+                    .col(null_big_col(MetricRuns::CompletedAt))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_metric_runs_scope_remote",
+                MetricRuns::Table,
+                MetricRuns::Scope,
+                MetricRuns::RemoteId,
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_metric_runs_scope_started")
+                    .table(MetricRuns::Table)
+                    .col(MetricRuns::Scope)
+                    .col(MetricRuns::StartedAt)
+                    .take(),
+            ),
+        ]
+        .into_iter()
+        .chain(usage_table())
+        .collect(),
+    }
+}
+
+/// The per-run usage rows of migration 3; removed with their run.
+fn usage_table() -> Vec<SchemaStatement> {
+    vec![
+        create_table(
+            Table::create()
+                .table(MetricUsage::Table)
+                .col(text_col(MetricUsage::Id).primary_key())
+                .col(text_col(MetricUsage::RunId))
+                .col(text_col(MetricUsage::Provider))
+                .col(text_col(MetricUsage::Model))
+                .col(big_col(MetricUsage::InputTokens))
+                .col(big_col(MetricUsage::OutputTokens))
+                .col(big_col(MetricUsage::CacheReadTokens))
+                .col(big_col(MetricUsage::CacheWriteTokens))
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_metric_usage_run")
+                        .from(MetricUsage::Table, MetricUsage::RunId)
+                        .to(MetricRuns::Table, MetricRuns::Id)
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .take(),
+        ),
+        create_index(
+            Index::create()
+                .name("idx_metric_usage_run_provider_model")
+                .table(MetricUsage::Table)
+                .col(MetricUsage::RunId)
+                .col(MetricUsage::Provider)
+                .col(MetricUsage::Model)
+                .unique()
+                .take(),
+        ),
+    ]
 }
 
 /// Migration 2: the workflows and registry repositories sync owns.

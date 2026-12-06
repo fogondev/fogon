@@ -1,0 +1,335 @@
+//! Contract tests of `UsageSource` against a simulated Multica that follows
+//! `.fogon/contracts/multica.yaml` 1.2.0 (`listIssues`, `listIssueRuns`). Never a real Multica.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+#![allow(clippy::assert_is_empty)] // `skipped` is a list of warnings, `is_empty` reads best
+
+mod support;
+
+use fogon_core::factory::application::OrchestratorError;
+use fogon_core::factory::domain::{RemoteId, Timestamp};
+use fogon_core::metrics::application::UsageSource;
+use fogon_core::metrics::domain::TokenCounts;
+use fogon_multica::MulticaOrchestrator;
+use support::{Reply, Server};
+
+const TOKEN: &str = "mul_s3cr3t_t0k3n";
+const WORKSPACE: &str = "fogondev";
+const WS_ID: &str = "11111111-1111-4111-8111-111111111111";
+const PROJECT: &str = "55555555-5555-4555-8555-555555555555";
+const ISSUE_1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ISSUE_2: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const MARKER: &str = "PRIVATE-MARKER-9f3";
+
+fn adapter(url: &str) -> MulticaOrchestrator {
+    MulticaOrchestrator::new(url, TOKEN, WORKSPACE).expect("valid configuration")
+}
+
+fn id(value: &str) -> RemoteId {
+    RemoteId::new(value).expect("valid ID")
+}
+
+fn workspaces() -> Reply {
+    Reply::json(
+        200,
+        &format!("[{{\"id\":\"{WS_ID}\",\"slug\":\"{WORKSPACE}\"}}]"),
+    )
+}
+
+fn issue_json(issue: &str, key: &str, project: &str) -> String {
+    format!(
+        "{{\"id\":\"{issue}\",\"identifier\":\"{key}\",\"project_id\":\"{project}\",\"status\":\"in_dev\",\
+         \"title\":\"{MARKER}\",\"description\":\"{MARKER}\",\"updated_at\":\"2026-12-06T10:00:00Z\",\
+         \"last_activity_at\":null}}"
+    )
+}
+
+fn run_json(run: &str, issue: &str, usage: &str) -> String {
+    format!(
+        "{{\"id\":\"{run}\",\"issue_id\":\"{issue}\",\"agent_id\":null,\"status\":\"completed\",\
+         \"created_at\":\"2026-12-06T10:00:00Z\",\"started_at\":\"2026-12-06T10:00:01.500Z\",\
+         \"completed_at\":null,\"result\":{{\"output\":\"{MARKER}\"}},\
+         \"attribution\":{{\"email\":\"{MARKER}@example.com\"}},\"trigger_summary\":\"{MARKER}\",\
+         \"usage\":{usage}}}"
+    )
+}
+
+const USAGE: &str = "[{\"provider\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"input_tokens\":10,\
+                     \"output_tokens\":20,\"cache_read_tokens\":30,\"cache_write_tokens\":40,\"cost\":1.5}]";
+
+#[tokio::test]
+async fn ac3_issues_are_read_page_after_page_with_the_documented_query() {
+    let server = Server::start(|request| {
+        if request.path == "/api/workspaces" {
+            return workspaces();
+        }
+        let page = |issues: Vec<String>, more: bool| {
+            Reply::json(
+                200,
+                &format!(
+                    "{{\"issues\":[{}],\"has_more\":{more},\"total\":3}}",
+                    issues.join(",")
+                ),
+            )
+        };
+        let query =
+            format!("/api/issues?workspace_id={WS_ID}&project_id={PROJECT}&limit=100&offset=");
+        match request.path.strip_prefix(query.as_str()) {
+            Some("0") => page(
+                vec![
+                    issue_json(ISSUE_1, "FOGO-1", PROJECT),
+                    issue_json(ISSUE_2, "FOGO-2", PROJECT),
+                ],
+                true,
+            ),
+            Some("2") => page(
+                vec![issue_json(
+                    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "FOGO-3",
+                    "99999999-9999-4999-8999-999999999999",
+                )],
+                false,
+            ),
+            _ => Reply::status(404),
+        }
+    });
+    let issues = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect("issues");
+    // The third issue belongs to another project and is ignored.
+    let keys: Vec<_> = issues.items.iter().map(|i| i.key.to_string()).collect();
+    assert_eq!(keys, ["FOGO-1", "FOGO-2"]);
+    assert!(issues.skipped.is_empty());
+    // `last_activity_at: null` is stored as `updated_at`.
+    assert_eq!(issues.items[0].last_activity_at, issues.items[0].updated_at);
+    assert_eq!(issues.items[0].updated_at, Timestamp(1_796_551_200_000));
+    let requests = server.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.path == "/api/workspaces")
+            .count(),
+        1
+    );
+    assert!(requests.iter().all(|r| r.method == "GET"));
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.header("authorization") == Some(&format!("Bearer {TOKEN}")))
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.header("x-workspace-slug") == Some(WORKSPACE))
+    );
+}
+
+#[tokio::test]
+async fn ac3_a_project_without_issues_is_not_an_error() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/api/workspaces" => workspaces(),
+        _ => Reply::json(200, "{\"issues\":[],\"has_more\":false}"),
+    });
+    let issues = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect("issues");
+    assert!(issues.items.is_empty() && issues.skipped.is_empty());
+}
+
+#[tokio::test]
+async fn more_than_a_thousand_pages_is_an_error() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/api/workspaces" => workspaces(),
+        _ => Reply::json(
+            200,
+            &format!(
+                "{{\"issues\":[{}],\"has_more\":true}}",
+                issue_json(ISSUE_1, "FOGO-1", PROJECT)
+            ),
+        ),
+    });
+    let error = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect_err("endless");
+    assert!(
+        matches!(error, OrchestratorError::UnexpectedResponse(ref why) if why.contains("1000 pages")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn ac1_ac7_runs_carry_usage_and_nothing_private() {
+    let server = Server::start(|request| {
+        if request.path == format!("/api/issues/{ISSUE_1}/task-runs") {
+            Reply::json(
+                200,
+                &format!(
+                    "[{}]",
+                    run_json("r1111111-1111-4111-8111-111111111111", ISSUE_1, USAGE)
+                ),
+            )
+        } else {
+            Reply::status(404)
+        }
+    });
+    let runs = adapter(&server.url).runs(&id(ISSUE_1)).await.expect("runs");
+    assert!(runs.skipped.is_empty());
+    let run = &runs.items[0];
+    assert_eq!(
+        run.usage[0].tokens,
+        TokenCounts {
+            input: 10,
+            output: 20,
+            cache_read: 30,
+            cache_write: 40
+        }
+    );
+    assert_eq!(run.started_at, Some(Timestamp(1_796_551_201_500)));
+    assert_eq!(run.completed_at, None);
+    assert!(
+        !format!("{runs:?}").contains(MARKER),
+        "no private field reaches the domain"
+    );
+}
+
+#[tokio::test]
+async fn ac8_invalid_records_are_skipped_with_their_id_and_the_rest_is_kept() {
+    let bad_usage = USAGE.replace("\"input_tokens\":10", "\"input_tokens\":-5");
+    let huge = USAGE.replace(
+        "\"input_tokens\":10",
+        "\"input_tokens\":9223372036854775808",
+    );
+    let server = Server::start(move |_| {
+        let bad_time = run_json("r3333333-3333-4333-8333-333333333333", ISSUE_1, USAGE)
+            .replace("2026-12-06T10:00:00Z", "yesterday");
+        let body = [
+            run_json("r1111111-1111-4111-8111-111111111111", ISSUE_1, USAGE),
+            run_json("r2222222-2222-4222-8222-222222222222", ISSUE_1, &bad_usage),
+            bad_time,
+            run_json("r4444444-4444-4444-8444-444444444444", ISSUE_1, &huge),
+            run_json("r5555555-5555-4555-8555-555555555555", ISSUE_2, USAGE),
+            "{\"nonsense\":true}".to_owned(),
+        ];
+        Reply::json(200, &format!("[{}]", body.join(",")))
+    });
+    let runs = adapter(&server.url).runs(&id(ISSUE_1)).await.expect("runs");
+    assert_eq!(runs.items.len(), 1);
+    assert_eq!(runs.skipped.len(), 5, "{:?}", runs.skipped);
+    for needle in ["r2222222", "r3333333", "r4444444", "r5555555", "#5"] {
+        assert!(
+            runs.skipped.iter().any(|s| s.contains(needle)),
+            "{needle} in {:?}",
+            runs.skipped
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_issue_with_a_control_character_in_its_key_is_skipped() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/api/workspaces" => workspaces(),
+        _ => Reply::json(
+            200,
+            &format!(
+                "{{\"issues\":[{},{}],\"has_more\":false}}",
+                issue_json(ISSUE_1, "FOGO-1\\u001b[2J", PROJECT),
+                issue_json(ISSUE_2, "FOGO-2", PROJECT)
+            ),
+        ),
+    });
+    let issues = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect("issues");
+    assert_eq!(issues.items.len(), 1);
+    assert_eq!(issues.skipped.len(), 1);
+    assert!(!issues.skipped[0].contains('\u{1b}'));
+}
+
+#[tokio::test]
+async fn repeated_provider_and_model_lines_are_summed() {
+    let twice = "[{\"provider\":\"claude\",\"model\":\"m\",\"input_tokens\":1,\"output_tokens\":2,\"cache_read_tokens\":3,\"cache_write_tokens\":4},\
+                  {\"provider\":\"claude\",\"model\":\"m\",\"input_tokens\":10,\"output_tokens\":20,\"cache_read_tokens\":30,\"cache_write_tokens\":40}]";
+    let server = Server::start(move |_| {
+        Reply::json(
+            200,
+            &format!(
+                "[{}]",
+                run_json("r1111111-1111-4111-8111-111111111111", ISSUE_1, twice)
+            ),
+        )
+    });
+    let runs = adapter(&server.url).runs(&id(ISSUE_1)).await.expect("runs");
+    assert_eq!(runs.items[0].usage.len(), 1);
+    assert_eq!(
+        runs.items[0].usage[0].tokens,
+        TokenCounts {
+            input: 11,
+            output: 22,
+            cache_read: 33,
+            cache_write: 44
+        }
+    );
+}
+
+#[tokio::test]
+async fn null_or_missing_usage_means_no_usage_yet() {
+    let server = Server::start(|_| {
+        let none = run_json("r1111111-1111-4111-8111-111111111111", ISSUE_1, "null");
+        let missing = run_json("r2222222-2222-4222-8222-222222222222", ISSUE_1, "null")
+            .replace(",\"usage\":null", "");
+        Reply::json(200, &format!("[{none},{missing}]"))
+    });
+    let runs = adapter(&server.url).runs(&id(ISSUE_1)).await.expect("runs");
+    assert_eq!(runs.items.len(), 2);
+    assert!(runs.items.iter().all(|r| r.usage.is_empty()));
+}
+
+#[tokio::test]
+async fn ac10_a_401_is_unauthorized_and_the_token_is_not_in_the_error() {
+    let server = Server::start(|_| Reply::status(401));
+    let error = adapter(&server.url)
+        .runs(&id(ISSUE_1))
+        .await
+        .expect_err("401");
+    assert_eq!(error, OrchestratorError::Unauthorized);
+    assert!(!format!("{error:?}").contains(TOKEN));
+}
+
+#[tokio::test]
+async fn a_404_on_the_runs_of_an_issue_is_not_found() {
+    let server = Server::start(|_| Reply::status(404));
+    assert_eq!(
+        adapter(&server.url).runs(&id(ISSUE_1)).await,
+        Err(OrchestratorError::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_a_uuid_is_refused_before_any_request() {
+    let server = Server::start(|_| Reply::status(500));
+    let adapter = adapter(&server.url);
+    assert!(adapter.runs(&id("../../etc")).await.is_err());
+    assert!(adapter.issues(&id("not-a-uuid&x=1")).await.is_err());
+    assert!(
+        server.requests().is_empty()
+            || server
+                .requests()
+                .iter()
+                .all(|r| r.path == "/api/workspaces")
+    );
+}
+
+#[tokio::test]
+async fn a_response_over_8_mib_is_refused() {
+    let server =
+        Server::start(|_| Reply::json(200, &format!("[\"{}\"]", "x".repeat(9 * 1024 * 1024))));
+    let error = adapter(&server.url)
+        .runs(&id(ISSUE_1))
+        .await
+        .expect_err("too large");
+    assert!(error.to_string().contains("8 MiB"), "{error}");
+}

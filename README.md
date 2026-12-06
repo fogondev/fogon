@@ -80,6 +80,21 @@ then `~/.fogon/state.db`).
 - If apply stops halfway, the state holds exactly what was applied; run `fogon sync` again to see what is left.
 - `adopt` and `forget` change the local state only and never write to Multica.
 
+## What the brigade uses: `fogon stats`
+
+```sh
+fogon stats                                      # last 7 days
+fogon stats --since 2026-12-01 --until 2026-12-31
+fogon stats --since 24h --full                   # fetch every issue again, not only the changed ones
+```
+
+It reads the runs of every issue of the projects in the state (`fogon sync --apply` or `fogon adopt` first) with
+their token usage, stores them in the state file, and prints the collection summary and the grand token total of the
+period. `<when>` is an RFC 3339 timestamp, a date (00:00 UTC) or `<n>d` / `<n>h` back from now (1 hour to 3650 days).
+Only fields the metrics need are read and stored: never titles, comments, agent output or e-mails. Runs count in the
+period by their start (else creation). Exit code 0 when printed, 1 when collection or the state failed, 2 on a usage
+error. Tables by role, model and issue, and costs, come in later parts of FOGO-41.
+
 ### Taking over a brigade made by hand
 
 Add `memory.repo` and `runtimes[].machine` to `factory.yaml` (and `display_name` where the Multica name differs from
