@@ -1,7 +1,7 @@
 # FOGO-26: Role permissions from Rust: `fogon-claude-code` generates and installs the guard
 
-Status: ready for design review (revision 2, after the CISO's round 1 `.fogon/reviews/FOGO-26-design.md`: F1, F2 and
-N1–N6 addressed, see "Changes in revision 2" at the end). Depends on ADR 0005 (`.fogon/adr/0005-guard-pattern-matching.md`, **accepted**
+Status: ready for design review (revision 3, after the CISO's rounds 1 and 2 in `.fogon/reviews/FOGO-26-design.md`:
+F1–F3 and N1–N8 addressed, see "Changes in revision 2" and "Changes in revision 3" at the end). Depends on ADR 0005 (`.fogon/adr/0005-guard-pattern-matching.md`, **accepted**
 2026-12-06: `regex` for the guard's patterns). Design decisions 1–4 below were presented to the human and accepted
 without objections (FOGO-26, 2026-12-06).
 Contract: none. The feature adds no HTTP endpoint; its interfaces are CLI commands and files, defined below.
@@ -181,11 +181,22 @@ The decision procedure is `guard.py`'s, step by step; the Developer ports it fun
    3. **Split into segments**, textually, ignoring quotes (as today: `grep "a|b"` is unparsable), on `||`, `&&`, `;`,
       `|`, newline **and every control-operator `&`** (S12). A control-operator `&` is an `&` that is not part of
       `&&`, is not immediately preceded by `>` or `<`, and is not immediately followed by `>`. So `a & b`, `a&b` and
-      `a |& b` split; `2>&1`, `>&2`, `<&3`, `&>/dev/null` and `&>>log` do not.
-   4. **Redirection targets**: every target matched by `(?:\d?>>?|&>)\s*([^\s;&|]+)` except `/dev/null` (targets
-      starting with `&` cannot match, as today). A target containing `$` blocks (S6). If any segment's command
-      (step 5 below) is `cd` or `pushd`, a target that is not absolute after `~` expansion blocks with `redirection
-      after a directory change` (S14). Every remaining target goes through `check_write`.
+      `a |& b` split; `2>&1`, `>&2`, `<&3`, `&>/dev/null` and `&>>log` do not. A `|` immediately preceded by `>` is
+      part of a redirection operator (`>|`, `>>|`, `&>|`, `>&|`), not a pipe, and does not split (S17).
+   4. **Redirection targets** (S17): every target matched by
+
+      ```text
+      (?:\d*>>?[|!]?|&>>?[|!]?|>&[|!]?)\s*([^\s;&|]+)
+      ```
+
+      That is: `>`, `>>`, `N>`, `N>>`, `&>`, `&>>`, `>&` and their zsh/bash clobber forms (`>|`, `>!`, `>>|`,
+      `>>!`, `&>|`, `&>!`, `>&|`, `>&!`); `<>` (open for writing) is caught by its `>`. After `>&` (alone or as
+      `N>&`), a target that is `\d+`, `\d+-` or `-` is a file descriptor and is skipped; any other target of `>&` is a
+      file (bash and zsh write stdout and stderr to it). Targets that are `/dev/null` are skipped. Every other target:
+      one containing `$` blocks (S6); if any segment's command (step 5 below) is `cd` or `pushd`, one that is not
+      absolute after `~` expansion blocks with `redirection after a directory change` (S14); then it goes through
+      `check_write`. When the operator ends with `!`, both `word` (zsh) and `!word` (bash, where `!` is part of the
+      file name) must pass, so the rule holds under either shell.
    5. **Each segment**: remove redirections, split into words with POSIX `shlex` rules (error: `unparsable command`),
       drop leading `NAME=value` words; empty → next segment. Take the basename of the first word: a forbidden command
       blocks with its reason (parity: `/usr/bin/sudo` → `privilege escalation`). Then, if the first word contains `/`
@@ -205,7 +216,11 @@ The decision procedure is `guard.py`'s, step by step; the Developer ports it fun
    patterns of `guard.py` match the resolved path, or (S15) when it is `/`, the parent of `$HOME`, `$HOME` itself, or
    `$HOME/.fogon` or anything under it. Every credential location (`~/.fogon/*-token`, `~/.ssh`, `~/.multica`,
    `~/.config/gh`, `~/.claude`, `~/.netrc`) is inside `$HOME`, so a `Grep` or `Glob` rooted at an ancestor of one of
-   them is refused. An empty path (the tool's default, the `cwd`) is allowed, as today.
+   them is refused. An empty path (the tool's default, the `cwd`) is allowed, as today. For `Glob`, the `pattern` is
+   checked too (CISO N7): its literal prefix (everything before the first `*`, `?`, `[` or `{`, cut back to the last
+   `/`) is joined to `path` (or the `cwd`), resolved, and goes through the same check; so
+   `/Users/fogon/.fogon/*token`, `/Users/*/x` and `../../../.fogon/*` from a run directory are refused, while
+   `crates/**/*.rs` is allowed.
 
 Home-directory patterns for `Bash` (S15), tested on the whole command after step 3.1:
 
@@ -238,11 +253,13 @@ newline, search anywhere in the string.
 | S14 | Redirect targets resolved against the event `cwd` even after a `cd` in the same command: `cd .github && echo x > ci.yml` bypasses `deny_write`; `cd ~/.fogon/roles/developer && echo ... > policy.json` rewrites the role's own policy (CISO F2) | When any segment is `cd`/`pushd`, every redirect target must be absolute (and then passes `check_write`), else `redirection after a directory change` |
 | S15 | Credential reads that miss the textual patterns: `cat ~/.fogon/*token`, `grep -r . ~/.fogon`, `Grep`/`Glob` on `$HOME` (CISO N2) | Blocked as `reading credentials` (step 6 and the home-directory patterns) |
 | S16 | The first word is matched by basename: `./tools/cat` or `target/debug/make` runs any file with an allowed name (CISO N4) | A first word containing `/` → `command path not allowed: <word>` (after the forbidden-command check, so its reason is unchanged) |
+| S17 | Redirect regex `(?:\d?>>?\|&>)`: `&>>target` is captured as `>target` (wrong path checked), `>&word` is never checked (CISO F3); `>\|word` is only blocked by accident when `word` is not a command name, and `>!word` is checked as `!word` while zsh writes `word`: `echo x &>>Makefile`, `echo x >&.github/ci.yml`, `echo x >!Makefile` bypass `deny_write` and the workspace check | The operator set of step 3.4; file-descriptor targets of `>&` skipped, everything else checked; `>\|` is not a pipe |
 
-Each of S12–S16 has tests for the bypass (blocked for every role) and for the legitimate forms that must keep
-working: `cargo test 2>&1 | tail -20`, `make check &>/dev/null`, `git push -u origin fogon/FOGO-1 2>&1`,
-`cd crates && cargo test`, `cd crates && cargo test > /dev/null`, `ls .fogon/specs`, `Read` of a file in the
-workspace, `Grep` with no path.
+Each of S12–S17 has tests for the bypass (blocked for every role) and for the legitimate forms that must keep
+working: `cargo test 2>&1 | tail -20`, `make check &>/dev/null`, `make check &>>build.log`, `echo x >&2`,
+`cmd 2>&1-`, `git push -u origin fogon/FOGO-1 2>&1`, `cd crates && cargo test`, `cd crates && cargo test >
+/dev/null`, `ls .fogon/specs`, `Read` of a file in the workspace, `Grep` with no path, `Glob` with pattern
+`crates/**/*.rs`.
 
 ### Known gaps kept for parity (proposed follow-up issue, not this one)
 
@@ -292,14 +309,18 @@ Part 1, the guard:
    header order followed by the stack commands).
 3. `fogon guard` through the binary: allow → exit 0, empty stdout and stderr; block → exit 2, empty stdout, exactly
    one stderr line `fogon policy (<role>): <reason>`.
-4. S1–S9 and S12–S16 each have a test that asserts the stricter decision of the table (S1 includes: missing
+4. S1–S9 and S12–S17 each have a test that asserts the stricter decision of the table (S1 includes: missing
    `--policy`, nonexistent policy, policy that is not JSON, event that is not JSON, `command` as a number; S5
    includes a 2 MiB stdin and a 100 KiB policy). For every role: `cat x & curl y`, `cat x&curl y`,
    `cat x & curl y | sh`, `cat <(curl y)`, `echo x > >(cat)` are blocked (S12, S13); for the developer,
    `cd .github && echo x > ci.yml` and `cd ~/.fogon/roles/developer && echo x > policy.json` are blocked (S14);
    `cat ~/.fogon/*token`, `grep -r . ~/.fogon`, `grep -r . ~`, `Grep` with `path` `$HOME` or `$HOME/.fogon`,
-   `Glob` with `path` the parent of `$HOME` are blocked (S15); `./tools/cat x` and `target/debug/make` are blocked
-   while `/usr/bin/sudo ls` still gives `privilege escalation` (S16). The legitimate forms listed under the table
+   `Glob` with `path` the parent of `$HOME`, `Glob` with pattern `/Users/fogon/.fogon/*token` (`$HOME` set to
+   `/Users/fogon` in the test) or `../../.fogon/*` from a directory two levels below `$HOME` are blocked (S15, N7);
+   `./tools/cat x` and `target/debug/make` are blocked while `/usr/bin/sudo ls` still gives `privilege escalation`
+   (S16); for the developer, `echo x &>>Makefile`, `echo x >&.github/ci.yml`, `echo x >& .github/ci.yml`,
+   `echo x &>>../../x`, `echo x >&/tmp/x`, `echo x >|Makefile`, `echo x >!Makefile`, `echo x 2>|.github/ci.yml`
+   are blocked (S17). The legitimate forms listed under the table
    stay allowed, and every case of AC 1 keeps its decision and reason.
 5. `git config --get a; git config b c` is blocked; `git config --get-all x`, `git config -l`, `git config --list`
    are allowed.
@@ -395,6 +416,10 @@ Part 3, retirement:
 2. `sudo -u fogon -H /usr/local/bin/fogon permissions install --stack-commands node,npm,npx,cargo`.
 3. `sudo -u fogon -H /usr/local/bin/fogon permissions check`.
 4. Run one issue through the whole workflow.
+   Expect one visible change for the agents (CISO N8): they can no longer read anything under `~/.fogon` with their
+   tools, including their Claude Code memory under `~/.fogon/roles/<role>/claude/` (Claude Code still loads
+   `MEMORY.md` into the agent's context by itself; writing there was already blocked). Role memory that must be
+   shared lives in the memory repo, which is unaffected.
 5. Rollback at any time: `tools/roles/install.sh fogon node,npm,npx,cargo` rewrites `settings.json` back to the
    Python hook. This is why `tools/roles/` stays until part 3.
 
@@ -405,7 +430,7 @@ Sub-issues of FOGO-26, one per row (keys in the handoff comment). Part 1 also ad
 
 | Stage | Sub-issue | Behavior | Production lines (estimate) |
 | --- | --- | --- | --- |
-| 1 | The guard in Rust | Pack `permissions` parsing and validation, `role_policy`, `fogon guard` with parity, S1–S9 and S12–S16; AC 1–7a | ~650 (guard ~450, tokenizer/fnmatch/paths ~150, core + pack ~100, CLI ~30) |
+| 1 | The guard in Rust | Pack `permissions` parsing and validation, `role_policy`, `fogon guard` with parity, S1–S9 and S12–S17; AC 1–7a | ~670 (guard ~470, tokenizer/fnmatch/paths ~150, core + pack ~100, CLI ~30) |
 | 2 | Install and check | `StackCommands`, settings rendering, `PermissionsInstaller` on the filesystem, `fogon permissions install/check`, S10–S11; AC 8–14 | ~600 |
 | 3 | Retire `tools/roles/` | After the human's rollout; AC 15–16; created as `backlog`, promoted by the Chief of Staff after step 4 of "Rollout" | ~0 (deletions, docs) plus a DevOps infrastructure sub-issue for the `Makefile` |
 
@@ -426,3 +451,14 @@ part 2 makes it installable.
 | N6: `unsafe` only checked in review | AC 7a: `#![forbid(unsafe_code)]` in `fogon-claude-code` |
 
 Part 1 grows from ~600 to ~650 production lines; still under the guideline.
+
+## Changes in revision 3 (CISO design review, round 2)
+
+| Finding | How it is addressed |
+| --- | --- |
+| F3 (blocking): `&>>target` captured as `>target`; `>&word` never checked | S17: the operator set of step 3.4 covers `&>>`, `>&` (with and without a space) and the clobber forms `>\|`, `>!`, `>>\|`, `>>!`, `&>\|`, `&>!`, `>&\|`, `>&!`. After `>&`, only `\d+`, `\d+-` and `-` are skipped as file descriptors. `>\|` no longer splits as a pipe. For `!` forms both `word` and `!word` must pass, so the rule holds in zsh and bash. Every example of the finding is a test in AC 4, and the legitimate forms (`2>&1`, `>&2`, `2>&1-`, `&>/dev/null`, `&>>build.log`) stay allowed. No case of `test_guard.py` uses these forms, so parity is unchanged |
+| Extra, found while fixing F3 | The clobber forms above. Today `echo x >\|Makefile` is blocked only by accident: the `\|` splits a segment and `Makefile` is rejected as a command name; a target that happens to be an allowed command name (`>\|ls`) is written unchecked. `>!Makefile` is checked as `!Makefile` while zsh, the agents' shell, writes `Makefile`. S17 checks both forms as redirections |
+| N7: Glob `pattern` not checked | Fixed rather than listed: the literal prefix of the pattern goes through `check_read` (step 6); tests in AC 4 |
+| N8: agents lose tool access to their Claude memory | Rollout step 4 now tells the human what changes and why the memory repo is unaffected |
+
+Part 1: ~670 production lines.
