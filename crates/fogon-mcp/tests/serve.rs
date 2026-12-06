@@ -230,7 +230,6 @@ fn tools_list_matches_the_contract_for_the_tools_that_exist() {
     let tools = listed["result"]["tools"].as_array().unwrap();
 
     let contract_tools = contract["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let expected = contract_tools
@@ -238,12 +237,16 @@ fn tools_list_matches_the_contract_for_the_tools_that_exist() {
             .find(|t| t["name"] == name)
             .unwrap_or_else(|| panic!("{name} is not in the contract"));
         let actual_schema = shape(&inline(&tool["inputSchema"], &tool["inputSchema"]));
-        let expected_schema = shape(&expected["input_schema"]);
+        let expected_schema = shape(&inline(&expected["input_schema"], &contract));
         assert_eq!(actual_schema, expected_schema, "input schema of {name}");
     }
-    // Parts C and D add the other tools; until then only `memory_recall` exists.
-    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["memory_recall"]);
+    // The contract has three tools; the server exposes the ones that exist so far.
+    let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["memory_proposals", "memory_propose", "memory_recall"]
+    );
 }
 
 #[test]

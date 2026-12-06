@@ -25,6 +25,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
+    use crate::memory::domain::{Proposal, ProposalSummary};
 
     #[derive(Default)]
     struct Fake(Mutex<Vec<(RoleId, RecallQuery)>>);
@@ -34,6 +35,14 @@ mod tests {
         async fn recall(&self, role: &RoleId, query: &RecallQuery) -> Result<Recall, MemoryError> {
             self.0.lock().unwrap().push((role.clone(), query.clone()));
             Ok(Recall::default())
+        }
+
+        async fn propose(&self, _: Proposal) -> Result<ProposalSummary, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn proposals(&self, _: Option<&RoleId>) -> Result<Vec<Proposal>, MemoryError> {
+            Ok(Vec::new())
         }
     }
 

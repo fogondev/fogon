@@ -840,9 +840,12 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "fogon-core",
+ "serde",
+ "serde_json",
  "sqlx",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -858,6 +861,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
