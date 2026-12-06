@@ -118,6 +118,7 @@ pub async fn collect_usage(
                 .items
                 .into_iter()
                 .map(|run| StoredRun {
+                    issue_key: issue.key.clone(),
                     role: run
                         .agent
                         .as_ref()

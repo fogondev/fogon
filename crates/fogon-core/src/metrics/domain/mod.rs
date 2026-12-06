@@ -212,6 +212,8 @@ pub struct RemoteRun {
 pub struct StoredRun {
     /// The run.
     pub run: RemoteRun,
+    /// The key of the run's issue.
+    pub issue_key: IssueKey,
     /// Role of the agent; `None` is reported as `unmapped`.
     pub role: Option<Role>,
 }

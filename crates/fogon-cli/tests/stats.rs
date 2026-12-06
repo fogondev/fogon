@@ -198,17 +198,24 @@ impl World {
     }
 
     fn stats(&self, args: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        self.stats_with(args, true)
+    }
+
+    fn stats_with(&self, args: &[&str], with_token: bool) -> Run {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
+        command
             .current_dir(self.dir.path())
             .arg("stats")
             .args(args)
             .args(["--config", self.config_path().to_str().unwrap()])
             .args(["--state", self.state_path().to_str().unwrap()])
             .env("MULTICA_URL", &self.server.url)
-            .env("MULTICA_API_TOKEN", TOKEN)
             .env("MULTICA_WORKSPACE", WORKSPACE)
-            .output()
-            .expect("the binary runs");
+            .env_remove("MULTICA_API_TOKEN");
+        if with_token {
+            command.env("MULTICA_API_TOKEN", TOKEN);
+        }
+        let output = command.output().expect("the binary runs");
         let run = Run {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -250,10 +257,139 @@ fn ac1_ac12_collection_prints_the_summary_and_the_grand_total_of_the_period() {
     );
     // Three runs are in December (the fourth ran in November): 100 + 200 + 300 input tokens.
     assert_eq!(
-        lines[1],
+        *lines.last().unwrap(),
         "Total: 3 runs, input 600, output 6, cache_read 9, cache_write 12, total 627 tokens"
     );
-    assert_eq!(lines.len(), 2);
+}
+
+#[test]
+fn ac12_tables_by_role_model_and_issue_sorted_by_total_tokens() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&PERIOD);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let table = |title: &str| -> Vec<Vec<&str>> {
+        let start = lines
+            .iter()
+            .position(|l| l.starts_with(title))
+            .unwrap_or_else(|| panic!("{title} in {}", run.stdout));
+        lines[start..]
+            .iter()
+            .take_while(|l| !l.is_empty())
+            .map(|l| l.split_whitespace().collect())
+            .collect()
+    };
+    assert_eq!(
+        table("By role"),
+        [
+            vec![
+                "By",
+                "role",
+                "runs",
+                "input",
+                "output",
+                "cache_read",
+                "cache_write",
+                "total"
+            ],
+            vec!["developer", "2", "400", "4", "6", "8", "418"],
+            vec!["unmapped", "1", "200", "2", "3", "4", "209"],
+        ]
+    );
+    let model = table("By model");
+    assert_eq!(
+        model[1],
+        [
+            "claude/claude-sonnet-5-5",
+            "3",
+            "600",
+            "6",
+            "9",
+            "12",
+            "627"
+        ]
+    );
+    let issue = table("By issue");
+    assert_eq!(issue[1][0], "FOGO-1");
+    assert_eq!(issue[1][6], "318");
+    assert_eq!(issue[2][0], "FOGO-2");
+}
+
+#[test]
+fn ac14_json_is_one_object_and_nothing_else_on_stdout() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--json"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout.lines().count(), 1, "{}", run.stdout);
+    let value: Value = serde_json::from_str(&run.stdout).expect("stdout is JSON");
+    assert_eq!(value["schema"], "fogon.stats/v1");
+    assert_eq!(value["period"]["since"], "2026-12-01T00:00:00Z");
+    assert_eq!(value["period"]["until"], "2026-12-31T00:00:00Z");
+    assert_eq!(
+        value["collection"],
+        json!({"issues_seen": 2, "issues_fetched": 2, "runs_added": 4,
+               "runs_updated": 0, "skipped": false})
+    );
+    assert_eq!(
+        value["total"],
+        json!({"runs": 3, "input_tokens": 600, "output_tokens": 6, "cache_read_tokens": 9,
+               "cache_write_tokens": 12, "total_tokens": 627})
+    );
+    assert_eq!(
+        value["by_role"][0],
+        json!({"role": "developer", "runs": 2, "input_tokens": 400, "output_tokens": 4,
+               "cache_read_tokens": 6, "cache_write_tokens": 8, "total_tokens": 418})
+    );
+    assert_eq!(value["by_role"][1]["role"], "unmapped");
+    assert_eq!(value["by_model"][0]["provider"], "claude");
+    assert_eq!(value["by_model"][0]["model"], "claude-sonnet-5-5");
+    assert_eq!(value["by_issue"][0]["issue"], "FOGO-1");
+    assert_eq!(value["by_issue"][1]["issue"], "FOGO-2");
+}
+
+#[test]
+fn ac15_no_collect_reports_from_the_state_without_network_or_token() {
+    let world = World::new();
+    world.seed_state();
+    assert_eq!(world.stats(&PERIOD).code, Some(0));
+    let before = world.server.requests().len();
+    let text = world.stats_with(
+        &[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--no-collect"],
+        false,
+    );
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert!(
+        text.stdout.contains("(not collected: --no-collect)"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("Total: 3 runs, input 600"));
+    assert!(!text.stderr.contains("contacting"), "{}", text.stderr);
+    let json = world.stats_with(
+        &[
+            PERIOD[0],
+            PERIOD[1],
+            PERIOD[2],
+            PERIOD[3],
+            "--no-collect",
+            "--json",
+        ],
+        false,
+    );
+    let value: Value = serde_json::from_str(&json.stdout).expect("JSON");
+    assert_eq!(value["collection"]["skipped"], true);
+    assert_eq!(value["total"]["runs"], 3);
+    assert_eq!(world.server.requests().len(), before, "0 requests");
+}
+
+#[test]
+fn ac15_no_collect_with_an_empty_state_still_reports() {
+    let world = World::new();
+    let run = world.stats_with(&["--no-collect"], false);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stdout.contains("No runs in this period."));
+    assert_eq!(world.server.requests().len(), 0);
 }
 
 #[test]

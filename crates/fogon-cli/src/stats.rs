@@ -1,18 +1,20 @@
-//! `fogon stats`: collects the usage of the brigade's runs into the state, then prints the
-//! collection summary and the grand token total of a period.
+//! `fogon stats`: collects the usage of the brigade's runs into the state, then reports the
+//! runs and tokens of a period by role, model and issue, as text tables or as JSON.
 
+use std::fmt::Write as _;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use fogon_core::factory::application::{Clock, sync_scope};
+use fogon_core::factory::application::{Clock, Environment, sync_scope};
 use fogon_core::factory::domain::{StateScope, Timestamp};
 use fogon_core::metrics::application::{
-    CollectContext, CollectSummary, MetricsError, collect_usage, usage_total,
+    CollectContext, CollectSummary, Group, UsageReport, collect_usage, usage_report,
 };
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
+use serde_json::{Map, Value, json};
 
 use crate::sync::{Setup, SystemClock};
 use crate::{config, say};
@@ -72,6 +74,8 @@ pub(crate) struct Args<'a> {
     pub(crate) since: &'a str,
     pub(crate) until: Option<&'a str>,
     pub(crate) full: bool,
+    pub(crate) json: bool,
+    pub(crate) no_collect: bool,
 }
 
 /// The period to report, `[since, until)` in Unix milliseconds.
@@ -100,15 +104,32 @@ fn show(millis: i64) -> String {
     format_rfc3339(millis).unwrap_or_else(|| millis.to_string())
 }
 
-/// `fogon stats`: validates the period before reading anything, then collects and reports.
-/// Exit code 0 when printed, 1 on a collection or state failure, 2 on a usage error.
+/// The environment of `--no-collect`: a report from the state needs no token, so a missing
+/// variable with TOKEN in its name gets a placeholder that is never sent anywhere.
+struct WithoutToken<'a>(&'a dyn Environment);
+
+impl Environment for WithoutToken<'_> {
+    fn var(&self, name: &str) -> Option<String> {
+        self.0
+            .var(name)
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                name.to_ascii_uppercase()
+                    .contains("TOKEN")
+                    .then(|| "not-used".to_owned())
+            })
+    }
+}
+
+/// `fogon stats`: validates the period before reading anything, then collects (unless
+/// `--no-collect`) and reports. Exit code 0 when printed, 1 on a collection or state failure,
+/// 2 on a usage error.
 pub(crate) fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
     setup: Setup<'_>,
     args: &Args<'_>,
 ) -> ExitCode {
-    let full = args.full;
     let period = match Period::parse(args.since, args.until) {
         Ok(period) => period,
         Err(error) => {
@@ -116,7 +137,9 @@ pub(crate) fn command(
             return ExitCode::from(2);
         }
     };
-    let Some(factory) = config::load(err, setup.config, setup.env) else {
+    let offline = WithoutToken(setup.env);
+    let env: &dyn Environment = if args.no_collect { &offline } else { setup.env };
+    let Some(factory) = config::load(err, setup.config, env) else {
         return ExitCode::from(2);
     };
     let Some(orchestrator) = config::connect(err, setup.config, &factory) else {
@@ -148,93 +171,259 @@ pub(crate) fn command(
         say(err, "error: could not start the async runtime");
         return ExitCode::FAILURE;
     };
-    runtime.block_on(async {
-        let store = match SqliteStateStore::open(&path).await {
-            Ok(store) => store,
+    let target = Target {
+        orchestrator: &orchestrator,
+        scope: &scope,
+        path: &path,
+    };
+    runtime.block_on(collect_and_report(out, err, &target, &period, args))
+}
+
+/// Where the usage is read from and kept.
+struct Target<'a> {
+    orchestrator: &'a MulticaOrchestrator,
+    scope: &'a StateScope,
+    path: &'a Path,
+}
+
+async fn collect_and_report(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    target: &Target<'_>,
+    period: &Period,
+    args: &Args<'_>,
+) -> ExitCode {
+    let store = match SqliteStateStore::open(target.path).await {
+        Ok(store) => store,
+        Err(error) => {
+            say(err, &format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let summary = if args.no_collect {
+        None
+    } else {
+        // The file chooses where the token goes: show the destination before any request.
+        say(
+            err,
+            &format!("contacting {}", target.orchestrator.destination()),
+        );
+        let ctx = CollectContext {
+            state: &store,
+            source: target.orchestrator,
+            store: &store,
+            scope: target.scope,
+            clock: &SystemClock,
+        };
+        match collect_usage(&ctx, args.full).await {
+            Ok(summary) => {
+                for warning in &summary.warnings {
+                    say(err, &format!("warning: {warning}"));
+                }
+                Some(summary)
+            }
             Err(error) => {
                 say(err, &format!("error: {error}"));
                 return ExitCode::FAILURE;
             }
-        };
-        // The file chooses where the token goes: show the destination before any request.
-        say(err, &format!("contacting {destination}"));
-        match collect_and_total(&store, &orchestrator, &scope, &period, full).await {
-            Ok((summary, total)) => {
-                for warning in &summary.warnings {
-                    say(err, &format!("warning: {warning}"));
-                }
-                print_report(out, &period, &summary, &total);
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                say(err, &format!("error: {error}"));
-                ExitCode::FAILURE
-            }
         }
-    })
-}
-
-async fn collect_and_total(
-    store: &SqliteStateStore,
-    orchestrator: &MulticaOrchestrator,
-    scope: &StateScope,
-    period: &Period,
-    full: bool,
-) -> Result<(CollectSummary, fogon_core::metrics::domain::UsageTotal), MetricsError> {
-    let ctx = CollectContext {
-        state: store,
-        source: orchestrator,
-        store,
-        scope,
-        clock: &SystemClock,
     };
-    let summary = collect_usage(&ctx, full).await?;
-    let total = usage_total(
-        store,
-        scope,
-        Timestamp(period.since),
-        Timestamp(period.until),
-    )
-    .await?;
-    Ok((summary, total))
+    let since = Timestamp(period.since);
+    let until = Timestamp(period.until);
+    match usage_report(&store, target.scope, since, until).await {
+        Ok(report) => {
+            let text = if args.json {
+                render_json(period, summary.as_ref(), &report)
+            } else {
+                render_text(period, summary.as_ref(), &report)
+            };
+            say(out, &text);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            say(err, &format!("error: {error}"));
+            ExitCode::FAILURE
+        }
+    }
 }
 
-fn print_report(
-    out: &mut dyn Write,
-    period: &Period,
-    summary: &CollectSummary,
-    total: &fogon_core::metrics::domain::UsageTotal,
-) {
-    let tokens = total.tokens;
-    say(
-        out,
-        &format!(
-            "Period: {} .. {}  (collected: {} issues, {} fetched, {} new runs, {} updated)",
-            show(period.since),
-            show(period.until),
-            summary.issues_seen,
-            summary.issues_fetched,
-            summary.runs_added,
-            summary.runs_updated,
-        ),
+/// Text from the state reaches a terminal: a control character (an ANSI escape included) is
+/// shown as `?`.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+const COLUMNS: [&str; 6] = [
+    "runs",
+    "input",
+    "output",
+    "cache_read",
+    "cache_write",
+    "total",
+];
+
+fn numbers<K>(group: &Group<K>) -> [u64; 6] {
+    let tokens = group.tokens;
+    [
+        group.runs,
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write,
+        group.total_tokens,
+    ]
+}
+
+/// One table: a label column, then right-aligned numbers.
+fn table(title: &str, rows: &[(String, [u64; 6])]) -> String {
+    let widths: Vec<usize> = (0..=6)
+        .map(|i| {
+            let header = if i == 0 { title } else { COLUMNS[i - 1] };
+            rows.iter()
+                .map(|(label, nums)| {
+                    if i == 0 {
+                        label.chars().count()
+                    } else {
+                        nums[i - 1].to_string().len()
+                    }
+                })
+                .chain([header.chars().count()])
+                .max()
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut text = format!("{title:<w$}", w = widths[0]);
+    for (i, name) in COLUMNS.iter().enumerate() {
+        let _ = write!(text, "  {name:>w$}", w = widths[i + 1]);
+    }
+    for (label, nums) in rows {
+        let _ = write!(text, "\n{label:<w$}", w = widths[0]);
+        for (i, number) in nums.iter().enumerate() {
+            let _ = write!(text, "  {number:>w$}", w = widths[i + 1]);
+        }
+    }
+    text
+}
+
+fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
+    let collected = summary.map_or_else(
+        || "not collected: --no-collect".to_owned(),
+        |s| {
+            format!(
+                "collected: {} issues, {} fetched, {} new runs, {} updated",
+                s.issues_seen, s.issues_fetched, s.runs_added, s.runs_updated
+            )
+        },
     );
-    say(
-        out,
-        &format!(
-            "Total: {} runs, input {}, output {}, cache_read {}, cache_write {}, total {} tokens",
-            total.runs,
-            tokens.input,
-            tokens.output,
-            tokens.cache_read,
-            tokens.cache_write,
-            tokens.total().unwrap_or_default(),
-        ),
+    let mut text = format!(
+        "Period: {} .. {}  ({collected})",
+        show(period.since),
+        show(period.until)
     );
+    if report.total.runs == 0 {
+        text.push_str("\nNo runs in this period.");
+        return text;
+    }
+    let roles: Vec<_> = report
+        .by_role
+        .iter()
+        .map(|g| (clean(&g.key), numbers(g)))
+        .collect();
+    let models: Vec<_> = report
+        .by_model
+        .iter()
+        .map(|g| {
+            let label = format!("{}/{}", g.key.provider, g.key.model);
+            (clean(&label), numbers(g))
+        })
+        .collect();
+    let issues: Vec<_> = report
+        .by_issue
+        .iter()
+        .map(|g| (clean(g.key.as_str()), numbers(g)))
+        .collect();
+    for (title, rows) in [
+        ("By role", roles),
+        ("By model", models),
+        ("By issue", issues),
+    ] {
+        text.push_str("\n\n");
+        text.push_str(&table(title, &rows));
+    }
+    let total = report.total.tokens;
+    let _ = write!(
+        text,
+        "\n\nTotal: {} runs, input {}, output {}, cache_read {}, cache_write {}, total {} tokens",
+        report.total.runs,
+        total.input,
+        total.output,
+        total.cache_read,
+        total.cache_write,
+        total.total().unwrap_or_default(),
+    );
+    text
+}
+
+fn group_json<K>(group: &Group<K>, mut head: Map<String, Value>) -> Value {
+    head.insert("runs".into(), json!(group.runs));
+    head.insert("input_tokens".into(), json!(group.tokens.input));
+    head.insert("output_tokens".into(), json!(group.tokens.output));
+    head.insert("cache_read_tokens".into(), json!(group.tokens.cache_read));
+    head.insert("cache_write_tokens".into(), json!(group.tokens.cache_write));
+    head.insert("total_tokens".into(), json!(group.total_tokens));
+    Value::Object(head)
+}
+
+fn labelled(name: &str, value: &str) -> Map<String, Value> {
+    let mut head = Map::new();
+    head.insert(name.to_owned(), json!(value));
+    head
+}
+
+/// The `fogon.stats/v1` object, on one line.
+fn render_json(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
+    let collection = summary.map_or_else(
+        || {
+            json!({"issues_seen": 0, "issues_fetched": 0, "runs_added": 0,
+                   "runs_updated": 0, "skipped": true})
+        },
+        |s| {
+            json!({"issues_seen": s.issues_seen, "issues_fetched": s.issues_fetched,
+                   "runs_added": s.runs_added, "runs_updated": s.runs_updated,
+                   "skipped": false})
+        },
+    );
+    let total = report.total.tokens;
+    json!({
+        "schema": "fogon.stats/v1",
+        "period": {"since": show(period.since), "until": show(period.until)},
+        "collection": collection,
+        "total": {
+            "runs": report.total.runs,
+            "input_tokens": total.input,
+            "output_tokens": total.output,
+            "cache_read_tokens": total.cache_read,
+            "cache_write_tokens": total.cache_write,
+            "total_tokens": total.total(),
+        },
+        "by_role": report.by_role.iter()
+            .map(|g| group_json(g, labelled("role", &g.key))).collect::<Vec<_>>(),
+        "by_model": report.by_model.iter().map(|g| {
+            let mut head = labelled("provider", g.key.provider.as_str());
+            head.insert("model".into(), json!(g.key.model.as_str()));
+            group_json(g, head)
+        }).collect::<Vec<_>>(),
+        "by_issue": report.by_issue.iter()
+            .map(|g| group_json(g, labelled("issue", g.key.as_str()))).collect::<Vec<_>>(),
+    })
+    .to_string()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, HOUR_MS, When};
+    use super::{DAY_MS, HOUR_MS, When, clean};
 
     #[test]
     fn ac13_accepted_and_refused_times() {
@@ -260,5 +449,11 @@ mod tests {
         ] {
             assert!(When::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn ac16_control_characters_are_replaced() {
+        assert_eq!(clean("a\u{1b}[2Jb\nc\u{7f}"), "a?[2Jb?c?");
+        assert_eq!(clean("claude/sonnet"), "claude/sonnet");
     }
 }
