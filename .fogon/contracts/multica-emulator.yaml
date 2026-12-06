@@ -1,0 +1,224 @@
+openapi: 3.1.0
+info:
+  title: fogon-multica-emulator (inspection endpoints and seed format)
+  version: 1.0.0
+  description: |
+    `fogon-multica-emulator` is a dev/test tool (FOGO-31, spec `.fogon/specs/FOGO-31.md`): a stateful, in-memory
+    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.1.0 with the behavior
+    described in the spec, plus the two endpoints below, which only the emulator has. Any other request answers 501
+    (`not in the contract`) and is recorded in `unexpected`.
+
+    Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
+    line. The token never appears in a response, the log, the state dump or stderr.
+
+    This file also defines `Seed`, the JSON file given to `--seed` (and to `Seed::from_json` in the library).
+
+    Owner: Architect (FOGO-31). A breaking change needs a new version and an ADR.
+servers:
+  - url: 'http://127.0.0.1:{port}'
+    description: The emulator prints this URL as its first stdout line.
+    variables:
+      port:
+        default: '0'
+security:
+  - bearerAuth: []
+paths:
+  /_emulator/state:
+    get:
+      operationId: getEmulatorState
+      summary: The whole current state, in the seed format, with the token redacted.
+      description: |
+        Needs the seed token; does not need `X-Workspace-Slug`. Not recorded in the request log. The body is a valid
+        seed once `token` is set back to a real value.
+      responses:
+        '200':
+          description: The state.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Seed'
+                  - type: object
+                    properties:
+                      token:
+                        const: '<redacted>'
+        '401':
+          $ref: '#/components/responses/Error'
+  /_emulator/log:
+    get:
+      operationId: getEmulatorLog
+      summary: Every request served since start (except inspection requests), and the unexpected ones.
+      description: Needs the seed token; does not need `X-Workspace-Slug`. Not recorded in the request log.
+      responses:
+        '200':
+          description: The log, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests, unexpected]
+                additionalProperties: false
+                properties:
+                  requests:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LoggedRequest'
+                  unexpected:
+                    type: array
+                    description: |
+                      One line per 501 (not in the contract) and per 400 caused by a body that is invalid for the
+                      contract: `<status> <METHOD> <path>: <reason>`. Business errors (401, 403, 404, 409, and 400
+                      for a missing referenced entity) are not listed.
+                    items:
+                      type: string
+        '401':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The `token` of the seed. A placeholder; never a real Multica token.
+  responses:
+    Error:
+      description: Error.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
+  schemas:
+    Uuid:
+      type: string
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    LoggedRequest:
+      type: object
+      required: [method, path, status, body]
+      additionalProperties: false
+      properties:
+        method:
+          type: string
+        path:
+          type: string
+          description: Path and query exactly as received.
+        status:
+          type: integer
+          description: Status the emulator answered.
+        body:
+          type: string
+          description: The request body as text ("" when none). Headers are never recorded.
+    Seed:
+      type: object
+      required: [token, workspace, statuses]
+      additionalProperties: false
+      description: |
+        Every entity ID is a lowercase UUID, unique across the whole seed. Entities are objects that follow the read
+        schemas of `multica.yaml` for the fields listed there; any other field is kept as it is and returned on
+        reads. References must resolve (spec "Seed"). New IDs are generated from `00000000-0000-4000-8000-0000000f0000`
+        upwards, skipping IDs already present.
+      properties:
+        token:
+          type: string
+          pattern: '^[\x21-\x7e]{1,256}$'
+        server_version:
+          type: string
+          description: Returned by `GET /api/config`; omitted there when absent.
+        clock:
+          type: string
+          default: '2026-01-01T00:00:00Z'
+          description: The value written to `archived_at`.
+        workspace:
+          type: object
+          required: [id, slug]
+          additionalProperties: true
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            name:
+              type: string
+            slug:
+              type: string
+              minLength: 1
+            role:
+              type: string
+              enum: [owner, admin, member]
+              default: owner
+              description: The account's role; `member` cannot change the repo registry (403).
+            repos:
+              type: array
+              default: []
+              items:
+                type: object
+                required: [url]
+                properties:
+                  url:
+                    type: string
+                additionalProperties: true
+        other_workspaces:
+          type: array
+          default: []
+          description: Listed by `GET /api/workspaces` only; they have no state (their slug answers 403).
+          items:
+            type: object
+            required: [id, slug]
+            additionalProperties: true
+            properties:
+              id:
+                $ref: '#/components/schemas/Uuid'
+              name:
+                type: string
+              slug:
+                type: string
+                minLength: 1
+        statuses:
+          type: array
+          description: The catalog, in order. Keys unique; must contain `todo`, `done` and `cancelled`.
+          items:
+            type: object
+            required: [key]
+            additionalProperties: true
+            properties:
+              key:
+                type: string
+                pattern: '^[a-z][a-z0-9_]*$'
+              name:
+                type: string
+              category:
+                type: string
+        runtimes:
+          type: array
+          default: []
+          items:
+            type: object
+            description: '`Runtime` of multica.yaml.'
+        agents:
+          type: array
+          default: []
+          items:
+            type: object
+            description: '`Agent` of multica.yaml; `runtime_id` must be a seeded runtime.'
+        workflows:
+          type: array
+          default: []
+          items:
+            type: object
+            description: |
+              `Workflow` of multica.yaml. Step `status_key`s must be in `statuses`; `agent` handlers must name a
+              seeded agent; `project_ids` must match the projects bound to it.
+        projects:
+          type: array
+          default: []
+          items:
+            type: object
+            description: '`Project` of multica.yaml; `workflow_id` null or a seeded workflow.'
+        resources:
+          type: object
+          default: {}
+          description: Project ID → its resources (`ProjectResource` of multica.yaml). Keys must be seeded projects.
+          additionalProperties:
+            type: array
+            items:
+              type: object
