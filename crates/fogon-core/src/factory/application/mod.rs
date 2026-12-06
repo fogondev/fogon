@@ -6,6 +6,7 @@ mod desired;
 mod doctor;
 mod load;
 mod pack;
+mod permissions;
 mod plan;
 mod plan_text;
 mod planner;
@@ -35,6 +36,10 @@ pub use desired::{
 pub use doctor::{Check, CheckStatus, DoctorReport, run_doctor};
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
+pub use permissions::{
+    Drift, InstallOptions, InstallReport, PermissionsError, PermissionsInstaller,
+    check_role_permissions, install_role_permissions,
+};
 pub use plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
     SyncError, SyncPlan, WorkflowChange, plan_sync, sync_scope,

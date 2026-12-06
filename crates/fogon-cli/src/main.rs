@@ -5,6 +5,7 @@
 mod config;
 mod doctor;
 mod guard;
+mod permissions;
 mod sync;
 
 use std::io::Write;
@@ -53,6 +54,12 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
     },
+    /// The permissions of the roles of the brigade, for the user that runs the command.
+    ///
+    /// Run them as the agent user (`sudo -u <agent> -H fogon permissions ...`): Fogón never runs
+    /// `sudo` itself.
+    #[command(subcommand)]
+    Permissions(PermissionsCommand),
     /// Make Multica match `factory.yaml`.
     ///
     /// Without options it prints the plan (what would be created, updated and deleted, with a
@@ -93,6 +100,38 @@ enum Command {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum PermissionsCommand {
+    /// Generate `policy.json` and `settings.json` of every role, and a manifest, into the
+    /// `.fogon` directory of the user that runs the command.
+    ///
+    /// Everything is validated before the first write. Exit code 0 when written, 1 when refused
+    /// or failed.
+    Install {
+        /// Where to write (absolute; default `$HOME/.fogon`).
+        #[arg(long, value_name = "PATH")]
+        dir: Option<PathBuf>,
+        /// Toolchain commands for the roles that ask for them, comma-separated (`node,npm,cargo`).
+        #[arg(long, value_name = "LIST")]
+        stack_commands: Option<String>,
+        /// The program the hook runs (absolute; default: this executable). It must not be owned
+        /// or writable by the installing user.
+        #[arg(long, value_name = "PATH")]
+        guard: Option<PathBuf>,
+        /// Accept a guard, or a directory above it, that is writable by its group.
+        #[arg(long)]
+        allow_group_writable_guard: bool,
+    },
+    /// Report when the installed files differ from what this build would generate.
+    ///
+    /// Exit code 0 when they match, 1 with one line per problem otherwise.
+    Check {
+        /// Where the permissions were installed (absolute; default `$HOME/.fogon`).
+        #[arg(long, value_name = "PATH")]
+        dir: Option<PathBuf>,
+    },
+}
+
 /// The process environment, as the `Environment` port.
 struct ProcessEnvironment;
 
@@ -118,6 +157,28 @@ fn main() -> ExitCode {
                 policy.as_deref(),
                 home.as_deref(),
             );
+        }
+        Some(Command::Permissions(command)) => {
+            let home = std::env::var("HOME").ok();
+            return match command {
+                PermissionsCommand::Install {
+                    dir,
+                    stack_commands,
+                    guard,
+                    allow_group_writable_guard,
+                } => {
+                    let args = permissions::InstallArgs {
+                        dir,
+                        stack_commands,
+                        guard,
+                        allow_group_writable_guard,
+                    };
+                    permissions::install(&mut out, &mut err, args, home.as_deref())
+                }
+                PermissionsCommand::Check { dir } => {
+                    permissions::check(&mut out, &mut err, dir, home.as_deref())
+                }
+            };
         }
         None => return ExitCode::SUCCESS,
         Some(Command::Sync {

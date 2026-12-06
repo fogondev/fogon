@@ -1,0 +1,467 @@
+//! Install and check on temporary directories (AC 8–14). Never touches a real home directory.
+
+// Test code may panic; the skip reason is printed on purpose (the spec asks for it).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout
+)]
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use fogon_claude_code::FsPermissionsInstaller;
+use fogon_core::factory::application::{
+    BrigadePack, Drift, InstallOptions, check_role_permissions, install_role_permissions,
+};
+use fogon_core::factory::domain::{Role, StackCommands};
+use fogon_yaml::EmbeddedBrigadePack;
+use serde_json::Value;
+
+const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
+
+struct Setup {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    dir: PathBuf,
+    guard: PathBuf,
+}
+
+/// A temporary root and a root-owned guard; `None` (with a printed reason) when run as root.
+fn setup() -> Option<Setup> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    if fs::metadata(&root).unwrap().uid() == 0 {
+        println!("skipped: running as root, the guard would count as owned by the installer");
+        return None;
+    }
+    Some(Setup {
+        dir: root.join("fogon-home"),
+        guard: Path::new("/bin/ls").canonicalize().unwrap(),
+        root,
+        _tmp: tmp,
+    })
+}
+
+impl Setup {
+    fn options(&self) -> InstallOptions {
+        InstallOptions {
+            dir: self.dir.clone(),
+            guard: self.guard.clone(),
+            stack_commands: StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]),
+            allow_group_writable_guard: false,
+        }
+    }
+
+    fn check(&self) -> Vec<String> {
+        check_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, &self.dir)
+            .unwrap()
+            .into_iter()
+            .map(|Drift(line)| line)
+            .collect()
+    }
+
+    fn file(&self, relative: &str) -> PathBuf {
+        self.dir.join(relative)
+    }
+}
+
+fn install(options: &InstallOptions) -> Result<(), String> {
+    install_role_permissions(&EmbeddedBrigadePack, &FsPermissionsInstaller, options)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().mode() & 0o777
+}
+
+fn json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn files_under(path: &Path, found: &mut Vec<String>, base: &Path) {
+    for entry in fs::read_dir(path).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files_under(&path, found, base);
+        } else {
+            found.push(path.strip_prefix(base).unwrap().display().to_string());
+        }
+    }
+}
+
+#[test]
+fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+
+    let mut found = Vec::new();
+    files_under(&s.dir, &mut found, &s.dir);
+    found.sort();
+    let mut expected = vec!["permissions.json".to_owned()];
+    for role in ROLES {
+        expected.push(format!("roles/{role}/claude/settings.json"));
+        expected.push(format!("roles/{role}/policy.json"));
+    }
+    expected.sort();
+    assert_eq!(found, expected);
+
+    assert_eq!(mode(&s.dir), 0o700);
+    assert_eq!(mode(&s.file("roles")), 0o700);
+    assert_eq!(mode(&s.file("permissions.json")), 0o600);
+    for role in ROLES {
+        assert_eq!(mode(&s.file(&format!("roles/{role}"))), 0o700);
+        assert_eq!(mode(&s.file(&format!("roles/{role}/claude"))), 0o700);
+        assert_eq!(mode(&s.file(&format!("roles/{role}/policy.json"))), 0o600);
+        let settings = s.file(&format!("roles/{role}/claude/settings.json"));
+        assert_eq!(mode(&settings), 0o600);
+        let value = json(&settings);
+        let deny: Vec<&str> = value["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| rule.as_str().unwrap())
+            .collect();
+        assert!(deny.contains(&"Bash(sudo:*)"), "{role}");
+        assert_eq!(
+            value["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            format!(
+                "{} guard --policy {}/roles/{role}/policy.json",
+                s.guard.display(),
+                s.dir.display()
+            )
+        );
+    }
+    let developer = json(&s.file("roles/developer/claude/settings.json"));
+    assert!(
+        developer["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("Edit(.fogon/contracts/**)"))
+    );
+}
+
+#[test]
+fn deny_list_keeps_the_order_of_the_old_builder() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let dir = s.dir.display();
+    for (id, role) in ROLES.iter().zip(Role::ALL) {
+        let permissions = EmbeddedBrigadePack.role(role).unwrap().permissions;
+        let mut expected: Vec<String> = vec![
+            "Bash(sudo:*)".into(),
+            "Bash(gh pr merge:*)".into(),
+            "Bash(git push --force:*)".into(),
+            format!("Read(/{dir}/claude-oauth-token)"),
+            format!("Read(/{dir}/github-token)"),
+            "Read(~/.multica/**)".into(),
+            "Read(~/.ssh/**)".into(),
+        ];
+        for glob in &permissions.deny_write {
+            expected.push(format!("Edit({glob})"));
+            expected.push(format!("Write({glob})"));
+        }
+        if !permissions.network {
+            expected.push("WebFetch".into());
+            expected.push("WebSearch".into());
+        }
+        let settings = json(&s.file(&format!("roles/{id}/claude/settings.json")));
+        let deny: Vec<String> = settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| rule.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(deny, expected, "{id}");
+        let policy = json(&s.file(&format!("roles/{id}/policy.json")));
+        assert_eq!(policy["role"], *id);
+        assert_eq!(policy["network"], permissions.network);
+        assert_eq!(policy["deny_write"], Value::from(permissions.deny_write));
+    }
+}
+
+#[test]
+fn policy_commands_are_the_header_followed_by_the_stack_commands() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let developer = EmbeddedBrigadePack
+        .role(Role::Developer)
+        .unwrap()
+        .permissions;
+    let mut expected = developer.commands.clone();
+    expected.extend(["node".to_owned(), "npm".to_owned()]);
+    assert_eq!(
+        json(&s.file("roles/developer/policy.json"))["commands"],
+        Value::from(expected)
+    );
+}
+
+#[test]
+fn installing_twice_gives_identical_files() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let first: Vec<_> = ROLES
+        .iter()
+        .map(|role| fs::read(s.file(&format!("roles/{role}/claude/settings.json"))).unwrap())
+        .collect();
+    let manifest = fs::read(s.file("permissions.json")).unwrap();
+    install(&s.options()).unwrap();
+    for (role, before) in ROLES.iter().zip(first) {
+        let after = fs::read(s.file(&format!("roles/{role}/claude/settings.json"))).unwrap();
+        assert_eq!(before, after);
+    }
+    assert_eq!(manifest, fs::read(s.file("permissions.json")).unwrap());
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
+#[test]
+fn install_refuses_unsuitable_paths_and_writes_nothing() {
+    let Some(s) = setup() else { return };
+    let with = |dir: &str, guard: &Path| InstallOptions {
+        dir: PathBuf::from(dir),
+        guard: guard.to_path_buf(),
+        ..s.options()
+    };
+    let spaced = s.root.join("a b");
+    let cases = [
+        ("relative dir", with("relative/dir", &s.guard), "absolute"),
+        (
+            "relative guard",
+            InstallOptions {
+                guard: PathBuf::from("bin/ls"),
+                ..s.options()
+            },
+            "absolute",
+        ),
+        (
+            "dir with a space",
+            with(spaced.to_str().unwrap(), &s.guard),
+            "need quoting",
+        ),
+        (
+            "dir with a quote",
+            with("/tmp/x'y", &s.guard),
+            "need quoting",
+        ),
+        ("dotdot", with("/tmp/x/../y", &s.guard), "not normalized"),
+        (
+            "guard with a semicolon",
+            InstallOptions {
+                guard: PathBuf::from("/bin/ls;id"),
+                ..s.options()
+            },
+            "need quoting",
+        ),
+        (
+            "guard owned by the installing user",
+            InstallOptions {
+                guard: std::env::current_exe().unwrap().canonicalize().unwrap(),
+                ..s.options()
+            },
+            "unsafe guard",
+        ),
+    ];
+    for (name, options, reason) in cases {
+        let error = install(&options).unwrap_err();
+        assert!(error.contains(reason), "{name}: {error}");
+        assert!(!s.dir.exists(), "{name} left {}", s.dir.display());
+        assert!(!spaced.exists(), "{name}");
+    }
+}
+
+#[test]
+fn install_refuses_a_symlink_in_the_write_path() {
+    let Some(s) = setup() else { return };
+    let elsewhere = s.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::create_dir_all(&s.dir).unwrap();
+    symlink(&elsewhere, s.file("roles")).unwrap();
+    let error = install(&s.options()).unwrap_err();
+    assert!(
+        error.contains("refusing to write through a symlink"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    assert!(!s.file("permissions.json").exists());
+
+    fs::remove_file(s.file("roles")).unwrap();
+    fs::remove_dir(&s.dir).unwrap();
+    symlink(&elsewhere, &s.dir).unwrap();
+    let error = install(&s.options()).unwrap_err();
+    assert!(
+        error.contains("refusing to write through a symlink"),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[test]
+fn install_refuses_a_file_where_the_directory_goes() {
+    let Some(s) = setup() else { return };
+    fs::write(&s.dir, "x").unwrap();
+    assert!(
+        install(&s.options())
+            .unwrap_err()
+            .contains("must be a directory")
+    );
+    assert_eq!(fs::read_to_string(&s.dir).unwrap(), "x");
+}
+
+#[test]
+fn install_tightens_a_token_and_keeps_other_files() {
+    let Some(s) = setup() else { return };
+    fs::create_dir_all(s.file("roles/developer/claude")).unwrap();
+    let token = s.file("claude-oauth-token");
+    fs::write(&token, "secret").unwrap();
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
+    let session = s.file("roles/developer/claude/session.json");
+    fs::write(&session, "{}").unwrap();
+    fs::set_permissions(&session, fs::Permissions::from_mode(0o664)).unwrap();
+    fs::set_permissions(&s.dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    install(&s.options()).unwrap();
+
+    assert_eq!(fs::read_to_string(&token).unwrap(), "secret");
+    assert_eq!(mode(&token), 0o600);
+    assert_eq!(fs::read_to_string(&session).unwrap(), "{}");
+    assert_eq!(mode(&session), 0o600);
+    assert_eq!(mode(&s.dir), 0o700);
+}
+
+#[test]
+fn check_reports_each_kind_of_drift() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    assert_eq!(s.check(), Vec::<String>::new());
+
+    let policy = s.file("roles/ciso/policy.json");
+    let original = fs::read(&policy).unwrap();
+    fs::write(&policy, "{}").unwrap();
+    assert_eq!(s.check(), [format!("differs {}", policy.display())]);
+    fs::write(&policy, original).unwrap();
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let settings = s.file("roles/architect/claude/settings.json");
+    let saved = fs::read(&settings).unwrap();
+    fs::remove_file(&settings).unwrap();
+    assert_eq!(s.check(), [format!("missing {}", settings.display())]);
+    fs::write(&settings, saved).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        s.check(),
+        [format!("mode {}: 0644, expected 0600", policy.display())]
+    );
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let claude = s.file("roles/devops/claude");
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        s.check(),
+        [format!("mode {}: 0755, expected 0700", claude.display())]
+    );
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
+#[test]
+fn check_reports_a_manifest_that_is_missing_or_of_another_format() {
+    let Some(s) = setup() else { return };
+    assert_eq!(
+        s.check(),
+        [format!(
+            "manifest: missing {}",
+            s.file("permissions.json").display()
+        )]
+    );
+    install(&s.options()).unwrap();
+    let manifest = s.file("permissions.json");
+    let original = fs::read_to_string(&manifest).unwrap();
+
+    fs::write(
+        &manifest,
+        original.replace("\"format\": 1", "\"format\": 2"),
+    )
+    .unwrap();
+    assert_eq!(s.check(), ["manifest: unknown format 2"]);
+    fs::write(&manifest, "not json").unwrap();
+    assert_eq!(
+        s.check(),
+        [format!("manifest: unreadable {}", manifest.display())]
+    );
+    fs::remove_file(&manifest).unwrap();
+    assert_eq!(s.check().len(), 1);
+    assert!(s.check()[0].starts_with("manifest: missing"));
+}
+
+#[test]
+fn check_reports_a_changed_role_list_and_an_unsafe_guard() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let manifest = s.file("permissions.json");
+    let original = fs::read_to_string(&manifest).unwrap();
+
+    fs::write(&manifest, original.replace("\"ciso\"", "\"extra\"")).unwrap();
+    let problems = s.check();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].starts_with("roles: installed "), "{problems:?}");
+    assert!(problems[0].ends_with("expected chief-of-staff,architect,developer,devops,ciso"));
+
+    // A recorded guard that the installing user owns is unsafe (the test binary itself).
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let own_manifest = original.replace(s.guard.to_str().unwrap(), own.to_str().unwrap());
+    fs::write(&manifest, own_manifest).unwrap();
+    let problems = s.check();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.starts_with("unsafe guard ") && p.contains("owned by")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn the_group_writable_flag_is_recorded_and_honored_by_check() {
+    let Some(s) = setup() else { return };
+    let options = InstallOptions {
+        allow_group_writable_guard: true,
+        ..s.options()
+    };
+    install(&options).unwrap();
+    let manifest = json(&s.file("permissions.json"));
+    assert_eq!(manifest["allow_group_writable_guard"], true);
+    assert_eq!(
+        manifest["stack_commands"],
+        serde_json::json!(["node", "npm"])
+    );
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
+#[test]
+fn the_crate_spawns_no_process() {
+    fn scan(dir: &Path, hits: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, hits);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                for needle in ["std::process", "Command::new", "use std::process"] {
+                    if text.contains(needle) {
+                        hits.push(format!("{}: {needle}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    scan(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
+    assert!(hits.is_empty(), "{hits:?}");
+}
