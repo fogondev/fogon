@@ -62,14 +62,46 @@ NETWORK_TOOLS = {"WebFetch", "WebSearch"}
 
 # Variables that change which program runs or what it loads: setting them redirects an allowed command.
 HIJACK_VARIABLE = re.compile(
-    r"^(?:PATH|MULTICA_CLI_PATH|BASH_ENV|ENV|ZDOTDIR|IFS|PAGER|EDITOR|VISUAL|SHELL|"
+    r"^(?!GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)=)"  # commit identity is harmless
+    r"(?:PATH|MULTICA_CLI_PATH|HOME|XDG_[A-Z_]*|BASH_ENV|ENV|ZDOTDIR|IFS|PAGER|EDITOR|VISUAL|SHELL|"
     r"GIT_[A-Z_]*|GH_[A-Z_]*|DYLD_[A-Z_]*|LD_[A-Z_]*|NODE_OPTIONS|PYTHONPATH|PYTHONSTARTUP|RUSTC_WRAPPER|"
     r"CARGO_[A-Z_]*_RUNNER|[A-Z_]*_PAGER)=",
     re.IGNORECASE,  # zsh ties `path` to `PATH`
 )
 
-# A lone `&` (run in background) also starts a new command; `2>&1` and `&>` are redirections.
-SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||\n|(?<![<>&])&(?![>&])")
+def split_segments(command):
+    """Splits a command line into simple commands at `||`, `&&`, `;`, `|`, newlines and a lone `&`
+    (run in background), but never inside quotes: `-m "A & B"` is one word. `2>&1` and `&>` are
+    redirections, not separators."""
+    segments, current, quote, i = [], [], None, 0
+    while i < len(command):
+        char = command[i]
+        if quote:
+            current.append(char)
+            if char == "\\" and quote == '"' and i + 1 < len(command):
+                current.append(command[i + 1])
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char == "\\" and i + 1 < len(command):
+            current.extend(command[i:i + 2])
+            i += 1
+        elif char in "'\"":
+            quote = char
+            current.append(char)
+        elif command.startswith(("||", "&&"), i):
+            segments.append("".join(current))
+            current = []
+            i += 1
+        elif char in ";|\n" or (char == "&" and command[i - 1:i] not in ("<", ">", "&")
+                                 and command[i + 1:i + 2] not in (">", "&")):
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    segments.append("".join(current))
+    return segments
 REDIRECT = re.compile(r"(?:\d?>>?|&>)\s*([^\s;&|]+)")
 
 
@@ -140,7 +172,7 @@ def check_bash(command, policy, root):
         if target != "/dev/null" and not target.startswith("&"):
             check_write(target, policy, root)
     allowed = SAFE_COMMANDS | set(policy.get("commands", []))
-    for segment in SEGMENT_SPLIT.split(normalized):
+    for segment in split_segments(normalized):
         segment = REDIRECT.sub(" ", segment).strip()
         if not segment:
             continue
