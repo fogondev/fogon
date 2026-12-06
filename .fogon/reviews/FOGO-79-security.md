@@ -95,3 +95,47 @@ The Chief of Staff should file:
 - F4: workflow moves and rejection counters;
 - F5: pinning `repo checkout`;
 - write-through-argument options.
+
+---
+
+# Round 2 (head `a2a23dc`, code `f144882`)
+
+Result: **no blocking code finding. On hold for criterion 11**, which only the human can run. A question went to the
+Chief of Staff.
+
+## Scanners (CI, head `a2a23dc`)
+
+| Scanner | Run | Outcome |
+| --- | --- | --- |
+| gitleaks | 47688391645 (job 146205068164) | pass |
+| semgrep `p/default` | 47688391645 (job 146205068183) | pass |
+| trivy | 47688391645 (job 146205067992) | pass |
+
+DevOps reported that the quality workflow passed on `f144882`. On `a2a23dc`, which only adds a review document, it was
+still running when I checked.
+
+## B1: fixed
+
+`names_option` blocks a long option whose name is a prefix of a dangerous option, or extends one (`--upload-pa=`,
+`--exe`, `--templ=`, `--compress-prog=`, `--pr=`). It applies to both T1 (git) and H1 (`rg`, `sort`). It is broader
+than strictly needed, for example the bare `--e`. That is acceptable fail-closed behavior. The tests include the
+abbreviated forms from round 1, plus `git push --rece=` and `git --exec-pa=`.
+
+## B2: fixed
+
+`check_multica` refuses `link` or `unlink` anywhere after `issue pull-requests`, so it also catches them after flags
+(Cobra finds subcommands after it strips flags). I checked CLI 0.11.1:
+- `link` and `unlink` have no aliases;
+- prefix matching is off (`issue pull-requests lin --help` prints the parent's help).
+
+The catalog's doc comment records CLI 0.11.1 and this exception. Tests: both word orders, for every role.
+
+## Open: criterion 11 (F6, N2)
+
+The design approval and the spec (criterion 11) make the real check of the installed guard a condition of this
+approval. It is not yet in the PR. The check needs:
+- the new binary installed on the agents' machine;
+- `fogon permissions install`, run by the human;
+- the `gh config list`, `gh alias list` and `gh extension list` pre-check.
+
+The Developer cannot do this, and neither can DevOps.
