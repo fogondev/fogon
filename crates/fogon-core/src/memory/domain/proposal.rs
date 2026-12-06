@@ -2,7 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::hidden::code_point_label;
-use super::{Entry, MemoryRef, RoleId, first_hidden, slug};
+use super::{Entry, MemoryRef, RoleId, first_hidden, is_hidden, slug};
 
 /// Longest title, in characters.
 pub const MAX_TITLE_CHARS: usize = 120;
@@ -310,6 +310,24 @@ impl Proposal {
         }
     }
 
+    /// Everything approval checks on a stored proposal: [`Proposal::validate`] again, an agent
+    /// name that can be written in a `Source:` line, and [`Proposal::check_against`]. A file
+    /// edited after propose cannot carry what propose would have refused (CISO N4).
+    ///
+    /// # Errors
+    /// [`InvalidProposal`] naming the first rule broken.
+    pub fn check_for_approval(&self, entries: &[(String, Entry)]) -> Result<(), InvalidProposal> {
+        self.validate()?;
+        let agent = &self.agent;
+        if agent.is_empty()
+            || agent.contains(',')
+            || agent.chars().any(|c| c.is_control() || is_hidden(c))
+        {
+            return invalid("agent must be a name without commas, control or hidden characters");
+        }
+        self.check_against(entries)
+    }
+
     /// The rules that need the role's current entries (the target exists, the title does not
     /// collide), checked again by approval.
     ///
@@ -525,6 +543,7 @@ fn parse_target(role: &RoleId, text: &str) -> Result<MemoryRef, InvalidProposal>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::domain::parse_memory;
 
     fn role() -> RoleId {
         "architect".parse().unwrap()
@@ -558,6 +577,51 @@ mod tests {
 
     fn error(d: ProposalDraft) -> String {
         build(d).unwrap_err().0
+    }
+
+    #[test]
+    fn approval_checks_a_stored_proposal_as_propose_does() {
+        let entries = parse_memory("## Keep it\nx\n").entries;
+        let ok = build(draft(ChangeKind::Add)).unwrap();
+        assert!(ok.check_for_approval(&entries).is_ok());
+
+        let mut edited = ok.clone();
+        edited.change = Change::Add {
+            title: "Fine title".into(),
+            body: "a\u{E0041}b".into(),
+        };
+        assert!(
+            edited
+                .check_for_approval(&entries)
+                .unwrap_err()
+                .0
+                .contains("U+E0041")
+        );
+
+        let mut agent = ok.clone();
+        agent.agent = "a, b".into();
+        assert!(
+            agent
+                .check_for_approval(&entries)
+                .unwrap_err()
+                .0
+                .contains("agent")
+        );
+        agent.agent = "ok\u{202E}".into();
+        assert!(agent.check_for_approval(&entries).is_err());
+
+        let mut taken = ok;
+        taken.change = Change::Add {
+            title: "Keep it".into(),
+            body: "y".into(),
+        };
+        assert!(
+            taken
+                .check_for_approval(&entries)
+                .unwrap_err()
+                .0
+                .contains("already exists")
+        );
     }
 
     #[test]

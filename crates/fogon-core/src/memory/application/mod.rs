@@ -4,6 +4,6 @@ mod port;
 mod propose;
 mod recall;
 
-pub use port::{MemoryError, MemoryPort, Recall};
+pub use port::{Decided, Inbox, MemoryError, MemoryPort, Preview, Recall, Unreadable};
 pub use propose::{pending_proposals, propose_memory};
 pub use recall::recall_memory;

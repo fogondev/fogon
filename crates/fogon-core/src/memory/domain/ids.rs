@@ -63,6 +63,32 @@ pub enum MemoryRef {
     },
 }
 
+impl MemoryRef {
+    /// Parse `role:<role>#<slug>` (the only refs a human can forget).
+    ///
+    /// # Errors
+    /// [`InvalidRoleRef`] for anything else, including project refs.
+    pub fn parse_role(text: &str) -> Result<Self, InvalidRoleRef> {
+        let (role, key) = text
+            .strip_prefix("role:")
+            .and_then(|rest| rest.split_once('#'))
+            .ok_or(InvalidRoleRef)?;
+        let role: RoleId = role.parse().map_err(|_| InvalidRoleRef)?;
+        if key.is_empty() || super::slug(key) != key {
+            return Err(InvalidRoleRef);
+        }
+        Ok(Self::Role {
+            role,
+            slug: key.to_owned(),
+        })
+    }
+}
+
+/// A string that is not `role:<role>#<slug>`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not a role entry ref (role:<role>#<slug>)")]
+pub struct InvalidRoleRef;
+
 impl fmt::Display for MemoryRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -107,5 +133,21 @@ mod tests {
             slug: Some("x".into()),
         };
         assert_eq!(section.to_string(), "project:.fogon/scope.md#x");
+    }
+
+    #[test]
+    fn only_role_refs_parse_for_a_human_decision() {
+        let parsed = MemoryRef::parse_role("role:architect#keep-it").unwrap();
+        assert_eq!(parsed.to_string(), "role:architect#keep-it");
+        for bad in [
+            "",
+            "project:.fogon/scope.md",
+            "role:architect",
+            "role:../x#a",
+            "role:architect#",
+            "role:architect#Not A Slug",
+        ] {
+            assert!(MemoryRef::parse_role(bad).is_err(), "{bad}");
+        }
     }
 }

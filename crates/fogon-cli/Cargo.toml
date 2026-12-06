@@ -20,6 +20,7 @@ fogon-core = { path = "../fogon-core" }
 fogon-evals = { path = "../fogon-evals" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
+fogon-markdown-memory = { path = "../fogon-markdown-memory" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }

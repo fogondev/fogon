@@ -25,7 +25,8 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::memory::domain::{Proposal, ProposalSummary};
+    use crate::memory::application::{Decided, Inbox, Preview};
+    use crate::memory::domain::{MemoryRef, Proposal, ProposalId, ProposalSummary, Reason};
 
     #[derive(Default)]
     struct Fake(Mutex<Vec<(RoleId, RecallQuery)>>);
@@ -43,6 +44,26 @@ mod tests {
 
         async fn proposals(&self, _: Option<&RoleId>) -> Result<Vec<Proposal>, MemoryError> {
             Ok(Vec::new())
+        }
+
+        async fn inbox(&self, _: Option<&RoleId>) -> Result<Inbox, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn preview(&self, _: &ProposalId) -> Result<Preview, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn approve(&self, _: &ProposalId) -> Result<Decided, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn reject(&self, _: &ProposalId, _: &Reason) -> Result<Decided, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
+        }
+
+        async fn forget(&self, _: &MemoryRef, _: &Reason) -> Result<Decided, MemoryError> {
+            Err(MemoryError::Backend("not used".into()))
         }
     }
 

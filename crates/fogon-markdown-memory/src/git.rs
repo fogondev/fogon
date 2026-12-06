@@ -98,11 +98,12 @@ fn lock(root: &Path, wait: Duration) -> Result<File, MemoryError> {
 ///
 /// `plan` runs with the lock held, so what it reads is what the commit builds on. A path with
 /// uncommitted changes refuses the write. If the commit fails the files are put back as they were.
+/// Returns what `plan` returned and the short id of the commit.
 pub(crate) fn commit<T>(
     root: &Path,
     wait: Duration,
     plan: impl FnOnce() -> Result<(Plan, T), MemoryError>,
-) -> Result<T, MemoryError> {
+) -> Result<(T, String), MemoryError> {
     let _lock = lock(root, wait)?;
     let (plan, value) = plan()?;
     let paths: Vec<&str> = plan.changes.iter().map(|c| c.path.as_str()).collect();
@@ -128,11 +129,14 @@ pub(crate) fn commit<T>(
         commit.extend(&paths);
         git(root, &commit)
     });
-    if let Err(e) = written {
-        restore(root, &paths, &before);
-        return Err(e);
+    let sha = written.and_then(|_| git(root, &["rev-parse", "--short", "HEAD"]));
+    match sha {
+        Ok(sha) => Ok((value, sha.trim().to_owned())),
+        Err(e) => {
+            restore(root, &paths, &before);
+            Err(e)
+        }
     }
-    Ok(value)
 }
 
 fn apply(root: &Path, changes: &[FileChange]) -> Result<(), MemoryError> {

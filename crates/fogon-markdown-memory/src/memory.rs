@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::memory::application::{MemoryError, MemoryPort, Recall};
+use fogon_core::memory::application::{Decided, Inbox, MemoryError, MemoryPort, Preview, Recall};
 use fogon_core::memory::domain::{
-    Hit, MemoryRef, MemoryScope, Proposal, ProposalSummary, RecallQuery, RoleId, parse_memory,
+    Hit, MemoryRef, MemoryScope, Proposal, ProposalId, ProposalSummary, Reason, RecallQuery,
+    RoleId, parse_memory,
 };
+use fogon_core::shared::domain::format_rfc3339;
 use tokio::sync::Mutex;
 
 use crate::index::{Index, Item, words};
@@ -244,21 +246,102 @@ impl MemoryPort for MarkdownMemory {
 
     async fn propose(&self, proposal: Proposal) -> Result<ProposalSummary, MemoryError> {
         let (root, wait, limit) = (self.root.clone(), self.lock_wait, self.pending_limit);
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             git::commit(&root, wait, || {
                 proposals::plan_propose(&root, &proposal, limit)
             })
+            .map(|(summary, _)| summary)
         })
         .await
-        .map_err(|e| MemoryError::Backend(format!("write task failed: {e}")))?
+    }
+
+    async fn inbox(&self, role: Option<&RoleId>) -> Result<Inbox, MemoryError> {
+        let (root, role) = (self.root.clone(), role.cloned());
+        blocking(move || proposals::inbox(&root, role.as_ref())).await
+    }
+
+    async fn preview(&self, id: &ProposalId) -> Result<Preview, MemoryError> {
+        let (root, id) = (self.root.clone(), id.clone());
+        blocking(move || {
+            let e = proposals::evaluate(&root, &id, &today()?)?;
+            Ok(Preview {
+                proposal: e.proposal,
+                path: e.path,
+                before: e.before,
+                after: e.after,
+            })
+        })
+        .await
+    }
+
+    async fn approve(&self, id: &ProposalId) -> Result<Decided, MemoryError> {
+        let (root, wait, id) = (self.root.clone(), self.lock_wait, id.clone());
+        blocking(move || {
+            let today = today()?;
+            decided(git::commit(&root, wait, || {
+                proposals::plan_approve(&root, &id, &today)
+            }))
+        })
+        .await
+    }
+
+    async fn reject(&self, id: &ProposalId, reason: &Reason) -> Result<Decided, MemoryError> {
+        let (root, wait) = (self.root.clone(), self.lock_wait);
+        let (id, reason) = (id.clone(), reason.clone());
+        blocking(move || {
+            decided(git::commit(&root, wait, || {
+                proposals::plan_reject(&root, &id, &reason)
+            }))
+        })
+        .await
+    }
+
+    async fn forget(&self, target: &MemoryRef, reason: &Reason) -> Result<Decided, MemoryError> {
+        let (root, wait) = (self.root.clone(), self.lock_wait);
+        let (target, reason) = (target.clone(), reason.clone());
+        blocking(move || {
+            decided(git::commit(&root, wait, || {
+                proposals::plan_forget(&root, &target, &reason)
+            }))
+        })
+        .await
     }
 
     async fn proposals(&self, role: Option<&RoleId>) -> Result<Vec<Proposal>, MemoryError> {
         let (root, role) = (self.root.clone(), role.cloned());
-        tokio::task::spawn_blocking(move || proposals::list(&root, role.as_ref()))
-            .await
-            .map_err(|e| MemoryError::Backend(format!("read task failed: {e}")))?
+        blocking(move || proposals::list(&root, role.as_ref())).await
     }
+}
+
+/// Run blocking file and git work off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, MemoryError> + Send + 'static,
+) -> Result<T, MemoryError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| MemoryError::Backend(format!("task failed: {e}")))?
+}
+
+/// Today's date (UTC), `YYYY-MM-DD`, for the `Source:` line of an approved entry.
+fn today() -> Result<String, MemoryError> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .and_then(format_rfc3339)
+        .ok_or_else(|| MemoryError::Backend("the clock is not readable".into()))?;
+    Ok(millis.chars().take(10).collect())
+}
+
+fn decided(
+    committed: Result<(proposals::Decision, String), MemoryError>,
+) -> Result<Decided, MemoryError> {
+    committed.map(|(d, commit)| Decided {
+        role: d.role,
+        kind: d.kind,
+        label: d.label,
+        commit,
+    })
 }
 
 #[cfg(test)]

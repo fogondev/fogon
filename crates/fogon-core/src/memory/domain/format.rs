@@ -69,7 +69,7 @@ pub fn parse_memory(text: &str) -> ParsedMemory {
 }
 
 /// Whether the next line starts inside an HTML comment, given this line.
-fn comment_state(line: &str, was_open: bool) -> bool {
+pub(super) fn comment_state(line: &str, was_open: bool) -> bool {
     let mut open = was_open;
     let mut rest = line;
     loop {
