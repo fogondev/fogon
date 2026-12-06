@@ -3,6 +3,9 @@
 //! The macOS Keychain and the Linux Secret Service are reached through `keyring-core`; on any
 //! other target the store reports `Unavailable`. Library errors can carry the bytes of the
 //! secret, so they are mapped to the three fixed kinds of `CredentialError` and never displayed.
+//!
+//! Logging: if a `log` or `tracing` subscriber is ever installed in a Fogón binary, it must filter
+//! out the `keyring*` targets, because library messages can carry entry data.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -74,16 +77,29 @@ fn map_error(error: keyring_core::Error) -> CredentialError {
             CredentialError::Unavailable
         }
         // macOS: -128 `errSecUserCanceled` and -25293 `errSecAuthFailed` are the user's "Deny".
-        keyring_core::Error::PlatformFailure(source) if refused(&source.to_string()) => {
+        // The `Display` of the platform error prints its message, not its code; `Debug` has both.
+        keyring_core::Error::PlatformFailure(source) if refused(&format!("{source:?}")) => {
             CredentialError::Denied
         }
         _ => CredentialError::Failed,
     }
 }
 
-/// Whether a platform error text is the user refusing access. Looked at, never shown.
-fn refused(text: &str) -> bool {
-    text.contains("-128") || text.contains("-25293")
+/// Whether the `Debug` text of a platform error carries the status code of the user refusing
+/// access. Looked at, never shown.
+///
+/// Only the first `Error { code: <n>` counts, so text of the OS message after it is never read.
+fn refused(debug: &str) -> bool {
+    const PREFIX: &str = "Error { code: ";
+    let Some(start) = debug.find(PREFIX).map(|at| at + PREFIX.len()) else {
+        return false;
+    };
+    let rest = &debug[start..];
+    let end = rest
+        .char_indices()
+        .find(|&(at, c)| !(c.is_ascii_digit() || (at == 0 && c == '-')))
+        .map_or(rest.len(), |(at, _)| at);
+    matches!(rest[..end].parse::<i32>(), Ok(-128 | -25293))
 }
 
 #[cfg(target_os = "macos")]
@@ -152,8 +168,47 @@ mod tests {
 
     #[test]
     fn the_users_refusal_is_denied() {
-        for text in ["OSStatus -128", "OSStatus -25293"] {
+        for text in [
+            r#"Error { code: -128, message: "User canceled the operation." }"#,
+            r#"Error { code: -25293, message: "The user name or passphrase you entered is not correct." }"#,
+        ] {
             assert_eq!(map_error(platform_failure(text)), CredentialError::Denied);
+        }
+    }
+
+    #[test]
+    fn only_the_exact_status_codes_are_a_refusal() {
+        for text in [
+            r#"Error { code: -1280, message: "x" }"#,
+            "Error { code: -12800 }",
+            "Error { code: 128 }",
+            "Error { code: -61 }",
+            "Error { code: -, message: \"x\" }",
+            "Error { code: 99999999999999999999 }",
+            // No code at all, or a code only in the message text after the first one.
+            "OSStatus -128",
+            "a message with code: -128 in it",
+            r#"Error { code: -61, message: "Error { code: -128 }" }"#,
+        ] {
+            assert_eq!(
+                map_error(platform_failure(text)),
+                CredentialError::Failed,
+                "{text}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_real_macos_user_cancel_is_denied() {
+        for (code, expected) in [
+            (-128, CredentialError::Denied),
+            (-25293, CredentialError::Denied),
+            (-61, CredentialError::Failed),
+        ] {
+            let source = security_framework::base::Error::from_code(code);
+            let error = keyring_core::Error::PlatformFailure(Box::new(source));
+            assert_eq!(map_error(error), expected, "{code}");
         }
     }
 

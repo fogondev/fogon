@@ -39,7 +39,7 @@ pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
     personality_block, placeholders, render_preamble,
 };
-pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, run_doctor};
+pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, OrchestratorAccess, run_doctor};
 pub use doctor_host::HostTarget;
 pub use init::{
     FactoryFileAction, InitAnswers, MachineChoice, TELEMETRY_QUESTION, default_draft, host_match,
@@ -62,8 +62,8 @@ pub use plan::{
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
 pub use role_policy::{RolePolicy, role_policy};
 pub use runtime_port::{
-    AuthMethod, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus, RoleLogin,
-    RuntimeProvider,
+    AuthMethod, ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus,
+    RoleLogin, RuntimeProvider,
 };
 pub use runtime_resolution::{Known, RuntimeResolution, resolve_runtime};
 pub use state_store::{StateError, StateStore};

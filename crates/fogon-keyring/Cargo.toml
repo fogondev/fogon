@@ -19,5 +19,9 @@ apple-native-keyring-store.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Already in the lock file through the macOS keychain store: only to build a real platform error in a test.
+security-framework = "=3.7.0"
+
 [lints]
 workspace = true

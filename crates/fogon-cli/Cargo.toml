@@ -37,6 +37,10 @@ name = "login"
 required-features = ["test-credential-store"]
 
 [[test]]
+name = "doctor_host"
+required-features = ["test-credential-store"]
+
+[[test]]
 name = "init"
 required-features = ["test-credential-store"]
 

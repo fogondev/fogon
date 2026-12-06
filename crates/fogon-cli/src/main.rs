@@ -127,6 +127,11 @@ enum Command {
     /// or a span back from now (`7d`, `24h`; 1 hour to 3650 days). Only what changed in Multica is
     /// fetched again; `--full` fetches every issue. Exit code 0 when printed, 1 when collection or
     /// the state failed, 2 on a usage error or an invalid `factory.yaml`.
+    ///
+    /// Costs are estimates. Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate;
+    /// Fogón stores token usage per run, not per request, so it cannot tell which requests crossed
+    /// that line and uses the base rate: the estimated cost of Haiku 5.5 runs with prompts over
+    /// 100K tokens is lower than the bill.
     Stats {
         /// Start of the period (default: 7d).
         #[arg(long, value_name = "WHEN", default_value = "7d")]
@@ -314,7 +319,7 @@ fn main() -> ExitCode {
     let mut err = std::io::stderr();
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
     let config = config::locate(cli.config.clone(), home_dir.as_deref());
-    let keychain = store::open();
+    let keychain = store::open(&mut err);
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
             let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });

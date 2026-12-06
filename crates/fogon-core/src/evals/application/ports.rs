@@ -1,6 +1,6 @@
 //! Ports of the evals context.
 
-use crate::evals::domain::{Case, Rubric, RunRecord};
+use crate::evals::domain::{Case, Rubric, RunRecord, ScriptedAgent};
 
 /// The suite directory cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -71,6 +71,12 @@ pub trait SuiteSource {
     /// # Errors
     /// [`SuiteError`] when the directory cannot be read.
     fn scripted(&self) -> Result<Vec<String>, SuiteError>;
+
+    /// The scripted agent of a case.
+    ///
+    /// # Errors
+    /// A one-line reason when it is missing or invalid.
+    fn scripted_agent(&self, id: &str) -> Result<ScriptedAgent, String>;
 
     /// Problems with the files a case refers to: missing, outside the suite, or a symlink that
     /// leaves it.

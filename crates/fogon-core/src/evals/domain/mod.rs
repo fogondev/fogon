@@ -10,15 +10,21 @@ mod grade;
 mod grade_tests;
 mod header;
 mod record;
+mod redact;
 mod rubric;
 #[cfg(test)]
 mod rubric_tests;
+mod script;
 mod text;
 
 pub use compare::{
     CaseComparison, Comparison, CriterionRate, Graded, Side, compare, percent_delta,
 };
+pub use redact::{REDACTED, redact};
 pub use rubric::{AppliesTo, Check, Criterion, Language, Rubric, RubricFailure, evaluate};
+pub use script::{
+    MAX_SLEEP_MS, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, WriteStep, relative_inside,
+};
 pub use text::{is_hidden, printable};
 
 pub use case::{

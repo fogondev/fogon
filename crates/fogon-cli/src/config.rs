@@ -1,11 +1,12 @@
 //! Loading `factory.yaml` and building the Multica adapter, shared by the commands.
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
-    CredentialKey, CredentialStore, Environment, FactorySourceError, LoadFactoryError, TokenOrigin,
-    load_factory, resolve_token,
+    CredentialKey, CredentialStore, Environment, FactorySourceError, LoadFactoryError, TokenError,
+    TokenOrigin, load_factory, resolve_token,
 };
 use fogon_core::factory::domain::{Factory, TokenSource};
 use fogon_core::shared::domain::Secret;
@@ -54,19 +55,121 @@ impl Environment for WithoutToken<'_> {
     }
 }
 
+/// An environment that remembers which variables the file asked for and the process does not have
+/// (unset or blank). Only the loader asks, and only for names of the `MULTICA_*` and `FOGON_*`
+/// namespaces, so a recorded name is safe to print; a value is never kept.
+///
+/// With placeholders, an unset variable is answered with a dummy value so the file still loads:
+/// only for a run that never sends it anywhere.
+pub(crate) struct Recording<'a> {
+    inner: &'a dyn Environment,
+    placeholders: bool,
+    unset: RefCell<Vec<String>>,
+}
+
+impl<'a> Recording<'a> {
+    /// Records and answers like `inner`.
+    pub(crate) fn new(inner: &'a dyn Environment) -> Self {
+        Self {
+            inner,
+            placeholders: false,
+            unset: RefCell::default(),
+        }
+    }
+
+    /// Records, and answers an unset variable with a placeholder.
+    pub(crate) fn with_placeholders(inner: &'a dyn Environment) -> Self {
+        Self {
+            placeholders: true,
+            ..Self::new(inner)
+        }
+    }
+
+    /// The unset variables asked for so far, in the order asked, each once.
+    pub(crate) fn unset(&self) -> Vec<String> {
+        self.unset.borrow().clone()
+    }
+}
+
+impl Environment for Recording<'_> {
+    fn var(&self, name: &str) -> Option<String> {
+        if let Some(value) = self.inner.var(name).filter(|v| !v.trim().is_empty()) {
+            return Some(value);
+        }
+        let mut unset = self.unset.borrow_mut();
+        if !unset.iter().any(|known| known == name) {
+            unset.push(name.to_owned());
+        }
+        self.placeholders.then(|| "not-used".to_owned())
+    }
+}
+
+/// Why the file did not load, as the lines to print (no `error:` prefix).
+pub(crate) enum Failure {
+    /// The file could not be read or parsed.
+    Source(String),
+    /// The file was read and has these problems, as `<field>: <message>`.
+    Issues(Vec<String>),
+}
+
+/// Loads and validates the file, saying nothing.
+pub(crate) fn try_load(config: &Path, env: &dyn Environment) -> Result<Factory, Failure> {
+    load_factory(&YamlFactoryFile::new(config), env).map_err(|error| match error {
+        LoadFactoryError::Source(error) => Failure::Source(describe_source(config, &error)),
+        LoadFactoryError::Invalid(issues) => {
+            Failure::Issues(issues.iter().map(ToString::to_string).collect())
+        }
+    })
+}
+
+fn print_failure(err: &mut dyn Write, config: &Path, failure: &Failure) {
+    match failure {
+        Failure::Source(text) => say(err, &format!("error: {text}")),
+        Failure::Issues(lines) => {
+            let file = config.display();
+            for line in lines {
+                say(err, &format!("error: {file}: {line}"));
+            }
+        }
+    }
+}
+
 /// Loads and validates the file; prints every problem to `err` and returns `None` on failure.
+///
+/// When a variable the file names is not set, it also says how to keep the token in the keychain
+/// instead.
 pub(crate) fn load(err: &mut dyn Write, config: &Path, env: &dyn Environment) -> Option<Factory> {
-    let file = config.display().to_string();
-    match load_factory(&YamlFactoryFile::new(config), env) {
+    let recording = Recording::new(env);
+    match try_load(config, &recording) {
         Ok(factory) => Some(factory),
-        Err(LoadFactoryError::Source(error)) => {
-            say(err, &format!("error: {}", describe_source(config, &error)));
+        Err(failure) => {
+            print_failure(err, config, &failure);
+            if !recording.unset().is_empty() {
+                say(
+                    err,
+                    &format!(
+                        "hint: set those variables, or keep the token in the keychain instead: remove the `token:` line from {},\n  write `url:` and `workspace:` as plain values, and run `fogon login`.",
+                        config.display()
+                    ),
+                );
+            }
             None
         }
-        Err(LoadFactoryError::Invalid(issues)) => {
-            for issue in issues {
-                say(err, &format!("error: {file}: {issue}"));
-            }
+    }
+}
+
+/// Like [`load`] for a run that does not need the orchestrator (`doctor --host`): a variable that
+/// is not set does not fail the load. Returns the factory and the names of the unset variables.
+pub(crate) fn load_for_host(
+    err: &mut dyn Write,
+    config: &Path,
+    env: &dyn Environment,
+) -> Option<(Factory, Vec<String>)> {
+    let recording = Recording::with_placeholders(env);
+    match try_load(config, &recording) {
+        Ok(factory) => Some((factory, recording.unset())),
+        Err(failure) => {
+            print_failure(err, config, &failure);
             None
         }
     }
@@ -88,22 +191,33 @@ fn describe_source(config: &Path, error: &FactorySourceError) -> String {
     }
 }
 
-/// The file's orchestrator URL and workspace when it exists and resolves, without printing
-/// anything and without needing its token.
-pub(crate) fn orchestrator_of(
-    config: &Path,
-    env: &dyn Environment,
-) -> Option<(String, String, TokenSource)> {
+/// What `login` finds in the file: its orchestrator URL and workspace, without needing its token.
+pub(crate) enum OrchestratorFile {
+    /// There is no file.
+    Absent,
+    /// The file loads: URL, workspace and where its token comes from.
+    Loaded(String, String, TokenSource),
+    /// The file exists and does not load: the problems, as lines.
+    Unloadable(Vec<String>),
+}
+
+/// Reads the file's orchestrator section, printing nothing.
+pub(crate) fn orchestrator_of(config: &Path, env: &dyn Environment) -> OrchestratorFile {
     if !config.exists() {
-        return None;
+        return OrchestratorFile::Absent;
     }
-    let factory = load(&mut std::io::sink(), config, &WithoutToken(env))?;
-    let settings = factory.orchestrator();
-    Some((
-        settings.url().to_owned(),
-        settings.workspace().to_owned(),
-        settings.token().clone(),
-    ))
+    match try_load(config, &WithoutToken(env)) {
+        Ok(factory) => {
+            let settings = factory.orchestrator();
+            OrchestratorFile::Loaded(
+                settings.url().to_owned(),
+                settings.workspace().to_owned(),
+                settings.token().clone(),
+            )
+        }
+        Err(Failure::Source(text)) => OrchestratorFile::Unloadable(vec![text]),
+        Err(Failure::Issues(lines)) => OrchestratorFile::Unloadable(lines),
+    }
 }
 
 /// The adapter for the file's orchestrator and where its token came from.
@@ -125,6 +239,40 @@ pub(crate) fn connect(
     factory: &Factory,
     store: Option<&dyn CredentialStore>,
 ) -> Option<Connection> {
+    match attempt(err, config, factory, store, false) {
+        Attempt::Connected(connection) => Some(*connection),
+        Attempt::Skip(_) | Attempt::Failed => None,
+    }
+}
+
+/// How an attempt to connect ended.
+pub(crate) enum Attempt {
+    /// The adapter is ready.
+    Connected(Box<Connection>),
+    /// No token could be had and the caller does not need one; why.
+    Skip(String),
+    /// A problem was printed.
+    Failed,
+}
+
+/// [`connect`] for a run that can do without the orchestrator (`doctor --host`): when the keychain
+/// has no token or cannot be read, that is a skip with the reason, not an error.
+pub(crate) fn connect_or_skip(
+    err: &mut dyn Write,
+    config: &Path,
+    factory: &Factory,
+    store: &dyn CredentialStore,
+) -> Attempt {
+    attempt(err, config, factory, Some(store), true)
+}
+
+fn attempt(
+    err: &mut dyn Write,
+    config: &Path,
+    factory: &Factory,
+    store: Option<&dyn CredentialStore>,
+    skippable: bool,
+) -> Attempt {
     let settings = factory.orchestrator();
     let file = config.display();
     let base_url = match normalize_base_url(settings.url()) {
@@ -132,7 +280,7 @@ pub(crate) fn connect(
         Err(problem) => {
             let message = describe(&ConfigError::InvalidUrl(problem));
             say(err, &format!("error: {file}: {message}"));
-            return None;
+            return Attempt::Failed;
         }
     };
     let (secret, origin) = match (store, settings.token()) {
@@ -140,9 +288,17 @@ pub(crate) fn connect(
             let key = CredentialKey::orchestrator(&base_url);
             match resolve_token(source, &key, &destination_of(&base_url), store) {
                 Ok(resolved) => (resolved.secret, Some(resolved.origin)),
+                Err(error) if skippable => {
+                    return Attempt::Skip(match error {
+                        TokenError::Missing { host } => {
+                            format!("no Multica token for {host} for this user")
+                        }
+                        unreadable @ TokenError::Unreadable { .. } => unreadable.to_string(),
+                    });
+                }
                 Err(error) => {
                     say(err, &format!("error: {error}"));
-                    return None;
+                    return Attempt::Failed;
                 }
             }
         }
@@ -150,13 +306,13 @@ pub(crate) fn connect(
         (None, TokenSource::CredentialStore) => (Secret::new("not-used"), None),
     };
     match MulticaOrchestrator::new(&base_url, secret.expose(), settings.workspace()) {
-        Ok(orchestrator) => Some(Connection {
+        Ok(orchestrator) => Attempt::Connected(Box::new(Connection {
             orchestrator,
             origin,
-        }),
+        })),
         Err(error) => {
             say(err, &format!("error: {file}: {}", describe(&error)));
-            None
+            Attempt::Failed
         }
     }
 }
