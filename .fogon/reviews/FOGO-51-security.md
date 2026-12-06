@@ -53,3 +53,30 @@ Both non-blocking.
 
 - The CI `test` and `coverage` jobs of run `47663836735` were still pending when this review was read; they are not
   part of this gate. DevOps reported them green on `f55c935`, and `e989c25` only adds the integration review file.
+
+## Re-review 2: head `0d3f771` (machine resolution, merge of `develop`)
+
+The human blocked the merge because interactive `init` never resolved `machine`. The new step "4. Machine" lists the
+workspace's runtimes with the stored token and picks this host's runtime, asks, or fails naming `--machine`.
+`develop` was also merged in. The `login.rs` changes it brings (`announce`, the `from_file` warning) are FOGO-53's and
+passed that issue's security review.
+
+**Result: approved.** Zero blocking findings; S1 and S2 stand (deferred to FOGO-53 by the human); two new
+non-blocking.
+
+Scanners: `security` run `47669144394` on `0d3f771`, conclusion `success`: gitleaks job 146143934279 pass, semgrep
+job 146143934014 pass, trivy job 146143934207 pass. No new dependency (`Cargo.lock` unchanged against `develop`).
+
+| Check | Verdict |
+| --- | --- |
+| The token for the runtime listing is read with the key of the same normalized URL it is sent to (T4) | ok |
+| `--no-input` without a match fails with exit 2 before anything is written; the token is not printed in any error | ok |
+| The machine name (server text) reaches `factory.yaml` only through `render_factory` (quoted, escaped) and is re-validated by `load_factory` (T5) | ok |
+| `hostname` is a new child process; it receives no secret or argument, and its output is only compared | ok (see S4) |
+
+- **S3 (hygiene):** `crates/fogon-cli/src/init.rs` `machine_step` prints the runtime name and machine as Multica returns
+  them. A compromised or hostile server could put terminal escape sequences there. Expected: drop control characters
+  from server text before printing it (one helper, reused by `doctor`).
+- **S4 (hygiene):** `system_host` runs `hostname` through `PATH`. Only a same-user attacker can plant it, and the result
+  only picks a default, so the impact is low. `libc::gethostname` (already in the tree, through other crates) or
+  `/bin/hostname` would remove the lookup; any new direct dependency needs the human (D39).
