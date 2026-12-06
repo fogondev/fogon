@@ -162,3 +162,26 @@ spec's Security section claims that what is not modeled is refused. Each fix is 
 - `cat >> .fogon/reviews/FOGO-33-design.md <<'EOF' ... EOF` → `command not allowed for this role: EOF`. The current
   guard checks here-document body lines as commands. It is legitimate, and it was not even a here-document with
   content. Under this spec it becomes `here-document` (follow-up 1). I worked around it with the Edit tool.
+
+---
+
+# Round 3 (spec `6f4450d`)
+
+Result: **approved**. No blocking findings.
+
+| Finding | Status |
+| --- | --- |
+| F3 function definitions, subshells, glob qualifiers | **Closed** by S30: unquoted, unescaped `(` and `)` → `parenthesis outside quotes`. Reproduced on zsh 5.9 (`ls () pwd; ls`). AC 9 covers both `git ()` forms, subshells and both qualifier forms. |
+| F4 brace expansion | **Closed** by S31: unquoted `{` → `brace expansion`, except `${` and `@{...}` with no `,` or `..` up to the first `}`. I checked the edge cases. `@{a{b,c}}` and `@{1..3}` are refused because their content has `,` or `..`. `@{a}{b,c}` is refused because the second `{` is not after `@`. A `{` inside `${...}` is already refused by rule 4. A lone `}` cannot close a group, because every unquoted `{` that would open one is refused. |
+| N5 wildcard injection | Recorded as Known gap 4 (follow-up). **Still open on `develop`**: `git * x` with agent-created file names rebuilds `git -c`. The Chief of Staff must file it, and it should be prioritized with follow-up 2. |
+| N6 | Recorded in Known gap 3. |
+
+For the security review, I will check in the diff that:
+
+- the scanner is one linear pass with an explicit quote state and an expansion state, and every unmodeled byte
+  fails closed (no default-allow branch);
+- S30 and S31 are checked outside quotes only, and `\(` / `\{` are consumed by the escape rule first;
+- the assignment allowlist is case-sensitive and exact (no prefix match), and `+=` and subscripts are refused;
+- every AC case is a test through the binary, the parity tests carry the two known reason differences with a
+  comment, and the 1 MiB linear-time test still passes;
+- no new dependency (`Cargo.lock`), and `semgrep`, `gitleaks` and `trivy` are clean.
