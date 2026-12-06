@@ -1,6 +1,7 @@
 # FOGO-79: Guard: allow-list `multica` subcommands per role (block `multica agent update`)
 
-Status: ready for design review
+Status: ready for design review (second round: addresses `.fogon/reviews/FOGO-79-design.md`, F1 to F6; see
+"Changes after the first design review" at the end)
 Issue: FOGO-79. High priority: until it lands, the memory server configuration is only as safe as the agents'
 restraint.
 Depends on: `.fogon/specs/FOGO-26.md` (the Rust guard and `policy.json`), `.fogon/specs/FOGO-33.md`,
@@ -34,8 +35,13 @@ memory server at its own binary (and claim another role's memory), or turn off a
 3. **Override flags** `--server-url`, `--profile` and `--workspace-id` are refused for every role, anywhere in a
    `multica` command.
 4. **Bypass forms** are closed or proven closed by tests: quoted, chained, piped, `env`-prefixed, assignment-prefixed,
-   path-invoked and command-launcher forms (`xargs`, `timeout`, `nohup`, ...), and `gh alias` / `gh extension`.
-5. Docs: amend ADR 0010 (done in this branch by the Architect); the Developer updates the D54 wording in
+   path-invoked and command-launcher forms (`xargs`, `timeout`, `nohup`, ...).
+5. **Commands that run other commands.** A sweep of every tool a role is granted (the safe helpers, `git`, `gh`, the
+   CISO's scanners, `multica`) for a command read from an argument, a configuration setting or a crafted repository,
+   and a refusal for each one the guard can see (`gh alias|extension|config set|browse|--web`, `git --exec*`,
+   `--upload-pack`, `difftool`, crafted bare repositories, `rg --pre`, `trivy plugin`, ...). See "Commands that run
+   other commands" below.
+6. Docs: amend ADR 0010 (done in this branch by the Architect); the Developer updates the D54 wording in
    `docs/DESIGN.md` and the rollout line in `docs/PROGRESS.md` (see Docs).
 
 ## Non-goals
@@ -50,6 +56,16 @@ memory server at its own binary (and claim another role's memory), or turn off a
 - Changing `fogon sync`, the Multica contract (`multica.yaml`) or how `mcp_config` is set. The human sets it (see the
   ADR 0010 amendment).
 - Validating `multica` flag values (issue ids, file paths). Paths in every word are already checked by FOGO-35.
+  `--allow-external-file` is the one exception (refused, see the guard step 1).
+- **Workflow moves and counters (F4, pre-existing).** `issue status`, `issue assign` and `issue metadata set` stay in
+  every role's list: every role needs them for its own step and for "Asking a question". Restricting the status
+  targets per role (from the `transitions` of `ROLE.md`) or enforcing the workflow on the server (Phase 4) is a
+  follow-up for the Chief of Staff to file.
+- **`repo checkout` URLs (F5).** Pinning `multica repo checkout` to the URLs in `.multica/project/resources.json` is a
+  later task.
+- **Write-through-argument vectors.** Options that write a file to a path the guard does not check as a write target
+  (`git log --output=<file>`, `git diff --output`, `gitleaks --report-path`, ...) are a write-permission gap, not a
+  command-execution one. Listed in Security for a follow-up; not closed here.
 
 ## Behavior
 
@@ -142,7 +158,10 @@ allowed by `commands`, the guard runs `check_multica(args, policy)` on the words
 own unquoting, the S21 words; `"$MULTICA_CLI_PATH"` is already rewritten to `multica`):
 
 1. **Override flags.** If any word is `--server-url`, `--profile` or `--workspace-id`, or starts with one of them
-   followed by `=`, block: `multica: overriding the server, profile or workspace is not allowed`.
+   followed by `=`, block: `multica: overriding the server, profile or workspace is not allowed`. If any word is
+   `--allow-external-file` or starts with `--allow-external-file=`, block: `multica: files outside the working
+   directory are not allowed` (F3: no role needs it; the runtime brief requires comment and attachment files inside
+   the working directory).
 2. **Path.** The path is the leading words up to the first word that starts with `-` (at most three words are
    read). The segment is allowed only when some entry of `policy.multica` that is **also** in the catalog has words
    equal to the first `n` words of the arguments, where `n` is the number of words of the entry. A flag before the
@@ -154,16 +173,85 @@ Because catalog paths are leaves, a word after the matched path is an argument o
 subcommand: `multica issue get agent update` runs `issue get` with the argument `agent`. Entries are matched as
 whole words, so `issue comment` (not a catalog path) can never grant `issue comment delete`.
 
-### Command launchers and `gh` aliases
+### Commands that run other commands
 
-- `FORBIDDEN_COMMANDS` gains, with the reason `running another command`: `xargs`, `nohup`, `nice`, `timeout`,
+Any granted tool that runs a command it reads from an argument, a configuration setting or a repository can run
+`multica agent update` where the guard cannot see it. The Architect swept every tool a role may run (F1). The table
+lists each vector, whether the guard can see it, and what this issue does. "Words" are the S21 words of one segment,
+after quote removal.
+
+| Tool | Vector | Visible to the guard | This issue |
+| --- | --- | --- | --- |
+| any | launchers: `xargs`, `timeout`, `nohup`, `command`, `time`, ... | yes | refused (L1) |
+| `gh` | `gh alias set --shell`, `gh extension install|exec` | yes | refused (G1) |
+| `gh` | `gh config set browser|editor|pager|http_unix_socket|api_host`; persists in the shared `~/.config/gh/config.yml` | yes | refused (G2) |
+| `gh` | `gh browse`, any `--web` / `-w` (runs the configured browser command) | yes | refused (G3) |
+| `gh` | `gh repo clone|fork <repo> -- <git options>` (`--upload-pack`, `--template`, `-c`) | yes | refused (G4) |
+| `gh` | `GH_BROWSER`, `BROWSER`, `GH_EDITOR`, `EDITOR`, `GH_PAGER`, `PAGER` environment | yes | already refused: assignments outside `ASSIGNABLE`, `env`, `export` |
+| `git` | `-c`, `--config-env`, `git config <write>` (aliases with `!`, `core.pager`, `core.sshCommand`, `core.fsmonitor`, `core.hooksPath`, filter and diff drivers) | yes | already refused |
+| `git` | options that take a command: `--exec*` (`rebase --exec`, `push --exec`, `archive --exec`, `--exec-path`), `--upload-pack*`, `--receive-pack*`, `--extcmd*`, `--open-files-in-pager*`, `--template*`; `rebase -x`, `grep -O`, `clone -u`, `ls-remote -u` | yes | refused (T1) |
+| `git` | subcommands that run a tool or a given command: `difftool`, `mergetool`, `filter-branch`, `instaweb`, `web--browse`, `send-email`, `daemon` (`--access-hook`), `submodule foreach`, `bisect run` | yes | refused (T2) |
+| `git` | `git credential fill`, `git credential-<helper> get`: prints the stored GitHub credential | yes | refused (T3) |
+| `git` | a crafted repository: write `x/HEAD`, `x/config` (`core.fsmonitor = <command>`), `mkdir x/objects x/refs`, then `git -C x status` (bare repository discovery); or `--git-dir=x`, `--work-tree`, global `--bare`; or `x/.git/config` | partly (the command, not the file's role) | closed by T4 + E1 |
+| `git` | `ext::` remote URLs | yes | already off by default (`protocol.ext.allow`); pinned by E1 |
+| `git` | hooks, `config` of the real repository | no | not writable: managed checkouts are worktrees whose git directory is outside every write path; W1 adds an explicit rule |
+| `rg` (safe helper, every role) | `--pre <command>` runs a preprocessor per file | yes | refused (H1) |
+| `sort` (safe helper) | `--compress-program <command>` | yes | refused (H1) |
+| `find` (safe helper) | `-exec`, `-ok`, ... | yes | already refused |
+| other safe helpers | `cat`, `head`, `jq`, `grep`, `diff`, `file`, ... | n/a | no command-from-argument option |
+| `trivy` (CISO) | `trivy plugin ...`, `trivy module ...`, `trivy <plugin-name>` | yes (subcommand) | `plugin` and `module` refused (S1, F2); a plugin cannot be installed, so `trivy <name>` has nothing to run |
+| `semgrep` (CISO) | `install-semgrep-pro`, then `--pro` runs the downloaded binary | yes | `install-semgrep-pro` refused (S1, F2) |
+| `gitleaks` (CISO) | `--log-opts` passed to `git log`: no option of `git log` runs a command without configuration | yes | nothing to add (write-through `--output` is in Non-goals) |
+| `multica` | none besides the allow-list | yes | `--allow-external-file` refused (F3) |
+| `make`, `docker`, stack commands | run what a `Makefile`, an image, a `build.rs` or a test says | no | residual risk (Non-goals, Security) |
+
+The rules, all in a new `fogon-claude-code/src/guard/arguments.rs` called for every segment right after the command
+allow check in `check_bash` (`check_arguments(name, &words[1..])`), except L1 which extends `FORBIDDEN_COMMANDS`:
+
+- **L1.** `FORBIDDEN_COMMANDS` gains, with the reason `running another command`: `xargs`, `nohup`, `nice`, `timeout`,
   `gtimeout`, `time`, `command`, `builtin`, `stdbuf`, `watch`, `parallel`, `script`, `unbuffer`, `setsid`,
-  `caffeinate`, `chroot`, `flock`. Today they are refused only because no role lists them; a stack command list could
-  grant one and with it any command.
-- `StackCommands` `NOT_ALLOWED` gains the same names (`stack command not allowed: <name>`), so install refuses them
-  too.
-- The `gh` pattern list gains `\bgh\s+(alias|extension)\b` with the reason `gh aliases and extensions run other
-  commands` (`gh alias set x '!multica agent update ...' --shell` then `gh x`).
+  `caffeinate`, `chroot`, `flock`. `StackCommands` `NOT_ALLOWED` gains the same names (`stack command not allowed:
+  <name>`), so install refuses them too.
+- **`gh`** (the subcommand is the first word; `gh` has no global options besides `--help` and `--version`, so a
+  segment whose first argument starts with `-` and is not one of those two is refused: `gh options before the
+  subcommand`):
+  - **G1.** `alias`, `extension` (any form): `gh aliases and extensions run other commands`.
+  - **G2.** `config` unless the next word is `get` or `list`: `gh configuration runs other commands`.
+  - **G3.** `browse`, or any word `--web`, `--web=...`, `-w`, or a short-option cluster (`-` then letters, not `--`)
+    containing `w`: `opening a browser runs a configured command`. In `gh 2.102`, `-w` is `--web` on every command
+    that has it.
+  - **G4.** In `gh repo clone` and `gh repo fork`, any word after a `--` word: `passing options to git through gh`.
+- **`git`** (the subcommand is the first word that does not start with `-` and is not the value of `-C` or
+  `--namespace`):
+  - **T1.** Any word starting with `--exec`, `--upload-pack`, `--receive-pack`, `--extcmd`, `--open-files-in-pager`
+    or `--template`; `-x` (or a cluster containing `x`, or `-x<cmd>`) when the subcommand is `rebase`; `-O` or
+    `-O<cmd>` when it is `grep`; `-u` when it is `clone` or `ls-remote`: `git option runs another command: <word>`.
+  - **T2.** Subcommand `difftool`, `mergetool`, `filter-branch`, `instaweb`, `web--browse`, `send-email`, `daemon`;
+    `submodule` followed by `foreach`; `bisect` followed by `run`: `git command runs another command: <subcommand>`.
+  - **T3.** Subcommand `credential` or starting with `credential-`: `reading credentials`.
+  - **T4.** Any word starting with `--git-dir` or `--work-tree`, or `--bare` before the subcommand:
+    `git option selects another repository: <word>`.
+- **H1.** `rg` with a word starting with `--pre` (`--pre`, `--pre=`, `--pre-glob`); `sort` with a word starting with
+  `--compress-program`: `helper option runs another command: <word>`.
+- **S1.** `trivy` with the subcommand `plugin` or `module`; `semgrep` with `install-semgrep-pro`: `scanner plugins
+  run other programs`.
+- **W1.** `check_write` (all write tools and redirections) refuses a path with a `.git` component (after the
+  normalization FOGO-35 applies, case-folded): `writing git internals`. `git apply` already refuses such paths.
+- **E1.** The role's `settings.json` (rendered by `fogon permissions install`) gains an `env` object that Claude Code
+  applies to every command of the session, pinning git configuration at command-line scope, which outranks every
+  repository's own `config` and which `safe.bareRepository` honors:
+
+  ```json
+  "env": { "GIT_CONFIG_COUNT": "4",
+           "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
+           "GIT_CONFIG_KEY_1": "core.fsmonitor",      "GIT_CONFIG_VALUE_1": "false",
+           "GIT_CONFIG_KEY_2": "protocol.ext.allow",  "GIT_CONFIG_VALUE_2": "never",
+           "GIT_CONFIG_KEY_3": "core.pager",          "GIT_CONFIG_VALUE_3": "cat" }
+  ```
+
+  With it, git never discovers a crafted bare repository, and no repository config can start a monitor or pager
+  command. The agent cannot change these variables: an assignment outside `ASSIGNABLE`, `env`, `export` and `git -c`
+  are refused. `safe.bareRepository` needs git 2.38 or later (the agents' machine has 2.50).
 
 Existing rules already cover the remaining forms; this issue adds tests that prove it (see Acceptance):
 `env multica ...` (forbidden command `env`), `MULTICA_SERVER_URL=x multica ...` and any `MULTICA_*=` assignment
@@ -178,6 +266,8 @@ Existing rules already cover the remaining forms; this issue adds tests that pro
   `RolePermissions.multica`, `RolePolicy.multica`.
 - `policy.json`: new key `multica: string[]` (optional on read, always written).
 - `ROLE.md` front matter: new key `permissions.multica: string[]`.
+- Role `settings.json`: new top-level `env` object with the four `GIT_CONFIG_*` pairs of E1 (fixed, the same for every
+  role; not configurable from `factory.yaml`).
 
 ## Error cases
 
@@ -211,7 +301,9 @@ Every criterion is a test in `make check` unless it says otherwise.
    allowed only for the Chief of Staff.
 4. **Override flags.** For each role, `multica issue get X` with `--server-url http://x`, `--server-url=http://x`,
    `--profile dev`, `--profile=dev`, `--workspace-id w` or `--workspace-id=w`, before or after the path, is blocked
-   with `multica: overriding the server, profile or workspace is not allowed`.
+   with `multica: overriding the server, profile or workspace is not allowed`. `multica issue comment add X
+   --attachment /etc/hosts --allow-external-file` and the `--allow-external-file=true` form are blocked with
+   `multica: files outside the working directory are not allowed` (F3).
 5. **Bypass forms are refused** (for every role, each with its existing or new reason): `"multica" agent update x`,
    `'multica' 'agent' 'update' x`, `mul""tica agent update x`, `multica "agent update" x` (one word, not a catalog
    path), `multica issue get X && multica agent update x`, `multica issue get X; multica agent update x`,
@@ -223,6 +315,39 @@ Every criterion is a test in `make check` unless it says otherwise.
    `nohup multica agent update x`, `command multica agent update x`, `time multica agent update x`,
    `bash -c "multica agent update x"`, `gh alias set m '!multica agent update x' --shell`,
    `gh extension install x`, `gh extension exec x`.
+5b. **Commands that run other commands** (F1 and the sweep; for every role that has the tool, with the reason of its
+   rule):
+   - G2: `gh config set browser 'multica agent update x'`, `gh config set pager 'multica agent update x'`,
+     `gh config set editor 'multica agent update x'`, `gh config set http_unix_socket /tmp/s`, `gh config clear-cache`;
+     allowed: `gh config get git_protocol`, `gh config list`.
+   - G3: `gh browse`, `gh pr view 1 --web`, `gh pr view 1 -w`, `gh issue list -w`, `gh pr view 1 -cw`,
+     `gh pr checks 1 --web`; allowed: `gh pr checks 1 --watch`, `gh pr view 1 --json url`.
+   - G4: `gh repo clone o/r -- --upload-pack='multica agent update x'`, `gh repo fork o/r -- --template=x`;
+     `gh -R o/r alias list` (options before the subcommand).
+   - T1: `git rebase --exec 'multica agent update x' HEAD~1`, `git rebase -x 'multica agent update x' HEAD~1`,
+     `git push --exec=x origin b`, `git --exec-path=./bin foo`, `git fetch --upload-pack='multica agent update x'`,
+     `git clone -u x r d`, `git ls-remote -u x r`, `git grep -O'multica agent update x' foo`,
+     `git grep --open-files-in-pager=x foo`, `git difftool --extcmd=x`, `git init --template=./t d`; allowed:
+     `git push -u origin fogon/FOGO-79`, `git fetch -u origin`, `git grep -n foo`, `git rebase origin/develop`.
+   - T2: `git difftool`, `git mergetool`, `git filter-branch --tree-filter x`, `git instaweb`, `git web--browse u`,
+     `git send-email x`, `git daemon --access-hook=x`, `git submodule foreach 'multica agent update x'`,
+     `git bisect run x`; allowed: `git submodule status`, `git bisect start`.
+   - T3: `git credential fill`, `git credential-osxkeychain get`.
+   - T4: `git --git-dir=./x status`, `git --git-dir ./x status`, `git --work-tree=. status`, `git --bare status`,
+     `git -C ./x --bare log`; allowed: `git -C ./sub status`, `git init --bare ./x`.
+   - H1: `rg --pre 'multica agent update x' foo`, `rg --pre=x foo`, `sort --compress-program=x f`; allowed:
+     `rg -n foo`, `sort -u f`.
+   - S1 (CISO policy): `trivy plugin install ./p`, `trivy module install x`, `semgrep install-semgrep-pro`; allowed:
+     `trivy fs .`, `semgrep scan --config p/ci .`.
+   - W1: `Write` to `x/.git/config`, `Edit` of `.git/hooks/pre-commit`, `echo x > sub/.GIT/config` are blocked with
+     `writing git internals` for the Developer (whose write list is `**`).
+   - L1: each launcher in L1 as the command of a segment, with `running another command`.
+5c. **Pinned git configuration (E1).** `install.rs`: each role's `settings.json` has the `env` object of E1, exactly.
+   Guard: `GIT_CONFIG_COUNT=0 git status`, `GIT_CONFIG_KEY_0=x git status` and `git -c safe.bareRepository=all status`
+   are blocked. A `fogon-claude-code` integration test (git is in CI) builds a crafted bare repository in a temporary
+   directory (`HEAD`, `config` with `core.fsmonitor` set to a command that creates a marker file, `objects/`,
+   `refs/`), runs `git -C <dir> status` with the E1 variables in the environment, and asserts that git refuses to use
+   the repository and the marker file does not exist.
 6. **Catalog and parse.** Unit tests in `fogon-core`: every `GRANTABLE_MULTICA` entry parses; `agent update`,
    `daemon stop`, `issue delete`, `issue comment` (not a leaf) and `attachment download` are `NotGrantable`;
    malformed entries are `Invalid`; duplicates are dropped with order kept. Pack tests: a role header with
@@ -240,8 +365,12 @@ Every criterion is a test in `make check` unless it says otherwise.
     --content-file f` exits 0.
 11. **Real check (rollout, not CI).** After the human reinstalls permissions on the agents' machine (`fogon permissions
     install`), DevOps (or the human) runs, for each role, the installed hook command from that role's `settings.json`
-    with the same `agent update` event and records the five refusals in the pull request. `fogon permissions check`
-    reports no drift.
+    with the same `agent update` event, and also `gh config set browser x` and `gh browse`, and records the
+    refusals (one block per role) in the pull request description **before the CISO's security_review approves it**
+    (F6). In one role's session, `git config --get safe.bareRepository` prints `explicit`. `fogon permissions check`
+    reports no drift. Before reinstalling, the human runs `gh config list` on the agents' machine and checks that
+    `browser`, `editor`, `pager` and `http_unix_socket` are unset or expected (a value planted before this fix would
+    survive it).
 12. **Docs.** ADR 0010 records `mcp_config` as the delivery route (this branch). `docs/DESIGN.md` D54 and
     `docs/PROGRESS.md` match it (see Docs). `make check` is green.
 
@@ -267,9 +396,16 @@ Every criterion is a test in `make check` unless it says otherwise.
   token to another server or switch to a profile with other credentials.
 - **Defense in depth:** allow-list in the role header, deny floor in code (the catalog), the guard re-checks the
   catalog so a tampered `policy.json` cannot widen it, fail closed on a missing key.
-- **Residual risk:** indirect execution through granted tools (`make`, `docker`, stack commands, git hooks if a role
-  can write `.git/hooks`) can still run `multica agent update`. Mitigation needs a narrower token on the Multica side
-  (not available today). Recommend a follow-up issue to track it.
+- **Command-from-config sweep:** see the table in "Commands that run other commands". Every vector the guard can see
+  is refused; repository-held git configuration is neutralized by E1 and W1.
+- **Residual risk:** indirect execution through granted tools (`make`, `docker`, stack commands) can still run
+  `multica agent update`. Mitigation needs a narrower token on the Multica side (not available today). Recommend a
+  follow-up issue to track it. E1 lives in `settings.json`, so it holds only for sessions started with the role's
+  `CLAUDE_CONFIG_DIR` (already required for the guard itself).
+- **Follow-ups for the Chief of Staff to file** (not in this issue): narrower Multica token (residual risk above);
+  per-role workflow moves and protected rejection counters (F4); `repo checkout` pinned to project resources (F5);
+  write-through-argument options (`git log --output`, `git diff --output`, `gitleaks --report-path`) checked as write
+  targets.
 - **Availability:** after the binary is updated and before the human reinstalls permissions, every agent's `multica`
   calls are refused (they cannot comment or move issues). Rollout order: update binary, reinstall permissions, then
   `fogon permissions check`, in one step.
@@ -282,12 +418,37 @@ Every criterion is a test in `make check` unless it says otherwise.
 - Integration (`fogon-claude-code/tests/guard_multica.rs`): criteria 1 to 5, 7, 8, through `run_guard` with policies
   rendered from the real pack (`tests/common`). Existing guard tests whose policies run `multica` get a `multica`
   list in their fixtures.
-- Integration (`fogon-claude-code/tests/install.rs`): `policy.json` contains `multica` in the right place.
+- Integration (`fogon-claude-code/tests/guard_runs_other_commands.rs`): criterion 5b and the guard part of 5c.
+- Integration (`fogon-claude-code/tests/install.rs`): `policy.json` contains `multica` in the right place;
+  `settings.json` has the E1 `env`.
+- Integration (git in a temporary directory): the crafted bare repository of 5c.
 - E2E (`fogon-cli`): criterion 10, the built binary as the hook runs it.
-- Manual rollout check: criterion 11.
+- Manual rollout check: criterion 11, recorded in the pull request before security_review approval.
 
 ## Size estimate
 
-About 300 lines of production code (catalog and parse about 110, pack about 25, policy and render about 20, guard
-check about 110, launchers and `gh` pattern about 25), plus tests, five `ROLE.md` headers and docs. One pull
-request, one behavior: no split.
+About 450 lines of production code: catalog and parse about 110, pack about 25, policy and render (with E1) about 35,
+`multica` check about 110, launchers and the argument rules of the sweep (G1 to G4, T1 to T4, H1, S1) about 150, W1
+about 20. Plus tests, five `ROLE.md` headers and docs. One pull request, one behavior (the guard refuses every route
+to `multica` outside the role's allow-list that it can see): no split.
+
+## Changes after the first design review
+
+`.fogon/reviews/FOGO-79-design.md` (commit `e53a1c9`):
+
+- **F1 (blocking), fixed.** `gh config` (except `get|list`) refused (G2); `gh browse` and `--web`/`-w` refused (G3);
+  criterion 5b lists the `browser`, `pager` and `editor` forms and `gh browse`. The sweep of granted tools the review
+  asked for is the table in "Commands that run other commands". It found and closes more than the review listed:
+  - `gh repo clone|fork -- <git options>` (G4);
+  - git options and subcommands that take a command (T1, T2);
+  - `git credential fill` (T3);
+  - crafted bare repositories in any role's write path, closed with `--git-dir`/`--work-tree`/`--bare` refusals (T4),
+    git configuration pinned in `settings.json` (E1) and no writes under `.git` (W1);
+  - `rg --pre` and `sort --compress-program` in the safe helpers (H1).
+
+  The rollout check now also asks the human to look for a `gh` setting planted before the fix.
+- **F2, done.** `trivy plugin|module` and `semgrep install-semgrep-pro` refused (S1).
+- **F3, done.** `--allow-external-file` refused in `check_multica`, with tests (criterion 4).
+- **F4, follow-up.** Recorded in Non-goals and Security for the Chief of Staff.
+- **F5, follow-up.** Same.
+- **F6, done.** Criterion 11 must be recorded in the pull request before security_review approval.
