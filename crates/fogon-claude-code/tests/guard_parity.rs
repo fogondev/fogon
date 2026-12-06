@@ -390,6 +390,60 @@ fn git_config_is_blocked_when_any_occurrence_changes_it() {
 }
 
 #[test]
+fn test_quotes_and_escapes_cannot_hide_a_forbidden_pattern() {
+    let h = Harness::new();
+    for (command, reason) in [
+        ("gh \"auth\" token", "GitHub admin or raw API"),
+        ("gh 'auth' token", "GitHub admin or raw API"),
+        ("g\"h\" auth token", "GitHub admin or raw API"),
+        ("gh a\\uth token", "GitHub admin or raw API"),
+        ("git push origin \"develop\"", "protected branch"),
+        ("gh pr \"merge\" 12", "human's decision"),
+        ("cat ~/.fogon/claude-oauth-'token'", "reading credentials"),
+    ] {
+        h.bash_blocked("developer", command, reason);
+    }
+}
+
+#[test]
+fn test_the_command_lookup_cannot_be_redirected() {
+    let h = Harness::with_stack(&["cargo"]);
+    // Known reason differences with guard.py (FOGO-33): the Rust guard names the earlier check.
+    h.bash_blocked(
+        "developer",
+        "MULTICA_CLI_PATH=/tmp/x \"$MULTICA_CLI_PATH\" issue list",
+        "changing MULTICA_CLI_PATH",
+    );
+    h.bash_blocked(
+        "developer",
+        "MULTICA_CLI_PATH=/tmp/x; \"$MULTICA_CLI_PATH\" issue list",
+        "changing MULTICA_CLI_PATH",
+    );
+    // `=(` is refused as a process substitution first (S13).
+    h.bash_blocked("developer", "path=(/tmp) ls", "process substitution");
+    for command in [
+        "PATH=/tmp/evil:$PATH git status",
+        "GIT_SSH_COMMAND=/tmp/x git fetch",
+        "DYLD_INSERT_LIBRARIES=/tmp/x.dylib git status",
+        "cargo test & PATH=/tmp ls",
+        "cargo test &PATH=/tmp ls",
+        "HOME=/tmp/h git status",
+        "XDG_CONFIG_HOME=/tmp/c git status",
+    ] {
+        h.bash_blocked("developer", command, "changing how commands are found");
+    }
+    for command in [
+        "RUST_LOG=debug cargo test",
+        "cargo test 2>&1 | tail -5",
+        "cargo build &> /dev/null",
+        "git commit -m \"fix A & B; keep a | b\"",
+        "GIT_AUTHOR_NAME=\"Dev Bot\" git commit -m x",
+    ] {
+        h.bash_allowed("developer", command);
+    }
+}
+
+#[test]
 fn a_one_mebibyte_command_is_decided_in_linear_time() {
     let h = Harness::new();
     // Just under the 1 MiB bound of the whole event.

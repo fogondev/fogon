@@ -10,10 +10,33 @@ use super::shell::{shlex_split, split_segments};
 use super::{Blocked, Check};
 
 /// Read-only helpers every role may run on top of its own commands.
+///
+/// If a builtin is ever added here, check whether it assigns variables or evaluates arithmetic
+/// (`printf`, `test` and `[` do, see `check_helper`).
 const SAFE_COMMANDS: [&str; 27] = [
     "cat", "cd", "cut", "diff", "echo", "false", "file", "find", "grep", "head", "jq", "ls",
     "mkdir", "printf", "pwd", "realpath", "rg", "sort", "stat", "tail", "test", "tr", "true",
     "uniq", "wc", "which", "[",
+];
+
+/// The only variables a command may set (S22). None is an integer special parameter, which zsh
+/// evaluates as arithmetic, and none redirects a program or loads code.
+const ASSIGNABLE: [&str; 15] = [
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+    "CARGO_TERM_COLOR",
+    "NO_COLOR",
+    "CI",
+    "TZ",
+    "LANG",
+    "LC_ALL",
+    "NODE_ENV",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
 ];
 
 /// Never allowed as the command of a segment.
@@ -129,8 +152,14 @@ fn build() -> Result<Rules, regex::Error> {
         ),
         (pattern(r"\$\{\(")?, "zsh expansion flags"),
         (
-            pattern(r#"[*?\]]\([^)\s]*(e[:'"]|\+)"#)?,
+            pattern(r#"[*?\]]\([^)\s]*(e[:'"]|\+|\[)"#)?,
             "zsh glob qualifier",
+        ),
+        // S26, S28: arithmetic and `{name}>file` assign variables.
+        (pattern(r"\$\[")?, "arithmetic in a command"),
+        (
+            pattern(r"\{[A-Za-z_][A-Za-z0-9_]*\}[<>]")?,
+            "changing how commands are found",
         ),
     ];
     Ok(Rules {
@@ -138,7 +167,7 @@ fn build() -> Result<Rules, regex::Error> {
         // The file-descriptor forms come first: `>>&x` must not be read as `>` writing to `>`.
         redirect: Regex::new(r"(\d*>>?&[|!]?|&>>?[|!]?|\d*>>?[|!]?)\s*([^\s;&|]+)")?,
         target: Regex::new(r"^(~/)?[A-Za-z0-9_./+-]+$")?,
-        assignment: Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=")?,
+        assignment: Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")?,
         credential_paths: vec![Regex::new(tokens)?, Regex::new(files)?],
     })
 }
@@ -170,6 +199,70 @@ fn writes_a_file(name: &str, args: &[String]) -> bool {
             .iter()
             .any(|arg| matches!(arg.as_str(), "-fprint" | "-fprint0" | "-fprintf" | "-fls")),
         _ => false,
+    }
+}
+
+/// Splits the leading assignment words of a segment from its command (S22).
+fn split_assignments<'a>(words: &'a [String], rules: &Rules) -> (&'a [String], &'a [String]) {
+    let count = words
+        .iter()
+        .take_while(|w| rules.assignment.is_match(w))
+        .count();
+    words.split_at(count)
+}
+
+/// An assignment word is allowed only as a plain `NAME=` of the allowlist.
+fn check_assignment(word: &str, rules: &Rules) -> Check {
+    let allowed = rules.assignment.captures(word).is_some_and(|found| {
+        found.get(2).is_none() && found[3].is_empty() && ASSIGNABLE.contains(&&found[1])
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(Blocked::new("changing how commands are found"))
+    }
+}
+
+/// Whether a `%` directive list only has string conversions (`%s`, `%b`, `%q`, `%%`).
+fn is_string_format(format: &str) -> bool {
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        if chars.next_if_eq(&'%').is_some() {
+            continue;
+        }
+        while chars.next_if(|c| "-+ #0".contains(*c)).is_some() {}
+        while chars.next_if(char::is_ascii_digit).is_some() {}
+        if chars.next_if_eq(&'.').is_some() {
+            while chars.next_if(char::is_ascii_digit).is_some() {}
+        }
+        if !matches!(chars.next(), Some('s' | 'b' | 'q')) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `printf` and `test` are safe helpers, but they can assign a variable or evaluate their
+/// operand as arithmetic (S27).
+fn check_helper(name: &str, args: &[String]) -> Check {
+    match name {
+        "printf" => {
+            if args.iter().any(|arg| arg.starts_with("-v")) {
+                return Err(Blocked::new("changing how commands are found"));
+            }
+            let format = args.first().map_or("", String::as_str);
+            if format.starts_with('-') || format.contains(['$', '*']) || !is_string_format(format) {
+                return Err(Blocked::new("arithmetic in a command"));
+            }
+            Ok(())
+        }
+        "test" | "[" if args.iter().any(|arg| arg == "-t") => {
+            Err(Blocked::new("arithmetic in a command"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -229,7 +322,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
     if let Some(blocked) = forbidden(&text) {
         return Err(blocked);
     }
-    let all_words: Vec<Option<Vec<String>>> = split_segments(&text)
+    let all_words: Vec<Option<Vec<String>>> = split_segments(&text)?
         .into_iter()
         .map(|segment| shlex_split(&rules.redirect.replace_all(segment, " ")))
         .collect();
@@ -239,28 +332,21 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
             return Err(blocked);
         }
     }
-    let parsed: Vec<Option<Vec<String>>> = all_words
-        .into_iter()
-        .map(|words| {
-            words.map(|words| {
-                let skip = words
-                    .iter()
-                    .take_while(|w| rules.assignment.is_match(w))
-                    .count();
-                words[skip..].to_vec()
-            })
-        })
-        .collect();
-    let changes_dir = parsed.iter().flatten().any(|words| {
-        words
+    let changes_dir = all_words.iter().flatten().any(|words| {
+        split_assignments(words, rules)
+            .1
             .first()
             .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
     });
     for found in rules.redirect.captures_iter(&text) {
         check_redirect(&found, changes_dir, rules, policy, ctx)?;
     }
-    for words in parsed {
+    for words in all_words {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
+        let (assignments, words) = split_assignments(&words, rules);
+        for word in assignments {
+            check_assignment(word, rules)?;
+        }
         let Some(first) = words.first() else { continue };
         let name = basename(first);
         if let Some((_, reason)) = FORBIDDEN_COMMANDS.iter().find(|(c, _)| *c == name) {
@@ -277,6 +363,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }
+        check_helper(name, &words[1..])?;
     }
     Ok(())
 }
