@@ -196,6 +196,11 @@ class GuardTest(unittest.TestCase):
         self.assertAllowed("developer", "Bash", {"command": "RUST_LOG=debug cargo test"})
         self.assertAllowed("developer", "Bash", {"command": "cargo test 2>&1 | tail -5"})
         self.assertAllowed("developer", "Bash", {"command": "cargo build &> /dev/null"})
+        self.assertAllowed("developer", "Bash", {"command": 'git commit -m "fix A & B; keep a | b"'})
+        self.assertAllowed("developer", "Bash", {"command": 'GIT_AUTHOR_NAME="Dev Bot" git commit -m x'})
+        for command in ["HOME=/tmp/h git status", "XDG_CONFIG_HOME=/tmp/c git status"]:
+            with self.subTest(command=command):
+                self.assertBlocked("developer", "Bash", {"command": command}, "changing how commands are found")
 
     def test_git_options_cannot_hide_a_push_or_run_commands(self):
         cases = [
