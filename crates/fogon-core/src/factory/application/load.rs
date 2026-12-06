@@ -4,9 +4,9 @@ use std::fmt;
 use super::ports::{Environment, FactorySource, FactorySourceError};
 use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
-    Agent, AgentDraft, Factory, FactoryDraft, Human, LanguageTag, Level, Orchestrator,
-    OrchestratorDraft, OrchestratorKind, Project, ProjectDraft, Provider, Repo, Role, Runtime,
-    RuntimeKind,
+    Agent, AgentDraft, Billing, Factory, FactoryDraft, Human, LanguageTag, Level, Orchestrator,
+    OrchestratorDraft, OrchestratorKind, Price, PriceDraft, Project, ProjectDraft, Provider, Repo,
+    Role, Runtime, RuntimeKind, parse_micro_usd,
 };
 use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote};
 
@@ -74,7 +74,8 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
         issues: Vec::new(),
     };
     let orchestrator = v.orchestrator(&draft.orchestrator);
-    let providers = v.providers(&draft.providers);
+    let (providers, billing) = v.providers(&draft);
+    let pricing = v.pricing(&draft.pricing);
     let runtimes = v.runtimes(&draft);
     let runtime_names: Vec<&str> = draft
         .runtimes
@@ -94,6 +95,8 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
         (Some(orchestrator), Some(human)) if v.issues.is_empty() => Ok(Factory {
             orchestrator,
             providers,
+            billing,
+            pricing,
             runtimes,
             agents,
             projects,
@@ -245,13 +248,25 @@ impl Validator<'_> {
 
     // ---- lists ----------------------------------------------------------------------------
 
-    fn providers(&mut self, raw: &[String]) -> Vec<Provider> {
+    /// The providers and, at the same positions, how each is billed.
+    fn providers(&mut self, draft: &FactoryDraft) -> (Vec<Provider>, Vec<Billing>) {
         let mut out: Vec<Provider> = Vec::new();
-        for (index, id) in raw.iter().enumerate() {
+        let mut billing = Vec::new();
+        for (index, id) in draft.providers.iter().enumerate() {
             let path = format!("providers[{index}]");
             if !self.plain(&path, id) {
                 continue;
             }
+            let billed = match draft.provider_billing.get(index).and_then(Option::as_deref) {
+                None => Billing::Api,
+                Some(text) => Billing::parse(text).unwrap_or_else(|| {
+                    self.issue(
+                        &format!("{path}.billing"),
+                        format!("unknown billing {} (known: api, subscription)", quote(text)),
+                    );
+                    Billing::Api
+                }),
+            };
             match Provider::parse(id) {
                 None => self.issue(
                     &path,
@@ -260,7 +275,65 @@ impl Validator<'_> {
                 Some(provider) if out.contains(&provider) => {
                     self.issue(&path, format!("duplicate provider '{}'", provider.id()));
                 }
-                Some(provider) => out.push(provider),
+                Some(provider) => {
+                    out.push(provider);
+                    billing.push(billed);
+                }
+            }
+        }
+        (out, billing)
+    }
+
+    fn pricing(&mut self, raw: &[PriceDraft]) -> Vec<(String, Price)> {
+        let mut out: Vec<(String, Price)> = Vec::new();
+        for entry in raw {
+            let model = &entry.model;
+            let path = format!("pricing.{}", quote(model));
+            let valid_id = !model.is_empty()
+                && model.chars().count() <= 128
+                && !model.chars().any(|c| c.is_control() || c.is_whitespace());
+            if !valid_id {
+                self.issue(
+                    "pricing",
+                    format!(
+                        "model id {} must be 1-128 characters without spaces or control characters",
+                        quote(model)
+                    ),
+                );
+                continue;
+            }
+            let mut parts = [0u64; 4];
+            let mut ok = true;
+            let keys = [
+                ("input", &entry.input),
+                ("output", &entry.output),
+                ("cache_read", &entry.cache_read),
+                ("cache_write", &entry.cache_write),
+            ];
+            for (slot, (key, text)) in parts.iter_mut().zip(keys) {
+                let at = format!("{path}.{key}");
+                match text.as_deref().map(parse_micro_usd) {
+                    None => {
+                        self.issue(&at, "is required");
+                        ok = false;
+                    }
+                    Some(Ok(micros)) => *slot = micros,
+                    Some(Err(error)) => {
+                        self.issue(&at, error.to_string());
+                        ok = false;
+                    }
+                }
+            }
+            if ok {
+                out.push((
+                    model.clone(),
+                    Price {
+                        input: parts[0],
+                        output: parts[1],
+                        cache_read: parts[2],
+                        cache_write: parts[3],
+                    },
+                ));
             }
         }
         out

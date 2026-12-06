@@ -60,6 +60,8 @@ pub(super) fn draft() -> FactoryDraft {
             workspace: "${MULTICA_WORKSPACE}".into(),
         },
         providers: vec!["claude-code".into()],
+        provider_billing: vec![],
+        pricing: vec![],
         runtimes: vec![RuntimeDraft {
             name: "local".into(),
             kind: Some("host".into()),

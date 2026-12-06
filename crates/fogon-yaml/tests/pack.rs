@@ -146,6 +146,8 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
             workspace: "fogon-dev".into(),
         },
         providers: vec!["claude-code".into()],
+        provider_billing: vec![],
+        pricing: vec![],
         runtimes: vec![RuntimeDraft {
             name: "local".into(),
             kind: None,

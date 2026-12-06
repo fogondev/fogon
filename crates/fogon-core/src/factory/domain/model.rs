@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::{Billing, Price};
 use crate::shared::domain::{Name, Secret};
 
 /// The validated configuration of a factory. It can only be built by `load_factory`.
@@ -7,6 +8,8 @@ use crate::shared::domain::{Name, Secret};
 pub struct Factory {
     pub(crate) orchestrator: Orchestrator,
     pub(crate) providers: Vec<Provider>,
+    pub(crate) billing: Vec<Billing>,
+    pub(crate) pricing: Vec<(String, Price)>,
     pub(crate) runtimes: Vec<Runtime>,
     pub(crate) agents: Vec<Agent>,
     pub(crate) projects: Vec<Project>,
@@ -26,6 +29,23 @@ impl Factory {
     #[must_use]
     pub fn providers(&self) -> &[Provider] {
         &self.providers
+    }
+
+    /// How a listed provider is billed; `api` when it is not listed.
+    #[must_use]
+    pub fn billing(&self, provider: Provider) -> Billing {
+        self.providers
+            .iter()
+            .position(|p| *p == provider)
+            .and_then(|i| self.billing.get(i))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The `pricing` overrides: model id and price, in file order.
+    #[must_use]
+    pub fn pricing(&self) -> &[(String, Price)] {
+        &self.pricing
     }
 
     /// Runtimes, in file order.

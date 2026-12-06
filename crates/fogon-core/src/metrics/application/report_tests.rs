@@ -6,8 +6,8 @@ use super::{MetricsError, MetricsStore, UNMAPPED_ROLE, usage_report};
 use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome,
-    StoredRun, TokenCounts, UsageLine,
+    Billing, CostRules, IssueBatch, IssueCursor, IssueKey, ModelId, ProviderName, RemoteRun,
+    RunStatus, StoreOutcome, StoredRun, TokenCounts, UsageLine,
 };
 
 struct Runs(Vec<StoredRun>);
@@ -79,7 +79,150 @@ fn scope() -> StateScope {
 }
 
 async fn report(runs: Vec<StoredRun>) -> Result<super::UsageReport, MetricsError> {
-    usage_report(&Runs(runs), &scope(), Timestamp(100), Timestamp(200)).await
+    report_with(runs, &CostRules::default()).await
+}
+
+async fn report_with(
+    runs: Vec<StoredRun>,
+    rules: &CostRules,
+) -> Result<super::UsageReport, MetricsError> {
+    usage_report(&Runs(runs), &scope(), Timestamp(100), Timestamp(200), rules).await
+}
+
+fn priced(provider: &str, model: &str, each: u64) -> UsageLine {
+    UsageLine {
+        provider: ProviderName::new(provider).expect("provider"),
+        model: ModelId::new(model).expect("model"),
+        tokens: TokenCounts {
+            input: each,
+            output: each,
+            cache_read: each,
+            cache_write: each,
+        },
+    }
+}
+
+fn rules(yaml_billing: Billing, pricing: &[(&str, u64)]) -> CostRules {
+    use crate::factory::application::{FactorySource, FactorySourceError, load_factory};
+    use crate::factory::domain::{FactoryDraft, OrchestratorDraft, PriceDraft};
+    struct Env;
+    impl crate::factory::application::Environment for Env {
+        fn var(&self, name: &str) -> Option<String> {
+            (name == "MULTICA_T").then(|| "tok".to_owned())
+        }
+    }
+    struct Draft(FactoryDraft);
+    impl FactorySource for Draft {
+        fn load(&self) -> Result<FactoryDraft, FactorySourceError> {
+            Ok(self.0.clone())
+        }
+    }
+    let draft = FactoryDraft {
+        orchestrator: OrchestratorDraft {
+            kind: "multica".into(),
+            url: "https://m.example".into(),
+            token: "${MULTICA_T}".into(),
+            workspace: "w".into(),
+        },
+        providers: vec!["claude-code".into()],
+        provider_billing: vec![Some(yaml_billing.id().into())],
+        pricing: pricing
+            .iter()
+            .map(|(model, usd)| PriceDraft {
+                model: (*model).into(),
+                input: Some(usd.to_string()),
+                output: Some(usd.to_string()),
+                cache_read: Some(usd.to_string()),
+                cache_write: Some(usd.to_string()),
+            })
+            .collect(),
+        ..FactoryDraft::default()
+    };
+    CostRules::from_factory(&load_factory(&Draft(draft), &Env).expect("factory"))
+}
+
+#[tokio::test]
+async fn ac17_default_prices_cost_a_sonnet_run_14_60() {
+    let runs = vec![stored(
+        "A-1",
+        Some(Role::Developer),
+        100,
+        vec![priced("claude", "claude-sonnet-5-5", 1_000_000)],
+    )];
+    let report = report(runs).await.expect("report");
+    assert_eq!(report.total_cost.micro_usd(), Some(14_600_000));
+    assert_eq!(report.by_role[0].cost.micro_usd(), Some(14_600_000));
+    assert_eq!(report.by_model[0].cost.micro_usd(), Some(14_600_000));
+    assert_eq!(report.by_issue[0].cost.micro_usd(), Some(14_600_000));
+    assert!(report.total_cost.complete() && report.unpriced_models.is_empty());
+}
+
+#[tokio::test]
+async fn ac18_an_override_replaces_a_default_and_adds_a_model() {
+    let runs = vec![stored(
+        "A-1",
+        None,
+        100,
+        vec![
+            priced("claude", "claude-sonnet-5-5", 1_000_000),
+            priced("claude", "my-local-model", 1_000_000),
+        ],
+    )];
+    let rules = rules(
+        Billing::Api,
+        &[("claude-sonnet-5-5", 1), ("my-local-model", 2)],
+    );
+    let report = report_with(runs, &rules).await.expect("report");
+    // 4 × 1 + 4 × 2 USD.
+    assert_eq!(report.total_cost.micro_usd(), Some(12_000_000));
+    assert!(report.total_cost.complete());
+}
+
+#[tokio::test]
+async fn ac19_a_subscription_provider_has_tokens_and_no_cost() {
+    let runs = vec![stored(
+        "A-1",
+        None,
+        100,
+        vec![priced("claude", "claude-sonnet-5-5", 5)],
+    )];
+    let report = report_with(runs, &rules(Billing::Subscription, &[]))
+        .await
+        .expect("report");
+    assert_eq!(report.total.tokens.input, 5);
+    assert_eq!(report.total_cost.micro_usd(), None);
+    assert!(report.by_role[0].cost.only_subscription());
+    assert_eq!(report.by_model[0].key.billing, Billing::Subscription);
+    assert_eq!(report.subscription_providers, ["claude-code"]);
+}
+
+#[tokio::test]
+async fn ac20_unpriced_models_show_tokens_and_make_the_cost_partial() {
+    let runs = vec![
+        stored(
+            "A-1",
+            None,
+            100,
+            vec![
+                priced("claude", "claude-sonnet-5-5", 1),
+                priced("claude", "mystery", 1),
+            ],
+        ),
+        stored("A-2", None, 110, vec![priced("claude", "mystery", 1)]),
+    ];
+    let report = report(runs).await.expect("report");
+    assert!(report.total_cost.has_cost() && !report.total_cost.complete());
+    assert_eq!(
+        report.unpriced_models,
+        [ModelId::new("mystery").expect("model")]
+    );
+    let a2 = report
+        .by_issue
+        .iter()
+        .find(|g| g.key.as_str() == "A-2")
+        .expect("A-2");
+    assert_eq!(a2.cost.micro_usd(), None);
+    assert!(!a2.cost.only_subscription());
 }
 
 #[tokio::test]

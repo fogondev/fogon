@@ -11,6 +11,7 @@ use fogon_core::factory::domain::{StateScope, Timestamp};
 use fogon_core::metrics::application::{
     CollectContext, CollectSummary, Group, UsageReport, collect_usage, usage_report,
 };
+use fogon_core::metrics::domain::{Cost, CostRules, ModelId};
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
@@ -171,10 +172,12 @@ pub(crate) fn command(
         say(err, "error: could not start the async runtime");
         return ExitCode::FAILURE;
     };
+    let rules = CostRules::from_factory(&factory);
     let target = Target {
         orchestrator: &orchestrator,
         scope: &scope,
         path: &path,
+        rules: &rules,
     };
     runtime.block_on(collect_and_report(out, err, &target, &period, args))
 }
@@ -184,6 +187,7 @@ struct Target<'a> {
     orchestrator: &'a MulticaOrchestrator,
     scope: &'a StateScope,
     path: &'a Path,
+    rules: &'a CostRules,
 }
 
 async fn collect_and_report(
@@ -230,7 +234,7 @@ async fn collect_and_report(
     };
     let since = Timestamp(period.since);
     let until = Timestamp(period.until);
-    match usage_report(&store, target.scope, since, until).await {
+    match usage_report(&store, target.scope, since, until, target.rules).await {
         Ok(report) => {
             let text = if args.json {
                 render_json(period, summary.as_ref(), &report)
@@ -276,18 +280,42 @@ fn numbers<K>(group: &Group<K>) -> [u64; 6] {
     ]
 }
 
-/// One table: a label column, then right-aligned numbers.
-fn table(title: &str, rows: &[(String, [u64; 6])]) -> String {
-    let widths: Vec<usize> = (0..=6)
+/// A table row: a label, the numbers and the estimated cost as text.
+type Row = (String, [u64; 6], String);
+
+fn row<K>(label: &str, group: &Group<K>) -> Row {
+    (clean(label), numbers(group), cost_text(&group.cost))
+}
+
+/// `~$12.34` (an estimate), `~$12.34+` (at least: some rows have no cost), `subscription`
+/// (tokens only) or `—` (nothing to estimate).
+fn cost_text(cost: &Cost) -> String {
+    match cost.cents() {
+        Some(cents) => format!(
+            "~${}.{:02}{}",
+            cents / 100,
+            cents % 100,
+            if cost.complete() { "" } else { "+" }
+        ),
+        None if cost.only_subscription() => "subscription".to_owned(),
+        None => "—".to_owned(),
+    }
+}
+
+/// One table: a label column, right-aligned numbers, then the cost.
+fn table(title: &str, rows: &[Row]) -> String {
+    let widths: Vec<usize> = (0..=7)
         .map(|i| {
-            let header = if i == 0 { title } else { COLUMNS[i - 1] };
+            let header = match i {
+                0 => title,
+                7 => "cost",
+                _ => COLUMNS[i - 1],
+            };
             rows.iter()
-                .map(|(label, nums)| {
-                    if i == 0 {
-                        label.chars().count()
-                    } else {
-                        nums[i - 1].to_string().len()
-                    }
+                .map(|(label, nums, cost)| match i {
+                    0 => label.chars().count(),
+                    7 => cost.chars().count(),
+                    _ => nums[i - 1].to_string().len(),
                 })
                 .chain([header.chars().count()])
                 .max()
@@ -298,13 +326,39 @@ fn table(title: &str, rows: &[(String, [u64; 6])]) -> String {
     for (i, name) in COLUMNS.iter().enumerate() {
         let _ = write!(text, "  {name:>w$}", w = widths[i + 1]);
     }
-    for (label, nums) in rows {
+    let _ = write!(text, "  {:>w$}", "cost", w = widths[7]);
+    for (label, nums, cost) in rows {
         let _ = write!(text, "\n{label:<w$}", w = widths[0]);
         for (i, number) in nums.iter().enumerate() {
             let _ = write!(text, "  {number:>w$}", w = widths[i + 1]);
         }
+        let _ = write!(text, "  {cost:>w$}", w = widths[7]);
     }
     text
+}
+
+/// What the cost column means, for the end of the report.
+fn notes(report: &UsageReport) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !report.subscription_providers.is_empty() {
+        notes.push(format!(
+            "Tokens only for subscription providers: {}.",
+            clean(&report.subscription_providers.join(", "))
+        ));
+    }
+    if !report.unpriced_models.is_empty() {
+        let models: Vec<_> = report
+            .unpriced_models
+            .iter()
+            .map(|m| clean(m.as_str()))
+            .collect();
+        notes.push(format!(
+            "No price for: {} (tokens only; add them under pricing in factory.yaml).",
+            models.join(", ")
+        ));
+    }
+    notes.push("Costs are estimates at list prices; + means at least.".to_owned());
+    notes
 }
 
 fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
@@ -326,23 +380,16 @@ fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &Usage
         text.push_str("\nNo runs in this period.");
         return text;
     }
-    let roles: Vec<_> = report
-        .by_role
-        .iter()
-        .map(|g| (clean(&g.key), numbers(g)))
-        .collect();
+    let roles: Vec<_> = report.by_role.iter().map(|g| row(&g.key, g)).collect();
     let models: Vec<_> = report
         .by_model
         .iter()
-        .map(|g| {
-            let label = format!("{}/{}", g.key.provider, g.key.model);
-            (clean(&label), numbers(g))
-        })
+        .map(|g| row(&format!("{}/{}", g.key.provider, g.key.model), g))
         .collect();
     let issues: Vec<_> = report
         .by_issue
         .iter()
-        .map(|g| (clean(g.key.as_str()), numbers(g)))
+        .map(|g| row(g.key.as_str(), g))
         .collect();
     for (title, rows) in [
         ("By role", roles),
@@ -355,19 +402,28 @@ fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &Usage
     let total = report.total.tokens;
     let _ = write!(
         text,
-        "\n\nTotal: {} runs, input {}, output {}, cache_read {}, cache_write {}, total {} tokens",
+        "\n\nTotal: {} runs, input {}, output {}, cache_read {}, cache_write {}, total {} tokens, cost {}",
         report.total.runs,
         total.input,
         total.output,
         total.cache_read,
         total.cache_write,
         total.total().unwrap_or_default(),
+        cost_text(&report.total_cost),
     );
+    for note in notes(report) {
+        let _ = write!(text, "\n{note}");
+    }
     text
 }
 
 fn group_json<K>(group: &Group<K>, mut head: Map<String, Value>) -> Value {
     head.insert("runs".into(), json!(group.runs));
+    head.insert("cost_usd_micros".into(), json!(group.cost.micro_usd()));
+    head.insert(
+        "cost_complete".into(),
+        json!(group.cost.has_cost() && group.cost.complete()),
+    );
     head.insert("input_tokens".into(), json!(group.tokens.input));
     head.insert("output_tokens".into(), json!(group.tokens.output));
     head.insert("cache_read_tokens".into(), json!(group.tokens.cache_read));
@@ -407,16 +463,21 @@ fn render_json(period: &Period, summary: Option<&CollectSummary>, report: &Usage
             "cache_read_tokens": total.cache_read,
             "cache_write_tokens": total.cache_write,
             "total_tokens": total.total(),
+            "cost_usd_micros": report.total_cost.micro_usd(),
+            "cost_complete": report.total_cost.has_cost() && report.total_cost.complete(),
         },
         "by_role": report.by_role.iter()
             .map(|g| group_json(g, labelled("role", &g.key))).collect::<Vec<_>>(),
         "by_model": report.by_model.iter().map(|g| {
             let mut head = labelled("provider", g.key.provider.as_str());
             head.insert("model".into(), json!(g.key.model.as_str()));
+            head.insert("billing".into(), json!(g.key.billing.id()));
             group_json(g, head)
         }).collect::<Vec<_>>(),
         "by_issue": report.by_issue.iter()
             .map(|g| group_json(g, labelled("issue", g.key.as_str()))).collect::<Vec<_>>(),
+        "unpriced_models": report.unpriced_models.iter().map(ModelId::as_str).collect::<Vec<_>>(),
+        "subscription_providers": report.subscription_providers,
     })
     .to_string()
 }
