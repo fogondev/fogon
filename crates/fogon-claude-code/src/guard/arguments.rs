@@ -25,9 +25,21 @@ pub(super) fn check_arguments(name: &str, args: &[String]) -> Check {
     }
 }
 
+/// Whether `arg` is the long `option` (`--name`), `--name=value`, a longer option that starts with
+/// it, or an abbreviation of it: git and GNU or BSD `sort` accept any unambiguous prefix, so
+/// `--upload-pa=cmd` and `--compress-prog=cmd` run `cmd` too (security review B1).
+fn names_option(arg: &str, option: &str) -> bool {
+    let Some(name) = arg.strip_prefix("--") else {
+        return false;
+    };
+    let name = name.split('=').next().unwrap_or("");
+    let option = option.trim_start_matches("--");
+    !name.is_empty() && (option.starts_with(name) || name.starts_with(option))
+}
+
 /// H1: `rg --pre`, `sort --compress-program`.
 fn helper(args: &[String], option: &str) -> Check {
-    match args.iter().find(|arg| arg.starts_with(option)) {
+    match args.iter().find(|arg| names_option(arg, option)) {
         Some(word) => block(format!("helper option runs another command: {word}")),
         None => Ok(()),
     }
@@ -118,7 +130,7 @@ fn check_git(args: &[String]) -> Check {
         i += 1;
     }
     for arg in args {
-        if GIT_COMMAND_OPTIONS.iter().any(|o| arg.starts_with(o)) {
+        if GIT_COMMAND_OPTIONS.iter().any(|o| names_option(arg, o)) {
             return block(format!("git option runs another command: {arg}"));
         }
         if arg.starts_with("--git-dir") || arg.starts_with("--work-tree") {

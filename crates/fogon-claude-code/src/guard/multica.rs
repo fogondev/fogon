@@ -47,6 +47,17 @@ pub(super) fn check_multica(args: &[String], policy: &Policy) -> Check {
             path.len() >= words.len() && path[..words.len()] == words[..]
         }
     });
+    // `issue pull-requests` is the one catalog path with subcommands (`link`, `unlink` write):
+    // only its read form is granted (security review B2).
+    if path.starts_with(&["issue", "pull-requests"])
+        && let Some(write) = args
+            .iter()
+            .find(|w| matches!(w.as_str(), "link" | "unlink"))
+    {
+        return Err(Blocked::new(format!(
+            "multica subcommand not allowed for this role: issue pull-requests {write}"
+        )));
+    }
     if allowed {
         return Ok(());
     }

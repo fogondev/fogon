@@ -108,6 +108,27 @@ fn other_subcommands_are_refused_for_every_role() {
     }
 }
 
+/// B2: `issue pull-requests` has `link` and `unlink`; only the read form is granted.
+#[test]
+fn pull_request_links_cannot_be_written() {
+    let h = Harness::new();
+    for role in ROLES {
+        h.bash_allowed(role.id(), "multica issue pull-requests X");
+        for word in ["link", "unlink"] {
+            for command in [
+                format!("multica issue pull-requests X {word} https://github.com/o/r/pull/1"),
+                format!("multica issue pull-requests {word} X"),
+            ] {
+                h.bash_blocked(
+                    role.id(),
+                    &command,
+                    &format!("{NOT_ALLOWED}issue pull-requests {word}"),
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn the_exact_message_is_the_policy_line() {
     let h = Harness::new();

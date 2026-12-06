@@ -69,7 +69,8 @@ const NOT_ALLOWED: [&str; 37] = [
 ];
 
 /// The `multica` subcommand paths a role may ever be granted: every one is a leaf command of the
-/// `multica` CLI (checked with `multica <path> --help`). Everything else, in particular `agent`,
+/// `multica` CLI 0.11.1 (checked with `multica <path> --help`), except `issue pull-requests`,
+/// which has `link` and `unlink`: the guard refuses those two words. Everything else, in particular `agent`,
 /// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable.
 pub const GRANTABLE_MULTICA: [&str; 24] = [
     "version",

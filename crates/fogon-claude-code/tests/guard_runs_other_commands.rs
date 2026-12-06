@@ -100,6 +100,14 @@ fn git_options_and_subcommands_that_run_commands_are_refused() {
             "git grep --open-files-in-pager=x foo",
             "git difftool --extcmd=x",
             "git init --template=./t d",
+            // B1: git accepts unambiguous abbreviations of long options.
+            &format!("git rebase --exe '{MULTICA}' HEAD~1"),
+            &format!("git fetch --upload-p='{MULTICA}'"),
+            "git ls-remote --upload-pa=false .",
+            "git grep --open-files=x foo",
+            "git init --templ=./t d",
+            "git push --rece=x origin b",
+            "git --exec-pa=./bin foo",
         ],
     );
     // `difftool` is also refused by name: either reason is a refusal.
@@ -161,10 +169,13 @@ fn helpers_scanners_and_launchers_are_refused() {
                 &format!("rg --pre '{MULTICA}' foo"),
                 "rg --pre=x foo",
                 "sort --compress-program=x f",
+                "sort --compress-prog=x f",
+                "sort --compress=x f",
+                "rg --pr=x foo",
             ],
         ),
     );
-    allowed_for(&h, &ALL, &["rg -n foo", "sort -u f"]);
+    allowed_for(&h, &ALL, &["rg -n foo", "sort -u f", "sort -- f"]);
     blocked_for(
         &h,
         &["ciso"],
