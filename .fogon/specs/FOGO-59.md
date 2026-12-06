@@ -1,12 +1,13 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: revision 8 (2026-12-06). Parts A–D, E1 and E2 are built and merged. ADRs 0011 and 0014 are accepted. D55
-(Andrew) moves real runs into a Docker container: **Part E is redesigned and split into E1–E3** (ADR 0014: the eval
-image and network egress), and revision 8 splits E3 into E3a and E3b for size. E1 (hardening, AC 42–43) does not
-depend on it. Part F changes only to run its grader in the same container. See "Revision 2" to "Revision 8" at the
-end.
-New dependencies: none in Fogón's binaries (the Docker adapter uses `std::process`). The eval image adds a pinned
-base image and a pinned Claude Code build, chosen by the human (ADR 0014).
+Status: revision 9 (2026-12-06). Parts A–D, E1, E2 and E3a are built and merged. ADRs 0011 and 0014 are accepted.
+D55 (Andrew) moves real runs into a Docker container: **Part E is redesigned and split into E1–E3** (ADR 0014: the
+eval image and network egress). Revision 8 splits E3 into E3a and E3b for size, and revision 9 splits E3b into E3b-1,
+E3b-2 and E3b-3. E1 (hardening, AC 42–43) does not depend on the container. Part F changes only to run its grader in
+the same container. See "Revision 2" to "Revision 9" at the end.
+New dependencies: none in Fogón's binaries (the Docker adapter uses `std::process`). Revision 9 turns on tokio's
+`signal` feature in `fogon-cli`; it adds no package to `Cargo.lock` (see `eval run` step 1b). The eval image adds a
+pinned base image and a pinned Claude Code build, chosen by the human (ADR 0014).
 Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
 local file formats, specified in this spec (section "File formats").
 Depends on: FOGO-31 (emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
@@ -576,15 +577,18 @@ Production code only (tests, suite data, goldens and docs excluded):
 | E1 | Stand-in file confinement and the shared `Cf` predicate (AC 42–43) | about 200 | 4 |
 | E2 | The eval container: Dockerfile, image tag, `fogon-docker` adapter (status, build, image), `CredentialKey::eval_provider`, `fogon eval setup`, `container-turn` preflight and permissions install, doctor's eval lines (AC 57–64) | about 600 | 5, after design review |
 | E3a | `run_real` core: selection and reuse, plan and cap check, live cap over `StreamEvent`, kill, refused/timeout/budget outcomes, `fogon-docker` run with a line callback and `kill`; fake engine and provider (AC 29–33, 36, 37 fake-engine part, 41, 66) | about 530 | 6, after E2 |
-| E3b | `fogon eval run` command: `AgentProvider` for Claude Code, container workspace under `/eval` with tamper check and redaction, `/dev/tty` confirmation, agent markers, `MIN_EVAL_CLI_VERSION`, revision 8's argv pin and in-container checks (AC 34, 37 CLI part, 38–40, 41, 55, 65, 67–69) | about 720 | 7, after E3a |
-| F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2), in the eval container | about 350 | 8, after E3b |
+| E3b-1 | Hardening of the merged core and preflight, no entry point: kill escalation (S1), bounded id set (S2), saturating plan and `check` limits (S3, S5), image in `Inputs` (S4), disk poll (S5), mount types, run-root characters, OS user (R1–R3), in-container `CapBnd`, `docker-init`, interfaces and `ANTHROPIC_*` checks (AC 41, 68–75) | about 420 | 7, after E3a |
+| E3b-2 | Claude Code `AgentProvider` (turn argv, login probe, stream parsing, provider emulator script) and the container workspace: `/eval` layout, permissions in `config/`, environment mapping, image id, redaction, tamper check including `config/`, `claude` denied in Bash (AC 38, 39, 41, 76, 77) | about 500 | 8, after E3b-1 |
+| E3b-3 | `fogon eval run` command: arguments, precondition order, leftover containers, `/dev/tty` confirmation, plan and run lines, summary, exit codes, agent markers, `MIN_EVAL_CLI_VERSION`, run id, SIGINT/SIGTERM, argv allow-list through the wiring (AC 34, 37 CLI part, 40, 41, 55, 65, 67, 78, 79) | about 420 | 9, after E3b-2 |
+| F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2), in the eval container | about 350 | 10, after E3b-3 |
 
 A and C are independent; B needs A's record format; D needs A and C. Each part is one behavior a reviewer can check
 on its own.
 
 Sub-issues (all created in `backlog`, promoted after this design review): A **FOGO-60** (stage 1), C **FOGO-61**
 (stage 1), B **FOGO-62** (stage 2), D **FOGO-63** (stage 3), E1 **FOGO-64** (stage 4), E2 **FOGO-72** (stage 5),
-E3a **FOGO-73** (stage 6), E3b **FOGO-82** (stage 7), F **FOGO-65** (stage 8).
+E3a **FOGO-73** (stage 6), E3b-1 **FOGO-82** (stage 7), E3b-2 **FOGO-83** (stage 8), E3b-3 **FOGO-84** (stage 9),
+F **FOGO-65** (stage 10).
 
 ## Part E — real runs (`fogon eval run`) in a container, per ADR 0011 decision 1 and D55
 
@@ -597,8 +601,12 @@ its design review again. It is split in three parts for size (see "Size estimate
 - **E2: the eval container.** The image, `fogon eval setup`, `fogon doctor`'s eval lines, the in-container preflight.
 - **E3: `fogon eval run`.** Selection, plan, confirmation, the live cap, the container runner, collection. Split in
   revision 8 for size: **E3a** (FOGO-73) is the `run_real` core with fakes (selection, reuse, plan, live cap, kill,
-  outcomes); **E3b** (FOGO-82) is the command around it (Claude Code provider, container workspace, tamper check,
-  confirmation, agent markers, version check).
+  outcomes); **E3b** is the command around it. Revision 9 splits E3b in three, in this order:
+  - **E3b-1** (FOGO-82): hardening of the merged core and preflight (the carried security findings);
+  - **E3b-2** (FOGO-83): the Claude Code provider and the container workspace with its tamper check;
+  - **E3b-3** (FOGO-84): the `fogon eval run` command (confirmation, agent markers, version check, signals).
+
+  Only E3b-3 adds an entry point, so nothing can spend before the hardening and the workspace are merged.
 
 ### Decisions for Part E (reversible unless marked ADR 0014)
 
@@ -612,18 +620,37 @@ its design review again. It is split in three parts for size (see "Size estimate
   selected: exit 0, `nothing to evaluate: no case's inputs changed`.
 - **E3. Baseline records are reused.** With `--reuse <dir>`, a baseline record whose `inputs` equal the baseline side
   of a selected case (all fields of decision 7, the role and workflow blobs, and the image id) is reused and not
-  re-run.
+  re-run. Revision 9 (CISO S4): the image id is a dedicated `Inputs` field (`image`), never folded into another field;
+  a record without it is never reused.
 - **E4. The cap is hard, counted live.** The agent's streaming JSON output passes through `docker run`'s stdout; the
   runner adds up the usage of every assistant message as it arrives (total of the four token kinds, as
   `TokenCounts::total`). When the invocation's cumulative total reaches 5,000,000 the container is killed (`docker
   kill <name>`, then the `docker` client process), the turn is recorded with `outcome: budget`, and no further case
   starts. The cap is a constant (`EVAL_TOKEN_CAP`), not a flag: raising it is a new human decision (ADR 0011). Each
   assistant message id counts once (its latest usage); subagents' messages count; the turn's recorded usage is the
-  larger of the live sum and the final `result` total.
+  larger of the live sum and the final `result` total. Revision 9:
+  - **Kill escalation (CISO S1).** After a stop decision (cap, timeout, disk, line bound), the runner retries `docker
+    kill <name>` every 5 seconds until `run` returns. After a 15-second grace, it sends SIGTERM to the `docker` client
+    child (forwarded to the container by `--sig-proxy`), then SIGKILL 5 seconds later. The `fogon-docker` adapter owns
+    a cancel handle for that child.
+  - **Bounded id set (CISO S2).** A usage line whose message id is longer than 128 bytes counts as unparsed. Past
+    100,000 distinct ids in one turn, the container is killed with `outcome: crashed`. The Claude Code provider also
+    treats an id that does not match its format (`msg_` followed by ASCII alphanumerics, `_` or `-`) as unparsed.
+  - **Disk (CISO S5).** Besides the check on each line, the watchdog polls the run root's size every 5 seconds, so a
+    silent container that writes is killed at the 2 GiB limit, not only at the timeout.
+  - **What the cap does not see (N12, stated).** The cap bounds the agent's own Claude Code session, the stream
+    `docker run` prints. A process the agent starts inside the container (another `claude -p`, a raw HTTPS call with
+    the token it inherits) is bounded only by the turn's timeout. Two partial mitigations: the installed eval settings
+    deny `claude` in the Bash tool (pattern matching, so a tripwire, not a lock). And if `claude --help` at
+    `MIN_EVAL_CLI_VERSION` offers a way to read the OAuth token from a file descriptor or a helper instead of the
+    environment, the E3b-2 provider uses it and says so in its PR. The README states this limit.
 - **E5. Plan check before spending.** The estimate is the sum of each run's case `budget.tokens` (2,000,000 when a case
   has none). A plan above the cap is refused before the confirmation (exit 2, `plan needs about <n> tokens, over the
   5,000,000 cap: narrow it with --case or --reuse`). Before each run starts, if cumulative + that case's budget is
-  above the cap, the run is not started and listed as `not run (budget)`.
+  above the cap, the run is not started and listed as `not run (budget)`. Revision 9 (CISO S3, S5): the estimate is
+  summed with saturating addition, so a huge `budget.tokens` makes the plan fail the check instead of wrapping.
+  `fogon eval check` refuses a case whose `budget.tokens` is above `EVAL_TOKEN_CAP` or whose `limits.timeout_seconds`
+  is above `EVAL_MAX_TIMEOUT_SECONDS` (3,600; a constant, like the cap).
 - **E6. Confirmation on a terminal only.** `Spend up to <estimate> tokens (~$<cost> at API prices; cap 5,000,000) on
   <n> runs? [y/N]` is written to and read from `/dev/tty`. Stdin is not a terminal, or `/dev/tty` cannot be opened:
   exit 2 `eval run needs an interactive terminal to confirm spending`, before anything is materialized. No flag
@@ -643,7 +670,23 @@ its design review again. It is split in three parts for size (see "Size estimate
   `/proc/self/status`) must be 0 (else `--privileged` or `--cap-add`); `/proc/1/comm` must be `docker-init` (else
   `--pid host` or no `--init`); and no `docker0` interface may be visible in `/sys/class/net` (else `--network host`:
   the default bridge network the run uses always has `docker0` in the engine's own namespace and never inside a
-  bridged container). These are defense in depth; the host-side argv (E12, AC 60, AC 67) is the primary barrier. The host-side `HostLogins` check of revision 5 and the
+  bridged container). These are defense in depth; the host-side argv (E12, AC 60, AC 67) is the primary barrier.
+  Revision 9 widens three of them:
+  - **Variables (N24).** Any variable whose name starts with `ANTHROPIC_` is a finding (the prefix, not a list), plus
+    `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and every other provider switch that the image's Claude Code
+    documents. The E3b-1 Developer reads `claude --help` and `--version` in the built image (no tokens), adds any
+    other switch to the list and names it in the PR. That version becomes `MIN_EVAL_CLI_VERSION` in E3b-3.
+  - **Interfaces (N25).** `docker0` gives no signal on rootless Docker, Podman or a daemon without the default bridge.
+    The preflight also refuses when `/sys/class/net` holds anything other than `lo` and exactly one other interface
+    (`more network interfaces than a bridged container has`). The README names the engines the check was verified on.
+  - **Mounts (R1 of the E2 security review).** The mount allow-list checks the file-system type from `mountinfo`, not
+    only the path: `/tmp` must be `tmpfs`; `/proc*` must be `proc`, or `tmpfs` (the engine masks some `/proc`
+    paths, such as `/proc/kcore`, with tmpfs or `/dev/null`); `/sys*` must be `sysfs` or `cgroup2`; `/dev*` must be
+    `tmpfs`, `devpts`, `mqueue` or `shm`. The Developer checks the table against the `mountinfo` of the built image
+    under E12's flags (`FOGON_TEST_DOCKER=1`) and adjusts it only to admit what the engine itself mounts; the PR shows
+    that `mountinfo`. Sockets are also looked for under `/dev` and `/tmp`.
+
+  The host-side `HostLogins` check of revision 5 and the
   dedicated eval user are dropped (D55), and with them N10: the container cannot see other users' homes at all.
 - **E8. Login is the stored token only.** Inside the container, after the preflight, `claude auth status` must answer
   `loggedIn: true` with `authMethod: "oauth_token"` (the FOGO-57 parser), else exit code 3 as in E7. The token comes
@@ -653,6 +696,13 @@ its design review again. It is split in three parts for size (see "Size estimate
   `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and the tamper snapshot of `origin.git/config`, `hooks/`,
   `info/attributes`, `info/grafts`, `objects/info/alternates`). The residual risk (the agent can rewrite `state.json`,
   which is in the mounted directory) is unchanged; inside the container it can only spoil the eval's own grade.
+  Revision 9 (N15): `config/` joins the snapshot. The permissions are installed inside the container (E16), so the
+  host cannot hash them before the turn. Instead, the host renders the expected install for the side's role from the
+  same permissions source and installer (into a scratch directory, before `docker run`). At collect, every file under
+  `config/roles/<role>/claude/` that the installer writes (`settings.json` and the guard policy) must equal the
+  rendered one. A difference, or a missing file, marks the record `tampered`. Other files Claude Code writes there
+  (session state, caches) are not compared. The read-only second bind mount was considered and rejected: it would
+  move the install to the host, where the guard binary is not root-owned, and it would amend AC 60.
 - **E10. No agent can start a real run (ADR 0011).** Three barriers: (1) `fogon eval run`, `fogon eval setup` and
   `fogon eval grade --judge` exit 2 before anything else when an agent marker is set: `CLAUDECODE`,
   `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_CLI_PATH`, any `MULTICA_*`, `FOGON_AGENT_CLI_STATE`; (2) the `/dev/tty`
@@ -681,7 +731,12 @@ its design review again. It is split in three parts for size (see "Size estimate
   `/eval` paths, `HOME=/eval/home`, `CARGO_NET_OFFLINE=true`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`,
   `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`) and `-e CLAUDE_CODE_OAUTH_TOKEN` (name only: the value is taken
   from the `docker` client's own environment, so it is never on a command line). The `docker` client process gets the
-  token in its environment and nothing else secret.
+  token in its environment and nothing else secret. Revision 9 (R2 of the E2 security review): `ContainerSpec::new`
+  refuses a run root that contains `,`, `"`, `=` or a control character, because `--mount` is a CSV field and such a
+  path could add mount options (`--out` is user input). Revision 9 (N24): the `docker` client's environment is built
+  from an empty environment plus the variables it needs to find the engine (`PATH`, `HOME`, `DOCKER_HOST`,
+  `DOCKER_CONTEXT`, `DOCKER_CONFIG`) and the token, so nothing else the caller has set (`ANTHROPIC_API_KEY`,
+  `HTTPS_PROXY`) reaches it.
 - **E13. The token: set once, passed per run.** `fogon eval setup` asks for the Claude Code token with a hidden prompt
   on `/dev/tty` (the existing `rpassword` path of `fogon login`), checks it looks like a token (prefix `sk-ant-oat`,
   no whitespace; the value is never echoed), and stores it with the FOGO-47 `CredentialStore` under a new key
@@ -717,7 +772,9 @@ its design review again. It is split in three parts for size (see "Size estimate
 
 `fogon eval setup [--forget] [--rebuild]` (E2)
 
-1. Agent markers (E10) → exit 2. No engine or not running → exit 2 with E14's hint.
+1. Agent markers (E10) → exit 2. No engine or not running → exit 2 with E14's hint. Revision 9 (R3 of the E2
+   security review): when the OS user cannot be determined (`id -un` fails or cannot run), the agents'-account check
+   refuses (`cannot tell the OS user`) instead of passing.
 2. Token: when the keychain has no eval entry (or with `--rebuild` and the user asks to replace it), the hidden prompt
    on `/dev/tty`, then store (E13). No `/dev/tty` → exit 2.
 3. Image: when `fogon-eval:<tag>` is missing (or `--rebuild`), `docker build -f evals/harness/Dockerfile -t
@@ -733,7 +790,18 @@ its design review again. It is split in three parts for size (see "Size estimate
 1. In this order, each refusal exiting 2: agent markers (E10); engine running and `fogon-eval:<tag>` present for the
    current tree (else `run: fogon eval setup`); eval token in the keychain (else `run: fogon eval setup`); the image's
    Claude Code version at least `MIN_EVAL_CLI_VERSION`; selection (E2) and reuse (E3); the plan check (E5); the
-   terminal (E6). All before the first materialize.
+   terminal (E6). All before the first materialize. Revision 9 (N22): after the image check, any running
+   `fogon-eval-*` container left by an earlier invocation is listed with the command to stop it (`docker kill
+   <name>`); the run is not refused for it, and Fogón never stops it on its own.
+1b. Revision 9: the run id is generated: the last 16 hex digits (the random part) of a UUID v7 from the workspace's
+   `uuid` dependency, used as `fogon-cli`'s own dependency with no new feature. It is never derived from a case id, a path or other user
+   input. While runs are under way, SIGINT and SIGTERM make the CLI stop the current container through the same kill
+   escalation as the cap (E4), record the turn as `outcome: crashed` with `interrupted`, and exit 2 without starting
+   another run. The handler uses tokio's `signal` feature (tokio is already a dependency of `fogon-cli`, ADR 0002;
+   `unsafe_code` is forbidden, so no raw `sigaction`). Resolved in a scratch worktree: `fogon-cli`'s tokio gains
+   `signal`. In `Cargo.lock`, that adds one edge from tokio to `signal-hook-registry` 1.4.9, which is already locked
+   (it comes through the Linux keychain path, `zbus`). No new package, and `cargo deny check licenses` passes. This
+   is a feature of an approved dependency, not a new one, so there is no ADR. The CISO may ask for one.
 2. Print the plan (cases, sides, repeats, reused records, estimate, image tag) and ask for confirmation (E6).
 3. Run one at a time, baseline then candidate per case: materialize (Part D) with the role's permissions source in
    `config/`; `docker run` (E12) with the turn's arguments; read the stream (E4); on container exit code 3 record
@@ -748,7 +816,7 @@ The Claude Code arguments are those of revision 5 (`-p <per-turn message> --outp
 The Developer reads flags and version with `docker run ... claude --help` / `--version` inside the built image (no
 tokens), records the version in the PR as `MIN_EVAL_CLI_VERSION`, and encodes the stream's event shapes in a provider
 emulator example script. **No agent performs a real run (E10).** The first real run is the human's confirmation run,
-typed in a plain terminal, on one case, under the cap; the Chief of Staff asks for it at `ready_for_human` of E3b and
+typed in a plain terminal, on one case, under the cap; the Chief of Staff asks for it at `ready_for_human` of E3b-3 and
 its output is pasted into the PR. If the real events differ from the emulator script, the PR goes back to `in_dev`.
 
 ### Where the code goes (D42)
@@ -812,9 +880,13 @@ E2 (the eval container):
 
 E3 (`fogon eval run`), split in revision 8: **E3a (FOGO-73)** owns AC 29–33, 36, the fake-engine part of 37 (the
 value the fake engine receives and the redaction of a planted echo in the scripted stream), 41 and 66, all through
-`run_real` with a fake engine, a fake provider and a fake workspace. **E3b (FOGO-82)** owns AC 34, the CLI part of 37
-(caller's `CLAUDE_CODE_OAUTH_TOKEN` ignored, nothing under the run root or in terminal output), 38–40, 41, 55, 65 and
-67–69.
+`run_real` with a fake engine, a fake provider and a fake workspace. E3b was split in three in revision 9:
+
+- **E3b-1 (FOGO-82)** owns 41, 68, 69 and 70–75 (hardening; no entry point).
+- **E3b-2 (FOGO-83)** owns 38, 39, 41, 76 and 77 (provider and container workspace; no entry point).
+- **E3b-3 (FOGO-84)** owns 34, the CLI part of 37 (caller's `CLAUDE_CODE_OAUTH_TOKEN` ignored, nothing under the run root
+  or in terminal output), 40 (for `eval run` and `eval setup`; `grade --judge` is tested by F, AC 52), 41, 55, 65, 67, 78 and
+  79.
 
 29. Case selection: with a candidate that changes only the CISO's `ROLE.md`, only CISO cases are planned; a change to
     the workflow preamble plans every case; identical packs exit 0 with `nothing to evaluate`. `--case` cannot add an
@@ -848,21 +920,76 @@ value the fake engine receives and the redaction of a planted echo in the script
 65. Missing image for the current tree, or missing token: exit 2 with `run: fogon eval setup`, before the plan.
 66. A run killed on timeout removes its container (`docker kill`, `--rm`), and the invocation ends with no
     `fogon-eval-*` container left running (fake engine records the calls).
-67. (E3b, revision 8) The full `docker run` argv that `fogon eval run` builds for a turn (unit test through the CLI's
-    wiring, not only `ContainerSpec`) contains none of `--privileged`, `--cap-add`, `--network host` (or
-    `--network=host`, `--net host`), `--pid host` (or `--pid=host`), `--ipc host`, `--userns host`, `--device`,
-    `-p`/`--publish`, a second `-v`/`--mount`, and no `-e` whose name starts with `ANTHROPIC_` or is
-    `CLAUDE_CODE_USE_BEDROCK`/`CLAUDE_CODE_USE_VERTEX`; `ANTHROPIC_API_KEY` in the caller's environment does not
-    reach the `docker` client's environment.
-68. (E3b, revision 8) Preflight confinement facts (E7), unit tests over a fake view: a non-zero `CapBnd`, a
-    `/proc/1/comm` other than `docker-init`, and a visible `docker0` interface are each a finding (`capability bounding
-    set not empty`, `not under docker-init (pid namespace shared?)`, `host network visible`); a clean view passes. With
-    `FOGON_TEST_DOCKER=1` (Developer, on Colima, output in the PR): `--preflight-only` exits 3 naming the finding under
-    each of `--privileged`, `--cap-add SYS_ADMIN`, `--pid host` and `--network host`, and still prints `preflight: ok`
-    under E12's flags.
-69. (E3b, revision 8) Each of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
-    `CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX` in the container's environment is a preflight finding
-    (unit test; with `FOGON_TEST_DOCKER=1`, `-e ANTHROPIC_API_KEY=x` exits 3 naming the variable, never its value).
+67. (E3b-3; revision 8, made an allow-list in revision 9 per N24) A unit test goes through the CLI's wiring, not only
+    `ContainerSpec`. The full `docker run` argv that `fogon eval run` builds for a turn equals, element by element, an
+    expected argv written out in the test:
+    - E12's flags in `run_args`' order: `--rm --init --name fogon-eval-<run id>-<n> --user <uid>:<gid> --read-only
+      --tmpfs ... --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 4g --cpus 2`;
+    - exactly one `--mount` to `/eval`, then `--workdir /eval/run`;
+    - the `-e` names exactly E12's list (Part D's allowlist mapped to `/eval`, `HOME`, `CARGO_NET_OFFLINE`,
+      `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`,
+      `CLAUDE_CODE_OAUTH_TOKEN` without a value);
+    - then the image and the turn's arguments.
+
+    Any extra element fails the test. That includes `--privileged`, `--cap-add`, `--network`/`--net` in any form,
+    `--pid`, `--ipc`, `--userns`, `--device`, `-p`/`--publish`, a second `-v`/`--mount`, and an `-e` named
+    `ANTHROPIC_*`, `HTTPS_PROXY` or `NODE_EXTRA_CA_CERTS`. The `docker` client's environment is exactly E12's
+    revision 9 list plus the token. With `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `HTTPS_PROXY` and
+    `NODE_EXTRA_CA_CERTS` set in the caller's environment, none of them reaches it (the fake engine records the
+    environment it was given).
+68. (E3b-1, revision 8; N25 added in revision 9) Preflight confinement facts (E7), unit tests over a fake view. Each
+    of these is a finding:
+    - a non-zero `CapBnd` (`capability bounding set not empty`);
+    - a `/proc/1/comm` other than `docker-init` (`not under docker-init (pid namespace shared?)`);
+    - a visible `docker0` interface (`host network visible`);
+    - a `/sys/class/net` holding anything other than `lo` and exactly one other interface (`more network interfaces
+      than a bridged container has`).
+
+    A clean view passes. With `FOGON_TEST_DOCKER=1`, on Colima, with the output in the PR: `--preflight-only` exits 3
+    naming the finding under each of `--privileged`, `--cap-add SYS_ADMIN`, `--pid host` and `--network host`, and
+    still prints `preflight: ok` under E12's flags. These runs are the Developer's, or the human's at
+    `ready_for_human` when the agent guard blocks those command lines, as it did for AC 61.
+69. (E3b-1, revision 8; prefix in revision 9 per N24) Unit test: any variable named `ANTHROPIC_*` in the container's
+    environment is a preflight finding. The test covers at least `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+    `ANTHROPIC_BASE_URL` and an invented `ANTHROPIC_FOO`. So is each of `CLAUDE_CODE_USE_BEDROCK`,
+    `CLAUDE_CODE_USE_VERTEX` and any other provider switch the E3b-1 PR names from `claude --help`. With
+    `FOGON_TEST_DOCKER=1`, `-e ANTHROPIC_API_KEY=x` exits 3 naming the variable, never its value.
+
+Revision 9, carried from the security reviews of E2 (R1–R3) and E3a (S1–S5), and the E3 design review (N12, N15,
+N22, N25):
+
+70. (E3b-1, S1) Kill escalation with a fake engine and a fake client child. The engine ignores the first `kill`; the
+    runner retries until `run` returns; the fake records at least two `kill <name>` calls. When every `kill` is ignored,
+    the client child gets SIGTERM after the grace, then SIGKILL, and `run` returns. The grace and retry intervals are
+    injectable, so the test takes no real seconds.
+71. (E3b-1, S2) A usage line whose message id is over 128 bytes counts as unparsed and adds no usage. A stream with
+    100,001 distinct ids kills the container with `outcome: crashed`. Both use the fake engine.
+72. (E3b-1, S3, S5) A case with `budget.tokens` near `u64::MAX`, planned with others, makes the plan check refuse
+    instead of wrapping (core test). `fogon eval check` refuses `budget.tokens` above `EVAL_TOKEN_CAP` and
+    `limits.timeout_seconds` above `EVAL_MAX_TIMEOUT_SECONDS`, naming the case and the field. The six suite cases
+    still pass `check`.
+73. (E3b-1, S4) `Inputs` has an `image` field. A baseline record equal in every input except `image` is not reused,
+    and a record without `image` is not reused (core test over a fake workspace).
+74. (E3b-1, S5) A fake container that prints nothing while the fake run-root size grows past 2 GiB is killed with
+    `outcome: crashed` (disk) before its timeout. The poll interval is injectable.
+75. (E3b-1, R1–R3) Unit tests:
+    - (R1) Over a fake `mountinfo`, each of these is a finding: a bind mount at `/tmp` (not `tmpfs`); a non-`proc`,
+      non-`tmpfs` mount under `/proc`; a mount under `/dev` that is not `tmpfs`, `devpts`, `mqueue` or `shm`; and a
+      socket under `/dev` or `/tmp`.
+    - (R2) `ContainerSpec::new` refuses a run root containing `,`, `"`, `=` or a control character.
+    - (R3) With an `id` that fails, `fogon eval setup` refuses with `cannot tell the OS user`.
+76. (E3b-2, N15) With a real workspace on a temporary directory, collect compares `config/roles/<role>/claude/`
+    against the host's rendered install. Changing `settings.json` or the guard policy after the install, or deleting
+    either, marks the record `tampered`. A new session file in that directory does not.
+77. (E3b-2, N12) The installed eval settings deny `claude` in the Bash tool: a unit test runs the guard's matcher
+    over the installed policy and checks that `claude -p x` and `/usr/local/bin/claude -p x` are denied. The README
+    states that the cap bounds only the agent's own session, and that the timeout bounds what the agent starts.
+78. (E3b-3, N22) Fake engine:
+    - At start, a running `fogon-eval-*` container is printed with `docker kill <name>`, and nothing is killed.
+    - Under a pseudo-terminal, SIGINT and SIGTERM during a run make the fake record `kill <name>` and end the invocation
+      with exit 2. No further run starts, and the turn's record has `outcome: crashed` with `interrupted`.
+79. (E3b-3) The run id is 16 lowercase hex digits (1b). Two invocations get different ids, and no id contains
+    a case id or a path component.
 
 ## Part F — model-graded prose (`fogon eval grade --judge`), per ADR 0011 decision 2 (accepted: option B)
 
@@ -943,7 +1070,7 @@ makes smuggled text visible to the grader).
 - ADR 0014 is accepted (1 = A, 2 = A). Next: the CISO's design review of revisions 6–7 (E2, E3, and the container
   changes to F), on FOGO-72.
 - The human's part (confirmed: a person only): run `fogon eval setup` once (it asks for the token) and type the one
-  confirmation run at `ready_for_human` of E3b (FOGO-82), both in a plain terminal. The assistant prepares and verifies
+  confirmation run at `ready_for_human` of E3b-3 (FOGO-84), both in a plain terminal. The assistant prepares and verifies
   everything else. The dedicated eval user of revision 5 is no longer needed (D55).
 - Non-blocking, optional: a DevOps job that builds the eval image weekly (no tokens, no secret) so a broken digest or
   Claude Code checksum is caught before someone needs a real run. A gate/CI change, so it is DevOps's call.
@@ -1043,3 +1170,39 @@ makes smuggled text visible to the grader).
   with `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX` (E7, E8,
   AC 69): each overrides "the stored OAuth token only". All three land in E3b.
 - No new dependency, framework or service. No ADR. The CISO reviews the split and the three additions.
+
+## Revision 9 (2026-12-06): E3b split in three, carried security findings placed
+
+- **Why.** The E3b Developer measured about 1,260 production lines after reading E3a's merged code. The 720 estimate
+  left out the findings carried from the E2 and E3a security reviews and the E3 design review (about 290 lines). The
+  human asked that these findings land before the first real run.
+- **The split.** E3b is split by behavior, in a chain where only the last part adds an entry point:
+  - **E3b-1** (FOGO-82, stage 7, about 420 lines) hardens what is already merged;
+  - **E3b-2** (FOGO-83, stage 8, about 500 lines) adds the Claude Code provider and the container workspace with its
+    tamper check;
+  - **E3b-3** (FOGO-84, stage 9, about 420 lines) adds the `fogon eval run` command.
+
+  The Developer proposed two parts: the hardening, then a part of about 840 lines. That second part is over the
+  guideline of about 800, and a provider and workspace that tests can verify without a CLI are a behavior of their
+  own, so it is split again. F (FOGO-65) moves to stage 10.
+- **Findings placed** (CISO suggestions followed, except where stated):
+  - S1 kill escalation: E4, AC 70.
+  - S2 bounded id set: E4, AC 71.
+  - S3 saturating plan: E5, AC 72.
+  - S4 `Inputs.image`: E3, AC 73.
+  - S5 disk poll and `check` limits (`EVAL_MAX_TIMEOUT_SECONDS` = 3,600): E4, E5, AC 72 and 74.
+  - R1 mount types: E7, AC 75.
+  - R2 run-root characters: E12, AC 75.
+  - R3 OS user: `eval setup` step 1, AC 75.
+  - N12 stated, with `claude` denied in Bash: E4, AC 77.
+  - N15 `config/` tamper check: E9, AC 76. This compares against a host-rendered install. The read-only second mount
+    is rejected (reason in E9).
+  - N22 signals and leftover containers: `eval run` steps 1 and 1b, AC 78.
+  - N24: AC 67 becomes an exact allow-list, and the `docker` client's environment is built from empty (E12). AC 69
+    covers the `ANTHROPIC_` prefix.
+  - N25 interface count: E7, AC 68.
+  - Run id generated: step 1b, AC 79.
+- **Dependency note.** SIGINT/SIGTERM handling needs tokio's `signal` feature in `fogon-cli`. This was resolved in a
+  scratch worktree: one lockfile edge to `signal-hook-registry` 1.4.9, already locked, and the licenses pass. It is
+  a feature of a dependency approved in ADR 0002, not a new package, so there is no ADR. It is flagged for the CISO.
+- No new framework, service or package. No ADR.
