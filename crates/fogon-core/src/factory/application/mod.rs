@@ -19,6 +19,7 @@ mod runtime_resolution;
 mod state_store;
 mod substitution;
 mod sync_port;
+mod token;
 
 #[cfg(test)]
 mod apply_tests;
@@ -37,7 +38,7 @@ pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
     personality_block, placeholders, render_preamble,
 };
-pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, run_doctor};
+pub use doctor::{Check, CheckStatus, DoctorReport, DoctorState, OrchestratorAccess, run_doctor};
 pub use doctor_host::HostTarget;
 pub use init_project::{
     FileAction, Files, InitProjectError, InitProjectPlan, PlannedFile, ProjectTemplates,
@@ -56,8 +57,8 @@ pub use plan::{
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
 pub use role_policy::{RolePolicy, role_policy};
 pub use runtime_port::{
-    AuthMethod, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus, RoleLogin,
-    RuntimeProvider,
+    AuthMethod, ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus,
+    RoleLogin, RuntimeProvider,
 };
 pub use runtime_resolution::{Known, RuntimeResolution, resolve_runtime};
 pub use state_store::{StateError, StateStore};
@@ -65,4 +66,8 @@ pub use sync_port::{
     AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
     LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec, RegistryEntry, RegistryWrite,
     WorkflowSpec, WorkflowStep,
+};
+pub use token::{
+    CredentialError, CredentialKey, CredentialStore, ResolvedToken, TokenError, TokenOrigin,
+    resolve_token,
 };

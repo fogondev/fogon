@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
-    AdoptTarget, Clock, Environment, ForgetTarget, SyncContext, SyncError, adopt, apply_sync,
-    forget, plan_sync, sync_scope,
+    AdoptTarget, Clock, CredentialStore, Environment, ForgetTarget, SyncContext, SyncError, adopt,
+    apply_sync, forget, plan_sync, sync_scope,
 };
 use fogon_core::factory::domain::Timestamp;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
@@ -48,6 +48,7 @@ pub(crate) struct Setup<'a> {
     pub(crate) config: &'a Path,
     pub(crate) state: Option<PathBuf>,
     pub(crate) env: &'a dyn Environment,
+    pub(crate) store: &'a dyn CredentialStore,
 }
 
 /// Runs the command; returns the exit code.
@@ -60,9 +61,10 @@ pub(crate) fn run(
     let Some(factory) = config::load(err, setup.config, setup.env) else {
         return ExitCode::FAILURE;
     };
-    let Some(orchestrator) = config::connect(err, setup.config, &factory) else {
+    let Some(connection) = config::connect(err, setup.config, &factory, Some(setup.store)) else {
         return ExitCode::FAILURE;
     };
+    let orchestrator = connection.orchestrator;
     let destination = orchestrator.destination();
     let scope = match sync_scope(&destination, factory.orchestrator().workspace()) {
         Ok(scope) => scope,

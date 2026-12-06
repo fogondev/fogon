@@ -28,6 +28,12 @@ sea-query = { version = "1.0.2", default-features = false, features = ["backend-
 sea-query-sqlx = { version = "0.9.1", features = ["sqlx-sqlite"] }
 # Async SQLite driver with SQLite compiled in; no extension loading (ADR 0004).
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
+# OS keychain for the orchestrator token (ADR 0006); `fogon-keyring` alone. Never the `sample` feature.
+keyring-core = "=1.1.0"
+apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
+zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
+# No-echo terminal prompt for the token (ADR 0006); `fogon-cli` alone.
+rpassword = "=7.5.5"
 serde = { version = "1.0.229", features = ["derive"] }
 # YAML parser for `factory.yaml`, deserialize only (ADR 0003); used by `fogon-yaml` alone.
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }

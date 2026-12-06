@@ -34,8 +34,9 @@ pub struct OrchestratorDraft {
     pub kind: String,
     /// Base URL; may hold `${VAR}` references.
     pub url: String,
-    /// Token; must be a single `${VAR}` reference.
-    pub token: String,
+    /// Token; when present it must be a single `${VAR}` reference. Absent means the system
+    /// keychain.
+    pub token: Option<String>,
     /// Workspace slug; may hold `${VAR}` references.
     pub workspace: String,
 }

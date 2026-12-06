@@ -56,7 +56,7 @@ pub(super) fn draft() -> FactoryDraft {
         orchestrator: OrchestratorDraft {
             kind: "multica".into(),
             url: "${MULTICA_URL}".into(),
-            token: "${MULTICA_API_TOKEN}".into(),
+            token: Some("${MULTICA_API_TOKEN}".into()),
             workspace: "${MULTICA_WORKSPACE}".into(),
         },
         providers: vec!["claude-code".into()],

@@ -14,10 +14,12 @@ mod sanitize;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use fogon_core::factory::application::{
-    LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus, RoleLogin, RuntimeProvider,
+    ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus, RoleLogin,
+    RuntimeProvider,
 };
 use fogon_core::factory::domain::Provider;
 
@@ -29,6 +31,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const BINARY: &str = "claude";
 const AUTH_STATUS: [&str; 2] = ["auth", "status"];
+/// Where the user ID of the running user is asked: an absolute path, on macOS and Linux.
+const ID_PROGRAM: &str = "/usr/bin/id";
 
 /// The machine Fogón runs on, seen through the provider CLIs installed for the agents' user.
 #[derive(Debug, Clone)]
@@ -36,6 +40,8 @@ pub struct HostRuntime {
     search_path: OsString,
     dir: PathBuf,
     timeout: Duration,
+    /// The user running this process, asked at most once.
+    current_uid: OnceLock<Option<u32>>,
 }
 
 impl HostRuntime {
@@ -47,7 +53,57 @@ impl HostRuntime {
             search_path,
             dir,
             timeout,
+            current_uid: OnceLock::new(),
         }
+    }
+
+    /// Takes `uid` as the user running this process (`None`: unknown) instead of asking
+    /// `/usr/bin/id -u`.
+    #[must_use]
+    pub fn with_current_uid(mut self, uid: Option<u32>) -> Self {
+        self.current_uid = OnceLock::new();
+        let _ = self.current_uid.set(uid);
+        self
+    }
+
+    /// The user ID of the user running this process, from `/usr/bin/id -u` run once with an empty
+    /// environment. `None` when that cannot be had: nothing here depends on it.
+    #[must_use]
+    pub fn current_uid(&self) -> Option<u32> {
+        *self.current_uid.get_or_init(|| {
+            match probe::run(
+                Path::new(ID_PROGRAM),
+                &["-u"],
+                &ChildEnv::Empty,
+                self.timeout,
+            ) {
+                Ok(Finished {
+                    exit: Exit::Code(0),
+                    stdout,
+                }) => sanitize::first_line(&stdout)?.parse().ok(),
+                _ => None,
+            }
+        })
+    }
+
+    /// Set when the role config dir exists, is a directory, and belongs to another user than the
+    /// one running this process.
+    #[cfg(unix)]
+    fn foreign_owner(&self, role_dir: &Path) -> Option<ForeignOwner> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::symlink_metadata(role_dir)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)?;
+        let owner = metadata.uid();
+        let current = self.current_uid()?;
+        (owner != current).then_some(ForeignOwner { owner, current })
+    }
+
+    /// Owners are only compared on Unix.
+    #[cfg(not(unix))]
+    fn foreign_owner(&self, _: &Path) -> Option<ForeignOwner> {
+        None
     }
 
     fn claude(&self) -> Option<PathBuf> {
@@ -159,19 +215,24 @@ impl RuntimeProvider for HostRuntime {
         let binary = self.claude();
         logins
             .iter()
-            .map(|login| LoginStatus {
-                role: login.role,
-                provider: login.provider,
-                state: match (login.provider, &binary) {
+            .map(|login| {
+                let role_dir = self.dir.join("roles").join(login.role.id()).join("claude");
+                let (state, foreign_owner) = match (login.provider, &binary) {
                     (Provider::ClaudeCode, Some(binary)) => {
-                        let role_dir = self.dir.join("roles").join(login.role.id()).join("claude");
-                        self.login(binary, &role_dir)
+                        (self.login(binary, &role_dir), self.foreign_owner(&role_dir))
                     }
-                    (Provider::ClaudeCode, None) => {
-                        LoginState::Failed("claude not found in PATH".to_owned())
-                    }
-                    _ => LoginState::Unsupported,
-                },
+                    (Provider::ClaudeCode, None) => (
+                        LoginState::Failed("claude not found in PATH".to_owned()),
+                        None,
+                    ),
+                    _ => (LoginState::Unsupported, None),
+                };
+                LoginStatus {
+                    role: login.role,
+                    provider: login.provider,
+                    state,
+                    foreign_owner,
+                }
             })
             .collect()
     }

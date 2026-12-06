@@ -6,7 +6,7 @@ use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
     Agent, AgentDraft, Billing, Factory, FactoryDraft, Human, LanguageTag, Level, Orchestrator,
     OrchestratorDraft, OrchestratorKind, Price, PriceDraft, Project, ProjectDraft, Provider, Repo,
-    Role, Runtime, RuntimeKind, parse_micro_usd,
+    Role, Runtime, RuntimeKind, TokenSource, parse_micro_usd,
 };
 use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote};
 
@@ -169,7 +169,7 @@ impl Validator<'_> {
             None
         };
         let url = self.substituted("orchestrator.url", &draft.url);
-        let token = self.token(&draft.token);
+        let token = self.token(draft.token.as_deref());
         let workspace = self.substituted("orchestrator.workspace", &draft.workspace);
         Some(Orchestrator {
             kind: kind?,
@@ -232,18 +232,27 @@ impl Validator<'_> {
         Some(value)
     }
 
-    /// The token: exactly one reference, nothing else. A literal is never accepted nor echoed.
-    fn token(&mut self, raw: &str) -> Option<Secret> {
+    /// The token: absent (the keychain) or exactly one reference, nothing else. A literal is
+    /// never accepted nor echoed.
+    fn token(&mut self, raw: Option<&str>) -> Option<TokenSource> {
         const PATH: &str = "orchestrator.token";
+        let Some(raw) = raw else {
+            return Some(TokenSource::CredentialStore);
+        };
         let pieces = self.template(PATH, raw)?;
-        let [Piece::Var(_)] = pieces.as_slice() else {
+        let [Piece::Var(variable)] = pieces.as_slice() else {
             self.issue(
                 PATH,
                 "must be exactly one environment variable reference such as ${MULTICA_API_TOKEN}; secrets never live in the file",
             );
             return None;
         };
-        self.resolve(PATH, &pieces).map(Secret::new)
+        let variable = variable.clone();
+        self.resolve(PATH, &pieces)
+            .map(|value| TokenSource::Environment {
+                variable,
+                secret: Secret::new(value),
+            })
     }
 
     // ---- lists ----------------------------------------------------------------------------

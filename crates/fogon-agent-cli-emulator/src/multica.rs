@@ -336,6 +336,9 @@ fn checkout(state: &State, rest: &[&str], cwd: &Path) -> Result<String, Fail> {
         .map(|n| n.trim_end_matches(".git"))
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .ok_or_else(|| failed(format!("cannot name a checkout for {url}")))?;
+    if p.value("ref").is_some_and(|r| r.starts_with('-')) {
+        return Err(failed("--ref cannot start with '-'"));
+    }
     let dest = cwd.join(name);
     if dest.exists() {
         return Err(failed(format!("{} already exists", dest.display())));

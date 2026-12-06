@@ -119,7 +119,7 @@ fn a_healthy_multica_prints_the_destination_then_its_version() {
     assert_eq!(
         run.stdout,
         format!(
-            "orchestrator: {} (from {})\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
+            "orchestrator: {} (from {})\ncredentials: token from environment variable MULTICA_API_TOKEN\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
             host_port(multica.url()),
             workspace.file().display()
         )
@@ -227,12 +227,19 @@ fn an_unexpected_answer_fails_without_echoing_the_body() {
 fn with_environment_variables_but_no_file_there_is_no_fallback() {
     let server = Server::healthy("fogondev", "{}");
     let empty = tempfile::tempdir().unwrap();
-    let run = fogon_in(empty.path(), &["doctor"], &credentials(&server.url));
+    let home = tempfile::tempdir().unwrap();
+    let home_text = home.path().to_str().unwrap();
+    let mut env = credentials(&server.url).to_vec();
+    env.push(("HOME", home_text));
+    let run = fogon_in(empty.path(), &["doctor"], &env);
     assert_eq!(run.code, Some(1));
     assert_eq!(run.stdout, "");
+    // The error names both places the file was looked for.
     assert_eq!(
         run.stderr,
-        "error: factory.yaml not found (pass --config <path>, or copy factory.example.yaml)\n"
+        format!(
+            "error: factory.yaml not found, nor {home_text}/.fogon/factory.yaml (pass --config <path>, or copy factory.example.yaml)\n"
+        )
     );
     assert!(server.requests().is_empty());
 }
@@ -267,10 +274,41 @@ fn missing_variables_are_all_named_and_nothing_is_requested() {
         format!(
             "error: {path}: orchestrator.url: environment variable MULTICA_URL is not set\n\
              error: {path}: orchestrator.token: environment variable MULTICA_API_TOKEN is not set\n\
-             error: {path}: orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set\n"
+             error: {path}: orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set\n\
+             hint: set those variables, or keep the token in the keychain instead: remove the `token:` line from {path},\n  \
+             write `url:` and `workspace:` as plain values, and run `fogon login`.\n"
         )
     );
     assert!(server.requests().is_empty());
+}
+
+#[test]
+fn the_keychain_hint_also_follows_sync_and_never_a_file_that_fails_for_another_reason() {
+    let workspace = Workspace::with_file(FILE);
+    let file = workspace.file();
+    let run = fogon_in(
+        workspace.path(),
+        &["sync", "--config", file.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr.contains("hint: set those variables"),
+        "{}",
+        run.stderr
+    );
+
+    // Variables set, but another problem: no hint.
+    let other = Workspace::with_file(&format!("{FILE}providers: [nope]\n"));
+    let file = other.file();
+    let run = fogon_in(
+        other.path(),
+        &["doctor", "--config", file.to_str().unwrap()],
+        &credentials("https://multica.example.com"),
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(run.stderr.contains("error: "), "{}", run.stderr);
+    assert!(!run.stderr.contains("hint:"), "{}", run.stderr);
 }
 
 #[test]

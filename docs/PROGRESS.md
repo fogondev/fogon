@@ -45,12 +45,12 @@
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [x] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48): FOGO-31 (PRs #20, #22, #24); serves contract 1.2.1 since FOGO-45 (PR #26). Open: the roles' policies cannot run `examples/demo.sh`, so the human runs it (a `make demo` target is a policy decision)
 - [ ] QA role (D53): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`
-- [~] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run by provider and model (from the `usage` Multica records per run), human wait time; `fogon stats` (D48, D50): FOGO-41 done (FOGO-42 PR #21, FOGO-43 PR #23, FOGO-44 PR #25, FOGO-45 PR #26). Open: run `fogon stats` against the brigade's own Multica (needs Andrew's token); PR size and "% merged without changes" need GitHub (out of FOGO-41's scope)
-- [ ] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48)
-- [ ] Brigade evals: cases on a fixture repo graded by effects, plus a versioned rubric for prose, run before changing a `ROLE.md` (D48)
+- [x] Brigade metrics into the Fogón state: `fogon stats` with time per gate, rejections, PR size, tokens and cost per run by provider and model (FOGO-41, PRs #25 and #26); a run against the real Multica is pending
+- [x] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48) and `fogon doctor --host`: FOGO-54 (PRs #31, #32, #33)
+- [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs, in a container, D55) being redesigned; part F (prose graded by Sonnet 5.5) after E
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
-- [ ] Memory MCP server (`fogon-mcp`, `fogon-markdown-memory`)
-- [ ] `fogon init` and `fogon login` (`init` asks once about open data telemetry, D50)
+- [~] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo, per-role `mcp.json`): FOGO-58, part A in PR #39, parts B-E queued
+- [~] `fogon init` and `fogon login`: `login`/`logout` with the system keychain merged (FOGO-50, PR #27); `init` in PR #40 (FOGO-51), sent back to resolve the runtime machine; FOGO-52 next
 - [ ] Basic Tauri 2 + React desktop app
 - [ ] Onboarding documentation
 - [ ] Exit: someone else sets Fogón up from scratch with the documented onboarding
