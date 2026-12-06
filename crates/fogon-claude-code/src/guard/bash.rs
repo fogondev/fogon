@@ -8,7 +8,7 @@ use regex::Regex;
 use super::paths::{Context, check_write};
 use super::policy::Policy;
 use super::protected::Protected;
-use super::shell::{Scan, Segment, scan, shlex_split};
+use super::shell::{Expansion, ExpansionKind, Scan, Segment, scan, shlex_split};
 use super::{Blocked, Check};
 
 /// Read-only helpers every role may run on top of its own commands.
@@ -377,6 +377,26 @@ fn check_paths(all_words: &[Option<Vec<String>>], rules: &Rules, ctx: &Context) 
     Protected::new(ctx).check_command(&commands)
 }
 
+/// The text without the bodies of quoted here-documents, which are literal.
+fn without_literal_bodies(text: &str, scan: &Scan) -> String {
+    let mut visible = String::with_capacity(text.len());
+    let mut from = 0;
+    for body in &scan.literal_bodies {
+        visible.push_str(&text[from..body.start]);
+        from = body.end;
+    }
+    visible.push_str(&text[from..]);
+    visible
+}
+
+/// Whether the command of a segment is `cd` or `pushd`.
+fn is_directory_change(words: &[String], rules: &Rules) -> bool {
+    split_assignments(words, rules)
+        .1
+        .first()
+        .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -400,14 +420,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         Err(blocked) => return Err(forbidden(&text).unwrap_or(blocked)),
     };
     // The bodies of quoted here-documents are literal text: no pattern applies to them.
-    let mut visible = String::with_capacity(text.len());
-    let mut from = 0;
-    for body in &scan.literal_bodies {
-        visible.push_str(&text[from..body.start]);
-        from = body.end;
-    }
-    visible.push_str(&text[from..]);
-    if let Some(blocked) = forbidden(&visible) {
+    if let Some(blocked) = forbidden(&without_literal_bodies(&text, &scan)) {
         return Err(blocked);
     }
     let all_words: Vec<Option<Vec<String>>> = scan
@@ -422,16 +435,24 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
     }
     check_paths(&all_words, rules, ctx)?;
-    let changes_dir = all_words.iter().flatten().any(|words| {
-        split_assignments(words, rules)
-            .1
-            .first()
-            .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
-    });
+    let changes_dir = all_words
+        .iter()
+        .flatten()
+        .any(|words| is_directory_change(words, rules));
     for found in rules.redirect.captures_iter(&scan.masked) {
         let (_, operator, target) = redirection(&found, 0, &text, rules);
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
+    let directory_changes: Vec<Range<usize>> = all_words
+        .iter()
+        .zip(&scan.segments)
+        .filter(|(words, _)| {
+            words
+                .as_ref()
+                .is_some_and(|words| is_directory_change(words, rules))
+        })
+        .map(|(_, segment)| segment.range.clone())
+        .collect();
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
         let (assignments, words) = split_assignments(&words, rules);
@@ -459,6 +480,83 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
             return Err(Blocked::new("writing through a read-only helper"));
         }
         check_helper(name, &words[1..])?;
+    }
+    check_expansions(&text, &scan, &directory_changes)
+}
+
+/// The `<word>` of a reason: the text as written, cut to 60 characters.
+fn shown(text: &str) -> String {
+    text.chars().take(60).collect()
+}
+
+/// The words a glob may start with: after them zsh keeps the literal prefix, so what it generates
+/// is a path, never an option, subcommand, ref or refspec (FOGO-30, E2).
+const PATH_STARTS: [&str; 6] = ["/", "./", "../", "~/", "$HOME/", "${HOME}/"];
+
+/// E1: only the values the guard knows (`$HOME`, which FOGO-35 resolves, and four numbers).
+fn check_parameter(text: &str, range: &Range<usize>) -> Check {
+    let expansion = &text[range.clone()];
+    let bytes = text.as_bytes();
+    let next = bytes.get(range.end).copied();
+    let continues = next
+        .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'[' | b'{'))
+        || (next == Some(b':')
+            && bytes
+                .get(range.end + 1)
+                .is_some_and(u8::is_ascii_alphabetic));
+    if matches!(expansion, "$HOME" | "${HOME}" | "$?" | "$$" | "$!" | "$#") && !continues {
+        Ok(())
+    } else {
+        Err(Blocked::new(format!(
+            "variable expansion: {}",
+            shown(expansion)
+        )))
+    }
+}
+
+/// E2: a glob only after an explicit path start, read after quote removal.
+fn check_glob(text: &str, found: &Expansion, directory_changes: &[Range<usize>]) -> Check {
+    let word = shown(&text[found.range.clone()]);
+    let prefix = shlex_split(&text[found.range.start..found.at]).and_then(|w| w.into_iter().next());
+    if !prefix.is_some_and(|p| PATH_STARTS.iter().any(|start| p.starts_with(start))) {
+        return Err(Blocked::new(format!(
+            "glob needs a ./ or / prefix, or quotes: {word}"
+        )));
+    }
+    // FOGO-35 resolves a directory change only from a literal operand.
+    if directory_changes.iter().any(|r| r.contains(&found.at)) {
+        return Err(Blocked::new(format!(
+            "directory change through a glob: {word}"
+        )));
+    }
+    Ok(())
+}
+
+/// Step 3.8 (FOGO-30): every expansion zsh would perform that the guard does not resolve itself
+/// is refused. It runs last, so it only adds refusals.
+fn check_expansions(text: &str, scan: &Scan, directory_changes: &[Range<usize>]) -> Check {
+    for found in &scan.expansions {
+        match found.kind {
+            ExpansionKind::Parameter => check_parameter(text, &found.range)?,
+            ExpansionKind::Glob => check_glob(text, found, directory_changes)?,
+            // FOGO-35 resolves `~` and `~/...`.
+            ExpansionKind::Tilde => {
+                let resolved =
+                    found.at + 1 >= found.range.end || text.as_bytes()[found.at + 1] == b'/';
+                if !resolved {
+                    return Err(Blocked::new(format!(
+                        "tilde expansion: {}",
+                        shown(&text[found.range.clone()])
+                    )));
+                }
+            }
+            ExpansionKind::Equals => {
+                return Err(Blocked::new(format!(
+                    "equals expansion: {}",
+                    shown(&text[found.range.clone()])
+                )));
+            }
+        }
     }
     Ok(())
 }

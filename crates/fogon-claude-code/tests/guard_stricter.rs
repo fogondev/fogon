@@ -393,7 +393,7 @@ fn s19_zsh_code_in_a_word_blocks() {
         h.bash_blocked(role.id(), "ls *(+f)", "zsh glob qualifier");
         h.bash_blocked(role.id(), "echo ${(e)x}", "zsh expansion flags");
     }
-    h.bash_allowed("developer", "ls *.rs");
+    h.bash_allowed("developer", "ls ./*.rs");
     h.bash_allowed("developer", "grep \"a(e\" src");
 }
 

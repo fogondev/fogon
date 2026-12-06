@@ -161,7 +161,8 @@ fn ac5_arithmetic_and_expansions_cannot_assign() {
         ],
         UNPARSABLE,
     );
-    all_allowed(
+    // Plain expansions pass the scan, but FOGO-30 refuses any variable that is not known.
+    all_blocked(
         &h,
         &[
             "echo ${x[1]}",
@@ -176,6 +177,7 @@ fn ac5_arithmetic_and_expansions_cannot_assign() {
             "echo ${x%.rs}",
             "echo ${x:h}",
         ],
+        "variable expansion",
     );
 }
 
@@ -305,7 +307,8 @@ fn review_f2_only_harmless_modifiers_pass() {
         ],
         ARITHMETIC,
     );
-    all_allowed(
+    // Harmless modifiers pass the scan, but FOGO-30 refuses any variable that is not known.
+    all_blocked(
         &h,
         &[
             "echo $x:h $x:t $x:r $x:e $x:a $x:A $x:l $x:u $x:q $x:Q $x:P $x:c",
@@ -313,6 +316,7 @@ fn review_f2_only_harmless_modifiers_pass() {
             "echo $PATH:/bin $x:1 \"$x: a\"",
             "echo $# $#:h $#x",
         ],
+        "variable expansion",
     );
 }
 
