@@ -33,14 +33,20 @@ impl Prompter for Terminal {
         let mut err = std::io::stderr();
         write!(err, "{question}")?;
         err.flush()?;
-        let mut answer = String::new();
-        std::io::stdin().lock().read_line(&mut answer)?;
-        Ok(trim_line(&answer))
+        Ok(trim_line(&stdin_line()?))
     }
 
     fn secret(&mut self, question: &str) -> std::io::Result<String> {
         rpassword::prompt_password(question)
     }
+}
+
+/// One line of the process's standard input, with its line end. The lock lives only inside this
+/// call, so nothing else that reads stdin can ever wait on a lock held here.
+fn stdin_line() -> std::io::Result<String> {
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(line)
 }
 
 /// What `fogon login` was asked.
@@ -57,8 +63,9 @@ pub(crate) struct Session<'a> {
     pub(crate) config: &'a Path,
     pub(crate) env: &'a dyn Environment,
     pub(crate) store: &'a dyn CredentialStore,
-    /// Standard input, for `--token-stdin`.
-    pub(crate) stdin: &'a mut dyn BufRead,
+    /// Reads one line of standard input, for `--token-stdin`. It takes the stdin lock only for
+    /// the duration of the call: a lock held across calls deadlocks with [`Terminal`].
+    pub(crate) stdin: &'a mut dyn FnMut() -> std::io::Result<String>,
     /// `None` when the run cannot or must not ask (`--no-input`, stdin is not a terminal).
     pub(crate) prompter: Option<&'a mut dyn Prompter>,
 }
@@ -87,12 +94,11 @@ pub(crate) fn run_login(
 ) -> ExitCode {
     let ask = !args.no_input && std::io::stdin().is_terminal();
     let mut terminal = Terminal;
-    let stdin = std::io::stdin();
     let session = Session {
         config,
         env: &crate::ProcessEnvironment,
         store,
-        stdin: &mut stdin.lock(),
+        stdin: &mut stdin_line,
         prompter: ask.then_some(&mut terminal as &mut dyn Prompter),
     };
     login(out, err, session, args)
@@ -109,7 +115,7 @@ pub(crate) fn run_logout(
         config,
         env: &crate::ProcessEnvironment,
         store,
-        stdin: &mut std::io::empty(),
+        stdin: &mut || Ok(String::new()),
         prompter: None,
     };
     logout(out, err, &session, url)
@@ -230,9 +236,8 @@ fn read_token(
     host: &str,
 ) -> Result<Secret, TokenProblem> {
     let line = if from_stdin {
-        let mut line = String::new();
-        match session.stdin.read_line(&mut line) {
-            Ok(_) => trim_line(&line),
+        match (session.stdin)() {
+            Ok(line) => trim_line(&line),
             Err(_) => return Err(TokenProblem::Interrupted),
         }
     } else if let Some(prompter) = session.prompter.as_mut() {
@@ -435,7 +440,7 @@ mod tests {
             config: Path::new("no-such-factory.yaml"),
             env: &NoEnvironment,
             store: &store,
-            stdin: &mut std::io::empty(),
+            stdin: &mut || Ok(String::new()),
             prompter: Some(&mut prompter),
         };
         let args = LoginArgs {
@@ -476,7 +481,7 @@ mod tests {
             config: Path::new("no-such-factory.yaml"),
             env: &NoEnvironment,
             store: &store,
-            stdin: &mut std::io::empty(),
+            stdin: &mut || Ok(String::new()),
             prompter: Some(&mut prompter),
         };
         let args = LoginArgs {

@@ -474,3 +474,94 @@ fn a_keychain_that_fails_stops_login_without_storing() {
         run.stderr
     );
 }
+
+/// The output of a process running in a pseudo-terminal, collected by a thread.
+struct Screen(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Screen {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+
+    /// Waits until `needle` is on screen; fails the test (instead of hanging it) after 20 s.
+    fn wait_for(&self, needle: &str) {
+        let start = std::time::Instant::now();
+        while !self.text().contains(needle) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(20),
+                "timed out waiting for {needle:?}; screen so far:\n{}",
+                self.text()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// `script` runs the command with a pseudo-terminal as its stdin, stdout and stderr.
+fn in_a_terminal(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("script");
+    if cfg!(target_os = "macos") {
+        command.args(["-q", "/dev/null", program]).args(args);
+    } else {
+        let line = std::iter::once(program)
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        command.args(["-qec", &line, "/dev/null"]);
+    }
+    command
+}
+
+/// The regression of the first manual run: in a real terminal `fogon login` printed the first
+/// question and then waited for itself on the stdin lock.
+#[test]
+fn login_in_a_terminal_asks_url_workspace_and_token_and_stores_it() {
+    let setup = Setup::new();
+    let mut command = in_a_terminal(env!("CARGO_BIN_EXE_fogon"), &["login"]);
+    command
+        .current_dir(setup.home.path())
+        .env("HOME", setup.home.path())
+        .env("FOGON_TEST_CREDENTIAL_STORE", setup.keychain.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().expect("`script` runs");
+    let screen = Screen(std::sync::Arc::default());
+    let mut stdout = child.stdout.take().unwrap();
+    let sink = std::sync::Arc::clone(&screen.0);
+    let reader = std::thread::spawn(move || {
+        let mut chunk = [0u8; 1024];
+        while let Ok(read) = std::io::Read::read(&mut stdout, &mut chunk) {
+            if read == 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&chunk[..read]);
+        }
+    });
+    let mut keys = child.stdin.take().unwrap();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        screen.wait_for("Multica URL: ");
+        writeln!(keys, "{}", setup.url()).unwrap();
+        screen.wait_for("Multica workspace (slug): ");
+        writeln!(keys, "acme").unwrap();
+        screen.wait_for(&format!("Multica token for {}: ", setup.host()));
+        writeln!(keys, "{TOKEN}").unwrap();
+        screen.wait_for("Token stored in the test keychain.");
+    }));
+    if outcome.is_err() {
+        child.kill().unwrap();
+    }
+    drop(keys);
+    child.wait().unwrap();
+    reader.join().unwrap();
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    let shown = screen.text();
+    assert!(
+        shown.contains("ok   Multica 0.11.2, workspace acme"),
+        "{shown}"
+    );
+    assert!(!shown.contains(TOKEN), "the token was echoed:\n{shown}");
+    assert_eq!(setup.stored(), [TOKEN]);
+}
