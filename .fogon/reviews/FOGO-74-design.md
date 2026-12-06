@@ -1,5 +1,47 @@
 # FOGO-74 design review (CISO)
 
+## Pass 2: revision 3 (`a372afd`): **approved**
+
+The blocking findings F1 and F2 are fixed, and so are N1–N9:
+
+- **F1 is fixed.** "Paths and values" rule 4 makes the scenario `env` an allowlist: `FOGON_EMULATOR_*` plus 8 named
+  keys. AC 3 checks the refused `GIT_*`, `DYLD_*`, `LD_PRELOAD`, `SHELL` and `FOGON_STATE_PATH` keys and the
+  accepted ones.
+- **F2 is fixed.**
+  - Rule 1: destinations are relative with no `..` segment, created one component at a time with no symlink
+    followed, using `create_new`. AC 3a covers a symlink planted after the check.
+  - Rule 2: sources are canonicalized, and symlinks are refused.
+  - Rule 3: values may not be absolute or start with `~`, including after `=`, and may not contain a `..` segment.
+  - Preconditions: the checkouts must be inside the runner's working directory and not nested. AC 3 has one case for
+    each refusal.
+- **N1–N9 are taken:**
+  - The regression library runs from the base, and a weakened scenario is blocking.
+  - The base worktree sits beside the head.
+  - The build environment is an allowlist (AC 3c).
+  - Linux quoting has an injection test (AC 6).
+  - Processes run in their own group (AC 5).
+  - The temp directory lives in the system temp directory (AC 3b).
+  - System tools are called by absolute path.
+  - The guard entry is exactly `fogon qa run` (AC 12).
+  - The sandbox follow-up now covers the filesystem and the network.
+
+The residual risk (an untrusted build runs as the agents' user, with no sandbox) is stated and is the same exposure
+as `cargo test` today.
+
+Non-blocking notes for part A (FOGO-75) and the Developer:
+
+- **N10, attached short options.** Rule 3 checks the start of a value and the part after `=`, but not short options
+  with the value attached: `-o/abs/path` or `-C/x` would pass. Refuse a value that matches `^-[A-Za-z]` followed by
+  `/` or `~`, or apply rule 3 to every `/`-path-looking substring, and add one test case.
+- **N11, where the runner is invoked.** The base worktree is `../qa-base` (beside the head), and `--repo` and `--base`
+  must be inside the runner's working directory. So QA must run `fogon qa run` from the run directory (the parent of
+  both checkouts), not from inside the head checkout. Say so in `roles/qa/ROLE.md` and in the example command of the
+  report template (`--repo fogon --base qa-base`), or every `--base` run is refused.
+- **N12, `file://` values.** URLs pass rule 3. A `file:///...` value is a path in disguise. Refuse the `file:` scheme
+  in values, which costs nothing.
+
+## Pass 1: revision 2 (`184ed05`): rejected
+
 - Spec: `.fogon/specs/FOGO-74.md` revision 2, ADR 0013 (accepted 1A, 2C, 3C), branch `fogon/FOGO-74` at `184ed05`.
 - Result: **rejected**, 2 blocking findings, 9 non-blocking. Rejection 1 of 3 at this gate.
 
