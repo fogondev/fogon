@@ -162,3 +162,45 @@ high or critical result.
 The round-2 fix replaced the `..` rule instead of adding to it. My round-1 wording ("or") made the two look like
 interchangeable alternatives, when each covers a different case (existing matches, and directories created in the
 same command).
+
+---
+
+# Round 4 (production code at e2584e9)
+
+Result: **approved**. 0 blocking findings. The Chief of Staff reset the counter after the rejection limit.
+
+## Scanners
+
+Not installed on the host. CI on e2584e9 ran `semgrep --config p/default`, `gitleaks` and `trivy fs`, in the
+`security` workflow, and all passed. No high or critical result.
+
+## Round 3 finding
+
+- **F4, closed.** `check_command` refuses again when a glob candidate appears together with a relative candidate
+  that has a `..` component. The F3 expansion of matched directories into `D` stays, so both cases are covered:
+  directories that exist at check time, and directories created earlier in the same command. Test:
+  `mkdir -p a/b/c && git -C [a]/[b] diff --no-index ../../../../../../.ssh/id_ed25519 /dev/null` is refused. The
+  diff is that one rule and one test.
+- Without `..`, a relative word below a glob directory created in the same command stays inside that new directory.
+  It can only reach a credential through a link created in the same command, which is residual gap 2 (accepted,
+  follow-up).
+
+## Final state against the threat model
+
+- Paths are refused by identity where they exist, and by folded text (Unicode, `/System/Volumes/Data`) where they
+  do not.
+- Every word, every piece and every option cluster is a candidate. Unknown values are refused outside the exempt
+  commands.
+- Globs are expanded, and every concrete path they build is checked. A glob `cd` is refused. Glob words are
+  directories for the relative words, and a glob together with `..` is refused.
+- Link-following options and path-list options (`--files0-from`, `file -f`) are refused, and `$'`/`$"` are refused
+  in the scan.
+- The caps are bounded and fail closed. Every existing pattern still runs first.
+
+## Residual (accepted, follow-ups for the Chief of Staff)
+
+1. Standard input as a source of paths (FOGO-34 gap 1).
+2. A link created and read in the same command (design review, round 2).
+3. Code run by stack commands.
+4. The symlink defaults of `semgrep`, `trivy fs` and the `Grep`/`Glob` tools are not verified on the host (N11).
+   The scanners are also not installed on the host (DevOps).
