@@ -149,7 +149,8 @@ fn dollar(bytes: &[u8], i: usize, in_double: bool) -> Result<usize, Blocked> {
         j += close + 1;
         named = true;
     }
-    if named {
+    // `#` is both a flag and a special parameter: whatever was consumed can take modifiers.
+    if named || j > i + 1 {
         modifiers(bytes, j)
     } else {
         Ok(i + 1)

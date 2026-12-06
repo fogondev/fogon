@@ -271,14 +271,19 @@ fn review_f1_a_run_of_at_braces_is_decided_in_linear_time() {
     h.bash_blocked("developer", "echo HEAD@{a;curl x}", "brace expansion");
     h.bash_blocked("developer", "echo HEAD@{'a'}", "brace expansion");
     h.bash_allowed("developer", "git log HEAD@{-1} @{u} main@{2.days.ago}");
-    let command = format!("echo {}", "@{".repeat(500_000));
-    let started = std::time::Instant::now();
-    h.bash_blocked("developer", &command, "brace expansion");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(15),
-        "{:?}",
-        started.elapsed()
-    );
+    // Without and with a closing brace at the end (review N4).
+    for command in [
+        format!("echo {}", "@{".repeat(500_000)),
+        format!("echo {}}}", "@{".repeat(500_000)),
+    ] {
+        let started = std::time::Instant::now();
+        h.bash_blocked("developer", &command, "brace expansion");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 }
 
 /// Security review F2: zsh modifiers evaluate arithmetic (`:F:expr:`), braced or not.
@@ -296,6 +301,10 @@ fn review_f2_only_harmless_modifiers_pass() {
             "echo ${x:s/a/b/}",
             "echo ${x:h:F:y:h}",
             "echo $x:s/a/b/",
+            // Review F4: `#` is a flag and a special parameter.
+            "echo $#:F:HOME=0:h; git status",
+            "echo \"$#:F:RUST_LOG:h\"",
+            "echo $#x:F:RUST_LOG:h",
         ],
         ARITHMETIC,
     );
@@ -305,6 +314,7 @@ fn review_f2_only_harmless_modifiers_pass() {
             "echo $x:h $x:t $x:r $x:e $x:a $x:A $x:l $x:u $x:q $x:Q $x:P $x:c",
             "echo ${x:h2} ${x:t:r} \"${x:h}\"",
             "echo $PATH:/bin $x:1 \"$x: a\"",
+            "echo $# $#:h $#x",
         ],
     );
 }
