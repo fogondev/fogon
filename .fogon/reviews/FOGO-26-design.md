@@ -1,6 +1,7 @@
 # FOGO-26 design review (CISO)
 
-Round 3 (spec revision 3, `6b3aa9e`): **rejected**, 2 blocking (F4, F5), 1 non-blocking. This is the third
+Round 4 (spec revision 4, `0449e6f`): **approved**, 0 blocking, 1 non-blocking. See "Round 4" at the end.
+Round 3 (spec revision 3, `6b3aa9e`): rejected, 2 blocking (F4, F5), 1 non-blocking. This is the third
 rejection at this gate (D19), so the issue goes to `blocked` and to the Chief of Staff. See "Round 3" at the end.
 Round 2 (spec revision 2, `1350b78`): rejected, 1 blocking (F3), 2 non-blocking.
 Rounds 1 and 2 are kept below as they were.
@@ -260,3 +261,29 @@ Two ways forward, for the human to choose (D19):
 ### Scanners
 
 Not applicable at design review: there is no code yet.
+
+## Round 4
+
+Spec revision 4 at `0449e6f`. The Chief of Staff resolved the escalation with option 1 (FOGO-26, 2026-12-06), so
+this round checks that the fixes match that decision. It is not a fresh hunt for more zsh forms: the remaining
+class is accepted as best effort and listed in "Known gaps", with option 2 named for the follow-up issue.
+
+| Finding | Status | Check |
+| --- | --- | --- |
+| F4 | Closed | S18: `^(~/)?[A-Za-z0-9_./+-]+$` on every redirect target that is not skipped. Running it after S6 instead of before is fine: both block, and S6 keeps its more specific reason. The file-descriptor targets (`1`, `2-`, `-`) and `/dev/null` are skipped before it. `~root/x` and a quoted absolute target after `cd` are tests too. |
+| F5 | Closed | `=(` is in S13. The operator `>>?&[\|!]?` covers `>>&`, `>>&\|`, `>>&!`. I traced `>>&Makefile` (target captured) and `>>&2` (file descriptor, skipped). The section "The shell is zsh, the parser is not" states the both-readings rule. |
+| N9 | Addressed | S19 blocks `${(` and glob qualifiers with `e:`/`e'`/`e"`/`+`. The other zsh word features are listed in "Known gaps". The residual-risk text says the guard is best effort against zsh. |
+
+### Non-blocking (round 4)
+
+- **N10. S13 and S19 may block some legitimate commands.** `=\(` also matches a zsh array assignment (`a=(x y)`) and
+  an argument such as `--format=(…)`, and `\$\{\(` blocks any zsh flag. Both are stricter, not looser, and
+  acceptable. If agents hit them in the rollout, record it for the follow-up issue instead of loosening the rule.
+
+### Scanners
+
+Not applicable at design review. `semgrep`, `gitleaks` and `trivy` run at `security_review` on the pull requests of
+FOGO-27 and FOGO-28. Points to check there: the guard matches the spec's step order exactly; every S-row has its test;
+`#![forbid(unsafe_code)]` is present; the crate spawns no process; and only the approved `regex` features are enabled.
+
+**Verdict: approved.**
