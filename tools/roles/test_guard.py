@@ -212,18 +212,28 @@ class GuardTest(unittest.TestCase):
 
     def test_a_malformed_event_is_blocked(self):
         policy = os.path.join(self.out, "roles", "developer", "policy.json")
-        for stdin in ["not json", "", "[]", json.dumps({"tool_name": "Bash", "tool_input": "ls"})]:
+        for stdin in ["not json", "", "[]", json.dumps({"tool_name": "Bash", "tool_input": "ls"}),
+                      json.dumps({"tool_name": "Bash", "tool_input": None})]:
             with self.subTest(stdin=stdin):
                 code, err = self.run_raw(policy, stdin)
                 self.assertEqual(code, 2, err)
                 self.assertIn("blocked: the guard could not check this call", err)
+
+    def test_an_event_without_tool_input_is_still_decided_by_the_policy(self):
+        policy = os.path.join(self.out, "roles", "developer", "policy.json")
+        code, err = self.run_raw(policy, json.dumps({"tool_name": "SomeNewTool", "cwd": self.workdir}))
+        self.assertEqual(code, 2, err)
+        self.assertIn("tool not allowed", err)
 
     def test_a_missing_or_malformed_policy_is_blocked(self):
         broken = os.path.join(self.tmp.name, "broken-policy.json")
         with open(broken, "w") as f:
             f.write("{")
         event = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": self.workdir})
-        for policy in [os.path.join(self.tmp.name, "missing.json"), broken]:
+        not_an_object = os.path.join(self.tmp.name, "list-policy.json")
+        with open(not_an_object, "w") as f:
+            f.write("[]")
+        for policy in [os.path.join(self.tmp.name, "missing.json"), broken, not_an_object]:
             with self.subTest(policy=policy):
                 code, err = self.run_raw(policy, event)
                 self.assertEqual(code, 2, err)
