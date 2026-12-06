@@ -12,7 +12,7 @@ pub use model::{
     Agent, Factory, Human, LanguageTag, Level, Orchestrator, OrchestratorKind, Project, Provider,
     Repo, Role, Runtime, RuntimeKind,
 };
-pub use permissions::{RolePermissions, StackCommands};
+pub use permissions::{RolePermissions, StackCommands, StackCommandsError};
 pub use state::{
     AgentState, ChangeAction, EntityKind, FogonId, InvalidStateValue, NewAgent, NewProject,
     NewRegistryRepo, NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RegistryRepoState,

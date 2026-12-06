@@ -187,6 +187,15 @@ pub enum Role {
 }
 
 impl Role {
+    /// Every role of the brigade, in the order the pack lists them.
+    pub const ALL: [Self; 5] = [
+        Self::ChiefOfStaff,
+        Self::Architect,
+        Self::Developer,
+        Self::DevOps,
+        Self::Ciso,
+    ];
+
     /// Parses the id used in `factory.yaml`.
     #[must_use]
     pub fn parse(id: &str) -> Option<Self> {

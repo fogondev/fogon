@@ -1,0 +1,208 @@
+use std::path::{Path, PathBuf};
+
+use crate::factory::domain::{Role, StackCommands};
+
+use super::pack::{BrigadePack, PackError};
+use super::role_policy::{RolePolicy, role_policy};
+
+/// What an install or a check works with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOptions {
+    /// Where the files go (an absolute path).
+    pub dir: PathBuf,
+    /// The program the hook runs (an absolute path).
+    pub guard: PathBuf,
+    /// The project's toolchain commands, added to the roles that ask for them.
+    pub stack_commands: StackCommands,
+    /// Accept a guard (or a directory above it) that is writable by its group.
+    pub allow_group_writable_guard: bool,
+}
+
+/// What an install wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallReport {
+    /// Every file written, manifest last.
+    pub written: Vec<PathBuf>,
+    /// The hook command of the first role, as an example for the person installing.
+    pub hook_command: String,
+}
+
+/// One way the installed files differ from what this build would generate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drift(pub String);
+
+/// Why permissions could not be installed or checked.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PermissionsError {
+    /// The brigade pack cannot be read.
+    #[error(transparent)]
+    Pack(#[from] PackError),
+    /// An input is not acceptable; nothing was written.
+    #[error("{0}")]
+    Refused(String),
+    /// Reading or writing a file failed.
+    #[error("{0}")]
+    Io(String),
+    /// The manifest of a previous install cannot be used.
+    #[error("manifest: {0}")]
+    Manifest(String),
+}
+
+/// Port to the place where the roles' permission files live.
+pub trait PermissionsInstaller {
+    /// Validates everything, then writes the files of every policy and the manifest.
+    ///
+    /// # Errors
+    /// [`PermissionsError`] when an input is refused or a write fails.
+    fn install(
+        &self,
+        policies: &[RolePolicy],
+        options: &InstallOptions,
+    ) -> Result<InstallReport, PermissionsError>;
+
+    /// The inputs recorded by the last install in `dir`.
+    ///
+    /// # Errors
+    /// [`PermissionsError::Manifest`] when there is none or it cannot be used.
+    fn recorded_options(&self, dir: &Path) -> Result<InstallOptions, PermissionsError>;
+
+    /// Compares the installed files with what `policies` and `options` would produce.
+    ///
+    /// # Errors
+    /// [`PermissionsError`] when the comparison itself cannot be made.
+    fn check(
+        &self,
+        policies: &[RolePolicy],
+        options: &InstallOptions,
+    ) -> Result<Vec<Drift>, PermissionsError>;
+}
+
+fn policies(
+    pack: &dyn BrigadePack,
+    stack: &StackCommands,
+) -> Result<Vec<RolePolicy>, PermissionsError> {
+    Role::ALL
+        .into_iter()
+        .map(|role| Ok(role_policy(role, &pack.role(role)?.permissions, stack)))
+        .collect()
+}
+
+/// Installs the permissions of every role of the pack.
+///
+/// # Errors
+/// [`PermissionsError`] when the pack is invalid, an input is refused or a write fails.
+pub fn install_role_permissions(
+    pack: &dyn BrigadePack,
+    installer: &dyn PermissionsInstaller,
+    options: &InstallOptions,
+) -> Result<InstallReport, PermissionsError> {
+    installer.install(&policies(pack, &options.stack_commands)?, options)
+}
+
+/// Reports how the installed files differ from what this build would generate, using the
+/// inputs the install recorded. An unusable manifest is a drift, not a failure.
+///
+/// # Errors
+/// [`PermissionsError`] when the pack is invalid or the comparison cannot be made.
+pub fn check_role_permissions(
+    pack: &dyn BrigadePack,
+    installer: &dyn PermissionsInstaller,
+    dir: &Path,
+) -> Result<Vec<Drift>, PermissionsError> {
+    let options = match installer.recorded_options(dir) {
+        Ok(options) => options,
+        Err(error @ PermissionsError::Manifest(_)) => return Ok(vec![Drift(error.to_string())]),
+        Err(error) => return Err(error),
+    };
+    installer.check(&policies(pack, &options.stack_commands)?, &options)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::factory::application::test_support::FakePack;
+
+    #[derive(Default)]
+    struct FakeInstaller {
+        installed: RefCell<Vec<(Vec<String>, Vec<String>)>>,
+        manifest: Option<InstallOptions>,
+    }
+
+    impl PermissionsInstaller for FakeInstaller {
+        fn install(
+            &self,
+            policies: &[RolePolicy],
+            options: &InstallOptions,
+        ) -> Result<InstallReport, PermissionsError> {
+            self.installed.borrow_mut().push((
+                policies.iter().map(|policy| policy.role.clone()).collect(),
+                options.stack_commands.names().to_vec(),
+            ));
+            Ok(InstallReport {
+                written: vec![],
+                hook_command: String::new(),
+            })
+        }
+
+        fn recorded_options(&self, _: &Path) -> Result<InstallOptions, PermissionsError> {
+            self.manifest
+                .clone()
+                .ok_or_else(|| PermissionsError::Manifest("missing".to_owned()))
+        }
+
+        fn check(
+            &self,
+            policies: &[RolePolicy],
+            options: &InstallOptions,
+        ) -> Result<Vec<Drift>, PermissionsError> {
+            Ok(vec![Drift(format!(
+                "{} roles, stack {:?}",
+                policies.len(),
+                options.stack_commands.names()
+            ))])
+        }
+    }
+
+    fn options(stack: &[&str]) -> InstallOptions {
+        InstallOptions {
+            dir: PathBuf::from("/d"),
+            guard: PathBuf::from("/g"),
+            stack_commands: StackCommands::new(stack.iter().map(|s| (*s).to_owned()).collect()),
+            allow_group_writable_guard: false,
+        }
+    }
+
+    #[test]
+    fn install_builds_one_policy_per_role_in_pack_order() {
+        let fake = FakeInstaller::default();
+        let result = install_role_permissions(&FakePack, &fake, &options(&["node"]));
+        assert!(result.is_ok());
+        let calls = fake.installed.borrow();
+        assert_eq!(
+            calls[0].0,
+            ["chief-of-staff", "architect", "developer", "devops", "ciso"]
+        );
+        assert_eq!(calls[0].1, ["node"]);
+    }
+
+    #[test]
+    fn check_uses_the_recorded_inputs() {
+        let installer = FakeInstaller {
+            manifest: Some(options(&["cargo"])),
+            ..FakeInstaller::default()
+        };
+        let drift = check_role_permissions(&FakePack, &installer, Path::new("/d"));
+        assert_eq!(
+            drift,
+            Ok(vec![Drift("5 roles, stack [\"cargo\"]".to_owned())])
+        );
+    }
+
+    #[test]
+    fn check_without_a_manifest_reports_it_as_drift() {
+        let drift = check_role_permissions(&FakePack, &FakeInstaller::default(), Path::new("/d"));
+        assert_eq!(drift, Ok(vec![Drift("manifest: missing".to_owned())]));
+    }
+}
