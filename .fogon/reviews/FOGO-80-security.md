@@ -1,5 +1,37 @@
 # FOGO-80 security review (CISO)
 
+## Pass 4: head `54939ca`: **approved**
+
+The pass 3 findings are fixed in `b0b3729`. `54939ca` is the integration re-run.
+
+- **B1 is fixed.** `sweep()` walks `.fogon`, `tmp` and `qa-run` with `symlink_metadata` before it reads anything.
+  If any of them is a symlink or not a directory, it sweeps nothing and the run prints a warning. The test
+  `the_sweep_skips_a_run_folder_chain_with_a_symlink` covers all three links.
+- **B2 is fixed.** The kill decision now comes from the live process, not from the record. The process's command
+  line must be exactly `<exe> --seed <seed>`. The executable must be named `fogon-multica-emulator`, and both the
+  executable and the seed, canonicalized, must lie inside the canonical run directory. On Linux, `/proc/<pid>/exe`
+  must agree. The recorded start time and command line must also match. The test
+  `a_forged_record_cannot_make_the_sweep_kill_another_process` uses a live `sleep` with its real start time and
+  command line, and it survives.
+- **N7 is fixed.** Records are written 0400 with `create_new`. A record that is writable, a symlink or not a regular
+  file is ignored (`a_writable_owner_record_is_not_trusted`).
+- **N8:** documented as residual risk in the PR description.
+- Scanners, CI workflow `security` run 47706514725 on `54939ca`: gitleaks pass (job 146262184684), semgrep pass
+  (146262184639), trivy pass (146262184434).
+
+Non-blocking, new:
+- **N9, the check-then-use window in the sweep.** The chain is checked with `symlink_metadata`, then `read_dir`,
+  `rename` and `remove_dir_all` re-resolve the path. A symlink swapped in between those steps would still be
+  followed. Exploiting it needs a write that races a foreground command QA itself runs. std has no `openat`, and
+  `unsafe_code` is forbidden, so accept the gap and note it with the sandbox follow-up.
+- **N10, a forged record can stop another live run's emulator in the same run directory.** A record copying the
+  real pid, start time and command line of a concurrent run's emulator, placed in a fake dead run directory, passes
+  every check, because the check is "an emulator of this run directory", not "of this run". The impact is limited to
+  disrupting a concurrent QA run. A fix would be to require the seed path, or a marker, to belong to the claimed
+  run's own directory.
+
+Pass 1's N1–N4 and N6 stand. N1 must still be settled before part C (FOGO-77).
+
 ## Pass 3: head `d59ebcf`: **rejected** (rejection 1 of 3 at this gate)
 
 New since pass 2: `15a7fd1`, the human's option C for interrupted runs, which cleans up at the start of the next
