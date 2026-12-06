@@ -1,7 +1,8 @@
 # ADR 0011: Brigade evals — when real runs spend tokens, and who grades the prose
 
-Status: proposed — decision 1 accepted (2026-12-06, by Andrew, relayed by the human on FOGO-59: "Andrew decided
-decision 1 of ADR 0011: A ... cap 5M tokens per run"); decision 2 open
+Status: accepted (2026-12-06, by Andrew, relayed by the human on FOGO-59). Decision 1: "Andrew decided decision 1
+of ADR 0011: A ... cap 5M tokens per run". Decision 2: "Andrew decided decision 2 of ADR 0011: B (Sonnet 5.5 grades
+prose, no tools, strict JSON output, only on records of real runs and only on demand)".
 Date: 2026-12-06
 Issue: FOGO-59 (spec: `.fogon/specs/FOGO-59.md`)
 Deciders: the human (D39, and the FOGO-59 issue: real runs spend the human's subscription, so their trigger,
@@ -124,19 +125,23 @@ interactive terminal, with a hard cap of **5,000,000 tokens per invocation** (al
 counts them). No brigade agent can start one. No scheduled run and no `fogon sync` gate. The spec's Part E
 implements it (decisions E1–E9); the cap is a constant in the code, and changing it is a new decision of the human.
 
-### Decision 2: open
+### Decision 2: accepted, option B (2026-12-06)
 
-Pending Andrew's choice (model-graded prose: none, Sonnet 5.5 or Opus 5.5). On acceptance it is written here, this
-ADR becomes `accepted`, and the spec's Part F is completed, or dropped if the choice is A.
+Sonnet 5.5 (`claude-sonnet-5-5`) grades the rubric's `judge` criteria, through the same provider CLI and login, with
+every tool disabled, the message passed as quoted data and a strict JSON answer (anything else is `ungraded`, never
+`pass`). It runs only on records of real runs and only on demand (`fogon eval grade --judge`, confirmed on a
+terminal). The grader model is pinned in `evals/rubric.yaml` and checked against a constant of approved grader models
+in the code; using another model is a new decision of the human. Each judgment stores the grader model, rubric version
+and grader prompt version, and judgments are only compared when all three match. The spec's Part F implements it
+(decisions F1–F7).
 
 ## Consequences
 
-- Parts A–D of the spec (tiers T0–T2) do not depend on this ADR. Part E depends only on decision 1 and proceeds after
-  its own design review. Part F waits for decision 2.
+- Parts A–D of the spec (tiers T0–T2) do not depend on this ADR. Part E implements decision 1 and Part F decision 2;
+  both proceed after their design review.
 - Decision 1 (A): `fogon eval run` ships with confirmation and the cap; no `fogon sync` change and no scheduler. Drift
   from model updates is caught only when someone runs the evals. Options B and C stay available as follow-ups.
-- With 2B or 2C: Part F (about 300 lines) is built; judgments are stored in records and compared only between the
-  same grader model and rubric version.
-- With 2A: Part F is not built; `fogon eval check` keeps rejecting `judge` criteria (as it does from Part B) until a
-  later ADR enables them.
+- Decision 2 (B): Part F is built; judgments are stored in records and compared only between the same grader model,
+  rubric version and grader prompt version. A judgment is a signal, not proof: it never turns a failed case into a
+  pass, and an `ungraded` answer is reported, not counted as a pass.
 - The estimates above are replaced by the first measured run's numbers in the PR of Part E.

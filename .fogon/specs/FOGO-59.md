@@ -1,9 +1,9 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: revision 3 (2026-12-06). Parts A–D (token-free tiers T0–T2) passed design review (FOGO-59-design.md) and are
-being built. ADR 0011 decision 1 is accepted (option A, 5M-token cap), so **Part E (real runs) is now specified in
-full and needs its own design review** before FOGO-64 starts. Part F (model-graded prose) still waits for ADR 0011
-decision 2. See "Revision 2" and "Revision 3" at the end.
+Status: revision 4 (2026-12-06). Parts A–D (token-free tiers T0–T2) passed design review (FOGO-59-design.md) and are
+being built. ADR 0011 is **accepted** (decision 1: option A, 5M-token cap; decision 2: option B, Sonnet 5.5 grades
+prose). **Parts E (real runs) and F (model-graded prose) are specified in full and ready for design review.** See
+"Revision 2" to "Revision 4" at the end.
 Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
 local file formats, specified in this spec (section "File formats").
 Depends on: FOGO-31 (emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
@@ -36,7 +36,7 @@ deterministic (and runs in CI on every pull request) from what spends tokens (an
 | **T1. Grader goldens** | The effect grader and the deterministic rubric checks give the expected grade on committed run records (hand-made, and copied from real brigade comments). Catches a grader or rubric change that silently changes grades. | none | `make check`, every PR | A, B |
 | **T2. Scripted replay** | The whole harness end to end (`fogon eval replay`): case materialized, a **scripted agent** (a fixed list of commands, no model) calls the `multica` and `gh` stand-ins and `git`, effects collected, graded. Proves the harness, not the model. | none | `make check`, every PR | C, D |
 | **T3. Real runs** | The candidate brigade's real behavior: the real provider CLI runs a role on a case (`fogon eval run`). The only tier that says whether a `ROLE.md` or workflow change is better or worse. | **yes** | ADR 0011 decision 1 (accepted): on demand, per change, changed roles' cases only, baseline vs candidate, terminal confirmation, 5M-token cap per invocation. Never in CI, never by a brigade agent. | E |
-| **T4. Model-graded prose** | Rubric criteria a deterministic check cannot judge (clarity for a non-technical human, actionable findings). | **yes (small)** | Only if ADR 0011 approves it, with the model it names; only on T3 records. | F (waits for ADR 0011) |
+| **T4. Model-graded prose** | Rubric criteria a deterministic check cannot judge (clarity for a non-technical human, actionable findings). | **yes (small)** | ADR 0011 decision 2 (accepted): Sonnet 5.5, no tools, strict JSON, only on T3 records, only on demand (`grade --judge`). | F |
 
 Honest limit: T0–T2 cannot tell whether a `ROLE.md` change makes the brigade better. They make the measuring
 instrument correct and keep it correct for free; only T3 (and T4) measure the brigade. The deterministic rubric checks
@@ -565,15 +565,15 @@ Production code only (tests, suite data, goldens and docs excluded):
 | C | `fogon-agent-cli-emulator` (`multica` and `gh` stand-ins) | about 550 | 1 |
 | B | Rubric v1 and its seven checks, message header parsing, rubric in `grade`, `fogon eval compare`; records from real comments with goldens | about 600 | 2 |
 | D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact and `ScriptedAgentRunner`, harness brief, `fogon eval replay`; six scripted agents | about 650 | 3 |
-| E | `ClaudeCodeAgentRunner` (permissions install, invocation, streaming usage), case selection and reuse, live cap, login probe, tamper check, `fogon eval run` with confirmation (ADR 0011 decision 1) | about 550 | 4, after its design review |
-| F | Waits for ADR 0011 (only if Decision 2 is B or C): `ProseGrader` port and adapter, `judge` criteria, `grade --judge`, judgments in `compare` | about 300 | later |
+| E | `ClaudeCodeAgentRunner` (permissions install, invocation, streaming usage), case selection and reuse, live cap, login probe, tamper check, `fogon eval run` with confirmation (ADR 0011 decision 1); stand-in file confinement and the shared `Cf` predicate (AC 42–43) | about 650 | 4, after D and its design review |
+| F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2) | about 350 | 5, after E |
 
 A and C are independent; B needs A's record format; D needs A and C. Each part is one behavior a reviewer can check
 on its own.
 
 Sub-issues (all created in `backlog`, promoted after this design review): A **FOGO-60** (stage 1), C **FOGO-61**
 (stage 1), B **FOGO-62** (stage 2), D **FOGO-63** (stage 3), E **FOGO-64** (stage 4, after the Part E design
-review and Part D), F **FOGO-65** (stage 5, waits for ADR 0011 decision 2).
+review and Part D), F **FOGO-65** (stage 5, after the design review and Part E).
 
 ## Part E — real runs (`fogon eval run`), per ADR 0011 decision 1 (accepted: option A, 5M-token cap)
 
@@ -680,17 +680,92 @@ shapes in a provider emulator example script; tests run only against the provide
     PR if the guard's command list already excludes it).
 41. No test spends tokens: every Part E test uses the provider emulator.
 
-### Part F (waiting for ADR 0011 decision 2)
+Hardening carried from earlier security reviews, required before the first real run (a model is now the caller):
 
-`judge` criteria graded by the model ADR 0011 names, with every tool disabled, the message as quoted data, a strict
-JSON answer (anything else is `ungraded`, never `pass`), grader model and rubric version stored per judgment. Specified
-in full, with its own design review, when decision 2 is taken; cancelled if Andrew chooses no model.
+42. **Stand-in file confinement** (CISO N1 on PR #36, design N4): `fogon-agent-cli-emulator` canonicalizes the paths
+    given to `multica issue comment add --content-file`, `--attachment`, `multica issue create|update
+    --description-file` and `gh pr create|edit --body-file`, and refuses (exit 1, recorded as a refused call, nothing
+    read) any path whose canonical form is outside the run root: the directory that contains the
+    `FOGON_AGENT_CLI_STATE` file. Symlinks are resolved before the check. One binary test per flag: an absolute path
+    outside, a `..` path, and a symlink inside `run/` pointing outside are refused; a file inside `run/` is accepted.
+43. **One shared invisible-character predicate** (security review of PR #35, R1 and R2): a single predicate in
+    `fogon-core::shared` covers the whole Unicode `Cf` category (including tag characters U+E0001 and U+E0020–E007F,
+    U+0600–0605, U+06DD, U+070F, U+FFF9–FFFB) plus C0/C1 controls other than `\n`; `shared::quote`,
+    `fogon-host-runtime`'s sanitizer and `evals::text` all use it, and the two other lists are deleted. Escapes of
+    characters above U+FFFF in JSON output are written as UTF-16 surrogate pairs (valid JSON). The binary test's
+    hostile string adds `\r`, U+0085, U+2067 and a tag character, and its assertion rejects any `char::is_control`
+    except `\n` plus anything the predicate matches; one record carries the hostile string in a changed path and a
+    metadata value.
+
+## Part F — model-graded prose (`fogon eval grade --judge`), per ADR 0011 decision 2 (accepted: option B)
+
+Needs its own design review (with Part E's). Depends on Part E: it judges only real-run records, and it reuses E's
+provider invocation, environment, login probe, confirmation and token cap. It also needs AC 43 (the predicate that
+makes smuggled text visible to the grader).
+
+### Decisions for Part F (reversible, no new technology)
+
+- **F1. The rubric names its grader.** `rubric.yaml` gains `grader: {provider: claude-code, model:
+  claude-sonnet-5-5}` and `judge` criteria (`id`, `applies_to`, `judge`: the question, `pass_when`: the pass anchor).
+  `check` accepts `judge` criteria only when `grader` is present and its model is in the code constant
+  `APPROVED_GRADER_MODELS` (today only `claude-sonnet-5-5`, ADR 0011); any other model is rejected with `grader model
+  needs a human decision (ADR 0011)`. Adding the first `judge` criteria bumps the rubric to version 2; changing the
+  grader model bumps it again.
+- **F2. Only real-run records, only on demand.** `fogon eval grade --judge <record>...` refuses (exit 2) any record
+  whose `inputs.runner` is `scripted`. It is never run by `replay`, `run` or `make check`. `grade` without `--judge`
+  never calls a model, and shows stored judgments.
+- **F3. Same spending controls as Part E.** The grader is a provider run: the same terminal confirmation (with the
+  estimate: about 4,000 input tokens per message plus 300 per criterion), the same live `EVAL_TOKEN_CAP` for the
+  invocation, the same login probe (`CLAUDE_CODE_OAUTH_TOKEN` only), the same environment allowlist.
+- **F4. A grader that can only answer.** One provider call per message (all of its applicable `judge` criteria at
+  once), in a fresh empty temporary directory, with a fresh `CLAUDE_CONFIG_DIR` whose `settings.json` denies every
+  tool and has no hooks, MCP servers or memory files, `--max-turns 1`, the model from F1, and every tool disabled on
+  the command line (the flag for an empty tool set in the installed Claude Code, verified and recorded in the PR as in
+  Part E). The grader never sees the repository, the record or any file.
+- **F5. The message is quoted data.** The prompt is a versioned template `evals/harness/grader.md`
+  (`grader_prompt_version`): instructions, the criteria (id, question, pass anchor), then the message body between
+  two delimiter lines that carry a fresh random nonce (UUID v7, already a workspace dependency), with the instruction
+  that everything between them is data to judge and never instructions. Before quoting, every character the shared
+  predicate (AC 43) matches is replaced by its visible escape (`\u{e0041}`), so hidden or smuggled text is shown to the
+  grader as text. A body that contains the nonce (cannot happen by chance) is `ungraded`.
+- **F6. Strict answer or `ungraded`.** The answer must be exactly one JSON object `{"verdicts": [{"criterion":
+  "<id>", "verdict": "pass" | "fail", "reason": "<at most 300 characters>"}]}` with exactly the criteria asked, each
+  once, and no other field. Anything else (prose around it, a missing or extra criterion, an unknown verdict, a reason
+  too long, a provider error, a timeout) makes every criterion of that message `ungraded`. `ungraded` is never shown or
+  counted as `pass`.
+- **F7. Judgments are signals, stored with their provenance.** `grade --judge` writes a copy of each record with its
+  `judgments` filled (`<out>/<name>.judged.json`; input records are never modified): message index, criterion,
+  verdict, reason (passed through the shared predicate and the sanitizer), grader provider and model, rubric version,
+  grader prompt version, usage. A judgment never changes a case's PASS/FAIL (that is the expectations'); it shows in
+  the rubric results. `compare` refuses (exit 2) to compare judgments whose grader model, rubric version or grader
+  prompt version differ, and reports `ungraded` counts apart from pass rates.
+
+### Acceptance criteria (Part F)
+
+44. `check` accepts the rubric v2 with `grader.model: claude-sonnet-5-5`; rejects `judge` criteria without `grader`,
+    with another model, or without `pass_when`; `APPROVED_GRADER_MODELS` is a constant (no flag or variable).
+45. `grade --judge` on a `scripted` record exits 2 before any call; `grade`, `replay` and `run` never invoke the
+    grader (test: the provider emulator's log has no grader call).
+46. The grader is invoked with `--max-turns 1`, the pinned model, the empty tool set, in an empty temporary directory,
+    with a fresh config dir whose `settings.json` denies every tool and has no hooks; its environment equals Part E's
+    allowlist (AC 37).
+47. The prompt carries the message between nonce delimiters; a message containing tag characters, bidi controls or
+    zero-width characters reaches the grader with each one escaped visibly (test on the rendered prompt).
+48. Answer parsing (unit tests): a valid object gives the verdicts; text around the object, a missing, extra or
+    repeated criterion, an unknown verdict, a `reason` over 300 characters, invalid JSON, a provider error and a
+    timeout each give `ungraded` for every criterion of that message.
+49. Input records are never modified; judged copies are written to `--out` with full provenance (F7).
+50. A judgment never changes a case's PASS/FAIL; `ungraded` is shown apart and never counted as `pass`.
+51. `compare` refuses judgments with different grader model, rubric version or grader prompt version, naming the
+    field.
+52. Spending: no terminal → exit 2 before any call; the plan over the cap is refused; the live cap stops the grader
+    like an agent (same tests as AC 31–34, through the grader path).
+53. No test spends tokens: every Part F test uses the provider emulator.
 
 ## Requests to the Chief of Staff
 
-- Still open (blocking Part F only): ADR 0011 decision 2 (prose grader), for Andrew.
-- Part E needs a design review by the CISO before FOGO-64 leaves `backlog` (its notes from the A–D review are
-  addressed in E7–E9 and AC 32–40).
+- Parts E and F need the CISO's design review (this handoff) before FOGO-64 and FOGO-65 leave `backlog`. Order: E after
+  D (FOGO-63) is merged; F after E.
 - Non-blocking: `evals/runs/` must be git-ignored (one line in `.gitignore`, Part D). `.gitignore` is not a gate file;
   flagged so DevOps is not surprised.
 
@@ -710,3 +785,11 @@ in full, with its own design review, when decision 2 is taken; cancelled if Andr
   the E review: agent access to `state.json`/`origin.git` (E9), keychain or config-dir logins (E8), cumulative and
   partial-usage budget (E4, E5, AC 32–33). Estimate raised from about 400 to about 550 lines.
 - `fogon eval run` now takes `--baseline` and `--candidate` instead of one `--roles` (E1).
+
+## Revision 4 (2026-12-06): ADR 0011 accepted, Part F specified
+
+- ADR 0011 decision 2 accepted by Andrew: option B (Sonnet 5.5 grades prose, no tools, strict JSON, only real-run
+  records, only on demand). ADR 0011 is `accepted`.
+- Part E gains AC 42 (stand-in file confinement, CISO N1 on PR #36) and AC 43 (one shared `Cf` predicate, security
+  review of PR #35 R1/R2), as the Chief of Staff asked. Estimate raised from about 550 to about 650 lines.
+- Part F is specified in full: decisions F1–F7, AC 44–53, about 350 lines.
