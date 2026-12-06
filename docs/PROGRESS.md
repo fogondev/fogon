@@ -44,12 +44,12 @@
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [ ] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48)
-- [ ] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run, human wait time (D48)
+- [ ] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run by provider and model (from the `usage` Multica records per run), human wait time; `fogon stats` (D48, D50)
 - [ ] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48)
 - [ ] Brigade evals: cases on a fixture repo graded by effects, plus a versioned rubric for prose, run before changing a `ROLE.md` (D48)
-- [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): in progress, FOGO-26 (part A PR #11)
+- [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; retiring `tools/roles/` (FOGO-29) pending
 - [ ] Memory MCP server (`fogon-mcp`, `fogon-markdown-memory`)
-- [ ] `fogon init` and `fogon login`
+- [ ] `fogon init` and `fogon login` (`init` asks once about open data telemetry, D50)
 - [ ] Basic Tauri 2 + React desktop app
 - [ ] Onboarding documentation
 - [ ] Exit: someone else sets Fogón up from scratch with the documented onboarding
@@ -57,3 +57,7 @@
 ## Phase 3: measure
 
 - [ ] Not started
+
+## After the MVP
+
+- [ ] Open data telemetry (D50): anonymous summary to a Fogón collector, public page fogon.dev/data with CSV/JSON, `fogon telemetry disable`, `FOGON_TELEMETRY=0`, `DO_NOT_TRACK=1`, off in CI
