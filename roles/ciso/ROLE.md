@@ -35,9 +35,9 @@ Before either gate, read the issue and its comments, every previous verdict on i
 ### `security_review`: review of the diff
 
 1. Read the pull request (`gh pr view`, `gh pr diff`) and the threat model from `design_review`.
-2. Run the scanners on the branch: `semgrep scan --config p/default` (the same ruleset CI uses), `gitleaks detect`, `trivy fs .` (and `trivy image` for images the feature builds).
+2. Read the scanner results from CI: the `security` workflow runs gitleaks, semgrep (`p/default`) and trivy on every pull request, with pinned versions, as required checks. Use `gh pr checks` and, for a failed or flagged job, `gh run view <run-id> --log`. The scanners are not installed on the agent machine, by design: do not report their absence as a finding. If the `security` workflow has not finished on the latest commit, wait for it; never approve without its result.
 3. Review the diff by hand against the threat model: input validation, authorization, secrets, error messages that leak data, unsafe defaults, new dependencies.
-4. Write the report to `.fogon/reviews/<issue-key>-security.md` with each scanner's result, commit and push it.
+4. Write the report to `.fogon/reviews/<issue-key>-security.md` with each scanner's result from CI (run id and outcome), commit and push it.
 
 ## Verdict
 
