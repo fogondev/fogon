@@ -1,5 +1,7 @@
 //! The textual shell model of the guard: splitting into segments and into words.
 
+use std::ops::Range;
+
 use super::Blocked;
 
 fn unparsable() -> Blocked {
@@ -192,43 +194,34 @@ fn plain_at_brace(bytes: &[u8], i: usize) -> Option<usize> {
 /// `&` **outside quotes**. A `|` that belongs to a redirection (`>|`, `&>|`, `>&|`) does not
 /// split, and neither does an `&` inside `2>&1`, `<&3`, `&>` or `&>>`.
 ///
-/// One linear pass. Whatever the scanner does not model (comments, here-documents, `$'`, line
-/// continuations, quotes inside `${...}`, parentheses, brace expansion, arithmetic) is refused,
-/// because its idea of what is quoted could then differ from the shell's (FOGO-33).
-pub(super) fn split_segments(text: &str) -> Result<Vec<&str>, Blocked> {
+/// One linear pass. Whatever the scanner does not model (comments, unsupported here-documents,
+/// `$'`, line continuations, quotes inside `${...}`, parentheses, brace expansion, arithmetic) is
+/// refused, because its idea of what is quoted could then differ from the shell's (FOGO-33).
+///
+/// The same pass builds the mask and finds here-documents (FOGO-34), so separators and
+/// redirections follow one model of what is text.
+pub(super) fn scan(text: &str) -> Result<Scan, Blocked> {
     let bytes = text.as_bytes();
     let at = |i: usize| bytes.get(i).copied();
-    let mut segments = Vec::new();
+    let mut state = State {
+        text,
+        mask: bytes.to_vec(),
+        found: Scan::default(),
+        pending: None,
+    };
+    // Whether the current segment (or an earlier one of its pipeline) has a here-document or
+    // a here-string.
+    let mut fed = false;
     // `plain` is where the unquoted, unescaped text starts: an operator is only read from it.
     let (mut start, mut plain, mut i) = (0, 0, 0);
     while i < bytes.len() {
+        if let Some(end) = state.region(i)? {
+            (i, plain) = (end, end);
+            continue;
+        }
         let before = i.checked_sub(1).filter(|&j| j >= plain).and_then(at);
         let before2 = i.checked_sub(2).filter(|&j| j >= plain).and_then(at);
         let width = match bytes[i] {
-            b'\\' if at(i + 1) == Some(b'\n') => return Err(unparsable()),
-            b'\\' => {
-                i += 2;
-                plain = i;
-                continue;
-            }
-            b'\'' => {
-                i = bytes[i + 1..]
-                    .iter()
-                    .position(|&b| b == b'\'')
-                    .map_or(bytes.len(), |len| i + len + 2);
-                plain = i;
-                continue;
-            }
-            b'"' => {
-                i = double_quoted(bytes, i + 1)?;
-                plain = i;
-                continue;
-            }
-            b'$' => {
-                i = dollar(bytes, i, false)?;
-                plain = i;
-                continue;
-            }
             b'#' => match i.checked_sub(1).and_then(at) {
                 Some(b) if is_word_byte(b) => {
                     i += 1;
@@ -237,19 +230,25 @@ pub(super) fn split_segments(text: &str) -> Result<Vec<&str>, Blocked> {
                 _ => return Err(Blocked::new("comment in a command")),
             },
             b'<' if bytes[i..].starts_with(b"<<<") => {
+                fed = true;
                 i += 3;
                 continue;
             }
-            b'<' if at(i + 1) == Some(b'<') => return Err(Blocked::new("here-document")),
+            b'<' if at(i + 1) == Some(b'<') => {
+                let end = state.open_heredoc(i)?;
+                (i, plain, fed) = (end, end, true);
+                continue;
+            }
+            b'\n' if state.pending.is_some() => {
+                state.found.segments.push(Segment {
+                    range: start..i,
+                    heredoc: fed,
+                });
+                let resume = state.read_heredoc(i + 1)?;
+                (i, start, plain, fed) = (resume, resume, resume, false);
+                continue;
+            }
             b'(' | b')' => return Err(Blocked::new("parenthesis outside quotes")),
-            b'{' => match plain_at_brace(bytes, i) {
-                Some(end) => {
-                    i = end;
-                    plain = i;
-                    continue;
-                }
-                None => return Err(Blocked::new("brace expansion")),
-            },
             b'|' if before == Some(b'>') || (before == Some(b'&') && before2 == Some(b'>')) => {
                 i += 1;
                 continue;
@@ -265,12 +264,214 @@ pub(super) fn split_segments(text: &str) -> Result<Vec<&str>, Blocked> {
                 continue;
             }
         };
-        segments.push(&text[start..i]);
+        state.found.segments.push(Segment {
+            range: start..i,
+            heredoc: fed,
+        });
+        // A pipe feeds the next command with the same input.
+        fed = fed && (bytes[i] == b'|' || (bytes[i] == b'&' && before == Some(b'|')));
         i += width;
         start = i;
     }
-    segments.push(&text[start.min(text.len())..]);
-    Ok(segments)
+    if state.pending.is_some() {
+        return Err(here_document());
+    }
+    state.found.segments.push(Segment {
+        range: start.min(text.len())..text.len(),
+        heredoc: fed,
+    });
+    state.found.masked = String::from_utf8(state.mask).map_err(|_| unparsable())?;
+    Ok(state.found)
+}
+
+fn here_document() -> Blocked {
+    Blocked::new("here-document")
+}
+
+/// The state of a scan: the mask being built and the here-document waiting for its body.
+struct State<'a> {
+    text: &'a str,
+    mask: Vec<u8>,
+    found: Scan,
+    pending: Option<Delimiter>,
+}
+
+impl State<'_> {
+    /// Reads the escape, quote, `$` or `@{...}` that starts at `i`: masks what the shell reads as
+    /// text and returns the index after it. `None` when `i` is none of them.
+    fn region(&mut self, i: usize) -> Result<Option<usize>, Blocked> {
+        let bytes = self.text.as_bytes();
+        let end = match bytes[i] {
+            b'\\' if bytes.get(i + 1) == Some(&b'\n') => return Err(unparsable()),
+            b'\\' => {
+                let next = self.text[i + 1..].chars().next().map_or(0, char::len_utf8);
+                hide(&mut self.mask, i, i + 1 + next);
+                return Ok(Some(i + 1 + next));
+            }
+            b'\'' => bytes[i + 1..]
+                .iter()
+                .position(|&b| b == b'\'')
+                .map_or(bytes.len(), |len| i + len + 2),
+            b'"' => double_quoted(bytes, i + 1)?,
+            b'$' => return dollar(bytes, i, false).map(Some),
+            b'{' => {
+                return plain_at_brace(bytes, i)
+                    .map(Some)
+                    .ok_or_else(|| Blocked::new("brace expansion"));
+            }
+            _ => return Ok(None),
+        };
+        // A newline in a quote while a here-document is pending would make the start of the body
+        // depend on how the shell reads it.
+        if self.pending.is_some() && bytes[i..end].contains(&b'\n') {
+            return Err(here_document());
+        }
+        hide(&mut self.mask, i, end);
+        Ok(Some(end))
+    }
+
+    /// Reads the `<<` at `i`; the body is read at the next newline. Returns the end of its word.
+    fn open_heredoc(&mut self, i: usize) -> Result<usize, Blocked> {
+        if self.pending.is_some() {
+            return Err(here_document());
+        }
+        let (delimiter, end) = delimiter_at(self.text.as_bytes(), i)?;
+        hide(&mut self.mask, i, end);
+        self.found.heredoc_ops.push(i..end);
+        self.pending = Some(delimiter);
+        Ok(end)
+    }
+
+    /// Reads the body of the pending here-document that starts at `from`; returns where the scan
+    /// resumes.
+    fn read_heredoc(&mut self, from: usize) -> Result<usize, Blocked> {
+        let delimiter = self.pending.take().ok_or_else(here_document)?;
+        let bytes = self.text.as_bytes();
+        let body = find_body(bytes, from, &delimiter)?;
+        if delimiter.quoted {
+            self.found.literal_bodies.push(body.text.clone());
+        } else {
+            check_body(&bytes[body.text.clone()])?;
+        }
+        hide(&mut self.mask, body.text.start, body.end);
+        Ok(body.resume)
+    }
+}
+
+/// One segment of a command: a byte range of the text.
+pub(super) struct Segment {
+    pub(super) range: Range<usize>,
+    /// Whether it (or an earlier command of its pipeline) has a here-document or here-string.
+    pub(super) heredoc: bool,
+}
+
+/// What the scan found in a command.
+#[derive(Default)]
+pub(super) struct Scan {
+    pub(super) segments: Vec<Segment>,
+    /// The text with the same byte length, where every byte the shell does not read as syntax
+    /// (quotes and what they hold, escapes, here-document operators and bodies) is `_`.
+    pub(super) masked: String,
+    /// The bodies of here-documents with a quoted delimiter: literal text.
+    pub(super) literal_bodies: Vec<Range<usize>>,
+    /// The operator and delimiter word of each here-document.
+    pub(super) heredoc_ops: Vec<Range<usize>>,
+}
+
+fn hide(mask: &mut [u8], from: usize, to: usize) {
+    let to = to.min(mask.len());
+    mask[from.min(to)..to].fill(b'_');
+}
+
+struct Delimiter {
+    word: Vec<u8>,
+    dash: bool,
+    quoted: bool,
+}
+
+/// Reads the here-document operator at `i` (`<<`), returns its delimiter and the end of its word.
+fn delimiter_at(bytes: &[u8], i: usize) -> Result<(Delimiter, usize), Blocked> {
+    let at = |j: usize| bytes.get(j).copied();
+    let mut j = i + 2;
+    let dash = at(j) == Some(b'-');
+    j += usize::from(dash);
+    while matches!(at(j), Some(b' ' | b'\t')) {
+        j += 1;
+    }
+    let (quote, quoted) = match at(j) {
+        Some(q @ (b'\'' | b'"')) => (Some(q), true),
+        Some(b'\\') => (None, true),
+        _ => (None, false),
+    };
+    j += usize::from(quoted);
+    let from = j;
+    while at(j).is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        j += 1;
+    }
+    let word = bytes[from..j].to_vec();
+    if let Some(q) = quote {
+        if at(j) != Some(q) {
+            return Err(here_document());
+        }
+        j += 1;
+    }
+    let ends = matches!(
+        at(j),
+        None | Some(b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>')
+    );
+    if word.is_empty() || !ends {
+        return Err(here_document());
+    }
+    Ok((Delimiter { word, dash, quoted }, j))
+}
+
+struct Body {
+    /// The lines of the body.
+    text: Range<usize>,
+    /// The end of the delimiter line (without its newline).
+    end: usize,
+    /// Where the scan resumes: after the delimiter line and its newline.
+    resume: usize,
+}
+
+/// Finds the body that starts at `from`: it ends at the first line that is exactly the delimiter.
+fn find_body(bytes: &[u8], from: usize, delimiter: &Delimiter) -> Result<Body, Blocked> {
+    let mut line = from;
+    while line < bytes.len() {
+        let end = bytes[line..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |len| line + len);
+        let mut text = &bytes[line..end];
+        if delimiter.dash {
+            while let [b'\t', rest @ ..] = text {
+                text = rest;
+            }
+        }
+        if text == delimiter.word.as_slice() {
+            return Ok(Body {
+                text: from..line,
+                end,
+                resume: (end + 1).min(bytes.len()),
+            });
+        }
+        line = end + 1;
+    }
+    Err(here_document())
+}
+
+/// The body of a here-document with an unquoted delimiter expands `$` and `\` and nothing else.
+fn check_body(body: &[u8]) -> Result<(), Blocked> {
+    let mut i = 0;
+    while i < body.len() {
+        match body[i] {
+            b'\\' if body.get(i + 1) == Some(&b'\n') => return Err(unparsable()),
+            b'\\' => i += 2,
+            b'$' => i = dollar(body, i, true)?,
+            _ => i += 1,
+        }
+    }
+    Ok(())
 }
 
 /// Splits into words with POSIX `shlex` rules; `None` for an unterminated quote or a trailing
@@ -350,7 +551,56 @@ mod tests {
     }
 
     fn segments(text: &str) -> Vec<&str> {
-        split_segments(text).unwrap_or_default()
+        let Ok(found) = scan(text) else {
+            return Vec::new();
+        };
+        found.segments.into_iter().map(|s| &text[s.range]).collect()
+    }
+
+    #[test]
+    fn the_mask_hides_what_the_shell_reads_as_text() {
+        let text = "echo \"a>b\" 'c>d' e\\>f ${x:-g>h} 2>x";
+        let found = scan(text).unwrap();
+        assert_eq!(found.masked.len(), text.len());
+        assert_eq!(found.masked, "echo _____ _____ e__f ${x:-g>h} 2>x");
+    }
+
+    #[test]
+    fn a_here_document_belongs_to_no_segment() {
+        let text = "cat <<'EOF' > f && x\nsudo `a` | b\nEOF\nls";
+        let found = scan(text).unwrap();
+        let parts: Vec<&str> = found
+            .segments
+            .iter()
+            .map(|s| &text[s.range.clone()])
+            .collect();
+        assert_eq!(parts, ["cat <<'EOF' > f ", " x", "ls"]);
+        assert_eq!(
+            found.segments.iter().map(|s| s.heredoc).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        let [body] = found.literal_bodies.as_slice() else {
+            panic!("one literal body")
+        };
+        assert_eq!(&text[body.clone()], "sudo `a` | b\n");
+        assert_eq!(found.masked.len(), text.len());
+        assert_eq!(found.masked, "cat _______ > f && x\n________________\nls");
+    }
+
+    #[test]
+    fn an_unquoted_body_is_not_a_literal_body() {
+        let found = scan("cat <<EOF\nx\nEOF").unwrap();
+        assert_eq!(found.literal_bodies.len(), 0);
+        assert_eq!(found.masked, "cat _____\n_____");
+    }
+
+    #[test]
+    fn dash_removes_leading_tabs_only_for_the_delimiter() {
+        assert!(scan("cat <<-'EOF'\n\tx\n\t\tEOF").is_ok());
+        assert_eq!(
+            scan("cat <<'EOF'\n\tEOF\nEOF").unwrap().literal_bodies[0].len(),
+            5
+        );
     }
 
     #[test]
@@ -411,13 +661,21 @@ mod tests {
             ("echo ${x=1}", "changing how commands are found"),
             ("echo a #b", "comment in a command"),
             ("cat <<EOF", "here-document"),
+            ("cat <<'EOF'\nx", "here-document"),
+            ("cat <<'EOF'\nx\nEOF ", "here-document"),
+            ("cat <<''\nx", "here-document"),
+            ("cat <<E\"OF\"\nx\nEOF", "here-document"),
+            ("cat <<'EOF'x\nx\nEOF", "here-document"),
+            ("cat <<A <<B\nx\nA\ny\nB", "here-document"),
+            ("cat <<'EOF' \"a\nb\"\nx\nEOF", "here-document"),
+            ("cat <<EOF\na\\\nb\nEOF", "unparsable command"),
             ("(ls)", "parenthesis outside quotes"),
             ("echo {a,b}", "brace expansion"),
             ("echo HEAD@{a,b}", "brace expansion"),
         ] {
-            match split_segments(text) {
+            match scan(text) {
                 Err(blocked) => assert_eq!(blocked.0, reason, "{text}"),
-                Ok(found) => panic!("{text} was split into {found:?}"),
+                Ok(found) => panic!("{text} was scanned into {:?}", found.masked),
             }
         }
     }

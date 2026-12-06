@@ -106,14 +106,11 @@ fn ac4_what_the_scanner_does_not_model_is_refused() {
         ],
         "comment in a command",
     );
-    all_blocked(
-        &h,
-        &["cat <<EOF\nx\nEOF", "cat <<'EOF'\nx\nEOF"],
-        "here-document",
-    );
     all_allowed(
         &h,
         &[
+            "cat <<EOF\nx\nEOF",
+            "cat <<'EOF'\nx\nEOF",
             r#"echo "a # b""#,
             "echo 'a#b'",
             "echo a#b",
