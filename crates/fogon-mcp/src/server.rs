@@ -3,9 +3,13 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use fogon_core::memory::application::{MemoryError, MemoryPort, recall_memory};
-use fogon_core::memory::domain::{Hit, MemoryScope, RoleId};
-use fogon_core::shared::domain::Name;
+use fogon_core::memory::application::{
+    MemoryError, MemoryPort, pending_proposals, propose_memory, recall_memory,
+};
+use fogon_core::memory::domain::{
+    ChangeKind, Hit, MemoryScope, ProposalDraft, ProposalId, ProposalStamp, ProposalSummary, RoleId,
+};
+use fogon_core::shared::domain::{Name, format_rfc3339};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::parse_json_object;
@@ -43,6 +47,45 @@ struct RecallInput {
     #[schemars(range(min = 1, max = 50), extend("default" = 10))]
     limit: Option<u32>,
 }
+
+/// What a proposal does.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(crate = "rmcp::schemars")]
+enum KindInput {
+    Add,
+    Replace,
+    Remove,
+}
+
+/// Input of `memory_propose`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct ProposeInput {
+    kind: KindInput,
+    /// Required for add and replace; one line, written as a rule.
+    #[schemars(length(min = 3, max = 120))]
+    title: Option<String>,
+    /// Required for add and replace; one to three short lines; no line may start with "#".
+    #[schemars(length(min = 1, max = 1000))]
+    body: Option<String>,
+    /// Required for replace and remove; must be an existing entry of your role.
+    #[schemars(length(max = 300))]
+    target: Option<String>,
+    /// Your reflection; why every agent of your role should know this.
+    #[schemars(length(min = 1, max = 2000))]
+    reason: String,
+    /// `<project>/<issue key>`, for example fogon/FOGO-58.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9._-]{0,63}/[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$"))]
+    task: String,
+}
+
+/// Input of `memory_proposals`: none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct NoInput {}
 
 /// The memory server of one role.
 #[derive(Clone)]
@@ -91,6 +134,125 @@ impl MemoryServer {
             Err(MemoryError::Invalid(message) | MemoryError::Backend(message)) => failure(&message),
         }
     }
+
+    /// Propose a change to your role's learned memory. Nothing changes until the human
+    /// approves it. Propose general lessons that help every agent of your role, not facts
+    /// about one task (those belong in .fogon/). Plain visible text only: title, body and
+    /// reason are refused if they contain invisible or format characters (Unicode Cf,
+    /// default-ignorable code points, private use, noncharacters, planes 4-14), and title and
+    /// body are refused if they contain "<!--" or "-->".
+    #[tool(
+        name = "memory_propose",
+        input_schema = schema_for_type::<ProposeInput>()
+    )]
+    async fn memory_propose(
+        &self,
+        Parameters(arguments): Parameters<JsonObject>,
+    ) -> CallToolResult {
+        let input: ProposeInput = match parse_json_object(arguments) {
+            Ok(input) => input,
+            Err(e) => return failure(&e.message),
+        };
+        let draft = ProposalDraft {
+            kind: match input.kind {
+                KindInput::Add => ChangeKind::Add,
+                KindInput::Replace => ChangeKind::Replace,
+                KindInput::Remove => ChangeKind::Remove,
+            },
+            title: input.title,
+            body: input.body,
+            target: input.target,
+            reason: input.reason,
+            task: input.task,
+        };
+        let (Ok(id), Some(created_at)) = (
+            uuid::Uuid::now_v7().to_string().parse::<ProposalId>(),
+            now_rfc3339(),
+        ) else {
+            return failure("the proposal could not be stamped with an id and a time");
+        };
+        let stamp = ProposalStamp { id, created_at };
+        match propose_memory(&*self.memory, &self.role, &self.agent, stamp, draft).await {
+            Ok(summary) => {
+                let text = format!(
+                    "Proposal {} recorded; waiting for the human's approval.",
+                    summary.id
+                );
+                let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+                result.structured_content = Some(json!({"proposal": summary_json(&summary)}));
+                result
+            }
+            Err(MemoryError::Invalid(message) | MemoryError::Backend(message)) => failure(&message),
+        }
+    }
+
+    /// List the pending proposals of your role, so you do not propose the same lesson twice.
+    #[tool(
+        name = "memory_proposals",
+        input_schema = no_input_schema()
+    )]
+    async fn memory_proposals(
+        &self,
+        Parameters(arguments): Parameters<JsonObject>,
+    ) -> CallToolResult {
+        if let Err(e) = parse_json_object::<NoInput>(arguments) {
+            return failure(&e.message);
+        }
+        match pending_proposals(&*self.memory, &self.role).await {
+            Ok(list) => {
+                let mut markdown = String::new();
+                for p in &list {
+                    let _ = writeln!(
+                        markdown,
+                        "- {} {} \"{}\" ({})",
+                        p.id,
+                        p.kind.as_str(),
+                        p.title,
+                        p.task
+                    );
+                }
+                if markdown.is_empty() {
+                    markdown.push_str("No pending proposals.\n");
+                }
+                let mut result = CallToolResult::success(vec![ContentBlock::text(markdown)]);
+                result.structured_content = Some(json!({
+                    "proposals": list.iter().map(summary_json).collect::<Vec<_>>(),
+                }));
+                result
+            }
+            Err(MemoryError::Invalid(message) | MemoryError::Backend(message)) => failure(&message),
+        }
+    }
+}
+
+/// The schema of a tool with no arguments, with the empty `properties` the contract writes.
+fn no_input_schema() -> Arc<JsonObject> {
+    let mut schema = (*schema_for_type::<NoInput>()).clone();
+    schema
+        .entry("properties")
+        .or_insert_with(|| Value::Object(JsonObject::new()));
+    Arc::new(schema)
+}
+
+fn summary_json(summary: &ProposalSummary) -> Value {
+    json!({
+        "id": summary.id.to_string(),
+        "kind": summary.kind.as_str(),
+        "title": summary.title,
+        "target": summary.target,
+        "agent": summary.agent,
+        "task": summary.task,
+        "created_at": summary.created_at,
+    })
+}
+
+/// The current time as RFC 3339 UTC, to the second.
+fn now_rfc3339() -> Option<String> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())?;
+    format_rfc3339(millis)
 }
 
 // The macro writes `async fn`s that do not await; it is generated code, not ours.

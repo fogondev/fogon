@@ -21,6 +21,7 @@ rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
+uuid.workspace = true
 
 [dev-dependencies]
 serde-saphyr.workspace = true

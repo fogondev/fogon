@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::memory::application::{MemoryError, MemoryPort, Recall};
-use fogon_core::memory::domain::{Hit, MemoryRef, MemoryScope, RecallQuery, RoleId, parse_memory};
+use fogon_core::memory::domain::{
+    Hit, MemoryRef, MemoryScope, Proposal, ProposalSummary, RecallQuery, RoleId, parse_memory,
+};
 use tokio::sync::Mutex;
 
 use crate::index::{Index, Item, words};
 use crate::project::{self, Stamp};
+use crate::{git, proposals};
 
 /// Role memory read from a memory repo working copy, and optionally the project's `.fogon/`,
 /// searched with an FTS5 index.
@@ -16,6 +20,8 @@ pub struct MarkdownMemory {
     root: PathBuf,
     project_dir: Option<PathBuf>,
     state: Mutex<Option<Loaded>>,
+    lock_wait: Duration,
+    pending_limit: usize,
 }
 
 /// What the last recall read: the sources' fingerprint, their items and the index over them.
@@ -45,6 +51,8 @@ impl MarkdownMemory {
             root: root.into(),
             project_dir: None,
             state: Mutex::new(None),
+            lock_wait: git::LOCK_WAIT,
+            pending_limit: proposals::PENDING_LIMIT,
         }
     }
 
@@ -232,6 +240,24 @@ impl MemoryPort for MarkdownMemory {
             }
         }
         Ok(Recall { hits, notes })
+    }
+
+    async fn propose(&self, proposal: Proposal) -> Result<ProposalSummary, MemoryError> {
+        let (root, wait, limit) = (self.root.clone(), self.lock_wait, self.pending_limit);
+        tokio::task::spawn_blocking(move || {
+            git::commit(&root, wait, || {
+                proposals::plan_propose(&root, &proposal, limit)
+            })
+        })
+        .await
+        .map_err(|e| MemoryError::Backend(format!("write task failed: {e}")))?
+    }
+
+    async fn proposals(&self, role: Option<&RoleId>) -> Result<Vec<Proposal>, MemoryError> {
+        let (root, role) = (self.root.clone(), role.cloned());
+        tokio::task::spawn_blocking(move || proposals::list(&root, role.as_ref()))
+            .await
+            .map_err(|e| MemoryError::Backend(format!("read task failed: {e}")))?
     }
 }
 
@@ -631,6 +657,104 @@ mod tests {
             start.elapsed().as_millis() < 100,
             "cached in {:?}",
             start.elapsed()
+        );
+    }
+
+    fn git_repo(text: &str) -> tempfile::TempDir {
+        let dir = repo("architect", text);
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "Human"],
+            &["config", "user.email", "h@example.com"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "init"],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        dir
+    }
+
+    fn proposal(n: u32) -> Proposal {
+        let draft = fogon_core::memory::domain::ProposalDraft {
+            kind: fogon_core::memory::domain::ChangeKind::Add,
+            title: Some(format!("Lesson number {n}")),
+            body: Some("Body.".into()),
+            target: None,
+            reason: "Why.".into(),
+            task: "fogon/FOGO-58".into(),
+        };
+        draft
+            .into_proposal(
+                &role("architect"),
+                "A",
+                fogon_core::memory::domain::ProposalStamp {
+                    id: format!("0193a8c4-1111-7222-8333-4444555566{n:02}")
+                        .parse()
+                        .unwrap(),
+                    created_at: "2026-12-06T12:00:00Z".into(),
+                },
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_twenty_first_pending_proposal_is_refused() {
+        let dir = git_repo(MEMORY);
+        let memory = MarkdownMemory::new(dir.path());
+        for n in 0..20 {
+            memory.propose(proposal(n)).await.unwrap();
+        }
+        let before = std::fs::read_dir(dir.path().join("proposals"))
+            .unwrap()
+            .count();
+        let MemoryError::Invalid(message) = memory.propose(proposal(20)).await.unwrap_err() else {
+            panic!("a refusal is Invalid");
+        };
+        assert_eq!(
+            message,
+            "20 proposals are waiting for the human; try again after they are decided"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("proposals"))
+                .unwrap()
+                .count(),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn a_busy_lock_gives_up_with_nothing_written() {
+        let dir = git_repo(MEMORY);
+        let mut memory = MarkdownMemory::new(dir.path());
+        memory.lock_wait = Duration::from_millis(100);
+        let held = std::fs::File::create(dir.path().join(".git/fogon-memory.lock")).unwrap();
+        held.lock().unwrap();
+        let err = memory.propose(proposal(1)).await.unwrap_err();
+        assert_eq!(err, MemoryError::Backend("memory repo is busy".into()));
+        assert!(!dir.path().join("proposals").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failing_commit_puts_the_files_back() {
+        let dir = git_repo(MEMORY);
+        // A stale index lock makes `git add` fail after the file was written.
+        std::fs::write(dir.path().join(".git/index.lock"), "").unwrap();
+        let memory = MarkdownMemory::new(dir.path());
+        let err = memory.propose(proposal(1)).await.unwrap_err();
+        assert!(
+            matches!(&err, MemoryError::Backend(m) if m.starts_with("git add failed (exit")),
+            "{err:?}"
+        );
+        assert!(
+            !dir.path()
+                .join("proposals/0193a8c4-1111-7222-8333-444455556601.json")
+                .exists()
         );
     }
 }
