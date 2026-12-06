@@ -1,14 +1,25 @@
 //! Values of the evals context: cases, run records, effect grading, globs.
 
 mod case;
+mod compare;
+#[cfg(test)]
+mod compare_tests;
 mod glob;
 mod grade;
 #[cfg(test)]
 mod grade_tests;
 mod header;
 mod record;
+mod rubric;
+#[cfg(test)]
+mod rubric_tests;
+mod text;
 
-use serde::Deserialize;
+pub use compare::{
+    CaseComparison, Comparison, CriterionRate, Graded, Side, compare, percent_delta,
+};
+pub use rubric::{AppliesTo, Check, Criterion, Language, Rubric, RubricFailure, evaluate};
+pub use text::{is_hidden, printable};
 
 pub use case::{
     BranchSpec, Budget, Case, CommentSpec, CommentsExpect, Expectation, FilesExpect, IssueSpec,
@@ -20,17 +31,6 @@ pub use header::MessageHeader;
 pub use record::{
     BranchEffect, CommentEffect, Effects, Inputs, PrEffect, RunRecord, StatusMove, Turn, UsageEntry,
 };
-
-/// The versioned rubric for the prose the brigade writes. Version 1 has no criteria yet.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Rubric {
-    /// Bumped whenever a criterion changes meaning.
-    pub version: u32,
-    /// One line per version.
-    #[serde(default)]
-    pub changelog: Vec<String>,
-}
 
 /// What the suite is checked against: the role pack and the workflow, reduced to names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

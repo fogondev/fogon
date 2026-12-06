@@ -4,7 +4,10 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::{Case, CommentsExpect, Effects, FilesExpect, Glob, MessageHeader, PrExpect, RunRecord};
+use super::{
+    Case, CommentsExpect, Effects, FilesExpect, Glob, MessageHeader, PrExpect, RubricFailure,
+    RunRecord,
+};
 use crate::metrics::domain::{Cost, CostRules, ModelId, ProviderName, TokenCounts, UsageLine};
 
 /// An expectation that did not hold.
@@ -90,6 +93,9 @@ pub struct CaseGrade {
     pub duration_ms: u64,
     /// Whether the tokens exceed the case's budget.
     pub over_budget: bool,
+    /// Rubric criteria the comments did not meet; they fail the grade too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rubric: Vec<RubricFailure>,
 }
 
 /// Grades `record` against `case`; cost uses `rules`.
@@ -164,6 +170,7 @@ pub fn grade(case: &Case, record: &RunRecord, rules: &CostRules) -> Result<CaseG
         turns: record.turns.iter().filter_map(|t| t.num_turns).sum(),
         duration_ms: record.turns.iter().map(|t| t.duration_ms).sum(),
         over_budget,
+        rubric: Vec::new(),
     })
 }
 

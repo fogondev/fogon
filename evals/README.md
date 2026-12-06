@@ -11,13 +11,31 @@ The design is `.fogon/specs/FOGO-59.md` (D48).
 | T0 static | cases, fixtures, rubric and records are valid and coherent | none | `fogon eval check` |
 | T1 grader goldens | the grader gives the expected grade on committed records | none | `fogon eval grade` |
 
-Parts B to D of FOGO-59 add the rubric checks, `compare`, the agent CLI stand-ins and `replay` (T2). Real runs
-(T3) and model-graded prose (T4) wait for ADR 0011. Nothing in this directory spends tokens.
+`fogon eval compare <baseline-dir> <candidate-dir>` compares two directories of records (no tokens): it refuses
+sides that differ in a suite input (case, fixture, brief, rubric version, runner, provider, model), lists the
+brigade inputs under test (`ROLE.md` and workflow blobs), and prints pass rates, median tokens, cost and time with
+the percent change, and the rubric criteria that failed. Exit 1 when a case's pass rate dropped.
+
+Parts C and D of FOGO-59 add the agent CLI stand-ins and `replay` (T2). Real runs (T3) and model-graded prose (T4)
+wait for ADR 0011. Nothing in this directory spends tokens.
+
+## The rubric
+
+`rubric.yaml` is versioned (bump `version` whenever a criterion changes meaning; grades of different versions are
+never compared). A criterion names one built-in check and the messages it looks at (`applies_to`: header `kinds`,
+`addressed_to_human`; a comment with no header is looked at whatever `kinds` says). Checks: `header_valid`,
+`transition_matches`, `artifacts_exist`, `language` (`language: es|en`, `min_ratio`), `no_local_paths`,
+`max_words` (`max`), `one_final_comment`. `judge` criteria are rejected until Part F. A rubric failure fails the
+record and is printed per message by `grade`.
+
+The `real-*` records wrap comments copied from real brigade issues (FOGO-59 and FOGO-60) with the task key
+replaced by the case's issue key (and, in `real-cos-note-es`, a bullet list removed so the Spanish text passes the
+repository's English-only typo check); their goldens show what the rubric says about prose the brigade really wrote.
 
 ## Layout
 
 ```
-rubric.yaml                  versioned rubric (no criteria yet)
+rubric.yaml                  versioned rubric (deterministic checks)
 fixtures/<fixture>/          plain files of the repository the role works on
 cases/<case-id>.yaml         one case: the issue before the turn and the effects expected after it
 cases/<case-id>/             files the case refers to: description, comments, branch overlay

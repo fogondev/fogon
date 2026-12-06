@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use super::{SuiteError, SuiteSource};
-use crate::evals::domain::{BrigadeView, Case, CaseGrade, GradeError, RunRecord, grade};
+use crate::evals::domain::{
+    BrigadeView, Case, CaseGrade, Comparison, GradeError, Graded, RunRecord, compare, evaluate,
+    grade, printable,
+};
 use crate::metrics::domain::CostRules;
 
 /// The outcome of checking a suite.
@@ -96,10 +99,7 @@ pub fn check_suite(
 }
 
 fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .take(80)
-        .collect()
+    printable(text).chars().take(80).collect()
 }
 
 fn case_problems(name: &str, case: &Case, brigade: &BrigadeView) -> Vec<String> {
@@ -157,5 +157,32 @@ pub fn grade_record(
     rules: &CostRules,
 ) -> Result<CaseGrade, String> {
     let case = source.case(&record.case)?;
-    grade(&case, record, rules).map_err(|error: GradeError| error.to_string())
+    let rubric = source.rubric()?;
+    let mut grade = grade(&case, record, rules).map_err(|error: GradeError| error.to_string())?;
+    grade.rubric = evaluate(&rubric, &case.issue.key, &record.effects);
+    grade.passed = grade.passed && grade.rubric.is_empty();
+    Ok(grade)
+}
+
+/// Grades two sets of records and compares them.
+///
+/// # Errors
+/// A one-line reason when a record cannot be graded, the sides are not comparable, or the rubric
+/// cannot be read.
+pub fn compare_records(
+    source: &dyn SuiteSource,
+    baseline: Vec<RunRecord>,
+    candidate: Vec<RunRecord>,
+    rules: &CostRules,
+) -> Result<Comparison, String> {
+    let rubric = source.rubric()?;
+    let grade_all = |records: Vec<RunRecord>| -> Result<Vec<Graded>, String> {
+        records
+            .into_iter()
+            .map(|record| {
+                grade_record(source, &record, rules).map(|grade| Graded { record, grade })
+            })
+            .collect()
+    };
+    compare(&grade_all(baseline)?, &grade_all(candidate)?, &rubric)
 }

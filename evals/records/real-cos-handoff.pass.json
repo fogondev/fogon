@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "case": "cos-new-request",
+  "label": "real-comment",
+  "inputs": {
+    "case_blob": "hand-made",
+    "fixture_tree": "hand-made",
+    "brief_version": 1,
+    "rubric_version": 1,
+    "roles": {},
+    "workflow": "hand-made",
+    "runner": "scripted",
+    "provider": null,
+    "provider_version": null,
+    "model": null
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 0,
+      "num_turns": null,
+      "usage": []
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "todo",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": "architect",
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Chief of Staff (chief-of-staff)\nto: [architect]\ntask: EVAL-1\ntransition: todo -> spec_ready\nsummary: Spec brigade evals (effect-graded cases on a fixture repo + versioned prose rubric)\n```\n\nThe issue description stands alone (goal, process, non-goals). Please write the spec per the Process section: separate token-free checks (emulators, recorded transcripts) from real provider runs; real-run budget/frequency/trigger and the grader model for prose are human decisions, so send me options with cost estimates and your recommendation. Split into sub-issues under the size rule.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}
