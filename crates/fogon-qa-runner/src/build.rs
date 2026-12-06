@@ -5,13 +5,14 @@ use std::process::{Command, Stdio};
 
 use fogon_core::qa::application::{BuildFailure, Builder, BuiltBinaries, Sandbox};
 
-use crate::workspace::TempSandbox;
+use crate::workspace::{TempSandbox, run_base};
 
 /// Builds a checkout with `cargo`, with a fixed command line and an allowlisted environment taken
 /// from the caller's.
 #[derive(Debug, Clone)]
 pub struct CargoBuilder {
     caller: Vec<(OsString, OsString)>,
+    run_dir: Option<PathBuf>,
 }
 
 impl Default for CargoBuilder {
@@ -26,7 +27,18 @@ impl CargoBuilder {
     /// from this environment, and nothing else.
     #[must_use]
     pub fn with_env(caller: Vec<(OsString, OsString)>) -> Self {
-        Self { caller }
+        Self {
+            caller,
+            run_dir: None,
+        }
+    }
+
+    /// The scratch `HOME` of the build goes under `run_dir` (default: the working directory), in
+    /// the same swept location as the scenarios' temporary directories.
+    #[must_use]
+    pub fn in_dir(mut self, run_dir: PathBuf) -> Self {
+        self.run_dir = Some(run_dir);
+        self
     }
 
     fn get(&self, name: &str) -> Option<&OsStr> {
@@ -55,7 +67,8 @@ impl Builder for CargoBuilder {
             .map(PathBuf::from)
             .or_else(|| under_home(".rustup"));
         // A build script that reads `HOME` by accident finds an empty directory.
-        let scratch = TempSandbox::create().map_err(fail)?;
+        let base = run_base(self.run_dir.as_deref()).map_err(fail)?;
+        let scratch = TempSandbox::create(&base).map_err(fail)?;
         let mut command = Command::new(cargo);
         command
             .args([

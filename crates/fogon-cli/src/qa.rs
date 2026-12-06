@@ -66,7 +66,7 @@ pub(crate) fn run(out: &mut dyn Write, err: &mut dyn Write, command: QaCommand) 
     let deps = RunDeps {
         fs: &StdFilesystem,
         parser: &YamlScenarioParser,
-        workspace: &StdWorkspace,
+        workspace: &StdWorkspace::default(),
         builder: &CargoBuilder::default(),
         runner: &StdProcessRunner,
         store: &StdEvidenceStore,

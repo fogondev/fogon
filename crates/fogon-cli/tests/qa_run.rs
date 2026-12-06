@@ -89,7 +89,13 @@ impl Fixture {
         self.dir.path().join("head")
     }
 
-    fn fogon(&self, args: &[&str]) -> Output {
+    /// The run directories under `<run dir>/.fogon/tmp/qa-run/`.
+    fn runs_left(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.dir.path().join(".fogon/tmp/qa-run"))
+            .map_or(vec![], |d| d.flatten().map(|e| e.path()).collect())
+    }
+
+    fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
         command
             .current_dir(self.dir.path())
@@ -111,10 +117,24 @@ impl Fixture {
                 command.env(key, value);
             }
         }
+        command.args(["qa", "run"]);
         command
-            .args(["qa", "run"])
+    }
+
+    fn fogon(&self, args: &[&str]) -> Output {
+        self.command()
             .args(args)
             .output()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    /// Starts the runner and returns without waiting for it.
+    fn spawn(&self, args: &[&str]) -> std::process::Child {
+        self.command()
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
             .unwrap_or_else(|e| unreachable!("{e}"))
     }
 
@@ -186,10 +206,89 @@ fn a_scenario_runs_and_leaves_normalized_evidence() {
     );
     assert!(summary.contains("\"result\": \"evidence\""), "{summary}");
 
-    // Nothing is left in the system temporary directory.
+    // The system temporary directory is never used, and the run's own directory is gone.
     let left: Vec<_> =
         std::fs::read_dir(f.scratch.path()).map_or(vec![], |d| d.flatten().collect());
     assert!(left.is_empty(), "{left:?}");
+    assert!(f.runs_left().is_empty(), "{:?}", f.runs_left());
+}
+
+#[test]
+fn a_killed_runner_is_cleaned_up_by_the_next_run() {
+    let f = Fixture::new();
+    write(
+        &f.head().join("qa/hang.yaml"),
+        "version: 1\nname: hang\nemulators:\n  multica: { seed: qa/seed.json }\nsteps:\n  - { name: reads stdin, run: [probe, read], timeout_s: 120 }\n",
+    );
+    git(&f.head(), &["add", "."]);
+    git(&f.head(), &["commit", "-q", "-m", "scenario"]);
+    let sha = git(&f.head(), &["rev-parse", "HEAD"]);
+    let mut runner = f.spawn(&[
+        "head/qa/hang.yaml",
+        "--repo",
+        "head",
+        "--commit",
+        &sha,
+        "--out",
+        "head/.fogon/tmp/killed",
+    ]);
+    // Wait until the run is mid-step: the emulator is up and its pid file is written.
+    let pid_file = loop {
+        let found = f
+            .runs_left()
+            .into_iter()
+            .map(|d| d.join("emulator.pid"))
+            .find(|p| p.is_file());
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            runner.try_wait().is_ok_and(|s| s.is_none()),
+            "the runner ended early"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let emulator_pid = std::fs::read_to_string(&pid_file)
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let alive = |pid: &str| {
+        Command::new("/bin/kill")
+            .args(["-0", pid])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    // SIGKILL: no handler runs. The run's directory and its emulator are left behind.
+    runner.kill().unwrap_or_default();
+    runner.wait().unwrap_or_default();
+    assert!(
+        alive(&emulator_pid),
+        "the emulator should outlive a SIGKILLed runner"
+    );
+    assert_eq!(f.runs_left().len(), 1);
+
+    // The next run cleans both up, and still passes.
+    let output = f.run("head/qa/probe.yaml", &sha, "head/.fogon/tmp/after");
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.starts_with("swept 1 earlier interrupted run(s)\n"),
+        "{stdout}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !alive(&emulator_pid),
+        "the orphaned emulator was not stopped"
+    );
+    assert!(f.runs_left().is_empty(), "{:?}", f.runs_left());
 }
 
 #[test]

@@ -59,11 +59,15 @@ struct Ws {
     feature: bool,
     out: Result<PathBuf, String>,
     sandbox_root: &'static str,
+    swept: usize,
 }
 
 struct Box1(PathBuf);
 
 impl Sandbox for Box1 {
+    fn run_dir(&self) -> &Path {
+        self.0.parent().unwrap_or(&self.0)
+    }
     fn root(&self) -> &Path {
         &self.0
     }
@@ -90,6 +94,9 @@ impl Workspace for Ws {
     }
     fn resolve_out(&self, _: &Path, _: &Path) -> Result<PathBuf, String> {
         self.out.clone()
+    }
+    fn sweep(&self) -> Result<usize, String> {
+        Ok(self.swept)
     }
     fn sandbox(&self) -> Result<Box<dyn Sandbox>, String> {
         Ok(Box::new(Box1(PathBuf::from(self.sandbox_root))))
@@ -140,7 +147,7 @@ struct Runner {
 }
 
 impl ProcessRunner for Runner {
-    fn start_multica(&self, _: &Path, _: &Path) -> Result<Box<dyn Emulator>, String> {
+    fn start_multica(&self, _: &Path, _: &Path, _: &Path) -> Result<Box<dyn Emulator>, String> {
         Ok(Box::new(Emu))
     }
     fn run(&self, step: &StepSpec) -> StepOutcome {
@@ -197,6 +204,7 @@ impl World {
                 feature: true,
                 out: Ok(PathBuf::from("/run/head/.fogon/tmp/out")),
                 sandbox_root: "/tmp/qa1",
+                swept: 0,
             },
             build: Build {
                 fails: false,
@@ -462,16 +470,21 @@ fn a_failed_expectation_exits_1_and_a_timeout_skips_the_rest() {
 }
 
 #[test]
-fn a_temporary_directory_inside_the_working_directory_stops_the_scenario() {
+fn earlier_interrupted_runs_are_swept_first_and_reported_even_when_the_request_is_refused() {
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.ws.swept = 2;
+    world.ws.head = "f".repeat(40);
+    let outcome = world.run();
+    assert_eq!(outcome.code, 2);
+    assert_eq!(outcome.stdout, ["swept 2 earlier interrupted run(s)"]);
+}
+
+#[test]
+fn a_temporary_directory_inside_a_checkout_stops_the_scenario() {
     let mut world = World::new(vec![step("one", None)], vec![]);
     world.ws.sandbox_root = "/run/head/tmp";
     let outcome = world.run();
     assert_eq!(outcome.code, 1);
-    assert!(
-        outcome
-            .stdout
-            .join("\n")
-            .contains("inside the working directory")
-    );
+    assert!(outcome.stdout.join("\n").contains("inside a checkout"));
     assert!(world.runner.specs.borrow().is_empty());
 }

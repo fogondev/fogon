@@ -5,6 +5,7 @@ mod build;
 mod evidence;
 mod fs;
 mod process;
+mod sweep;
 mod workspace;
 
 pub use build::CargoBuilder;

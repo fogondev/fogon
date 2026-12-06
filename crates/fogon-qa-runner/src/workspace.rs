@@ -8,12 +8,43 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::qa::application::{Sandbox, Workspace};
 
+use crate::sweep::{sweep, write_owner};
+
 /// The system git: never looked up through a `PATH`.
 const GIT: &str = "/usr/bin/git";
 
-/// Git facts about a checkout and the temporary directories of scenarios.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct StdWorkspace;
+/// Git facts about a checkout and the temporary directories of scenarios, which live under
+/// `<run dir>/.fogon/tmp/qa-run/` (the run directory is the working directory unless given).
+#[derive(Debug, Clone, Default)]
+pub struct StdWorkspace {
+    run_dir: Option<PathBuf>,
+}
+
+impl StdWorkspace {
+    /// A workspace whose temporary directories live under `run_dir` instead of the working
+    /// directory.
+    #[must_use]
+    pub fn in_dir(run_dir: PathBuf) -> Self {
+        Self {
+            run_dir: Some(run_dir),
+        }
+    }
+
+    fn base(&self) -> Result<PathBuf, String> {
+        run_base(self.run_dir.as_deref())
+    }
+}
+
+/// `<run dir>/.fogon/tmp/qa-run`, without creating it.
+pub(crate) fn run_base(run_dir: Option<&Path>) -> Result<PathBuf, String> {
+    let dir = match run_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| e.kind().to_string())?,
+    };
+    Ok(fs::canonicalize(dir)
+        .map_err(|e| e.kind().to_string())?
+        .join(".fogon/tmp/qa-run"))
+}
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new(GIT)
@@ -82,38 +113,79 @@ impl Workspace for StdWorkspace {
     }
 
     fn sandbox(&self) -> Result<Box<dyn Sandbox>, String> {
-        Ok(Box::new(TempSandbox::create()?))
+        Ok(Box::new(TempSandbox::create(&self.base()?)?))
+    }
+
+    fn sweep(&self) -> Result<usize, String> {
+        Ok(sweep(&self.base()?))
     }
 }
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-/// A private temporary directory, removed when dropped.
+/// A private run directory `<base>/<run id>/` holding the owner record, the emulator's pid file
+/// and the scenario's temporary directory `tmp/`. Removed when dropped; if the runner dies
+/// first, the next run's sweep removes it.
 #[derive(Debug)]
 pub(crate) struct TempSandbox {
+    run_dir: PathBuf,
     root: PathBuf,
 }
 
+/// Creates `dir` (mode 0700) when missing; an existing one must be a real directory.
+fn ensure_dir(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Err(_) => DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .or_else(|e| {
+                // Another run created it between the check and here.
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+            .map_err(|e| format!("{}: {}", dir.display(), e.kind())),
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(format!(
+            "{}: is a symlink or not a directory",
+            dir.display()
+        )),
+    }
+}
+
 impl TempSandbox {
-    pub(crate) fn create() -> Result<Self, String> {
-        let base = fs::canonicalize(std::env::temp_dir()).map_err(|e| e.kind().to_string())?;
+    /// A new run directory under `base` (`<run dir>/.fogon/tmp/qa-run`), created one component at
+    /// a time with no symlink followed.
+    pub(crate) fn create(base: &Path) -> Result<Self, String> {
+        let mut chain: Vec<&Path> = base.ancestors().take(3).collect();
+        chain.reverse();
+        for dir in chain {
+            ensure_dir(dir)?;
+        }
         for _ in 0..16 {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
             let name = format!(
-                "fogon-qa-{}-{nanos}-{}",
+                "{}-{nanos}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             );
-            let root = base.join(name);
-            match DirBuilder::new().mode(0o700).create(&root) {
+            let run_dir = base.join(name);
+            match DirBuilder::new().mode(0o700).create(&run_dir) {
                 Ok(()) => {
-                    let sandbox = Self { root };
-                    for dir in ["home", "keychain", "bin"] {
+                    let sandbox = Self {
+                        root: run_dir.join("tmp"),
+                        run_dir,
+                    };
+                    write_owner(&sandbox.run_dir).map_err(|e| e.kind().to_string())?;
+                    for dir in ["", "home", "keychain", "bin"] {
+                        let path = sandbox.root.join(dir);
                         DirBuilder::new()
                             .mode(0o700)
-                            .create(sandbox.root.join(dir))
+                            .create(&path)
                             .map_err(|e| e.kind().to_string())?;
                     }
                     return Ok(sandbox);
@@ -128,7 +200,7 @@ impl TempSandbox {
 
 impl Drop for TempSandbox {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.run_dir);
     }
 }
 
@@ -167,6 +239,10 @@ fn open_plain_file(path: &Path) -> Result<File, String> {
 impl Sandbox for TempSandbox {
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn run_dir(&self) -> &Path {
+        &self.run_dir
     }
 
     fn copy_in(

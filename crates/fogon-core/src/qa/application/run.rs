@@ -64,10 +64,23 @@ struct Checkout {
     commit: String,
 }
 
-/// Runs a request: checks it, builds each checkout, runs every scenario on each and writes the
-/// evidence. `caller_home` is the caller's real home, shown as `~` in the evidence.
+/// Runs a request: first cleans up what earlier, interrupted runs left behind, then checks the
+/// request, builds each checkout, runs every scenario on each and writes the evidence.
+/// `caller_home` is the caller's real home, shown as `~` in the evidence.
 #[must_use]
 pub fn run_request(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> RunOutcome {
+    // Before anything else: no handler can catch `kill -9` or a crash, so recovery is at start.
+    let swept = deps.workspace.sweep().unwrap_or(0);
+    let mut outcome = run_checked(request, caller_home, deps);
+    if swept > 0 {
+        outcome
+            .stdout
+            .insert(0, format!("swept {swept} earlier interrupted run(s)"));
+    }
+    outcome
+}
+
+fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> RunOutcome {
     let scenarios = match check_request(request, deps.fs, deps.parser) {
         Ok(scenarios) => scenarios,
         Err(refusal) => return RunOutcome::refused(&refusal),
@@ -111,11 +124,14 @@ pub fn run_request(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) 
         stdout: Vec::new(),
         stderr: None,
     };
+    let mut keep_out: Vec<PathBuf> = checkouts.iter().map(|c| c.path.clone()).collect();
+    keep_out.push(out.clone());
     for scenario in &scenarios {
         for (checkout, built) in checkouts.iter().zip(&builds) {
             let ctx = Context {
                 checkout,
                 built,
+                keep_out: &keep_out,
                 out: &out,
                 caller_home,
                 deps,
@@ -230,6 +246,8 @@ pub fn check_programs(scenario: &Scenario, built: &BuiltBinaries) -> Result<(), 
 struct Context<'a> {
     checkout: &'a Checkout,
     built: &'a BuiltBinaries,
+    /// Where the temporary directory must never be: the checkouts and `--out`.
+    keep_out: &'a [PathBuf],
     out: &'a Path,
     caller_home: &'a str,
     deps: &'a RunDeps<'a>,
@@ -250,10 +268,8 @@ struct Prepared {
 fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
     let checkout = ctx.checkout;
     let sandbox = ctx.deps.workspace.sandbox()?;
-    // Never under a checkout or `--out`: both are inside the working directory.
-    let cwd = ctx.deps.fs.working_dir()?;
-    if sandbox.root().starts_with(&cwd) {
-        return Err("the system temporary directory is inside the working directory".to_owned());
+    if ctx.keep_out.iter().any(|p| sandbox.root().starts_with(p)) {
+        return Err("the temporary directory is inside a checkout or --out".to_owned());
     }
     for file in &scenario.files {
         let mode = file
@@ -270,7 +286,11 @@ fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
                 .get(MULTICA_EMULATOR)
                 .ok_or("the build has no fogon-multica-emulator")?;
             let seed = sandbox.source(&checkout.path, &multica.seed)?;
-            Some(ctx.deps.runner.start_multica(program, &seed)?)
+            Some(
+                ctx.deps
+                    .runner
+                    .start_multica(program, &seed, sandbox.run_dir())?,
+            )
         }
     };
     let tmp = sandbox.root().display().to_string();

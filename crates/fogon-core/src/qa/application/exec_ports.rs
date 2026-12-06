@@ -30,18 +30,32 @@ pub trait Workspace {
     /// A one-line reason.
     fn resolve_out(&self, repo: &Path, out: &Path) -> Result<PathBuf, String>;
 
-    /// A fresh temporary directory in the system temporary directory (mode 0700) with `home/`,
-    /// `keychain/` and `bin/`. Dropping it removes it.
+    /// A fresh temporary directory (mode 0700) with `home/`, `keychain/` and `bin/`, under the
+    /// runner's own `<working dir>/.fogon/tmp/qa-run/<run id>/`, never the system temporary
+    /// directory (nothing sweeps that one). Dropping it removes it.
     ///
     /// # Errors
     /// A one-line reason.
     fn sandbox(&self) -> Result<Box<dyn Sandbox>, String>;
+
+    /// Removes what earlier runs left behind: the directories under `qa-run/` whose runner is no
+    /// longer alive, and the emulators they started (only a process that is still the exact
+    /// emulator that run started, never a pid alone). A run that is alive is never touched.
+    /// Returns how many earlier runs it cleaned.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn sweep(&self) -> Result<usize, String>;
 }
 
 /// A scenario's temporary directory.
 pub trait Sandbox {
     /// Its canonical path.
     fn root(&self) -> &Path;
+
+    /// The run's own directory (the parent of [`Sandbox::root`]); it holds what the sweep of a
+    /// later run needs, such as the emulator's pid file, out of the steps' reach.
+    fn run_dir(&self) -> &Path;
 
     /// Copies `from` (relative to `source_root`) to `to` (relative to the directory), one component
     /// at a time without following a symlink, creating the file with `create_new`.
@@ -121,11 +135,18 @@ pub trait Emulator {
 /// Runs processes in their own process groups.
 pub trait ProcessRunner {
     /// Starts the Multica emulator from a built binary and a seed, with a cleared environment;
-    /// refuses a first line that is not `listening on http://127.0.0.1:<port>`.
+    /// refuses a first line that is not `listening on http://127.0.0.1:<port>`. It stays in the
+    /// runner's process group (a Ctrl-C in a terminal reaches it) and records its pid in
+    /// `run_dir` so a later run can stop it if this runner is killed.
     ///
     /// # Errors
     /// A one-line reason.
-    fn start_multica(&self, program: &Path, seed: &Path) -> Result<Box<dyn Emulator>, String>;
+    fn start_multica(
+        &self,
+        program: &Path,
+        seed: &Path,
+        run_dir: &Path,
+    ) -> Result<Box<dyn Emulator>, String>;
 
     /// Runs a step to its end or its timeout (SIGTERM, then SIGKILL) and stops everything it left
     /// in its process group.

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use fogon_core::qa::application::{Emulator, ProcessRunner, StepSpec};
 use fogon_core::qa::domain::{EVIDENCE_CAP, ExitKind, StepOutcome};
 
+use crate::sweep::record_emulator;
+
 /// The system `kill`: signals go to a whole process group, by absolute path.
 const KILL: &str = "/bin/kill";
 /// How long an emulator has to print its first line.
@@ -51,8 +53,14 @@ fn capture(mut stream: impl Read + Send + 'static) -> JoinHandle<String> {
 }
 
 impl ProcessRunner for StdProcessRunner {
-    fn start_multica(&self, program: &Path, seed: &Path) -> Result<Box<dyn Emulator>, String> {
+    fn start_multica(
+        &self,
+        program: &Path,
+        seed: &Path,
+        run_dir: &Path,
+    ) -> Result<Box<dyn Emulator>, String> {
         let token = read_token(seed)?;
+        // No `process_group`: it stays in the runner's group, so a Ctrl-C in a terminal reaches it.
         let mut child = Command::new(program)
             .arg("--seed")
             .arg(seed)
@@ -60,10 +68,10 @@ impl ProcessRunner for StdProcessRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .process_group(0)
             .spawn()
             .map_err(|e| format!("the Multica emulator could not start: {}", e.kind()))?;
-        let pgid = child.id();
+        let command = format!("{} --seed {}", program.display(), seed.display());
+        let recorded = record_emulator(run_dir, child.id(), &command);
         let stdout = child.stdout.take();
         let (sender, receiver) = mpsc::channel();
         // Keeps reading after the first line so the emulator never writes to a closed pipe.
@@ -77,10 +85,10 @@ impl ProcessRunner for StdProcessRunner {
         });
         let mut emulator = StdEmulator {
             child,
-            pgid,
             url: String::new(),
             token,
         };
+        recorded.map_err(|e| format!("the emulator's pid file: {}", e.kind()))?;
         let first = receiver
             .recv_timeout(EMULATOR_START)
             .map_err(|_| "the Multica emulator did not start within 10 s".to_owned())?;
@@ -164,7 +172,6 @@ fn wait_with_timeout(child: &mut Child, pgid: u32, timeout: Duration) -> ExitKin
 
 struct StdEmulator {
     child: Child,
-    pgid: u32,
     url: String,
     token: String,
 }
@@ -181,7 +188,6 @@ impl Emulator for StdEmulator {
 
 impl Drop for StdEmulator {
     fn drop(&mut self) {
-        signal_group("KILL", self.pgid);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
