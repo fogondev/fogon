@@ -44,7 +44,7 @@
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [x] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48): FOGO-31 (PRs #20, #22, #24); serves contract 1.2.1 since FOGO-45 (PR #26). Open: the roles' policies cannot run `examples/demo.sh`, so the human runs it (a `make demo` target is a policy decision)
-- [ ] QA role (D53): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`
+- [~] QA role (D53, FOGO-74): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`
 - [x] Brigade metrics into the Fogón state: `fogon stats` with time per gate, rejections, PR size, tokens and cost per run by provider and model (FOGO-41, PRs #25 and #26); a run against the real Multica is pending
 - [x] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48) and `fogon doctor --host`: FOGO-54 (PRs #31, #32, #33)
 - [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs, in a container, D55) being redesigned; part F (prose graded by Sonnet 5.5) after E
