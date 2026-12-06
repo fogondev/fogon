@@ -12,7 +12,7 @@ pub use draft::{
 };
 pub use model::{
     Agent, Factory, Human, LanguageTag, Level, Orchestrator, OrchestratorKind, Project, Provider,
-    Repo, Role, Runtime, RuntimeKind,
+    Repo, Role, Runtime, RuntimeKind, TokenSource,
 };
 pub use permissions::{RolePermissions, StackCommands, StackCommandsError};
 pub use price::{Billing, Price, PriceError, parse_micro_usd};

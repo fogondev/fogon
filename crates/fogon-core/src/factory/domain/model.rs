@@ -98,8 +98,22 @@ pub enum OrchestratorKind {
 pub struct Orchestrator {
     pub(crate) kind: OrchestratorKind,
     pub(crate) url: String,
-    pub(crate) token: Secret,
+    pub(crate) token: TokenSource,
     pub(crate) workspace: String,
+}
+
+/// Where the orchestrator's API token comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    /// `orchestrator.token: ${VAR}`: the value of the variable, already read.
+    Environment {
+        /// The variable's name.
+        variable: String,
+        /// Its value.
+        secret: Secret,
+    },
+    /// `orchestrator.token` is absent: the system keychain, read when the adapter is built.
+    CredentialStore,
 }
 
 impl Orchestrator {
@@ -115,9 +129,9 @@ impl Orchestrator {
         &self.url
     }
 
-    /// API token.
+    /// Where the API token comes from.
     #[must_use]
-    pub fn token(&self) -> &Secret {
+    pub fn token(&self) -> &TokenSource {
         &self.token
     }
 

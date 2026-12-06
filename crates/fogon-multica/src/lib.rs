@@ -80,15 +80,31 @@ impl MulticaOrchestrator {
     /// user info.
     #[must_use]
     pub fn destination(&self) -> String {
-        // The base URL was validated when the adapter was built, so it always parses.
-        let Ok(url) = reqwest::Url::parse(&self.base_url) else {
-            return String::new();
-        };
-        let host = url.host_str().unwrap_or_default();
-        match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        }
+        destination_of(&self.base_url)
+    }
+}
+
+/// The base URL as the adapter uses it: checked like [`MulticaOrchestrator::new`] does, with no
+/// trailing `/`. It identifies a Multica, for example as the account of a keychain entry.
+///
+/// # Errors
+///
+/// [`UrlProblem`] when the URL is not usable. It never contains the URL.
+pub fn normalize_base_url(raw: &str) -> Result<String, UrlProblem> {
+    config::parse_base_url(raw)
+}
+
+/// The host of a normalized base URL, with the port only when it is explicit (see
+/// [`MulticaOrchestrator::destination`]). Empty when `base_url` does not parse.
+#[must_use]
+pub fn destination_of(base_url: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return String::new();
+    };
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
     }
 }
 

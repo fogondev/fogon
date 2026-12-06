@@ -5,7 +5,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use fogon_core::factory::application::{CheckStatus, DoctorReport, Environment, run_doctor};
+use fogon_core::factory::application::{
+    CheckStatus, CredentialStore, DoctorReport, Environment, run_doctor,
+};
 
 use crate::{config, say};
 
@@ -15,13 +17,15 @@ pub(crate) fn run(
     err: &mut dyn Write,
     path: &Path,
     env: &dyn Environment,
+    store: &dyn CredentialStore,
 ) -> ExitCode {
     let Some(factory) = config::load(err, path, env) else {
         return ExitCode::FAILURE;
     };
-    let Some(orchestrator) = config::connect(err, path, &factory) else {
+    let Some(connection) = config::connect(err, path, &factory, Some(store)) else {
         return ExitCode::FAILURE;
     };
+    let orchestrator = connection.orchestrator;
     // The file chooses where the token goes: show the destination before any request.
     say(
         out,
@@ -31,6 +35,9 @@ pub(crate) fn run(
             path.display()
         ),
     );
+    if let Some(origin) = &connection.origin {
+        say(out, &format!("credentials: {}", origin.describe()));
+    }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

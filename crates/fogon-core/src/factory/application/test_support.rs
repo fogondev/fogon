@@ -670,3 +670,81 @@ fn drop_row<T>(
         Err(not_found(kind, wanted))
     }
 }
+
+/// An in-memory keychain with a log of its calls, optionally failing every one of them.
+pub(crate) struct FakeCredentialStore {
+    entries: Mutex<HashMap<String, crate::shared::domain::Secret>>,
+    calls: Mutex<Vec<&'static str>>,
+    failure: Option<super::token::CredentialError>,
+}
+
+impl FakeCredentialStore {
+    pub(crate) fn empty() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            calls: Mutex::new(Vec::new()),
+            failure: None,
+        }
+    }
+
+    pub(crate) fn holding(account: &str, token: &str) -> Self {
+        let store = Self::empty();
+        store.entries.lock().unwrap().insert(
+            account.to_owned(),
+            crate::shared::domain::Secret::new(token),
+        );
+        store
+    }
+
+    pub(crate) fn failing(reason: super::token::CredentialError) -> Self {
+        Self {
+            failure: Some(reason),
+            ..Self::empty()
+        }
+    }
+
+    /// The operations asked of the store, in order.
+    pub(crate) fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn record(&self, call: &'static str) -> Result<(), super::token::CredentialError> {
+        self.calls.lock().unwrap().push(call);
+        self.failure.map_or(Ok(()), Err)
+    }
+}
+
+impl super::token::CredentialStore for FakeCredentialStore {
+    fn get(
+        &self,
+        key: &super::token::CredentialKey,
+    ) -> Result<Option<crate::shared::domain::Secret>, super::token::CredentialError> {
+        self.record("get")?;
+        Ok(self.entries.lock().unwrap().get(key.account()).cloned())
+    }
+
+    fn set(
+        &self,
+        key: &super::token::CredentialKey,
+        secret: &crate::shared::domain::Secret,
+    ) -> Result<(), super::token::CredentialError> {
+        self.record("set")?;
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(key.account().to_owned(), secret.clone());
+        Ok(())
+    }
+
+    fn delete(
+        &self,
+        key: &super::token::CredentialKey,
+    ) -> Result<bool, super::token::CredentialError> {
+        self.record("delete")?;
+        Ok(self.entries.lock().unwrap().remove(key.account()).is_some())
+    }
+
+    fn name(&self) -> &'static str {
+        "the fake keychain"
+    }
+}

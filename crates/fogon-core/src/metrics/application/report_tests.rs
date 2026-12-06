@@ -141,7 +141,7 @@ fn rules(yaml_billing: Billing, pricing: &[(&str, u64)]) -> CostRules {
         orchestrator: OrchestratorDraft {
             kind: "multica".into(),
             url: "https://m.example".into(),
-            token: "${MULTICA_T}".into(),
+            token: Some("${MULTICA_T}".into()),
             workspace: "w".into(),
         },
         providers: vec!["claude-code".into()],

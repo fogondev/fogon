@@ -15,6 +15,7 @@ mod role_policy;
 mod state_store;
 mod substitution;
 mod sync_port;
+mod token;
 
 #[cfg(test)]
 mod apply_tests;
@@ -51,4 +52,8 @@ pub use sync_port::{
     AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
     LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec, RegistryEntry, RegistryWrite,
     WorkflowSpec, WorkflowStep,
+};
+pub use token::{
+    CredentialError, CredentialKey, CredentialStore, ResolvedToken, TokenError, TokenOrigin,
+    resolve_token,
 };
