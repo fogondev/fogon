@@ -1,5 +1,30 @@
 # FOGO-25 security review (sync C: apply, adopt/forget, CLI)
 
+## Round 2 (head `ba588c1`, report commit `f37fd2d`): approved
+
+**Verdict: approved.** No blocking findings. The round-1 review is kept below for the record.
+
+| Round-1 finding | Resolution | Status |
+| --- | --- | --- |
+| B1 (blocking) | `planner.rs` `plan_registry` plans a removal only when a live entry is byte-equal to the recorded `registry_repos.url`. `apply.rs` `registry_remove` drops only byte-equal entries, with no normalization on the delete path. Tests `b1_a_variant_someone_else_added_is_never_planned_for_removal` and `b1_removal_drops_only_the_entry_that_is_byte_equal` cover both round-1 cases | Closed |
+| N9 | The `--apply` value goes through `safe` in `FingerprintMismatch` | Closed |
+| N7, N8 | Not done, which is acceptable for non-blocking items. Carry them to a follow-up issue | Open (non-blocking) |
+| N10 | No change needed | Closed |
+
+Scanners on `ba588c1` (CI `security` run `47590781898`; still not installed on this runtime): semgrep 405 rules on 155
+files, **0 findings**; gitleaks 83 commits, **no leaks found**; trivy `fs .`, `Cargo.lock` **0 vulnerabilities**. The
+fix adds no dependency. `f37fd2d` only changes the integration report.
+
+Residual notes:
+- When only a variant is live, the sync-added state row is kept and is never planned for removal. That is safe: it
+  only ever affects local state, and `fogon forget repo` releases it.
+- The second B1 test asserts URLs and does not compare the kept entry's raw bytes. Byte-exact preservation of kept
+  entries is already covered by the FOGO-24 adapter test and the CLI test "registry entries come back as received".
+
+---
+
+## Round 1 (head `cefc3b5`): rejected
+
 - Pull request: #10 (`fogon/FOGO-25` → `develop`), head `cefc3b5`
 - Threat model: `.fogon/reviews/FOGO-22-design.md` (approved round 2), `.fogon/specs/FOGO-22.md` "Security",
   open notes from `.fogon/reviews/FOGO-23-security.md` (S2–S5) and `.fogon/reviews/FOGO-24-security.md` (S6, S7)
