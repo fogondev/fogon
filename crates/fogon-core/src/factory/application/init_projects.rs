@@ -3,7 +3,7 @@
 //! the adapters.
 
 use crate::factory::domain::Provider;
-use crate::shared::domain::{Name, check_repo_url, quote, redact_userinfo};
+use crate::shared::domain::{Name, check_repo_url, quote, redact_userinfo, ssh_to_https};
 
 /// Whether a login of an agent CLI is visible. Decided by file existence only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,8 +101,10 @@ pub enum ProjectError {
 /// # Errors
 /// The URL is not valid, or the name is not a valid [`Name`].
 pub fn derive_project(origin: &str) -> Result<ProjectCandidate, ProjectError> {
-    let url = origin.trim();
-    let shown = quote(&redact_userinfo(url));
+    let origin = origin.trim();
+    let shown = quote(&redact_userinfo(origin));
+    let url = ssh_to_https(origin).unwrap_or_else(|| origin.to_owned());
+    let url = url.as_str();
     check_repo_url(url).map_err(|reason| ProjectError::BadUrl {
         url: shown.clone(),
         reason,
@@ -136,7 +138,7 @@ mod tests {
     #[test]
     fn bad_urls_and_names_are_refused() {
         assert!(matches!(
-            derive_project("git@github.com:acme/web.git"),
+            derive_project("http://github.com/acme/web"),
             Err(ProjectError::BadUrl { .. })
         ));
         assert!(matches!(
@@ -147,6 +149,27 @@ mod tests {
             derive_project("https://github.com/acme/my_repo"),
             Err(ProjectError::BadName { .. })
         ));
+    }
+
+    #[test]
+    fn ssh_origins_become_https_projects() {
+        for origin in [
+            "git@github.com:acme/Web.git",
+            "ssh://git@github.com/acme/Web.git",
+            "ssh://git@github.com:22/acme/Web",
+        ] {
+            let found = derive_project(origin).unwrap();
+            assert_eq!(found.name, "web", "{origin}");
+            assert_eq!(found.url, "https://github.com/acme/Web", "{origin}");
+        }
+    }
+
+    #[test]
+    fn a_bad_ssh_origin_shows_the_git_user_but_no_password() {
+        let error = derive_project("git@github.com:").unwrap_err().to_string();
+        assert!(error.contains("\"git@github.com:\""), "{error}");
+        let error = derive_project("ssh://git:DISTINCTIVE@host/a/b").unwrap_err();
+        assert!(!error.to_string().contains("DISTINCTIVE"), "{error}");
     }
 
     #[test]

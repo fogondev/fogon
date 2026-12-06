@@ -397,7 +397,8 @@ fn without_a_machine_and_without_a_terminal_init_names_the_flag() {
         &[],
     );
     assert_eq!(run.code, Some(2), "{}\n{}", run.stdout, run.stderr);
-    assert!(run.stdout.contains("4. Machine"), "{}", run.stdout);
+    assert!(run.stdout.contains("   Machine:"), "{}", run.stdout);
+    assert!(!run.stdout.contains("4. Machine"), "{}", run.stdout);
     assert!(run.stderr.contains("--machine"), "{}", run.stderr);
     assert!(run.stderr.contains("m1"), "{}", run.stderr);
     assert!(!setup.file().exists());
@@ -475,11 +476,50 @@ fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
 }
 
 #[test]
+fn ssh_origins_are_added_as_https_projects_and_the_doctor_passes() {
+    let setup = Setup::new();
+    let scp = clone_of(Some("git@github.com:acme/Web.git"), true);
+    let url_form = clone_of(Some("ssh://git@github.com:22/acme/api.git"), true);
+    let run = setup.init(
+        &format!("{TOKEN}\n"),
+        &[
+            "--token-stdin",
+            "--telemetry",
+            "no",
+            "--yes",
+            "--project",
+            scp.path().to_str().unwrap(),
+            "--project",
+            url_form.path().to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout
+            .contains("  project web (https://github.com/acme/Web)"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("  project api (https://github.com/acme/api)"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("ok   orchestrator connection"));
+    let text = std::fs::read_to_string(setup.file()).unwrap();
+    assert!(!text.contains("git@"), "{text}");
+    let again = setup.run(&["doctor"], "", &[]);
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+}
+
+#[test]
 fn a_project_that_cannot_be_added_stops_with_a_usage_error_and_writes_nothing() {
     let setup = Setup::new();
     let plain = tempfile::tempdir().unwrap();
     let no_origin = clone_of(None, true);
-    let bad_url = clone_of(Some("git@github.com:acme/web.git"), true);
+    let bad_url = clone_of(Some("http://github.com/acme/web"), true);
     let with_secret = clone_of(
         Some(&format!("https://{ORIGIN_SECRET}@github.com/acme/web")),
         true,

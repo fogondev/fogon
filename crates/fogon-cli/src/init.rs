@@ -25,6 +25,9 @@ use crate::login::{
 use crate::sync::Setup;
 use crate::{config, doctor, init_project, say};
 
+/// How many wrong answers to a question with a terminal are tolerated before `init` gives up.
+const MAX_TRIES: usize = 3;
+
 /// A yes or no given as a flag value.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub(crate) enum YesNo {
@@ -363,6 +366,7 @@ impl Flow<'_, '_, '_> {
                 &format!("  project {} ({})", project.name, project.url),
             );
         }
+        let mut failures = 0;
         while self.session.prompter.is_some() {
             let Some(prompter) = self.session.prompter.as_mut() else {
                 break;
@@ -375,7 +379,15 @@ impl Flow<'_, '_, '_> {
                 break;
             }
             let before = self.projects.len();
-            self.add_project(Path::new(path))?;
+            // A wrong answer was already explained; with a terminal the person may try again.
+            if let Err(code) = self.add_project(Path::new(path)) {
+                failures += 1;
+                if code != ExitCode::from(2) || failures >= MAX_TRIES {
+                    return Err(code);
+                }
+                continue;
+            }
+            failures = 0;
             if let Some(project) = self.projects.get(before) {
                 say(
                     self.out,
@@ -419,7 +431,7 @@ impl Flow<'_, '_, '_> {
         if exists && !self.args.consent.replace && !asking {
             return Ok(None);
         }
-        say(self.out, "4. Machine");
+        say(self.out, "   Machine:");
         let Some(provider) = Provider::parse(&self.provider) else {
             return Err(usage(self.err, "--provider is not a known provider"));
         };
@@ -463,20 +475,29 @@ impl Flow<'_, '_, '_> {
                 ),
             );
         }
-        let Some(prompter) = self.session.prompter.as_mut() else {
-            return Err(interrupted(self.err));
-        };
-        let answer = prompter
-            .line("Which machine runs the agents? [1] ")
-            .map_err(|_| interrupted(self.err))?;
-        let number = match answer.trim() {
-            "" => Some(1),
-            text => text.parse::<usize>().ok(),
-        };
-        match number.and_then(|number| choices.get(number.wrapping_sub(1))) {
-            Some(choice) => Ok(Some(choice.machine.clone())),
-            None => Err(usage(self.err, "that is not one of the machines listed")),
+        for _ in 0..MAX_TRIES {
+            let Some(prompter) = self.session.prompter.as_mut() else {
+                return Err(interrupted(self.err));
+            };
+            let answer = prompter
+                .line("Which machine runs the agents? [1] ")
+                .map_err(|_| interrupted(self.err))?;
+            let number = match answer.trim() {
+                "" => Some(1),
+                text => text.parse::<usize>().ok(),
+            };
+            if let Some(choice) = number.and_then(|number| choices.get(number.wrapping_sub(1))) {
+                return Ok(Some(choice.machine.clone()));
+            }
+            say(
+                self.err,
+                &format!(
+                    "error: that is not one of the machines listed: type a number from 1 to {}",
+                    choices.len()
+                ),
+            );
         }
+        Err(usage(self.err, "no machine was chosen"))
     }
 
     /// The runtimes of the workspace, asked with the stored token.
@@ -972,7 +993,8 @@ mod tests {
     fn the_machine_is_picked_among_two_and_the_onboarding_ends_in_a_passing_doctor() {
         let answers = ["<URL>", "acme", TOKEN, "2", "", "", ""];
         let (_, shown, file) = interactive(None, &answers);
-        assert!(shown.contains("4. Machine"), "{shown}");
+        assert!(shown.contains("   Machine:"), "{shown}");
+        assert!(!shown.contains("4. Machine"), "{shown}");
         assert!(
             shown.contains("  1) desktop  (Claude (desktop), online)"),
             "{shown}"
@@ -1034,6 +1056,66 @@ mod tests {
         assert_eq!(asked[5], "Create a new Fogón project there? [Y/n] ");
         assert!(shown.contains("it has no .fogon/"), "{shown}");
         assert!(!file.unwrap().contains("home: true"));
+    }
+
+    #[test]
+    fn a_wrong_machine_answer_is_asked_again() {
+        let answers = ["<URL>", "acme", TOKEN, "y", "9", "2", "", "", ""];
+        let (asked, _, file) = interactive(None, &answers);
+        let machine_questions = asked
+            .iter()
+            .filter(|question| question.starts_with("Which machine"))
+            .count();
+        assert_eq!(machine_questions, 3, "{asked:?}");
+        assert!(file.unwrap().contains("machine: \"fogon-mac-mini\""));
+    }
+
+    #[test]
+    fn a_wrong_project_path_is_asked_again_with_the_reason() {
+        let clone = clone_of("git@github.com:acme/Web.git", true);
+        let path = clone.path().display().to_string();
+        let answers = ["<URL>", "acme", TOKEN, "2", "y", &path, "", "", "", ""];
+        let (asked, shown, file) = interactive(None, &answers);
+        let path_questions = asked
+            .iter()
+            .filter(|question| question.starts_with("Add a project?"))
+            .count();
+        assert_eq!(path_questions, 3, "{asked:?}");
+        assert!(shown.contains("  project web (https://github.com/acme/Web)"));
+        assert!(file.unwrap().contains("home: true"));
+    }
+
+    #[test]
+    fn three_wrong_project_paths_stop_init_with_a_usage_error() {
+        let multica = emulator();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".fogon/factory.yaml");
+        let mut prompter = Scripted {
+            answers: [multica.url(), "acme", TOKEN, "2", "y", "y", "y"]
+                .iter()
+                .map(|answer| (*answer).to_owned())
+                .collect(),
+            asked: Vec::new(),
+        };
+        let store = MemoryStore::default();
+        let session = Session {
+            config: &path,
+            env: &NoEnvironment,
+            store: &store,
+            stdin: &mut || Ok(String::new()),
+            prompter: Some(&mut prompter),
+        };
+        let place = Place {
+            config: &path,
+            explicit: false,
+            state: None,
+            host: Some("laptop".to_owned()),
+            probe: &NoClis,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = init((&mut out, &mut err), session, &place, &args(), 0);
+        assert_eq!(code, ExitCode::from(2));
+        assert!(!path.exists());
     }
 
     #[test]
