@@ -1,6 +1,6 @@
 # FOGO-33: Guard: split commands only outside quotes, match the Python guard's variable rules
 
-Status: ready for design review (round 2, answers `.fogon/reviews/FOGO-33-design.md`)
+Status: ready for design review (round 3, answers `.fogon/reviews/FOGO-33-design.md`; round 3 adds S30, S31)
 Issue: FOGO-33
 Depends on: `.fogon/specs/FOGO-26.md` (the Rust guard, `fogon guard`), ADR 0005 (`regex`, accepted). No new ADR:
 no new dependency and nothing hard to reverse.
@@ -107,7 +107,17 @@ single linear pass.
       it is refused with `comment in a command` (S24). `#` inside quotes or inside `${...}` is literal.
    4. `<<` that is not part of `<<<` (a here-string, allowed) is refused with `here-document` (S25).
    5. `${` and `$name[` start an expansion (rule 4).
-   6. The separators of today, with the same exceptions as today (S12, S17): `||`, `&&`, `;`, `|`, newline and a
+   6. `(` and `)` are refused with `parenthesis outside quotes` (S30, CISO F3). zsh reads `word () command` as a
+      function definition (`git () sh x.sh; git status` redefines `git`, checked on zsh 5.9 with `ls () pwd; ls`),
+      `( ... )` is a subshell, and `*(...)` carries glob qualifiers. `$(`, `<(`, `>(`, `=(` and `${(` are already
+      refused in step 3.2; `\(` and quoted parentheses (`find . \( -name a \)`, `grep "a(e" src`) stay allowed.
+   7. `{` is refused with `brace expansion` (S31, CISO F4): zsh expands `git {-c,alias.x=!sh\ x.sh} x` into
+      `git -c alias.x=... x` after the guard has checked the text (`echo {a,b}` prints `a b` on zsh 5.9), which
+      rebuilds any forbidden option. The only unquoted `{` allowed are `${` (rule 4) and `@{` followed by content
+      without `,` and without `..` up to the first `}` (`HEAD@{1}`, `@{u}`, `main@{2.days.ago}`; `echo HEAD@{1}`
+      stays literal on zsh 5.9). `\{` and quoted braces stay allowed. A lone `}` is literal: with every unquoted `{`
+      refused, it cannot close a group.
+   8. The separators of today, with the same exceptions as today (S12, S17): `||`, `&&`, `;`, `|`, newline and a
       control-operator `&` split; `2>&1`, `>&2`, `<&3`, `&>`, `&>>` do not; a `|` right after `>` or `>&` is part
       of a redirection (`>|`, `>>|`, `&>|`, `>&|`) and does not split; `|&` splits as today (`|` then `&`).
 4. **Expansions** (outside single quotes; S26, S27):
@@ -205,6 +215,8 @@ Continues the table of the FOGO-26 spec (S1–S19) and FOGO-27 (S20, S21).
 | S27 | `printf -v NAME`, `printf '%d' 'HOME=0'`, `test -t HOME=0` assign | Refused (helper rules) |
 | S28 | `{HOME}>/dev/null` sets `HOME` | Refused |
 | S29 | `\` + newline not modeled | Refused outside single quotes |
+| S30 | `git () sh x.sh; git status` redefines an allowed command; `(...)` subshells and glob qualifiers not modeled (CISO F3, open on `develop` today) | Unquoted `(` / `)` → `parenthesis outside quotes` |
+| S31 | Brace expansion rebuilds forbidden options: `git {-c,alias.x=...} x`, `git {push,--force}` (CISO F4, open on `develop` today) | Unquoted `{` (except `${`, `@{...}` without `,`/`..`) → `brace expansion` |
 
 Known reason differences, kept (the decision is the same, blocked; parity tests assert the Rust reason):
 
@@ -232,7 +244,7 @@ Each one is a test through the public interface (`fogon guard`, run by the harne
 4. **S23–S25, S29**:
    - `unparsable command`: `echo $'a'`, `echo $'\''; curl x; echo '`, `echo $\⏎{PATH:=/tmp}`, `echo $\⏎[HOME=0]`,
      `echo "a\⏎b"`.
-   - `comment in a command`: `echo a #'⏎curl x #'`, `ls # list`, `echo a &!#'⏎curl x #'`, `echo a )#x`,
+   - `comment in a command`: `echo a #'⏎curl x #'`, `ls # list`, `echo a &!#'⏎curl x #'`, `echo a <#x`,
      `echo a >#x`.
    - `here-document`: `cat <<EOF⏎x⏎EOF`, `cat <<'EOF'⏎x⏎EOF`.
    - Allowed: `echo "a # b"`, `echo 'a#b'`, `echo a#b`, `echo $#`, `grep -c '<<' f`, `cat <<< "x"`.
@@ -262,18 +274,25 @@ Each one is a test through the public interface (`fogon guard`, run by the harne
    - `arithmetic in a command`: `printf '%d' 'HOME=0'`, `printf '%x' a`, `printf '%*s' w a`, `printf $f a`,
      `printf -- '%s' a`, `test -t HOME=0`, `[ -t 0 ]`.
    - Allowed: `printf '%s\n' a`, `printf 'a=%s\n' b`, `printf '100%%\n'`, `[ -f x ]`, `test 1 -eq 1`.
-9. **Parity** (`guard_parity.rs`): new tests `test_quotes_and_escapes_cannot_hide_a_forbidden_pattern` and
+9. **S30, S31** (every role that has `git`, plus the developer for the rest):
+   - `parenthesis outside quotes`: `git () sh .fogon/tmp/x.sh; git status`, `git () (sh x)`, `ls () pwd`,
+     `(cd x && ls)`, `ls *(e,sh x,)`, `ls x(e:a:)`, `echo a)`.
+   - `brace expansion`: `git {-c,alias.x=!sh\ .fogon/tmp/x.sh} x`, `git {push,--force} origin x`, `echo {a,b}`,
+     `{ ls; }`, `echo HEAD@{a,b}`, `echo x@{1..3}`, `echo {}`.
+   - Allowed: `find . \( -name a -o -name b \)`, `grep "a(e" src`, `echo 'f()'`, `git log HEAD@{1}`,
+     `git rev-parse @{u}`, `git log main@{2.days.ago}`, `echo \{a,b\}`, `jq '{a: .b}' f.json`, `echo a}`.
+10. **Parity** (`guard_parity.rs`): new tests `test_quotes_and_escapes_cannot_hide_a_forbidden_pattern` and
    `test_the_command_lookup_cannot_be_redirected`. They contain every case of the Python tests of the same names,
    with the same decision and the Python reason. The two exceptions are the "Known reason differences" above, which
    are asserted with the Rust reason and a comment saying why.
-10. **Unit** (`shell.rs`): the splitter returns the expected segments for quoted and unquoted separators, escapes,
+11. **Unit** (`shell.rs`): the splitter returns the expected segments for quoted and unquoted separators, escapes,
     nested quote characters (`"it's"`, `'say "a"'`) and allowed expansions, and every existing case of
     `control_operators_split_and_redirections_do_not`.
-11. **No regression**: every existing test of `fogon-claude-code` passes unchanged. The only exceptions are tests
+12. **No regression**: every existing test of `fogon-claude-code` passes unchanged. The only exceptions are tests
     that asserted the old "quoted separator is unparsable" behavior; they change to the new decision.
     `a_one_mebibyte_command_is_decided_in_linear_time` keeps passing, because the splitter is one linear pass and
     the new patterns use `regex`, which is linear.
-12. `make check` is green.
+13. `make check` is green.
 
 ## Data model
 
@@ -287,6 +306,8 @@ name allowlist (a constant). The splitter's return type gains a block (`Result<V
 | `unparsable command` | unterminated quote or `${`/`$name[`, trailing `\`, `$'`, `\` + newline, quote/backtick/backslash/brace/newline inside `${...}` | the last four are new |
 | `comment in a command` | `#` outside quotes not after a word character | new |
 | `here-document` | `<<` (not `<<<`) outside quotes | new |
+| `parenthesis outside quotes` | unquoted, unescaped `(` or `)` not already refused in step 3.2 | new |
+| `brace expansion` | unquoted, unescaped `{` other than `${` and a plain `@{...}` | new |
 | `changing how commands are found` | assignment word not on the allowlist, `=` inside `${...}`, `{name}<` / `{name}>`, `printf -v` | new in Rust (exists in `guard.py` for its list) |
 | `arithmetic in a command` | `$[`, a non-numeric subscript or offset, a numeric `printf` format, `test -t` / `[ -t` | new |
 
@@ -298,7 +319,9 @@ name allowlist (a constant). The splitter's return type gains a block (`Result<V
 - **What is loosened**: only text inside quotes, and only for segment splitting. Every forbidden pattern and the
   redirection regex still run on the whole text, quotes included.
 - **Fail closed**: whatever the scanner does not model is refused: unterminated quotes, `$'`, comments, here-documents,
-  line continuations, quotes inside `${...}`. So is every arithmetic context. Any internal error keeps blocking
+  line continuations, quotes inside `${...}`, parentheses (function definitions, subshells, glob qualifiers, S30) and
+  brace expansion and groups (S31). Function definitions through the `function` keyword are refused by the
+  allowlist (`function` is not a command of any role). So is every arithmetic context. Any internal error keeps blocking
   (`internal error`, as today).
 - **Abuse cases closed by this issue**: under-splitting (the four quoting divergences above) and setting a variable
   that changes what an allowed command loads. The second has these routes:
@@ -319,9 +342,9 @@ name allowlist (a constant). The splitter's return type gains a block (`Result<V
 
 ## Testing
 
-- Unit tests in `shell.rs` for the splitter (AC 10).
-- Integration tests through the binary: AC 1–8 in a new `tests/guard_quotes_and_variables.rs` (or in the existing
-  `guard_quoting.rs` and `guard_stricter.rs`, the Developer's choice), and AC 9 in `guard_parity.rs`.
+- Unit tests in `shell.rs` for the splitter (AC 11).
+- Integration tests through the binary: AC 1–9 in a new `tests/guard_quotes_and_variables.rs` (or in the existing
+  `guard_quoting.rs` and `guard_stricter.rs`, the Developer's choice), and AC 10 in `guard_parity.rs`.
 - No E2E: the guard has no UI and no network.
 - The zsh results in the table under "What zsh does" were observed by hand. The tests check the guard's decisions,
   not zsh, as the existing guard tests do.
@@ -329,8 +352,9 @@ name allowlist (a constant). The splitter's return type gains a block (`Result<V
 ## Size
 
 One pull request, one behavior: the guard decides quoted text, variables and arithmetic safely.
-Size estimate: about 230 lines of production code (splitter with expansions ~130, assignment allowlist ~35, step 3.2
-patterns ~10, `printf`/`test` rules ~30, wiring ~25). Tests are larger (~350) and do not count.
+Size estimate: about 250 lines of production code (splitter with expansions, parentheses and braces ~150, assignment
+allowlist ~35, step 3.2 patterns ~10, `printf`/`test` rules ~30, wiring ~25). Tests are larger (~400) and do not
+count.
 
 ## Known gaps (proposed follow-up issues, for the Chief of Staff)
 
@@ -343,4 +367,8 @@ patterns ~10, `printf`/`test` rules ~30, wiring ~25). Tests are larger (~350) an
    quoting or expansion`). This one is urgent: every agent that commits with the attribution trailer in `-m` hits
    it.
 3. **More allowed assignment names**, when an agent is refused on a legitimate one; each name needs a check that it
-   is not an integer special and does not redirect a program or a configuration.
+   is not an integer special and does not load code or redirect a program or a configuration (`LANG`, `LC_ALL`, `TZ`
+   name data files, not code: accepted by the CISO, N6).
+4. **Wildcard injection** (CISO N5, open on `develop` today): file names the agent creates (`-c`, `alias.x=!sh x.sh`)
+   come back as options through an unquoted glob (`git * x` → `git -c alias.x=... x`). Needs its own design (for
+   example refusing unquoted globs in the arguments of `git` and `gh`, or checking the expanded names).
