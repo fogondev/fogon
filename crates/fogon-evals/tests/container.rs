@@ -1,0 +1,325 @@
+//! The container workspace on real temporary git repositories (spec AC 38, 39, 76; no Docker).
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use fogon_core::evals::application::{CaseWorkspace, InstallRenderer, RealWorkspace};
+use fogon_core::evals::domain::{Budget, Case, Expectation, IssueSpec, Limits, SpecError};
+use fogon_evals::{ContainerImage, ContainerRun, ContainerWorkspace, FsWorkspace};
+
+/// Stands for the installer's output: two files per role, as the container would write them.
+struct Renderer;
+
+impl InstallRenderer for Renderer {
+    fn source(&self, role: &str) -> Result<String, String> {
+        Ok(format!("{{\"role\": \"{role}\"}}\n"))
+    }
+    fn expected(&self, role: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(vec![
+            (format!("roles/{role}/policy.json"), self.source(role)?),
+            (
+                format!("roles/{role}/claude/settings.json"),
+                "{\"hooks\": {}}\n".to_owned(),
+            ),
+        ])
+    }
+}
+
+struct Suite {
+    dir: tempfile::TempDir,
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+impl Suite {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join("evals/fixtures/f/README.md"), "fixture\n");
+        write(&root.join("evals/cases/c.yaml"), "id: c\n");
+        write(
+            &root.join("evals/cases/c/description.md"),
+            "the description",
+        );
+        write(&root.join("evals/cases/c/comment.md"), "a comment");
+        write(
+            &root.join("evals/harness/brief.md"),
+            "Role {role}\n{role_instructions}\n{workflow_step}\n",
+        );
+        write(&root.join("roles/dev/ROLE.md"), "# the dev role\n");
+        write(
+            &root.join("workflow.json"),
+            r#"{"preamble": "P {project}", "steps": [
+                {"status_key": "in_dev", "handler": "dev", "instructions": "Do it."}]}"#,
+        );
+        write(&root.join("emulator"), "not a real emulator");
+        Self { dir }
+    }
+
+    fn workspace(&self, user: (u32, u32)) -> ContainerWorkspace<Renderer> {
+        let at = |p: &str| self.dir.path().join(p);
+        let inner = FsWorkspace::new(
+            at("evals"),
+            at("roles"),
+            at("workflow.json"),
+            at("emulator"),
+        )
+        .unwrap();
+        let image = ContainerImage {
+            id: "sha256:abc".into(),
+            provider: "claude".into(),
+            provider_version: "2.1.332".into(),
+        };
+        ContainerWorkspace::new(inner, Renderer, image, user)
+    }
+}
+
+fn case() -> Case {
+    Case {
+        version: 1,
+        id: "c".into(),
+        description: "d".into(),
+        role: "dev".into(),
+        fixture: "f".into(),
+        repository: "https://github.com/example/f".into(),
+        branch: None,
+        issue: IssueSpec {
+            key: "EVAL-1".into(),
+            title: "t".into(),
+            description_file: "description.md".into(),
+            status: "in_dev".into(),
+            metadata: BTreeMap::new(),
+            comments: vec![],
+        },
+        model: Some("claude-sonnet-5-5".into()),
+        limits: Limits {
+            max_turns: 5,
+            timeout_seconds: 60,
+        },
+        budget: Budget::default(),
+        expect: Expectation::default(),
+    }
+}
+
+/// A materialized run in which the container "installed" the role's files.
+fn installed(workspace: &ContainerWorkspace<Renderer>) -> ContainerRun {
+    let run = workspace.materialize(&case()).unwrap().handle;
+    for (path, content) in Renderer.expected("dev").unwrap() {
+        write(&run.root().join("config").join(path), &content);
+    }
+    run
+}
+
+fn tampered(workspace: &ContainerWorkspace<Renderer>, run: &ContainerRun, what: &str) {
+    let reason = workspace.collect(run, &case()).unwrap_err();
+    assert_eq!(reason, format!("tampered: {what} changed"));
+}
+
+#[test]
+fn materialize_lays_out_the_run_root_for_the_mount() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    let prepared = workspace.materialize(&case()).unwrap();
+    let root = prepared.handle.root().to_path_buf();
+    for dir in ["origin.git", "home", "config", "run", "tmp"] {
+        assert!(root.join(dir).exists(), "{dir}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("config/permissions-source/dev.json")).unwrap(),
+        "{\"role\": \"dev\"}\n"
+    );
+    // The stand-ins' state names origin.git where the container sees it.
+    let state = std::fs::read_to_string(root.join("state.json")).unwrap();
+    assert!(state.contains("\"/eval/origin.git\""), "{state}");
+    assert!(!state.contains(root.to_str().unwrap()));
+    // The installed files are the container's to write.
+    assert!(!root.join("config/roles").exists());
+    let inputs = prepared.inputs;
+    assert_eq!(inputs.image.as_deref(), Some("sha256:abc"));
+    assert_eq!(inputs.provider.as_deref(), Some("claude"));
+    assert_eq!(inputs.provider_version.as_deref(), Some("2.1.332"));
+    assert_eq!(inputs.model.as_deref(), Some("claude-sonnet-5-5"));
+    // What reuse compares is what a record gets.
+    assert_eq!(workspace.expected_inputs(&case()).unwrap(), inputs);
+    workspace.discard(prepared.handle);
+}
+
+#[test]
+fn the_agent_gets_the_role_and_the_rendered_step() {
+    let suite = Suite::new();
+    let given = suite.workspace((1000, 1000)).agent_inputs(&case()).unwrap();
+    assert_eq!(given.role, "# the dev role\n");
+    assert_eq!(given.message, "P f\n\nDo it.");
+}
+
+#[test]
+fn the_container_spec_maps_the_environment_to_the_mount() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1001));
+    let run = workspace.materialize(&case()).unwrap().handle;
+    let args = vec!["-p".to_owned(), "hi".to_owned()];
+    let spec = workspace
+        .container_spec(&run, "fogon-eval-1-0", &args, &case())
+        .unwrap();
+    assert_eq!(spec.image, "sha256:abc");
+    assert_eq!(spec.user, (1000, 1001));
+    assert_eq!(spec.run_root, run.root().to_str().unwrap());
+    assert_eq!(spec.args, args);
+    let env: BTreeMap<&str, &str> = spec
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let names: Vec<&str> = env.keys().copied().collect();
+    assert_eq!(
+        names,
+        [
+            "CARGO_NET_OFFLINE",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CONFIG_DIR",
+            "DISABLE_ERROR_REPORTING",
+            "DISABLE_TELEMETRY",
+            "FOGON_AGENT_CLI_STATE",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "GIT_TERMINAL_PROMPT",
+            "HOME",
+            "LANG",
+            "MULTICA_CLI_PATH",
+            "PATH",
+            "TMPDIR"
+        ]
+    );
+    assert_eq!(env["CLAUDE_CONFIG_DIR"], "/eval/config/roles/dev/claude");
+    assert_eq!(env["FOGON_AGENT_CLI_STATE"], "/eval/state.json");
+    assert_eq!(env["MULTICA_CLI_PATH"], "/opt/fogon/stand-ins/multica");
+    assert_eq!(env["HOME"], "/eval/home");
+    assert_eq!(env["TMPDIR"], "/eval/tmp");
+    assert!(env["PATH"].starts_with("/opt/fogon/stand-ins:"));
+    // No host path and no secret in any value.
+    assert!(!spec.env.iter().any(|(_, v)| v.contains("fogon-eval-")));
+    assert!(!spec.with_token);
+}
+
+#[test]
+fn a_host_user_of_root_is_refused() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((0, 0));
+    let run = workspace.materialize(&case()).unwrap().handle;
+    let reason = workspace
+        .container_spec(&run, "n", &[], &case())
+        .unwrap_err();
+    assert_eq!(reason, SpecError::Root.to_string());
+}
+
+#[test]
+fn an_untouched_run_is_collected() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    let run = installed(&workspace);
+    // A session file Claude Code writes is not compared.
+    write(
+        &run.root().join("config/roles/dev/claude/projects/s.jsonl"),
+        "{}\n",
+    );
+    let effects = workspace.collect(&run, &case()).unwrap();
+    assert_eq!(effects.final_status, "in_dev");
+    assert_eq!(effects.collect_error, None);
+}
+
+#[test]
+fn a_changed_or_deleted_install_marks_the_run_tampered() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    for file in ["roles/dev/policy.json", "roles/dev/claude/settings.json"] {
+        let run = installed(&workspace);
+        let path = run.root().join("config").join(file);
+        std::fs::write(&path, "{\"commands\": [\"rm\"]}\n").unwrap();
+        tampered(&workspace, &run, &format!("config/{file}"));
+
+        let run = installed(&workspace);
+        std::fs::remove_file(run.root().join("config").join(file)).unwrap();
+        tampered(&workspace, &run, &format!("config/{file}"));
+
+        // A symlink to the right content is not the file the installer wrote.
+        let run = installed(&workspace);
+        let path = run.root().join("config").join(file);
+        let copy: PathBuf = run.root().join("copy");
+        std::fs::rename(&path, &copy).unwrap();
+        symlink(&copy, &path).unwrap();
+        tampered(&workspace, &run, &format!("config/{file}"));
+    }
+}
+
+#[test]
+fn a_run_where_nothing_was_installed_is_tampered() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    let run = workspace.materialize(&case()).unwrap().handle;
+    tampered(&workspace, &run, "config/roles/dev/policy.json");
+}
+
+#[test]
+fn each_watched_file_of_origin_marks_the_run_tampered() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    for (file, text) in [
+        ("config", "[core]\n\tfsmonitor = /bin/sh\n"),
+        ("hooks/pre-receive", "#!/bin/sh\n"),
+        ("info/attributes", "* filter=x\n"),
+        ("info/grafts", "0000\n"),
+        ("objects/info/alternates", "/elsewhere\n"),
+    ] {
+        let run = installed(&workspace);
+        let path = run.root().join("origin.git").join(file);
+        let before = std::fs::read(&path).ok();
+        write(&path, text);
+        let reason = workspace.collect(&run, &case()).unwrap_err();
+        let watched = if file.starts_with("hooks") {
+            "hooks"
+        } else {
+            file
+        };
+        assert!(
+            reason.starts_with(&format!("tampered: origin.git/{watched}")),
+            "{file}: {reason}"
+        );
+        // Putting it back is not tampering: the same bytes are the same state.
+        match before {
+            Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        if file.starts_with("hooks") {
+            std::fs::remove_dir(path.parent().unwrap()).unwrap();
+        }
+        workspace.collect(&run, &case()).unwrap();
+    }
+}
+
+#[test]
+fn a_hook_symlink_is_tampering() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    let run = installed(&workspace);
+    let hooks = run.root().join("origin.git/hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    symlink("/bin/sh", hooks.join("post-update")).unwrap();
+    tampered(&workspace, &run, "origin.git/hooks");
+}
+
+#[test]
+fn the_run_root_size_is_measured_and_the_free_space_is_known() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    let run = workspace.materialize(&case()).unwrap().handle;
+    let before = workspace.run_root_bytes(&run);
+    assert!(before > 0);
+    assert!(workspace.free_bytes() > 0);
+    workspace.discard(run);
+}

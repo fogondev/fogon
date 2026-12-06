@@ -127,6 +127,31 @@ fn layout(
     Layout { dirs, files }
 }
 
+/// The files an install of one role writes under `dir`, as paths relative to `dir` with their
+/// exact content, without touching the filesystem (the manifest apart).
+pub(crate) fn rendered_files(
+    policy: &RolePolicy,
+    guard: &str,
+    dir: &str,
+    attribution: bool,
+) -> Vec<(String, String)> {
+    let root = Path::new(dir);
+    layout(
+        std::slice::from_ref(policy),
+        guard,
+        (root, dir),
+        attribution,
+        None,
+    )
+    .files
+    .into_iter()
+    .filter_map(|(path, content)| {
+        let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
+        Some((relative, content))
+    })
+    .collect()
+}
+
 /// Refuses when a path of the install is a symlink or has the wrong kind; reads only metadata.
 fn preflight(layout: &Layout, dir: &Path) -> Result<(), PermissionsError> {
     let manifest = dir.join(MANIFEST);

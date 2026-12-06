@@ -58,6 +58,9 @@ pub struct FsWorkspace {
     workflow: PathBuf,
     emulator: PathBuf,
     git: PathBuf,
+    /// Where the run root is mounted when the agent runs in a container: the stand-ins' state
+    /// then names `origin.git` there, not on the host.
+    mounted_at: Option<PathBuf>,
 }
 
 impl FsWorkspace {
@@ -84,7 +87,15 @@ impl FsWorkspace {
             workflow: absolute(workflow.into())?,
             emulator: absolute(emulator.into())?,
             git,
+            mounted_at: None,
         })
+    }
+
+    /// The same workspace for a container that sees each run root at `mount`.
+    #[must_use]
+    pub fn mounted_at(mut self, mount: impl Into<PathBuf>) -> Self {
+        self.mounted_at = Some(mount.into());
+        self
     }
 
     fn git(
@@ -197,6 +208,10 @@ impl FsWorkspace {
             )
         };
         let brigade = read_brigade(&self.roles, &self.workflow)?;
+        let origin = self
+            .mounted_at
+            .as_ref()
+            .map_or_else(|| run.dirs.origin.clone(), |mount| mount.join("origin.git"));
         let mut comments = Vec::new();
         for (n, comment) in case.issue.comments.iter().enumerate() {
             let human = comment.author == "human";
@@ -212,7 +227,7 @@ impl FsWorkspace {
         let state = json!({
             "version": 1,
             "workflow": brigade.statuses,
-            "repositories": { case.repository.trim_end_matches('/'): run.dirs.origin },
+            "repositories": { case.repository.trim_end_matches('/'): origin },
             "issues": [{
                 "id": "issue-1", "identifier": case.issue.key, "title": case.issue.title,
                 "description": read(&case.issue.description_file)?,
@@ -227,9 +242,9 @@ impl FsWorkspace {
             .map_err(|e| format!("cannot write state: {}", e.kind()))
     }
 
-    fn write_brief(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
-        let template = read_confined(&self.evals, &self.evals.join("harness/brief.md"))
-            .map_err(|e| format!("harness/brief.md: {e}"))?;
+    /// The role's `ROLE.md` and the per-turn message (the preamble and the step of the case's
+    /// status), as the agent would get them.
+    pub(crate) fn render_step(&self, case: &Case) -> Result<(String, String), String> {
         let role = case.role.as_str();
         if !relative_inside(role) || role.contains('/') {
             return Err(format!("{} is not a role id", printable(role)));
@@ -248,6 +263,14 @@ impl FsWorkspace {
                 ("human_language", "Spanish (es-AR)"),
             ],
         )?;
+        Ok((instructions, block))
+    }
+
+    fn write_brief(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
+        let template = read_confined(&self.evals, &self.evals.join("harness/brief.md"))
+            .map_err(|e| format!("harness/brief.md: {e}"))?;
+        let (instructions, block) = self.render_step(case)?;
+        let role = case.role.as_str();
         let brief = fill(
             &template,
             &[
