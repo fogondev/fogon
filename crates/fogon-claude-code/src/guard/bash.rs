@@ -7,6 +7,7 @@ use regex::Regex;
 
 use super::paths::{Context, check_write};
 use super::policy::Policy;
+use super::protected::Protected;
 use super::shell::{Scan, Segment, scan, shlex_split};
 use super::{Blocked, Check};
 
@@ -366,6 +367,16 @@ fn without_redirections(segment: &Segment, scan: &Scan, text: &str, rules: &Rule
     out
 }
 
+/// FOGO-35: every word of every command is checked as a path.
+fn check_paths(all_words: &[Option<Vec<String>>], rules: &Rules, ctx: &Context) -> Check {
+    let commands: Vec<&[String]> = all_words
+        .iter()
+        .flatten()
+        .map(|words| split_assignments(words, rules).1)
+        .collect();
+    Protected::new(ctx).check_command(&commands)
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -410,6 +421,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
             return Err(blocked);
         }
     }
+    check_paths(&all_words, rules, ctx)?;
     let changes_dir = all_words.iter().flatten().any(|words| {
         split_assignments(words, rules)
             .1
