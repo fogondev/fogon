@@ -1,5 +1,15 @@
 # FOGO-68 security review (CISO): an agent proposes a role memory change
 
+## Re-review after the `develop` merge: approved
+
+Head `8a7f62c` (merge `bb199f5` of `develop` with part B, FOGO-67). `git show --remerge-diff bb199f5`: the conflict
+resolution only touches the module list in `fogon-markdown-memory/src/lib.rs` and the imports of `memory.rs`; no
+logic of part C changed. Part B code came in through its own reviewed PR #44. CI `security` run 47675758401 on
+`8a7f62c`: gitleaks no leaks, semgrep 0 findings, trivy clean (HIGH/CRITICAL). The verdict and the non-blocking
+findings below stand.
+
+## First review
+
 PR #45 (`fogon/FOGO-68` → `develop`), head `cba2c17`. Threat model: `.fogon/reviews/FOGO-58-design.md` (revision 2).
 
 **Verdict: approved (0 blocking, 4 non-blocking).**
