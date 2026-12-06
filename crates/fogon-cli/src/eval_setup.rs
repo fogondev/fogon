@@ -262,13 +262,32 @@ impl PreflightHost for ContainerHost {
         // When the kernel's answer cannot be read, assume the worst.
         parse_process_status(&Self::read("/proc/self/status")).unwrap_or(ProcessFacts {
             uid: 0,
-            cap_eff: u64::MAX,
+            cap_bnd: u64::MAX,
             no_new_privs: false,
         })
     }
 
     fn mounts(&self) -> Vec<MountFact> {
         parse_mountinfo(&Self::read("/proc/self/mountinfo"))
+    }
+
+    fn init_comm(&self) -> Option<String> {
+        std::fs::read_to_string("/proc/1/comm")
+            .ok()
+            .map(|name| name.trim().to_owned())
+    }
+
+    fn interfaces(&self) -> Vec<String> {
+        // When the directory cannot be read, say there are too many: the check fails closed.
+        std::fs::read_dir("/sys/class/net").map_or_else(
+            |_| vec!["?".to_owned(), "?".to_owned(), "?".to_owned()],
+            |entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            },
+        )
     }
 }
 

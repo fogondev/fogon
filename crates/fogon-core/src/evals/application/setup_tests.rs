@@ -102,6 +102,7 @@ impl ContainerEngine for Engine {
     fn kill(&self, name: &str) {
         self.calls.borrow_mut().push(format!("kill {name}"));
     }
+    fn stop_client(&self, _: &str, _: super::ClientSignal) {}
 }
 
 struct Tty {
@@ -135,7 +136,8 @@ impl HostContext for Host {
         self.0.iter().any(|n| n.starts_with(prefix))
     }
     fn os_user(&self) -> Option<String> {
-        Some("andrew".into())
+        // `id` failing: the marker list says so.
+        (!self.0.contains(&"<id fails>")).then(|| "andrew".into())
     }
 }
 
@@ -211,6 +213,18 @@ fn it_stores_the_typed_token_builds_the_image_and_never_prints_the_token() {
     );
     // The build output went through the sanitizer.
     assert!(!shown.contains('\u{1b}'));
+}
+
+#[test]
+fn it_refuses_when_the_os_user_cannot_be_told_before_touching_anything() {
+    // AC 75 (R3)
+    let (engine, store, mut terminal) = (Engine::running(), Store::default(), tty());
+    let host = Host(vec!["<id fails>"]);
+    let (result, _) = run(&engine, &store, &mut terminal, &host, false, false);
+    assert_eq!(result.unwrap_err().0, "cannot tell the OS user");
+    assert_eq!(*engine.calls.borrow(), Vec::<String>::new());
+    assert_eq!(eval_entry(&store), None);
+    assert_eq!(terminal.asked, Vec::<String>::new());
 }
 
 #[test]

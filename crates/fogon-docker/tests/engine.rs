@@ -216,3 +216,41 @@ fn a_line_longer_than_the_limit_is_cut_so_memory_stays_bounded() {
         [fogon_core::evals::domain::MAX_LINE_BYTES + 1, "after".len()]
     );
 }
+
+/// Runs a client that never ends on its own and signals it until `run` returns; the code `run`
+/// gave back (-1: killed by a signal).
+fn stop_a_stuck_client(signal: fogon_core::evals::application::ClientSignal) -> i32 {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = fake_docker(dir.path(), "exec sleep 60");
+    let running = engine.clone();
+    let client = std::thread::spawn(move || running.run(&spec(), None, &mut |_| {}));
+    // The client registers itself shortly after it starts: a signal before that finds nothing.
+    for _ in 0..400 {
+        engine.stop_client("fogon-eval-1", signal);
+        if client.is_finished() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(client.is_finished(), "the client was not stopped");
+    client.join().unwrap().unwrap()
+}
+
+#[test]
+fn a_stuck_client_is_stopped_by_sigterm_and_by_sigkill() {
+    // AC 70 (S1, D1): no `unsafe`, no new dependency.
+    use fogon_core::evals::application::ClientSignal;
+    assert_eq!(stop_a_stuck_client(ClientSignal::Terminate), -1);
+    assert_eq!(stop_a_stuck_client(ClientSignal::Kill), -1);
+}
+
+#[test]
+fn signalling_a_client_that_is_not_running_does_nothing() {
+    use fogon_core::evals::application::ClientSignal;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = fake_docker(dir.path(), "exit 0");
+    engine.stop_client("fogon-eval-nothing", ClientSignal::Kill);
+    engine.run(&spec(), None, &mut |_| {}).unwrap();
+    // Reaped: the registry no longer holds it, so its pid is never signalled.
+    engine.stop_client("fogon-eval-1", ClientSignal::Terminate);
+}

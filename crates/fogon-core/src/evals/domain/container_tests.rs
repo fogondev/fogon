@@ -102,6 +102,36 @@ fn each_agent_marker_and_the_agents_account_refuse() {
 }
 
 #[test]
+fn an_os_user_that_cannot_be_told_refuses() {
+    let context = Context {
+        set: vec![],
+        user: None,
+    };
+    assert_eq!(
+        refuse_agent_context(&context),
+        Some("cannot tell the OS user")
+    );
+}
+
+#[test]
+fn a_run_root_that_could_add_mount_options_is_refused() {
+    for root in [
+        "/h/run,readonly",
+        "/h/\"run",
+        "/h/a=b",
+        "/h/run\n",
+        "/h/run\u{7}",
+    ] {
+        assert_eq!(
+            ContainerSpec::new("n", "fogon-eval:t", (501, 20), root, &[]).unwrap_err(),
+            SpecError::RunRoot,
+            "{root:?}"
+        );
+    }
+    assert!(ContainerSpec::new("n", "fogon-eval:t", (501, 20), "/h/my run-1/x", &[]).is_ok());
+}
+
+#[test]
 fn a_spec_for_root_is_refused_and_the_token_is_only_a_flag() {
     assert_eq!(
         ContainerSpec::new("n", "fogon-eval:t", (0, 0), "/h/run", &[]).unwrap_err(),

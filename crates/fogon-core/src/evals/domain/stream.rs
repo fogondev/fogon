@@ -16,6 +16,13 @@ pub const DEFAULT_CASE_BUDGET: u64 = 2_000_000;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// The most the run root may hold while a turn runs (CISO N14).
 pub const MAX_RUN_ROOT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The longest message id the meter keeps; a usage line with a longer one counts as unparsed
+/// (CISO S2). Claude's ids are `msg_` plus about 24 characters.
+pub const MAX_MESSAGE_ID_BYTES: usize = 128;
+/// The most distinct message ids one turn may have; past it the container is killed (CISO S2).
+pub const MAX_MESSAGE_IDS: usize = 100_000;
+/// The longest `limits.timeout_seconds` a case may ask for (CISO S5). A constant, like the cap.
+pub const EVAL_MAX_TIMEOUT_SECONDS: u64 = 3_600;
 
 /// One line of a provider's stream, as the core understands it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +50,11 @@ pub enum StreamEvent {
 pub struct TurnMeter {
     provider: String,
     messages: BTreeMap<String, (String, TokenCounts)>,
+    /// The sum of every message's total, kept up to date by `feed`.
+    live: u64,
     result_total: u64,
     unparsed: u32,
+    too_many_ids: bool,
 }
 
 impl TurnMeter {
@@ -54,25 +64,46 @@ impl TurnMeter {
         Self {
             provider: provider.to_owned(),
             messages: BTreeMap::new(),
+            live: 0,
             result_total: 0,
             unparsed: 0,
+            too_many_ids: false,
         }
+    }
+
+    /// Whether the stream used more distinct message ids than [`MAX_MESSAGE_IDS`]: it is forged or
+    /// broken, and the turn must stop.
+    #[must_use]
+    pub fn too_many_ids(&self) -> bool {
+        self.too_many_ids
     }
 
     /// Counts an event. A message id repeated counts once, at the highest value seen for each
     /// counter, so nothing the stream says can lower the total.
     pub fn feed(&mut self, event: StreamEvent) {
         match event {
+            StreamEvent::Usage { id, .. } if id.len() > MAX_MESSAGE_ID_BYTES => {
+                self.unparsed_line();
+            }
             StreamEvent::Usage { id, model, tokens } => {
+                if self.messages.len() >= MAX_MESSAGE_IDS && !self.messages.contains_key(&id) {
+                    self.too_many_ids = true;
+                    return;
+                }
                 let entry = self
                     .messages
                     .entry(id)
                     .or_insert((model, TokenCounts::default()));
                 let seen = &mut entry.1;
+                let before = seen.total().unwrap_or(u64::MAX);
                 seen.input = seen.input.max(tokens.input);
                 seen.output = seen.output.max(tokens.output);
                 seen.cache_read = seen.cache_read.max(tokens.cache_read);
                 seen.cache_write = seen.cache_write.max(tokens.cache_write);
+                // Kept as a running sum: the total is read on every stream line, and a turn may
+                // have up to `MAX_MESSAGE_IDS` messages.
+                let after = seen.total().unwrap_or(u64::MAX);
+                self.live = self.live.saturating_add(after.saturating_sub(before));
             }
             StreamEvent::Result { total } => self.result_total = self.result_total.max(total),
             StreamEvent::Other => {}
@@ -91,9 +122,7 @@ impl TurnMeter {
     }
 
     fn live(&self) -> u64 {
-        self.messages.values().fold(0u64, |sum, (_, t)| {
-            sum.saturating_add(t.total().unwrap_or(u64::MAX))
-        })
+        self.live
     }
 
     /// The turn's tokens so far: the larger of the live sum and the final `result` total.
@@ -199,6 +228,30 @@ mod tests {
         meter.feed(StreamEvent::Result { total: 7 });
         assert_eq!(meter.usage()[0].model, "unknown");
         assert_eq!(meter.total(), 7);
+    }
+
+    #[test]
+    fn an_overlong_id_is_unparsed_and_adds_nothing() {
+        let mut meter = TurnMeter::new("claude");
+        meter.feed(usage(&"m".repeat(MAX_MESSAGE_ID_BYTES + 1), 10, 10));
+        assert_eq!((meter.total(), meter.unparsed()), (0, 1));
+        meter.feed(usage(&"m".repeat(MAX_MESSAGE_ID_BYTES), 10, 10));
+        assert_eq!(meter.total(), 20);
+    }
+
+    #[test]
+    fn the_id_set_is_bounded() {
+        let mut meter = TurnMeter::new("claude");
+        for n in 0..MAX_MESSAGE_IDS {
+            meter.feed(usage(&format!("id{n}"), 0, 0));
+        }
+        assert!(!meter.too_many_ids());
+        // A known id still counts; a new one past the bound is refused.
+        meter.feed(usage("id0", 1, 1));
+        assert!(!meter.too_many_ids());
+        meter.feed(usage("one-more", 1, 1));
+        assert!(meter.too_many_ids());
+        assert_eq!(meter.total(), 2);
     }
 
     #[test]

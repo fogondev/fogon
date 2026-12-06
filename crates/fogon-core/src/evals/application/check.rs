@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use super::{SuiteError, SuiteSource};
 use crate::evals::domain::{
-    BrigadeView, Case, CaseGrade, Comparison, GradeError, Graded, RunRecord, compare, evaluate,
-    grade, printable,
+    BrigadeView, Case, CaseGrade, Comparison, EVAL_MAX_TIMEOUT_SECONDS, EVAL_TOKEN_CAP, GradeError,
+    Graded, RunRecord, compare, evaluate, grade, printable,
 };
 use crate::metrics::domain::CostRules;
 
@@ -144,6 +144,20 @@ fn case_problems(name: &str, case: &Case, brigade: &BrigadeView) -> Vec<String> 
             "role {} does not handle status {} in the workflow",
             case.role,
             clean(&case.issue.status)
+        ));
+    }
+    if case
+        .budget
+        .tokens
+        .is_some_and(|tokens| tokens > EVAL_TOKEN_CAP)
+    {
+        out.push(format!(
+            "budget.tokens is above the {EVAL_TOKEN_CAP} cap of one invocation"
+        ));
+    }
+    if case.limits.timeout_seconds > EVAL_MAX_TIMEOUT_SECONDS {
+        out.push(format!(
+            "limits.timeout_seconds is above {EVAL_MAX_TIMEOUT_SECONDS}"
         ));
     }
     for comment in &case.issue.comments {

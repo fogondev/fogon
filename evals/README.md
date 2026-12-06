@@ -140,8 +140,19 @@ remote context would take the token off it).
   512 processes, 4 GB and 2 CPUs.
 - Inside the container, before Claude Code starts, a preflight refuses to run (exit 3, one line naming what it found,
   never a value) when it finds a credential file, a forbidden variable (`GH_TOKEN`, `GITHUB_TOKEN`,
-  `GH_ENTERPRISE_TOKEN`, `MULTICA_*`, `SSH_AUTH_SOCK`, `DOCKER_HOST`), a socket, an unexpected mount, a writable root
-  file system, root, or capabilities.
+  `GH_ENTERPRISE_TOKEN`, `MULTICA_*`, `SSH_AUTH_SOCK`, `DOCKER_HOST`; anything starting with `ANTHROPIC_`, the
+  provider switches `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`, which would
+  bill another account; and the proxy and Node variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (both cases),
+  `NODE_EXTRA_CA_CERTS` and `NODE_OPTIONS`, which would send the token elsewhere), a socket (also under `/dev` and
+  `/tmp`), an unexpected mount (the file-system type is checked, not only the path), a writable root file system,
+  root, or capabilities.
+- It also checks how the container is confined, because a process that is not root has no effective capabilities
+  even under `--privileged`: the capability bounding set must be empty; process 1 must be `docker-init` (so not
+  `--pid host`, and `--init` is there); and the network must be a bridged container's: no `docker0`, and besides `lo`
+  no more than one interface. The tunnel devices `tunl0`, `sit0`, `ip6tnl0` and `ip6gre0` do not count: they exist in
+  every network namespace when the host has those modules loaded. The checks were verified on Colima (Docker Engine
+  29.5.2, cgroup v2); on rootless Docker or Podman the interface count is what tells a shared network. These are a
+  second barrier: the first is the `docker run` flags Fogón builds.
 - `multica` and `gh` are the stand-ins of `fogon-agent-cli-emulator`; `git` and the Rust toolchain are real.
 
 ### Network

@@ -82,6 +82,21 @@ pub trait ContainerEngine {
     /// line callback and its watchdog thread can call it while [`ContainerEngine::run`] is
     /// blocked. A container that is already gone is not an error.
     fn kill(&self, name: &str);
+
+    /// Signals the `docker` client process that [`ContainerEngine::run`] started for the
+    /// container `name`, the escalation after `docker kill` was ignored (CISO S1): SIGTERM, which
+    /// the client forwards to the container, then SIGKILL. It takes `&self` and may be called while
+    /// `run` is blocked; it does nothing when no client is running for `name`.
+    fn stop_client(&self, name: &str, signal: ClientSignal);
+}
+
+/// How hard to stop a `docker` client process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientSignal {
+    /// SIGTERM: the client forwards it to the container (`--sig-proxy`).
+    Terminate,
+    /// SIGKILL: the client dies at once.
+    Kill,
 }
 
 /// The person at the terminal, only through `/dev/tty`.

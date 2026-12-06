@@ -1,23 +1,24 @@
 //! `run_real` through its ports, with a fake engine, provider, workspace and terminal. Nothing here
 //! spends tokens or needs Docker (AC 41).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::real::{
     AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
-    RealWorkspace, RunSide, run_real,
+    RealWorkspace, RunSide, StopTiming, run_real,
 };
 use super::{
-    CaseWorkspace, ContainerEngine, EngineError, EngineStatus, Prepared, RecordSink, RunOptions,
-    Terminal,
+    CaseWorkspace, ClientSignal, ContainerEngine, EngineError, EngineStatus, Prepared, RecordSink,
+    RunOptions, Terminal,
 };
 use crate::evals::domain::{
     Budget, Case, CommentEffect, ContainerSpec, EVAL_TOKEN_CAP, Effects, Expectation, Inputs,
-    IssueSpec, Limits, MAX_LINE_BYTES, MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent,
+    IssueSpec, Limits, MAX_LINE_BYTES, MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS, MAX_RUN_ROOT_BYTES,
+    RunRecord, StreamEvent,
 };
 use crate::metrics::domain::TokenCounts;
 use crate::shared::domain::Secret;
@@ -48,6 +49,10 @@ struct Engine {
     killed: Mutex<BTreeSet<String>>,
     tokens: Mutex<Vec<Option<String>>>,
     specs: Mutex<Vec<ContainerSpec>>,
+    /// How many `kill` calls are recorded but do nothing (an engine that hiccups).
+    ignore_kills: AtomicUsize,
+    /// Containers whose `docker` client was killed with SIGKILL (`-9`): `run` returns.
+    client_gone: Mutex<BTreeSet<String>>,
 }
 
 impl Engine {
@@ -56,6 +61,13 @@ impl Engine {
             scripts: Mutex::new(scripts.into()),
             ..Self::default()
         }
+    }
+    fn ignoring_kills(self, count: usize) -> Self {
+        self.ignore_kills.store(count, Ordering::SeqCst);
+        self
+    }
+    fn stopped(&self, name: &str) -> bool {
+        self.was_killed(name) || self.client_gone.lock().unwrap().contains(name)
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -95,18 +107,18 @@ impl ContainerEngine for Engine {
         let next = self.scripts.lock().unwrap().pop_front();
         let script = next.unwrap_or_else(|| script(&[], 0));
         for line in &script.lines {
-            if self.was_killed(&name) {
+            if self.stopped(&name) {
                 break;
             }
             output(line);
         }
         if script.silent {
             let started = Instant::now();
-            while !self.was_killed(&name) && started.elapsed() < Duration::from_secs(10) {
+            while !self.stopped(&name) && started.elapsed() < Duration::from_secs(10) {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        let killed = self.was_killed(&name);
+        let killed = self.stopped(&name);
         self.running.lock().unwrap().remove(&name);
         if script.fail && !killed {
             return Err(EngineError("engine went away".into()));
@@ -115,8 +127,27 @@ impl ContainerEngine for Engine {
     }
     fn kill(&self, name: &str) {
         self.calls.lock().unwrap().push(format!("kill {name}"));
-        self.killed.lock().unwrap().insert(name.to_owned());
-        self.running.lock().unwrap().remove(name);
+        let ignored = self
+            .ignore_kills
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if !ignored {
+            self.killed.lock().unwrap().insert(name.to_owned());
+            self.running.lock().unwrap().remove(name);
+        }
+    }
+    fn stop_client(&self, name: &str, signal: ClientSignal) {
+        let word = match signal {
+            ClientSignal::Terminate => "term",
+            ClientSignal::Kill => "kill",
+        };
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("client {word} {name}"));
+        if signal == ClientSignal::Kill {
+            self.client_gone.lock().unwrap().insert(name.to_owned());
+        }
     }
 }
 
@@ -156,13 +187,25 @@ impl AgentProvider for Provider {
     }
 }
 
+#[derive(Default)]
+struct Counter(AtomicU32);
+
+impl Counter {
+    fn get(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
+    }
+    fn bump(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 struct Ws {
     roles: BTreeMap<String, String>,
     message: String,
     image: String,
     free: u64,
     disk: AtomicU64,
-    materialized: Cell<u32>,
+    materialized: Counter,
 }
 
 impl Ws {
@@ -176,13 +219,14 @@ impl Ws {
             image: "image-1".into(),
             free: MIN_FREE_BYTES,
             disk: AtomicU64::new(0),
-            materialized: Cell::new(0),
+            materialized: Counter::default(),
         }
     }
     fn inputs(&self, case: &Case) -> Inputs {
         Inputs {
             case_blob: case.id.clone(),
-            fixture_tree: self.image.clone(),
+            fixture_tree: "tree".into(),
+            image: Some(self.image.clone()),
             brief_version: 1,
             rubric_version: 0,
             roles: BTreeMap::new(),
@@ -198,7 +242,7 @@ impl Ws {
 impl CaseWorkspace for Ws {
     type Handle = u8;
     fn materialize(&self, case: &Case) -> Result<Prepared<u8>, String> {
-        self.materialized.set(self.materialized.get() + 1);
+        self.materialized.bump();
         Ok(Prepared {
             handle: 1,
             inputs: self.inputs(case),
@@ -317,11 +361,24 @@ struct World {
     sink: Sink,
     tty: Tty,
     out: Vec<u8>,
+    timing: StopTiming,
+}
+
+/// Intervals short enough that a test of the escalation takes milliseconds.
+fn quick() -> StopTiming {
+    StopTiming {
+        retry: Duration::from_millis(5),
+        // Generous against a loaded machine: the retry must land well inside it.
+        grace: Duration::from_millis(400),
+        kill_after: Duration::from_millis(10),
+        poll: Duration::from_millis(5),
+    }
 }
 
 impl World {
     fn new(base: Ws, cand: Ws, engine: Engine) -> Self {
         Self {
+            timing: StopTiming::default(),
             base,
             cand,
             engine,
@@ -351,6 +408,7 @@ impl World {
             token: &token,
             run_id: "r",
             price_micro_usd_per_mtok: 3_000_000,
+            timing: self.timing,
         };
         let ports = RealPorts {
             baseline: &self.base,
@@ -448,10 +506,10 @@ fn case_cannot_add_an_unchanged_case() {
     assert_eq!(named.0, "no such case: nope");
 }
 
-fn old_record(world: &World, case: &Case, image: &str) -> RunRecord {
+fn old_record(world: &World, case: &Case, image: Option<&str>) -> RunRecord {
     let mut inputs = world.base.inputs(case);
     inputs.runner = "claude".into();
-    inputs.fixture_tree = image.into();
+    inputs.image = image.map(str::to_owned);
     let effects = world.base.collect(&1, case).unwrap();
     RunRecord {
         version: 1,
@@ -468,18 +526,33 @@ fn old_record(world: &World, case: &Case, image: &str) -> RunRecord {
 fn a_baseline_record_with_equal_inputs_is_reused_and_one_that_differs_is_not() {
     let cases = [case("c1", "ciso", None)];
     let mut world = ciso_changed(Engine::default());
-    let same = old_record(&world, &cases[0], "image-1");
+    let same = old_record(&world, &cases[0], Some("image-1"));
     let report = world.run(&cases, &[], std::slice::from_ref(&same)).unwrap();
     assert_eq!(report.reused.as_slice(), std::slice::from_ref(&same));
     assert_eq!(report.runs.len(), 1);
     assert_eq!(report.runs[0].side, RunSide::Candidate);
     assert!(world.sink.0.borrow().contains(&same));
 
+    // A different input field is not reused.
     let mut world = ciso_changed(Engine::default());
-    let other_image = old_record(&world, &cases[0], "image-0");
-    let report = world.run(&cases, &[], &[other_image]).unwrap();
+    let mut other_case = old_record(&world, &cases[0], Some("image-1"));
+    other_case.inputs.case_blob = "edited".into();
+    let report = world.run(&cases, &[], &[other_case]).unwrap();
     assert_eq!(report.reused.len(), 0);
     assert_eq!(report.runs.len(), 2);
+}
+
+#[test]
+fn a_record_from_another_image_or_without_an_image_is_never_reused() {
+    // AC 73 (S4): equal in every input except the image.
+    let cases = [case("c1", "ciso", None)];
+    for image in [Some("image-0"), None] {
+        let mut world = ciso_changed(Engine::default());
+        let stale = old_record(&world, &cases[0], image);
+        let report = world.run(&cases, &[], &[stale]).unwrap();
+        assert_eq!(report.reused.len(), 0, "{image:?}");
+        assert_eq!(report.runs.len(), 2, "{image:?}");
+    }
 }
 
 #[test]
@@ -726,6 +799,119 @@ fn a_run_root_over_its_limit_kills_the_container() {
         .disk
         .store(MAX_RUN_ROOT_BYTES + 1, Ordering::SeqCst);
     let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
+    assert!(world.engine.was_killed("fogon-eval-r-1"));
+}
+
+/// A container that crosses the cap and then goes quiet, so only a kill ends it.
+fn over_the_cap_and_silent() -> Script {
+    let mut stuck = script(&["u a m 6000000 0"], 0);
+    stuck.silent = true;
+    stuck
+}
+
+fn count(calls: &[String], what: &str) -> usize {
+    calls.iter().filter(|c| c.as_str() == what).count()
+}
+
+#[test]
+fn a_kill_the_engine_ignores_is_retried_until_the_container_is_gone() {
+    // AC 70 (S1), first half: the engine drops the first `kill`.
+    let engine = Engine::with(vec![over_the_cap_and_silent()]).ignoring_kills(1);
+    let mut world = ciso_changed(engine);
+    world.timing = quick();
+    let cases = [case("c1", "ciso", Some(100))];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "budget");
+    let calls = world.engine.calls();
+    assert!(count(&calls, "kill fogon-eval-r-1") >= 2, "{calls:?}");
+    assert!(world.engine.was_killed("fogon-eval-r-1"));
+    // The retry worked inside the grace: the client is left alone.
+    assert!(!calls.iter().any(|c| c.starts_with("client")), "{calls:?}");
+}
+
+#[test]
+fn when_every_kill_is_ignored_the_client_gets_sigterm_then_sigkill_and_run_returns() {
+    // AC 70 (S1), second half; D1: one last `kill` by name after the client is gone.
+    let engine = Engine::with(vec![over_the_cap_and_silent()]).ignoring_kills(usize::MAX);
+    let mut world = ciso_changed(engine);
+    world.timing = quick();
+    let cases = [case("c1", "ciso", Some(100))];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "budget");
+    let calls = world.engine.calls();
+    let at = |what: &str| calls.iter().position(|c| c == what).unwrap_or(usize::MAX);
+    let (term, kill) = (
+        at("client term fogon-eval-r-1"),
+        at("client kill fogon-eval-r-1"),
+    );
+    assert!(term < kill, "{calls:?}");
+    let last_kill = calls.iter().rposition(|c| c == "kill fogon-eval-r-1");
+    assert!(last_kill > Some(kill), "{calls:?}");
+}
+
+#[test]
+fn a_message_id_over_128_bytes_is_unparsed_and_adds_no_usage() {
+    // AC 71 (S2)
+    let long = format!("u {} m 1000 0", "i".repeat(MAX_MESSAGE_ID_BYTES + 1));
+    let fits = format!("u {} m 7 0", "i".repeat(MAX_MESSAGE_ID_BYTES));
+    let mut world = ciso_changed(Engine::with(vec![script(&[&long, &fits], 0)]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].unparsed, 1);
+    assert_eq!(tokens_of(&report)[0], 7);
+}
+
+#[test]
+fn a_stream_with_too_many_distinct_ids_kills_the_container_as_crashed() {
+    // AC 71 (S2): 100,001 distinct ids.
+    let lines: Vec<String> = (0..=MAX_MESSAGE_IDS)
+        .map(|n| format!("u id{n} m 0 0"))
+        .collect();
+    let flood = Script {
+        lines,
+        code: 0,
+        silent: true,
+        fail: false,
+    };
+    let mut world = ciso_changed(Engine::with(vec![flood]));
+    world.timing = quick();
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
+    assert!(world.engine.was_killed("fogon-eval-r-1"));
+}
+
+#[test]
+fn a_plan_whose_budgets_would_wrap_is_refused_instead_of_passing() {
+    // AC 72 (S3): u64::MAX twice and two small ones wrap to a few tokens.
+    let mut world = ciso_changed(Engine::default());
+    let cases = [
+        case("c1", "ciso", Some(u64::MAX)),
+        case("c2", "ciso", Some(10)),
+    ];
+    let error = world.run(&cases, &[], &[]).unwrap_err();
+    assert_eq!(
+        error.0,
+        "plan needs about 18446744073709551615 tokens, over the 5000000 cap: narrow it with --case or --reuse"
+    );
+    assert_eq!(world.tty.asked.len(), 0);
+    assert_eq!(world.base.materialized.get(), 0);
+}
+
+#[test]
+fn a_silent_container_that_fills_the_disk_is_killed_before_its_timeout() {
+    // AC 74 (S5): it prints nothing, the run root grows.
+    let mut silent = script(&[], 0);
+    silent.silent = true;
+    let mut world = ciso_changed(Engine::with(vec![silent]));
+    world.timing = quick();
+    world
+        .base
+        .disk
+        .store(MAX_RUN_ROOT_BYTES + 1, Ordering::SeqCst);
+    let started = Instant::now();
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    // The case's own timeout is 1800 seconds.
+    assert!(started.elapsed() < Duration::from_secs(8));
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert!(world.engine.was_killed("fogon-eval-r-1"));
 }

@@ -110,10 +110,12 @@ pub fn refuse_agent_context(context: &dyn HostContext) -> Option<&'static str> {
     {
         return Some("real runs cannot start inside an agent session");
     }
-    if context.os_user().as_deref() == Some(AGENT_ACCOUNT) {
-        return Some("real runs cannot start as the agents' account (fogon)");
+    // Fail closed (R3): when `id` cannot answer, the check cannot say the account is not the agents'.
+    match context.os_user().as_deref() {
+        Some(AGENT_ACCOUNT) => Some("real runs cannot start as the agents' account (fogon)"),
+        Some(_) => None,
+        None => Some("cannot tell the OS user"),
     }
-    None
 }
 
 /// Why a [`ContainerSpec`] was refused.
@@ -122,6 +124,9 @@ pub enum SpecError {
     /// The host user is root: the container would run as root.
     #[error("refusing to run the container as root: use a normal user's account")]
     Root,
+    /// The run root has a character that could change what `--mount` means (R2).
+    #[error("the run root path has a comma, a quote, an equals sign or a control character")]
+    RunRoot,
 }
 
 /// One `docker run` of the eval image, as data (E12). The adapter turns it into the flags.
@@ -158,6 +163,13 @@ impl ContainerSpec {
     ) -> Result<Self, SpecError> {
         if user.0 == 0 {
             return Err(SpecError::Root);
+        }
+        // `--mount` is a comma-separated list of `key=value`: such a path could add options.
+        if run_root
+            .chars()
+            .any(|c| matches!(c, ',' | '"' | '=') || c.is_control())
+        {
+            return Err(SpecError::RunRoot);
         }
         let env = [
             ("HOME", "/eval/home"),

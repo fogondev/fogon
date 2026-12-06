@@ -8,12 +8,12 @@
 use std::cell::RefCell;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use super::{
-    AgentRunner, CaseWorkspace, ContainerEngine, EngineError, RecordSink, RunOptions, Terminal,
-    run_case,
+    AgentRunner, CaseWorkspace, ClientSignal, ContainerEngine, EngineError, RecordSink, RunOptions,
+    Terminal, run_case,
 };
 use crate::evals::domain::{
     Case, ContainerSpec, DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, Inputs, MAX_LINE_BYTES,
@@ -24,6 +24,31 @@ use crate::shared::domain::Secret;
 /// Free space the host must have before a run is materialized (CISO N14).
 pub const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const REDACTED: &str = "[redacted]";
+
+/// The clock of stopping a container and of watching a silent one. The defaults are the spec's
+/// (E4); tests shorten them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopTiming {
+    /// How often `docker kill` is sent again while the container still runs (CISO S1).
+    pub retry: Duration,
+    /// How long after the first kill the `docker` client gets SIGTERM.
+    pub grace: Duration,
+    /// How long after SIGTERM the client gets SIGKILL.
+    pub kill_after: Duration,
+    /// How often the run root's size is polled (CISO S5).
+    pub poll: Duration,
+}
+
+impl Default for StopTiming {
+    fn default() -> Self {
+        Self {
+            retry: Duration::from_secs(5),
+            grace: Duration::from_secs(15),
+            kill_after: Duration::from_secs(5),
+            poll: Duration::from_secs(5),
+        }
+    }
+}
 
 /// A provider's CLI, seen from the core: its arguments and its stream.
 pub trait AgentProvider {
@@ -54,8 +79,10 @@ pub trait RealWorkspace: CaseWorkspace {
     /// A one-line reason when it cannot be rendered.
     fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String>;
 
-    /// The inputs a record of this case would have on this side, for reuse (E3). The image id is
-    /// part of them.
+    /// The inputs a record of this case would have on this side, for reuse (E3). They include
+    /// `Inputs::image`: the engine's content id of the image (`docker image inspect --format
+    /// '{{.Id}}'`), not its tag, which a rebuild from the same context keeps (CISO S4, D2). The
+    /// container must run by that id, so that what was recorded is what ran.
     ///
     /// # Errors
     /// A one-line reason when they cannot be told.
@@ -73,7 +100,8 @@ pub trait RealWorkspace: CaseWorkspace {
         case: &Case,
     ) -> Result<ContainerSpec, String>;
 
-    /// Bytes the run root holds now. Called on every stream line: cache it.
+    /// Bytes the run root holds now. Called on every stream line and by the watchdog thread every
+    /// few seconds: cache it, and make it safe to call from two threads.
     fn run_root_bytes(&self, handle: &Self::Handle) -> u64;
 
     /// Free bytes where run roots are made.
@@ -117,6 +145,8 @@ pub struct RealRequest<'a> {
     pub run_id: &'a str,
     /// API price per million tokens, in micro-USD, for the confirmation's estimate.
     pub price_micro_usd_per_mtok: u64,
+    /// The kill escalation and watchdog clock.
+    pub timing: StopTiming,
 }
 
 /// What `run_real` talks to.
@@ -193,7 +223,8 @@ pub fn run_real<W, E, P>(
     out: &mut dyn Write,
 ) -> Result<RealReport, RealError>
 where
-    W: RealWorkspace,
+    W: RealWorkspace + Sync,
+    W::Handle: Sync,
     E: ContainerEngine + Sync,
     P: AgentProvider,
 {
@@ -213,10 +244,10 @@ where
         return Ok(report);
     }
     let planned = plan(baseline, provider, request, &selected, &mut report)?;
-    let estimate: u64 = planned
-        .iter()
-        .map(|p| p.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET))
-        .sum();
+    // Saturating: a huge `budget.tokens` must fail the check, not wrap past it (CISO S3).
+    let estimate = planned.iter().fold(0u64, |sum, p| {
+        sum.saturating_add(p.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET))
+    });
     if estimate > EVAL_TOKEN_CAP {
         return refuse(format!(
             "plan needs about {estimate} tokens, over the {EVAL_TOKEN_CAP} cap: narrow it with --case or --reuse"
@@ -356,7 +387,8 @@ fn execute<W, E, P>(
     out: &mut dyn Write,
 ) -> Result<(), RealError>
 where
-    W: RealWorkspace,
+    W: RealWorkspace + Sync,
+    W::Handle: Sync,
     E: ContainerEngine + Sync,
     P: AgentProvider,
 {
@@ -390,6 +422,7 @@ where
             provider: exec.provider,
             token: request.token,
             name: format!("fogon-eval-{}-{}", request.run_id, index + 1),
+            timing: request.timing,
             spent_before: spent,
             notes: RefCell::default(),
         };
@@ -463,6 +496,7 @@ struct ContainerRunner<'a, W, E, P> {
     provider: &'a P,
     token: &'a Secret,
     name: String,
+    timing: StopTiming,
     spent_before: u64,
     notes: RefCell<Notes>,
 }
@@ -471,13 +505,15 @@ struct ContainerRunner<'a, W, E, P> {
 #[derive(Default)]
 struct Stops {
     over_cap: bool,
+    /// A line over the bound, or a stream with more message ids than the meter keeps.
     oversize: bool,
     disk: bool,
 }
 
 impl<W, E, P> AgentRunner<W::Handle> for ContainerRunner<'_, W, E, P>
 where
-    W: RealWorkspace,
+    W: RealWorkspace + Sync,
+    W::Handle: Sync,
     E: ContainerEngine + Sync,
     P: AgentProvider,
 {
@@ -545,9 +581,89 @@ struct Streamed {
     last_line: String,
 }
 
+/// The thread that stops a container from outside the stream: it kills at the turn's deadline
+/// (CISO N21) and when the run root outgrows its limit, also for a container that prints nothing
+/// (S5), and once told to stop it keeps trying until `run` returns (S1).
+struct Watchdog<'a, W: RealWorkspace, E> {
+    engine: &'a E,
+    workspace: &'a W,
+    handle: &'a W::Handle,
+    name: &'a str,
+    limit: Duration,
+    timing: StopTiming,
+    timed_out: &'a AtomicBool,
+    disk: &'a AtomicBool,
+}
+
+impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
+    /// Runs until the sender is dropped, which is when `run` has returned (or unwound).
+    fn watch(&self, stop: &Receiver<()>) {
+        let timing = self.timing;
+        let started = Instant::now();
+        let mut stopped_at: Option<Instant> = None;
+        let mut last_kill = started;
+        // How far the escalation went: 0 only `docker kill`, 1 SIGTERM sent, 2 SIGKILL sent.
+        let mut stage = 0u8;
+        loop {
+            let wait = match stopped_at {
+                None => timing
+                    .poll
+                    .min(self.limit.saturating_sub(started.elapsed())),
+                Some(at) => {
+                    let next = match stage {
+                        0 => timing.grace,
+                        1 => timing.grace + timing.kill_after,
+                        _ => timing.retry,
+                    };
+                    timing.retry.min(next.saturating_sub(at.elapsed()))
+                }
+            };
+            match stop.recv_timeout(wait) {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(()) if stopped_at.is_none() => {
+                    stopped_at = Some(Instant::now());
+                    self.engine.kill(self.name);
+                    last_kill = Instant::now();
+                    continue;
+                }
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            }
+            let Some(at) = stopped_at else {
+                if started.elapsed() >= self.limit {
+                    self.timed_out.store(true, Ordering::SeqCst);
+                } else if self.workspace.run_root_bytes(self.handle) > MAX_RUN_ROOT_BYTES {
+                    self.disk.store(true, Ordering::SeqCst);
+                } else {
+                    continue;
+                }
+                stopped_at = Some(Instant::now());
+                self.engine.kill(self.name);
+                last_kill = Instant::now();
+                continue;
+            };
+            let since = at.elapsed();
+            if stage == 0 && since >= timing.grace {
+                self.engine.stop_client(self.name, ClientSignal::Terminate);
+                stage = 1;
+            } else if stage == 1 && since >= timing.grace + timing.kill_after {
+                self.engine.stop_client(self.name, ClientSignal::Kill);
+                // The client is gone, but the container may not be: one last kill by name.
+                self.engine.kill(self.name);
+                last_kill = Instant::now();
+                stage = 2;
+            }
+            if last_kill.elapsed() >= timing.retry {
+                self.engine.kill(self.name);
+                last_kill = Instant::now();
+            }
+        }
+    }
+}
+
 impl<W, E, P> ContainerRunner<'_, W, E, P>
 where
-    W: RealWorkspace,
+    W: RealWorkspace + Sync,
+    W::Handle: Sync,
     E: ContainerEngine + Sync,
     P: AgentProvider,
 {
@@ -563,6 +679,7 @@ where
         let name = self.name.as_str();
         let engine = self.engine;
         let timed_out = AtomicBool::new(false);
+        let disk = AtomicBool::new(false);
         let mut stops = Stops::default();
         let mut last_line = String::new();
         let mut killed = false;
@@ -571,47 +688,53 @@ where
             name,
             armed: true,
         };
-        let mut on_line = |line: &str| {
-            if !line.trim().is_empty() {
-                last_line = line.chars().take(200).collect();
-            }
-            if killed {
-                return;
-            }
-            if line.len() > MAX_LINE_BYTES {
-                stops.oversize = true;
-            } else {
-                match self.provider.parse_line(line) {
-                    Some(event) => meter.feed(event),
-                    None => meter.unparsed_line(),
-                }
-                if self.spent_before.saturating_add(meter.total()) >= EVAL_TOKEN_CAP {
-                    stops.over_cap = true;
-                } else if self.workspace.run_root_bytes(handle) > MAX_RUN_ROOT_BYTES {
-                    stops.disk = true;
-                }
-            }
-            if stops.over_cap || stops.oversize || stops.disk {
-                killed = true;
-                engine.kill(name);
-            }
+        let watchdog = Watchdog {
+            engine,
+            workspace: self.workspace,
+            handle,
+            name,
+            limit,
+            timing: self.timing,
+            timed_out: &timed_out,
+            disk: &disk,
         };
-        // The turn's own clock: a silent container is killed too (CISO N21).
         let result = std::thread::scope(|scope| {
-            let (done, wait) = channel::<()>();
-            let timed_out = &timed_out;
-            scope.spawn(move || {
-                if wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
-                    timed_out.store(true, Ordering::SeqCst);
-                    engine.kill(name);
+            let (stop, stopped) = channel::<()>();
+            scope.spawn(move || watchdog.watch(&stopped));
+            let mut on_line = |line: &str| {
+                if !line.trim().is_empty() {
+                    last_line = line.chars().take(200).collect();
                 }
-            });
-            let result = engine.run(spec, Some(self.token), &mut on_line);
-            drop(done);
-            result
+                if killed {
+                    return;
+                }
+                if line.len() > MAX_LINE_BYTES {
+                    stops.oversize = true;
+                } else {
+                    match self.provider.parse_line(line) {
+                        Some(event) => meter.feed(event),
+                        None => meter.unparsed_line(),
+                    }
+                    if meter.too_many_ids() {
+                        stops.oversize = true;
+                    } else if self.spent_before.saturating_add(meter.total()) >= EVAL_TOKEN_CAP {
+                        stops.over_cap = true;
+                    } else if self.workspace.run_root_bytes(handle) > MAX_RUN_ROOT_BYTES {
+                        stops.disk = true;
+                    }
+                }
+                if stops.over_cap || stops.oversize || stops.disk {
+                    killed = true;
+                    // The watchdog kills, retries and escalates: the stream is never blocked on it.
+                    let _ = stop.send(());
+                }
+            };
+            // Dropping `stop` when `run` returns, or unwinds, ends the watchdog.
+            engine.run(spec, Some(self.token), &mut on_line)
         });
         // The container is gone (`--rm`, or killed above): nothing is left to kill.
         guard.armed = false;
+        stops.disk |= disk.load(Ordering::SeqCst);
         Streamed {
             result,
             stops,

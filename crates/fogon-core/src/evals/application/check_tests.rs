@@ -169,6 +169,27 @@ fn each_problem_is_reported_with_its_file() {
 }
 
 #[test]
+fn a_budget_over_the_cap_and_a_timeout_over_the_ceiling_are_refused_by_case_and_field() {
+    // AC 72 (S3, S5)
+    let mut rich = case("rich");
+    rich.budget.tokens = Some(u64::MAX);
+    let mut slow = case("slow");
+    slow.limits.timeout_seconds = 3_601;
+    let mut edge = case("edge");
+    edge.budget.tokens = Some(5_000_000);
+    edge.limits.timeout_seconds = 3_600;
+    let source = fake(vec![
+        file("rich", rich),
+        file("slow", slow),
+        file("edge", edge),
+    ]);
+    let report = check_suite(&source, &brigade()).unwrap();
+    assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
+    assert!(report.problems[0].starts_with("cases/rich: budget.tokens"));
+    assert!(report.problems[1].starts_with("cases/slow: limits.timeout_seconds"));
+}
+
+#[test]
 fn records_scripted_agents_and_the_rubric_are_checked() {
     let mut source = fake(vec![file("a", case("a"))]);
     let mut record = grade_record_fixture("ghost");
@@ -230,6 +251,7 @@ fn grade_record_fixture(case_id: &str) -> RunRecord {
             provider: None,
             provider_version: None,
             model: None,
+            image: None,
         },
         turns: vec![],
         effects: Effects {

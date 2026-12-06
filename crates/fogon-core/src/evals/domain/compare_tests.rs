@@ -21,6 +21,7 @@ fn record(case: &str) -> RunRecord {
             provider: None,
             provider_version: None,
             model: None,
+            image: None,
         },
         turns: vec![Turn {
             role: "ciso".into(),

@@ -50,6 +50,10 @@ pub struct Inputs {
     pub provider_version: Option<String>,
     /// The model of a real run.
     pub model: Option<String>,
+    /// The engine's content id of the eval image a real run used (CISO S4, D2: the content id, not
+    /// the tag, which a rebuild from the same context keeps). A record without it is never reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// One role's turn.
