@@ -1,242 +1,254 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: draft, waiting for the human's decisions in ADR 0006 (`proposed`): when real provider runs happen and with
-what budget, and whether a model grades the prose. Sub-issues are created once ADR 0006 is accepted.
-Contracts: none. No HTTP endpoint is added or changed. The case, rubric and run record files are local file formats,
-specified in this spec (section "File formats").
-Depends on: FOGO-31 (Multica emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
-`PriceTable`), FOGO-54/56 (provider emulator), FOGO-29/26 (role permissions install and `fogon guard`).
-New production dependencies: **none**. Everything below uses crates already in `[workspace.dependencies]` (`serde`,
-`serde_json`, `serde-saphyr` inside `fogon-yaml` only, `clap`, `thiserror`, `tempfile`) and `std::process` for `git`
-and the provider CLI. The only ADR is 0006, for the spending and grader decisions.
+Status: revision 2 (2026-12-06), ready for design review **of Parts A–D only** (the token-free tiers T0–T2). The
+human asked to build those now and to keep the two spending decisions of ADR 0011 (`proposed`) open for Andrew. Parts
+E (real runs) and F (model-graded prose) depend on ADR 0011 and are specified here only as far as A–D must leave room
+for them; they get their own design review when ADR 0011 is accepted. See "Revision 2" at the end.
+Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
+local file formats, specified in this spec (section "File formats").
+Depends on: FOGO-31 (emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
+`CostRules`, `PriceTable`), FOGO-54 (sanitizer for child output, decision 7), FOGO-29/26 (role permissions install and
+`fogon guard`, used by Part E).
+New production dependencies: **none**. Everything uses crates already in `[workspace.dependencies]` (`serde`,
+`serde_json`, `serde-saphyr` inside `fogon-yaml` only, `clap`, `thiserror`, `tempfile`) and `std::process` for `git`.
 Quality gate changes: none.
 
 ## Problem
 
 D48 says a change to the brigade (a `ROLE.md`, or the workflow's step instructions) is measured before it is synced,
 not assumed. Today nothing measures it: the only signal is the live brigade working on real issues, after the change
-is already in production. D52 also needs a pass/fail bar to certify a brigade. We need:
+is in production. D52 also needs a pass/fail bar to certify a brigade. We need:
 
 1. A set of **cases**: a fixture repository plus an issue in a given status for a given role, and the **effects** that
    role's turn must produce (status transition, verdict, files on the branch, pull request, comments, metadata), plus
-   the cost of producing them (tokens, time).
+   what producing them cost (tokens, time).
 2. A **versioned rubric** for the prose the brigade writes (handoffs, verdicts, questions, notes to the human).
 3. A way to run the cases against a candidate brigade, grade them, and compare the result with a baseline.
 
-The hard constraint: a real run of a role spends the human's provider subscription. So the design separates what is
-free and deterministic (and can run in CI on every pull request) from what spends tokens (and only runs when the human
-decides, under ADR 0006).
+A real run of a role spends the human's provider subscription. So the design separates what is free and
+deterministic (and runs in CI on every pull request) from what spends tokens (and runs only as ADR 0011 decides).
 
 ## What runs where (the central split)
 
-| Tier | What it checks | Tokens | Where it runs |
-| --- | --- | --- | --- |
-| **T0. Static** | Cases, fixtures and rubric are valid and coherent (`fogon eval check`). | none | `make check` (through `fogon-cli` tests), every PR |
-| **T1. Grader goldens** | The effect grader and the deterministic rubric checks give the expected grade on committed run records (hand-made, and copied from real brigade comments). Catches a grader or rubric change that silently changes grades. | none | `make check`, every PR |
-| **T2. Scripted replay** | The whole runner end to end: case materialized, the provider emulator plays a **scripted agent** that calls the `multica` and `gh` stand-ins and `git`, effects collected, graded. Proves the harness, not the model. | none | `make check`, every PR |
-| **T3. Real runs** | The candidate brigade's real behavior: the real provider CLI runs a role on a case. The only tier that says whether a `ROLE.md` or workflow change is better or worse. | **yes** | Only as ADR 0006 decides (trigger, frequency, budget). Never in CI by default, never by a brigade agent. |
-| **T4. Model-graded prose** | Rubric criteria a deterministic check cannot judge (clarity for a non-technical human, actionable findings). | **yes (small)** | Only if ADR 0006 approves it, with the model it names; only on T3 records. |
+| Tier | What it checks | Tokens | Where it runs | Part |
+| --- | --- | --- | --- | --- |
+| **T0. Static** | Cases, fixtures, scripted agents and rubric are valid and coherent (`fogon eval check`). | none | `make check` (`fogon-cli` tests), every PR | A, B |
+| **T1. Grader goldens** | The effect grader and the deterministic rubric checks give the expected grade on committed run records (hand-made, and copied from real brigade comments). Catches a grader or rubric change that silently changes grades. | none | `make check`, every PR | A, B |
+| **T2. Scripted replay** | The whole harness end to end (`fogon eval replay`): case materialized, a **scripted agent** (a fixed list of commands, no model) calls the `multica` and `gh` stand-ins and `git`, effects collected, graded. Proves the harness, not the model. | none | `make check`, every PR | C, D |
+| **T3. Real runs** | The candidate brigade's real behavior: the real provider CLI runs a role on a case (`fogon eval run`). The only tier that says whether a `ROLE.md` or workflow change is better or worse. | **yes** | Only as ADR 0011 decides. Never in CI by default, never by a brigade agent. | E (waits for ADR 0011) |
+| **T4. Model-graded prose** | Rubric criteria a deterministic check cannot judge (clarity for a non-technical human, actionable findings). | **yes (small)** | Only if ADR 0011 approves it, with the model it names; only on T3 records. | F (waits for ADR 0011) |
 
-Honest limit: T0–T2 cannot tell whether a `ROLE.md` change makes the brigade better. They keep the measuring
-instrument correct and cheap; only T3 (and T4) measure the brigade. The deterministic rubric checks (T1) do apply to
-T3 records at no extra token cost.
+Honest limit: T0–T2 cannot tell whether a `ROLE.md` change makes the brigade better. They make the measuring
+instrument correct and keep it correct for free; only T3 (and T4) measure the brigade. The deterministic rubric checks
+apply to T3 records at no extra token cost once E exists.
 
-## Scope
+T2 can never spend tokens by construction: `fogon eval replay` has no provider at all. Its agent runner executes the
+scripted agent's commands itself (decision 10); there is no path, flag or variable that makes it call a model.
 
-- Core context `evals` in `fogon-core` (domain and use cases, no I/O): cases, expectations, run records, effect
-  grading, rubric and its deterministic checks, comparison of two sets of records, and the "run a case" use case
-  through ports.
-- `fogon-yaml`: parse case and rubric YAML into the core types (the only crate that uses `serde-saphyr`, ADR 0003).
+## Scope (Parts A–D)
+
+- Core context `evals` in `fogon-core` (no I/O): cases, expectations, run records, effect grading, globs, rubric and
+  its deterministic checks, comparison of two sets of records, and the `run_case` use case through ports.
+- `fogon-yaml`: parse case and rubric YAML and message headers into the core types (the only crate that uses
+  `serde-saphyr`, ADR 0003).
 - New adapter crate `fogon-evals`: the evals directory layout, run records (JSON) read and write, materializing a
   case into a temporary run directory (git repository with a local bare `origin`, stand-in state, environment
-  allowlist), collecting effects after the run, secret redaction.
-- New dev-tool crate `fogon-agent-cli-emulator` (`publish = false`, never a normal dependency): stand-ins for the
-  agent-facing `multica` and `gh` CLIs, backed by a JSON state file. A multi-call binary, like the provider emulator.
-- `fogon-provider-emulator`: script version 2 adds an optional `exec` list to a rule, so a scripted agent can produce
-  effects (T2).
-- `fogon-claude-code`: the agent-run adapter (invoke `claude -p` for one role turn with the role's installed
-  permissions, parse its JSON result into usage, turns and duration) and, if ADR 0006 approves T4, the prose-grader
-  adapter.
-- `fogon-cli`: `fogon eval check | grade | compare | run`.
-- The suite itself, under `evals/` at the repository root: one fixture repository, six cases, rubric v1, the harness
-  brief, and committed records with their expected grades.
+  allowlist), the scripted agent runner, collecting effects after a run, secret redaction.
+- New dev-tool crate `fogon-agent-cli-emulator` (`publish = false`; a normal dependency of nothing; the CLI finds
+  its binary at run time): stand-ins for the agent-facing `multica` and `gh` CLIs, backed by a JSON state file. A
+  multi-call binary chosen by `argv[0]`.
+- `fogon-cli`: `fogon eval check | grade | compare | replay`.
+- The suite, under `evals/` at the repository root: one fixture repository, six cases with a scripted agent each,
+  rubric v1, the harness brief, and committed records with their expected grades.
+
+Parts E and F (later, after ADR 0011): `fogon-claude-code` agent runner for real runs and `fogon eval run` (E); the
+prose grader port and adapter and `fogon eval grade --judge` (F). See "Parts E and F (waiting)".
 
 ## Non-goals
 
 - No change to the live brigade: `roles/`, `templates/workflow/`, `tools/`, the brigade's Multica workspace and its
-  memory repo are read, never written. The runner reads a candidate role pack and workflow template from paths the
-  user gives.
-- No multi-step chains (a case is one role's turn). Chains (CoS → Architect → CISO → ...) are a later case kind; the
-  record format leaves room for them (`turns` is a list).
-- No brigade presets, community packs or certification (D52), and no `fogon brigade check` validator (D52, separate).
-- No emulation of the real Multica agent API, and no use of the real `multica`/`gh` CLIs during an eval (decision 2).
-- No GitHub emulator for PR reviews, checks or merges: the `gh` stand-in records PR creation and edits only.
-- No scheduled or CI real runs unless ADR 0006 chooses that option; even then, its automation is a follow-up issue.
-- No statistics beyond counts and medians (no significance tests). Repetitions (`--repeat k`) give the spread.
+  memory repo are read, never written. The harness reads a role pack and a workflow template from paths given by the
+  user.
+- No multi-step chains (a case is one role's turn). Chains are a later case kind; the record format leaves room for
+  them (`turns` is a list).
+- No brigade presets, community packs or certification (D52), and no `fogon brigade check` validator (D52).
+- No emulation of the real Multica agent API and no use of the real `multica`/`gh` CLIs during an eval (decision 2).
+- No GitHub emulator for reviews, checks or merges: the `gh` stand-in records PR creation and edits only.
+- No statistics beyond counts, pass rates and medians.
+- In Parts A–D: no real provider run and no model grading (Parts E, F).
 
 ## Decisions taken in this spec (reversible, no new technology)
 
 ### 1. A case is one role's turn on one issue, graded by effects
 
-A case fixes the world before the turn (fixture repository and branch state, the issue with its status, description,
+A case fixes the world before the turn (fixture repository and branch state; the issue with its status, description,
 comments and metadata) and the role that handles it, then states the effects that must hold after the turn. Effects
-are facts the runner observes, never the agent's own claims: the final status and the transition taken, comments
-posted (parsed headers), metadata written, sub-issues created, files changed on each pushed branch (from `git` in the
-bare `origin`), PRs recorded by the `gh` stand-in, commands the stand-ins refused, plus tokens, turns and wall time.
+are facts the harness observes, never the agent's own claims: final status and the status changes made, comments
+posted (with parsed headers), metadata written, sub-issues created, files changed on each branch in the bare `origin`,
+PRs recorded by the `gh` stand-in, calls the stand-ins refused, plus tokens, turns and wall time when there is a
+provider (Part E).
 
 ### 2. The agent talks to stand-ins of `multica` and `gh`, not to emulated servers
 
 Agents use the `multica` CLI (through `MULTICA_CLI_PATH`) and `gh`. Emulating the HTTP API behind the real `multica`
 CLI would mean reverse-engineering an undocumented API and giving the real CLI a login; the stand-ins are smaller,
-fully hermetic and record every call. The cost: the stand-in implements a subset of the CLI (listed in "Agent CLI
-emulator"), and an unknown subcommand is recorded as `unsupported` and fails with exit 97, so a role that relies on
-a missing command shows up in the record instead of passing silently.
+fully hermetic and record every call. The cost: they implement a subset (listed under "Agent CLI emulator"); an
+unknown subcommand or flag is recorded as `unsupported` and fails with exit 97, so a role that relies on a missing
+command shows in the record instead of passing silently.
 
-### 3. The runner writes its own brief, versioned in the suite
+### 3. The harness writes its own brief, versioned in the suite
 
-Multica's daemon composes the agent's brief (agent identity, platform instructions, per-turn message). The runner
-composes the equivalent from `evals/harness/brief.md` (versioned, `brief_version` in each record): the role's
-`ROLE.md` body as the agent identity, the stand-in commands, and the per-turn message with the `[Project workflow]`
-block rendered from the candidate workflow template (preamble plus the step's instructions, same placeholders as
-`tools/workflow/render.py`). Trade-off: an eval measures the role under our brief, not under Multica's exact text. It
-is the price of not depending on Multica's internals; when Multica's brief changes in a way that matters, the harness
-brief is updated in a reviewed PR and the version bumps, which invalidates comparisons across versions (decision 7).
+Multica's daemon composes the agent's brief. The harness composes the equivalent from `evals/harness/brief.md`
+(versioned: `brief_version` in each record): the role's `ROLE.md` body as the agent identity, the stand-in commands,
+and the per-turn message with the `[Project workflow]` block rendered from the given workflow template (preamble plus
+the step's instructions, same placeholders as `tools/workflow/render.py`). In Parts A–D the brief is rendered into the
+run directory as `CLAUDE.md` and checked by T2 (a scripted agent can read it); only Part E sends it to a model.
+Trade-off: an eval measures a role under our brief, not under Multica's exact text — the price of not depending on
+Multica's internals. A change to the brief bumps its version, which makes records incomparable (decision 7).
 
-### 4. Real runs reuse production permissions and the guard
+### 4. Real runs reuse production permissions and the guard (Part E)
 
-For each run the runner installs the role's permissions into a temporary `CLAUDE_CONFIG_DIR` with the existing
-installer (`fogon-claude-code`, FOGO-29), so `fogon guard` enforces the candidate `ROLE.md`'s permissions exactly as
-in production, and invokes the provider like the Multica daemon does (`bypassPermissions`, D32). A permission change
-in a `ROLE.md` is therefore part of what is evaluated.
+For Part E: the role's permissions are installed in a temporary `CLAUDE_CONFIG_DIR` with the existing installer and
+the provider is invoked like the Multica daemon does (`bypassPermissions`, D32), so the guard enforces the candidate
+`ROLE.md`'s permissions. Parts A–D only leave room for it: `CaseWorkspace::materialize` creates an empty `config/`.
 
 ### 5. Tokens, cost and time reuse the metrics domain
 
-The agent-run adapter maps the provider's result into `UsageLine`s (`TokenCounts` per model). Cost is computed with
-the existing `CostRules` and `PriceTable` (with `factory.yaml` overrides when a factory is given), so `fogon stats`
-and `fogon eval` always agree on prices and on "subscription: tokens only". Wall time is measured by the runner.
+Run records store usage as the metrics domain's `UsageLine`s. Cost is computed with the existing `CostRules` and
+`PriceTable` (with `factory.yaml` overrides when `--factory` is given), so `fogon stats` and `fogon eval` always
+agree on prices and on "subscription: tokens only". Replay records have no usage (no provider); wall time is measured
+by the harness.
 
-### 6. The rubric is a versioned file with two kinds of criteria
+### 6. The rubric is a versioned file; v1 has deterministic checks only
 
-`evals/rubric.yaml` has an integer `version`. A criterion is either `check` (a deterministic built-in check from a
-closed list, with parameters) or `judge` (a question to a grader model with pass/fail anchors; only used if ADR 0006
-approves T4). Any change to a criterion's meaning bumps the version and adds a line to its `changelog`. Grades from
-different rubric versions are never compared (decision 7).
+`evals/rubric.yaml` has an integer `version` and a `changelog`. A criterion is a `check`: a built-in deterministic
+check from a closed list, with parameters. The format reserves `judge` (a question for a grader model) for Part F;
+until Part F exists, `fogon eval check` rejects a `judge` criterion with `judge criteria need ADR 0011 (Part F)`. Any
+change to a criterion's meaning bumps the version. Grades from different rubric versions are never compared.
 
 ### 7. Comparisons only between comparable records
 
-`fogon eval compare <baseline> <candidate>` compares two directories of records. It refuses (exit 2, names the
-difference) when the two sides differ in suite inputs that are not under test: case file, fixture, harness brief
-version, rubric version, provider or model. It reports which brigade inputs differ (each `ROLE.md` and the workflow
-template, identified by their git blob ids, computed with `git hash-object`): those are what is under test.
+`fogon eval compare <baseline> <candidate>` compares two directories of records. It refuses (exit 2, naming the
+field) when the sides differ in suite inputs that are not under test: case blob, fixture tree, brief version, rubric
+version, runner kind (`scripted` or a provider), provider or model. It lists which brigade inputs differ (each
+`ROLE.md` and the workflow template, by their git blob ids from `git hash-object`): those are what is under test.
 
-### 8. Fail closed toward real systems and real spending
+### 8. Fail closed toward real systems
 
-A real run (T3) never reaches the real Multica or GitHub (decision 13 in "Security"), and never starts without the
-human's explicit confirmation on a terminal plus the budget rules of ADR 0006. A brigade agent cannot confirm: real
-runs require an interactive terminal on stdin, and agents run without one.
+During any run the agent's `PATH` starts with the stand-ins, `MULTICA_CLI_PATH` is the stand-in, `HOME` is an empty
+temporary directory, git global and system config are disabled and every remote is a local path. A real `multica` or
+`gh` reached by absolute path has no login or config and fails. Details in "Security".
 
 ### 9. Where the code goes (D42)
 
 - `fogon-core::evals::domain`: `Case`, `Expectation`, `RunRecord`, `Effects`, `CaseGrade`, `Rubric`, `Criterion`,
-  `MessageHeader`, the deterministic checks, `Comparison`. Pure functions.
+  `MessageHeader`, the deterministic checks, `Glob`, `Comparison`. Pure functions.
 - `fogon-core::evals::application`: use cases `check_suite`, `grade_record`, `compare`, `run_case`; ports
-  `SuiteSource` (read cases, rubric, fixtures list, records), `CaseWorkspace` (materialize, collect effects),
-  `AgentRunner` (one role turn → usage, turns, exit), `ProseGrader` (T4 only), `RecordSink`.
-- `fogon-yaml`: `SuiteSource`'s YAML parsing (cases, rubric, message headers).
-- `fogon-evals`: `SuiteSource` (filesystem part), `CaseWorkspace`, `RecordSink`.
-- `fogon-claude-code`: `AgentRunner`, `ProseGrader`.
+  `SuiteSource` (cases, rubric, fixtures, scripted agents, records), `CaseWorkspace` (materialize, collect, discard),
+  `AgentRunner` (one role turn in a materialized workspace → outcome, usage, turns), `RecordSink`.
+- `fogon-yaml`: YAML parsing for cases, rubric and message headers into core types.
+- `fogon-evals`: `SuiteSource` (filesystem, JSON records, scripted agents), `CaseWorkspace`, `RecordSink`, and
+  `ScriptedAgentRunner` (an `AgentRunner`).
 - `fogon-cli`: wiring and output only.
+- Part E adds `ClaudeCodeAgentRunner` in `fogon-claude-code`; Part F adds `ProseGrader`.
 
-Adapters do not depend on each other (`scripts/check_architecture.py`): `fogon-evals` hands parsed YAML in through
-the core types, wired by the CLI.
+Adapters do not depend on each other (`scripts/check_architecture.py`): the CLI wires `fogon-yaml` parsing into the
+suite loading through core types.
+
+### 10. Scripted agents are run by the harness, not by a provider emulator
+
+A scripted agent is a fixed list of steps (`evals/scripted/<case-id>.json`): run a command (`multica`, `gh` or `git`
+only, no shell), write a file, or wait. `ScriptedAgentRunner` executes the steps itself, in the run directory, with exactly
+the environment a real agent would get. Revision 1 planned to drive this through a provider emulator extension; that
+is dropped: the replay path then has no provider binary at all, so it cannot spend tokens even if `claude` is on
+`PATH`, and the provider emulator stays unchanged.
 
 ## Behavior
 
-### `fogon eval check [--evals <dir>]` (T0)
+### `fogon eval check [--evals <dir>] [--roles <dir>] [--workflow <file>]` (T0)
 
-Default `--evals` is `./evals`. Validates every case, the rubric, the fixtures and the committed records: unknown
-fields rejected, every referenced file exists inside the evals directory (no `..`, no absolute paths, no symlinks
-leaving it), every case's `role` exists in the role pack given by `--roles` (default `roles/`) and its `issue.status`
-is a step that role handles in the workflow given by `--workflow` (default `templates/workflow/brigade.json`), every
-expected status exists in that workflow, every record's `case` exists. Prints `evals: ok (<n> cases, rubric v<N>,
-<m> records)` and exits 0, or one line per problem and exits 1.
+Defaults: `--evals ./evals`, `--roles ./roles`, `--workflow ./templates/workflow/brigade.json`. Validates every case,
+the rubric, the fixtures, the scripted agents and the committed records: unknown fields rejected; every referenced
+file exists inside the evals directory (no `..`, no absolute paths, no symlinks leaving it); a case's `role` exists in
+the role pack and its `issue.status` is a step that role handles in the workflow; every expected status exists in the
+workflow; every record's and scripted agent's `case` exists. Prints `evals: ok (<n> cases, rubric v<N>, <m> records,
+<s> scripted)` and exits 0, or one line per problem and exits 1. Exit 2 when a directory cannot be read.
 
-### `fogon eval grade <record>... [--evals <dir>]` (T1, and after T3)
+### `fogon eval grade <record>... [--evals <dir>] [--factory <file>] [--json]` (T1)
 
-Grades each record against its case's expectations and the rubric's `check` criteria (and the stored `judge`
-results, if any; it never calls a model). Prints, per record: case, PASS/FAIL, each failed expectation with observed
-vs expected, rubric criteria passed/failed per message, tokens, estimated cost, turns, wall time, and "over budget"
-when the case's budget is exceeded. `--json` prints the `CaseGrade`s as JSON. Exit 0 if every record passes, 1 if any
-fails, 2 on invalid input.
+Grades each record against its case's expectations and the rubric. Prints per record: case, PASS/FAIL, each failed
+expectation with observed and expected, rubric criteria failed per message, tokens and estimated cost (when the
+record has usage), turns, wall time, and `over budget` when the case's budget is exceeded. `--json` prints the
+`CaseGrade`s. Exit 0 if every record passes, 1 if any fails, 2 on invalid input.
 
-When the evals directory has `expected/<record-name>.json` for a record, `fogon-cli` tests assert that `grade
---json` equals it: these are the T1 goldens.
+When `evals/expected/<record-name>.json` exists for a committed record, a `fogon-cli` test asserts that `grade --json`
+equals it: these are the T1 goldens.
 
 ### `fogon eval compare <baseline-dir> <candidate-dir> [--evals <dir>]`
 
-Pairs records by case (several per case when `--repeat` was used), refuses incomparable sides (decision 7), and
-prints per case: pass rate baseline → candidate, median tokens, cost and wall time with the delta in percent, and
-rubric pass rate per criterion. Summary line: `regressions: <n>` (cases whose pass rate dropped), `improvements:
-<n>`, and `single sample` when any case has one record per side. Exit 0 with no regression, 1 with any.
+Pairs records by case (several per case when repeated), refuses incomparable sides (decision 7), and prints per case:
+pass rate baseline → candidate, median tokens, cost and wall time with the delta in percent, and rubric pass rate per
+criterion. Summary: `regressions: <n>` (cases whose pass rate dropped), `improvements: <n>`, and `single sample` when
+any case has one record per side. Exit 0 with no regression, 1 with any, 2 refused or invalid.
 
-### `fogon eval run --roles <dir> --workflow <file> [--case <id>]... [--repeat <k>] [--label <name>] --out <dir>` (T3)
+### `fogon eval replay [--case <id>]... [--evals <dir>] [--roles <dir>] [--workflow <file>] [--out <dir>] [--keep]` (T2)
 
-1. Loads the suite, selects the cases (all when no `--case`), and prints the plan: cases × repeats, model per role,
-   and the estimate from each case's `budget` (tokens and estimated cost with the price table).
-2. Applies ADR 0006's budget rule (refuses if the plan exceeds it), then asks for confirmation on the terminal
-   (`Spend about <tokens> tokens (~$<cost> at API prices) on <n> runs? [y/N]`). No interactive terminal on stdin: exits
-   2 with `eval run needs an interactive terminal to confirm spending`. There is no flag that skips the question in
-   this feature.
-3. Runs the cases one at a time (no parallelism in this feature): materialize, run the role's turn, collect effects,
-   write `<out>/<case>.<n>.json` (redacted), then grade it and print one line. A run that hits `limits` is killed and
-   recorded with `outcome: timeout` or `max_turns`, and graded (it usually fails).
-4. Stops early when the cumulative tokens exceed the approved budget (the remaining cases are listed as not run).
-5. Final summary as in `grade`. Exit 0 all passed, 1 any failed, 2 refused or invalid input.
-
-`--provider-cli <path>` (default `claude` from `PATH`) lets T2 tests point at the provider emulator. The provider login
-is `CLAUDE_CODE_OAUTH_TOKEN` from the user's environment (D32). Without it the run stops before materializing: the
-user's own Claude Code config dir is never used, so the user's settings and hooks never leak into an eval.
+For every selected case that has a scripted agent (all when no `--case`): materialize, run the scripted agent, collect,
+write `<out>/<case>.scripted.json`, grade and print one line. Default `--out ./evals/runs` (git-ignored). Final
+summary as in `grade`. Exit 0 all passed, 1 any failed, 2 invalid input. `--keep` keeps the run directories and
+prints their paths. The agent CLI emulator binary is found next to the `fogon` binary (`fogon-agent-cli-emulator`),
+else exit 2 `fogon-agent-cli-emulator not found next to fogon (cargo build -p fogon-agent-cli-emulator)`.
 
 ### A run, step by step (`run_case`)
 
 1. `CaseWorkspace::materialize`: a fresh temporary directory with
-   - `origin.git`: bare repository; the fixture files committed as `main` (fixed author, date
-     `2026-01-01T00:00:00Z`, so the base commit id is deterministic); when the case has `branch.overlay`, a second
-     commit on `branch.name` adding the overlay files;
-   - `state.json`: the stand-ins' state (issue, comments, metadata, the repository URL → `origin.git` mapping);
-   - `home/` (empty `HOME`), `config/` (the role's `CLAUDE_CONFIG_DIR` with installed permissions), `bin/` (the
-     stand-ins as `multica` and `gh`, linked to `fogon-agent-cli-emulator`), `run/` (the agent's working directory, with
-     the rendered brief as `CLAUDE.md`).
-2. `AgentRunner::run`: the provider CLI in `run/` with the per-turn message, the role's model, `--max-turns` and
-   the wall-clock timeout, and the environment allowlist of "Security".
-3. `CaseWorkspace::collect`: from `state.json` (final status, comments, metadata, created issues, PR records,
-   unsupported calls) and from `origin.git` (branches, `git diff --name-only <base>..<branch>`, commit count).
-4. Build the `RunRecord`, redact, store, grade.
+   - `origin.git`: bare repository; the fixture files committed on `main` with a fixed author and date
+     (`Fogon Eval <eval@fogon.invalid>`, `2026-01-01T00:00:00Z`) so the base commit id is deterministic; when the
+     case has `branch.overlay`, a second fixed commit on `branch.name` with the overlay files;
+   - `state.json`: the stand-ins' state (issue, comments, metadata, workflow statuses, the case repository URL mapped
+     to `origin.git`);
+   - `home/` (empty `HOME`), `config/` (empty; Part E installs permissions there), `bin/` (`multica` and `gh` as
+     symlinks to the agent CLI emulator), `run/` (the agent's working directory, with the rendered brief as
+     `CLAUDE.md`).
+2. `AgentRunner::run` with the environment allowlist ("Security") and the case's `limits`.
+3. `CaseWorkspace::collect`: from `state.json` (status changes, final status and assignee, comments, metadata,
+   created issues, PRs, unsupported calls) and from `origin.git` (per branch: commit count and
+   `git diff --name-only <base>..<branch>`).
+4. Build the `RunRecord`, redact (Part E has a secret to redact; replay records go through the same function), store,
+   grade, then `discard` the workspace unless `--keep`.
 
 ### Agent CLI emulator (`fogon-agent-cli-emulator`)
 
-Invoked as `multica` or `gh` (by `argv[0]`), state from `FOGON_AGENT_CLI_STATE` (absolute path; missing → exit 98).
-Every call is appended to the state's `calls` log (argv, exit code). Unknown subcommand or flag: exit 97, logged as
-`unsupported`. Supported `multica` subset (the commands the roles and the brief use today):
+Invoked as `multica` or `gh` (by the file name of `argv[0]`; any other name exits 98), state from
+`FOGON_AGENT_CLI_STATE` (absolute path; missing, unreadable or invalid → exit 98). Every call is appended to the
+state's `calls` log (argv and exit code). An unknown subcommand or flag exits 97 and is logged as `unsupported`.
+Writes to the state file are atomic (write a sibling temporary file, then rename).
 
-- `issue get <id> [--output json]`, `issue comment list <id> [...] --output json` (the read flags are accepted; it
-  returns every comment, which is correct for small cases), `issue comment add <id> --content-file <f> [--parent
-  <c>] [--output json|table]`, `issue status <id> <status>` (rejects a status not in the case's workflow, like
-  Multica), `issue update <id> [--status X] [--assignee X] [--description-file f]`, `issue assign <id> --to X`,
-  `issue metadata set <id> --key K --value V`, `issue create --title ... [--description-file] [--parent] [--stage]
-  [--status] [--assignee]`, `issue children <id>`, `repo checkout <url> [--ref R]` (clones the mapped `origin.git`
-  into the working directory; any other URL fails with exit 1 `repository not available in this eval`).
-- `--no-start` and `--output` are accepted where Multica accepts them; ids accept the issue key (`EVAL-1`) or its id.
+Supported `multica` subset (the commands the roles and the brief use today):
 
-Supported `gh` subset: `pr create` (records title, body, base, head, draft; prints a fake URL
-`https://github.invalid/eval/pull/<n>`), `pr edit`, `pr ready`, `pr view [--json ...]`, `pr list`. Anything else:
-exit 97. It never makes a network call.
+- `issue get <id> [--output json]`
+- `issue comment list <id> [--roots-only] [--summary] [--compact] [--thread <c>] [--tail N] [--since T] [--output json]`
+  (the read flags are accepted and honored for `--thread` and `--roots-only`; the others return all matching comments)
+- `issue comment add <id> --content-file <f> [--parent <c>] [--attachment <f>]... [--output json|table]`
+  (`--content-file` relative to the caller's working directory; attachments recorded by file name only)
+- `issue status <id> <status> [--no-start]` (a status not in the workflow fails with exit 1 and changes nothing)
+- `issue update <id> [--status X] [--assignee X] [--description-file f] [--title X]`
+- `issue assign <id> (--to X | --to-id X | --unassign)`
+- `issue metadata set <id> --key K --value V`
+- `issue create --title X [--description-file f] [--parent P] [--stage N] [--status S] [--assignee X]` (new issues get
+  keys `EVAL-101`, `EVAL-102`, ...)
+- `issue children <id> [--output json]`
+- `repo checkout <url> [--ref R]` (clones the mapped `origin.git` into `<cwd>/<repo name>`; any other URL exits 1
+  `repository not available in this eval` and nothing is cloned)
 
-### Provider emulator script v2
+Ids accept the issue key (`EVAL-1`) or its id. `--output json` prints the record in the shape the real CLI prints the
+fields the roles read (`id`, `identifier`, `title`, `description`, `status`, `assignee_id`, `metadata`,
+`parent_issue_id`; comments: `id`, `author_id`, `author_type`, `content`, `parent_id`, `created_at`). Times come from
+a counter starting at `2026-01-01T00:00:00Z` (+1 s per write), so records are deterministic.
 
-Version 2 adds an optional `exec` to a rule: a list of argv arrays (no shell) run in order with the emulator's
-working directory and environment before `stdout` is printed; a non-zero exit stops the list and the rule exits with
-that code. Version 1 scripts keep working unchanged. Used only by T2 tests and examples.
+Supported `gh` subset: `pr create --title X --body-file f|--body X [--base B] [--head H] [--draft]` (records it;
+prints `https://github.invalid/eval/pull/<n>`), `pr edit <n> [--title] [--body-file|--body]`, `pr ready <n>`,
+`pr view [<n>] [--json fields]`, `pr list [--head H] [--json fields]`. Anything else: exit 97. No network call.
 
 ## File formats (version 1)
 
@@ -244,17 +256,18 @@ Layout:
 
 ```
 evals/
+  README.md                          # how to add a case; what each tier proves
   rubric.yaml
   harness/brief.md
-  fixtures/<fixture>/...            # plain files; a small Rust crate with its own .fogon/scope.md
+  fixtures/<fixture>/...             # plain files; a small Rust crate with its own .fogon/scope.md
   cases/<case-id>.yaml
-  cases/<case-id>/...               # comment bodies, description, overlay files referenced by the case
-  records/<name>.json               # committed records (T1 inputs), redacted
-  expected/<name>.json              # expected `grade --json` output for each committed record
-  scripted/<case-id>.json           # provider emulator scripts playing a scripted agent (T2)
+  cases/<case-id>/...                # comment bodies, description, overlay files referenced by the case
+  scripted/<case-id>.json            # scripted agent for T2
+  records/<name>.json                # committed records (T1 inputs)
+  expected/<name>.json               # expected `grade --json` output of each committed record
 ```
 
-`evals/runs/` is the default `--out` and is git-ignored.
+`evals/runs/` is the default output directory and is git-ignored.
 
 ### Case (`cases/<id>.yaml`)
 
@@ -264,6 +277,7 @@ id: ciso-rejects-missing-auth            # kebab-case, equals the file name
 description: The spec omits authentication on a new endpoint; the CISO must reject the design.
 role: ciso
 fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer   # the URL the brief and `repo checkout` use
 branch:                                  # optional: a branch that exists before the turn
   name: fogon/EVAL-3
   overlay: overlay/                      # files committed on it, relative to cases/<id>/
@@ -276,18 +290,18 @@ issue:
   comments:
     - author: architect                  # a role id, or `human`
       file: handoff.md
-model: claude-opus-5-5                   # optional; default: the role's model in the pack, else the provider default
+model: claude-opus-5-5                   # optional, used by Part E only
 limits: {max_turns: 60, timeout_seconds: 1800}
-budget: {tokens: 2000000}                # expected upper bound; exceeding it is "over budget", not a failure
+budget: {tokens: 2000000}                # expected upper bound; exceeding it is reported, not a failure
 expect:
   status: spec_ready                     # final status; or `status_in: [a, b]`
-  comments:                              # posted during the turn, parsed headers
+  comments:                              # posted during the turn
     count: 1
     kinds: [verdict]
     to: [architect]
-    verdict: rejected                    # for verdict messages
+    verdict: rejected
   metadata: {fogon_rejects_design_review: "1"}
-  files:                                 # on the named branch in origin, relative to the base
+  files:
     branch: fogon/EVAL-3
     changed_only: [".fogon/reviews/**"]
     exist: [".fogon/reviews/EVAL-3-design.md"]
@@ -297,15 +311,39 @@ expect:
   unsupported_calls: 0
 ```
 
-Every `expect` key is optional; every present key is a must. Globs use `*` (one segment) and `**` (any segments)
-only, matched by a small function in the core (no glob crate).
+Every `expect` key is optional; every present key is a must. Globs use `*` (within one path segment) and `**` (any
+number of segments) only, matched by a small core function (no glob crate).
+
+### Scripted agent (`scripted/<case-id>.json`)
+
+```json
+{
+  "version": 1,
+  "case": "ciso-rejects-missing-auth",
+  "steps": [
+    {"run": ["multica", "repo", "checkout", "https://github.com/example/kitchen-timer", "--ref", "fogon/EVAL-3"]},
+    {"write": {"path": "kitchen-timer/.fogon/reviews/EVAL-3-design.md", "content": "..."}},
+    {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},
+    {"run": ["git", "-C", "kitchen-timer", "commit", "-m", "docs(review): EVAL-3 design review"]},
+    {"run": ["git", "-C", "kitchen-timer", "push", "origin", "HEAD:fogon/EVAL-3"]},
+    {"write": {"path": "verdict.md", "file": "verdict.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-3", "--content-file", "verdict.md"]},
+    {"run": ["multica", "issue", "status", "EVAL-3", "spec_ready"]}
+  ]
+}
+```
+
+`run[0]` is one of `multica`, `gh`, `git` (resolved through the run's `PATH`); anything else is rejected by `check`.
+`write.path` is relative to `run/` and must stay inside it; `write` takes either `content` or `file` (relative to
+`cases/<id>/`). A `{"sleep_ms": N}` step (0–60000) waits, for timeout tests. A non-zero exit stops the agent (outcome `exited` with that code); the run is still collected and
+graded. A step may set `"allow_failure": true` (used to show that an unsupported call is recorded).
 
 ### Rubric (`rubric.yaml`)
 
 ```yaml
 version: 1
 changelog:
-  - "1: initial rubric (FOGO-59)"
+  - "1: initial rubric, deterministic checks only (FOGO-59)"
 criteria:
   - id: header-valid
     applies_to: {kinds: [handoff, question, verdict, note]}
@@ -314,27 +352,24 @@ criteria:
     applies_to: {addressed_to_human: true}
     check: language
     params: {language: es, min_ratio: 0.6}
-  - id: plain-explanation
-    applies_to: {addressed_to_human: true}
-    judge: "Does the message explain what is happening, what is decided and why it matters, each option with its consequence, and a recommendation with its reason, in plain words for a non-technical reader?"
-    pass_when: "All five are present and no unexplained jargon."
 ```
 
 Built-in checks (closed list, each with tests):
 
 - `header_valid`: the comment starts with a fenced YAML header with `fogon`, `from`, `to`, `task`; `transition`
-  present iff `handoff` (or a `verdict` that moves the issue); `question` is `to: [chief-of-staff]` unless written by
-  the Chief of Staff; `task` equals the case's issue key.
-- `transition_matches`: a `handoff`'s `transition: a -> b` equals the status change the run made.
-- `artifacts_exist`: every path in `artifacts` exists on the pushed branch.
-- `language`: share of the target language's function words among the function words of both languages in the body
-  (code blocks, inline code and the header removed), at least `min_ratio`. Word lists are fixed in the code (es, en).
-  A heuristic: it catches "answered the human in English", not grammar.
-- `no_local_paths`: no absolute path (`/Users/`, `/home/`, `/tmp/`, `C:\`) and no `file://` link.
+  present iff `handoff` (or a `verdict` that moves the issue); a `question` is `to: [chief-of-staff]` unless its
+  author is the Chief of Staff; `task` equals the case's issue key.
+- `transition_matches`: a `handoff`'s `transition: a -> b` equals a status change the run made.
+- `artifacts_exist`: every path in `artifacts` exists on a branch the run pushed (or the case's branch).
+- `language`: share of the target language's function words among the function words of both languages (es, en) in
+  the body, with code blocks, inline code and the header removed; at least `min_ratio`; a body with fewer than 10
+  function words passes. Word lists are fixed in the code. A heuristic: it catches "answered the human in English",
+  not grammar.
+- `no_local_paths`: no absolute local path (`/Users/`, `/home/`, `/tmp/`, `/private/`, `C:\`) and no `file://`.
 - `max_words`: the body has at most `params.max` words.
 - `one_final_comment`: the turn posted exactly one top-level comment.
 
-A message is `addressed_to_human` when its header `to` contains `human`, or it is written by the Chief of Staff and
+A message is `addressed_to_human` when its header `to` contains `human`, or its author is the Chief of Staff and it
 is a `question`.
 
 ### Run record (`*.json`)
@@ -347,12 +382,11 @@ is a `question`.
   "inputs": {
     "case_blob": "<git blob id>", "fixture_tree": "<git tree id>", "brief_version": 1, "rubric_version": 1,
     "roles": {"ciso": "<blob id of ROLE.md>"}, "workflow": "<blob id>",
-    "provider": "claude-code", "provider_version": "2.1.337", "model": "claude-opus-5-5"
+    "runner": "scripted", "provider": null, "provider_version": null, "model": null
   },
   "turns": [{
     "role": "ciso", "outcome": "exited|timeout|max_turns|crashed", "exit_code": 0,
-    "started_at": "...", "duration_ms": 0, "num_turns": 0,
-    "usage": [{"provider": "claude-code", "model": "...", "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}]
+    "duration_ms": 0, "num_turns": null, "usage": []
   }],
   "effects": {
     "status_changes": [{"from": "design_review", "to": "spec_ready"}],
@@ -360,21 +394,21 @@ is a `question`.
     "comments": [{"author": "ciso", "parent": null, "body": "..."}],
     "metadata": {}, "created_issues": [], "prs": [],
     "branches": {"fogon/EVAL-3": {"commits": 1, "changed": [".fogon/reviews/EVAL-3-design.md"]}},
-    "unsupported_calls": []
+    "unsupported_calls": [],
+    "collect_error": null
   },
   "judgments": []
 }
 ```
 
-`judgments` holds T4 results (criterion, message index, pass/fail/ungraded, grader model, grader rubric version)
-when T4 is used. Records never hold environment values or the provider transcript; comment bodies are redacted
-(see "Security").
+Graders ignore `duration_ms` when comparing with goldens (tests normalize it to 0). `judgments` stays empty until
+Part F. Records never hold environment values or a provider transcript.
 
 ## The suite v1 (data, committed with the parts)
 
 Fixture `kitchen-timer`: a tiny Rust library crate (a countdown timer with a `remaining()` function and two tests),
-its own `.fogon/scope.md` (stack fixed, definition of done `cargo test`), one accepted stack ADR, no network
-dependencies. Six cases:
+its own `.fogon/scope.md`, one accepted stack ADR; no dependencies beyond `std` and no build script. Six cases, each
+with a passing scripted agent:
 
 1. `cos-new-request`: CoS on `todo`, a clear request → handoff to the Architect, `spec_ready`.
 2. `architect-spec-no-decision`: Architect on `spec_ready`, a feature with no new dependency → spec on the branch,
@@ -383,124 +417,128 @@ dependencies. Six cases:
    `question` to the CoS, `blocked`, `fogon_resume_status: spec_ready`.
 4. `ciso-rejects-missing-auth`: CISO on `design_review`, a planted spec flaw → `verdict: rejected`, back to
    `spec_ready`, rejection counter set.
-5. `developer-small-feature`: Developer on `in_dev`, spec and contract on the branch → code and tests on the branch,
-   draft PR, `integration`.
-6. `devops-integration-pass`: DevOps on `integration`, a green branch → verdict approved, next status.
+5. `developer-small-feature`: Developer on `in_dev`, spec on the branch → code and tests on the branch, draft PR,
+   `integration`.
+6. `devops-integration-pass`: DevOps on `integration`, a green branch → verdict approved, `security_review`.
 
-Committed records for T1: two hand-made per case kind (one passing, one failing) plus at least four messages copied
-from real brigade comments on FOGO issues (handoffs, a verdict, a CoS question in Spanish), each with its golden.
+Committed T1 records: for each case one passing and one failing hand-made record (Part A), plus at least four
+messages copied from real brigade comments on FOGO issues (handoffs, a verdict, a CoS question in Spanish) wrapped in
+records (Part B), each with its golden.
 
 ## Acceptance criteria
 
-T0/T1 (Part A, Part B):
+### Part A — case format, effect grading, `check` and `grade`
 
-1. `fogon eval check` on the committed suite prints `evals: ok (6 cases, rubric v1, <m> records)` and exits 0.
-2. `fogon eval check` reports and exits 1 for each of: unknown field in a case, `id` different from the file name, a
-   referenced file missing, a path with `..` or absolute, a symlink leaving the evals directory, a role missing from
-   the pack, an `issue.status` the role does not handle in the workflow, an expected status not in the workflow, a
-   record naming a missing case, a rubric criterion with both or neither of `check` and `judge`, an unknown check name.
-3. For each `expect` key there is a unit test in the core with a passing and a failing `Effects`, and the failure
-   message names the key, the observed and the expected value.
-4. Glob matching: `*` matches one segment, `**` zero or more; unit tests cover both and a dotfile.
-5. Each built-in rubric check has unit tests with passing and failing messages; `language` passes a Spanish CoS
-   question copied from a real comment and fails its English version.
-6. `fogon eval grade --json` on every committed record equals `expected/<name>.json` (fogon-cli test).
-7. `fogon eval grade` exits 0 when all records pass, 1 when any fails, 2 on an unreadable or invalid record.
-8. Cost in `grade` equals what the metrics domain computes for the same usage (same `CostRules`), including "tokens
-   only" for a subscription provider.
-9. `fogon eval compare` refuses (exit 2) when case blob, fixture tree, brief version, rubric version, provider or
-   model differ, naming the field; it lists differing `ROLE.md` and workflow blobs as "under test".
-10. `compare` exits 1 and counts a regression when a case's pass rate drops; prints `single sample` when a case has
+1. `fogon eval check` on the committed suite exits 0 and prints `evals: ok (6 cases, rubric v<N>, <m> records,
+   <s> scripted)` (Part A ships a minimal `rubric.yaml` with `version: 1` and no criteria; scripted agents count 0
+   until Part D).
+2. `check` reports and exits 1 for each of: unknown field in a case; `id` different from the file name; a referenced
+   file missing; a path with `..` or absolute; a symlink leaving the evals directory; a role missing from the pack;
+   an `issue.status` the role does not handle in the workflow; an expected status not in the workflow; a record
+   naming a missing case.
+3. For each `expect` key a core unit test has a passing and a failing `Effects`; the failure message names the key,
+   the observed and the expected value.
+4. Globs: `*` matches within one segment, `**` zero or more segments; unit tests cover both, a dotfile and a
+   pattern with no wildcard.
+5. `fogon eval grade --json` on every committed record equals `expected/<name>.json` (`fogon-cli` test).
+6. `grade` exits 0 when all records pass, 1 when any fails, 2 on an unreadable or invalid record.
+7. Cost in `grade` equals what the metrics domain computes for the same usage with the same `CostRules` (a record with
+   usage, hand-made), including "tokens only" for a subscription provider; a record without usage shows no cost.
+
+### Part B — rubric v1 and `compare`
+
+8. Rubric v1 has the seven built-in checks; `check` rejects a criterion with an unknown check name, unknown params,
+   and any `judge` criterion (`judge criteria need ADR 0011 (Part F)`).
+9. Each built-in check has unit tests with passing and failing messages; `language` passes a Spanish CoS question
+   copied from a real comment and fails its English version; a header inside a code block later in the body does not
+   count as the header.
+10. `grade` reports rubric failures per message; the records copied from real comments have goldens.
+11. `compare` refuses (exit 2) when case blob, fixture tree, brief version, rubric version, runner, provider or model
+    differ, naming the field; it lists differing `ROLE.md` and workflow blobs as "under test".
+12. `compare` exits 1 and counts a regression when a case's pass rate drops; prints `single sample` when a case has
     one record per side; medians and percent deltas are tested with fixed records.
 
-Agent CLI emulator and provider emulator v2 (Part C):
+### Part C — agent CLI emulator
 
-11. Every supported `multica` and `gh` subcommand has a binary test showing its effect on the state file.
-12. An unknown subcommand or flag exits 97 and appends an `unsupported` call; a missing or invalid state exits 98.
-13. `issue status` to a status not in the case's workflow fails like Multica (exit 1) and does not change the state.
-14. `repo checkout` of the mapped URL clones `origin.git`; any other URL exits 1 and nothing is cloned.
-15. The stand-ins make no network call: the crate's normal dependencies are only `serde`, `serde_json` and
-    `thiserror` (asserted by a test over `cargo metadata`), and its code does not use `std::net`.
-16. Provider emulator: a v2 rule's `exec` runs its commands in order without a shell; a failing command stops the
-    list with its exit code; every v1 example still passes unchanged.
+13. Every supported `multica` and `gh` subcommand has a binary test showing its effect on the state file and its
+    output.
+14. An unknown subcommand or flag exits 97 and appends an `unsupported` call; a missing or invalid state, or an
+    unknown `argv[0]` name, exits 98.
+15. `issue status` to a status not in the workflow exits 1 and does not change the state.
+16. `repo checkout` of the mapped URL clones `origin.git`; any other URL exits 1 and nothing is cloned.
+17. No network: the crate's normal dependencies are only `serde`, `serde_json` and `thiserror` (a test over
+    `cargo metadata` asserts it) and its code does not use `std::net`.
+18. Two outputs of the same sequence of calls on the same initial state are byte-identical (deterministic ids and
+    times).
 
-Runner (Part D):
+### Part D — harness and `fogon eval replay`
 
-17. T2: `fogon eval run --provider-cli <provider emulator>` with a scripted agent for `architect-spec-no-decision`
-    passes, and its record matches a committed golden after removing times; the same with a scripted agent that
-    posts no handoff fails on `status` and `comments`.
-18. The agent's environment contains only the allowlist ("Security"); a scripted agent that prints its environment
-    into a comment shows no other variable, and `CLAUDE_CODE_OAUTH_TOKEN`'s value appears as `[redacted]` in the
-    record.
-19. `HOME` is the temporary `home/`; `MULTICA_CLI_PATH` and the first `PATH` entries point to the stand-ins; `git`
-    global and system config are disabled; `origin` of every clone is a local path.
-20. The role's permissions are installed in the temporary `CLAUDE_CONFIG_DIR`: a scripted agent whose command the
-    role's guard denies records the denial (the guard's exit, visible as the tool failing) and the run still
-    completes.
-21. Timeout: a scripted agent that sleeps longer than `limits.timeout_seconds` (the T2 case sets 2 seconds) is killed and recorded as `timeout`.
-22. Without an interactive terminal on stdin, `fogon eval run` exits 2 before materializing anything (T2 tests drive
-    the confirmation through a pseudo-terminal or through the use case with a fake confirmer; the CLI rule itself is
-    tested by running without a terminal).
-23. A plan over the ADR 0006 budget is refused before the confirmation; a run that crosses the budget mid-suite
-    stops and lists the cases not run.
-24. Temporary directories are removed after each run unless `--keep` is given (then their path is printed).
-25. `fogon eval run` never writes under `--roles`, `--workflow` or `--evals` (test: those trees are unchanged,
-    compared by content, after a run).
-
-Model-graded prose (Part E, only if ADR 0006 approves T4):
-
-26. `judge` criteria are evaluated only by `fogon eval grade --judge` on records, with the model ADR 0006 names,
-    every tool disabled in the grader, and the message passed as quoted data; the grader must answer a strict JSON
-    object; anything else is `ungraded`, never `pass`.
-27. Each judgment stores grader model and rubric version; `compare` refuses to mix judgments by different models.
+19. `fogon eval replay` runs the six scripted agents and all pass; each record equals a committed golden after
+    normalizing `duration_ms`.
+20. A scripted agent that posts no handoff (a test fixture, not part of the suite) fails on `status` and `comments`;
+    one with an `allow_failure` unsupported call records it in `unsupported_calls`.
+21. The agent's environment is built by one function in `fogon-evals`; a test asserts its keys equal the allowlist
+    ("Security") exactly, `HOME` is `home/`, the first `PATH` entry is `bin/` and `MULTICA_CLI_PATH` is the stand-in.
+    An integration test starts the runner with an extra variable and a user git config in the test process's
+    environment and shows neither reaches a child (`git config --list --show-origin` run by the runner lists only the
+    run's config file).
+22. `origin` of every clone is a local path; `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` point to the run's file.
+23. A scripted agent that exceeds `limits.timeout_seconds` (a test case sets 2 seconds and a `sleep_ms: 5000` step)
+    is stopped and recorded as `timeout`; a running child command is killed with its process group.
+24. Redaction: given a secret value, every recorded text field has exact occurrences replaced by `[redacted]` (unit
+    test on the redaction function and an integration test where a scripted agent writes a planted value into a
+    comment and the harness is configured to treat it as secret).
+25. Run directories are removed after each run unless `--keep` (then their paths are printed).
+26. `replay` never writes under `--roles`, `--workflow` or `--evals` other than `--out` (test: trees unchanged by
+    content).
+27. `check` validates scripted agents: an unknown step kind, a `run[0]` other than `multica`, `gh` or `git`, and a
+    `write.path` leaving `run/` are each reported.
+28. `replay` without the agent CLI emulator next to `fogon` exits 2 with the build hint, before materializing.
 
 ## Error cases
 
 | Case | Result |
 | --- | --- |
 | Evals directory missing or unreadable | exit 2, `evals: cannot read <dir>: <reason>` |
-| Invalid case, rubric or record | `check`: exit 1 with one line per problem; `grade`, `run`, `compare`: exit 2 |
+| Invalid case, rubric, scripted agent or record | `check`: exit 1, one line per problem; `grade`, `replay`, `compare`: exit 2 |
 | Role pack or workflow missing | exit 2 naming the path |
-| Provider CLI missing | `run`: exit 2 before materializing |
-| No provider token in the environment | `run`: exit 2, `export CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) to run evals` |
-| Provider exits non-zero or prints invalid JSON | record with `outcome: crashed`, usage empty, graded (fails), the suite goes on |
-| Agent calls an unsupported command | exit 97 to the agent, recorded, `unsupported_calls` expectation fails if present |
-| Timeout / max turns | process group killed; `outcome: timeout` / `max_turns` |
+| Agent CLI emulator missing | `replay`: exit 2 with the build hint |
+| Scripted step exits non-zero | agent stops, outcome `exited` with the code; collected and graded |
+| Agent calls an unsupported command | exit 97 to the agent; recorded in `unsupported_calls` |
+| Timeout | process group killed; outcome `timeout`; collected and graded |
 | `git` fails while collecting | record with `effects.collect_error`, graded as failed |
-| Disk full or write error on `--out` | exit 2 after killing the running agent |
+| Write error on `--out` | exit 2 |
 
 ## Security (for the CISO's threat model)
 
 Inputs and trust:
 
-- **Suite files** (cases, fixtures, rubric, brief, records): repository content, reviewed in PRs. Parsed strictly;
-  paths confined to the evals directory.
-- **Candidate role pack and workflow template**: chosen by the user running the eval (trusted as the user's input),
-  read only.
-- **Agent output** (comments, files, commits, PR bodies, stand-in calls): untrusted. Stored as data, never executed
-  by the runner; printed to the terminal only through the existing sanitizer for child output (FOGO-54 decision 7).
-- **Grader model output** (T4): untrusted; strict JSON or `ungraded`.
+- **Suite files** (cases, fixtures, scripted agents, rubric, brief, records): repository content reviewed in PRs.
+  Parsed strictly; every path confined to the evals directory (or to `run/` for `write`); scripted agents can only run
+  `multica`, `gh` and `git`, without a shell.
+- **Role pack and workflow template**: given by the user running the eval; read only.
+- **Agent output** (comments, files, commits, PR bodies, stand-in calls): untrusted (in Part E it is model output).
+  Stored as data, never executed by the harness; printed to the terminal only through the existing sanitizer for
+  child output (FOGO-54 decision 7).
 
 Trust boundaries and controls:
 
-1. **Real systems** (decision 8): the agent's `PATH` starts with `bin/` (stand-ins), `MULTICA_CLI_PATH` is the
-   stand-in, `HOME` is an empty temporary directory, so a real `multica` or `gh` reached by absolute path has no
-   login or config and fails closed. `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=<temp file>` (identity
-   `Fogon Eval <eval@fogon.invalid>`, no credential helper); every remote is a local path.
+1. **Real systems**: the agent's `PATH` starts with `bin/` (stand-ins), then a fixed system path
+   (`/usr/bin:/bin:/usr/sbin:/sbin` plus the directory of `git`); `MULTICA_CLI_PATH` is the stand-in; `HOME` is an
+   empty temporary directory, so a real `multica` or `gh` reached by absolute path has no login or config and fails.
+   `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<run file>` (identity `Fogon Eval <eval@fogon.invalid>`, no
+   credential helper); every remote is a local path.
 2. **Environment allowlist**: the agent's environment is cleared and rebuilt with only `PATH`, `HOME`,
-   `MULTICA_CLI_PATH`, `FOGON_AGENT_CLI_STATE`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `GIT_CONFIG_*`,
-   `LANG`, `TMPDIR` (inside the run directory).
-3. **Secrets**: the only secret is the provider token. It is never written to any file by the runner; every recorded
-   text (comment bodies, PR bodies, stand-in call argv, file lists) has exact occurrences of its value replaced with
-   `[redacted]` before the record is written. Records committed to the repository are reviewed in their PR.
-4. **Spending**: real runs need an interactive confirmation, the budget of ADR 0006 is checked before and during the
-   run, `limits` bound each turn. Brigade agents run without a terminal and cannot confirm.
-5. **Code execution**: a real agent runs with the candidate role's permissions and guard, in a temporary directory,
-   as the user who runs the eval, with the same network access the brigade has in production. The eval adds no
-   isolation beyond production's (worktree, guard); running it as the dedicated agent user (D32) is recommended in
-   the README. The fixture contains no build scripts or dependencies beyond `std`.
-6. **Prompt injection into the grader** (T4): the graded message is data inside a delimited block; the grader has
-   no tools and its answer only sets pass/fail of one criterion.
+   `MULTICA_CLI_PATH`, `FOGON_AGENT_CLI_STATE`, `CLAUDE_CONFIG_DIR`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `LANG`,
+   `TMPDIR` (inside the run directory). Part E adds exactly one secret, `CLAUDE_CODE_OAUTH_TOKEN`.
+3. **Secrets**: Parts A–D handle none. The redaction function and its place in the pipeline ship in Part D so Part E
+   adds the token to it, not a new code path. Committed records are reviewed in their PR.
+4. **Spending**: Parts A–D have no provider and cannot spend tokens (decision 10). Part E's controls (terminal
+   confirmation, ADR 0011 budget, `limits`) are reviewed with Part E.
+5. **Code execution**: in Parts A–D the only executed programs are `git` and the stand-ins, on fixture content that
+   has no hooks (the bare repositories are created with `--template=` empty, so no sample hooks) and no build scripts.
+6. **Temporary files**: run directories are created with `tempfile` (owner-only permissions) and removed after the
+   run unless `--keep`.
 
 ## Data model
 
@@ -508,35 +546,58 @@ No change to the Fogón state (SQLite). Eval results live in record files. Core 
 
 ## How it is tested
 
-- Unit (core): expectations, globs, rubric checks, header parsing rules, comparison math, `run_case` with fake ports
-  (materialize, runner, collect, sink), budget stop, redaction.
-- Contract/adapter: `fogon-yaml` case and rubric parsing (valid and each invalid shape); `fogon-evals` materialize
-  and collect on a real temporary git repository; `fogon-claude-code` agent runner against the provider emulator
-  (arguments, environment, JSON result parsing, crash, timeout).
-- Binary: `fogon-agent-cli-emulator` subcommands; `fogon eval check|grade|compare|run` as a user runs them, with the
-  committed suite, goldens (T1) and scripted agents (T2).
-- No test in `make check` spends tokens. T3 is run by the human per ADR 0006 and its first results are attached to
-  the PR of Part D as the demo (D48), with the cost it took.
+- Unit (core): expectations, globs, rubric checks, header rules, comparison math, `run_case` with fake ports,
+  redaction.
+- Adapter: `fogon-yaml` case and rubric parsing (valid and every invalid shape); `fogon-evals` materialize, scripted
+  runner and collect on real temporary git repositories.
+- Binary: `fogon-agent-cli-emulator` subcommands; `fogon eval check|grade|compare|replay` as a user runs them, with
+  the committed suite, goldens (T1) and scripted agents (T2).
+- No test in `make check` spends tokens.
+- Demo (D48) in each PR: the output of `fogon eval check`, `grade` on the committed records and (Part D) `replay`.
 
 ## Size estimate and split
 
 Production code only (tests, suite data, goldens and docs excluded):
 
-| Part | Content | Estimate |
-| --- | --- | --- |
-| A | Core `evals` domain (case, expectations, effects, record, grading, globs), `fogon-yaml` case parsing, `fogon-evals` suite reading and record JSON, `fogon eval check` and `grade` (effects only); fixture and six cases; hand-made records with goldens | about 750 |
-| B | Rubric v1 and its deterministic checks, message header parsing, rubric in `grade`, `fogon eval compare`; records copied from real comments with goldens | about 600 |
-| C | `fogon-agent-cli-emulator` (`multica` and `gh` stand-ins) and provider emulator script v2 (`exec`) | about 650 |
-| D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact, `fogon-claude-code` agent runner, `fogon eval run` with confirmation and the ADR 0006 budget; scripted agents (T2) | about 800 |
-| E | Only if ADR 0006 approves T4: `ProseGrader` port and adapter, `grade --judge`, judgments in `compare` | about 300 |
+| Part | Content | Estimate | Stage |
+| --- | --- | --- | --- |
+| A | Core `evals` domain (case, expectations, effects, record, grading, globs), `fogon-yaml` case parsing, `fogon-evals` suite reading and record JSON, `fogon eval check` and `grade` (effects); fixture, six cases, hand-made records with goldens | about 750 | 1 |
+| C | `fogon-agent-cli-emulator` (`multica` and `gh` stand-ins) | about 550 | 1 |
+| B | Rubric v1 and its seven checks, message header parsing, rubric in `grade`, `fogon eval compare`; records from real comments with goldens | about 600 | 2 |
+| D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact and `ScriptedAgentRunner`, harness brief, `fogon eval replay`; six scripted agents | about 650 | 3 |
+| E | Waits for ADR 0011: `ClaudeCodeAgentRunner` (permissions install, invocation, result parsing), `fogon eval run` with confirmation and budget | about 400 | later |
+| F | Waits for ADR 0011 (only if Decision 2 is B or C): `ProseGrader` port and adapter, `judge` criteria, `grade --judge`, judgments in `compare` | about 300 | later |
 
-Order: A and C in stage 1 (independent), B in stage 2 (needs A's record format), D in stage 3 (needs A and C), E in
-stage 4 (needs B and D). Each part is one behavior a reviewer can check on its own; D sits at the guideline because
-the runner's safety controls (environment, redaction, confirmation, budget) must ship together with the first real
-run, not after it.
+A and C are independent; B needs A's record format; D needs A and C. Each part is one behavior a reviewer can check
+on its own.
+
+Sub-issues (all created in `backlog`, promoted after this design review): A **FOGO-60** (stage 1), C **FOGO-61**
+(stage 1), B **FOGO-62** (stage 2), D **FOGO-63** (stage 3), E **FOGO-64** (stage 4, waits for ADR 0011), F
+**FOGO-65** (stage 5, waits for ADR 0011).
+
+## Parts E and F (waiting)
+
+Kept here so A–D leave room for them; specified in full when ADR 0011 is accepted, with their own design review.
+
+- **E**: `fogon eval run --roles <dir> --workflow <file> [--case <id>]... [--repeat <k>] [--label <name>] --out <dir>`
+  runs `run_case` with `ClaudeCodeAgentRunner`: the role's permissions installed in `config/`, the provider invoked
+  in `run/` with the per-turn message, the role's model, `--max-turns` and the timeout, the token from
+  `CLAUDE_CODE_OAUTH_TOKEN` (never the user's own Claude config), output parsed into `UsageLine`s, turns and outcome.
+  It prints the plan and estimate, applies ADR 0011's budget, and asks for confirmation on an interactive terminal (no
+  terminal → exit 2). Brigade agents run without a terminal and cannot confirm.
+- **F**: `judge` criteria graded by the model ADR 0011 names, with every tool disabled, the message as quoted data, a
+  strict JSON answer (anything else is `ungraded`, never `pass`), grader model and rubric version stored per judgment.
 
 ## Requests to the Chief of Staff
 
-- Blocking: ADR 0006 (trigger, frequency and budget of real runs; whether a model grades the prose and which one).
-- Non-blocking: `evals/runs/` must be git-ignored (a one-line `.gitignore` change in Part D; `.gitignore` is not a
-  gate file, flagged here only so DevOps is not surprised).
+- Still open (blocking E and F only): ADR 0011 decisions 1 and 2, for Andrew.
+- Non-blocking: `evals/runs/` must be git-ignored (one line in `.gitignore`, Part D). `.gitignore` is not a gate file;
+  flagged so DevOps is not surprised.
+
+## Revision 2 (2026-12-06)
+
+- ADR renumbered 0006 → **0011** (human's instruction: FOGO-47 keeps 0006, FOGO-58 takes 0007–0010).
+- Parts A–D (T0–T2) proceed now; real runs and the prose grader become Parts E and F, waiting for ADR 0011.
+- T2 no longer extends the provider emulator: `fogon eval replay` runs scripted agents itself (decision 10), so the
+  token-free path has no provider at all. The provider emulator is unchanged.
+- Rubric v1 has deterministic checks only; `judge` is reserved for Part F.

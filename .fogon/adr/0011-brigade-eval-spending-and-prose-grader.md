@@ -1,4 +1,4 @@
-# ADR 0006: Brigade evals — when real runs spend tokens, and who grades the prose
+# ADR 0011: Brigade evals — when real runs spend tokens, and who grades the prose
 
 Status: proposed
 Date: 2026-12-06
@@ -115,16 +115,18 @@ judgment so results from different graders are never compared. Only on records o
 
 ## Decision
 
-(Pending the human's choice. On acceptance: the chosen options and the cap are written here, the spec's sections
-"`fogon eval run`" and Part E are updated to match, and Part E is dropped if Decision 2 is A.)
+(Pending the human's choice; on 2026-12-06 the human asked to keep both decisions open for Andrew and to build the
+token-free parts A–D meanwhile. On acceptance: the chosen options and the cap are written here, the spec's Part E
+(`fogon eval run`) and Part F are updated to match, and Part F is dropped if Decision 2 is A.)
 
 ## Consequences
 
+- Parts A–D of the spec (tiers T0–T2) do not depend on this ADR and proceed while it is open. Parts E and F wait.
 - With 1A: `fogon eval run` ships with confirmation and the cap; no `fogon sync` change and no scheduler. Drift from
   model updates is caught only when someone runs the evals.
 - With 1B or 1C: a follow-up issue for the sync gate or the scheduler, with its own design review.
-- With 2B or 2C: Part E (about 300 lines) is built; judgments are stored in records and compared only between the
+- With 2B or 2C: Part F (about 300 lines) is built; judgments are stored in records and compared only between the
   same grader model and rubric version.
-- With 2A: Part E is not built; the rubric keeps `judge` criteria only as documentation for human reading, and
-  `fogon eval check` rejects `judge` criteria until a later ADR enables them.
-- The estimates above are replaced by the first measured run's numbers in the PR of Part D.
+- With 2A: Part F is not built; `fogon eval check` keeps rejecting `judge` criteria (as it does from Part B) until a
+  later ADR enables them.
+- The estimates above are replaced by the first measured run's numbers in the PR of Part E.
