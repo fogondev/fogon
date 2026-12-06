@@ -1,6 +1,6 @@
 # ADR 0013: QA role — where its gate sits, which model it uses, and how it runs what was built
 
-Status: proposed
+Status: accepted (the human, 2026-12-06: decision 1 A, decision 2 C, decision 3 C)
 Date: 2026-12-06
 Issue: FOGO-74 (spec: `.fogon/specs/FOGO-74.md`)
 Deciders: the human. The gate order changes the brigade workflow (D31, D53); running Developer-built code from an agent
@@ -135,7 +135,23 @@ are the reason for D53.
 
 Decision 1 option A, decision 2 options A and C, decision 3 option C.
 
-## Consequences (with the recommendation)
+## Decision
+
+The human chose, on FOGO-74 (2026-12-06):
+
+1. **Option A:** the gate order is `integration -> qa -> security_review`, with `qa` rejecting back to `in_dev`.
+2. **Option C:** QA starts on the provider's default model, like every other role. After the first 10 QA passes,
+   the human decides on Sonnet 5.5 using `fogon stats`. Per-role model configuration is item 2 of D52 (provider and
+   model per role in `factory.yaml`, with Fogón shipping a default set) and is **not** built in FOGO-74.
+3. **Option C:** a trusted runner, `fogon qa run`, in the installed `fogon`. It runs declarative YAML scenarios with
+   no shell, builds the exact reviewed commit, uses a temporary `HOME`, loopback-only emulators and a real
+   pseudo-terminal, and captures its own evidence. The guard allows `fogon qa` and no other `fogon` subcommand.
+
+The assumptions of the spec stand: QA writes only to `.fogon/reviews/**` and `.fogon/tmp/**`; infrastructure tasks
+skip QA; `fogon sync` stops with a hint when a project's team has no `qa` agent. The first scenarios are the failures
+found by hand in a pseudo-terminal on PRs #27, #40 and #46 (spec, "First scenarios").
+
+## Consequences
 
 - The workflow gains a `qa` status between `integration` and `security_review`. Every project's team needs exactly one
   agent with role `qa`; `fogon sync` refuses the workflow until `factory.yaml` has one, and says so.
