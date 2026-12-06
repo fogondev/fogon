@@ -224,7 +224,13 @@ fn main() -> ExitCode {
     let mut err = std::io::stderr();
     let action = match cli.command {
         Some(Command::Doctor) => {
-            return doctor::run(&mut out, &mut err, &cli.config, &ProcessEnvironment);
+            return doctor::run(
+                &mut out,
+                &mut err,
+                &cli.config,
+                cli.state,
+                &ProcessEnvironment,
+            );
         }
         Some(Command::Init(InitCommand::Project(args))) => {
             return init_project::run(&mut out, &mut err, &args);

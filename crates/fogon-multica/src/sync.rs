@@ -395,6 +395,28 @@ impl MulticaOrchestrator {
         Ok(workflows)
     }
 
+    /// `GET /api/runtimes`, mapped; what `snapshot` and `Orchestrator::runtimes` return.
+    pub(crate) async fn live_runtimes(&self) -> Result<Vec<LiveRuntime>> {
+        let rows: Vec<RuntimeRow> = self.list(RUNTIMES).await?;
+        let mut runtimes = Vec::new();
+        for row in rows {
+            let display_name = row
+                .custom_name
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| row.name.clone());
+            runtimes.push(LiveRuntime {
+                id: remote(&row.id)?,
+                daemon_id: row.daemon_id.unwrap_or_default(),
+                name: row.name,
+                display_name,
+                provider: row.provider,
+                local: row.runtime_mode == "local",
+                online: row.status == "online",
+            });
+        }
+        Ok(runtimes)
+    }
+
     async fn live_projects(&self) -> Result<Vec<LiveProject>> {
         let rows: ProjectRows = self.list(PROJECTS).await?;
         let mut projects = Vec::new();
@@ -437,23 +459,7 @@ impl OrchestratorSync for MulticaOrchestrator {
         }
 
         let statuses: StatusRows = self.list(STATUSES).await?;
-        let rows: Vec<RuntimeRow> = self.list(RUNTIMES).await?;
-        let mut runtimes = Vec::new();
-        for row in rows {
-            let display_name = row
-                .custom_name
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| row.name.clone());
-            runtimes.push(LiveRuntime {
-                id: remote(&row.id)?,
-                daemon_id: row.daemon_id.unwrap_or_default(),
-                name: row.name,
-                display_name,
-                provider: row.provider,
-                local: row.runtime_mode == "local",
-                online: row.status == "online",
-            });
-        }
+        let runtimes = self.live_runtimes().await?;
 
         let agents = self.live_agents().await?;
         let workflows = self.live_workflows().await?;

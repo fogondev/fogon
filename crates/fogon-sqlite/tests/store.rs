@@ -148,6 +148,53 @@ async fn ac2_reopening_applies_nothing_and_keeps_data() {
 }
 
 #[tokio::test]
+async fn read_only_open_of_a_missing_file_is_none_and_creates_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("nested").join("state.db");
+
+    let opened = SqliteStateStore::open_read_only(&path).await.expect("open");
+
+    assert!(opened.is_none());
+    assert!(!dir.path().join("nested").exists());
+}
+
+#[tokio::test]
+async fn read_only_open_reads_the_data_and_cannot_write() {
+    let f = fixture().await;
+    f.store
+        .insert_runtime(&f.scope, new_runtime("host-1"))
+        .await
+        .expect("insert");
+    drop(f.store);
+
+    let store = SqliteStateStore::open_read_only(&f.path)
+        .await
+        .expect("open")
+        .expect("the file exists");
+
+    let found = store.runtime(&f.scope, &name("host-1")).await.expect("get");
+    assert_eq!(found.map(|r| r.remote_id), Some(remote("rt-host-1")));
+    let written = store.insert_runtime(&f.scope, new_runtime("host-2")).await;
+    assert!(written.is_err(), "a read-only store accepted a write");
+}
+
+#[tokio::test]
+async fn read_only_open_refuses_a_file_that_is_not_a_state_and_leaves_it_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("not-a-db.db");
+    let content =
+        b"this is definitely not a sqlite database, just some text padding padding padding";
+    std::fs::write(&path, content).expect("write");
+
+    let error = SqliteStateStore::open_read_only(&path)
+        .await
+        .expect_err("refused");
+
+    assert!(matches!(error, StateError::Unavailable(_)), "{error:?}");
+    assert_eq!(std::fs::read(&path).expect("read"), content);
+}
+
+#[tokio::test]
 async fn ac7_a_directory_or_a_foreign_file_is_unavailable_and_not_overwritten() {
     let dir = tempfile::tempdir().expect("tempdir");
     let error = SqliteStateStore::open(dir.path()).await.expect_err("dir");

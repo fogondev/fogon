@@ -63,6 +63,43 @@ impl SqliteStateStore {
         Ok(Self { pool })
     }
 
+    /// Opens an existing database for reading only: it never creates the file or its directory,
+    /// never migrates, and sets no writing pragma. `Ok(None)` when there is no file at `path`.
+    ///
+    /// The file is inspected first, as for [`open`](Self::open). Writing through the returned
+    /// store fails.
+    ///
+    /// # Errors
+    /// `Unavailable` when the file cannot be read or is not a SQLite database; `NewerSchema` when
+    /// a newer Fogón wrote it; `SchemaMismatch` when its applied migrations do not match this
+    /// build.
+    pub async fn open_read_only(path: &Path) -> Result<Option<Self>, StateError> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(StateError::Unavailable(format!(
+                    "{}: {}",
+                    quote(&path.display().to_string()),
+                    quote(&error.to_string())
+                )));
+            }
+        }
+        inspect::check(path, &migrations(), BUSY_TIMEOUT).await?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .create_if_missing(false)
+            .pragma("trusted_schema", "OFF")
+            .busy_timeout(BUSY_TIMEOUT);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(|e| unavailable(path, &e))?;
+        Ok(Some(Self { pool }))
+    }
+
     #[cfg(test)]
     pub(crate) fn pool(&self) -> &SqlitePool {
         &self.pool

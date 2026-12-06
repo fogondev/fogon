@@ -6,8 +6,8 @@
 mod support;
 
 use fogon_core::factory::application::{
-    AgentSpec, NewStatus, OrchestratorError, OrchestratorSync, ProjectSpec, RegistryEntry,
-    RegistryWrite, WorkflowSpec, WorkflowStep,
+    AgentSpec, NewStatus, Orchestrator, OrchestratorError, OrchestratorSync, ProjectSpec,
+    RegistryEntry, RegistryWrite, WorkflowSpec, WorkflowStep,
 };
 use fogon_core::factory::domain::RemoteId;
 use fogon_multica::MulticaOrchestrator;
@@ -569,6 +569,48 @@ async fn reads_map_statuses_and_malformed_bodies() {
         .expect_err("fails");
     assert!(matches!(error, OrchestratorError::UnexpectedResponse(_)));
     assert_clean(&error);
+}
+
+#[tokio::test]
+async fn runtimes_are_the_snapshots_runtimes_and_cost_one_request() {
+    let server = simulation();
+    let snapshot = adapter(&server.url).snapshot().await.expect("snapshot");
+    let before = server.requests().len();
+
+    let runtimes = Orchestrator::runtimes(&adapter(&server.url))
+        .await
+        .expect("runtimes");
+
+    assert_eq!(runtimes, snapshot.runtimes);
+    let sent: Vec<String> = server.requests()[before..]
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect();
+    assert_eq!(sent, ["GET /api/runtimes"]);
+}
+
+#[tokio::test]
+async fn runtimes_map_failures_like_the_other_reads() {
+    let unauthorized = failing(401, "{}");
+    assert_eq!(
+        Orchestrator::runtimes(&adapter(&unauthorized.url)).await,
+        Err(OrchestratorError::Unauthorized)
+    );
+    for (status, body) in [
+        (500, "secret-body"),
+        (200, "not json"),
+        (200, "[{\"id\":\"1\"}]"),
+    ] {
+        let server = failing(status, body);
+        let error = Orchestrator::runtimes(&adapter(&server.url))
+            .await
+            .expect_err("fails");
+        assert!(
+            matches!(error, OrchestratorError::UnexpectedResponse(_)),
+            "{status} {body}: {error:?}"
+        );
+        assert_clean(&error);
+    }
 }
 
 #[tokio::test]

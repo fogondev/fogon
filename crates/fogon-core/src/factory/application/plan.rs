@@ -284,7 +284,7 @@ pub(crate) fn safe(text: &str) -> String {
     if plain { text.to_owned() } else { quote(text) }
 }
 
-fn short_id(id: &str) -> String {
+pub(super) fn short_id(id: &str) -> String {
     if id.chars().count() > 8 {
         format!("{}-…", id.chars().take(8).collect::<String>())
     } else {
