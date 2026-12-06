@@ -109,3 +109,56 @@ the integration re-run). No high or critical result.
   then applies as usual. Drop the `..` special case or keep it as an extra. Test: a temporary tree with
   `sub/link` → protected, then `git -C s?b hash-object link/id_ed25519` (developer) is refused, while
   `git -C s?b status`, `grep x *.rs` and `cat src/*.rs` stay allowed.
+
+---
+
+# Round 3 (production code at f750513)
+
+Result: **rejected**, 1 blocking finding. Rejection 3 of 3: escalated to the Chief of Staff (D19).
+
+## Scanners
+
+Still not installed on the host. CI on PR #16 at f750513 ran `semgrep`, `gitleaks` and `trivy`, and all passed. No
+high or critical result.
+
+## Round 2 finding
+
+- **F3, closed for directories that exist.** Every glob candidate is expanded, and its matched directories join
+  `D`. Test: `git -C s?b/deep hash-object link/id_ed25519` is refused.
+
+## Blocking finding
+
+### F4: a glob that names a directory created earlier in the same command
+
+- **Where**: `crates/fogon-claude-code/src/guard/protected.rs`, `check_command`. The fix for F3 removed the rule
+  "a glob word next to a relative candidate with `..` is refused" and relies on what the glob matches **at check
+  time**.
+- **Impact**: a glob that matches nothing at check time can match a directory that an earlier segment creates.
+  `mkdir` is a safe helper for every role. I checked on the host that in zsh,
+  `mkdir -p .fogon/tmp/q/a/b/c && ls -d .fogon/tmp/q/[a]/[b]` lists `a/b`: the glob is expanded when its segment
+  runs, after `mkdir`.
+
+  In the run directory W (four levels below the home):
+
+  ```text
+  mkdir -p a/b/c && git -C [a]/[b] diff --no-index ../../../../../../.ssh/id_ed25519 /dev/null
+  ```
+
+  The guard finds no match for `[a]/[b]` and resolves the relative word only from these directories, none of which
+  reaches the home:
+  - W gives `/.ssh/...`;
+  - the one-level words (`-p`, `-C`, `diff`, `--no-index`) give `/`, then `.ssh`;
+  - `W/a/b/c` gives `<home>/multica_workspaces_fogon/.ssh/...`.
+
+  git runs from `W/a/b`, so six `..` reach the home, and `diff --no-index` prints the key. I traced this through
+  the code; I did not run it against the key.
+- **Fix**: keep the expansion of F3, and restore the removed rule (`if any glob candidate and any relative candidate
+  with a `..` component → reading credentials`), or an equivalent depth rule. Below the glob's matches the names are
+  unknown, but a `..` climb leaves them, and that is what reaches a protected location. Test: the command above
+  (with `mkdir` in the same command) is refused.
+
+## Reflection for the gate
+
+The round-2 fix replaced the `..` rule instead of adding to it. My round-1 wording ("or") made the two look like
+interchangeable alternatives, when each covers a different case (existing matches, and directories created in the
+same command).
