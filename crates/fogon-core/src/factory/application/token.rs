@@ -9,7 +9,9 @@ const SERVICE: &str = "dev.fogon.orchestrator";
 /// Where one token lives in the keychain: one entry per orchestrator, by its normalized base URL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CredentialKey {
+    service: &'static str,
     account: String,
+    label: &'static str,
 }
 
 impl CredentialKey {
@@ -17,14 +19,26 @@ impl CredentialKey {
     #[must_use]
     pub fn orchestrator(base_url: &str) -> Self {
         Self {
+            service: SERVICE,
             account: base_url.to_owned(),
+            label: "Fogón: Multica token",
+        }
+    }
+
+    /// The entry of the Claude Code token the brigade evals run with (FOGO-59 E13).
+    #[must_use]
+    pub fn eval_provider() -> Self {
+        Self {
+            service: "dev.fogon.eval",
+            account: "claude-code".to_owned(),
+            label: "Fogón: eval Claude Code token",
         }
     }
 
     /// The service of the entry.
     #[must_use]
     pub fn service(&self) -> &'static str {
-        SERVICE
+        self.service
     }
 
     /// The account of the entry: the normalized base URL.
@@ -36,7 +50,7 @@ impl CredentialKey {
     /// The label a keychain shows for the entry.
     #[must_use]
     pub fn label(&self) -> &'static str {
-        "Fogón: Multica token"
+        self.label
     }
 }
 

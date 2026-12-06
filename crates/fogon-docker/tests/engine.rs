@@ -1,0 +1,173 @@
+//! The adapter against a fake `docker` client: the flags it builds, what it passes to the client's
+//! environment, and how it reads the client's answers.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use fogon_core::evals::application::{ContainerEngine, EngineStatus};
+use fogon_core::evals::domain::ContainerSpec;
+use fogon_core::shared::domain::Secret;
+use fogon_docker::{DockerEngine, run_args};
+
+/// A `docker` that logs its arguments and answers by sub-command.
+fn fake_docker(dir: &Path, script: &str) -> DockerEngine {
+    let path = dir.join("docker");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    DockerEngine::new(path)
+}
+
+fn spec() -> ContainerSpec {
+    ContainerSpec::new(
+        "fogon-eval-1",
+        "fogon-eval:abc",
+        (501, 20),
+        "/home/a/run",
+        &["--preflight-only"],
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_run_flags_are_exactly_the_confinement_of_the_spec() {
+    let args = run_args(&spec().with_token());
+    let joined = args.join(" ");
+    for flag in [
+        "run --rm --init --name fogon-eval-1",
+        "--user 501:20",
+        "--read-only",
+        "--tmpfs /tmp:rw,nosuid,nodev,size=512m",
+        "--cap-drop ALL",
+        "--security-opt no-new-privileges",
+        "--pids-limit 512",
+        "--memory 4g",
+        "--cpus 2",
+        "--workdir /eval/run",
+        "-e CLAUDE_CODE_OAUTH_TOKEN fogon-eval:abc --preflight-only",
+    ] {
+        assert!(joined.contains(flag), "{flag} in {joined}");
+    }
+    // One bind mount, to /eval; nothing that widens the container.
+    assert_eq!(
+        args.iter().filter(|a| a.starts_with("type=bind")).count(),
+        1
+    );
+    assert!(joined.contains("--mount type=bind,source=/home/a/run,target=/eval"));
+    for forbidden in [
+        "-v",
+        "--volume",
+        "--privileged",
+        "--network",
+        "--device",
+        "-p",
+        "--publish",
+    ] {
+        assert!(!args.iter().any(|a| a == forbidden), "{forbidden}");
+    }
+    // The token variable is by name only: no `=` after it.
+    assert!(args.iter().any(|a| a == "CLAUDE_CODE_OAUTH_TOKEN"));
+    assert!(!joined.contains("CLAUDE_CODE_OAUTH_TOKEN="));
+    assert!(!run_args(&spec()).iter().any(|a| a.contains("OAUTH")));
+}
+
+#[test]
+fn the_token_is_in_the_clients_environment_only_and_the_rest_is_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let engine = fake_docker(
+        dir.path(),
+        &format!(
+            "echo \"$@\" > {log}; echo \"token=$CLAUDE_CODE_OAUTH_TOKEN other=$SOME_SECRET\" >> {log}; echo preflight: ok",
+            log = log.display()
+        ),
+    );
+    // SAFETY-free: the variable is only read by the child if it were passed.
+    let mut lines = Vec::new();
+    let code = engine
+        .run(
+            &spec().with_token(),
+            Some(&Secret::new("sk-ant-oat01-DUMMY")),
+            &mut |l| lines.push(l.to_owned()),
+        )
+        .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(lines, ["preflight: ok"]);
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("token=sk-ant-oat01-DUMMY other=\n"),
+        "{logged}"
+    );
+    assert!(!logged.lines().next().unwrap().contains("DUMMY"));
+    // Without the flag in the spec, the token is not passed even when given.
+    engine
+        .run(
+            &spec(),
+            Some(&Secret::new("sk-ant-oat01-DUMMY")),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("token= other=")
+    );
+}
+
+#[test]
+fn it_reads_the_engine_status_the_image_listing_and_a_failed_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = fake_docker(
+        dir.path(),
+        r#"case "$1" in
+  version) echo 29.5.2 ;;
+  context) if [ "$2" = show ]; then echo colima; else echo unix:///x/docker.sock; fi ;;
+  image) if [ "$2" = inspect ]; then [ "$5" = "fogon-eval:abc" ] || exit 1; else echo fogon-eval:abc; echo fogon-eval:old; fi ;;
+  build) echo "step 1"; echo "no space left" >&2; exit 1 ;;
+esac"#,
+    );
+    match engine.status() {
+        EngineStatus::Running {
+            server_version,
+            context,
+            endpoint,
+        } => {
+            assert_eq!(
+                (server_version.as_str(), context.as_str()),
+                ("29.5.2", "colima")
+            );
+            assert!(endpoint.starts_with("unix://") || std::env::var("DOCKER_HOST").is_ok());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(engine.image_present("fogon-eval:abc").unwrap());
+    assert!(!engine.image_present("fogon-eval:zzz").unwrap());
+    assert_eq!(
+        engine.images("fogon-eval").unwrap(),
+        ["fogon-eval:abc", "fogon-eval:old"]
+    );
+    let mut shown = Vec::new();
+    let error = engine
+        .build(
+            "fogon-eval:abc",
+            "evals/harness/Dockerfile",
+            ".",
+            &mut |l| shown.push(l.to_owned()),
+        )
+        .unwrap_err();
+    assert_eq!(shown, ["step 1", "no space left"]);
+    assert!(error.0.contains("exited 1") && error.0.contains("no space left"));
+}
+
+#[test]
+fn a_missing_client_and_a_stopped_engine_are_told_apart() {
+    let nowhere = DockerEngine::new("/nonexistent/docker");
+    assert_eq!(nowhere.status(), EngineStatus::NotFound);
+    let dir = tempfile::tempdir().unwrap();
+    let stopped = fake_docker(
+        dir.path(),
+        "echo 'Cannot connect to the Docker daemon' >&2; exit 1",
+    );
+    assert_eq!(stopped.status(), EngineStatus::NotRunning);
+}

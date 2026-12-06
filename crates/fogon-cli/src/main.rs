@@ -6,6 +6,7 @@ mod config;
 mod doctor;
 mod doctor_host;
 mod eval;
+mod eval_setup;
 mod guard;
 mod init;
 mod init_project;
@@ -332,7 +333,7 @@ fn main() -> ExitCode {
             let setup = setup(&config, cli.state, &*keychain);
             return doctor::run(&mut out, &mut err, setup, host);
         }
-        Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
+        Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
             let paths = (cli.config, cli.state);

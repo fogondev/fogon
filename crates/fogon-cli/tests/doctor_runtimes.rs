@@ -61,6 +61,7 @@ impl World {
 
     fn fogon(&self, args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+            .env("FOGON_DOCKER", "/nonexistent/docker")
             .current_dir(self.dir.path())
             .args(args)
             .args([
@@ -128,7 +129,7 @@ fn a_runtime_the_state_maps_to_its_online_daemon_passes() {
         runtime_lines(&run),
         ["ok   runtime local (claude-code): \"Claude (m1)\", online, daemon 00000000-…"]
     );
-    assert_eq!(run.stdout.lines().last(), Some(SKIPPED));
+    assert_eq!(run.stdout.lines().rev().nth(3), Some(SKIPPED));
 }
 
 #[test]
@@ -209,7 +210,7 @@ fn every_failing_resolution_fails_the_run_and_the_other_lines_still_print() {
             run.stdout
         );
         assert!(run.stdout.contains("ok   orchestrator connection"));
-        assert_eq!(run.stdout.lines().last(), Some(SKIPPED));
+        assert_eq!(run.stdout.lines().rev().nth(3), Some(SKIPPED));
     }
 }
 
@@ -237,6 +238,7 @@ fn an_invalid_state_file_fails_but_the_runtimes_are_still_checked() {
 fn when_the_connection_fails_no_runtime_line_is_printed_and_none_is_requested() {
     let world = World::new();
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .env("FOGON_DOCKER", "/nonexistent/docker")
         .current_dir(world.dir.path())
         .args([
             "doctor",
@@ -255,5 +257,5 @@ fn when_the_connection_fails_no_runtime_line_is_printed_and_none_is_requested() 
     assert!(stdout.contains("FAIL orchestrator connection"), "{stdout}");
     assert!(!stdout.contains("runtime local"), "{stdout}");
     assert!(!world.requests().iter().any(|r| r.contains("/api/runtimes")));
-    assert_eq!(stdout.lines().last(), Some(SKIPPED));
+    assert_eq!(stdout.lines().rev().nth(3), Some(SKIPPED));
 }

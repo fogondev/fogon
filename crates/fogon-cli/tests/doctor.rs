@@ -56,6 +56,8 @@ fn fogon_in(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     command
         .current_dir(cwd)
         .args(args)
+        // No real Docker: the eval lines of the doctor must not depend on this machine.
+        .env("FOGON_DOCKER", "/nonexistent/docker")
         .env_remove("MULTICA_URL")
         .env_remove("MULTICA_API_TOKEN")
         .env_remove("MULTICA_WORKSPACE");
@@ -116,15 +118,61 @@ fn a_healthy_multica_prints_the_destination_then_its_version() {
     let workspace = Workspace::with_file(FILE);
     let run = doctor(&workspace, multica.url());
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
-    assert_eq!(
-        run.stdout,
-        format!(
-            "orchestrator: {} (from {})\ncredentials: token from environment variable MULTICA_API_TOKEN\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
-            host_port(multica.url()),
-            workspace.file().display()
-        )
+    let report = format!(
+        "orchestrator: {} (from {})\ncredentials: token from environment variable MULTICA_API_TOKEN\nok   orchestrator connection: version 0.11.1\n{SKIPPED}\n",
+        host_port(multica.url()),
+        workspace.file().display()
     );
+    let eval = run.stdout.strip_prefix(&report).expect("the report first");
+    // The three eval lines (FOGO-59 E14) follow, as warnings: with no `docker`, the exit code is 0.
+    let lines: Vec<&str> = eval.lines().collect();
+    assert_eq!(lines.len(), 3, "{eval}");
+    assert!(lines[0].starts_with("eval engine: not found (install Docker"));
+    assert_eq!(
+        lines[1],
+        "eval image: not checked (not in a Fogón source tree)"
+    );
+    assert!(lines[2].starts_with("eval token: "));
     assert_eq!(run.stderr, "");
+}
+
+/// A `docker` client that answers like a running engine, for the doctor's eval lines.
+#[cfg(unix)]
+fn running_docker(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("docker");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\ncase \"$1\" in version) echo 29.5.2;; context) [ \"$2\" = show ] && echo colima || echo unix:///x.sock;; *) exit 1;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn the_eval_lines_follow_a_running_engine_and_never_change_the_exit_code() {
+    let multica = healthy_multica(None);
+    let workspace = Workspace::with_file(FILE);
+    let bin = tempfile::tempdir().unwrap();
+    let docker = running_docker(bin.path());
+    let file = workspace.file();
+    let mut env = credentials(multica.url()).to_vec();
+    env.push(("FOGON_DOCKER", docker.to_str().unwrap()));
+    let run = fogon_in(
+        workspace.path(),
+        &["doctor", "--config", file.to_str().unwrap()],
+        &env,
+    );
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("eval engine: Docker 29.5.2 (context colima)\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("eval image: not checked"));
 }
 
 #[test]

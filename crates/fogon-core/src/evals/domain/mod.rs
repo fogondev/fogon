@@ -4,11 +4,17 @@ mod case;
 mod compare;
 #[cfg(test)]
 mod compare_tests;
+mod container;
+#[cfg(test)]
+mod container_tests;
 mod glob;
 mod grade;
 #[cfg(test)]
 mod grade_tests;
 mod header;
+mod preflight;
+#[cfg(test)]
+mod preflight_tests;
 mod record;
 mod redact;
 mod rubric;
@@ -31,9 +37,18 @@ pub use case::{
     BranchSpec, Budget, Case, CommentSpec, CommentsExpect, Expectation, FilesExpect, IssueSpec,
     Limits, PrExpect,
 };
+pub use container::{
+    CPUS, ContainerSpec, EVAL_IMAGE, EVAL_MOUNT, HostContext, MEMORY, PIDS_LIMIT, SpecError, TMPFS,
+    TOKEN_ENV, TOKEN_PREFIX, TokenProblem, image_tag, is_local_endpoint, parse_token,
+    refuse_agent_context,
+};
 pub use glob::Glob;
 pub use grade::{CaseGrade, CostGrade, Failure, GradeError, Tokens, grade};
 pub use header::MessageHeader;
+pub use preflight::{
+    Finding, MountFact, PreflightHost, ProcessFacts, parse_mountinfo, parse_process_status,
+    preflight,
+};
 pub use record::{
     BranchEffect, CommentEffect, Effects, Inputs, PrEffect, RunRecord, StatusMove, Turn, UsageEntry,
 };

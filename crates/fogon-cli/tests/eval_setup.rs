@@ -1,0 +1,205 @@
+//! `fogon eval setup` and `fogon eval container-turn` as a user runs them (FOGO-59 E2, AC 59, 62).
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A `docker` that records every call, so a test can prove none was made.
+fn recording_docker(dir: &Path) -> PathBuf {
+    let path = dir.join("docker");
+    let log = dir.join("calls");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The binary with every agent marker removed, then `env` set.
+fn fogon_command(env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "FOGON_AGENT_CLI_STATE",
+    ] {
+        command.env_remove(name);
+    }
+    for (name, _) in std::env::vars().filter(|(n, _)| n.starts_with("MULTICA_")) {
+        command.env_remove(name);
+    }
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command
+}
+
+fn run(args: &[&str], env: &[(&str, &str)], docker: &Path) -> Output {
+    fogon_command(env)
+        .args(args)
+        .env("FOGON_DOCKER", docker)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn each_agent_marker_refuses_setup_before_any_engine_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let docker = recording_docker(dir.path());
+    for marker in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "MULTICA_CLI_PATH",
+        "MULTICA_TOKEN",
+        "FOGON_AGENT_CLI_STATE",
+    ] {
+        let output = run(&["eval", "setup"], &[(marker, "1")], &docker);
+        assert_eq!(output.status.code(), Some(2), "{marker}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("real runs cannot start inside an agent session"),
+            "{stderr}"
+        );
+        assert!(
+            !dir.path().join("calls").exists(),
+            "{marker}: the engine was called"
+        );
+    }
+}
+
+#[test]
+fn setup_outside_the_repository_root_says_where_to_run_it() {
+    // The brigade's own account is refused before the tree is read (N11): nothing to see here.
+    let me = Command::new("id").arg("-un").output().unwrap();
+    if me.stdout.trim_ascii() == b"fogon" {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let docker = recording_docker(dir.path());
+    let output = fogon_command(&[("FOGON_DOCKER", docker.to_str().unwrap())])
+        .args(["eval", "setup"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("root of the Fogón repository"));
+}
+
+#[test]
+fn container_turn_refuses_to_run_outside_a_container() {
+    if Path::new("/.dockerenv").exists() {
+        return; // this test is about a host
+    }
+    let output = fogon_command(&[])
+        .args(["eval", "container-turn", "--preflight-only"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("only runs inside the eval container")
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+#[test]
+fn container_turn_is_hidden_from_the_help() {
+    let output = fogon_command(&[])
+        .args(["eval", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("setup"));
+    assert!(!help.contains("container-turn"));
+}
+
+/// Opt-in (`FOGON_TEST_DOCKER=1` and a built image in `FOGON_TEST_IMAGE`): the image's own
+/// preflight under the flags of E12, without a token. It never calls the Anthropic API.
+#[test]
+fn the_built_image_passes_its_preflight_and_refuses_what_it_must() {
+    let (Ok("1"), Ok(image), Ok(home)) = (
+        std::env::var("FOGON_TEST_DOCKER").as_deref(),
+        std::env::var("FOGON_TEST_IMAGE"),
+        std::env::var("HOME"),
+    ) else {
+        return;
+    };
+    // Under the home directory: Colima shares it with its VM, the system temp directory it does not.
+    let root = tempfile::tempdir_in(&home).unwrap();
+    std::fs::create_dir_all(root.path().join("run")).unwrap();
+    std::fs::create_dir_all(root.path().join("home")).unwrap();
+    let id = |flag| {
+        let output = Command::new("id").arg(flag).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let user = format!("{}:{}", id("-u"), id("-g"));
+    let docker = |extra: &[String]| {
+        let mut args: Vec<String> = [
+            "run",
+            "--rm",
+            "--init",
+            "--user",
+            &user,
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=512m",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "-e",
+            "HOME=/eval/home",
+            "--workdir",
+            "/eval/run",
+            "--mount",
+        ]
+        .map(String::from)
+        .into();
+        args.push(format!(
+            "type=bind,source={},target=/eval",
+            root.path().display()
+        ));
+        args.extend(extra.iter().cloned());
+        args.extend([image.clone(), "--preflight-only".to_owned()]);
+        Command::new("docker").args(args).output().unwrap()
+    };
+    let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+
+    let ok = docker(&[]);
+    assert_eq!(stdout(&ok).trim(), "preflight: ok", "{ok:?}");
+    assert_eq!(ok.status.code(), Some(0));
+
+    // A host key mounted in: refused, naming the finding.
+    let ssh = tempfile::tempdir_in(&home).unwrap();
+    std::fs::write(
+        ssh.path().join("id_ed25519"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    let mount = format!(
+        "type=bind,source={},target=/eval/home/.ssh,readonly",
+        ssh.path().display()
+    );
+    let refused = docker(&["--mount".into(), mount]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(stdout(&refused).starts_with("preflight: refused: "));
+
+    // A forbidden variable: refused, naming it and never its value.
+    let refused = docker(&["-e".into(), "GH_TOKEN=hunter2".into()]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(stdout(&refused).contains("GH_TOKEN"));
+    assert!(!stdout(&refused).contains("hunter2"));
+
+    // The host's Docker socket: refused.
+    let socket = "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock";
+    let refused = docker(&["--mount".into(), socket.into()]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(stdout(&refused).starts_with("preflight: refused: "));
+
+    // Running as root, whatever was dropped: refused.
+    let refused = docker(&["--user".into(), "0:0".into()]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(stdout(&refused).contains("running as root"));
+}

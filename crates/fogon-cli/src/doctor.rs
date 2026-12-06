@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fogon_core::factory::application::{
-    CheckStatus, DoctorReport, DoctorState, HostTarget, OrchestratorAccess, StateStore, run_doctor,
-    sync_scope,
+    CheckStatus, CredentialStore, DoctorReport, DoctorState, HostTarget, OrchestratorAccess,
+    StateStore, run_doctor, sync_scope,
 };
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
 
@@ -64,7 +64,7 @@ pub(crate) fn run(
     let connection = match attempt {
         config::Attempt::Failed => return ExitCode::FAILURE,
         config::Attempt::Skip(reason) => {
-            return skipped(out, err, &factory, host.as_ref(), &reason);
+            return skipped((out, store), err, &factory, host.as_ref(), &reason);
         }
         config::Attempt::Connected(connection) => connection,
     };
@@ -103,7 +103,7 @@ pub(crate) fn run(
         )
         .await
     });
-    print_report(out, &report);
+    print_report(out, &report, store);
     exit_code(&report)
 }
 
@@ -118,7 +118,7 @@ fn host_target(host: Option<&doctor_host::Host>) -> Option<HostTarget<'_>> {
 /// The report of a run whose orchestrator check is skipped: no request, no state, no
 /// `orchestrator:` line; only the host checks run.
 fn skipped(
-    out: &mut dyn Write,
+    (out, store): (&mut dyn Write, &dyn CredentialStore),
     err: &mut dyn Write,
     factory: &fogon_core::factory::domain::Factory,
     host: Option<&doctor_host::Host>,
@@ -138,7 +138,7 @@ fn skipped(
         &DoctorState::Missing,
         host_target(host).as_ref(),
     ));
-    print_report(out, &report);
+    print_report(out, &report, store);
     exit_code(&report)
 }
 
@@ -174,7 +174,7 @@ async fn read_state(arg: Option<PathBuf>, destination: &str, workspace: &str) ->
     }
 }
 
-fn print_report(out: &mut dyn Write, report: &DoctorReport) {
+fn print_report(out: &mut dyn Write, report: &DoctorReport, store: &dyn CredentialStore) {
     for check in &report.checks {
         let line = match &check.status {
             CheckStatus::Passed(detail) => format!("ok   {}: {detail}", check.name),
@@ -185,5 +185,9 @@ fn print_report(out: &mut dyn Write, report: &DoctorReport) {
     }
     for note in &report.notes {
         say(out, note);
+    }
+    // Warnings only: evals are optional, so these lines never change the exit status.
+    for line in crate::eval_setup::doctor_lines(store) {
+        say(out, &line);
     }
 }
