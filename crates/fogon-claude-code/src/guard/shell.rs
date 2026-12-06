@@ -125,6 +125,14 @@ fn dollar(bytes: &[u8], i: usize, in_double: bool) -> Result<usize, Blocked> {
         Some(b'{') => return expansion(bytes, i + 2),
         // `$'..'` and `$".."` (bash drops the `$` and the quotes; the words would hide it).
         Some(b'\'' | b'"') if !in_double => return Err(unparsable()),
+        // zsh reads non-ASCII letters as name characters (`$é`, `MULTIBYTE` on): FOGO-30.
+        Some(b) if b >= 0x80 => {
+            let mut j = i + 1;
+            while at(j).is_some_and(|b| b >= 0x80 || b.is_ascii_alphanumeric() || b == b'_') {
+                j += 1;
+            }
+            return Ok(j);
+        }
         _ => {}
     }
     let mut j = i + 1;
@@ -160,16 +168,35 @@ fn dollar(bytes: &[u8], i: usize, in_double: bool) -> Result<usize, Blocked> {
     }
 }
 
+/// Like [`dollar`], and records the expansion it read (`base` is where `bytes` starts in the text).
+fn parameter(
+    bytes: &[u8],
+    i: usize,
+    in_double: bool,
+    base: usize,
+    params: &mut Vec<Range<usize>>,
+) -> Result<usize, Blocked> {
+    let end = dollar(bytes, i, in_double)?;
+    if end > i + 1 {
+        params.push(base + i..base + end);
+    }
+    Ok(end)
+}
+
 /// Reads a double-quoted string whose content starts at `from`; returns the index after the
 /// closing quote (the end of the text when it is unterminated).
-fn double_quoted(bytes: &[u8], from: usize) -> Result<usize, Blocked> {
+fn double_quoted(
+    bytes: &[u8],
+    from: usize,
+    params: &mut Vec<Range<usize>>,
+) -> Result<usize, Blocked> {
     let mut i = from;
     while i < bytes.len() {
         match bytes[i] {
             b'"' => return Ok(i + 1),
             b'\\' if bytes.get(i + 1) == Some(&b'\n') => return Err(unparsable()),
             b'\\' => i += 2,
-            b'$' => i = dollar(bytes, i, true)?,
+            b'$' => i = parameter(bytes, i, true, 0, params)?,
             _ => i += 1,
         }
     }
@@ -209,6 +236,7 @@ pub(super) fn scan(text: &str) -> Result<Scan, Blocked> {
         mask: bytes.to_vec(),
         found: Scan::default(),
         pending: None,
+        params: Vec::new(),
     };
     // Whether the current segment (or an earlier one of its pipeline) has a here-document or
     // a here-string.
@@ -281,6 +309,7 @@ pub(super) fn scan(text: &str) -> Result<Scan, Blocked> {
         range: start.min(text.len())..text.len(),
         heredoc: fed,
     });
+    state.found.expansions = expansions(&state.mask, &state.params);
     state.found.masked = String::from_utf8(state.mask).map_err(|_| unparsable())?;
     Ok(state.found)
 }
@@ -295,6 +324,8 @@ struct State<'a> {
     mask: Vec<u8>,
     found: Scan,
     pending: Option<Delimiter>,
+    /// The parameter expansions read so far.
+    params: Vec<Range<usize>>,
 }
 
 impl State<'_> {
@@ -313,8 +344,8 @@ impl State<'_> {
                 .iter()
                 .position(|&b| b == b'\'')
                 .map_or(bytes.len(), |len| i + len + 2),
-            b'"' => double_quoted(bytes, i + 1)?,
-            b'$' => return dollar(bytes, i, false).map(Some),
+            b'"' => double_quoted(bytes, i + 1, &mut self.params)?,
+            b'$' => return parameter(bytes, i, false, 0, &mut self.params).map(Some),
             b'{' => {
                 return plain_at_brace(bytes, i)
                     .map(Some)
@@ -352,7 +383,7 @@ impl State<'_> {
         if delimiter.quoted {
             self.found.literal_bodies.push(body.text.clone());
         } else {
-            check_body(&bytes[body.text.clone()])?;
+            check_body(&bytes[body.text.clone()], body.text.start, &mut self.params)?;
         }
         hide(&mut self.mask, body.text.start, body.end);
         Ok(body.resume)
@@ -377,6 +408,126 @@ pub(super) struct Scan {
     pub(super) literal_bodies: Vec<Range<usize>>,
     /// The operator and delimiter word of each here-document.
     pub(super) heredoc_ops: Vec<Range<usize>>,
+    /// Every expansion zsh would perform on the command, in text order (FOGO-30).
+    pub(super) expansions: Vec<Expansion>,
+}
+
+/// What kind of expansion zsh performs on a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpansionKind {
+    /// `$x`, `${...}`, `$@`, `$é`, ...
+    Parameter,
+    /// `*`, `?`, `[...]` or `<N-M>` in an unquoted word.
+    Glob,
+    /// A `~` at the start of a word, or after `=` or `:` in a leading assignment word.
+    Tilde,
+    /// `=word`, which zsh may replace with a path.
+    Equals,
+}
+
+/// An expansion the guard has to resolve or refuse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Expansion {
+    pub(super) kind: ExpansionKind,
+    /// The expansion itself for a parameter; the whole word for the other kinds.
+    pub(super) range: Range<usize>,
+    /// Where the expansion starts: the first glob character, the `~` or the `=`.
+    pub(super) at: usize,
+}
+
+fn is_separator(b: u8) -> bool {
+    matches!(b, b';' | b'|' | b'&' | b'\n')
+}
+
+fn is_word_end(b: u8) -> bool {
+    matches!(b, b' ' | b'\t') || is_separator(b)
+}
+
+/// Whether `word` has `<` digits? `-` digits? `>` at `open` (zsh's numeric glob).
+fn numeric_glob(word: &[u8], open: usize) -> bool {
+    let digits = |mut j: usize| {
+        while word.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        j
+    };
+    let j = digits(open + 1);
+    word.get(j) == Some(&b'-') && word.get(digits(j + 1)) == Some(&b'>')
+}
+
+/// The glob, tilde and equals expansions of the words of a masked command, plus its parameter
+/// expansions. Quoted, escaped and here-document bytes are `_` in the mask, so what remains
+/// unquoted is what zsh expands.
+fn expansions(mask: &[u8], params: &[Range<usize>]) -> Vec<Expansion> {
+    let mut plain = mask.to_vec();
+    let mut found = Vec::new();
+    for range in params {
+        hide(&mut plain, range.start, range.end);
+        found.push(Expansion {
+            kind: ExpansionKind::Parameter,
+            range: range.clone(),
+            at: range.start,
+        });
+    }
+    // `leading`: no command word seen yet in this segment, so `NAME=value` is an assignment.
+    let (mut i, mut leading) = (0, true);
+    while i < plain.len() {
+        if is_word_end(plain[i]) {
+            leading |= is_separator(plain[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < plain.len() && !is_word_end(plain[i]) {
+            i += 1;
+        }
+        let word = &plain[start..i];
+        let name = word
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+            .count();
+        let assignment =
+            leading && name > 0 && !word[0].is_ascii_digit() && word.get(name) == Some(&b'=');
+        let mut push = |kind, at: usize| {
+            found.push(Expansion {
+                kind,
+                range: start..i,
+                at: start + at,
+            });
+        };
+        if assignment {
+            // zsh expands `~` after the `=` and after each `:`, and `=word` after each `:`; it
+            // does not glob a value.
+            for k in name + 1..word.len() {
+                let after_colon = k > name + 1 && word[k - 1] == b':';
+                if (k == name + 1 || after_colon) && word[k] == b'~' {
+                    push(ExpansionKind::Tilde, k);
+                }
+                if after_colon && word[k] == b'=' {
+                    push(ExpansionKind::Equals, k);
+                }
+            }
+            continue;
+        }
+        leading = false;
+        if word[0] == b'~' {
+            push(ExpansionKind::Tilde, 0);
+        }
+        if word[0] == b'=' && word.len() > 1 {
+            push(ExpansionKind::Equals, 0);
+        }
+        let glob = (0..word.len()).find(|&k| match word[k] {
+            b'*' | b'?' => true,
+            b'[' => word[k + 1..].contains(&b']'),
+            b'<' => numeric_glob(word, k),
+            _ => false,
+        });
+        if let Some(k) = glob {
+            push(ExpansionKind::Glob, k);
+        }
+    }
+    found.sort_by_key(|e| (e.at, e.range.start));
+    found
 }
 
 fn hide(mask: &mut [u8], from: usize, to: usize) {
@@ -462,13 +613,13 @@ fn find_body(bytes: &[u8], from: usize, delimiter: &Delimiter) -> Result<Body, B
 }
 
 /// The body of a here-document with an unquoted delimiter expands `$` and `\` and nothing else.
-fn check_body(body: &[u8]) -> Result<(), Blocked> {
+fn check_body(body: &[u8], base: usize, params: &mut Vec<Range<usize>>) -> Result<(), Blocked> {
     let mut i = 0;
     while i < body.len() {
         match body[i] {
             b'\\' if body.get(i + 1) == Some(&b'\n') => return Err(unparsable()),
             b'\\' => i += 2,
-            b'$' => i = dollar(body, i, true)?,
+            b'$' => i = parameter(body, i, true, base, params)?,
             _ => i += 1,
         }
     }
@@ -534,6 +685,64 @@ pub(super) fn shlex_split(text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recorded expansions as `(kind, text of the range, text from the expansion's start)`.
+    fn recorded(text: &str) -> Vec<(ExpansionKind, String)> {
+        scan(text)
+            .unwrap()
+            .expansions
+            .iter()
+            .map(|e| (e.kind, text[e.range.clone()].to_owned()))
+            .collect()
+    }
+
+    use ExpansionKind::{Equals, Glob, Parameter, Tilde};
+
+    #[test]
+    fn parameters_are_recorded_where_the_shell_expands_them() {
+        let got = recorded("echo $x \"$y\" '$z' \\$w $é $@ \"a$\"");
+        let want: Vec<_> = ["$x", "$y", "$é", "$@"]
+            .iter()
+            .map(|s| (Parameter, (*s).to_owned()))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn globs_are_recorded_only_outside_quotes_and_with_a_closing_bracket() {
+        assert_eq!(
+            recorded("ls *.rs './*' \\* a[b]c"),
+            [(Glob, "*.rs".to_owned()), (Glob, "a[b]c".to_owned())]
+        );
+        assert_eq!(recorded("[ -f x ]").len(), 0);
+        assert_eq!(recorded("ls a<1-3>"), [(Glob, "a<1-3>".to_owned())]);
+        assert!(recorded("echo $?").iter().all(|(k, _)| *k == Parameter));
+    }
+
+    #[test]
+    fn tildes_and_equals_are_recorded_at_the_start_of_a_word() {
+        assert_eq!(
+            recorded("cat ~/x ~+"),
+            [(Tilde, "~/x".to_owned()), (Tilde, "~+".to_owned())]
+        );
+        assert_eq!(recorded("test a = b =c"), [(Equals, "=c".to_owned())]);
+        assert_eq!(
+            recorded("TZ=a:~b:=c ls"),
+            [
+                (Tilde, "TZ=a:~b:=c".to_owned()),
+                (Equals, "TZ=a:~b:=c".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn here_document_bodies_record_only_when_unquoted() {
+        assert_eq!(
+            recorded("cat <<EOF\n$x * ~\nEOF"),
+            [(Parameter, "$x".to_owned())]
+        );
+        assert_eq!(recorded("cat <<'EOF'\n$x * ~\nEOF").len(), 0);
+    }
 
     #[test]
     fn words_follow_posix_quoting() {

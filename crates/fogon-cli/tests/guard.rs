@@ -78,6 +78,23 @@ fn a_blocked_call_exits_two_with_one_line_on_stderr() {
     );
 }
 
+/// FOGO-30: a glob in a command word can hide a forbidden word, so it is refused.
+#[test]
+fn a_glob_without_a_path_start_exits_two() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("auth"), "x").unwrap();
+    let run = guard(
+        &["--policy", &policy(&dir)],
+        &event(&dir, "git pu?h origin x"),
+    );
+    assert_eq!(run.code, Some(2));
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr,
+        "fogon policy (developer): glob needs a ./ or / prefix, or quotes: pu?h\n"
+    );
+}
+
 #[test]
 fn anything_unreadable_or_malformed_blocks() {
     let dir = tempfile::tempdir().unwrap();
