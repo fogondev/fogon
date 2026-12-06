@@ -5,7 +5,7 @@ use super::*;
 use crate::qa::domain::{Emulators, MulticaEmulator, Scenario, Step};
 
 #[derive(Default)]
-struct Fs {
+pub(super) struct Fs {
     entries: BTreeMap<PathBuf, (PathKind, Option<PathBuf>, String)>,
 }
 
@@ -98,7 +98,7 @@ impl ScenarioParser for Parser {
     }
 }
 
-fn fs() -> Fs {
+pub(super) fn fs() -> Fs {
     let mut fs = Fs::default();
     for d in ["/run", "/run/head", "/run/base"] {
         fs.dir(d);

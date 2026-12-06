@@ -1,0 +1,340 @@
+//! Contract tests of the runner adapters with real processes, files and git.
+
+use std::ffi::OsString;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use fogon_core::qa::application::{Builder, EvidenceStore, ProcessRunner, StepSpec, Workspace};
+use fogon_core::qa::domain::{EVIDENCE_CAP, ExitKind};
+use fogon_qa_runner::{CargoBuilder, StdEvidenceStore, StdProcessRunner, StdWorkspace};
+
+fn tmp() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"))
+}
+
+fn step(program: &str, args: &[&str], seconds: u64) -> StepSpec {
+    StepSpec {
+        program: PathBuf::from(program),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        cwd: std::env::temp_dir(),
+        env: vec![("ONLY".to_owned(), "this".to_owned())],
+        timeout: Duration::from_secs(seconds),
+    }
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", pid])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[test]
+fn a_step_sees_only_the_environment_it_is_given() {
+    let outcome = StdProcessRunner.run(&step("/usr/bin/env", &[], 10));
+    assert_eq!(outcome.exit, ExitKind::Code(0));
+    assert_eq!(outcome.stdout.trim(), "ONLY=this");
+}
+
+#[test]
+fn exit_codes_and_signals_are_reported() {
+    let sh = |script: &str| StdProcessRunner.run(&step("/bin/sh", &["-c", script], 10));
+    assert_eq!(sh("echo out; echo err >&2; exit 4").exit, ExitKind::Code(4));
+    let both = sh("echo out; echo err >&2");
+    assert_eq!(
+        (both.stdout.as_str(), both.stderr.as_str()),
+        ("out\n", "err\n")
+    );
+    assert_eq!(sh("kill -9 $$").exit, ExitKind::Signal(9));
+}
+
+#[test]
+fn a_step_blocked_on_stdin_times_out_and_leaves_no_grandchild() {
+    let started = Instant::now();
+    let outcome = StdProcessRunner.run(&step("/bin/sh", &["-c", "sleep 300 & echo $!; cat"], 1));
+    assert_eq!(outcome.exit, ExitKind::Timeout);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    let grandchild = outcome.stdout.trim().to_owned();
+    assert_ne!(grandchild, "");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !alive(&grandchild),
+        "grandchild {grandchild} is still running"
+    );
+}
+
+#[test]
+fn a_step_that_ignores_sigterm_is_killed() {
+    let outcome = StdProcessRunner.run(&step(
+        "/bin/sh",
+        &["-c", "trap '' TERM; while :; do sleep 1; done"],
+        1,
+    ));
+    assert_eq!(outcome.exit, ExitKind::Timeout);
+}
+
+#[test]
+fn output_is_kept_up_to_the_cap_and_one_byte() {
+    let outcome = StdProcessRunner.run(&step("/usr/bin/head", &["-c", "600000", "/dev/zero"], 10));
+    assert_eq!(outcome.stdout.len(), EVIDENCE_CAP + 1);
+}
+
+fn emulator_script(dir: &Path, first_line: &str) -> PathBuf {
+    let script = dir.join("emu.sh");
+    let pidfile = dir.join("emu.pid");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > {}\necho '{first_line}'\nexec sleep 300\n",
+            pidfile.display()
+        ),
+    )
+    .unwrap_or_default();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+    script
+}
+
+#[test]
+fn the_emulator_must_listen_on_loopback_and_is_stopped_on_drop() {
+    let dir = tmp();
+    let seed = dir.path().join("seed.json");
+    std::fs::write(&seed, "{\"token\": \"tok\"}").unwrap_or_default();
+    let script = emulator_script(dir.path(), "listening on http://127.0.0.1:4242");
+    let emulator = StdProcessRunner
+        .start_multica(&script, &seed)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        (emulator.url(), emulator.token()),
+        ("http://127.0.0.1:4242", "tok")
+    );
+    let pid = std::fs::read_to_string(dir.path().join("emu.pid")).unwrap_or_default();
+    assert!(alive(pid.trim()));
+    drop(emulator);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!alive(pid.trim()), "the emulator survived its scenario");
+}
+
+#[test]
+fn an_emulator_on_another_address_stops_the_scenario() {
+    let dir = tmp();
+    let seed = dir.path().join("seed.json");
+    std::fs::write(&seed, "{\"token\": \"tok\"}").unwrap_or_default();
+    let script = emulator_script(dir.path(), "listening on http://0.0.0.0:4242");
+    let refused = StdProcessRunner.start_multica(&script, &seed).err();
+    assert!(refused.unwrap_or_default().contains("loopback"));
+    let pid = std::fs::read_to_string(dir.path().join("emu.pid")).unwrap_or_default();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!alive(pid.trim()), "the refused emulator was left running");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("/usr/bin/git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn git_facts_come_from_the_checkout() {
+    let dir = tmp();
+    let repo = dir.path();
+    git(repo, &["init", "-q"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap_or_default();
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-q", "-m", "one"]);
+    let head = StdWorkspace.head(repo).unwrap_or_default();
+    assert_eq!(head.len(), 40);
+    assert_eq!(StdWorkspace.status(repo).map(|s| s.len()), Ok(0));
+    std::fs::create_dir_all(repo.join(".fogon/tmp/out")).unwrap_or_default();
+    std::fs::write(repo.join(".fogon/tmp/out/x.txt"), "x").unwrap_or_default();
+    std::fs::write(repo.join("a.txt"), "changed").unwrap_or_default();
+    let status = StdWorkspace.status(repo).unwrap_or_default();
+    assert!(
+        status.contains(&"?? .fogon/tmp/out/x.txt".to_owned()),
+        "{status:?}"
+    );
+    assert!(status.contains(&" M a.txt".to_owned()), "{status:?}");
+}
+
+#[test]
+fn the_test_keychain_feature_is_looked_for_in_fogon_cli() {
+    let dir = tmp();
+    let manifest = dir.path().join("crates/fogon-cli/Cargo.toml");
+    std::fs::create_dir_all(manifest.parent().unwrap_or(dir.path())).unwrap_or_default();
+    std::fs::write(&manifest, "[features]\nother = []\n").unwrap_or_default();
+    assert!(!StdWorkspace.has_test_credential_store(dir.path()));
+    std::fs::write(&manifest, "[features]\ntest-credential-store = []\n").unwrap_or_default();
+    assert!(StdWorkspace.has_test_credential_store(dir.path()));
+}
+
+#[test]
+fn out_must_stay_inside_reviews_or_tmp() {
+    let dir = tmp();
+    let repo = dir.path().join("repo");
+    for sub in [".fogon/reviews", ".fogon/tmp"] {
+        std::fs::create_dir_all(repo.join(sub)).unwrap_or_default();
+    }
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap_or_default();
+    symlink(&outside, repo.join(".fogon/tmp/link")).unwrap_or_default();
+    let resolve = |out: PathBuf| StdWorkspace.resolve_out(&repo, &out);
+    assert!(resolve(repo.join(".fogon/reviews/FOGO-1-qa/pass-1")).is_ok());
+    assert!(resolve(repo.join(".fogon/tmp/x")).is_ok());
+    for bad in [
+        outside.join("qa-out"),
+        repo.join("src"),
+        repo.join(".fogon"),
+        repo.join(".fogon/tmp/../../src"),
+        repo.join(".fogon/tmp/link"),
+        repo.join(".fogon/tmp/link/deeper"),
+    ] {
+        assert!(resolve(bad.clone()).is_err(), "{}", bad.display());
+    }
+    assert!(!outside.join("deeper").exists());
+}
+
+#[test]
+fn the_temporary_directory_is_private_and_removed() {
+    let sandbox = StdWorkspace
+        .sandbox()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let root = sandbox.root().to_path_buf();
+    let mode = |p: &Path| std::fs::metadata(p).map(|m| m.permissions().mode() & 0o777);
+    assert_eq!(mode(&root).unwrap_or_default(), 0o700);
+    for dir in ["home", "keychain", "bin"] {
+        assert!(root.join(dir).is_dir());
+    }
+    assert!(root.starts_with(std::fs::canonicalize(std::env::temp_dir()).unwrap_or_default()));
+    drop(sandbox);
+    assert!(!root.exists());
+}
+
+#[test]
+fn copies_never_follow_a_symlink_and_never_overwrite() {
+    let source = tmp();
+    std::fs::write(source.path().join("seed.json"), "{}").unwrap_or_default();
+    symlink("/etc/hosts", source.path().join("hosts")).unwrap_or_default();
+    let sandbox = StdWorkspace
+        .sandbox()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let target = tmp();
+    let copy = |from: &str, to: &str| sandbox.copy_in(source.path(), from, to, Some(0o600));
+    assert!(copy("seed.json", "work/factory.yaml").is_ok());
+    let copied = sandbox.root().join("work/factory.yaml");
+    assert_eq!(
+        std::fs::metadata(&copied).map_or(0, |m| m.permissions().mode() & 0o777),
+        0o600
+    );
+    // Already there: refused, not overwritten.
+    assert!(copy("seed.json", "work/factory.yaml").is_err());
+    // A source that is a symlink.
+    assert!(copy("hosts", "hosts.txt").is_err());
+    // A parent replaced by a symlink after validation, and a destination that is a symlink.
+    symlink(target.path(), sandbox.root().join("swapped")).unwrap_or_default();
+    symlink(
+        target.path().join("victim"),
+        sandbox.root().join("dest-link"),
+    )
+    .unwrap_or_default();
+    assert!(copy("seed.json", "swapped/inside.txt").is_err());
+    assert!(copy("seed.json", "dest-link").is_err());
+    assert!(!target.path().join("inside.txt").exists());
+    assert!(!target.path().join("victim").exists());
+    // A working directory that is a symlink.
+    assert!(sandbox.dir("swapped").is_err());
+    assert!(sandbox.dir("work").is_ok());
+}
+
+#[test]
+fn evidence_is_never_overwritten() {
+    let dir = tmp();
+    let at = dir.path().join("scn/head");
+    assert!(!StdEvidenceStore.exists(&at));
+    assert!(StdEvidenceStore.write(&at, "01-a.txt", "one").is_ok());
+    assert!(StdEvidenceStore.exists(&at));
+    assert!(StdEvidenceStore.write(&at, "01-a.txt", "two").is_err());
+    assert_eq!(
+        std::fs::read_to_string(at.join("01-a.txt")).unwrap_or_default(),
+        "one"
+    );
+}
+
+fn os(text: &str) -> OsString {
+    OsString::from(text)
+}
+
+fn fixture(build_rs: &str) -> tempfile::TempDir {
+    let dir = tmp();
+    let cli = dir.path().join("crates/fogon-cli");
+    std::fs::create_dir_all(cli.join("src")).unwrap_or_default();
+    let write = |path: PathBuf, text: &str| std::fs::write(path, text).unwrap_or_default();
+    write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/fogon-cli\"]\nresolver = \"2\"\n",
+    );
+    write(
+        dir.path().join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"fogon-cli\"\nversion = \"0.0.0\"\n",
+    );
+    write(
+        cli.join("Cargo.toml"),
+        "[package]\nname = \"fogon-cli\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[features]\ntest-credential-store = []\n\n[[bin]]\nname = \"probe\"\npath = \"src/main.rs\"\n",
+    );
+    write(cli.join("src/main.rs"), "fn main() {}\n");
+    write(cli.join("build.rs"), build_rs);
+    dir
+}
+
+fn caller_env() -> Vec<(OsString, OsString)> {
+    let mut env = Vec::new();
+    for key in [
+        "PATH",
+        "HOME",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            env.push((os(key), value));
+        }
+    }
+    env.push((os("CARGO_REGISTRY_TOKEN"), os("secret-1")));
+    env.push((os("CARGO_REGISTRIES_X_TOKEN"), os("secret-2")));
+    env
+}
+
+#[test]
+fn the_build_sees_no_registry_token_and_a_temporary_home() {
+    let dir = fixture(
+        "fn main() {\n    let vars: Vec<String> = std::env::vars().map(|(k, v)| format!(\"{k}={v}\")).collect();\n    std::fs::write(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../env.txt\"), vars.join(\"\\n\")).unwrap();\n}\n",
+    );
+    let built = CargoBuilder::with_env(caller_env())
+        .build(dir.path())
+        .unwrap_or_else(|e| unreachable!("{}", e.0));
+    assert!(built.get("probe").is_some_and(Path::is_file));
+    let seen = std::fs::read_to_string(dir.path().join("env.txt")).unwrap_or_default();
+    assert!(!seen.contains("secret-"), "{seen}");
+    assert!(!seen.contains("_TOKEN"), "{seen}");
+    let real_home = std::env::var("HOME").unwrap_or_default();
+    assert!(
+        !seen.lines().any(|l| l == format!("HOME={real_home}")),
+        "the build saw the real home"
+    );
+}
+
+#[test]
+fn a_failed_build_returns_its_log() {
+    let dir = fixture("fn main() { compile_error!(\"nope\"); }\n");
+    let failure = CargoBuilder::with_env(caller_env()).build(dir.path()).err();
+    assert!(failure.is_some_and(|f| f.0.contains("nope")));
+}
