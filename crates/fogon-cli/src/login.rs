@@ -43,7 +43,7 @@ impl Prompter for Terminal {
 
 /// One line of the process's standard input, with its line end. The lock lives only inside this
 /// call, so nothing else that reads stdin can ever wait on a lock held here.
-fn stdin_line() -> std::io::Result<String> {
+pub(crate) fn stdin_line() -> std::io::Result<String> {
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     Ok(line)
@@ -83,7 +83,7 @@ fn trim_line(line: &str) -> String {
     line.trim_end_matches(['\n', '\r']).to_owned()
 }
 
-fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
+pub(crate) fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
     say(err, &format!("error: {message}"));
     ExitCode::from(USAGE)
 }
@@ -102,14 +102,14 @@ pub(crate) fn run_login(
 ) -> ExitCode {
     let ask = !args.no_input && std::io::stdin().is_terminal();
     let mut terminal = Terminal;
-    let session = Session {
+    let mut session = Session {
         config,
         env: &crate::ProcessEnvironment,
         store,
         stdin: &mut stdin_line,
         prompter: ask.then_some(&mut terminal as &mut dyn Prompter),
     };
-    login(out, err, session, args)
+    login(out, err, &mut session, args)
 }
 
 /// `fogon logout`: no input is read.
@@ -129,50 +129,81 @@ pub(crate) fn run_logout(
     logout(out, err, &session, url)
 }
 
-/// `fogon login`; returns the exit code.
-pub(crate) fn login(
-    out: &mut dyn Write,
+/// Where to log in: the normalized base URL and the workspace, and what the file says about the
+/// token.
+pub(crate) struct Target {
+    pub(crate) base_url: String,
+    pub(crate) workspace: String,
+    pub(crate) file_token: Option<TokenSource>,
+}
+
+/// The URL and workspace from the flags, else the file, else a prompt. On failure the problem is
+/// printed and the exit code returned.
+pub(crate) fn resolve_target(
     err: &mut dyn Write,
-    mut session: Session<'_>,
-    args: LoginArgs,
-) -> ExitCode {
-    let file = from_file(&session);
+    session: &mut Session<'_>,
+    url: Option<String>,
+    workspace: Option<String>,
+) -> Result<Target, ExitCode> {
+    let file = from_file(session);
     let url = match answer(
-        args.url,
+        url,
         file.as_ref().map(|f| f.0.clone()),
         &mut session.prompter,
         "Multica URL: ",
     ) {
         Ok(Some(url)) => url,
         Ok(None) => {
-            return usage(
+            return Err(usage(
                 err,
                 "--url is required (or set orchestrator.url in factory.yaml)",
-            );
+            ));
         }
-        Err(()) => return interrupted(err),
+        Err(()) => return Err(interrupted(err)),
     };
     let workspace = match answer(
-        args.workspace,
+        workspace,
         file.as_ref().map(|f| f.1.clone()),
         &mut session.prompter,
         "Multica workspace (slug): ",
     ) {
         Ok(Some(workspace)) => workspace,
         Ok(None) => {
-            return usage(
+            return Err(usage(
                 err,
                 "--workspace is required (or set orchestrator.workspace in factory.yaml)",
-            );
+            ));
         }
-        Err(()) => return interrupted(err),
+        Err(()) => return Err(interrupted(err)),
     };
-    let base_url = match normalize_base_url(&url) {
-        Ok(base_url) => base_url,
-        Err(problem) => return usage(err, &format!("the URL is invalid: {problem}")),
+    match normalize_base_url(&url) {
+        Ok(base_url) => Ok(Target {
+            base_url,
+            workspace,
+            file_token: file.map(|f| f.2),
+        }),
+        Err(problem) => Err(usage(err, &format!("the URL is invalid: {problem}"))),
+    }
+}
+
+/// `fogon login`; returns the exit code.
+pub(crate) fn login(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    session: &mut Session<'_>,
+    args: LoginArgs,
+) -> ExitCode {
+    let target = match resolve_target(err, session, args.url, args.workspace) {
+        Ok(target) => target,
+        Err(code) => return code,
     };
+    let Target {
+        base_url,
+        workspace,
+        file_token,
+    } = target;
     let host = destination_of(&base_url);
-    if let Some((_, _, TokenSource::Environment { variable, .. })) = &file {
+    if let Some(TokenSource::Environment { variable, .. }) = &file_token {
         say(
             out,
             &format!(
@@ -180,7 +211,7 @@ pub(crate) fn login(
             ),
         );
     }
-    let token = match read_token(&mut session, args.token_stdin, &host) {
+    let token = match read_token(session, args.token_stdin, &host) {
         Ok(token) => token,
         Err(code) => {
             return match code {
@@ -263,14 +294,14 @@ fn read_token(
     Ok(Secret::new(line))
 }
 
-fn interrupted(err: &mut dyn Write) -> ExitCode {
+pub(crate) fn interrupted(err: &mut dyn Write) -> ExitCode {
     say(err, "error: interrupted; nothing was stored");
     ExitCode::FAILURE
 }
 
 /// Asks Multica for its version, which proves the token and the workspace. `None` after printing
 /// the problem.
-fn check(err: &mut dyn Write, adapter: &MulticaOrchestrator) -> Option<String> {
+pub(crate) fn check(err: &mut dyn Write, adapter: &MulticaOrchestrator) -> Option<String> {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -311,7 +342,7 @@ fn store(
     ExitCode::SUCCESS
 }
 
-fn store_failed(
+pub(crate) fn store_failed(
     err: &mut dyn Write,
     action: &str,
     name: &str,
@@ -444,7 +475,7 @@ mod tests {
             ],
             asked: Vec::new(),
         };
-        let session = Session {
+        let mut session = Session {
             config: Path::new("no-such-factory.yaml"),
             env: &NoEnvironment,
             store: &store,
@@ -458,7 +489,7 @@ mod tests {
             no_input: false,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = login(&mut out, &mut err, session, args);
+        let code = login(&mut out, &mut err, &mut session, args);
         assert_eq!(code, ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&err));
         let host = multica.url().strip_prefix("http://").unwrap();
         assert_eq!(
@@ -485,7 +516,7 @@ mod tests {
             answers: vec![String::new()],
             asked: Vec::new(),
         };
-        let session = Session {
+        let mut session = Session {
             config: Path::new("no-such-factory.yaml"),
             env: &NoEnvironment,
             store: &store,
@@ -499,7 +530,10 @@ mod tests {
             no_input: false,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(login(&mut out, &mut err, session, args), ExitCode::from(2));
+        assert_eq!(
+            login(&mut out, &mut err, &mut session, args),
+            ExitCode::from(2)
+        );
         assert!(String::from_utf8_lossy(&err).contains("--url"));
     }
 }

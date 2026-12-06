@@ -9,9 +9,11 @@ mod dto;
 mod errors;
 mod evals;
 mod pack;
+mod render;
 
 pub use evals::YamlCaseParser;
 pub use pack::EmbeddedBrigadePack;
+pub use render::render_factory;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -89,10 +91,18 @@ impl FactorySource for YamlFactoryFile {
             column: None,
             message: "the file is not valid UTF-8".to_owned(),
         })?;
-        let dto: dto::FileDto = serde_saphyr::from_str_with_options(text, options())
-            .map_err(|error| errors::map(&self.location(), &error))?;
-        Ok(dto.into_draft())
+        parse_factory(&self.location(), text)
     }
+}
+
+/// Parses the text of a `factory.yaml`; `location` only names it in errors.
+///
+/// # Errors
+/// [`FactorySourceError::Malformed`] when the text is not a valid file of the format.
+pub fn parse_factory(location: &str, text: &str) -> Result<FactoryDraft, FactorySourceError> {
+    let dto: dto::FileDto = serde_saphyr::from_str_with_options(text, options())
+        .map_err(|error| errors::map(location, &error))?;
+    Ok(dto.into_draft())
 }
 
 /// Parser settings, explicit rather than inherited from defaults.

@@ -171,6 +171,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         }),
         memory_repo: Some("https://github.com/fogondev/brigade-memory".into()),
         attribution: None,
+        telemetry: None,
     };
     let factory = load_factory(&Source(draft), &Env).unwrap();
     let template = EmbeddedBrigadePack.workflow_template().unwrap();

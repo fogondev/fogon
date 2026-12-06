@@ -24,6 +24,7 @@ pub(crate) struct FileDto {
     human: Option<HumanDto>,
     memory: Option<MemoryDto>,
     attribution: Option<bool>,
+    telemetry: Option<bool>,
 }
 
 /// A provider: the id alone (billing `api`) or `{ id, billing }`.
@@ -112,6 +113,18 @@ struct HumanDto {
     language: Option<String>,
 }
 
+impl PriceDto {
+    fn into_draft(self, model: String) -> PriceDraft {
+        PriceDraft {
+            model,
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+        }
+    }
+}
+
 impl FileDto {
     pub(crate) fn into_draft(self) -> FactoryDraft {
         FactoryDraft {
@@ -140,13 +153,7 @@ impl FileDto {
             pricing: self
                 .pricing
                 .into_iter()
-                .map(|(model, price)| PriceDraft {
-                    model,
-                    input: price.input,
-                    output: price.output,
-                    cache_read: price.cache_read,
-                    cache_write: price.cache_write,
-                })
+                .map(|(model, price)| price.into_draft(model))
                 .collect(),
             runtimes: self
                 .runtimes
@@ -193,6 +200,7 @@ impl FileDto {
             }),
             memory_repo: self.memory.map(|memory| memory.repo),
             attribution: self.attribution,
+            telemetry: self.telemetry,
         }
     }
 }
