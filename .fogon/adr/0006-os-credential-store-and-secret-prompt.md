@@ -1,6 +1,8 @@
 # ADR 0006: System keychain and no-echo prompt for the orchestrator token
 
-Status: proposed
+Status: accepted (2026-12-06, by the human on FOGO-47: "A + P1, approved (decision 3: the four direct dependencies
+`keyring-core`, `apple-native-keyring-store` (macOS only), `zbus-secret-service-keyring-store` (Linux only) and
+`rpassword`, with no `cargo deny` exception).")
 Date: 2026-12-06
 Issue: FOGO-47
 Deciders: the human (D39). The Architect recommends; the Chief of Staff presents the options.
@@ -186,7 +188,7 @@ without echo if Fogón is killed mid-prompt).
 - **Detecting agent CLIs**: a search of `PATH` and checks that a few files exist (`std::fs`).
 - **Templates of `fogon init project`**: embedded in the binary at build time (`include_str!`).
 
-## Recommendation
+## Recommendation (given before the decision)
 
 **A + P1**: `keyring-core` 1.1.0, `apple-native-keyring-store` 1.0.3 (`keychain`), `zbus-secret-service-keyring-store`
 1.0.1 (`crypto-rust`, Linux only), and `rpassword` 7.5.5.
@@ -198,7 +200,39 @@ echo; anything richer belongs to the desktop app.
 
 ## Decision
 
-Pending: the human chooses.
+**A + P1**, chosen by the human on 2026-12-06 (D39), with these conditions:
+
+1. **Exact versions** in `Cargo.toml` (`=`), declared once in `[workspace.dependencies]` and used with
+   `workspace = true`:
+
+   ```toml
+   # [workspace.dependencies] (root Cargo.toml)
+   # OS keychain for the orchestrator token (ADR 0006); `fogon-keyring` alone. Never the `sample` feature.
+   keyring-core = "=1.1.0"
+   apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
+   zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
+   # No-echo terminal prompt for the token (ADR 0006); `fogon-cli` alone.
+   rpassword = "=7.5.5"
+
+   # crates/fogon-keyring/Cargo.toml
+   [dependencies]
+   keyring-core.workspace = true
+   [target.'cfg(target_os = "macos")'.dependencies]
+   apple-native-keyring-store.workspace = true
+   [target.'cfg(target_os = "linux")'.dependencies]
+   zbus-secret-service-keyring-store.workspace = true
+   ```
+
+2. **Platform crates only behind `cfg(target_os)`** dependencies, as above. On other targets `fogon-keyring` builds
+   and its store reports `Unavailable`.
+3. **The CISO reviews this ADR and the final `cargo tree`** (the trees above; the developer attaches the real
+   `cargo tree -e normal --target aarch64-apple-darwin` and `--target x86_64-unknown-linux-gnu` output of
+   `fogon-keyring` and `fogon-cli` to the first pull request) **before implementation starts**: the design review of
+   FOGO-47 covers this ADR, and the first sub-issue starts only after it passes.
+4. **The environment-variable path keeps working** unchanged (`orchestrator.token: ${VAR}`).
+5. **The token is never written to a file or to logs.**
+
+No `deny.toml` change: every crate passes the current license allow-list.
 
 ## Consequences
 

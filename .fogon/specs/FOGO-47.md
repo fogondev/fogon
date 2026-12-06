@@ -1,8 +1,8 @@
 # FOGO-47: Onboarding: `fogon init`, `fogon login`, token in the system keychain
 
-Status: draft, waiting for the human's choice on ADR 0006 (D39)
+Status: ready for design review
 Issue: FOGO-47 (Phase 2 exit criterion: someone else sets Fogón up from scratch with the documented onboarding)
-Depends on: ADR 0006 (`proposed`: credential store and no-echo prompt), the Multica emulator (D48, FOGO-39),
+Depends on: ADR 0006 (`accepted` 2026-12-06: A + P1, with the human's conditions), the Multica emulator (D48, FOGO-39),
 `fogon doctor` (FOGO-15/17), `factory.yaml` loading (FOGO-17).
 Contract: none new. The commands call only the endpoints `fogon doctor` already uses (`GET /api/config`,
 `GET /api/workspaces` in `.fogon/contracts/multica.yaml`). No HTTP endpoint is added or changed.
@@ -348,8 +348,11 @@ No change to the SQLite state.
   `debug_assertions`** (`#[cfg(all(feature = "test-credential-store", debug_assertions))]`), so a release binary
   never has it even if the feature is turned on. With it, `FOGON_TEST_CREDENTIAL_STORE=<dir>` selects a fake store
   that keeps entries in `<dir>` (dummy test tokens only) and can be told to fail. Without it the variable is ignored.
-  The CISO should confirm this is acceptable; the alternative is in-crate tests only, which would leave the binary
-  path of login untested.
+  The human's condition is that the token is never written to a file: this store only ever holds the dummy values
+  the tests generate, exists only in debug builds with the feature on, and the real token can never reach it (a
+  release build has no code path to it). The CISO decides whether this is acceptable; the alternative is in-crate
+  tests only (login, doctor and init driven through their `run` functions with an in-memory fake), which leaves the
+  binary wiring of the store untested.
 - **Usage data:** nothing is sent; the answer is a boolean in `factory.yaml`.
 - **Agents (D32):** the agent user keeps `${MULTICA_TOKEN}` from the environment; nothing here changes the guard or
   the permissions.
@@ -370,14 +373,20 @@ No change to the SQLite state.
 - **E2E:** criterion 17 is the onboarding path from an empty `HOME` to a passing doctor; its output is the `## Demo`
   of the `init` PR.
 
-## New production dependencies (pending the human, ADR 0006)
+## New production dependencies (approved by the human, ADR 0006)
 
-- `keyring-core` 1.1.0: the store API used by the keychain adapter.
-- `apple-native-keyring-store` 1.0.3 (`keychain`, macOS only): the macOS Keychain.
-- `zbus-secret-service-keyring-store` 1.0.1 (`crypto-rust`, Linux only): the Linux Secret Service, pure Rust.
-- `rpassword` 7.5.5: read the token from the terminal without echo.
+Pinned exactly (`=`) in `[workspace.dependencies]`; the declarations are in the ADR's "Decision".
 
-(Recommended options; the ADR lists the alternatives.)
+- `keyring-core` =1.1.0: the store API used by the keychain adapter (`fogon-keyring` only; never `sample`).
+- `apple-native-keyring-store` =1.0.3 (`keychain`), under `cfg(target_os = "macos")`: the macOS Keychain.
+- `zbus-secret-service-keyring-store` =1.0.1 (`crypto-rust`), under `cfg(target_os = "linux")`: the Linux Secret
+  Service, pure Rust.
+- `rpassword` =7.5.5: read the token from the terminal without echo (`fogon-cli` only).
+
+No `deny.toml` change. The human's conditions, binding on every sub-issue: exact versions; platform crates only
+behind `cfg(target_os)`; the CISO reviews ADR 0006 and the final `cargo tree` before implementation starts (this
+design review; sub-issue 1 attaches the real trees of both targets to its pull request); the environment-variable
+path keeps working; the token is never written to a file or to logs.
 
 ## Size and split
 
@@ -390,5 +399,6 @@ Estimated production code (tests, docs and lockfiles excluded), one pull request
 | 3 | `fogon init`: orchestrator + login step, `factory.yaml` rendering and atomic write, telemetry question, plan/keep/replace, doctor and next step (no projects, no CLI detection) | about 650 | 2 (after 1) |
 | 4 | `fogon init`: agent CLI detection and adding projects (`--project`, offering `init project`, `memory.repo` question) | about 350 | 3 (after 2 and 3) |
 
-The sub-issues are created when ADR 0006 is accepted, so each names the chosen crates. Developers re-estimate before
-coding and stop for a split if a part is clearly bigger.
+Sub-issues 1 and 2 touch different files and can run in parallel; 3 needs 1 (login step, config location); 4 needs 2
+and 3. Developers re-estimate before coding and stop for a split if a part is clearly bigger. Only sub-issue 1 adds
+the ADR 0006 dependencies (`fogon-keyring`, `rpassword`); the others add none.
