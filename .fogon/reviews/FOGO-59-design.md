@@ -261,3 +261,41 @@ N4 is now AC 42 and the `Cf` hardening is AC 43: good. N1–N3 and N5 belong to 
 The A–D review noted "agent access to `state.json`/`origin.git`" for E, but missed that E7 puts the model on the same
 OS user as the live brigade, which undoes decision 8. Next time: when a later part changes *who* the untrusted actor
 is (repository content → model), re-check every property the earlier parts stated against the new actor.
+
+---
+
+# Parts E and F, second pass (spec revision 5, `a5741d4`)
+
+**Verdict: approved (0 blocking, 1 new non-blocking).** Rejection count for this gate stays at 1.
+
+| Finding | How revision 5 handles it | Status |
+| --- | --- | --- |
+| B1 | E7: dedicated eval user with no Multica/`gh`/git/SSH login and no GitHub keychain item; `HostLogins` check on the OS-reported home **and** `$HOME` plus token variables, refusing before anything starts (AC 54, including the fake-account case where only the real home is dirty). Decision 8 and the Non-goal now say the Part E guarantee comes from the OS account. Guard-owner rule intact (guard owned by the admin account). | Resolved |
+| B2 | Developer's real run removed (only `--help`/`--version`); human does the confirmation run at `ready_for_human`. E10: agent-marker refusal first, then `/dev/tty`, then the eval user. The layers hold together: an agent that strips the markers and fakes a pty still runs as `fogon`, which the host-login check refuses. AC 40 is a binary test per marker under a pty, with no provider call. | Resolved |
+| N6 | Prompt and answer on `/dev/tty`; refused when it cannot be opened or stdin is not a tty (AC 34 tests both). | Resolved |
+| N7 | Dedup by message id, subagent messages counted, record keeps max(live, `result`) (AC 32). | Resolved |
+| N8 | `info/attributes`, `info/grafts`, `objects/info/alternates` in the snapshot; any appearing is tampering (AC 39). | Resolved |
+| N9 | `MIN_EVAL_CLI_VERSION` for agent and grader (AC 55); deny-all settings as second barrier; tool use in the grader's `result` → `ungraded` (AC 46); the human's run checks zero tool uses. | Resolved |
+
+## New non-blocking finding
+
+### N10: check, don't only document, that the eval user cannot read other users' credentials
+
+- **Where**: E7 ("no read access to the agents' user's home"), AC 54, AC 56.
+- **Issue**: the `HostLogins` check looks only at the eval account's own homes. On macOS, home directories are
+  created `drwxr-x---` with group `staff`, and every standard user is in `staff`, so a new `fogon-eval` can list
+  `/Users/fogon` and `/Users/<human>` by default; files inside are protected only by their own modes (`gh`'s
+  `hosts.yml` is 0600; the Multica CLI's config mode is not verified). AC 56 puts the restriction in the setup guide
+  only, so a skipped setup step goes unnoticed and B1 would reopen through absolute paths.
+- **Fix**: extend `HostLogins`: for every other local account's home (from the OS account list), try to open the same
+  credential paths (`.multica/`, `.config/gh/hosts.yml`, `.git-credentials`, `.ssh/id_*`); any that opens is a
+  finding (`readable credential of another user: <account>:<path>`, never its content), exit 2. One unit test with a
+  fake account lookup. The setup guide adds `chmod 700` on the agents' and human's homes (or removing them from
+  group read).
+
+## Reflection (second pass)
+
+Revision 5 took the preferred fix and made the barriers independent. What to verify at `security_review` of FOGO-64
+/ FOGO-65: E10's marker check runs before any other code path that can construct `ClaudeCodeAgentRunner` (including
+`grade --judge`), the host-login check has no "skip" flag, `EVAL_TOKEN_CAP` and `MIN_EVAL_CLI_VERSION` are constants,
+and the human's confirmation run output is in the PR before approval.
