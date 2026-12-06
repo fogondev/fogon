@@ -1,9 +1,9 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: revision 2 (2026-12-06), ready for design review **of Parts A–D only** (the token-free tiers T0–T2). The
-human asked to build those now and to keep the two spending decisions of ADR 0011 (`proposed`) open for Andrew. Parts
-E (real runs) and F (model-graded prose) depend on ADR 0011 and are specified here only as far as A–D must leave room
-for them; they get their own design review when ADR 0011 is accepted. See "Revision 2" at the end.
+Status: revision 3 (2026-12-06). Parts A–D (token-free tiers T0–T2) passed design review (FOGO-59-design.md) and are
+being built. ADR 0011 decision 1 is accepted (option A, 5M-token cap), so **Part E (real runs) is now specified in
+full and needs its own design review** before FOGO-64 starts. Part F (model-graded prose) still waits for ADR 0011
+decision 2. See "Revision 2" and "Revision 3" at the end.
 Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
 local file formats, specified in this spec (section "File formats").
 Depends on: FOGO-31 (emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
@@ -35,7 +35,7 @@ deterministic (and runs in CI on every pull request) from what spends tokens (an
 | **T0. Static** | Cases, fixtures, scripted agents and rubric are valid and coherent (`fogon eval check`). | none | `make check` (`fogon-cli` tests), every PR | A, B |
 | **T1. Grader goldens** | The effect grader and the deterministic rubric checks give the expected grade on committed run records (hand-made, and copied from real brigade comments). Catches a grader or rubric change that silently changes grades. | none | `make check`, every PR | A, B |
 | **T2. Scripted replay** | The whole harness end to end (`fogon eval replay`): case materialized, a **scripted agent** (a fixed list of commands, no model) calls the `multica` and `gh` stand-ins and `git`, effects collected, graded. Proves the harness, not the model. | none | `make check`, every PR | C, D |
-| **T3. Real runs** | The candidate brigade's real behavior: the real provider CLI runs a role on a case (`fogon eval run`). The only tier that says whether a `ROLE.md` or workflow change is better or worse. | **yes** | Only as ADR 0011 decides. Never in CI by default, never by a brigade agent. | E (waits for ADR 0011) |
+| **T3. Real runs** | The candidate brigade's real behavior: the real provider CLI runs a role on a case (`fogon eval run`). The only tier that says whether a `ROLE.md` or workflow change is better or worse. | **yes** | ADR 0011 decision 1 (accepted): on demand, per change, changed roles' cases only, baseline vs candidate, terminal confirmation, 5M-token cap per invocation. Never in CI, never by a brigade agent. | E |
 | **T4. Model-graded prose** | Rubric criteria a deterministic check cannot judge (clarity for a non-technical human, actionable findings). | **yes (small)** | Only if ADR 0011 approves it, with the model it names; only on T3 records. | F (waits for ADR 0011) |
 
 Honest limit: T0–T2 cannot tell whether a `ROLE.md` change makes the brigade better. They make the measuring
@@ -61,7 +61,7 @@ scripted agent's commands itself (decision 10); there is no path, flag or variab
 - The suite, under `evals/` at the repository root: one fixture repository, six cases with a scripted agent each,
   rubric v1, the harness brief, and committed records with their expected grades.
 
-Parts E and F (later, after ADR 0011): `fogon-claude-code` agent runner for real runs and `fogon eval run` (E); the
+Parts E and F (later; E after its own design review, F after ADR 0011 decision 2): `fogon-claude-code` agent runner for real runs and `fogon eval run` (E); the
 prose grader port and adapter and `fogon eval grade --judge` (F). See "Parts E and F (waiting)".
 
 ## Non-goals
@@ -565,32 +565,132 @@ Production code only (tests, suite data, goldens and docs excluded):
 | C | `fogon-agent-cli-emulator` (`multica` and `gh` stand-ins) | about 550 | 1 |
 | B | Rubric v1 and its seven checks, message header parsing, rubric in `grade`, `fogon eval compare`; records from real comments with goldens | about 600 | 2 |
 | D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact and `ScriptedAgentRunner`, harness brief, `fogon eval replay`; six scripted agents | about 650 | 3 |
-| E | Waits for ADR 0011: `ClaudeCodeAgentRunner` (permissions install, invocation, result parsing), `fogon eval run` with confirmation and budget | about 400 | later |
+| E | `ClaudeCodeAgentRunner` (permissions install, invocation, streaming usage), case selection and reuse, live cap, login probe, tamper check, `fogon eval run` with confirmation (ADR 0011 decision 1) | about 550 | 4, after its design review |
 | F | Waits for ADR 0011 (only if Decision 2 is B or C): `ProseGrader` port and adapter, `judge` criteria, `grade --judge`, judgments in `compare` | about 300 | later |
 
 A and C are independent; B needs A's record format; D needs A and C. Each part is one behavior a reviewer can check
 on its own.
 
 Sub-issues (all created in `backlog`, promoted after this design review): A **FOGO-60** (stage 1), C **FOGO-61**
-(stage 1), B **FOGO-62** (stage 2), D **FOGO-63** (stage 3), E **FOGO-64** (stage 4, waits for ADR 0011), F
-**FOGO-65** (stage 5, waits for ADR 0011).
+(stage 1), B **FOGO-62** (stage 2), D **FOGO-63** (stage 3), E **FOGO-64** (stage 4, after the Part E design
+review and Part D), F **FOGO-65** (stage 5, waits for ADR 0011 decision 2).
 
-## Parts E and F (waiting)
+## Part E — real runs (`fogon eval run`), per ADR 0011 decision 1 (accepted: option A, 5M-token cap)
 
-Kept here so A–D leave room for them; specified in full when ADR 0011 is accepted, with their own design review.
+Needs its own design review before FOGO-64 starts (it was not part of the A–D review). It does **not** depend on ADR
+0011 decision 2: it never grades prose with a model; Part F adds that later on the records E writes.
 
-- **E**: `fogon eval run --roles <dir> --workflow <file> [--case <id>]... [--repeat <k>] [--label <name>] --out <dir>`
-  runs `run_case` with `ClaudeCodeAgentRunner`: the role's permissions installed in `config/`, the provider invoked
-  in `run/` with the per-turn message, the role's model, `--max-turns` and the timeout, the token from
-  `CLAUDE_CODE_OAUTH_TOKEN` (never the user's own Claude config), output parsed into `UsageLine`s, turns and outcome.
-  It prints the plan and estimate, applies ADR 0011's budget, and asks for confirmation on an interactive terminal (no
-  terminal → exit 2). Brigade agents run without a terminal and cannot confirm.
-- **F**: `judge` criteria graded by the model ADR 0011 names, with every tool disabled, the message as quoted data, a
-  strict JSON answer (anything else is `ungraded`, never `pass`), grader model and rubric version stored per judgment.
+### Decisions for Part E (reversible, no new technology)
+
+- **E1. One invocation is one change.** `fogon eval run` takes a baseline and a candidate brigade and runs, on both,
+  only the cases the change affects. The 5M-token cap applies to the whole invocation (both sides, every repeat).
+- **E2. Which cases a change affects.** For each case the harness renders the agent's inputs on both sides: the
+  role's `ROLE.md` (body and permissions) and the per-turn message rendered from the workflow template (preamble and
+  the step of the case's `issue.status`). A case is selected when any of those differ. A preamble change therefore
+  selects every case; a change to one role selects that role's cases. `--case <id>` narrows the selection further; it
+  never adds a case whose inputs are identical on both sides (printed as `skipped (unchanged): <id>`). No case
+  selected: exit 0, `nothing to evaluate: no case's inputs changed`.
+- **E3. Baseline records are reused.** With `--reuse <dir>`, a baseline record whose `inputs` equal the baseline side
+  of a selected case (all fields of decision 7 plus the role and workflow blobs) is reused and not re-run. This is how
+  a second evaluation of the same baseline costs only the candidate side.
+- **E4. The cap is hard, counted live.** The provider runs with streaming JSON output; the runner adds up the usage
+  of every assistant message as it arrives (total of the four token kinds, as `TokenCounts::total`, the number `fogon
+  stats` shows). When the invocation's cumulative total reaches 5,000,000 the running agent's process group is killed,
+  the turn is recorded with `outcome: budget`, and no further case starts. The cap is a constant in the code
+  (`EVAL_TOKEN_CAP`), not a flag: raising it is a new human decision (ADR 0011).
+- **E5. Plan check before spending.** The plan's estimate is the sum of each run's case `budget.tokens` (a case
+  without `budget` counts as 2,000,000). A plan whose estimate is above the cap is refused before the confirmation
+  (exit 2, `plan needs about <n> tokens, over the 5,000,000 cap: narrow it with --case or --reuse`). Before each run
+  starts, if cumulative + that case's budget is above the cap, the run is not started and listed as `not run
+  (budget)`.
+- **E6. Confirmation on a terminal only.** After the plan check, `Spend up to <estimate> tokens (~$<cost> at API
+  prices; cap 5,000,000) on <n> runs? [y/N]` is read from the controlling terminal. Stdin not a terminal: exit 2
+  `eval run needs an interactive terminal to confirm spending`, before anything is materialized. No flag skips it.
+- **E7. Production permissions, production user.** The candidate role's permissions are installed into the run's
+  `config/` with the existing installer (`fogon-claude-code`, FOGO-29), whose guard-trust rule refuses a guard owned by
+  the installing user. So, like the brigade (D32), evals run as the agents' user: run by another user, `fogon eval run`
+  exits 2 with the installer's refusal and the hint `run evals as the agents' user (D32)`. The rule is not weakened
+  for evals.
+- **E8. Login is the given token only.** Before materializing, the runner probes `claude auth status` with the exact
+  run environment (the FOGO-57 probe and parser): it must answer `loggedIn: true` with `authMethod: "oauth_token"`.
+  Anything else (including a keychain or config-dir login) exits 2 `eval run needs CLAUDE_CODE_OAUTH_TOKEN and no
+  other login`. The run's `CLAUDE_CONFIG_DIR` is the fresh install in `config/`, never the user's.
+- **E9. Effects are protected from the agent.** `state.json` and `origin.git` live outside `run/`, the agent's
+  workspace, so the role's guard denies writes to them through its path rules. `collect` runs `git` on `origin.git`
+  with `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and compares `origin.git/config` and `origin.git/hooks/`
+  with a snapshot taken at materialize: any difference is `effects.collect_error: origin tampered` and the run fails.
+  Residual risk, stated: an agent running as the same OS user could still forge `state.json` through a command the
+  guard does not parse as a write. The candidate brigade is the human's own; evals measure it, they do not defend
+  against it.
+
+### Behavior
+
+`fogon eval run --baseline <roles-dir> --candidate <roles-dir> [--baseline-workflow <file>] [--candidate-workflow
+<file>] [--case <id>]... [--repeat <k>] [--reuse <dir>] [--provider-cli <path>] [--evals <dir>] [--factory <file>]
+[--out <dir>] [--keep]`
+
+1. Load the suite; select cases (E2); apply `--reuse` (E3); build the plan: case × side × repeat (`--repeat` 1–3,
+   default 1), with the model per role (case `model`, else the role pack's model, else the provider default).
+2. Refuse on the plan check (E5); check the terminal (E6); check the installer's guard rule (E7) and the login probe
+   (E8). All of these happen before the first materialize.
+3. Print the plan (cases, sides, repeats, reused records, estimate) and ask for confirmation (E6).
+4. Run one at a time, baseline then candidate per case: materialize (Part D), install the role's permissions into
+   `config/`, run the agent, collect, redact (the token is the secret, Part D's function), write
+   `<out>/<case>.<side>.<n>.json`, grade, print one line with cumulative tokens.
+5. Stop on the cap (E4). Print the summary as `compare` does for the pairs that ran, then `not run (budget)` lines.
+   Exit 0 when every pair has no regression, 1 when any regresses or any run failed to run, 2 refused or invalid.
+
+`ClaudeCodeAgentRunner` (in `fogon-claude-code`, implements Part D's `AgentRunner`): runs `<provider-cli> -p
+<per-turn message> --output-format stream-json --verbose --model <model> --max-turns <limits.max_turns>
+--permission-mode bypassPermissions` in `run/`, with the Part D allowlist plus `CLAUDE_CODE_OAUTH_TOKEN`, and
+`CLAUDE_CONFIG_DIR` set to the installed role directory under `config/`. It reads stdout line by line: assistant
+messages' `usage` feed the live counter (E4), the final `result` event gives `num_turns`, `duration_ms`, the model and
+whether the turn ended on `error_max_turns`. Non-JSON lines are ignored; no `result` event means `outcome: crashed`
+with the usage counted so far (partial usage is always counted, on timeout, crash or budget). The transcript itself
+is never stored in the record. Before coding, the Developer confirms these flags and event fields against the
+installed Claude Code (`claude --help`, one real run under the cap), records the version in the PR, and encodes the
+shapes in a provider emulator example script; tests run only against the provider emulator.
+
+### Acceptance criteria (Part E)
+
+29. Case selection: with a candidate that changes only the CISO's `ROLE.md`, only CISO cases are planned; a change to
+    the workflow preamble plans every case; identical packs exit 0 with `nothing to evaluate`. `--case` cannot add an
+    unchanged case.
+30. `--reuse`: a baseline record with equal inputs is reused (not run, listed as reused); one differing in any input
+    field is not.
+31. A plan over the cap is refused before the confirmation and before anything is materialized (exit 2, message as
+    E5).
+32. The live cap: with the provider emulator scripted to emit assistant usage that crosses 5,000,000 mid-turn, the
+    agent is killed, the record has `outcome: budget` and the usage counted up to the kill, and no further case runs;
+    the remaining runs are listed as `not run (budget)`. `EVAL_TOKEN_CAP` is a constant (no flag, no variable).
+33. Partial usage is recorded and counted toward the cap on `timeout`, `crashed` and `budget` outcomes.
+34. Without a terminal on stdin: exit 2 before materializing (E6); answering anything but `y`/`yes` exits 2 with
+    nothing run.
+35. Run by the user who owns the guard: exit 2 with the installer's refusal and the D32 hint (E7).
+36. Login probe: an emulator answering `authMethod: "none"`, `"claude.ai"` or `loggedIn: false` stops the run with
+    exit 2 (E8); the probe is called with the run environment, not the caller's.
+37. The agent's environment equals Part D's allowlist plus exactly `CLAUDE_CODE_OAUTH_TOKEN`; the token's value
+    never appears in a record or in the terminal output (it is replaced by `[redacted]` where the agent echoed it).
+38. The provider is invoked with the arguments above, in `run/`, with `CLAUDE_CONFIG_DIR` inside `config/`, and the
+    installed `settings.json` there carries the candidate role's guard policy.
+39. Tampering: a test that rewrites `origin.git/config` or adds a hook during the turn makes `collect` report
+    `origin tampered` and the run fail.
+40. Brigade agents cannot start a real run: there is no terminal in an agent run (E6), and the guard policies of the
+    roles do not allow running `fogon eval run` (checked against the installed policies in a test, or stated in the
+    PR if the guard's command list already excludes it).
+41. No test spends tokens: every Part E test uses the provider emulator.
+
+### Part F (waiting for ADR 0011 decision 2)
+
+`judge` criteria graded by the model ADR 0011 names, with every tool disabled, the message as quoted data, a strict
+JSON answer (anything else is `ungraded`, never `pass`), grader model and rubric version stored per judgment. Specified
+in full, with its own design review, when decision 2 is taken; cancelled if Andrew chooses no model.
 
 ## Requests to the Chief of Staff
 
-- Still open (blocking E and F only): ADR 0011 decisions 1 and 2, for Andrew.
+- Still open (blocking Part F only): ADR 0011 decision 2 (prose grader), for Andrew.
+- Part E needs a design review by the CISO before FOGO-64 leaves `backlog` (its notes from the A–D review are
+  addressed in E7–E9 and AC 32–40).
 - Non-blocking: `evals/runs/` must be git-ignored (one line in `.gitignore`, Part D). `.gitignore` is not a gate file;
   flagged so DevOps is not surprised.
 
@@ -601,3 +701,12 @@ Kept here so A–D leave room for them; specified in full when ADR 0011 is accep
 - T2 no longer extends the provider emulator: `fogon eval replay` runs scripted agents itself (decision 10), so the
   token-free path has no provider at all. The provider emulator is unchanged.
 - Rubric v1 has deterministic checks only; `judge` is reserved for Part F.
+
+## Revision 3 (2026-12-06): Part E specified
+
+- ADR 0011 decision 1 accepted by Andrew: option A (on demand, per change, changed roles' cases only, baseline vs
+  candidate, terminal confirmation, 5M-token cap per invocation, no agent can start one). Decision 2 stays open.
+- Part E is specified in full (section "Part E"): decisions E1–E9, behavior, AC 29–41. It covers the CISO's notes for
+  the E review: agent access to `state.json`/`origin.git` (E9), keychain or config-dir logins (E8), cumulative and
+  partial-usage budget (E4, E5, AC 32–33). Estimate raised from about 400 to about 550 lines.
+- `fogon eval run` now takes `--baseline` and `--candidate` instead of one `--roles` (E1).

@@ -1,6 +1,7 @@
 # ADR 0011: Brigade evals — when real runs spend tokens, and who grades the prose
 
-Status: proposed
+Status: proposed — decision 1 accepted (2026-12-06, by Andrew, relayed by the human on FOGO-59: "Andrew decided
+decision 1 of ADR 0011: A ... cap 5M tokens per run"); decision 2 open
 Date: 2026-12-06
 Issue: FOGO-59 (spec: `.fogon/specs/FOGO-59.md`)
 Deciders: the human (D39, and the FOGO-59 issue: real runs spend the human's subscription, so their trigger,
@@ -115,16 +116,25 @@ judgment so results from different graders are never compared. Only on records o
 
 ## Decision
 
-(Pending the human's choice; on 2026-12-06 the human asked to keep both decisions open for Andrew and to build the
-token-free parts A–D meanwhile. On acceptance: the chosen options and the cap are written here, the spec's Part E
-(`fogon eval run`) and Part F are updated to match, and Part F is dropped if Decision 2 is A.)
+### Decision 1: accepted, option A (2026-12-06)
+
+Real provider runs (T3) happen only on demand, per change: `fogon eval run` runs only the cases of the changed roles
+(or of the changed workflow steps), on the baseline and on the candidate, after a confirmation typed on an
+interactive terminal, with a hard cap of **5,000,000 tokens per invocation** (all four token kinds, as `fogon stats`
+counts them). No brigade agent can start one. No scheduled run and no `fogon sync` gate. The spec's Part E
+implements it (decisions E1–E9); the cap is a constant in the code, and changing it is a new decision of the human.
+
+### Decision 2: open
+
+Pending Andrew's choice (model-graded prose: none, Sonnet 5.5 or Opus 5.5). On acceptance it is written here, this
+ADR becomes `accepted`, and the spec's Part F is completed, or dropped if the choice is A.
 
 ## Consequences
 
-- Parts A–D of the spec (tiers T0–T2) do not depend on this ADR and proceed while it is open. Parts E and F wait.
-- With 1A: `fogon eval run` ships with confirmation and the cap; no `fogon sync` change and no scheduler. Drift from
-  model updates is caught only when someone runs the evals.
-- With 1B or 1C: a follow-up issue for the sync gate or the scheduler, with its own design review.
+- Parts A–D of the spec (tiers T0–T2) do not depend on this ADR. Part E depends only on decision 1 and proceeds after
+  its own design review. Part F waits for decision 2.
+- Decision 1 (A): `fogon eval run` ships with confirmation and the cap; no `fogon sync` change and no scheduler. Drift
+  from model updates is caught only when someone runs the evals. Options B and C stay available as follow-ups.
 - With 2B or 2C: Part F (about 300 lines) is built; judgments are stored in records and compared only between the
   same grader model and rubric version.
 - With 2A: Part F is not built; `fogon eval check` keeps rejecting `judge` criteria (as it does from Part B) until a
