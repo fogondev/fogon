@@ -368,7 +368,8 @@ wait capped at 10 seconds.
 
 ## Delivery plan (sub-issues of FOGO-58)
 
-Split by behavior; each part is mergeable and demoable on its own. Estimates are production code only.
+Split by behavior; each part is mergeable and demoable on its own. Estimates are production code only. Sub-issues
+(created 2026-12-06, in `backlog`): A = FOGO-66, B = FOGO-67, C = FOGO-68, D = FOGO-69, E = FOGO-70.
 
 | Stage | Part | Behavior | Size estimate |
 | --- | --- | --- | --- |
