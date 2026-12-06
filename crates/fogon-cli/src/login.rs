@@ -58,7 +58,9 @@ pub(crate) struct LoginArgs {
     /// Workspace slug (default: `orchestrator.workspace` of `factory.yaml`).
     #[arg(long, value_name = "SLUG")]
     pub(crate) workspace: Option<String>,
-    /// Read the token from one line of standard input.
+    /// Read the token from one line of standard input, for example
+    /// `fogon login --token-stdin < token-file` or piped from a password manager. Never `echo`
+    /// the token: it stays in your shell history.
     #[arg(long)]
     pub(crate) token_stdin: bool,
     /// Never ask: a missing answer is a usage error.
@@ -88,9 +90,32 @@ fn usage(err: &mut dyn Write, message: &str) -> ExitCode {
     ExitCode::from(USAGE)
 }
 
-/// The URL and workspace of the file, when it has them.
-fn from_file(session: &Session<'_>) -> Option<(String, String, TokenSource)> {
-    config::orchestrator_of(session.config, session.env)
+/// The URL and workspace of the file, when it has them. A file that exists and does not load is
+/// said on `err`, with what to change, before anything is asked.
+fn from_file(err: &mut dyn Write, session: &Session<'_>) -> Option<(String, String, TokenSource)> {
+    match config::orchestrator_of(session.config, session.env) {
+        config::OrchestratorFile::Absent => None,
+        config::OrchestratorFile::Loaded(url, workspace, token) => Some((url, workspace, token)),
+        config::OrchestratorFile::Unloadable(problems) => {
+            let path = session.config.display();
+            say(
+                err,
+                &format!(
+                    "warning: {path} cannot be loaded, so its URL and workspace are not used:"
+                ),
+            );
+            for problem in problems {
+                say(err, &format!("  {problem}"));
+            }
+            say(
+                err,
+                &format!(
+                    "hint: the token that `fogon login` stores is used only when {path} has no `token:` line. To use it, remove the\n  `token:` line and write `url:` and `workspace:` as plain values; or set the variables the file names."
+                ),
+            );
+            None
+        }
+    }
 }
 
 /// `fogon login` on the process's own standard input. `ask` says whether it may prompt.
@@ -136,7 +161,9 @@ pub(crate) fn login(
     mut session: Session<'_>,
     args: LoginArgs,
 ) -> ExitCode {
-    let file = from_file(&session);
+    let file = from_file(err, &session);
+    // The file's URL is used only when `--url` is not given: say so, with the file, below.
+    let url_from_file = args.url.is_none() && file.is_some();
     let url = match answer(
         args.url,
         file.as_ref().map(|f| f.0.clone()),
@@ -172,14 +199,9 @@ pub(crate) fn login(
         Err(problem) => return usage(err, &format!("the URL is invalid: {problem}")),
     };
     let host = destination_of(&base_url);
-    if let Some((_, _, TokenSource::Environment { variable, .. })) = &file {
-        say(
-            out,
-            &format!(
-                "note: factory.yaml takes the token from ${{{variable}}}; the stored token is used only without that line"
-            ),
-        );
-    }
+    // Where the token is about to go, and where that came from, before it is typed or read.
+    let origin = url_from_file.then_some(session.config);
+    announce(out, &host, origin, file.as_ref().map(|f| &f.2));
     let token = match read_token(&mut session, args.token_stdin, &host) {
         Ok(token) => token,
         Err(code) => {
@@ -196,7 +218,6 @@ pub(crate) fn login(
             return ExitCode::FAILURE;
         }
     };
-    say(out, &format!("orchestrator: {host}"));
     let Some(version) = check(err, &adapter) else {
         return ExitCode::FAILURE;
     };
@@ -211,6 +232,26 @@ pub(crate) fn login(
         &CredentialKey::orchestrator(&base_url),
         &token,
     )
+}
+
+/// Says where the token is going (`from` names the file the URL came from, when it did), and
+/// notes a token variable the file names.
+fn announce(out: &mut dyn Write, host: &str, from: Option<&Path>, token: Option<&TokenSource>) {
+    match from {
+        Some(file) => say(
+            out,
+            &format!("orchestrator: {host} (from {})", file.display()),
+        ),
+        None => say(out, &format!("orchestrator: {host}")),
+    }
+    if let Some(TokenSource::Environment { variable, .. }) = token {
+        say(
+            out,
+            &format!(
+                "note: factory.yaml takes the token from ${{{variable}}}; the stored token is used only without that line"
+            ),
+        );
+    }
 }
 
 /// The value of a flag, else of the file, else asked; `None` when none of them has it.
@@ -334,7 +375,11 @@ pub(crate) fn logout(
     session: &Session<'_>,
     url: Option<String>,
 ) -> ExitCode {
-    let Some(url) = url.or_else(|| from_file(session).map(|file| file.0)) else {
+    let from_the_file = || match config::orchestrator_of(session.config, session.env) {
+        config::OrchestratorFile::Loaded(url, ..) => Some(url),
+        _ => None,
+    };
+    let Some(url) = url.or_else(from_the_file) else {
         return usage(
             err,
             "--url is required (or set orchestrator.url in factory.yaml)",

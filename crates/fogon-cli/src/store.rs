@@ -1,18 +1,35 @@
 //! Which keychain the commands use: the system's, or in debug builds with the
 //! `test-credential-store` feature, a directory of dummy entries for the tests of the binary.
 
+use std::io::Write;
+
 use fogon_core::factory::application::CredentialStore;
 use fogon_keyring::KeyringStore;
+
+#[cfg(all(feature = "test-credential-store", not(debug_assertions)))]
+compile_error!(
+    "the `test-credential-store` feature keeps tokens as plain files and must never be built into a release binary"
+);
 
 /// The keychain of this run.
 ///
 /// With the `test-credential-store` feature **and** `debug_assertions`, `FOGON_TEST_CREDENTIAL_STORE=<dir>`
-/// selects the test store. A release binary has no code path to it, whatever the features.
-pub(crate) fn open() -> Box<dyn CredentialStore> {
+/// selects the test store, and a warning says so on `err`. A release binary has no code path to
+/// it, whatever the features: building the feature without `debug_assertions` does not compile.
+pub(crate) fn open(err: &mut dyn Write) -> Box<dyn CredentialStore> {
     #[cfg(all(feature = "test-credential-store", debug_assertions))]
     if let Some(dir) = std::env::var_os("FOGON_TEST_CREDENTIAL_STORE") {
+        crate::say(
+            err,
+            &format!(
+                "warning: using the test keychain in {} (FOGON_TEST_CREDENTIAL_STORE): tokens are stored as plain files",
+                dir.to_string_lossy()
+            ),
+        );
         return Box::new(test_store::DirectoryStore::new(dir.into()));
     }
+    #[cfg(not(all(feature = "test-credential-store", debug_assertions)))]
+    let _ = err;
     Box::new(KeyringStore::new())
 }
 

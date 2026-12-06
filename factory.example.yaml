@@ -10,7 +10,10 @@ orchestrator:
   type: multica
   # Base URL of your Multica server: https, or http only for localhost.
   url: ${MULTICA_URL}
-  # Must be exactly one variable reference; a literal token is rejected.
+  # Optional. Either exactly one variable reference (a literal token is rejected), or no `token:`
+  # line at all: then the token is the one `fogon login` stored in the system keychain. With
+  # `fogon login`, write `url:` and `workspace:` as plain values too, so the file loads without
+  # any variable set.
   token: ${MULTICA_API_TOKEN}
   # Slug of the Multica workspace.
   workspace: ${MULTICA_WORKSPACE}

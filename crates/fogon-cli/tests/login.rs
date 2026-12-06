@@ -297,7 +297,141 @@ fn the_url_and_workspace_come_from_the_file_and_a_variable_is_noted() {
         &[],
     );
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert!(run.stdout.starts_with("note: factory.yaml takes the token from ${MULTICA_API_TOKEN}; the stored token is used only without that line\n"), "{}", run.stdout);
+    // AC 8: where the URL came from is said first, then the note.
+    assert!(
+        run.stdout.starts_with(&format!(
+            "orchestrator: {} (from {})\nnote: factory.yaml takes the token from ${{MULTICA_API_TOKEN}}; the stored token is used only without that line\n",
+            setup.host(),
+            config.display()
+        )),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.stdout.matches("orchestrator:").count(), 1);
+}
+
+#[test]
+fn the_orchestrator_is_said_before_the_token_is_read() {
+    let setup = Setup::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .current_dir(setup.home.path())
+        .args(["login", "--url", setup.url(), "--workspace", "acme"])
+        .args(["--token-stdin", "--no-input"])
+        .env("HOME", setup.home.path())
+        .env("FOGON_TEST_CREDENTIAL_STORE", setup.keychain.path())
+        .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary runs");
+    // The token is not sent yet: if the line came only after reading it, this would wait forever.
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
+    assert_eq!(first, format!("orchestrator: {}\n", setup.host()));
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{TOKEN}").unwrap();
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn the_test_keychain_is_announced_once_on_stderr() {
+    let setup = Setup::new();
+    let login = setup.login(TOKEN);
+    let logout = setup.run(&["logout", "--url", setup.url()], "", &[]);
+    for run in [login, logout] {
+        let count = run
+            .stderr
+            .matches("warning: using the test keychain in ")
+            .count();
+        assert_eq!(count, 1, "{}", run.stderr);
+        assert!(
+            run.stderr
+                .starts_with("warning: using the test keychain in ")
+                && run.stderr.contains("tokens are stored as plain files"),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_loaded_is_said_before_anything_is_asked() {
+    let setup = Setup::new();
+    let config = setup.home.path().join("factory.yaml");
+    std::fs::write(
+        &config,
+        FILE.replace("MULTICA_URL", "MULTICA_UNSET_URL")
+            .replace("MULTICA_WORKSPACE", "MULTICA_UNSET_WORKSPACE"),
+    )
+    .unwrap();
+    let path = config.display();
+    let warning =
+        format!("warning: {path} cannot be loaded, so its URL and workspace are not used:");
+
+    // Without the flags there is nothing to continue with: a usage error, after the warning.
+    let run = setup.run(
+        &["login", "--config", config.to_str().unwrap(), "--no-input"],
+        "",
+        &[],
+    );
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    for expected in [
+        warning.as_str(),
+        "  orchestrator.url: environment variable MULTICA_UNSET_URL is not set",
+        "  orchestrator.workspace: environment variable MULTICA_UNSET_WORKSPACE is not set",
+        &format!(
+            "hint: the token that `fogon login` stores is used only when {path} has no `token:` line."
+        ),
+        "  `token:` line and write `url:` and `workspace:` as plain values; or set the variables the file names.",
+    ] {
+        assert!(run.stderr.contains(expected), "{expected}\n{}", run.stderr);
+    }
+    assert!(
+        run.stderr.find(&warning).unwrap() < run.stderr.find("error: --url is required").unwrap()
+    );
+
+    // With the flags it still stores the token.
+    let run = setup.run(
+        &[
+            "login",
+            "--config",
+            config.to_str().unwrap(),
+            "--url",
+            setup.url(),
+            "--workspace",
+            "acme",
+            "--token-stdin",
+            "--no-input",
+        ],
+        &format!("{TOKEN}\n"),
+        &[],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains(&warning));
+    assert_eq!(setup.stored(), [TOKEN]);
+
+    // No file, no warning.
+    let setup = Setup::new();
+    let run = setup.login(TOKEN);
+    assert_eq!(run.code, Some(0));
+    assert!(!run.stderr.contains("cannot be loaded"), "{}", run.stderr);
+}
+
+#[test]
+fn the_token_stdin_help_never_suggests_echo() {
+    let setup = Setup::new();
+    let run = setup.run(&["login", "--help"], "", &[]);
+    let help = run.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("fogon login --token-stdin < token-file"),
+        "{help}"
+    );
+    assert!(help.contains("Never `echo` the token"), "{help}");
+    assert!(!help.contains("echo $TOKEN"));
 }
 
 #[test]
@@ -377,7 +511,7 @@ fn without_a_stored_token_doctor_says_how_to_log_in_and_sends_nothing() {
     let run = setup.run(&["doctor"], "", &[]);
     assert_eq!(run.code, Some(1));
     assert!(
-        run.stderr.starts_with(&format!(
+        run.stderr.contains(&format!(
             "error: no Multica token for {}: run 'fogon login'",
             setup.host()
         )),

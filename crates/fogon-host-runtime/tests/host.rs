@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fogon_core::factory::application::{
-    LoginSource, LoginState, ProviderState, RoleLogin, RuntimeProvider,
+    ForeignOwner, LoginSource, LoginState, ProviderState, RoleLogin, RuntimeProvider,
 };
 use fogon_core::factory::domain::{Provider, Role};
 use fogon_host_runtime::HostRuntime;
@@ -344,4 +344,58 @@ fn logins_without_a_cli_fail_instead_of_guessing() {
         state_of(&host, Role::Developer),
         failed("claude not found in PATH")
     );
+}
+
+fn owner_of_file(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).unwrap().uid()
+}
+
+fn foreign_of(host: &HostRuntime, role: Role) -> Option<ForeignOwner> {
+    host.check_logins(&[login(role)]).remove(0).foreign_owner
+}
+
+#[test]
+fn a_role_dir_of_another_user_is_reported_with_both_user_ids() {
+    let fixture = Fixture::new(&environment_login_rules());
+    let owner = owner_of_file(&fixture.role_dir(Role::Developer));
+    let other = owner.wrapping_add(1);
+
+    let host = fixture.host(FIVE).with_current_uid(Some(other));
+    assert_eq!(
+        foreign_of(&host, Role::Developer),
+        Some(ForeignOwner {
+            owner,
+            current: other
+        })
+    );
+    // The login itself is not touched by it.
+    assert!(matches!(
+        state_of(&host, Role::Developer),
+        LoginState::LoggedIn { .. }
+    ));
+
+    let same = fixture.host(FIVE).with_current_uid(Some(owner));
+    assert_eq!(foreign_of(&same, Role::Developer), None);
+    let unknown = fixture.host(FIVE).with_current_uid(None);
+    assert_eq!(foreign_of(&unknown, Role::Developer), None);
+}
+
+#[test]
+fn a_role_dir_that_is_missing_or_a_symlink_has_no_owner_hint() {
+    let fixture = Fixture::new(&environment_login_rules());
+    let host = fixture.host(FIVE).with_current_uid(Some(u32::MAX));
+    std::fs::remove_dir(fixture.role_dir(Role::Ciso)).unwrap();
+    assert_eq!(foreign_of(&host, Role::Ciso), None);
+    std::os::unix::fs::symlink(fixture.dir.path(), fixture.role_dir(Role::Ciso)).unwrap();
+    assert_eq!(foreign_of(&host, Role::Ciso), None);
+}
+
+#[test]
+fn the_default_source_of_the_current_user_is_usr_bin_id() {
+    let fixture = Fixture::new(VERSION);
+    let file = fixture.dir.path().join("mine");
+    std::fs::write(&file, "x").unwrap();
+    let host = fixture.host(FIVE);
+    assert_eq!(host.current_uid(), Some(owner_of_file(&file)));
 }

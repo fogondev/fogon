@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fogon_core::factory::application::{
-    CheckStatus, DoctorReport, DoctorState, HostTarget, StateStore, run_doctor, sync_scope,
+    CheckStatus, DoctorReport, DoctorState, HostTarget, OrchestratorAccess, StateStore, run_doctor,
+    sync_scope,
 };
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
 
@@ -27,7 +28,13 @@ pub(crate) fn run(
         env,
         store,
     } = setup;
-    let Some(factory) = config::load(err, path, env) else {
+    // With `--host` the orchestrator is optional: variables that are not set do not stop the load.
+    let loaded = if host.is_some() {
+        config::load_for_host(err, path, env)
+    } else {
+        config::load(err, path, env).map(|factory| (factory, Vec::new()))
+    };
+    let Some((factory, unset)) = loaded else {
         return ExitCode::FAILURE;
     };
     // A usage error comes before any request and any process.
@@ -42,8 +49,24 @@ pub(crate) fn run(
             }
         }
     };
-    let Some(connection) = config::connect(err, path, &factory, Some(store)) else {
-        return ExitCode::FAILURE;
+    let attempt = if !unset.is_empty() {
+        // Nothing is built or read: the placeholders never leave this process.
+        let verb = if unset.len() == 1 { "is" } else { "are" };
+        config::Attempt::Skip(format!("{} {verb} not set", unset.join(", ")))
+    } else if host.is_some() {
+        config::connect_or_skip(err, path, &factory, store)
+    } else {
+        match config::connect(err, path, &factory, Some(store)) {
+            Some(connection) => config::Attempt::Connected(Box::new(connection)),
+            None => config::Attempt::Failed,
+        }
+    };
+    let connection = match attempt {
+        config::Attempt::Failed => return ExitCode::FAILURE,
+        config::Attempt::Skip(reason) => {
+            return skipped(out, err, &factory, host.as_ref(), &reason);
+        }
+        config::Attempt::Connected(connection) => connection,
     };
     let orchestrator = connection.orchestrator;
     // The file chooses where the token goes: show the destination before any request.
@@ -72,14 +95,54 @@ pub(crate) fn run(
             factory.orchestrator().workspace(),
         )
         .await;
-        let target = host.as_ref().map(|host| HostTarget {
-            runtime: &host.runtime,
-            dir: &host.dir,
-            provider: &host.adapter,
-        });
-        run_doctor(&orchestrator, &factory, &doctor_state, target.as_ref()).await
+        run_doctor(
+            OrchestratorAccess::Connect(&orchestrator),
+            &factory,
+            &doctor_state,
+            host_target(host.as_ref()).as_ref(),
+        )
+        .await
     });
     print_report(out, &report);
+    exit_code(&report)
+}
+
+fn host_target(host: Option<&doctor_host::Host>) -> Option<HostTarget<'_>> {
+    host.map(|host| HostTarget {
+        runtime: &host.runtime,
+        dir: &host.dir,
+        provider: &host.adapter,
+    })
+}
+
+/// The report of a run whose orchestrator check is skipped: no request, no state, no
+/// `orchestrator:` line; only the host checks run.
+fn skipped(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    factory: &fogon_core::factory::domain::Factory,
+    host: Option<&doctor_host::Host>,
+    reason: &str,
+) -> ExitCode {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        say(err, "error: could not start the async runtime");
+        return ExitCode::FAILURE;
+    };
+    let reason = format!("{reason} (not needed for the host checks)");
+    let report = runtime.block_on(run_doctor(
+        OrchestratorAccess::Skip(&reason),
+        factory,
+        &DoctorState::Missing,
+        host_target(host).as_ref(),
+    ));
+    print_report(out, &report);
+    exit_code(&report)
+}
+
+fn exit_code(report: &DoctorReport) -> ExitCode {
     if report.is_healthy() {
         ExitCode::SUCCESS
     } else {
@@ -116,6 +179,7 @@ fn print_report(out: &mut dyn Write, report: &DoctorReport) {
         let line = match &check.status {
             CheckStatus::Passed(detail) => format!("ok   {}: {detail}", check.name),
             CheckStatus::Failed(reason) => format!("FAIL {}: {reason}", check.name),
+            CheckStatus::Skipped(reason) => format!("skip {}: {reason}", check.name),
         };
         say(out, &line);
     }

@@ -790,6 +790,7 @@ dependencies = [
  "apple-native-keyring-store",
  "fogon-core",
  "keyring-core",
+ "security-framework",
  "zbus-secret-service-keyring-store",
 ]
 

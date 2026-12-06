@@ -15,6 +15,11 @@ const MILLION: u128 = 1_000_000;
 ///
 /// Source: <https://www.anthropic.com/pricing> (API pricing), read on 2026-12-06. `cache_write`
 /// is the 5-minute cache write rate (1.25 × input). Keep them in sync with the page.
+///
+/// Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate. Fogón stores token usage per
+/// run, not per request, so it cannot tell which requests crossed that line and uses the base
+/// rate: the estimated cost of Haiku 5.5 runs with prompts over 100K tokens is lower than the
+/// bill. No number for the higher rate is written here: the pricing page is the source.
 const DEFAULTS: [(&str, &str, &str, &str, &str); 4] = [
     ("claude-fable-5-2", "8.00", "40.00", "0.20", "10.00"),
     ("claude-opus-5-5", "4.00", "20.00", "0.20", "5.00"),

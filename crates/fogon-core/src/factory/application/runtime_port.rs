@@ -54,6 +54,17 @@ pub struct LoginStatus {
     pub provider: Provider,
     /// What the probe found.
     pub state: LoginState,
+    /// Set when the role's config dir belongs to another user than the one running the probe.
+    pub foreign_owner: Option<ForeignOwner>,
+}
+
+/// A role config dir owned by another user than the one running `doctor`, as numeric user IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForeignOwner {
+    /// The user that owns the directory.
+    pub owner: u32,
+    /// The user running `doctor`.
+    pub current: u32,
 }
 
 /// What the probe of a role's login found.

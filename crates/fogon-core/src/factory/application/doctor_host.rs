@@ -1,7 +1,7 @@
 use super::doctor::{Check, CheckStatus};
 use super::plan::safe;
 use super::runtime_port::{
-    LoginSource, LoginState, LoginStatus, ProviderState, RoleLogin, RuntimeProvider,
+    ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, RoleLogin, RuntimeProvider,
 };
 use crate::factory::domain::{Factory, Provider, Role, Runtime};
 
@@ -17,7 +17,24 @@ pub struct HostTarget<'a> {
 
 /// The host checks of one runtime: the CLI of each provider its agents use and the login of each
 /// role. Never prints raw output of a provider CLI: the port only returns validated values.
-pub(super) fn host_checks(factory: &Factory, target: &HostTarget<'_>, checks: &mut Vec<Check>) {
+///
+/// Returns the hints to print after the checks (they never change the outcome).
+pub(super) fn host_checks(
+    factory: &Factory,
+    target: &HostTarget<'_>,
+    checks: &mut Vec<Check>,
+) -> Vec<String> {
+    let mut hints = Vec::new();
+    host_checks_into(factory, target, checks, &mut hints);
+    hints
+}
+
+fn host_checks_into(
+    factory: &Factory,
+    target: &HostTarget<'_>,
+    checks: &mut Vec<Check>,
+    hints: &mut Vec<String>,
+) {
     let agents: Vec<_> = factory
         .agents()
         .iter()
@@ -56,7 +73,7 @@ pub(super) fn host_checks(factory: &Factory, target: &HostTarget<'_>, checks: &m
                         .any(|a| a.role == *role && a.provider == provider)
                 })
                 .collect();
-            login_checks(target, provider, &roles, checks);
+            login_checks(target, provider, &roles, checks, hints);
         }
     }
 }
@@ -99,7 +116,13 @@ fn cli_check(provider: Provider, state: ProviderState) -> Check {
     }
 }
 
-fn login_checks(target: &HostTarget<'_>, provider: Provider, roles: &[Role], out: &mut Vec<Check>) {
+fn login_checks(
+    target: &HostTarget<'_>,
+    provider: Provider,
+    roles: &[Role],
+    out: &mut Vec<Check>,
+    hints: &mut Vec<String>,
+) {
     let logins: Vec<RoleLogin> = roles
         .iter()
         .map(|&role| RoleLogin { role, provider })
@@ -107,13 +130,19 @@ fn login_checks(target: &HostTarget<'_>, provider: Provider, roles: &[Role], out
     let statuses = target.provider.check_logins(&logins);
     let mut from_environment = 0;
     for login in &logins {
-        let state = statuses
-            .iter()
-            .find(|status| status.role == login.role)
-            .map_or_else(
-                || LoginState::Failed("no answer from the host runtime".to_owned()),
-                |status: &LoginStatus| status.state.clone(),
-            );
+        let status = statuses.iter().find(|status| status.role == login.role);
+        if let Some(ForeignOwner { owner, current }) = status.and_then(|s| s.foreign_owner) {
+            hints.push(format!(
+                "hint: {}/roles/{}/claude belongs to uid {owner}, not to the user running doctor (uid {current}): run doctor as the agents' user, for example: sudo -u <user> -i fogon doctor --host {}",
+                safe(target.dir),
+                login.role.id(),
+                target.runtime.name.as_str()
+            ));
+        }
+        let state = status.map_or_else(
+            || LoginState::Failed("no answer from the host runtime".to_owned()),
+            |status: &LoginStatus| status.state.clone(),
+        );
         if matches!(
             state,
             LoginState::LoggedIn {
@@ -184,6 +213,7 @@ mod tests {
         claude: ProviderState,
         logins: Vec<(Role, LoginState)>,
         asked: Mutex<Vec<RoleLogin>>,
+        foreign: Option<(Role, ForeignOwner)>,
     }
 
     impl Fake {
@@ -192,7 +222,13 @@ mod tests {
                 claude,
                 logins,
                 asked: Mutex::default(),
+                foreign: None,
             }
+        }
+
+        fn owned_by_another(mut self, role: Role, owner: u32, current: u32) -> Self {
+            self.foreign = Some((role, ForeignOwner { owner, current }));
+            self
         }
 
         fn all(state: &LoginState) -> Vec<(Role, LoginState)> {
@@ -225,6 +261,10 @@ mod tests {
                         role: login.role,
                         provider: login.provider,
                         state: state.clone(),
+                        foreign_owner: self
+                            .foreign
+                            .filter(|(role, _)| *role == login.role)
+                            .map(|(_, owner)| owner),
                     })
                 })
                 .collect()
@@ -269,8 +309,42 @@ mod tests {
             .map(|check| match &check.status {
                 CheckStatus::Passed(detail) => format!("ok   {}: {detail}", check.name),
                 CheckStatus::Failed(reason) => format!("FAIL {}: {reason}", check.name),
+                CheckStatus::Skipped(reason) => format!("skip {}: {reason}", check.name),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_role_dir_of_another_user_gets_a_hint_and_changes_nothing_else() {
+        let world = World::new();
+        let runtime = world.factory.runtimes().first().unwrap();
+        let all_good = || Fake::all(&logged_in(LoginSource::Environment));
+        let run = |fake: &Fake| {
+            let target = HostTarget {
+                runtime,
+                dir: "/srv/fogon",
+                provider: fake,
+            };
+            let mut checks = Vec::new();
+            let hints = host_checks(&world.factory, &target, &mut checks);
+            (checks, hints)
+        };
+
+        let plain = Fake::new(installed(), all_good());
+        let (plain_checks, no_hints) = run(&plain);
+        assert_eq!(no_hints, Vec::<String>::new());
+
+        let foreign =
+            Fake::new(installed(), all_good()).owned_by_another(Role::Developer, 501, 1000);
+        let (checks, hints) = run(&foreign);
+        assert_eq!(checks, plain_checks, "a hint is not a check");
+        assert_eq!(
+            hints,
+            [format!(
+                "hint: /srv/fogon/roles/developer/claude belongs to uid 501, not to the user running doctor (uid 1000): run doctor as the agents' user, for example: sudo -u <user> -i fogon doctor --host {}",
+                runtime.name.as_str()
+            )]
+        );
     }
 
     #[test]

@@ -274,10 +274,41 @@ fn missing_variables_are_all_named_and_nothing_is_requested() {
         format!(
             "error: {path}: orchestrator.url: environment variable MULTICA_URL is not set\n\
              error: {path}: orchestrator.token: environment variable MULTICA_API_TOKEN is not set\n\
-             error: {path}: orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set\n"
+             error: {path}: orchestrator.workspace: environment variable MULTICA_WORKSPACE is not set\n\
+             hint: set those variables, or keep the token in the keychain instead: remove the `token:` line from {path},\n  \
+             write `url:` and `workspace:` as plain values, and run `fogon login`.\n"
         )
     );
     assert!(server.requests().is_empty());
+}
+
+#[test]
+fn the_keychain_hint_also_follows_sync_and_never_a_file_that_fails_for_another_reason() {
+    let workspace = Workspace::with_file(FILE);
+    let file = workspace.file();
+    let run = fogon_in(
+        workspace.path(),
+        &["sync", "--config", file.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr.contains("hint: set those variables"),
+        "{}",
+        run.stderr
+    );
+
+    // Variables set, but another problem: no hint.
+    let other = Workspace::with_file(&format!("{FILE}providers: [nope]\n"));
+    let file = other.file();
+    let run = fogon_in(
+        other.path(),
+        &["doctor", "--config", file.to_str().unwrap()],
+        &credentials("https://multica.example.com"),
+    );
+    assert_eq!(run.code, Some(1));
+    assert!(run.stderr.contains("error: "), "{}", run.stderr);
+    assert!(!run.stderr.contains("hint:"), "{}", run.stderr);
 }
 
 #[test]

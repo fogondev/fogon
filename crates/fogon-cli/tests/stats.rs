@@ -803,3 +803,20 @@ fn ac29_collecting_the_timeline_again_stores_each_change_once() {
         again.stdout
     );
 }
+
+#[test]
+fn the_help_says_haiku_costs_of_long_prompts_are_underestimated() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["stats", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("Claude Haiku 5.5 bills prompts over 100K tokens at a higher rate"),
+        "{help}"
+    );
+    assert!(help.contains("per run, not per request"), "{help}");
+    assert!(help.contains("is lower than the bill"), "{help}");
+}
