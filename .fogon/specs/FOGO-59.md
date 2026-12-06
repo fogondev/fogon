@@ -1,9 +1,10 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: revision 7 (2026-12-06). Parts A–D are built and merged. ADRs 0011 and 0014 are accepted. D55 (Andrew) moves
-real runs into a Docker container: **Part E is redesigned and split into E1–E3** (ADR 0014: the eval image and
-network egress). E1 (hardening, AC 42–43) does not depend on it. Part F changes only to run its grader in the same
-container. See "Revision 2" to "Revision 7" at the end.
+Status: revision 8 (2026-12-06). Parts A–D, E1 and E2 are built and merged. ADRs 0011 and 0014 are accepted. D55
+(Andrew) moves real runs into a Docker container: **Part E is redesigned and split into E1–E3** (ADR 0014: the eval
+image and network egress), and revision 8 splits E3 into E3a and E3b for size. E1 (hardening, AC 42–43) does not
+depend on it. Part F changes only to run its grader in the same container. See "Revision 2" to "Revision 8" at the
+end.
 New dependencies: none in Fogón's binaries (the Docker adapter uses `std::process`). The eval image adds a pinned
 base image and a pinned Claude Code build, chosen by the human (ADR 0014).
 Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
@@ -574,15 +575,16 @@ Production code only (tests, suite data, goldens and docs excluded):
 | D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact and `ScriptedAgentRunner`, harness brief, `fogon eval replay`; six scripted agents | about 650 | 3 |
 | E1 | Stand-in file confinement and the shared `Cf` predicate (AC 42–43) | about 200 | 4 |
 | E2 | The eval container: Dockerfile, image tag, `fogon-docker` adapter (status, build, image), `CredentialKey::eval_provider`, `fogon eval setup`, `container-turn` preflight and permissions install, doctor's eval lines (AC 57–64) | about 600 | 5, after design review |
-| E3 | `fogon eval run`: selection and reuse, plan and confirmation, agent markers, `AgentProvider` for Claude Code, container run with live cap and kill, refused/timeout outcomes, tamper check, redaction (AC 29–34, 36–41, 55, 65–66) | about 650 | 6, after E2 |
-| F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2), in the eval container | about 350 | 7, after E3 |
+| E3a | `run_real` core: selection and reuse, plan and cap check, live cap over `StreamEvent`, kill, refused/timeout/budget outcomes, `fogon-docker` run with a line callback and `kill`; fake engine and provider (AC 29–33, 36, 37 fake-engine part, 41, 66) | about 530 | 6, after E2 |
+| E3b | `fogon eval run` command: `AgentProvider` for Claude Code, container workspace under `/eval` with tamper check and redaction, `/dev/tty` confirmation, agent markers, `MIN_EVAL_CLI_VERSION`, revision 8's argv pin and in-container checks (AC 34, 37 CLI part, 38–40, 41, 55, 65, 67–69) | about 720 | 7, after E3a |
+| F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2), in the eval container | about 350 | 8, after E3b |
 
 A and C are independent; B needs A's record format; D needs A and C. Each part is one behavior a reviewer can check
 on its own.
 
 Sub-issues (all created in `backlog`, promoted after this design review): A **FOGO-60** (stage 1), C **FOGO-61**
 (stage 1), B **FOGO-62** (stage 2), D **FOGO-63** (stage 3), E1 **FOGO-64** (stage 4), E2 **FOGO-72** (stage 5),
-E3 **FOGO-73** (stage 6), F **FOGO-65** (stage 7).
+E3a **FOGO-73** (stage 6), E3b **FOGO-82** (stage 7), F **FOGO-65** (stage 8).
 
 ## Part E — real runs (`fogon eval run`) in a container, per ADR 0011 decision 1 and D55
 
@@ -593,7 +595,10 @@ its design review again. It is split in three parts for size (see "Size estimate
 - **E1 (FOGO-64): hardening that precedes any real run.** AC 42–43, unchanged and already approved in revision 5.
   Does not depend on ADR 0014 or the container.
 - **E2: the eval container.** The image, `fogon eval setup`, `fogon doctor`'s eval lines, the in-container preflight.
-- **E3: `fogon eval run`.** Selection, plan, confirmation, the live cap, the container runner, collection.
+- **E3: `fogon eval run`.** Selection, plan, confirmation, the live cap, the container runner, collection. Split in
+  revision 8 for size: **E3a** (FOGO-73) is the `run_real` core with fakes (selection, reuse, plan, live cap, kill,
+  outcomes); **E3b** (FOGO-82) is the command around it (Claude Code provider, container workspace, tamper check,
+  confirmation, agent markers, version check).
 
 ### Decisions for Part E (reversible unless marked ADR 0014)
 
@@ -630,7 +635,15 @@ its design review again. It is split in three parts for size (see "Size estimate
   environment must have no `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `MULTICA_*`, `SSH_AUTH_SOCK` or
   `DOCKER_HOST`; and `/var/run/docker.sock`, `/run/docker.sock` and any `*.sock` under the run directory must not
   exist. Any finding stops the container with exit code 3 and one line naming the finding (never a value); the turn
-  is recorded as `outcome: refused` and nothing else runs. The host-side `HostLogins` check of revision 5 and the
+  is recorded as `outcome: refused` and nothing else runs. Revision 8 (from the human's check of the E2 image): the
+  environment must also have no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
+  `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` (any of them overrides E8's "stored OAuth token only": a key
+  bills another account, a base URL sends the token elsewhere); and three confinement facts are checked, because a
+  non-root process has `CapEff` 0 even under `--privileged`: the capability bounding set (`CapBnd` of
+  `/proc/self/status`) must be 0 (else `--privileged` or `--cap-add`); `/proc/1/comm` must be `docker-init` (else
+  `--pid host` or no `--init`); and no `docker0` interface may be visible in `/sys/class/net` (else `--network host`:
+  the default bridge network the run uses always has `docker0` in the engine's own namespace and never inside a
+  bridged container). These are defense in depth; the host-side argv (E12, AC 60, AC 67) is the primary barrier. The host-side `HostLogins` check of revision 5 and the
   dedicated eval user are dropped (D55), and with them N10: the container cannot see other users' homes at all.
 - **E8. Login is the stored token only.** Inside the container, after the preflight, `claude auth status` must answer
   `loggedIn: true` with `authMethod: "oauth_token"` (the FOGO-57 parser), else exit code 3 as in E7. The token comes
@@ -735,7 +748,7 @@ The Claude Code arguments are those of revision 5 (`-p <per-turn message> --outp
 The Developer reads flags and version with `docker run ... claude --help` / `--version` inside the built image (no
 tokens), records the version in the PR as `MIN_EVAL_CLI_VERSION`, and encodes the stream's event shapes in a provider
 emulator example script. **No agent performs a real run (E10).** The first real run is the human's confirmation run,
-typed in a plain terminal, on one case, under the cap; the Chief of Staff asks for it at `ready_for_human` of E3 and
+typed in a plain terminal, on one case, under the cap; the Chief of Staff asks for it at `ready_for_human` of E3b and
 its output is pasted into the PR. If the real events differ from the emulator script, the PR goes back to `in_dev`.
 
 ### Where the code goes (D42)
@@ -797,7 +810,11 @@ E2 (the eval container):
     see, the network egress (E15), and that `fogon eval setup` and `fogon eval run` are typed by the human in a plain
     terminal.
 
-E3 (`fogon eval run`):
+E3 (`fogon eval run`), split in revision 8: **E3a (FOGO-73)** owns AC 29–33, 36, the fake-engine part of 37 (the
+value the fake engine receives and the redaction of a planted echo in the scripted stream), 41 and 66, all through
+`run_real` with a fake engine, a fake provider and a fake workspace. **E3b (FOGO-82)** owns AC 34, the CLI part of 37
+(caller's `CLAUDE_CODE_OAUTH_TOKEN` ignored, nothing under the run root or in terminal output), 38–40, 41, 55, 65 and
+67–69.
 
 29. Case selection: with a candidate that changes only the CISO's `ROLE.md`, only CISO cases are planned; a change to
     the workflow preamble plans every case; identical packs exit 0 with `nothing to evaluate`. `--case` cannot add an
@@ -831,6 +848,21 @@ E3 (`fogon eval run`):
 65. Missing image for the current tree, or missing token: exit 2 with `run: fogon eval setup`, before the plan.
 66. A run killed on timeout removes its container (`docker kill`, `--rm`), and the invocation ends with no
     `fogon-eval-*` container left running (fake engine records the calls).
+67. (E3b, revision 8) The full `docker run` argv that `fogon eval run` builds for a turn (unit test through the CLI's
+    wiring, not only `ContainerSpec`) contains none of `--privileged`, `--cap-add`, `--network host` (or
+    `--network=host`, `--net host`), `--pid host` (or `--pid=host`), `--ipc host`, `--userns host`, `--device`,
+    `-p`/`--publish`, a second `-v`/`--mount`, and no `-e` whose name starts with `ANTHROPIC_` or is
+    `CLAUDE_CODE_USE_BEDROCK`/`CLAUDE_CODE_USE_VERTEX`; `ANTHROPIC_API_KEY` in the caller's environment does not
+    reach the `docker` client's environment.
+68. (E3b, revision 8) Preflight confinement facts (E7), unit tests over a fake view: a non-zero `CapBnd`, a
+    `/proc/1/comm` other than `docker-init`, and a visible `docker0` interface are each a finding (`capability bounding
+    set not empty`, `not under docker-init (pid namespace shared?)`, `host network visible`); a clean view passes. With
+    `FOGON_TEST_DOCKER=1` (Developer, on Colima, output in the PR): `--preflight-only` exits 3 naming the finding under
+    each of `--privileged`, `--cap-add SYS_ADMIN`, `--pid host` and `--network host`, and still prints `preflight: ok`
+    under E12's flags.
+69. (E3b, revision 8) Each of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
+    `CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX` in the container's environment is a preflight finding
+    (unit test; with `FOGON_TEST_DOCKER=1`, `-e ANTHROPIC_API_KEY=x` exits 3 naming the variable, never its value).
 
 ## Part F — model-graded prose (`fogon eval grade --judge`), per ADR 0011 decision 2 (accepted: option B)
 
@@ -911,7 +943,7 @@ makes smuggled text visible to the grader).
 - ADR 0014 is accepted (1 = A, 2 = A). Next: the CISO's design review of revisions 6–7 (E2, E3, and the container
   changes to F), on FOGO-72.
 - The human's part (confirmed: a person only): run `fogon eval setup` once (it asks for the token) and type the one
-  confirmation run at `ready_for_human` of E3, both in a plain terminal. The assistant prepares and verifies
+  confirmation run at `ready_for_human` of E3b (FOGO-82), both in a plain terminal. The assistant prepares and verifies
   everything else. The dedicated eval user of revision 5 is no longer needed (D55).
 - Non-blocking, optional: a DevOps job that builds the eval image weekly (no tokens, no secret) so a broken digest or
   Claude Code checksum is caught before someone needs a real run. A gate/CI change, so it is DevOps's call.
@@ -992,3 +1024,22 @@ makes smuggled text visible to the grader).
 - Confirmed by the human: a person only. `fogon eval setup` and `fogon eval run` are typed by a person in a terminal;
   the assistant prepares and verifies everything else. E10 and ADR 0011 decision 1 are unchanged.
 - Next: the CISO's design review of revisions 6–7 on FOGO-72 (E2), covering E3 (FOGO-73) and F's container changes.
+
+## Revision 8 (2026-12-06): E3 split for size, findings of the E2 image check
+
+- The Developer measured E3 at about 1,180 lines after reading E2's merged code: the estimate of 650 missed the
+  container workspace (the `/eval` layout, permissions in `config/`, the tamper check on the container's run root),
+  which does not exist because `replay` is host-path based. E3 is split by behavior, following the Developer's cut:
+  **E3a (FOGO-73, stage 6, about 530 lines)** is the `run_real` core that decides what runs and stops spending
+  (selection, reuse, plan, live cap, kill, outcomes; fake engine and provider), plus `fogon-docker` run with a line
+  callback and `kill`; **E3b (FOGO-82, stage 7, about 720 lines)** is the command a person types (Claude Code
+  provider, container workspace, tamper check, `/dev/tty` confirmation, agent markers, version check) and the
+  additions below. F (FOGO-65) moves to stage 8. The AC are assigned in "Acceptance criteria (Part E)".
+- From the human's check of the E2 image (Claude Code 2.1.332): `--privileged`, `--cap-add SYS_ADMIN`, `--network
+  host`, `--pid host` and `ANTHROPIC_API_KEY` passed the preflight. Decisions: (1) AC 67 pins the full argv of `fogon
+  eval run` against all of them (the primary barrier, E12); (2) the cheap in-container checks are adopted as defense
+  in depth (E7, AC 68): `CapBnd` instead of `CapEff`, because a non-root process has `CapEff` 0 even when privileged;
+  PID 1 must be `docker-init`; no `docker0` interface; (3) `ANTHROPIC_API_KEY` in the container **is** a finding,
+  with `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX` (E7, E8,
+  AC 69): each overrides "the stored OAuth token only". All three land in E3b.
+- No new dependency, framework or service. No ADR. The CISO reviews the split and the three additions.

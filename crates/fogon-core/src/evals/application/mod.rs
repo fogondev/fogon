@@ -5,6 +5,9 @@ mod check;
 #[cfg(test)]
 mod check_tests;
 mod ports;
+mod real;
+#[cfg(test)]
+mod real_tests;
 mod run;
 mod setup;
 #[cfg(test)]
@@ -12,6 +15,10 @@ mod setup_tests;
 
 pub use check::{CheckReport, check_suite, compare_records, grade_record};
 pub use ports::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
+pub use real::{
+    AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
+    RealRunReport, RealWorkspace, RunSide, run_real,
+};
 pub use run::{AgentRunner, CaseWorkspace, Prepared, RecordSink, RunOptions, RunOutcome, run_case};
 pub use setup::{
     ContainerEngine, EngineError, EngineStatus, SetupError, SetupPorts, SetupRequest, Terminal,

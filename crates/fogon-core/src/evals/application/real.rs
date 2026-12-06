@@ -1,0 +1,622 @@
+//! `run_real`: real provider turns in the eval container (FOGO-59 E1–E5, E7 outcomes, E12 kill).
+//!
+//! It decides what runs (selection, reuse, plan), asks before spending, and stops spending at the
+//! cap: the stream is counted line by line and the container is killed when the invocation's total
+//! reaches [`EVAL_TOKEN_CAP`], when the turn's own clock runs out, or when the run root grows past
+//! its limit. Every kill goes through [`ContainerEngine::kill`].
+
+use std::cell::RefCell;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+use super::{
+    AgentRunner, CaseWorkspace, ContainerEngine, EngineError, RecordSink, RunOptions, Terminal,
+    run_case,
+};
+use crate::evals::domain::{
+    Case, ContainerSpec, DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, Inputs, MAX_LINE_BYTES,
+    MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent, Turn, TurnMeter, printable,
+};
+use crate::shared::domain::Secret;
+
+/// Free space the host must have before a run is materialized (CISO N14).
+pub const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const REDACTED: &str = "[redacted]";
+
+/// A provider's CLI, seen from the core: its arguments and its stream.
+pub trait AgentProvider {
+    /// The provider as the metrics name it (`claude`).
+    fn name(&self) -> &str;
+    /// The arguments of one turn, after the image's entrypoint.
+    fn turn_args(&self, message: &str, model: Option<&str>, max_turns: u32) -> Vec<String>;
+    /// The arguments of the login probe the container runs before the turn.
+    fn login_probe_args(&self) -> Vec<String>;
+    /// One line of the stream; `None` when it is not a line of the provider's format.
+    fn parse_line(&self, line: &str) -> Option<StreamEvent>;
+}
+
+/// What the agent is given, on one side of the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentInputs {
+    /// The role's `ROLE.md`, body and permissions.
+    pub role: String,
+    /// The per-turn message rendered from the workflow template.
+    pub message: String,
+}
+
+/// A [`CaseWorkspace`] for real runs, one per side of the change.
+pub trait RealWorkspace: CaseWorkspace {
+    /// What the agent would receive for the case on this side.
+    ///
+    /// # Errors
+    /// A one-line reason when it cannot be rendered.
+    fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String>;
+
+    /// The inputs a record of this case would have on this side, for reuse (E3). The image id is
+    /// part of them.
+    ///
+    /// # Errors
+    /// A one-line reason when they cannot be told.
+    fn expected_inputs(&self, case: &Case) -> Result<Inputs, String>;
+
+    /// The `docker run` of the turn, with the provider's `args` after the entrypoint.
+    ///
+    /// # Errors
+    /// A one-line reason when the spec is refused (a host user of 0).
+    fn container_spec(
+        &self,
+        handle: &Self::Handle,
+        name: &str,
+        args: &[String],
+        case: &Case,
+    ) -> Result<ContainerSpec, String>;
+
+    /// Bytes the run root holds now. Called on every stream line: cache it.
+    fn run_root_bytes(&self, handle: &Self::Handle) -> u64;
+
+    /// Free bytes where run roots are made.
+    fn free_bytes(&self) -> u64;
+}
+
+/// Which brigade a run belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunSide {
+    /// The brigade before the change.
+    Baseline,
+    /// The brigade with the change.
+    Candidate,
+}
+
+impl RunSide {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline",
+            Self::Candidate => "candidate",
+        }
+    }
+}
+
+/// What `run_real` is asked.
+#[derive(Debug)]
+pub struct RealRequest<'a> {
+    /// Every case of the suite.
+    pub cases: &'a [Case],
+    /// The cases to narrow to (`--case`); empty for all.
+    pub only: &'a [String],
+    /// Runs per case and side.
+    pub repeat: u32,
+    /// Baseline records that may be reused (`--reuse`).
+    pub reuse: &'a [RunRecord],
+    /// Rubric version and keep; the label and secrets are set per run.
+    pub options: RunOptions,
+    /// The token the container's client gets; never printed or recorded.
+    pub token: &'a Secret,
+    /// Names the containers: `fogon-eval-<run id>-<n>`.
+    pub run_id: &'a str,
+    /// API price per million tokens, in micro-USD, for the confirmation's estimate.
+    pub price_micro_usd_per_mtok: u64,
+}
+
+/// What `run_real` talks to.
+pub struct RealPorts<'a, W, E, P> {
+    /// The baseline brigade's workspaces.
+    pub baseline: &'a W,
+    /// The candidate brigade's workspaces.
+    pub candidate: &'a W,
+    /// The engine.
+    pub engine: &'a E,
+    /// The provider.
+    pub provider: &'a P,
+    /// Where records go.
+    pub sink: &'a dyn RecordSink,
+    /// The person at the terminal.
+    pub terminal: &'a mut dyn Terminal,
+}
+
+/// Why the invocation did not run (exit code 2). The text is one line for the user.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RealError(pub String);
+
+fn refuse<T>(message: impl Into<String>) -> Result<T, RealError> {
+    Err(RealError(message.into()))
+}
+
+/// One run that happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealRunReport {
+    /// Which side it was.
+    pub side: RunSide,
+    /// Which repeat (from 0).
+    pub repeat: u32,
+    /// The stored record.
+    pub record: RunRecord,
+    /// The line a refused container printed, redacted.
+    pub finding: Option<String>,
+    /// Stream lines the provider could not parse.
+    pub unparsed: u32,
+}
+
+/// What an invocation did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RealReport {
+    /// No case's inputs changed: nothing was planned.
+    pub nothing_to_evaluate: bool,
+    /// Cases named by `--case` whose inputs are the same on both sides.
+    pub skipped_unchanged: Vec<String>,
+    /// Baseline records reused instead of run.
+    pub reused: Vec<RunRecord>,
+    /// The runs, in order.
+    pub runs: Vec<RealRunReport>,
+    /// Runs that did not start, with why: `<case> <side>: not run (budget)`.
+    pub not_run: Vec<String>,
+    /// Tokens spent by the whole invocation.
+    pub tokens: u64,
+}
+
+struct Planned<'a> {
+    case: &'a Case,
+    side: RunSide,
+    repeat: u32,
+}
+
+/// Selects, plans, asks and runs. Progress goes to `out`.
+///
+/// # Errors
+/// [`RealError`] when the invocation is refused before spending (unknown case, plan over the cap,
+/// no terminal, a "no" answer, too little disk) or a workspace or record cannot be made.
+pub fn run_real<W, E, P>(
+    ports: RealPorts<'_, W, E, P>,
+    request: &RealRequest<'_>,
+    out: &mut dyn Write,
+) -> Result<RealReport, RealError>
+where
+    W: RealWorkspace,
+    E: ContainerEngine + Sync,
+    P: AgentProvider,
+{
+    let RealPorts {
+        baseline,
+        candidate,
+        engine,
+        provider,
+        sink,
+        terminal,
+    } = ports;
+    let mut report = RealReport::default();
+    let selected = select(baseline, candidate, request, &mut report, out)?;
+    if selected.is_empty() {
+        report.nothing_to_evaluate = true;
+        let _ = writeln!(out, "nothing to evaluate: no case's inputs changed");
+        return Ok(report);
+    }
+    let planned = plan(baseline, provider, request, &selected, &mut report)?;
+    let estimate: u64 = planned
+        .iter()
+        .map(|p| p.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET))
+        .sum();
+    if estimate > EVAL_TOKEN_CAP {
+        return refuse(format!(
+            "plan needs about {estimate} tokens, over the {EVAL_TOKEN_CAP} cap: narrow it with --case or --reuse"
+        ));
+    }
+    let _ = writeln!(
+        out,
+        "plan: {} runs, {} reused, about {estimate} tokens",
+        planned.len(),
+        report.reused.len()
+    );
+    if !terminal.available() {
+        return refuse("eval run needs an interactive terminal to confirm spending");
+    }
+    let micro = u128::from(estimate) * u128::from(request.price_micro_usd_per_mtok) / 1_000_000;
+    let question = format!(
+        "Spend up to {estimate} tokens (~${}.{:02} at API prices; cap {EVAL_TOKEN_CAP}) on {} runs? [y/N]",
+        micro / 1_000_000,
+        micro % 1_000_000 / 10_000,
+        planned.len()
+    );
+    match terminal.confirm(&question) {
+        Ok(true) => {}
+        Ok(false) => return refuse("not confirmed: nothing was run"),
+        Err(error) => return refuse(format!("cannot read the answer: {}", error.kind())),
+    }
+    for record in &report.reused {
+        sink.store(record).map_err(RealError)?;
+    }
+    execute(
+        &Exec {
+            baseline,
+            candidate,
+            engine,
+            provider,
+            sink,
+            request,
+        },
+        &planned,
+        &mut report,
+        out,
+    )?;
+    Ok(report)
+}
+
+fn select<'a, W: RealWorkspace>(
+    baseline: &W,
+    candidate: &W,
+    request: &RealRequest<'a>,
+    report: &mut RealReport,
+    out: &mut dyn Write,
+) -> Result<Vec<&'a Case>, RealError> {
+    if let Some(unknown) = request
+        .only
+        .iter()
+        .find(|id| !request.cases.iter().any(|c| &c.id == *id))
+    {
+        return refuse(format!("no such case: {}", printable(unknown)));
+    }
+    let mut selected = Vec::new();
+    for case in request.cases {
+        if !request.only.is_empty() && !request.only.contains(&case.id) {
+            continue;
+        }
+        let side = |ws: &W| {
+            ws.agent_inputs(case)
+                .map_err(|e| RealError(format!("{}: {e}", printable(&case.id))))
+        };
+        if side(baseline)? == side(candidate)? {
+            // Only a case the user named is worth a line; the rest were never asked for.
+            if !request.only.is_empty() {
+                let _ = writeln!(out, "skipped (unchanged): {}", printable(&case.id));
+                report.skipped_unchanged.push(case.id.clone());
+            }
+        } else {
+            selected.push(case);
+        }
+    }
+    Ok(selected)
+}
+
+fn plan<'a, W: RealWorkspace, P: AgentProvider>(
+    baseline: &W,
+    provider: &P,
+    request: &RealRequest<'_>,
+    selected: &[&'a Case],
+    report: &mut RealReport,
+) -> Result<Vec<Planned<'a>>, RealError> {
+    let repeat = request.repeat.max(1);
+    let mut planned = Vec::new();
+    for case in selected {
+        let mut expected = baseline
+            .expected_inputs(case)
+            .map_err(|e| RealError(format!("{}: {e}", printable(&case.id))))?;
+        expected.rubric_version = request.options.rubric_version;
+        provider.name().clone_into(&mut expected.runner);
+        let found: Vec<&RunRecord> = request
+            .reuse
+            .iter()
+            .filter(|r| r.case == case.id && r.inputs == expected)
+            .take(repeat as usize)
+            .collect();
+        let reused = u32::try_from(found.len()).unwrap_or(repeat);
+        report.reused.extend(found.into_iter().cloned());
+        for n in 0..repeat {
+            if n >= reused {
+                planned.push(Planned {
+                    case,
+                    side: RunSide::Baseline,
+                    repeat: n,
+                });
+            }
+            planned.push(Planned {
+                case,
+                side: RunSide::Candidate,
+                repeat: n,
+            });
+        }
+    }
+    Ok(planned)
+}
+
+/// What the loop shares.
+struct Exec<'a, W, E, P> {
+    baseline: &'a W,
+    candidate: &'a W,
+    engine: &'a E,
+    provider: &'a P,
+    sink: &'a dyn RecordSink,
+    request: &'a RealRequest<'a>,
+}
+
+fn execute<W, E, P>(
+    exec: &Exec<'_, W, E, P>,
+    planned: &[Planned<'_>],
+    report: &mut RealReport,
+    out: &mut dyn Write,
+) -> Result<(), RealError>
+where
+    W: RealWorkspace,
+    E: ContainerEngine + Sync,
+    P: AgentProvider,
+{
+    let request = exec.request;
+    let mut spent = 0u64;
+    let mut stopped: Option<&str> = None;
+    for (index, run) in planned.iter().enumerate() {
+        let name = format!("{} {}", printable(&run.case.id), run.side.label());
+        let budget = run.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET);
+        let reason = match stopped {
+            Some(reason) => Some(reason),
+            None if spent.saturating_add(budget) > EVAL_TOKEN_CAP => Some("budget"),
+            None => None,
+        };
+        if let Some(reason) = reason {
+            let line = format!("{name}: not run ({reason})");
+            let _ = writeln!(out, "{line}");
+            report.not_run.push(line);
+            continue;
+        }
+        let workspace = match run.side {
+            RunSide::Baseline => exec.baseline,
+            RunSide::Candidate => exec.candidate,
+        };
+        if workspace.free_bytes() < MIN_FREE_BYTES {
+            return refuse("not enough free disk space to run");
+        }
+        let runner = ContainerRunner {
+            workspace,
+            engine: exec.engine,
+            provider: exec.provider,
+            token: request.token,
+            name: format!("fogon-eval-{}-{}", request.run_id, index + 1),
+            spent_before: spent,
+            notes: RefCell::default(),
+        };
+        let mut options = request.options.clone();
+        options.label = Some(run.side.label().to_owned());
+        options.secrets.push(request.token.expose().to_owned());
+        let outcome = run_case(workspace, &runner, exec.sink, run.case, &options).map_err(|e| {
+            RealError(format!(
+                "{}: {}",
+                printable(&run.case.id),
+                e.replace(request.token.expose(), REDACTED)
+            ))
+        })?;
+        let notes = runner.notes.into_inner();
+        spent = spent.saturating_add(notes.tokens);
+        let turn = outcome.record.turns.first().map(|t| t.outcome.as_str());
+        match turn {
+            Some("budget") => stopped = Some("budget"),
+            Some("refused") => stopped = Some("stopped after a refused run"),
+            _ => {}
+        }
+        let _ = writeln!(
+            out,
+            "{name} #{}: {}, {} tokens (total {spent})",
+            run.repeat + 1,
+            printable(turn.unwrap_or("unknown")),
+            notes.tokens
+        );
+        if let Some(finding) = &notes.finding {
+            let _ = writeln!(out, "  {finding}");
+        }
+        report.runs.push(RealRunReport {
+            side: run.side,
+            repeat: run.repeat,
+            record: outcome.record,
+            finding: notes.finding,
+            unparsed: notes.unparsed,
+        });
+    }
+    report.tokens = spent;
+    Ok(())
+}
+
+/// What a turn leaves besides its record.
+#[derive(Debug, Default)]
+struct Notes {
+    tokens: u64,
+    finding: Option<String>,
+    unparsed: u32,
+}
+
+/// Kills the container when dropped while armed, so a panic or an early return cannot leave a
+/// container spending uncounted (CISO N22).
+struct KillOnDrop<'a, E: ContainerEngine> {
+    engine: &'a E,
+    name: &'a str,
+    armed: bool,
+}
+
+impl<E: ContainerEngine> Drop for KillOnDrop<'_, E> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.engine.kill(self.name);
+        }
+    }
+}
+
+struct ContainerRunner<'a, W, E, P> {
+    workspace: &'a W,
+    engine: &'a E,
+    provider: &'a P,
+    token: &'a Secret,
+    name: String,
+    spent_before: u64,
+    notes: RefCell<Notes>,
+}
+
+/// Why a turn was stopped from the host.
+#[derive(Default)]
+struct Stops {
+    over_cap: bool,
+    oversize: bool,
+    disk: bool,
+}
+
+impl<W, E, P> AgentRunner<W::Handle> for ContainerRunner<'_, W, E, P>
+where
+    W: RealWorkspace,
+    E: ContainerEngine + Sync,
+    P: AgentProvider,
+{
+    fn kind(&self) -> String {
+        self.provider.name().to_owned()
+    }
+
+    fn run(&self, handle: &W::Handle, case: &Case) -> Turn {
+        let started = Instant::now();
+        let turn = |outcome: &str, exit_code: Option<i32>, meter: &TurnMeter| Turn {
+            role: case.role.clone(),
+            outcome: outcome.to_owned(),
+            exit_code,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            num_turns: None,
+            usage: meter.usage(),
+        };
+        let mut meter = TurnMeter::new(self.provider.name());
+        let spec = self
+            .workspace
+            .agent_inputs(case)
+            .and_then(|inputs| {
+                let args = self.provider.turn_args(
+                    &inputs.message,
+                    case.model.as_deref(),
+                    case.limits.max_turns,
+                );
+                self.workspace
+                    .container_spec(handle, &self.name, &args, case)
+            })
+            .map(ContainerSpec::with_token);
+        let Ok(spec) = spec else {
+            return turn("crashed", None, &meter);
+        };
+        let limit = Duration::from_secs(case.limits.timeout_seconds);
+        let Streamed {
+            result,
+            stops,
+            timed_out,
+            last_line,
+        } = self.stream(&spec, handle, limit, &mut meter);
+        let (outcome, exit_code) = match result {
+            _ if stops.over_cap => ("budget", None),
+            _ if timed_out => ("timeout", None),
+            _ if stops.oversize || stops.disk => ("crashed", None),
+            Ok(3) => ("refused", Some(3)),
+            Ok(code) => ("exited", Some(code)),
+            Err(_) => ("crashed", None),
+        };
+        let mut notes = self.notes.borrow_mut();
+        notes.tokens = meter.total();
+        notes.unparsed = meter.unparsed();
+        if outcome == "refused" {
+            notes.finding = Some(printable(&last_line.replace(self.token.expose(), REDACTED)));
+        }
+        turn(outcome, exit_code, &meter)
+    }
+}
+
+/// How a container's stream ended.
+struct Streamed {
+    result: Result<i32, EngineError>,
+    stops: Stops,
+    timed_out: bool,
+    last_line: String,
+}
+
+impl<W, E, P> ContainerRunner<'_, W, E, P>
+where
+    W: RealWorkspace,
+    E: ContainerEngine + Sync,
+    P: AgentProvider,
+{
+    /// Runs the container, counting its stream line by line and killing it at the cap, at an
+    /// overlong line, past the disk limit, or when `limit` runs out on its own clock.
+    fn stream(
+        &self,
+        spec: &ContainerSpec,
+        handle: &W::Handle,
+        limit: Duration,
+        meter: &mut TurnMeter,
+    ) -> Streamed {
+        let name = self.name.as_str();
+        let engine = self.engine;
+        let timed_out = AtomicBool::new(false);
+        let mut stops = Stops::default();
+        let mut last_line = String::new();
+        let mut killed = false;
+        let mut guard = KillOnDrop {
+            engine,
+            name,
+            armed: true,
+        };
+        let mut on_line = |line: &str| {
+            if !line.trim().is_empty() {
+                last_line = line.chars().take(200).collect();
+            }
+            if killed {
+                return;
+            }
+            if line.len() > MAX_LINE_BYTES {
+                stops.oversize = true;
+            } else {
+                match self.provider.parse_line(line) {
+                    Some(event) => meter.feed(event),
+                    None => meter.unparsed_line(),
+                }
+                if self.spent_before.saturating_add(meter.total()) >= EVAL_TOKEN_CAP {
+                    stops.over_cap = true;
+                } else if self.workspace.run_root_bytes(handle) > MAX_RUN_ROOT_BYTES {
+                    stops.disk = true;
+                }
+            }
+            if stops.over_cap || stops.oversize || stops.disk {
+                killed = true;
+                engine.kill(name);
+            }
+        };
+        // The turn's own clock: a silent container is killed too (CISO N21).
+        let result = std::thread::scope(|scope| {
+            let (done, wait) = channel::<()>();
+            let timed_out = &timed_out;
+            scope.spawn(move || {
+                if wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                    timed_out.store(true, Ordering::SeqCst);
+                    engine.kill(name);
+                }
+            });
+            let result = engine.run(spec, Some(self.token), &mut on_line);
+            drop(done);
+            result
+        });
+        // The container is gone (`--rm`, or killed above): nothing is left to kill.
+        guard.armed = false;
+        Streamed {
+            result,
+            stops,
+            timed_out: timed_out.load(Ordering::SeqCst),
+            last_line,
+        }
+    }
+}

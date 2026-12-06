@@ -21,6 +21,7 @@ mod rubric;
 #[cfg(test)]
 mod rubric_tests;
 mod script;
+mod stream;
 mod text;
 
 pub use compare::{
@@ -30,6 +31,9 @@ pub use redact::{REDACTED, redact};
 pub use rubric::{AppliesTo, Check, Criterion, Language, Rubric, RubricFailure, evaluate};
 pub use script::{
     MAX_SLEEP_MS, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, WriteStep, relative_inside,
+};
+pub use stream::{
+    DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, MAX_LINE_BYTES, MAX_RUN_ROOT_BYTES, StreamEvent, TurnMeter,
 };
 pub use text::{is_hidden, printable};
 
