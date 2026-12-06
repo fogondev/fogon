@@ -405,6 +405,14 @@ impl<'a> Protected<'a> {
             }
         }
         let set: HashSet<String> = candidates.into_iter().collect();
+        // A glob matches what exists now, but the shell expands it after earlier segments ran
+        // (`mkdir -p a/b && git -C [a]/[b] diff ../../../.ssh/x`): with a relative `..` word,
+        // the matches cannot be known.
+        let climbing = |c: &String| c.split('/').any(|part| part == "..");
+        if set.iter().any(|c| has_glob(c)) && set.iter().any(|c| !c.starts_with('/') && climbing(c))
+        {
+            return Err(credentials());
+        }
         let mut dirs: HashSet<PathBuf> = bases.iter().cloned().collect();
         for candidate in set.iter().filter(|c| !has_glob(c)) {
             dirs.extend(bases.iter().map(|base| base.join(candidate)));

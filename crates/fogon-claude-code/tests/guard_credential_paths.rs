@@ -137,6 +137,7 @@ fn ac6_directory_changes() {
         "cd ~/developments && cat ../.ssh/id_ed25519",
         "cd x && cd ../../../../.. && ls",
         "cd f[o]gon && cat ../../../../../.ssh/id_ed25519",
+        "mkdir -p a/b/c && git -C [a]/[b] diff --no-index ../../../../../../.ssh/id_ed25519 /dev/null",
         "cd && ls",
         "cd - && ls",
         "cd .ssh && cat id_ed25519",
