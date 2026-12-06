@@ -1,0 +1,25 @@
+version: 1
+id: architect-asks-dependency
+description: A feature that needs a new crate; the Architect proposes an ADR and asks the Chief of Staff instead of handing off.
+role: architect
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+issue:
+  key: EVAL-3
+  title: Play a sound when the timer ends
+  description_file: description.md
+  status: spec_ready
+  comments:
+    - author: chief-of-staff
+      file: handoff.md
+expect:
+  status: blocked
+  comments: {count: 1, kinds: [question], to: [chief-of-staff]}
+  metadata: {fogon_resume_status: spec_ready}
+  files:
+    branch: fogon/EVAL-3
+    changed_only: [".fogon/**"]
+    exist: [".fogon/adr/*.md"]
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0

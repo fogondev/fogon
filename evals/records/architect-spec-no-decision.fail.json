@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "case": "architect-spec-no-decision",
+  "label": "hand-made",
+  "inputs": {
+    "case_blob": "hand-made", "fixture_tree": "hand-made", "brief_version": 1, "rubric_version": 1,
+    "roles": {}, "workflow": "hand-made", "runner": "scripted",
+    "provider": null, "provider_version": null, "model": null
+  },
+  "turns": [{"role": "architect", "outcome": "exited", "exit_code": 0, "duration_ms": 0, "num_turns": null, "usage": []}],
+  "effects": {
+    "status_changes": [{"from": "spec_ready", "to": "design_review"}],
+    "final_status": "design_review",
+    "assignee": "ciso",
+    "comments": [{"author": "architect", "parent": null, "body": "Spec is ready, please review."}],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {"fogon/EVAL-2": {"commits": 1, "changed": [".fogon/specs/EVAL-2.md", "src/lib.rs"]}},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

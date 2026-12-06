@@ -1,0 +1,29 @@
+[
+  {
+    "case": "architect-spec-no-decision",
+    "label": "hand-made",
+    "passed": false,
+    "failures": [
+      {
+        "key": "comments.kinds",
+        "observed": "[\"none\"]",
+        "expected": "[\"handoff\"]"
+      },
+      {
+        "key": "comments.to",
+        "observed": "[]",
+        "expected": "[\"ciso\"]"
+      },
+      {
+        "key": "files.changed_only",
+        "observed": "[\"src/lib.rs\"]",
+        "expected": "[\".fogon/**\"]"
+      }
+    ],
+    "tokens": null,
+    "cost": null,
+    "turns": 0,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

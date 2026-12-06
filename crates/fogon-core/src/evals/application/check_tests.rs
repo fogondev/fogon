@@ -1,0 +1,217 @@
+//! `check_suite` through a fake `SuiteSource`: one test per problem the check reports (AC2).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use crate::evals::domain::{
+    BrigadeView, Budget, Case, Expectation, IssueSpec, Limits, Rubric, RunRecord,
+};
+use crate::metrics::domain::CostRules;
+
+struct Fake {
+    cases: Vec<CaseFile>,
+    records: Vec<RecordFile>,
+    scripted: Vec<String>,
+    rubric: Result<Rubric, String>,
+}
+
+impl SuiteSource for Fake {
+    fn cases(&self) -> Result<Vec<CaseFile>, SuiteError> {
+        Ok(self.cases.clone())
+    }
+    fn case(&self, id: &str) -> Result<Case, String> {
+        self.cases
+            .iter()
+            .find_map(|f| f.case.clone().ok().filter(|c| c.id == id))
+            .ok_or_else(|| "no such case".to_owned())
+    }
+    fn rubric(&self) -> Result<Rubric, String> {
+        self.rubric.clone()
+    }
+    fn records(&self) -> Result<Vec<RecordFile>, SuiteError> {
+        Ok(self.records.clone())
+    }
+    fn scripted(&self) -> Result<Vec<String>, SuiteError> {
+        Ok(self.scripted.clone())
+    }
+    fn file_problems(&self, case: &Case) -> Vec<String> {
+        if case.fixture == "missing" {
+            vec!["fixture missing: not found".into()]
+        } else {
+            vec![]
+        }
+    }
+}
+
+fn case(id: &str) -> Case {
+    Case {
+        version: 1,
+        id: id.into(),
+        description: "d".into(),
+        role: "ciso".into(),
+        fixture: "f".into(),
+        repository: "r".into(),
+        branch: None,
+        issue: IssueSpec {
+            key: "EVAL-1".into(),
+            title: "t".into(),
+            description_file: "d.md".into(),
+            status: "design_review".into(),
+            metadata: BTreeMap::new(),
+            comments: vec![],
+        },
+        model: None,
+        limits: Limits::default(),
+        budget: Budget::default(),
+        expect: Expectation::default(),
+    }
+}
+
+fn brigade() -> BrigadeView {
+    let set = |items: &[&str]| {
+        items
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    BrigadeView {
+        roles: set(&["ciso", "architect"]),
+        statuses: set(&["design_review", "spec_ready"]),
+        handled: BTreeMap::from([("ciso".to_owned(), set(&["design_review"]))]),
+    }
+}
+
+fn fake(cases: Vec<CaseFile>) -> Fake {
+    Fake {
+        cases,
+        records: vec![],
+        scripted: vec![],
+        rubric: Ok(Rubric {
+            version: 1,
+            changelog: vec![],
+        }),
+    }
+}
+
+fn file(name: &str, case: Case) -> CaseFile {
+    CaseFile {
+        name: name.into(),
+        case: Ok(case),
+    }
+}
+
+fn problems(source: &Fake) -> Vec<String> {
+    check_suite(source, &brigade()).unwrap().problems
+}
+
+#[test]
+fn a_valid_suite_reports_its_counts() {
+    let mut source = fake(vec![file("a", case("a"))]);
+    source.scripted = vec!["a".into()];
+    let report = check_suite(&source, &brigade()).unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(
+        report.summary(),
+        "evals: ok (1 cases, rubric v1, 0 records, 1 scripted)"
+    );
+}
+
+#[test]
+fn each_problem_is_reported_with_its_file() {
+    let mut wrong_role = case("a");
+    wrong_role.role = "cook".into();
+    let mut wrong_status = case("b");
+    wrong_status.issue.status = "spec_ready".into();
+    let mut bad_expect = case("c");
+    bad_expect.expect.status = Some("nowhere".into());
+    let mut no_fixture = case("d");
+    no_fixture.fixture = "missing".into();
+    let source = fake(vec![
+        file("renamed", case("a")),
+        file("a", wrong_role),
+        file("b", wrong_status),
+        file("c", bad_expect),
+        file("d", no_fixture),
+        CaseFile {
+            name: "e".into(),
+            case: Err("unknown field `x`".into()),
+        },
+    ]);
+    let found = problems(&source).join("\n");
+    for needle in [
+        "cases/renamed: id a differs from the file name",
+        "cases/a: role cook is not in the role pack",
+        "cases/b: role ciso does not handle status spec_ready",
+        "cases/c: status nowhere is not in the workflow",
+        "cases/d: fixture missing: not found",
+        "cases/e: unknown field `x`",
+    ] {
+        assert!(found.contains(needle), "{needle} in\n{found}");
+    }
+}
+
+#[test]
+fn records_scripted_agents_and_the_rubric_are_checked() {
+    let mut source = fake(vec![file("a", case("a"))]);
+    let mut record = grade_record_fixture("ghost");
+    source.records = vec![RecordFile {
+        name: "r".into(),
+        record: Ok(record.clone()),
+    }];
+    record.case = "a".into();
+    source.records.push(RecordFile {
+        name: "ok".into(),
+        record: Ok(record),
+    });
+    source.scripted = vec!["ghost".into()];
+    source.rubric = Err("missing".into());
+    let found = problems(&source).join("\n");
+    assert!(found.contains("records/r: names the missing case ghost"));
+    assert!(found.contains("scripted/ghost: names a missing case"));
+    assert!(found.contains("rubric.yaml: missing"));
+    assert!(!found.contains("records/ok"));
+}
+
+fn grade_record_fixture(case_id: &str) -> RunRecord {
+    use crate::evals::domain::{Effects, Inputs};
+    RunRecord {
+        version: 1,
+        case: case_id.into(),
+        label: None,
+        inputs: Inputs {
+            case_blob: String::new(),
+            fixture_tree: String::new(),
+            brief_version: 1,
+            rubric_version: 1,
+            roles: BTreeMap::new(),
+            workflow: String::new(),
+            runner: "scripted".into(),
+            provider: None,
+            provider_version: None,
+            model: None,
+        },
+        turns: vec![],
+        effects: Effects {
+            status_changes: vec![],
+            final_status: "design_review".into(),
+            assignee: None,
+            comments: vec![],
+            metadata: BTreeMap::new(),
+            created_issues: vec![],
+            prs: vec![],
+            branches: BTreeMap::new(),
+            unsupported_calls: vec![],
+            collect_error: None,
+        },
+        judgments: vec![],
+    }
+}
+
+#[test]
+fn grade_record_loads_the_case_from_the_suite() {
+    let source = fake(vec![file("a", case("a"))]);
+    let graded = grade_record(&source, &grade_record_fixture("a"), &CostRules::default()).unwrap();
+    assert!(graded.passed);
+    let error = grade_record(&source, &grade_record_fixture("zzz"), &CostRules::default());
+    assert_eq!(error, Err("no such case".to_owned()));
+}

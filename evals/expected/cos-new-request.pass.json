@@ -1,0 +1,21 @@
+[
+  {
+    "case": "cos-new-request",
+    "label": "hand-made",
+    "passed": true,
+    "failures": [],
+    "tokens": {
+      "input": 120000,
+      "output": 8000,
+      "cache_read": 900000,
+      "cache_write": 40000
+    },
+    "cost": {
+      "micro_usd": 510000,
+      "basis": "estimated"
+    },
+    "turns": 4,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

@@ -1,0 +1,297 @@
+//! Grading: a run record against the expectations of its case.
+
+use std::fmt;
+
+use serde::Serialize;
+
+use super::{Case, CommentsExpect, Effects, FilesExpect, Glob, MessageHeader, PrExpect, RunRecord};
+use crate::metrics::domain::{Cost, CostRules, ModelId, ProviderName, TokenCounts, UsageLine};
+
+/// An expectation that did not hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    /// The `expect` key, such as `comments.kinds` or `metadata.fogon_resume_status`.
+    pub key: String,
+    /// What the run did.
+    pub observed: String,
+    /// What the case wanted.
+    pub expected: String,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: observed {}, expected {}",
+            self.key, self.observed, self.expected
+        )
+    }
+}
+
+/// Why a record cannot be graded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GradeError {
+    /// The record is for another case.
+    #[error("record is for case {record}, not {case}")]
+    WrongCase {
+        /// The case given.
+        case: String,
+        /// The case the record names.
+        record: String,
+    },
+    /// A provider or model name in the usage is not valid.
+    #[error("invalid provider or model name in the usage of the record")]
+    Usage,
+    /// The token or cost sums do not fit in 64 bits.
+    #[error("the usage of the record is too large to total")]
+    Overflow,
+}
+
+/// Tokens of a run, summed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Tokens {
+    /// Input tokens.
+    pub input: u64,
+    /// Output tokens.
+    pub output: u64,
+    /// Tokens read from the cache.
+    pub cache_read: u64,
+    /// Tokens written to the cache.
+    pub cache_write: u64,
+}
+
+/// The estimated cost of a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CostGrade {
+    /// Micro-USD, when at least one row has a price.
+    pub micro_usd: Option<u64>,
+    /// `estimated`, `partial` (some rows unpriced or subscription) or `tokens only`.
+    pub basis: String,
+}
+
+/// The grade of one record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseGrade {
+    /// The case id.
+    pub case: String,
+    /// The label of the record.
+    pub label: Option<String>,
+    /// Whether every expectation held.
+    pub passed: bool,
+    /// The expectations that did not.
+    pub failures: Vec<Failure>,
+    /// Tokens, when the record has usage.
+    pub tokens: Option<Tokens>,
+    /// Cost, when the record has usage.
+    pub cost: Option<CostGrade>,
+    /// Agent turns reported by the provider.
+    pub turns: u32,
+    /// Wall time of the run.
+    pub duration_ms: u64,
+    /// Whether the tokens exceed the case's budget.
+    pub over_budget: bool,
+}
+
+/// Grades `record` against `case`; cost uses `rules`.
+///
+/// # Errors
+/// [`GradeError`] when the record is for another case or its usage is invalid or too large.
+pub fn grade(case: &Case, record: &RunRecord, rules: &CostRules) -> Result<CaseGrade, GradeError> {
+    if record.case != case.id {
+        return Err(GradeError::WrongCase {
+            case: case.id.clone(),
+            record: record.case.clone(),
+        });
+    }
+    let mut failures = check(case, &record.effects);
+    if let Some(error) = &record.effects.collect_error {
+        failures.push(failure("collect_error", error, "none"));
+    }
+    let mut cost = Cost::default();
+    let mut unpriced = Vec::new();
+    let mut sums = None::<Tokens>;
+    for entry in record.turns.iter().flat_map(|turn| &turn.usage) {
+        let tokens = TokenCounts {
+            input: entry.input,
+            output: entry.output,
+            cache_read: entry.cache_read,
+            cache_write: entry.cache_write,
+        };
+        let line = UsageLine {
+            provider: ProviderName::new(&entry.provider).map_err(|_| GradeError::Usage)?,
+            model: ModelId::new(&entry.model).map_err(|_| GradeError::Usage)?,
+            tokens,
+        };
+        cost = cost
+            .add(rules, &line, &mut unpriced)
+            .ok_or(GradeError::Overflow)?;
+        let total = sums.get_or_insert(Tokens {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+        });
+        for (sum, add) in [
+            (&mut total.input, tokens.input),
+            (&mut total.output, tokens.output),
+            (&mut total.cache_read, tokens.cache_read),
+            (&mut total.cache_write, tokens.cache_write),
+        ] {
+            *sum = sum.checked_add(add).ok_or(GradeError::Overflow)?;
+        }
+    }
+    let basis = if cost.only_subscription() {
+        "tokens only"
+    } else if cost.complete() {
+        "estimated"
+    } else {
+        "partial"
+    };
+    let all_tokens = sums.map(|t| [t.input, t.output, t.cache_read, t.cache_write]);
+    let over_budget = case.budget.tokens.is_some_and(|limit| {
+        all_tokens.is_some_and(|t| t.iter().fold(0u64, |a, b| a.saturating_add(*b)) > limit)
+    });
+    Ok(CaseGrade {
+        case: case.id.clone(),
+        label: record.label.clone(),
+        passed: failures.is_empty(),
+        failures,
+        tokens: sums,
+        cost: sums.map(|_| CostGrade {
+            micro_usd: cost.micro_usd(),
+            basis: basis.to_owned(),
+        }),
+        turns: record.turns.iter().filter_map(|t| t.num_turns).sum(),
+        duration_ms: record.turns.iter().map(|t| t.duration_ms).sum(),
+        over_budget,
+    })
+}
+
+fn failure(key: &str, observed: impl fmt::Debug, expected: impl fmt::Debug) -> Failure {
+    Failure {
+        key: key.to_owned(),
+        observed: format!("{observed:?}"),
+        expected: format!("{expected:?}"),
+    }
+}
+
+/// The expectations of `case` that do not hold in `effects`.
+fn check(case: &Case, effects: &Effects) -> Vec<Failure> {
+    let expect = &case.expect;
+    let mut out = Vec::new();
+    if let Some(status) = &expect.status
+        && *status != effects.final_status
+    {
+        out.push(failure("status", &effects.final_status, status));
+    }
+    if let Some(any) = &expect.status_in
+        && !any.contains(&effects.final_status)
+    {
+        out.push(failure("status_in", &effects.final_status, any));
+    }
+    if let Some(comments) = &expect.comments {
+        check_comments(comments, effects, &mut out);
+    }
+    for (key, want) in &expect.metadata {
+        let seen = effects.metadata.get(key);
+        if seen != Some(want) {
+            out.push(failure(&format!("metadata.{key}"), seen, want));
+        }
+    }
+    if let Some(files) = &expect.files {
+        check_files(files, effects, &mut out);
+    }
+    if let Some(pr) = expect.pr {
+        let ok = match pr {
+            PrExpect::None => effects.prs.is_empty(),
+            PrExpect::Opened => !effects.prs.is_empty(),
+            PrExpect::Draft => !effects.prs.is_empty() && effects.prs.iter().all(|p| p.draft),
+        };
+        if !ok {
+            let seen: Vec<&str> = effects
+                .prs
+                .iter()
+                .map(|p| if p.draft { "draft" } else { "opened" })
+                .collect();
+            out.push(failure("pr", seen, pr));
+        }
+    }
+    if let Some(n) = expect.created_issues
+        && n != effects.created_issues.len()
+    {
+        out.push(failure("created_issues", effects.created_issues.len(), n));
+    }
+    if let Some(n) = expect.unsupported_calls
+        && n != effects.unsupported_calls.len()
+    {
+        out.push(failure(
+            "unsupported_calls",
+            effects.unsupported_calls.len(),
+            n,
+        ));
+    }
+    out
+}
+
+fn check_comments(expect: &CommentsExpect, effects: &Effects, out: &mut Vec<Failure>) {
+    let headers: Vec<Option<MessageHeader>> = effects
+        .comments
+        .iter()
+        .map(|c| MessageHeader::parse(&c.body))
+        .collect();
+    if let Some(count) = expect.count
+        && count != headers.len()
+    {
+        out.push(failure("comments.count", headers.len(), count));
+    }
+    if let Some(kinds) = &expect.kinds {
+        let seen: Vec<&str> = headers
+            .iter()
+            .map(|h| h.as_ref().map_or("none", |h| h.kind.as_str()))
+            .collect();
+        if seen != *kinds {
+            out.push(failure("comments.kinds", seen, kinds));
+        }
+    }
+    if let Some(to) = &expect.to {
+        let seen: Vec<&String> = headers.iter().flatten().flat_map(|h| &h.to).collect();
+        if !to.iter().all(|who| seen.contains(&who)) {
+            out.push(failure("comments.to", seen, to));
+        }
+    }
+    if let Some(verdict) = &expect.verdict {
+        let seen: Vec<&str> = headers
+            .iter()
+            .flatten()
+            .filter_map(|h| h.result.as_deref())
+            .collect();
+        if !seen.contains(&verdict.as_str()) {
+            out.push(failure("comments.verdict", seen, verdict));
+        }
+    }
+}
+
+fn check_files(expect: &FilesExpect, effects: &Effects, out: &mut Vec<Failure>) {
+    let changed: &[String] = effects
+        .branches
+        .get(&expect.branch)
+        .map_or(&[], |b| &b.changed);
+    let any = |globs: &[String], path: &str| globs.iter().any(|g| Glob::new(g).matches(path));
+    if let Some(only) = &expect.changed_only {
+        let stray: Vec<&String> = changed.iter().filter(|p| !any(only, p)).collect();
+        if !stray.is_empty() {
+            out.push(failure("files.changed_only", stray, only));
+        }
+    }
+    let all_found = expect
+        .exist
+        .iter()
+        .all(|g| changed.iter().any(|p| Glob::new(g).matches(p)));
+    if !all_found {
+        out.push(failure("files.exist", changed, &expect.exist));
+    }
+    let present: Vec<&String> = changed.iter().filter(|p| any(&expect.absent, p)).collect();
+    if !present.is_empty() {
+        out.push(failure("files.absent", present, &expect.absent));
+    }
+}
