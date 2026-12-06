@@ -60,4 +60,7 @@
 
 ## After the MVP
 
+- [ ] Second provider adapter (Codex or OpenCode) with its permissions and usage metrics, before charging for anything (D51)
+- [ ] Paid team features: audit trail of gate decisions, shared memory, SSO, policy packs, multi-developer metrics (D51)
+- [ ] Fogón Cloud: hosted orchestrator and runtimes, the user brings their own API keys (D51)
 - [ ] Open data telemetry (D50): anonymous summary to a Fogón collector, public page fogon.dev/data with CSV/JSON, `fogon telemetry disable`, `FOGON_TELEMETRY=0`, `DO_NOT_TRACK=1`, off in CI
