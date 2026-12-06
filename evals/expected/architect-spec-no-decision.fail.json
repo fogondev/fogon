@@ -24,6 +24,13 @@
     "cost": null,
     "turns": 0,
     "duration_ms": 0,
-    "over_budget": false
+    "over_budget": false,
+    "rubric": [
+      {
+        "criterion": "header-valid",
+        "message": 0,
+        "reason": "no header"
+      }
+    ]
   }
 ]

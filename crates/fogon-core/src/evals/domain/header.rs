@@ -15,6 +15,8 @@ pub struct MessageHeader {
     pub transition: Option<String>,
     /// `result:` of a verdict (`approved` or `rejected`).
     pub result: Option<String>,
+    /// `artifacts:` as an inline list.
+    pub artifacts: Vec<String>,
 }
 
 impl MessageHeader {
@@ -22,17 +24,35 @@ impl MessageHeader {
     /// `key: value` lines up to the first blank line. `None` when there is no `fogon:` key.
     #[must_use]
     pub fn parse(body: &str) -> Option<Self> {
+        Self::split(body).0
+    }
+
+    /// The header (as [`Self::parse`]) and the text after it; the whole body when there is none.
+    #[must_use]
+    pub fn split(body: &str) -> (Option<Self>, &str) {
         let text = body.trim_start();
-        let block = match text.strip_prefix("```") {
+        let (block, rest) = match text.strip_prefix("```") {
             Some(fenced) => {
-                let (info, rest) = fenced.split_once('\n')?;
+                let Some((info, inner)) = fenced.split_once('\n') else {
+                    return (None, body);
+                };
                 if !matches!(info.trim(), "" | "yaml" | "yml") {
-                    return None;
+                    return (None, body);
                 }
-                rest.split_once("\n```").map_or(rest, |(inside, _)| inside)
+                match inner.split_once("\n```") {
+                    Some((block, after)) => (block, after.split_once('\n').map_or("", |s| s.1)),
+                    None => (inner, ""),
+                }
             }
-            None => text.split("\n\n").next().unwrap_or(text),
+            None => text.split_once("\n\n").unwrap_or((text, "")),
         };
+        match Self::read(block) {
+            Some(header) => (Some(header), rest),
+            None => (None, body),
+        }
+    }
+
+    fn read(block: &str) -> Option<Self> {
         let mut header = Self::default();
         let mut found = false;
         for line in block.lines().filter(|l| !l.starts_with([' ', '\t', '#'])) {
@@ -50,6 +70,7 @@ impl MessageHeader {
                 "to" => header.to = list(value),
                 "transition" => header.transition = Some(value.to_owned()),
                 "result" => header.result = Some(value.to_owned()),
+                "artifacts" => header.artifacts = list(value),
                 _ => {}
             }
         }
@@ -83,6 +104,16 @@ mod tests {
             Some("design_review -> spec_ready")
         );
         assert_eq!(header.task, "EVAL-3");
+    }
+
+    #[test]
+    fn splits_the_header_from_the_text_and_ignores_later_fences() {
+        let (header, rest) =
+            MessageHeader::split("```yaml\nfogon: note\nartifacts: [a.md, b.md]\n```\nText\n");
+        assert_eq!(header.unwrap().artifacts, ["a.md", "b.md"]);
+        assert_eq!(rest, "Text\n");
+        let late = "Intro\n\n```yaml\nfogon: note\nfrom: x\n```\n";
+        assert_eq!(MessageHeader::split(late), (None, late));
     }
 
     #[test]

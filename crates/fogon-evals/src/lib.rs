@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use fogon_core::evals::application::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
-use fogon_core::evals::domain::{BrigadeView, Case, Rubric, RunRecord};
+use fogon_core::evals::domain::{BrigadeView, Case, Rubric, RunRecord, printable};
 use serde::Deserialize;
 
 /// Largest suite file read, in bytes.
@@ -122,7 +122,26 @@ fn read_text(path: &Path) -> Result<String, String> {
 /// A one-line reason when the file is unreadable or not a valid record.
 pub fn read_record(path: &Path) -> Result<RunRecord, String> {
     let text = read_text(path)?;
-    serde_json::from_str(&text).map_err(|e| format!("invalid record: {e}"))
+    serde_json::from_str(&text)
+        .map_err(|e| format!("invalid record: {}", printable(&e.to_string())))
+}
+
+/// Reads every `*.json` record directly inside `dir`, sorted by file name.
+///
+/// # Errors
+/// A one-line reason when the directory or a record cannot be read.
+pub fn read_records(dir: &Path) -> Result<Vec<RunRecord>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {}", dir.display(), e.kind()))?;
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| read_record(path).map_err(|e| format!("{}: {e}", path.display())))
+        .collect()
 }
 
 impl<P: CaseParser> SuiteSource for FsSuite<P> {
@@ -188,11 +207,7 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
         refs.push(("fixture".to_owned(), &fixtures, case.fixture.as_str()));
         refs.into_iter()
             .filter_map(|(what, base, relative)| {
-                let shown: String = relative
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(80)
-                    .collect();
+                let shown: String = printable(relative).chars().take(80).collect();
                 self.inside(base, relative)
                     .err()
                     .map(|reason| format!("{what} {shown}: {reason}"))

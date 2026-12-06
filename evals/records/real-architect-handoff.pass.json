@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "case": "architect-spec-no-decision",
+  "label": "real-comment",
+  "inputs": {
+    "case_blob": "hand-made",
+    "fixture_tree": "hand-made",
+    "brief_version": 1,
+    "rubric_version": 1,
+    "roles": {},
+    "workflow": "hand-made",
+    "runner": "scripted",
+    "provider": null,
+    "provider_version": null,
+    "model": null
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 0,
+      "num_turns": null,
+      "usage": []
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": "ciso",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-2\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-2.md, .fogon/adr/0011-brigade-eval-spending-and-prose-grader.md]\nsummary: Brigade evals spec rev 2 — design review of the token-free Parts A-D; real runs and prose grader wait for ADR 0011\n```\n\nBranch `fogon/EVAL-2`, commit `cf61f92`. No HTTP contract (file formats are in the spec). No new production dependency; no gate change.\n\n**Scope of this review: Parts A–D only** (tiers T0–T2, which spend no tokens). The human asked to build them now and keep ADR 0011 (`proposed`: real-run budget and prose grader) open for Andrew. Parts E and F depend on it and get their own design review later. This differs from my role's rule \"never hand off a spec that depends on a proposed ADR\". I'm handing off anyway because the human told me to, and A–D do not depend on the ADR.\n\n- **A** EVAL-2: case format, effect grading, `fogon eval check` / `grade` (~750 lines).\n- **C** FOGO-61: `fogon-agent-cli-emulator`, hermetic `multica` / `gh` stand-ins (~550).\n- **B** FOGO-62: rubric v1 (7 deterministic checks), `fogon eval compare` (~600).\n- **D** FOGO-63: harness and `fogon eval replay` with scripted agents (~650).\n- **E** FOGO-64 and **F** FOGO-65 are in `backlog`, waiting for ADR 0011.\n\nAll sub-issues are in `backlog`, so promote them after this review.\n\nMain points for the threat model (\"Security\" section):\n- `replay` has no provider, so it cannot spend tokens (decision 10).\n- The agent environment is cleared and rebuilt from an allowlist. `HOME` is empty and temporary, the stand-ins come first on `PATH`, git system and global config are off, and every remote is local.\n- Scripted agents can only run `multica`, `gh` and `git` (no shell), and their writes stay inside the run directory.\n- Redaction ships in D, so E adds the token to it rather than a new code path.\n\nHousekeeping done at the human's request:\n- ADR renumbered 0006 → 0011.\n- FOGO-58's ADRs renumbered to 0007–0010 on `fogon/FOGO-58` (`52c95ef`), with a note on FOGO-58.\n- Note on FOGO-51 to bring ADR 0006 and the FOGO-47 spec to `develop`.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-2": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-2.md",
+          ".fogon/adr/0011-brigade-eval-spending-and-prose-grader.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

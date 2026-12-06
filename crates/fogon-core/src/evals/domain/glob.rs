@@ -15,19 +15,23 @@ impl Glob {
     #[must_use]
     pub fn matches(&self, path: &str) -> bool {
         let segments: Vec<&str> = path.split('/').collect();
-        match_segments(&self.0, &segments)
-    }
-}
-
-fn match_segments(pattern: &[String], path: &[&str]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((head, rest)) if head == "**" => {
-            (0..=path.len()).any(|skip| match_segments(rest, &path[skip..]))
+        let n = segments.len();
+        // `next[j]`: the pattern segments after the current one match `segments[j..]`. One pass per
+        // pattern segment, so the cost is segments x pattern length however many `**` there are.
+        let mut next = vec![false; n + 1];
+        next[n] = true;
+        for head in self.0.iter().rev() {
+            let mut row = vec![false; n + 1];
+            for j in (0..=n).rev() {
+                row[j] = if head == "**" {
+                    next[j] || (j < n && row[j + 1])
+                } else {
+                    j < n && next[j + 1] && match_name(head, segments[j])
+                };
+            }
+            next = row;
         }
-        Some((head, rest)) => path
-            .split_first()
-            .is_some_and(|(name, tail)| match_name(head, name) && match_segments(rest, tail)),
+        next[0]
     }
 }
 
@@ -79,6 +83,13 @@ mod tests {
         yes("**/lib.rs", "a/b/lib.rs");
         yes("a/**/z", "a/z");
         no(".fogon/**", "src/a.md");
+    }
+
+    #[test]
+    fn many_double_stars_on_a_deep_path_do_not_blow_up() {
+        let path = format!("{}x", "a/".repeat(200));
+        no("**/**/**/**/**/**/**/**/**/**/z", &path);
+        yes("**/**/**/**/**/**/**/**/**/**/x", &path);
     }
 
     #[test]

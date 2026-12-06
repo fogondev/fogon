@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "case": "ciso-rejects-missing-auth",
+  "label": "real-comment",
+  "inputs": {
+    "case_blob": "hand-made",
+    "fixture_tree": "hand-made",
+    "brief_version": 1,
+    "rubric_version": 1,
+    "roles": {},
+    "workflow": "hand-made",
+    "runner": "scripted",
+    "provider": null,
+    "provider_version": null,
+    "model": null
+  },
+  "turns": [
+    {
+      "role": "ciso",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 0,
+      "num_turns": null,
+      "usage": []
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "design_review",
+        "to": "in_dev"
+      }
+    ],
+    "final_status": "in_dev",
+    "assignee": "developer",
+    "comments": [
+      {
+        "author": "ciso",
+        "parent": null,
+        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [developer]\ntask: EVAL-4\ngate: design_review\nresult: approved\ntransition: design_review -> in_dev\nartifacts: [.fogon/reviews/EVAL-4-design.md]\nfindings:\n  - id: N1\n    severity: non-blocking\n    where: spec decision 10; Security control 5; AC 27\n    issue: \"Scripted agents limited to multica/gh/git is not a confinement: git runs commands via -c core.fsmonitor/alias, --upload-pack, ext:: URLs, and a write step into run/<clone>/.git/hooks runs on commit. Low impact (suite files are code-trust) but presented as a control.\"\n    fix: \"State the trust assumption in the spec and evals/README.md; in check, reject git global options (-c, --config-env, --exec-path, --git-dir, --work-tree, -C abs/..), --upload-pack/--receive-pack/-u, ext:: args, write.path with a .git segment; run git config protocol.allow=never, protocol.file.allow=always.\"\n  - id: N2\n    severity: non-blocking\n    where: Security › Agent output; ACs\n    issue: Terminal sanitizer for record content (file/branch names, metadata, unsupported argv) is stated but has no acceptance criterion.\n    fix: \"Binary test: record with ESC, CR and U+202E in those fields prints them escaped (FOGO-54 decision 7, Cc+Cf).\"\n  - id: N3\n    severity: non-blocking\n    where: Security control 1; AC 22\n    issue: git may prompt on the TTY for a non-local URL (hang until timeout); host keychain helper excluded only via GIT_CONFIG_NOSYSTEM.\n    fix: \"Add GIT_TERMINAL_PROMPT=0 to the allowlist, empty credential.helper in the run config; keep AC 21 strict (one config origin) and run it on macOS.\"\n  - id: N4\n    severity: non-blocking\n    where: Agent CLI emulator (--content-file, --description-file, --body-file, --attachment)\n    issue: Stand-ins read any path and copy its content into state.json and the record, which can end up committed as a golden.\n    fix: Refuse canonical paths outside the run directory (exit 1, recorded); one test per flag in Part C.\n  - id: N5\n    severity: non-blocking\n    where: Scope (fogon-agent-cli-emulator)\n    issue: A multica/gh-named binary must never ship next to fogon in releases or installs.\n    fix: Keep it out of release artifacts (as the provider emulator); confirm in the Part C PR.\n```\n\nDesign review of **Parts A–D only** (EVAL-4, -61, -62, -63) at `cf61f92`: approved, 0 blocking, 5 non-blocking. The token-free path has no provider by construction, the agent environment is allowlisted and tested, and nothing in A–D touches the live brigade or holds a secret. Report: `.fogon/reviews/EVAL-4-design.md`.\n\nThe findings apply to the Developer of each sub-issue (N1, N3 → D; N2 → A/B; N4, N5 → C); `security_review` checks how each was handled. Parts E and F (FOGO-64, -65) are **not** approved here: they wait for ADR 0011 and need their own design review. The report lists what that review must cover (agent access to `state.json`/`origin.git`, keychain fallback for the token, cumulative budget, grader prompt injection).\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-4": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-4-design.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

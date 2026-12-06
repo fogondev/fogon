@@ -1,7 +1,8 @@
 //! Eval case and rubric files, parsed with the same strict settings as `factory.yaml`.
 
 use fogon_core::evals::application::CaseParser;
-use fogon_core::evals::domain::{Case, Rubric};
+use fogon_core::evals::domain::{AppliesTo, Case, Check, Criterion, Rubric, printable};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 /// Parses `cases/<id>.yaml` and `rubric.yaml` into core types.
@@ -9,14 +10,8 @@ use serde::de::DeserializeOwned;
 pub struct YamlCaseParser;
 
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_saphyr::from_str_with_options(text, super::options()).map_err(|error| {
-        error
-            .to_string()
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .take(200)
-            .collect()
-    })
+    serde_saphyr::from_str_with_options(text, super::options())
+        .map_err(|error| printable(&error.to_string()).chars().take(200).collect())
 }
 
 impl CaseParser for YamlCaseParser {
@@ -25,8 +20,72 @@ impl CaseParser for YamlCaseParser {
     }
 
     fn parse_rubric(&self, text: &str) -> Result<Rubric, String> {
-        parse(text)
+        let dto: RubricDto = parse(text)?;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut criteria = Vec::new();
+        for item in dto.criteria {
+            let id = printable(&item.id);
+            if !ids.insert(item.id.clone()) {
+                return Err(format!("criterion {id} is repeated"));
+            }
+            if item.judge.is_some() {
+                return Err(format!(
+                    "criterion {id}: judge criteria need ADR 0011 (Part F)"
+                ));
+            }
+            let name = item
+                .check
+                .ok_or_else(|| format!("criterion {id} has no check"))?;
+            let params = item.params;
+            let check = Check::build(
+                &name,
+                params.language.as_deref(),
+                params.min_ratio,
+                params.max,
+            )
+            .map_err(|reason| format!("criterion {id}: {reason}"))?;
+            criteria.push(Criterion {
+                id: item.id,
+                applies_to: item.applies_to,
+                check,
+            });
+        }
+        Ok(Rubric {
+            version: dto.version,
+            changelog: dto.changelog,
+            criteria,
+        })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RubricDto {
+    version: u32,
+    #[serde(default)]
+    changelog: Vec<String>,
+    #[serde(default)]
+    criteria: Vec<CriterionDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CriterionDto {
+    id: String,
+    #[serde(default)]
+    applies_to: AppliesTo,
+    check: Option<String>,
+    judge: Option<String>,
+    #[serde(default)]
+    params: ParamsDto,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParamsDto {
+    language: Option<String>,
+    min_ratio: Option<f64>,
+    max: Option<usize>,
 }
 
 #[cfg(test)]
@@ -66,8 +125,47 @@ mod tests {
         assert_eq!((rubric.version, rubric.changelog.len()), (1, 1));
         assert!(
             YamlCaseParser
-                .parse_rubric("version: 1\ncriteria: []\n")
+                .parse_rubric("version: 1\nextra: 1\n")
                 .is_err()
         );
+    }
+
+    const CRITERIA: &str = "version: 1\ncriteria:\n  - id: h\n    applies_to: {kinds: [handoff], addressed_to_human: false}\n    check: header_valid\n  - id: l\n    applies_to: {addressed_to_human: true}\n    check: language\n    params: {language: es, min_ratio: 0.6}\n  - id: m\n    check: max_words\n    params: {max: 300}\n";
+
+    #[test]
+    fn parses_criteria_with_their_params() {
+        let rubric = YamlCaseParser.parse_rubric(CRITERIA).unwrap();
+        assert_eq!(rubric.criteria.len(), 3);
+        assert_eq!(rubric.criteria[0].check, Check::HeaderValid);
+        assert_eq!(
+            rubric.criteria[0].applies_to.kinds.as_deref().unwrap(),
+            ["handoff"]
+        );
+        assert_eq!(rubric.criteria[2].check, Check::MaxWords { max: 300 });
+    }
+
+    #[test]
+    fn rejects_unknown_checks_params_judges_and_repeats() {
+        for (bad, reason) in [
+            (
+                CRITERIA.replace("header_valid", "shout"),
+                "unknown check shout",
+            ),
+            (CRITERIA.replace("max: 300", "max: 3, lang: es"), "lang"),
+            (
+                CRITERIA.replace("{max: 300}", "{min_ratio: 0.5}"),
+                "takes no param min_ratio",
+            ),
+            (
+                CRITERIA.replace("check: max_words", "judge: \"is it clear?\""),
+                "judge criteria need ADR 0011 (Part F)",
+            ),
+            (CRITERIA.replace("id: m", "id: h"), "repeated"),
+            (CRITERIA.replace("check: max_words", "x: 1"), "x"),
+            (format!("{CRITERIA}  - id: z\n"), "has no check"),
+        ] {
+            let error = YamlCaseParser.parse_rubric(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} vs {reason}");
+        }
     }
 }

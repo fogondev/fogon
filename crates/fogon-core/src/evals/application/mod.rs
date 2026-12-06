@@ -5,5 +5,5 @@ mod check;
 mod check_tests;
 mod ports;
 
-pub use check::{CheckReport, check_suite, grade_record};
+pub use check::{CheckReport, check_suite, compare_records, grade_record};
 pub use ports::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
