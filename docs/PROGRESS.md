@@ -42,7 +42,7 @@
 - [x] `fogon doctor` against Multica (`fogon-multica`, REST): FOGO-15, built by the brigade (PR #2)
 - [x] `factory.yaml` parsing: FOGO-17 (`serde-saphyr`, ADR 0003), license exception in FOGO-18 through the new infrastructure path
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
-- [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); taking over the hand-made brigade pending
+- [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [ ] Host runtime (`fogon-host-runtime`)
 - [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`)
 - [ ] Memory MCP server (`fogon-mcp`, `fogon-markdown-memory`)
