@@ -582,3 +582,37 @@ fn install_refuses_an_mcp_server_or_memory_path_that_needs_quoting() {
     assert!(error.contains("need quoting"), "{error}");
     assert!(!s.dir.exists());
 }
+
+/// FOGO-79: `policy.json` carries the role's `multica` list, and `settings.json` pins git.
+#[test]
+fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
+    let Some(setup) = setup() else { return };
+    install(&setup.options()).unwrap();
+    for role in ROLES {
+        let policy = json(&setup.file(&format!("roles/{role}/policy.json")));
+        let listed = EmbeddedBrigadePack
+            .role(Role::parse(role).unwrap())
+            .unwrap()
+            .permissions
+            .multica;
+        assert_eq!(
+            policy["multica"],
+            serde_json::json!(listed.names()),
+            "{role}"
+        );
+        let text = fs::read_to_string(setup.file(&format!("roles/{role}/policy.json"))).unwrap();
+        assert!(text.find("\"commands\"") < text.find("\"multica\""));
+        let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
+        assert_eq!(
+            settings["env"],
+            serde_json::json!({
+                "GIT_CONFIG_COUNT": "4",
+                "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit",
+                "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
+                "GIT_CONFIG_KEY_2": "protocol.ext.allow", "GIT_CONFIG_VALUE_2": "never",
+                "GIT_CONFIG_KEY_3": "core.pager", "GIT_CONFIG_VALUE_3": "cat",
+            }),
+            "{role}"
+        );
+    }
+}

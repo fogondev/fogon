@@ -11,6 +11,9 @@ permissions:
   read: ["**"]
   write: [".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, semgrep, gitleaks, trivy]
+  multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
+            issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
+            issue status, issue assign]
   network: false                 # scanner rule and vulnerability databases are allowed by the generated policy
 defaults:
   provider: claude-code

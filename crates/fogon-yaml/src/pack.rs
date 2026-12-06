@@ -7,7 +7,7 @@
 use fogon_core::factory::application::{
     BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate,
 };
-use fogon_core::factory::domain::{Role, RolePermissions};
+use fogon_core::factory::domain::{MulticaCommands, Role, RolePermissions};
 use serde::Deserialize;
 
 const CHIEF_OF_STAFF: &str = include_str!("../../../roles/chief-of-staff/ROLE.md");
@@ -40,6 +40,8 @@ struct PermissionsDto {
     deny_write: Vec<String>,
     #[serde(default)]
     commands: Vec<String>,
+    #[serde(default)]
+    multica: Vec<String>,
     #[serde(default)]
     stack_commands: bool,
     #[serde(default)]
@@ -115,6 +117,11 @@ fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             "invalid permissions in roles/{id}/ROLE.md: fogon is not allowed as a command"
         )));
     }
+    let multica = MulticaCommands::parse(&permissions.multica).map_err(|error| {
+        invalid(&format!(
+            "invalid permissions in roles/{id}/ROLE.md: multica: {error}"
+        ))
+    })?;
     Ok(RoleDoc {
         description: front.description,
         instructions: text.to_owned(),
@@ -123,6 +130,7 @@ fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             write: permissions.write,
             deny_write: permissions.deny_write,
             commands: permissions.commands,
+            multica,
             stack_commands: permissions.stack_commands,
             network: permissions.network,
         },

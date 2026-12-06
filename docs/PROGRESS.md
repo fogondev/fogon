@@ -49,7 +49,7 @@
 - [x] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48) and `fogon doctor --host`: FOGO-54 (PRs #31, #32, #33)
 - [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs, in a container, D55) being redesigned; part F (prose graded by Sonnet 5.5) after E
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
-- [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo, per-role `mcp.json`): FOGO-58, PRs #39, #44, #45, #47, #48. Rollout pending: add `--mcp-config` to each agent's `custom_args`. Ideas for later in docs/research/agent-memory.md
+- [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo, per-role `mcp.json`): FOGO-58, PRs #39, #44, #45, #47, #48. Rollout pending: load each role's `mcp.json` into the agent's `mcp_config` (`multica agent update <id> --mcp-config-file ...`, run by the human). FOGO-79: the guard allows only the `multica` subcommands each role needs, and refuses commands that run other commands. Ideas for later in docs/research/agent-memory.md
 - [x] `fogon init` and `fogon login`: keychain `login`/`logout` (PR #27), `init` with machine choice (PR #40), agent CLI detection and projects (PR #46). All checked in a real pty
 - [ ] Basic Tauri 2 + React desktop app
 - [ ] Onboarding documentation

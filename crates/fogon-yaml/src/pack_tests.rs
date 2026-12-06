@@ -51,3 +51,22 @@ fn the_shipped_pack_passes() {
         EmbeddedBrigadePack.role(role).unwrap();
     }
 }
+
+#[test]
+fn a_multica_list_is_validated_against_the_catalog() {
+    let ok = GOOD.replace(
+        "commands: [git]",
+        "commands: [git]\n  multica: [issue get, version]",
+    );
+    let doc = role_doc(Role::Developer, &ok).unwrap();
+    assert_eq!(doc.permissions.multica.names(), ["issue get", "version"]);
+    let bad = GOOD.replace(
+        "commands: [git]",
+        "commands: [git]\n  multica: [agent update]",
+    );
+    assert!(error_of(&bad).contains(
+        "invalid permissions in roles/developer/ROLE.md: multica: agent update is not grantable"
+    ));
+    let bad = GOOD.replace("commands: [git]", "commands: [git]\n  multica: [Issue Get]");
+    assert!(error_of(&bad).contains("multica: Issue Get is invalid"));
+}

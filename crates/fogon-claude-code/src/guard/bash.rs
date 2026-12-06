@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::arguments::check_arguments;
+use super::multica::check_multica;
 use super::paths::{Context, check_write};
 use super::policy::Policy;
 use super::protected::Protected;
@@ -42,7 +44,25 @@ const ASSIGNABLE: [&str; 15] = [
 ];
 
 /// Never allowed as the command of a segment.
-const FORBIDDEN_COMMANDS: [(&str, &str); 12] = [
+const FORBIDDEN_COMMANDS: [(&str, &str); 29] = [
+    // L1 (FOGO-79): launchers run another command the guard cannot read.
+    ("xargs", "running another command"),
+    ("nohup", "running another command"),
+    ("nice", "running another command"),
+    ("timeout", "running another command"),
+    ("gtimeout", "running another command"),
+    ("time", "running another command"),
+    ("command", "running another command"),
+    ("builtin", "running another command"),
+    ("stdbuf", "running another command"),
+    ("watch", "running another command"),
+    ("parallel", "running another command"),
+    ("script", "running another command"),
+    ("unbuffer", "running another command"),
+    ("setsid", "running another command"),
+    ("caffeinate", "running another command"),
+    ("chroot", "running another command"),
+    ("flock", "running another command"),
     ("sudo", "privilege escalation"),
     ("su", "privilege escalation"),
     ("eval", "dynamic execution"),
@@ -397,6 +417,14 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
         .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
 }
 
+/// FOGO-79: the `multica` allow-list and the options that make a tool run another command.
+fn check_command_arguments(name: &str, args: &[String], policy: &Policy) -> Check {
+    if name == "multica" {
+        check_multica(args, policy)?;
+    }
+    check_arguments(name, args)
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -476,6 +504,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
                 "command not allowed for this role: {name}"
             )));
         }
+        check_command_arguments(name, &words[1..], policy)?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }

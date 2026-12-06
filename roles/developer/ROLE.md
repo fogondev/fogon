@@ -14,6 +14,9 @@ permissions:
                "Makefile", "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
                "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**"]
   commands: [multica, git, gh, docker, make]
+  multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
+            issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
+            issue status, issue assign]
   stack_commands: true                         # plus the project's toolchain from its stack ADR
   network: false                               # package registries are allowed by the generated policy
 defaults:

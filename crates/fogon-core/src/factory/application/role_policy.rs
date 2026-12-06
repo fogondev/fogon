@@ -11,6 +11,8 @@ pub struct RolePolicy {
     pub deny_write: Vec<String>,
     /// Allowed commands: the role's own, then the stack commands when it asks for them.
     pub commands: Vec<String>,
+    /// The `multica` subcommand paths the role may run.
+    pub multica: Vec<String>,
     /// Whether the network tools are allowed.
     pub network: bool,
 }
@@ -27,6 +29,7 @@ pub fn role_policy(role: Role, permissions: &RolePermissions, stack: &StackComma
         write: permissions.write.clone(),
         deny_write: permissions.deny_write.clone(),
         commands,
+        multica: permissions.multica.names().to_vec(),
         network: permissions.network,
     }
 }
@@ -34,6 +37,7 @@ pub fn role_policy(role: Role, permissions: &RolePermissions, stack: &StackComma
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::factory::domain::MulticaCommands;
 
     fn permissions(stack_commands: bool) -> RolePermissions {
         RolePermissions {
@@ -57,6 +61,14 @@ mod tests {
         assert_eq!(policy.write, ["src/**"]);
         assert_eq!(policy.deny_write, ["Makefile"]);
         assert!(!policy.network);
+    }
+
+    #[test]
+    fn the_multica_list_is_copied_and_stack_commands_do_not_touch_it() {
+        let mut permissions = permissions(true);
+        permissions.multica = MulticaCommands::new(vec!["issue get".to_owned()]);
+        let policy = role_policy(Role::Developer, &permissions, &stack());
+        assert_eq!(policy.multica, ["issue get"]);
     }
 
     #[test]

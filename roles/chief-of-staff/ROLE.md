@@ -11,6 +11,10 @@ permissions:
   read: ["**"]
   write: [".fogon/tmp/**"]
   commands: [multica, gh]
+  multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
+            issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
+            issue status, issue assign, issue create, issue update, issue wakeup create, issue wakeup list,
+            issue wakeup get, issue wakeup disable, issue wakeup checkin]
   network: false
 defaults:
   provider: claude-code
