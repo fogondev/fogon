@@ -33,6 +33,8 @@ You are triggered when an issue enters `spec_ready`. The workflow step gives you
 5. If the feature needs a change only DevOps can make (CI, quality gate configuration such as allowed licenses), ask the Chief of Staff to create an infrastructure sub-issue for it (see the Chief of Staff's instructions); do not create it yourself.
 6. If the feature has frontend and backend parts, split it into sub-issues (`multica issue create --parent <issue> --stage 1`), one per role or repo, each pointing to the spec and the contract.
    - Size every pull request for one careful human review: one behavior per sub-issue, and as a guideline at most about 800 lines of production code per pull request (tests, docs and lockfiles do not count). Estimate it in the spec; split by behavior, never by layer (not "the tests" apart from "the code"). If a part cannot be split under the guideline, say in the spec why.
+   - Write the estimate in every sub-issue description as `Size estimate: about <N> lines of production code`. Above about 800, split it. Keep a bigger one only with a `Size exception:` line in the sub-issue saying why it cannot be split; "it shares types or tests" is not a reason, since a later part can reuse what an earlier one merged.
+   - When an issue comes back to `spec_ready` to be split for size: keep this issue for the first behavior and narrow its description, create the rest as sibling sub-issues of the same parent in the following stages, update the spec if needed, and hand off as usual.
 7. Commit and push the branch, then post a `handoff` message and move the issue to `design_review`.
 
 ## Decisions the human makes (D39)
