@@ -1,12 +1,13 @@
 //! The `Bash` tool: forbidden patterns, segments, redirections and the command allowlist.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::paths::{Context, check_write};
 use super::policy::Policy;
-use super::shell::{shlex_split, split_segments};
+use super::shell::{Scan, Segment, scan, shlex_split};
 use super::{Blocked, Check};
 
 /// Read-only helpers every role may run on top of its own commands.
@@ -80,6 +81,8 @@ impl Matcher {
 pub(super) struct Rules {
     forbidden: Vec<(Matcher, &'static str)>,
     redirect: Regex,
+    /// The target of a redirection, read from the original text after its operator.
+    target_word: Regex,
     target: Regex,
     assignment: Regex,
     /// The credential patterns, as applied to resolved paths by the read tools.
@@ -166,6 +169,7 @@ fn build() -> Result<Rules, regex::Error> {
         forbidden,
         // The file-descriptor forms come first: `>>&x` must not be read as `>` writing to `>`.
         redirect: Regex::new(r"(\d*>>?&[|!]?|&>>?[|!]?|\d*>>?[|!]?)\s*([^\s;&|]+)")?,
+        target_word: Regex::new(r"^\s*([^\s;&|]+)")?,
         target: Regex::new(r"^(~/)?[A-Za-z0-9_./+-]+$")?,
         assignment: Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")?,
         credential_paths: vec![Regex::new(tokens)?, Regex::new(files)?],
@@ -266,14 +270,41 @@ fn check_helper(name: &str, args: &[String]) -> Check {
     }
 }
 
-fn check_redirect(
+/// Where a redirection found in the mask starts and ends, with its target read from the
+/// original text (so a quoted target cannot look plain). `None` when no target can be read.
+fn redirection<'a>(
     found: &regex::Captures,
+    base: usize,
+    text: &'a str,
+    rules: &Rules,
+) -> (Range<usize>, &'a str, Option<&'a str>) {
+    let (whole, operator) = (found.get(0), found.get(1));
+    let start = base + whole.map_or(0, |m| m.start());
+    let op_end = base + operator.map_or(0, |m| m.end());
+    let target = rules
+        .target_word
+        .captures(&text[op_end..])
+        .and_then(|t| t.get(1).zip(t.get(0)));
+    let operator = &text[start..op_end];
+    match target {
+        Some((word, all)) => (
+            start..op_end + all.end(),
+            operator,
+            Some(&text[op_end + word.start()..op_end + word.end()]),
+        ),
+        None => (start..op_end, operator, None),
+    }
+}
+
+fn check_redirect(
+    (operator, target): (&str, Option<&str>),
     changes_dir: bool,
     rules: &Rules,
     policy: &Policy,
     ctx: &Context,
 ) -> Check {
-    let (operator, target) = (&found[1], &found[2]);
+    let target =
+        target.ok_or_else(|| Blocked::new("redirection target needs quoting or expansion"))?;
     let operator = operator.trim_start_matches(|c: char| c.is_ascii_digit());
     if !operator.starts_with('&') && operator.contains('&') && is_file_descriptor(target) {
         return Ok(());
@@ -302,6 +333,39 @@ fn check_redirect(
     Ok(())
 }
 
+/// The interpreters of the `inline interpreter` pattern.
+const INTERPRETERS: [&str; 8] = [
+    "bash", "sh", "zsh", "python", "python3", "node", "ruby", "perl",
+];
+
+/// The text of a segment without its redirections (operator and target, read from the original
+/// text) and here-document operators. Nothing inside quotes is removed: it is masked.
+fn without_redirections(segment: &Segment, scan: &Scan, text: &str, rules: &Rules) -> String {
+    let mut spans: Vec<Range<usize>> = scan
+        .heredoc_ops
+        .iter()
+        .filter(|op| segment.range.contains(&op.start))
+        .cloned()
+        .collect();
+    let masked = &scan.masked[segment.range.clone()];
+    for found in rules.redirect.captures_iter(masked) {
+        let (removed, ..) = redirection(&found, segment.range.start, text, rules);
+        spans.push(removed);
+    }
+    spans.sort_by_key(|span| span.start);
+    let mut out = String::new();
+    let mut from = segment.range.start;
+    for span in spans {
+        if span.start >= from {
+            out.push_str(&text[from..span.start]);
+            out.push(' ');
+        }
+        from = from.max(span.end.min(segment.range.end));
+    }
+    out.push_str(&text[from..segment.range.end]);
+    out
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -319,12 +383,26 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
             .find(|(m, _)| m.is_match(text))
             .map(|(_, reason)| Blocked::new(*reason))
     };
-    if let Some(blocked) = forbidden(&text) {
+    // When the scan blocks, the patterns on the whole text come first: their reasons win.
+    let scan = match scan(&text) {
+        Ok(scan) => scan,
+        Err(blocked) => return Err(forbidden(&text).unwrap_or(blocked)),
+    };
+    // The bodies of quoted here-documents are literal text: no pattern applies to them.
+    let mut visible = String::with_capacity(text.len());
+    let mut from = 0;
+    for body in &scan.literal_bodies {
+        visible.push_str(&text[from..body.start]);
+        from = body.end;
+    }
+    visible.push_str(&text[from..]);
+    if let Some(blocked) = forbidden(&visible) {
         return Err(blocked);
     }
-    let all_words: Vec<Option<Vec<String>>> = split_segments(&text)?
-        .into_iter()
-        .map(|segment| shlex_split(&rules.redirect.replace_all(segment, " ")))
+    let all_words: Vec<Option<Vec<String>>> = scan
+        .segments
+        .iter()
+        .map(|segment| shlex_split(&without_redirections(segment, &scan, &text, rules)))
         .collect();
     // S21: the shell removes quotes, so the patterns also run on the words it would see.
     for words in all_words.iter().flatten() {
@@ -338,10 +416,11 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
             .first()
             .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
     });
-    for found in rules.redirect.captures_iter(&text) {
-        check_redirect(&found, changes_dir, rules, policy, ctx)?;
+    for found in rules.redirect.captures_iter(&scan.masked) {
+        let (_, operator, target) = redirection(&found, 0, &text, rules);
+        check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
-    for words in all_words {
+    for (words, segment) in all_words.into_iter().zip(&scan.segments) {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
         let (assignments, words) = split_assignments(&words, rules);
         for word in assignments {
@@ -351,6 +430,10 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         let name = basename(first);
         if let Some((_, reason)) = FORBIDDEN_COMMANDS.iter().find(|(c, _)| *c == name) {
             return Err(Blocked::new(*reason));
+        }
+        // Like `-c`: the interpreter would run the here-document or here-string as code.
+        if segment.heredoc && INTERPRETERS.contains(&name) {
+            return Err(Blocked::new("inline interpreter"));
         }
         if first.contains('/') {
             return Err(Blocked::new(format!("command path not allowed: {first}")));
