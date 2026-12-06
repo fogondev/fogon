@@ -154,6 +154,49 @@ fn ac17_the_plan_after_adopting_has_updates_and_changes_nothing() {
     assert_eq!(world.emulator.state(), before, "a plan changes nothing");
 }
 
+#[test]
+fn ac18_ac19_apply_changes_multica_and_the_next_sync_finds_nothing_to_do() {
+    let world = World::new();
+    for (role, id) in ROLES {
+        let id = format!("00000000-0000-4000-8000-0000000000{id}");
+        assert_eq!(world.fogon(&["adopt", "agent", role, &id]).code, Some(0));
+    }
+    assert_eq!(
+        world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
+        Some(0)
+    );
+    let plan = world.fogon(&["sync"]);
+    assert_eq!(plan.code, Some(0), "{}", say(&plan));
+    let fingerprint = plan
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("Apply it with: fogon sync --apply "))
+        .expect("the plan prints its fingerprint")
+        .trim();
+
+    let applied = world.fogon(&["sync", "--apply", fingerprint]);
+    assert_eq!(applied.code, Some(0), "{}", say(&applied));
+    let state = world.emulator.state();
+    for agent in state["agents"].as_array().unwrap() {
+        assert_ne!(agent["instructions"], "by hand", "{agent}");
+        assert_eq!(agent["model"], "opus", "the model survives");
+        assert_eq!(agent["custom_env"]["EXAMPLE_PLACEHOLDER"], "keep-me");
+    }
+    let steps = state["workflows"][0]["steps"].as_array().unwrap();
+    assert!(!steps.is_empty(), "the workflow carries the rendered steps");
+
+    let again = world.fogon(&["sync"]);
+    assert_eq!(again.code, Some(0), "{}", say(&again));
+    assert!(
+        again
+            .stdout
+            .contains("No changes. Multica matches factory.yaml."),
+        "{}",
+        again.stdout
+    );
+    assert_eq!(world.log()["unexpected"], serde_json::json!([]));
+}
+
 /// A listener that records whether anybody connected to it.
 struct Tripwire {
     listener: TcpListener,
@@ -251,13 +294,26 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         .lines()
         .filter(|l| l.starts_with("$ fogon "))
         .collect();
-    assert_eq!(commands.len(), 8, "{}", run.stdout);
+    assert_eq!(commands.len(), 10, "{}", run.stdout);
     assert_eq!(commands[0], "$ fogon doctor");
     assert_eq!(commands[7], "$ fogon sync");
-    let last = run.stdout.lines().last().unwrap();
     assert!(
-        last.starts_with("Apply it with: fogon sync --apply "),
-        "{last}"
+        commands[8].starts_with("$ fogon sync --apply "),
+        "{commands:?}"
+    );
+    assert_eq!(commands[9], "$ fogon sync");
+    // `fogon sync` prints its fingerprint even when there is nothing to do, so the line comes
+    // last only before it.
+    let (_, finale) = run.stdout.rsplit_once("$ fogon sync\n").unwrap();
+    let mut tail = finale.lines().filter(|l| !l.is_empty()).rev();
+    assert!(
+        tail.next().unwrap().starts_with("Plan fingerprint: "),
+        "{finale}"
+    );
+    assert_eq!(
+        tail.next().unwrap(),
+        "No changes. Multica matches factory.yaml.",
+        "{finale}"
     );
     assert!(!run.stdout.contains(TOKEN) && !run.stderr.contains(TOKEN));
 

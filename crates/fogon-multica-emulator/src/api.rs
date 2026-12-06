@@ -6,6 +6,7 @@ use std::io::Write;
 
 use serde_json::{Map, Value, json};
 
+use crate::ids::{IdGenerator, is_uuid};
 use crate::schema::{ObjectSchema, Schema, validate};
 use crate::seed::{Seed, is_status_key};
 
@@ -59,7 +60,15 @@ fn unexpected(status: u16, reason: String) -> Failure {
     }
 }
 
-type Outcome = Result<Value, Failure>;
+/// A status and a JSON body, or the reason the request was refused.
+type Outcome = Result<(u16, Value), Failure>;
+
+/// A `200` answer with a JSON body.
+macro_rules! ok {
+    ($body:expr) => {
+        Ok((200, $body))
+    };
+}
 
 struct Logged {
     method: String,
@@ -303,15 +312,19 @@ fn body_schema(operation: &str) -> Option<&'static ObjectSchema> {
 pub(crate) struct State {
     token: String,
     doc: Map<String, Value>,
+    ids: IdGenerator,
     log: Vec<Logged>,
     unexpected: Vec<String>,
 }
 
 impl State {
     pub(crate) fn new(seed: Seed) -> Self {
+        let mut taken = Vec::new();
+        collect_ids(&Value::Object(seed.doc.clone()), &mut taken);
         Self {
             token: seed.token,
             doc: seed.doc,
+            ids: IdGenerator::new(taken),
             log: Vec::new(),
             unexpected: Vec::new(),
         }
@@ -348,7 +361,7 @@ impl State {
             )),
         };
         let (status, body) = match outcome {
-            Ok(body) => (200, body),
+            Ok(answer) => answer,
             Err(failure) => {
                 let line = describe(
                     failure.status,
@@ -374,17 +387,17 @@ impl State {
         (status, body)
     }
 
-    fn serve(&self, operation: &str, ids: &[&str], request: &Request) -> Outcome {
+    fn serve(&mut self, operation: &str, ids: &[&str], request: &Request) -> Outcome {
         if operation == "getConfig" {
-            return Ok(self.config());
+            return ok!(self.config());
         }
         if request.header("authorization") != Some(format!("Bearer {}", self.token).as_str()) {
             return Err(refuse(401, "unauthorized"));
         }
         match operation {
-            "getEmulatorState" => return Ok(self.dump()),
-            "getEmulatorLog" => return Ok(self.log_value()),
-            "listWorkspaces" => return Ok(self.workspaces()),
+            "getEmulatorState" => return ok!(self.dump()),
+            "getEmulatorLog" => return ok!(self.log_value()),
+            "listWorkspaces" => return ok!(self.workspaces()),
             _ => {}
         }
         match request.header("x-workspace-slug") {
@@ -395,25 +408,318 @@ impl State {
             Some(_) => {}
         }
         match operation {
-            "listIssueStatuses" => Ok(json!({"statuses": self.doc["statuses"]})),
-            "listRuntimes" => Ok(self.doc["runtimes"].clone()),
-            "listAgents" => Ok(self.live("agents")),
-            "listWorkflows" => Ok(json!({"workflows": self.workflows()})),
-            "listProjects" => Ok(json!({"projects": self.live("projects")})),
-            "listProjectResources" => self.resources(ids[0]),
-            _ => Self::write(operation, request),
+            "listIssueStatuses" => ok!(json!({"statuses": self.doc["statuses"]})),
+            "listRuntimes" => ok!(self.doc["runtimes"].clone()),
+            "listAgents" => ok!(self.live("agents")),
+            "listWorkflows" => ok!(json!({"workflows": self.workflows()})),
+            "listProjects" => ok!(json!({"projects": self.live("projects")})),
+            "listProjectResources" => self.resources(ids.first().copied().unwrap_or_default()),
+            _ => self.write(operation, ids, request),
         }
     }
 
-    /// Write operations arrive with part B: the body is checked, then the answer is 501.
-    fn write(operation: &str, request: &Request) -> Outcome {
-        if let Some(shape) = body_schema(operation) {
-            let body: Value = serde_json::from_slice(&request.body)
-                .map_err(|_| unexpected(400, "the body is not valid JSON".to_owned()))?;
-            validate(&body, &Schema::Object(shape), "body")
-                .map_err(|reason| unexpected(400, reason))?;
+    /// A write operation: the body is validated against the contract, then the state changes.
+    fn write(&mut self, operation: &str, ids: &[&str], request: &Request) -> Outcome {
+        let body = match body_schema(operation) {
+            Some(shape) => parse_body(shape, &request.body)?,
+            None => Map::new(),
+        };
+        let id = ids.first().copied().unwrap_or_default();
+        match operation {
+            "updateWorkspaceRepos" => self.update_repos(id, &body),
+            "createIssueStatus" => self.create_status(body),
+            "createAgent" => self.create_agent(body),
+            "updateAgent" => self.update_agent(id, body),
+            "archiveAgent" => self.archive("agents", id, "agent"),
+            "createWorkflow" => self.save_workflow(None, &body),
+            "updateWorkflow" => self.save_workflow(Some(id), &body),
+            "createProject" => self.create_project(&body),
+            "updateProjectTitle" => self.update_title(id, &body),
+            "archiveProject" => self.archive("projects", id, "project"),
+            "setProjectWorkflow" => self.set_workflow(id, &body),
+            "addProjectRepo" => self.add_repo(id, &body),
+            "removeProjectResource" => {
+                self.remove_resource(id, ids.get(1).copied().unwrap_or_default())
+            }
+            _ => Err(unexpected(501, format!("not implemented: {operation}"))),
         }
-        Err(unexpected(501, format!("not implemented yet: {operation}")))
+    }
+
+    fn rows(&mut self, key: &str) -> Result<&mut Vec<Value>, Failure> {
+        self.doc
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| refuse(500, "the state is malformed"))
+    }
+
+    fn row(&mut self, key: &str, id: &str) -> Option<&mut Value> {
+        let rows = self.doc.get_mut(key)?.as_array_mut()?;
+        rows.iter_mut().find(|row| row["id"] == id)
+    }
+
+    fn has(&self, key: &str, id: &str) -> bool {
+        let mut rows = self.doc[key].as_array().into_iter().flatten();
+        rows.any(|row| row["id"] == id)
+    }
+
+    fn status_keys(&self) -> HashSet<&str> {
+        let rows = self.doc["statuses"].as_array().into_iter().flatten();
+        rows.filter_map(|row| row["key"].as_str()).collect()
+    }
+
+    /// Whether a non-archived agent other than `except` already has this name.
+    fn name_taken(&self, name: &str, except: &str) -> bool {
+        let mut agents = self.doc["agents"].as_array().into_iter().flatten();
+        agents.any(|a| a["archived_at"].is_null() && a["name"] == name && a["id"] != except)
+    }
+
+    fn update_repos(&mut self, id: &str, body: &Map<String, Value>) -> Outcome {
+        if self.workspace()["id"] != id {
+            return Err(refuse(404, "workspace not found"));
+        }
+        if self.workspace()["role"] == "member" {
+            return Err(refuse(403, "requires the owner or admin role"));
+        }
+        let mut seen = HashSet::new();
+        let mut kept = Vec::new();
+        for repo in body["repos"].as_array().into_iter().flatten() {
+            let url = repo["url"].as_str().unwrap_or_default().trim();
+            if !is_git_url(url) {
+                return Err(refuse(400, "not an http(s) or ssh git URL"));
+            }
+            if seen.insert(url.to_owned()) {
+                let mut entry = repo.clone();
+                entry["url"] = json!(url);
+                kept.push(entry);
+            }
+        }
+        self.doc["workspace"]["repos"] = Value::Array(kept);
+        ok!(self.workspace().clone())
+    }
+
+    fn create_status(&mut self, body: Map<String, Value>) -> Outcome {
+        let key = text(&body, "key");
+        if self.status_keys().contains(key) {
+            return Err(refuse(409, "the status key already exists"));
+        }
+        let status = Value::Object(body);
+        self.rows("statuses")?.push(status.clone());
+        Ok((201, status))
+    }
+
+    fn create_agent(&mut self, mut body: Map<String, Value>) -> Outcome {
+        if !self.has("runtimes", text(&body, "runtime_id")) {
+            return Err(refuse(400, "runtime not found"));
+        }
+        if self.name_taken(text(&body, "name"), "") {
+            return Err(refuse(409, "an agent with this name exists"));
+        }
+        body.insert("id".to_owned(), json!(self.ids.next_id()));
+        body.insert("archived_at".to_owned(), Value::Null);
+        body.insert("custom_env".to_owned(), json!({}));
+        let agent = Value::Object(body);
+        self.rows("agents")?.push(agent.clone());
+        Ok((201, agent))
+    }
+
+    fn update_agent(&mut self, id: &str, body: Map<String, Value>) -> Outcome {
+        if !self.has("agents", id) {
+            return Err(refuse(404, "agent not found"));
+        }
+        if body.contains_key("runtime_id") && !self.has("runtimes", text(&body, "runtime_id")) {
+            return Err(refuse(400, "runtime not found"));
+        }
+        if body.contains_key("name") && self.name_taken(text(&body, "name"), id) {
+            return Err(refuse(409, "an agent with this name exists"));
+        }
+        let agent = self
+            .row("agents", id)
+            .ok_or_else(|| refuse(404, "agent not found"))?;
+        for (key, value) in body {
+            agent[key.as_str()] = value;
+        }
+        ok!(agent.clone())
+    }
+
+    /// Sets `archived_at` to the clock; an already archived entity keeps its date.
+    fn archive(&mut self, key: &str, id: &str, what: &str) -> Outcome {
+        let clock = self.doc["clock"].clone();
+        let row = self
+            .row(key, id)
+            .ok_or_else(|| refuse(404, &format!("{what} not found")))?;
+        if row["archived_at"].is_null() {
+            row["archived_at"] = clock;
+        }
+        ok!(row.clone())
+    }
+
+    /// The steps as sent, checked against the catalog and the agents, with `todo` first and `done`
+    /// and `cancelled` last when missing.
+    fn complete_steps(&self, sent: &Value) -> Result<Value, Failure> {
+        let catalog = self.status_keys();
+        let mut seen = HashSet::new();
+        let mut steps = Vec::new();
+        for step in sent.as_array().into_iter().flatten() {
+            let key = step["status_key"].as_str().unwrap_or_default();
+            if !catalog.contains(key) {
+                return Err(refuse(400, "a step names a status outside the catalog"));
+            }
+            if !seen.insert(key.to_owned()) {
+                return Err(refuse(400, "a status appears in two steps"));
+            }
+            for link in ["next_status_key", "back_status_key"] {
+                if step[link].as_str().is_some_and(|to| !catalog.contains(to)) {
+                    return Err(refuse(400, "a step links to a status outside the catalog"));
+                }
+            }
+            if step["handler"]["type"] == "agent" && !self.live_agent(&step["handler"]["id"]) {
+                return Err(refuse(400, "a step handler is not a live agent"));
+            }
+            let mut step = step.clone();
+            if step.get("instructions").is_none() {
+                step["instructions"] = json!("");
+            }
+            steps.push(step);
+        }
+        let blank =
+            |key: &str| json!({"status_key": key, "handler": {"type": "none"}, "instructions": ""});
+        if !seen.contains("todo") {
+            steps.insert(0, blank("todo"));
+        }
+        for key in ["done", "cancelled"] {
+            if !seen.contains(key) {
+                steps.push(blank(key));
+            }
+        }
+        Ok(Value::Array(steps))
+    }
+
+    fn live_agent(&self, id: &Value) -> bool {
+        let mut agents = self.doc["agents"].as_array().into_iter().flatten();
+        agents.any(|a| a["id"] == *id && a["archived_at"].is_null())
+    }
+
+    fn save_workflow(&mut self, id: Option<&str>, body: &Map<String, Value>) -> Outcome {
+        if id.is_some_and(|id| !self.has("workflows", id)) {
+            return Err(refuse(404, "workflow not found"));
+        }
+        let steps = self.complete_steps(&body["steps"])?;
+        let (name, description) = (body["name"].clone(), body["description"].clone());
+        let (status, id) = if let Some(id) = id {
+            let flow = self
+                .row("workflows", id)
+                .ok_or_else(|| refuse(404, "workflow not found"))?;
+            flow["name"] = name;
+            flow["description"] = description;
+            flow["steps"] = steps;
+            (200, id.to_owned())
+        } else {
+            let id = self.ids.next_id();
+            let flow = json!({"id": id, "name": name, "description": description,
+                "is_default": false, "steps": steps});
+            self.rows("workflows")?.push(flow);
+            (201, id)
+        };
+        let flows = self.workflows();
+        let flow = flows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|f| f["id"] == id);
+        Ok((status, flow.cloned().unwrap_or(Value::Null)))
+    }
+
+    fn create_project(&mut self, body: &Map<String, Value>) -> Outcome {
+        if !self.has("workflows", text(body, "workflow_id")) {
+            return Err(refuse(400, "workflow not found"));
+        }
+        let id = self.ids.next_id();
+        let mut resources = Vec::new();
+        for resource in body["resources"].as_array().into_iter().flatten() {
+            resources.push(self.new_resource(resource));
+        }
+        let project = json!({"id": id, "title": body["title"], "workflow_id": body["workflow_id"],
+            "archived_at": null});
+        self.rows("projects")?.push(project.clone());
+        self.resource_map()?.insert(id, Value::Array(resources));
+        Ok((201, project))
+    }
+
+    fn new_resource(&mut self, write: &Value) -> Value {
+        json!({"id": self.ids.next_id(), "resource_type": write["resource_type"],
+            "resource_ref": write["resource_ref"]})
+    }
+
+    fn resource_map(&mut self) -> Result<&mut Map<String, Value>, Failure> {
+        self.doc
+            .get_mut("resources")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| refuse(500, "the state is malformed"))
+    }
+
+    fn update_title(&mut self, id: &str, body: &Map<String, Value>) -> Outcome {
+        let project = self
+            .row("projects", id)
+            .ok_or_else(|| refuse(404, "project not found"))?;
+        project["title"] = body["title"].clone();
+        ok!(project.clone())
+    }
+
+    fn set_workflow(&mut self, id: &str, body: &Map<String, Value>) -> Outcome {
+        if !self.has("projects", id) {
+            return Err(refuse(404, "project not found"));
+        }
+        if !self.has("workflows", text(body, "workflow_id")) {
+            return Err(refuse(400, "workflow not found"));
+        }
+        let project = self
+            .row("projects", id)
+            .ok_or_else(|| refuse(404, "project not found"))?;
+        project["workflow_id"] = body["workflow_id"].clone();
+        ok!(project.clone())
+    }
+
+    fn add_repo(&mut self, project: &str, body: &Map<String, Value>) -> Outcome {
+        if !self.has("projects", project) {
+            return Err(refuse(404, "project not found"));
+        }
+        let url = &body["resource_ref"]["url"];
+        let held = self.doc["resources"][project]
+            .as_array()
+            .into_iter()
+            .flatten();
+        if held.into_iter().any(|r| r["resource_ref"]["url"] == *url) {
+            return Err(refuse(409, "the repository is already attached"));
+        }
+        let resource = self.new_resource(&Value::Object(body.clone()));
+        let list = self
+            .resource_map()?
+            .entry(project.to_owned())
+            .or_insert_with(|| json!([]));
+        if let Some(list) = list.as_array_mut() {
+            list.push(resource.clone());
+        }
+        Ok((201, resource))
+    }
+
+    fn remove_resource(&mut self, project: &str, resource: &str) -> Outcome {
+        if !self.has("projects", project) {
+            return Err(refuse(404, "project not found"));
+        }
+        let list = self
+            .resource_map()?
+            .get_mut(project)
+            .and_then(Value::as_array_mut);
+        let at = list
+            .as_ref()
+            .and_then(|list| list.iter().position(|r| r["id"] == resource));
+        match (list, at) {
+            (Some(list), Some(at)) => {
+                list.remove(at);
+                ok!(json!({}))
+            }
+            _ => Err(refuse(404, "resource not found")),
+        }
     }
 
     fn config(&self) -> Value {
@@ -484,7 +790,59 @@ impl State {
         if !known.contains(project) {
             return Err(refuse(404, "project not found"));
         }
-        Ok(json!({"resources": self.doc["resources"].get(project).cloned().unwrap_or(json!([]))}))
+        ok!(json!({"resources": self.doc["resources"].get(project).cloned().unwrap_or(json!([]))}))
+    }
+}
+
+/// Parses a request body and checks it against the write schema of its operation.
+fn parse_body(shape: &'static ObjectSchema, raw: &[u8]) -> Result<Map<String, Value>, Failure> {
+    let body: Value = serde_json::from_slice(raw)
+        .map_err(|_| unexpected(400, "the body is not valid JSON".to_owned()))?;
+    validate(&body, &Schema::Object(shape), "body").map_err(|reason| unexpected(400, reason))?;
+    match body {
+        Value::Object(map) => Ok(map),
+        _ => Err(unexpected(400, "the body is not an object".to_owned())),
+    }
+}
+
+/// A string field of a validated body.
+fn text<'a>(body: &'a Map<String, Value>, key: &str) -> &'a str {
+    body.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// `http://`, `https://`, `ssh://` or `user@host:path`.
+fn is_git_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    for scheme in ["http://", "https://", "ssh://"] {
+        if let Some(rest) = url.strip_prefix(scheme) {
+            return !rest.is_empty();
+        }
+    }
+    url.split_once('@').is_some_and(|(user, rest)| {
+        !user.is_empty()
+            && !user.contains([':', '/'])
+            && rest
+                .split_once(':')
+                .is_some_and(|(host, path)| !host.is_empty() && !path.is_empty())
+    })
+}
+
+/// Every UUID held in the document, as a value or as a map key.
+fn collect_ids(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) if is_uuid(text) => out.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| collect_ids(item, out)),
+        Value::Object(map) => {
+            for (key, item) in map {
+                if is_uuid(key) {
+                    out.push(key.clone());
+                }
+                collect_ids(item, out);
+            }
+        }
+        _ => {}
     }
 }
 

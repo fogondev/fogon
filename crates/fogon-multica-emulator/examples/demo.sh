@@ -54,14 +54,19 @@ echo "# emulator: $url (seed: examples/handmade-brigade.json)"
 echo '# every command runs with: env -i FOGON_EMULATOR_URL=<emulator> FOGON_EMULATOR_TOKEN=$FOGON_EMULATOR_TOKEN FOGON_EMULATOR_WORKSPACE=fogondev'
 echo '# and the options: --config examples/factory.yaml --state <temporary file>'
 
+# Shows the command, runs it and prints its output (kept in $work/last.out for the next step).
 run() {
     echo
     echo "\$ fogon $*"
+    code=0
     env -i PATH="$PATH" HOME="$work" \
         FOGON_EMULATOR_URL="$url" \
         FOGON_EMULATOR_TOKEN="$FOGON_EMULATOR_TOKEN" \
         FOGON_EMULATOR_WORKSPACE=fogondev \
-        "$fogon_bin" "$@" --config "$here/factory.yaml" --state "$work/state.db"
+        "$fogon_bin" "$@" --config "$here/factory.yaml" --state "$work/state.db" \
+        >"$work/last.out" 2>&1 || code=$?
+    cat "$work/last.out"
+    return "$code"
 }
 
 run doctor
@@ -71,4 +76,13 @@ run adopt agent developer 00000000-0000-4000-8000-00000000000c
 run adopt agent devops 00000000-0000-4000-8000-00000000000d
 run adopt agent ciso 00000000-0000-4000-8000-00000000000e
 run adopt project fogon 00000000-0000-4000-8000-00000000001e
+run sync
+
+# The plan prints the command that applies it; take the fingerprint from there.
+fingerprint=$(sed -n 's/^Apply it with: fogon sync --apply //p' "$work/last.out")
+if [ -z "$fingerprint" ]; then
+    echo "demo: the plan printed no fingerprint" >&2
+    exit 1
+fi
+run sync --apply "$fingerprint"
 run sync
