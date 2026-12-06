@@ -48,11 +48,12 @@ steps:
       - { wait_for: "Add a project?", line: "" }
       - { wait_for: "Repository of the factory memory", line: "" }
       - { wait_for: "Replace it? [y/N] ", line: "y" }
+      - { wait_for: "Write? [Y/n] ", line: "y" }
     timeout_s: 90
     expect:
       exit: 0
       stdout_contains:
-        - "project again (https://github.com/example/app)"
+        - "project app (https://github.com/example/app)"
       stdout_not_contains: ["FAIL", "git@", "***", "ssh://"]
   - name: the doctor accepts the written file
     run: [fogon, doctor]
