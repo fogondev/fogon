@@ -1,5 +1,38 @@
 # FOGO-76 security review (CISO)
 
+## Pass 2: PR #57 at `6629e6d` (code at `650be9f`): **approved**
+
+- **B1 is fixed.** `init_repo` now prevents git from running anything from a config:
+  - it sets `GIT_CONFIG_GLOBAL=/dev/null`, next to `GIT_CONFIG_NOSYSTEM=1`;
+  - it passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false`;
+  - `init` runs with an empty `--template=`, and `commit` runs with `--no-verify`.
+
+  The test now writes a hostile `.gitconfig` to `sandbox.root()/home/` with:
+  - `hooksPath` pointing to `pre-commit` and `post-commit` hooks;
+  - an `fsmonitor` script;
+  - `init.templateDir` with a hook;
+  - `gpgsign`.
+
+  It asserts that no `ran-*` marker appears. The Developer reports that it fails when the protections are removed.
+  Any one of these protections alone closes the global-config path. Together they also cover the hooks and the
+  template, which leaves defense in depth.
+- **N1 is done.** Every step's fixed environment now has `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`.
+  The scenario allowlist refuses `GIT_*`, so a scenario cannot override them.
+- **N2 is recorded** in the PR description, under "Deviations from the spec".
+- **N3 is done.** An empty `wait_for` is refused, and a test covers it.
+- **N4 stands.** FOGO-80's N1 must be settled before FOGO-77 turns on the `fogon qa run` guard rule.
+- The diff `b26fee2..6629e6d` touches only these fixes, their tests and the integration report. No dependency
+  changed.
+- Scanners, CI workflow `security` run 47711785518 on `6629e6d`:
+
+  | Scanner | Job | Outcome |
+  | --- | --- | --- |
+  | gitleaks | 146278918228 | pass |
+  | semgrep (`p/default`) | 146278918483 | pass |
+  | trivy | 146278918615 | pass |
+
+  The `security` and `ci` runs on `650be9f` (47711453770, 47711453774) also passed.
+
 ## Pass 1: PR #57 at `ff54aa8` (code at `6870513`): **rejected**
 
 - Pull request: #57 (`fogon/FOGO-76` -> `develop`), head `ff54aa859b2cf46a8ef6fe91bf905cb5ab957407`.
