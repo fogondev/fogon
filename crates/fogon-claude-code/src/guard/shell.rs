@@ -123,7 +123,8 @@ fn dollar(bytes: &[u8], i: usize, in_double: bool) -> Result<usize, Blocked> {
     let at = |j: usize| bytes.get(j).copied();
     match at(i + 1) {
         Some(b'{') => return expansion(bytes, i + 2),
-        Some(b'\'') if !in_double => return Err(unparsable()),
+        // `$'..'` and `$".."` (bash drops the `$` and the quotes; the words would hide it).
+        Some(b'\'' | b'"') if !in_double => return Err(unparsable()),
         _ => {}
     }
     let mut j = i + 1;

@@ -256,7 +256,10 @@ impl<'a> Protected<'a> {
             return Ok(());
         };
         if matches!(*first, "." | "..") || !has_glob(first) {
-            return self.expand(&dir.join(first), rest, bash);
+            // The concrete path reached (a `..` after a matched symlink leaves its target).
+            let next = dir.join(first);
+            self.refuse(&next)?;
+            return self.expand(&next, rest, bash);
         }
         if !dir.is_dir() {
             return Ok(());
@@ -276,7 +279,9 @@ impl<'a> Protected<'a> {
             let file_type = entry.file_type().map_err(|_| credentials())?;
             let matched = recursive || fnmatch(&name, first);
             let path = dir.join(&name);
-            if file_type.is_symlink() && matched {
+            // Every entry a plain component matches is checked as the path it is; `**` reads
+            // whole trees, so there only its symlinks are.
+            if matched && (!recursive || file_type.is_symlink()) {
                 self.refuse(&path)?;
             }
             if recursive && !file_type.is_symlink() && file_type.is_dir() {
@@ -394,6 +399,12 @@ impl<'a> Protected<'a> {
             }
         }
         let set: HashSet<String> = candidates.into_iter().collect();
+        // A glob word can be the directory another word is relative to (`git -C f[o]gon`).
+        let climbing = |c: &String| c.split('/').any(|part| part == "..");
+        if set.iter().any(|c| has_glob(c)) && set.iter().any(|c| !c.starts_with('/') && climbing(c))
+        {
+            return Err(credentials());
+        }
         let mut dirs: HashSet<PathBuf> = bases.iter().cloned().collect();
         for candidate in set.iter().filter(|c| !has_glob(c)) {
             dirs.extend(bases.iter().map(|base| base.join(candidate)));
@@ -431,7 +442,8 @@ impl<'a> Protected<'a> {
             return Err(credentials());
         };
         if has_glob(&operand) {
-            return Ok(());
+            // The shell may enter any match: the guard cannot name the new base.
+            return Err(credentials());
         }
         let mut added: Vec<PathBuf> = bases.iter().map(|base| base.join(&operand)).collect();
         let explicit = operand.starts_with('/')

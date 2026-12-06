@@ -136,6 +136,8 @@ fn ac6_directory_changes() {
         "cd /Users/fogon && cat .ssh/id_ed25519",
         "cd ~/developments && cat ../.ssh/id_ed25519",
         "cd x && cd ../../../../.. && ls",
+        "cd f[o]gon && cat ../../../../../.ssh/id_ed25519",
+        "git -C f[o]gon diff ../../.ssh/x",
         "cd && ls",
         "cd - && ls",
         "cd .ssh && cat id_ed25519",
@@ -211,6 +213,7 @@ fn ac13_other_expansions() {
     }
     let h = Harness::new();
     h.bash_blocked("developer", r"cat $'\x2e'ssh/x", "unparsable command");
+    h.bash_blocked("developer", r#"cat ~/$".ssh"/x"#, "unparsable command");
 }
 
 #[test]
@@ -301,6 +304,10 @@ fn ac15_and_16_symlinks_and_loops() {
     std::os::unix::fs::symlink(home.join(".ssh"), work.join("link")).unwrap();
     std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), work.join("key")).unwrap();
     std::os::unix::fs::symlink(work.join("inside"), work.join("ok")).unwrap();
+    std::fs::create_dir_all(work.join("sub/deep")).unwrap();
+    std::os::unix::fs::symlink(home.join(".ssh"), work.join("sub/deep/link")).unwrap();
+    std::fs::create_dir_all(home.join("plain")).unwrap();
+    std::os::unix::fs::symlink(home.join("plain"), work.join("dlink")).unwrap();
     std::os::unix::fs::symlink("b", work.join("a")).unwrap();
     std::os::unix::fs::symlink("a", work.join("b")).unwrap();
     let h = Harness::new();
@@ -322,6 +329,8 @@ fn ac15_and_16_symlinks_and_loops() {
         "cat */id_ed25519",
         "cat **/id_ed25519",
         "cat k?y",
+        "cat s?b/*/link/id*",
+        "cat d?ink/../.ssh/id_ed25519",
     ] {
         assert!(matches!(bash(command), Verdict::Block { .. }), "{command}");
     }
