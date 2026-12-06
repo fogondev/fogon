@@ -1,11 +1,10 @@
 # FOGO-64 integration report
 
-Branch `fogon/FOGO-64` at a0e2e49 (PR #43, draft, base `develop`, mergeable; 3 commits behind `develop`, clean merge).
+Re-run after security rejection 1/3 (B1, B2 fixed). Branch `fogon/FOGO-64` at 3e09b26 (PR #43, draft, base `develop`; 3 commits behind, clean merge).
 
-The repository has no docker compose environment: Fogón is a Rust workspace, so the integration gate is `make check` plus the PR checks.
+No docker compose environment exists: Fogón is a Rust workspace, so the gate is `make check` plus the PR checks.
 
-- `make check` locally: green (fmt, clippy, nextest, coverage, deny, machete, typos, architecture, docs, script tests, stray artifacts).
+- `make check` locally: green.
 - `gh pr checks 43`: architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy all pass.
-- Binary tests per flag (`--content-file`, `--attachment`, `--description-file`, `--body-file`) run inside the nextest suite.
 
 Result: approved.
