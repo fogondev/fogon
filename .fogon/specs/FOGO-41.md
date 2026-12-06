@@ -470,10 +470,10 @@ crate, that is a D39 question for the Chief of Staff, not a change in a pull req
 
 | Part | Behavior | Crates | Size estimate (production lines) |
 | --- | --- | --- | --- |
-| A, stage 1 | Collect runs and token usage into the state; `fogon stats` collects and prints the collection summary and the grand token total for the period | core `metrics` (domain values, ports, `collect_usage`, RFC 3339 parse), `fogon-multica` (issues + task-runs), `fogon-sqlite` (migration 3, store), CLI minimal `stats` | about 780 |
-| B, stage 2 | Report by role, model and issue, period flags, `--json`, `--no-collect` | core `usage_report`, CLI rendering | about 400 |
-| C, stage 3 | Cost: price table defaults, `factory.yaml` `providers` billing and `pricing`, cost columns | core prices/billing/cost, `fogon-yaml` DTO, load validation, CLI columns | about 450 |
-| D, stage 4 | Stage times, rejections per gate, human wait, tokens by stage (timeline collection) | `fogon-multica` timeline, `fogon-sqlite` migration 4, core interval logic, CLI table | about 650 |
+| A (FOGO-42), stage 1 | Collect runs and token usage into the state; `fogon stats` collects and prints the collection summary and the grand token total for the period | core `metrics` (domain values, ports, `collect_usage`, RFC 3339 parse), `fogon-multica` (issues + task-runs), `fogon-sqlite` (migration 3, store), CLI minimal `stats` | about 780 |
+| B (FOGO-43), stage 2 | Report by role, model and issue, period flags, `--json`, `--no-collect` | core `usage_report`, CLI rendering | about 400 |
+| C (FOGO-44), stage 3 | Cost: price table defaults, `factory.yaml` `providers` billing and `pricing`, cost columns | core prices/billing/cost, `fogon-yaml` DTO, load validation, CLI columns | about 450 |
+| D (FOGO-45), stage 4 | Stage times, rejections per gate, human wait, tokens by stage (timeline collection) | `fogon-multica` timeline, `fogon-sqlite` migration 4, core interval logic, CLI table | about 650 |
 
 A is the largest because collection needs one slice through every layer to be observable; it stays under the
 guideline by printing only the summary and the grand total (no per-group tables). C and D both touch the report and
