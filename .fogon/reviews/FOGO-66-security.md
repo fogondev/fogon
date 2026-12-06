@@ -51,3 +51,19 @@ F1 blocks hidden characters at propose and approve and escapes them in the human
 `MEMORY.md` reaches the agent unchanged. Accepted by the spec (only the human can edit the file).
 Fix (hardening, when part C adds the hidden-set table): have recall add a note naming the entry ref when its text
 contains a hidden-set character, so the agent and the logs surface it.
+
+## Re-review after the `develop` merge (head `2db10b3`)
+
+Result: **approved**, findings unchanged (0 blocking; N1, N2 non-blocking).
+
+- The PR's own code (`crates/fogon-core/src/memory`, `crates/fogon-markdown-memory`, `crates/fogon-mcp`) has no
+  diff between `5b0d17d` and `2db10b3`. The other changes come from `develop` (PRs #27, #38, #41), which were reviewed
+  at their own gates.
+- `Cargo.toml` against `develop`: only the `rmcp` line from ADR 0007. `Cargo.lock` against `develop`: exactly 22
+  added packages (the `rmcp` tree: rmcp, rmcp-macros, schemars, darling, jiff, tokio-util, unicode-* ...). No package
+  is removed or changed in version.
+- CI `security` run 47668233727 on `2db10b3`:
+  - gitleaks passed (job 146141050599): no leaks found.
+  - semgrep passed (job 146141050609): 334 rules on 437 files, 0 findings.
+  - trivy passed (job 146141050370): clean.
+- `ci` run 47668233730 is green: lint, test, coverage, deny, architecture.
