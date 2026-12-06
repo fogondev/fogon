@@ -1,0 +1,37 @@
+//! The policy file the guard enforces (`policy.json`).
+
+use std::io::Read;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use super::Blocked;
+
+/// Largest policy file accepted, in bytes.
+const MAX_POLICY_BYTES: u64 = 64 * 1024;
+
+/// What one role may do. Every key is required and unknown keys are refused.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Policy {
+    pub(super) role: String,
+    pub(super) write: Vec<String>,
+    pub(super) deny_write: Vec<String>,
+    pub(super) commands: Vec<String>,
+    pub(super) network: bool,
+}
+
+/// Reads the policy through a bounded reader.
+pub(super) fn load(path: Option<&Path>) -> Result<Policy, Blocked> {
+    let file = path
+        .and_then(|path| std::fs::File::open(path).ok())
+        .ok_or_else(|| Blocked::new("unreadable policy"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_POLICY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Blocked::new("unreadable policy"))?;
+    if bytes.len() as u64 > MAX_POLICY_BYTES {
+        return Err(Blocked::new("invalid policy"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Blocked::new("invalid policy"))
+}

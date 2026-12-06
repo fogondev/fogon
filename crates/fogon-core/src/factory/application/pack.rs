@@ -1,4 +1,4 @@
-use crate::factory::domain::Role;
+use crate::factory::domain::{Role, RolePermissions};
 
 /// The document of one role of the brigade pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7,6 +7,8 @@ pub struct RoleDoc {
     pub description: String,
     /// The whole `ROLE.md`, verbatim: what the agent gets as instructions.
     pub instructions: String,
+    /// What the role may do (the permissions of the front matter).
+    pub permissions: RolePermissions,
 }
 
 /// One step of the workflow template.

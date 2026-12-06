@@ -10,6 +10,7 @@ mod plan;
 mod plan_text;
 mod planner;
 mod ports;
+mod role_policy;
 mod state_store;
 mod substitution;
 mod sync_port;
@@ -39,6 +40,7 @@ pub use plan::{
     SyncError, SyncPlan, WorkflowChange, plan_sync, sync_scope,
 };
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
+pub use role_policy::{RolePolicy, role_policy};
 pub use state_store::{StateError, StateStore};
 pub use sync_port::{
     AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
