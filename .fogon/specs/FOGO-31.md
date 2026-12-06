@@ -399,14 +399,14 @@ the emulator follows the source and this table is updated; none of these choices
 
 ## Delivery: three sub-issues, one pull request each, in order
 
-1. **Part A** (stage 1): crate, HTTP layer, seed and its validation, authentication and slug, every read operation,
+1. **Part A**, FOGO-37 (stage 1): crate, HTTP layer, seed and its validation, authentication and slug, every read operation,
    the 501 strictness and the body-validation framework, `/_emulator/` endpoints, binary, example seed and
    `factory.yaml`, crate README. Write operations answer `501` until part B. AC 1–6, 13, 14, 15–16, 20;
    the end-to-end test starts here with `doctor` and `adopt`. Its PR carries the first `## Demo` (doctor and adopt
    against the example seed).
-2. **Part B** (stage 2): every write operation with its validation and business errors, then the full end-to-end
+2. **Part B**, FOGO-38 (stage 2): every write operation with its validation and business errors, then the full end-to-end
    flow. AC 7–12, 17–19. Demo: the whole sequence.
-3. **Part C** (stage 3): `crates/fogon-cli/tests/sync.rs` and the healthy cases of `doctor.rs` move to the emulator;
+3. **Part C**, FOGO-39 (stage 3): `crates/fogon-cli/tests/sync.rs` and the healthy cases of `doctor.rs` move to the emulator;
    `Sim` deleted; `Emulator::with_state`. AC 21, 22.
 
 ## Requests to the Chief of Staff (non-blocking)
