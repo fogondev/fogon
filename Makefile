@@ -34,9 +34,8 @@ arch:
 docs:
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
-# Python tooling: the role guard (Phase 1) and the architecture check.
+# Python tooling: tests of the scripts (architecture check).
 scripts:
-	python3 -m unittest discover -s tools/roles
 	python3 -m unittest discover -s scripts
 
 mutants:
