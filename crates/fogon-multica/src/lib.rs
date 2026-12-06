@@ -19,7 +19,7 @@ use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::factory::application::{AgentSpec, Orchestrator, OrchestratorError};
+use fogon_core::factory::application::{AgentSpec, LiveRuntime, Orchestrator, OrchestratorError};
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode, redirect};
 use serde::Deserialize;
@@ -264,6 +264,10 @@ impl MulticaOrchestrator {
 impl Orchestrator for MulticaOrchestrator {
     async fn version(&self) -> Result<String, OrchestratorError> {
         self.version_inner().await.map_err(Failure::into_error)
+    }
+
+    async fn runtimes(&self) -> Result<Vec<LiveRuntime>, OrchestratorError> {
+        self.live_runtimes().await
     }
 }
 

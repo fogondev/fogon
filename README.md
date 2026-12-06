@@ -43,6 +43,20 @@ fogon doctor --config path/to/factory.yaml
 file (with line and column for syntax errors, and the field path for the rest). The file chooses where your Multica
 token is sent, so only run Fogón against a `factory.yaml` you trust.
 
+For every runtime of the file and every provider its agents use, `fogon doctor` also prints which Multica runtime it
+maps to (the same resolution `fogon sync` uses), whether that runtime's daemon is online, and whether the state
+already maps it to the same daemon:
+
+```text
+ok   runtime local (claude-code): "Claude (m1)", online, daemon 01a24465-…
+FAIL runtime local (claude-code): "Claude (m1)" is offline; its agents will not run until the daemon is back
+```
+
+Doctor only reads: it asks Multica for `GET /api/config` and `GET /api/runtimes`, and opens the state (`--state`,
+default `$FOGON_STATE_PATH`, then `~/.fogon/state.db`) read-only. A state that does not exist yet is not an error
+(`not in the state yet`) and is never created. It ends with a `host checks: skipped` line: checks of the machine the
+agents run on come with `fogon doctor --host <runtime>`. Exit code 0 when every check passed, 1 otherwise.
+
 ### Attribution
 
 By default the Claude Code settings that `fogon permissions install` generates make the agents' commits end with two

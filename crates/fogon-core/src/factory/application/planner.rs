@@ -8,6 +8,7 @@ use super::plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
     SyncError, SyncPlan, WorkflowChange, date_of, describe_runtime, fingerprint, safe,
 };
+use super::runtime_resolution::{RuntimeResolution, candidate_list, resolve_runtime};
 use super::sync_port::{
     AgentSpec, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow, LiveWorkspace,
 };
@@ -16,15 +17,6 @@ use crate::factory::domain::{
     RuntimeState, WorkflowState,
 };
 use crate::shared::domain::{Name, normalize_repo_url, quote};
-
-/// The Multica provider id of an agent provider.
-fn multica_provider(provider: Provider) -> &'static str {
-    match provider {
-        Provider::ClaudeCode => "claude",
-        Provider::Codex => "codex",
-        Provider::Gemini => "gemini",
-    }
-}
 
 /// What the state holds, and which live entities it does not track.
 struct Known {
@@ -176,7 +168,7 @@ impl<'a> Planner<'a> {
         provider: Provider,
     ) -> Result<LiveRuntime, SyncError> {
         match self.resolve_runtime(name, provider) {
-            Some(index) => Ok(self.live.runtimes[index].clone()),
+            Some(live) => Ok(live),
             None => Err(SyncError::Blocked(std::mem::take(&mut self.blockers))),
         }
     }
@@ -229,86 +221,64 @@ impl<'a> Planner<'a> {
 
     // ---- runtimes ------------------------------------------------------------------------------
 
-    /// The index in the snapshot of the runtime `(runtime, provider)` resolves to; `None` (with a
-    /// blocker) when it does not resolve.
-    fn resolve_runtime(&mut self, name: &Name, provider: Provider) -> Option<usize> {
+    /// The runtime `(runtime, provider)` resolves to; `None` (with a blocker) when it does not.
+    fn resolve_runtime(&mut self, name: &Name, provider: Provider) -> Option<LiveRuntime> {
         let factory = self.ctx.factory;
         let runtime = factory
             .runtimes()
             .iter()
             .find(|runtime| &runtime.name == name)?;
-        let Some(machine) = runtime.machine.clone() else {
-            self.blocker(format!(
-                "runtime {name} needs 'machine' in factory.yaml: the host name of its Multica daemon"
-            ));
-            return None;
-        };
-        let suffix = format!(" ({machine})");
-        let wanted = multica_provider(provider);
-        let candidates: Vec<usize> = self
-            .live
-            .runtimes
-            .iter()
-            .enumerate()
-            .filter(|(_, live)| {
-                live.local && live.provider == wanted && live.name.ends_with(&suffix)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        let found = match candidates.as_slice() {
-            [] => {
+        let row = self.known.runtimes.iter().find(|row| &row.name == name);
+        match resolve_runtime(runtime, provider, &self.live.runtimes, row) {
+            RuntimeResolution::NoMachine => {
+                self.blocker(format!(
+                    "runtime {name} needs 'machine' in factory.yaml: the host name of its Multica daemon"
+                ));
+                None
+            }
+            RuntimeResolution::Missing { machine } => {
                 self.blocker(format!(
                     "runtime {name} has no {} runtime on machine {machine} in Multica; start the Multica daemon there (multica daemon start)",
                     provider.id()
                 ));
-                return None;
+                None
             }
-            [one] => *one,
-            many => {
-                let list: Vec<String> = many
-                    .iter()
-                    .map(|index| {
-                        let live = &self.live.runtimes[*index];
-                        format!(
-                            "{} (id {})",
-                            quote(&live.display_name),
-                            safe(live.id.as_str())
-                        )
-                    })
-                    .collect();
+            RuntimeResolution::Ambiguous {
+                machine,
+                candidates,
+            } => {
                 self.blocker(format!(
                     "runtime {name} matches more than one {} runtime on machine {machine}: {}",
                     provider.id(),
-                    list.join(", ")
+                    candidate_list(&candidates)
                 ));
-                return None;
+                None
             }
-        };
-        let live = self.live.runtimes[found].clone();
-        if let Some(row) = self.known.runtimes.iter().find(|row| &row.name == name)
-            && row.remote_id.as_str() != live.daemon_id
-        {
-            let old = safe(row.remote_id.as_str());
-            self.blocker(format!(
-                "runtime {name} now resolves to another machine (daemon {old} → {new}); check it and accept with 'fogon adopt runtime {name} {new}'",
-                new = safe(&live.daemon_id)
-            ));
-            return None;
+            RuntimeResolution::DaemonChanged { known, live } => {
+                let old = safe(&known);
+                self.blocker(format!(
+                    "runtime {name} now resolves to another machine (daemon {old} → {new}); check it and accept with 'fogon adopt runtime {name} {new}'",
+                    new = safe(&live.daemon_id)
+                ));
+                None
+            }
+            RuntimeResolution::Resolved { live, .. } => {
+                if !live.online {
+                    self.warning(format!(
+                        "runtime {} is offline; its agents will not run until the daemon is back",
+                        quote(&live.display_name)
+                    ));
+                }
+                Some(live)
+            }
         }
-        if !live.online {
-            self.warning(format!(
-                "runtime {} is offline; its agents will not run until the daemon is back",
-                quote(&live.display_name)
-            ));
-        }
-        Some(found)
     }
 
     // ---- agents ----------------------------------------------------------------------------------
 
     pub(super) fn plan_agents(&mut self) -> Result<(), SyncError> {
         let ctx = self.ctx;
-        let mut resolved: HashMap<(Name, Provider), Option<usize>> = HashMap::new();
+        let mut resolved: HashMap<(Name, Provider), Option<LiveRuntime>> = HashMap::new();
         let mut display_names: HashSet<String> = HashSet::new();
         for agent in ctx.factory.agents() {
             let desired = desired_agent(agent, ctx.pack)?;
@@ -319,15 +289,14 @@ impl<'a> Planner<'a> {
                 ));
             }
             let key = (agent.runtime.clone(), agent.provider);
-            let index = if let Some(found) = resolved.get(&key) {
-                *found
+            let runtime = if let Some(found) = resolved.get(&key) {
+                found.clone()
             } else {
                 let found = self.resolve_runtime(&agent.runtime, agent.provider);
-                resolved.insert(key, found);
+                resolved.insert(key, found.clone());
                 found
             };
-            let Some(index) = index else { continue };
-            let runtime = self.live.runtimes[index].clone();
+            let Some(runtime) = runtime else { continue };
             let row = self
                 .known
                 .agents
