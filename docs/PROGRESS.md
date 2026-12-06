@@ -43,8 +43,11 @@
 - [x] `factory.yaml` parsing: FOGO-17 (`serde-saphyr`, ADR 0003), license exception in FOGO-18 through the new infrastructure path
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
-- [ ] Host runtime (`fogon-host-runtime`)
-- [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`)
+- [ ] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48)
+- [ ] Brigade metrics into the Fogón state: time per gate, rejections, PR size, tokens and cost per run, human wait time (D48)
+- [ ] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48)
+- [ ] Brigade evals: cases on a fixture repo graded by effects, plus a versioned rubric for prose, run before changing a `ROLE.md` (D48)
+- [ ] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): in progress, FOGO-26 (part A PR #11)
 - [ ] Memory MCP server (`fogon-mcp`, `fogon-markdown-memory`)
 - [ ] `fogon init` and `fogon login`
 - [ ] Basic Tauri 2 + React desktop app
