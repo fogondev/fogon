@@ -93,3 +93,72 @@ whole text; S26/S27 are a good catch; linear-time preserved; no new dependency.
 I could not run zsh in this role (not an allowed command), so F1 and F2 are from zsh/bash semantics, not a run.
 The Developer must prove each with a test through the binary; if zsh 5.9 does not behave as described, the fix is
 still cheap and fails closed, so keep it.
+
+---
+
+# Round 2 (spec `576ec08`)
+
+Result: **rejected** (2 blocking, 2 non-blocking). Reject counter: 2 of 3.
+
+## Round 1 findings
+
+| Finding | Status |
+| --- | --- |
+| F1 arithmetic | **Closed.** The variable list became an allowlist, and every arithmetic context reachable from an allowed command is refused: `$[`, subscripts, offsets, integer specials, `printf` numeric formats, `test -t`, `{name}>`. The Architect checked each one on zsh 5.9. This is better than what I asked for. |
+| F2 nested quotes in `${...}` | **Closed.** Quotes, backticks, `\`, `{` and newlines inside `${...}` are refused, and the Security section lists four divergences. |
+| N1 `#` | Closed (inverse rule). |
+| N2 line continuation | Closed (S29, stricter). |
+| N3 list | Closed through the allowlist. |
+| N4 | Closed (real assignment words, tested). |
+
+## New blocking findings
+
+Both exist on `develop` today, so they are not regressions. I block on them anyway for three reasons. Each one is a
+full escape from the guard for every role that can run `git`, the CISO included. Each sits in the scanner this spec
+rewrites (step 3.3), because it is a piece of shell grammar the scanner does not model, the same class as F2. And the
+spec's Security section claims that what is not modeled is refused. Each fix is one fail-closed scanner rule.
+
+### F3: function definitions (and glob qualifiers) through unquoted `(` `)`
+
+- **Where**: step 3.3, rule 3 (outside quotes): `(` and `)` are passed through untouched.
+- **Issue**: zsh's `word ... () command` defines a function named `word` (several names allowed, and the body can be
+  a simple command). So
+  `git () sh .fogon/tmp/x.sh; git status` gives segment 1 the words `git`, `()`, `sh`, `.fogon/tmp/x.sh`. The command
+  is `git`, which is allowed. Segment 2 is `git status`, also allowed. zsh, however, defines `git` and then runs
+  `sh .fogon/tmp/x.sh`, a file the agent wrote with the Write tool. `git () (sh x)` does the same in bash syntax. The
+  same unquoted `(` also carries glob qualifiers that the S19 pattern misses: `ls *(e,sh${IFS}x,)` (any delimiter,
+  not only `:'"`) and `x(e:'...':)` (no `*?]` before the `(`).
+- **Fix**: outside quotes and outside `${...}`, refuse `(` and `)` (reason such as `subshell or function`). The
+  constructs that legitimately start with `(` are already refused by step 3.2: `$(`, `<(`, `>(`, `=(`. `\(` (as in
+  `find . \( ... \)`) stays literal through rule 3.1, and quoted parens (`grep -E '(a|b)'`) are unaffected. Tests:
+  `git () sh x; git status`, `git status () sh x`, `git () (sh x); git status`, `ls *(e,sh${IFS}x,)`,
+  `echo x(e:'true':)` and `(curl x)` are blocked. `find . \( -name a \)` and `grep -E '(a|b)' f` are allowed.
+  `echo a )#x` (AC 4) can change reason.
+
+### F4: brace expansion rebuilds forbidden arguments (`git -c`)
+
+- **Where**: step 3.2 and S21. Both check the text and the `shlex` words, and neither has brace expansion.
+- **Issue**: `git {-c,alias.x=!sh\ .fogon/tmp/x.sh} x` contains no `git -c` for the step 3.2 pattern or for S21.
+  zsh expands it to `git -c 'alias.x=!sh .fogon/tmp/x.sh' x`, which runs the script. The same trick rebuilds any
+  forbidden option (`git {push,--force}`, `{-c,core.fsmonitor=...}`, `sed -{i,}` ...).
+- **Fix**: outside quotes, refuse `{` unless it is part of `${` (rule 4) or follows `@` (git's `@{u}`, `HEAD@{1}`).
+  The S28 pattern `{name}>` stays as a forbidden pattern. Tests: the command above, `git {push,--force} origin x`
+  and `echo {a,b}` are blocked. `git rev-parse @{u}`, `git show HEAD@{1}`, `echo "{a,b}"` and `jq '{a}' f` are
+  allowed.
+
+## Non-blocking
+
+- **N5 (pre-existing, urgent follow-up, own design): wildcard injection.** Unquoted globs expand to file names the
+  agent controls. Every role can create files under its write globs, including names like `-c` and
+  `alias.x=!sh x.sh`, so `cd .fogon/tmp/d && git * x` rebuilds `git -c ...`. A fix needs a design (refuse unquoted
+  `*`/`?`/`[` in arguments of commands that take options, or require `--`), so it belongs in its own issue. The
+  Chief of Staff should file it next to the here-document and redirection follow-ups.
+- **N6: allowlist hygiene.** `LANG` and `LC_ALL` select locale files by name, and `TZ` can name a file. These are
+  data, not code, so they are acceptable. Keep the "not an integer special, does not load code" check for every
+  future name (follow-up 3), as written.
+
+## Guard report (round 2)
+
+- `cat >> .fogon/reviews/FOGO-33-design.md <<'EOF' ... EOF` → `command not allowed for this role: EOF`. The current
+  guard checks here-document body lines as commands. It is legitimate, and it was not even a here-document with
+  content. Under this spec it becomes `here-document` (follow-up 1). I worked around it with the Edit tool.
