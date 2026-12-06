@@ -765,9 +765,13 @@ mod tests {
                     .is_err()
             );
         }
+        // A tree without symlinks, so the result does not depend on the order of the listing.
+        let plain = home.join("plain");
+        fs::create_dir_all(plain.join("a")).unwrap();
+        fs::create_dir_all(plain.join("b")).unwrap();
         let small = Protected::with_cap(&c, 1);
         assert_eq!(
-            reason(small.glob(&format!("{}/*/*", work.display()), true)).as_deref(),
+            reason(small.glob(&format!("{}/*/*", plain.display()), true)).as_deref(),
             Some("command too complex to check")
         );
     }
