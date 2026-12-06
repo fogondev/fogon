@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use fogon_core::qa::application::{Builder, EvidenceStore, ProcessRunner, StepSpec, Workspace};
+use fogon_core::qa::application::{
+    Builder, EvidenceStore, InputLine, ProcessRunner, StepSpec, Workspace,
+};
 use fogon_core::qa::domain::{EVIDENCE_CAP, ExitKind};
 use fogon_qa_runner::{CargoBuilder, StdEvidenceStore, StdProcessRunner, StdWorkspace};
 
@@ -26,6 +28,9 @@ fn step(program: &str, args: &[&str], seconds: u64) -> StepSpec {
         cwd: std::env::temp_dir(),
         env: vec![("ONLY".to_owned(), "this".to_owned())],
         timeout: Duration::from_secs(seconds),
+        tty: false,
+        input: vec![],
+        interrupt_after: None,
     }
 }
 
@@ -534,4 +539,198 @@ fn a_failed_build_returns_its_log() {
         .build(dir.path())
         .err();
     assert!(failure.is_some_and(|f| f.0.contains("nope")));
+}
+
+fn tty_step(program: &str, args: &[&str], seconds: u64) -> StepSpec {
+    StepSpec {
+        tty: true,
+        ..step(program, args, seconds)
+    }
+}
+
+#[test]
+fn a_terminal_step_sees_a_terminal_and_a_plain_step_does_not() {
+    let probe = "if [ -t 0 ] && [ -t 1 ]; then echo both-tty; else echo no-tty; fi";
+    let plain = StdProcessRunner.run(&step("/bin/sh", &["-c", probe], 10));
+    assert_eq!(plain.stdout.trim(), "no-tty");
+    let tty = StdProcessRunner.run(&tty_step("/bin/sh", &["-c", probe], 10));
+    assert_eq!(tty.exit, ExitKind::Code(0), "{tty:?}");
+    assert_eq!(tty.stdout.trim(), "both-tty");
+}
+
+#[test]
+fn terminal_arguments_reach_the_program_as_literal_text() {
+    let dir = tmp();
+    let marker = dir.path().join("pwned");
+    let evil = format!("'; touch {}; '", marker.display());
+    let outcome = StdProcessRunner.run(&tty_step(
+        "/bin/sh",
+        &["-c", "printf '%s|%s\\n' \"$0\" \"$1\"", &evil, "$(id)"],
+        10,
+    ));
+    assert_eq!(outcome.exit, ExitKind::Code(0), "{outcome:?}");
+    assert_eq!(outcome.stdout.trim(), format!("{evil}|$(id)"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn input_waits_for_its_text_and_the_prompt_and_answers_show_in_the_transcript() {
+    let script = "printf 'Name: '; read a; printf 'Color: '; read b; echo \"hello $a $b\"";
+    let mut spec = tty_step("/bin/sh", &["-c", script], 10);
+    spec.input = vec![
+        InputLine {
+            wait_for: Some("Name".to_owned()),
+            line: "ada".to_owned(),
+        },
+        InputLine {
+            wait_for: Some("Color".to_owned()),
+            line: "red".to_owned(),
+        },
+    ];
+    let outcome = StdProcessRunner.run(&spec);
+    assert_eq!(outcome.exit, ExitKind::Code(0), "{outcome:?}");
+    assert!(outcome.stdout.contains("Name: "), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("hello ada red"),
+        "{}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn a_wait_for_that_never_appears_ends_as_a_timeout() {
+    let mut spec = step("/bin/sh", &["-c", "read a; echo got $a"], 1);
+    spec.input = vec![InputLine {
+        wait_for: Some("never printed".to_owned()),
+        line: "x".to_owned(),
+    }];
+    let outcome = StdProcessRunner.run(&spec);
+    assert_eq!(outcome.exit, ExitKind::Timeout);
+    assert!(!outcome.stdout.contains("got"));
+}
+
+#[test]
+fn the_interrupt_reaches_the_program_with_and_without_a_terminal() {
+    let script = "trap 'exit 130' INT; echo ready; while :; do sleep 0.1; done";
+    for tty in [false, true] {
+        let mut spec = step("/bin/sh", &["-c", script], 10);
+        spec.tty = tty;
+        spec.interrupt_after = Some(Duration::from_millis(500));
+        let outcome = StdProcessRunner.run(&spec);
+        assert_eq!(outcome.exit, ExitKind::Code(130), "tty={tty}: {outcome:?}");
+    }
+}
+
+#[test]
+fn a_terminal_step_that_blocks_times_out_and_leaves_nothing_running() {
+    let outcome = StdProcessRunner.run(&tty_step(
+        "/bin/sh",
+        &["-c", "sleep 300 & echo $!; read x"],
+        1,
+    ));
+    assert_eq!(outcome.exit, ExitKind::Timeout, "{outcome:?}");
+    let grandchild = outcome.stdout.trim().to_owned();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        grandchild.is_empty() || !alive(&grandchild),
+        "{grandchild} still runs"
+    );
+}
+
+#[test]
+fn a_repo_fixture_has_one_commit_and_the_origin_and_ignores_the_callers_git_config() {
+    let home = tmp();
+    let run = tmp();
+    let sandbox = StdWorkspace::in_dir(run.path().to_path_buf())
+        .sandbox()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    // A configuration a scenario copied into the sandbox's own home (`files: to: home/.gitconfig`):
+    // hooks, a file system monitor and a template directory that would each run a command, and a
+    // signing requirement that would fail the commit. None of it may be read.
+    let marks = tmp();
+    let script = |name: &str| {
+        let path = marks.path().join(name);
+        let body = format!("#!/bin/sh\ntouch {}/ran-{name}\n", marks.path().display());
+        std::fs::write(&path, body).unwrap_or_default();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+        path
+    };
+    let hooks = marks.path().join("hooks");
+    let template = marks.path().join("template/hooks");
+    std::fs::create_dir_all(&hooks).unwrap_or_default();
+    std::fs::create_dir_all(&template).unwrap_or_default();
+    for (dir, name) in [
+        (&hooks, "pre-commit"),
+        (&hooks, "post-commit"),
+        (&template, "post-commit"),
+    ] {
+        std::fs::copy(
+            script(&format!("{name}-{}", dir.display().to_string().len())),
+            dir.join(name),
+        )
+        .unwrap_or_default();
+    }
+    let fsmonitor = script("fsmonitor");
+    std::fs::write(
+        sandbox.root().join("home/.gitconfig"),
+        format!(
+            "[core]\n\thooksPath = {}\n\tfsmonitor = {}\n[init]\n\ttemplateDir = {}\n[commit]\n\tgpgsign = true\n",
+            hooks.display(),
+            fsmonitor.display(),
+            marks.path().join("template").display()
+        ),
+    )
+    .unwrap_or_default();
+    let result = sandbox.init_repo("work/app", "git@github.com:example/app.git");
+    assert_eq!(result, Ok(()));
+    let ran: Vec<_> = std::fs::read_dir(marks.path())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("ran-"))
+        .collect();
+    assert!(
+        ran.is_empty(),
+        "the sandbox's git config ran a command: {ran:?}"
+    );
+    let repo = sandbox.root().join("work/app");
+    let config = std::fs::read_to_string(repo.join(".git/config")).unwrap_or_default();
+    assert!(
+        config.contains("url = git@github.com:example/app.git"),
+        "{config}"
+    );
+    let log = Command::new("/usr/bin/git")
+        .args([
+            "-C",
+            &repo.display().to_string(),
+            "rev-list",
+            "--count",
+            "HEAD",
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .map_or_else(
+            |_| String::new(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        );
+    assert_eq!(log, "1");
+    // Created with `create_new`: a second time, and through a symlink, is refused.
+    assert!(sandbox.init_repo("work/app", "https://x/y").is_err());
+    symlink(home.path(), sandbox.root().join("swapped")).unwrap_or_default();
+    assert!(sandbox.init_repo("swapped/app", "https://x/y").is_err());
+    assert!(!home.path().join("app").exists());
+}
+
+#[test]
+fn a_path_link_is_a_symlink_to_the_built_program_in_the_private_bin() {
+    let run = tmp();
+    let sandbox = StdWorkspace::in_dir(run.path().to_path_buf())
+        .sandbox()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(sandbox.link("claude", Path::new("/usr/bin/true")), Ok(()));
+    let link = sandbox.root().join("bin/claude");
+    assert_eq!(
+        std::fs::read_link(&link).unwrap_or_default(),
+        Path::new("/usr/bin/true")
+    );
 }

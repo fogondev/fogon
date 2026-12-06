@@ -170,15 +170,18 @@ fn accepted_values_pass() {
 }
 
 #[test]
-fn part_b_keys_are_refused_with_the_part_b_message() {
-    refused(
-        &with_step("").replace("doctor]", "doctor], tty: true"),
-        "scenario \"bad\": tty: needs part B of FOGO-74",
-    );
-    refused(
-        &with_step("").replace("doctor]", "doctor], interrupt_after_ms: 5"),
-        "needs part B of FOGO-74",
-    );
+fn terminal_input_interrupt_and_fixture_keys_pass_validation() {
+    for extra in [
+        "doctor], tty: true",
+        "doctor], interrupt_after_ms: 5",
+        "doctor], input: [{ wait_for: Token, line: x }, \"y\"]",
+    ] {
+        let run = Run::new();
+        run.write("head/s.yaml", &with_step("").replace("doctor]", extra));
+        let (code, stderr) = run.run("s.yaml");
+        assert_eq!(code, 2, "{extra}");
+        assert!(stderr.contains(VALID), "{extra}: {stderr}");
+    }
 }
 
 #[test]

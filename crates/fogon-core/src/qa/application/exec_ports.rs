@@ -82,6 +82,20 @@ pub trait Sandbox {
     /// # Errors
     /// A one-line reason.
     fn source(&self, source_root: &Path, rel: &str) -> Result<PathBuf, String>;
+
+    /// Makes `name` in the sandbox's private `bin/` a symlink to the built executable `target`.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn link(&self, name: &str, target: &Path) -> Result<(), String>;
+
+    /// Creates the git repository `at` (relative to the directory): `git init`, one empty commit
+    /// and `origin` set, with the system git, the sandbox's own `HOME` and no system or caller
+    /// configuration. The origin is only written to `.git/config`, never contacted.
+    ///
+    /// # Errors
+    /// A one-line reason: a symlink on the way, a destination that exists, or git failing.
+    fn init_repo(&self, at: &str, origin: &str) -> Result<(), String>;
 }
 
 /// The executables a build produced, by binary name.
@@ -122,6 +136,21 @@ pub struct StepSpec {
     pub env: Vec<(String, String)>,
     /// How long it may run.
     pub timeout: Duration,
+    /// Run under a pseudo-terminal: the output is the terminal transcript, in `stdout`.
+    pub tty: bool,
+    /// Lines written to the step's input, in order, placeholders already rendered.
+    pub input: Vec<InputLine>,
+    /// Interrupt (Ctrl-C) after this long.
+    pub interrupt_after: Option<Duration>,
+}
+
+/// One line of a step's input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputLine {
+    /// Send only after this text shows in the output after the previous match.
+    pub wait_for: Option<String>,
+    /// The line, without its line end.
+    pub line: String,
 }
 
 /// A running emulator. Dropping it stops it.

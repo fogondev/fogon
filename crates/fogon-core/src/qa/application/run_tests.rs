@@ -1,11 +1,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::check_tests::{Fs, fs};
 use super::*;
 use crate::qa::domain::{
-    Emulators, ExitKind, Expectation, MulticaEmulator, Scenario, Step, StepOutcome,
+    Emulators, ExitKind, Expectation, Input, MulticaEmulator, Scenario, Step, StepOutcome,
+    WaitLine, unified_diff,
 };
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -79,6 +81,12 @@ impl Sandbox for Box1 {
     }
     fn source(&self, root: &Path, rel: &str) -> Result<PathBuf, String> {
         Ok(root.join(rel))
+    }
+    fn link(&self, _: &str, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn init_repo(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -416,8 +424,16 @@ fn a_step_gets_the_cleared_environment_and_rendered_arguments() {
     let env: BTreeMap<_, _> = specs[0].env.iter().cloned().collect();
     assert_eq!(
         env.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["FOGON_TEST_CREDENTIAL_STORE", "HOME", "NO_COLOR", "PATH"]
+        [
+            "FOGON_TEST_CREDENTIAL_STORE",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+            "HOME",
+            "NO_COLOR",
+            "PATH"
+        ]
     );
+    assert_eq!(env["GIT_CONFIG_GLOBAL"], "/dev/null");
     assert_eq!(env["PATH"], "/tmp/qa1/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     assert_eq!(env["HOME"], "/tmp/qa1/home");
     assert_eq!(env["FOGON_TEST_CREDENTIAL_STORE"], "/tmp/qa1/keychain");
@@ -487,4 +503,87 @@ fn a_temporary_directory_inside_a_checkout_stops_the_scenario() {
     assert_eq!(outcome.code, 1);
     assert!(outcome.stdout.join("\n").contains("inside a checkout"));
     assert!(world.runner.specs.borrow().is_empty());
+}
+
+#[test]
+fn a_base_run_writes_a_diff_of_the_changed_lines_without_durations() {
+    let mut head = ok_outcome("same\nnew line\n");
+    head.duration_ms = 900;
+    let world = World::new(
+        vec![step("one", None)],
+        vec![head, ok_outcome("same\nold line\n")],
+    );
+    let request = RunRequest {
+        scenarios: vec![PathBuf::from("head/a.yaml")],
+        repo: PathBuf::from("head"),
+        commit: SHA.to_owned(),
+        out: PathBuf::from("head/.fogon/tmp/out"),
+        base: Some((PathBuf::from("base"), SHA.to_owned())),
+    };
+    let deps = RunDeps {
+        fs: &world.fs,
+        parser: &world.parser,
+        workspace: &world.ws,
+        builder: &world.build,
+        runner: &world.runner,
+        store: &world.store,
+    };
+    let outcome = run_request(&request, "", &deps);
+    assert_eq!(outcome.code, 0, "{:?}", outcome.stdout);
+    let files = world.store.files.borrow();
+    let diff = &files["/run/head/.fogon/tmp/out/alpha/diff.txt"];
+    assert!(
+        diff.contains("--- base/01-one.txt\n+++ head/01-one.txt\n"),
+        "{diff}"
+    );
+    assert!(diff.contains("-old line\n") && diff.contains("+new line\n"));
+    assert!(
+        !diff.contains("same") && !diff.contains("duration"),
+        "{diff}"
+    );
+}
+
+#[test]
+fn identical_output_on_both_checkouts_gives_an_empty_diff() {
+    let a = vec![("01-x.txt".to_owned(), "duration: 5 ms\nsame\n".to_owned())];
+    let b = vec![("01-x.txt".to_owned(), "duration: 9 ms\nsame\n".to_owned())];
+    assert_eq!(unified_diff(&a, &b), "");
+    assert!(unified_diff(&a, &[]).contains("-same"));
+}
+
+#[test]
+fn a_terminal_step_gets_term_and_its_rendered_input() {
+    let mut tty = step("login", None);
+    tty.tty = true;
+    tty.interrupt_after_ms = Some(1500);
+    tty.input = vec![
+        Input::Wait(WaitLine {
+            wait_for: Some("Token".to_owned()),
+            line: "{multica.token}".to_owned(),
+        }),
+        Input::Line("y".to_owned()),
+    ];
+    let world = World::new(vec![tty], vec![ok_outcome("")]);
+    world.run();
+    let specs = world.runner.specs.borrow();
+    assert!(specs[0].tty);
+    assert!(
+        specs[0]
+            .env
+            .contains(&("TERM".to_owned(), "xterm-256color".to_owned()))
+    );
+    assert_eq!(
+        specs[0].input,
+        [
+            InputLine {
+                wait_for: Some("Token".to_owned()),
+                line: "secret-token".to_owned()
+            },
+            InputLine {
+                wait_for: None,
+                line: "y".to_owned()
+            }
+        ]
+    );
+    assert_eq!(specs[0].interrupt_after, Some(Duration::from_millis(1500)));
 }

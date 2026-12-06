@@ -2,7 +2,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -236,6 +236,34 @@ fn open_plain_file(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+impl TempSandbox {
+    /// Where the plain relative path `to` goes: its parents are made one component at a time, each
+    /// checked not to be a symlink. The last component is not created and not checked.
+    fn destination(&self, to: &str) -> Result<PathBuf, String> {
+        let parts: Vec<&std::ffi::OsStr> = Path::new(to)
+            .components()
+            .map(|c| match c {
+                Component::Normal(part) => Ok(part),
+                _ => Err("must be a plain relative path".to_owned()),
+            })
+            .collect::<Result<_, _>>()?;
+        let (name, parents) = parts.split_last().ok_or("is empty")?;
+        let mut dir = self.root.clone();
+        for part in parents {
+            dir.push(part);
+            match fs::symlink_metadata(&dir) {
+                Err(_) => DirBuilder::new()
+                    .mode(0o700)
+                    .create(&dir)
+                    .map_err(|e| e.kind().to_string())?,
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+                Ok(_) => return Err("a parent is a symlink or not a directory".to_owned()),
+            }
+        }
+        Ok(dir.join(name))
+    }
+}
+
 impl Sandbox for TempSandbox {
     fn root(&self) -> &Path {
         &self.root
@@ -261,36 +289,84 @@ impl Sandbox for TempSandbox {
                     .map_err(|e| e.kind().to_string())
             })
             .map_err(|r| refuse(&r))?;
-        let parts: Vec<&std::ffi::OsStr> = Path::new(to)
-            .components()
-            .map(|c| match c {
-                Component::Normal(part) => Ok(part),
-                _ => Err(refuse("must be a plain relative path")),
-            })
-            .collect::<Result<_, _>>()?;
-        let (name, parents) = parts.split_last().ok_or_else(|| refuse("is empty"))?;
-        let mut dir = self.root.clone();
-        for part in parents {
-            dir.push(part);
-            match fs::symlink_metadata(&dir) {
-                Err(_) => DirBuilder::new()
-                    .mode(0o700)
-                    .create(&dir)
-                    .map_err(|e| refuse(&e.kind().to_string()))?,
-                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
-                Ok(_) => return Err(refuse("a parent is a symlink or not a directory")),
-            }
-        }
+        let target = self.destination(to).map_err(|r| refuse(&r))?;
         let mode = mode.unwrap_or(0o644);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(mode)
-            .open(dir.join(name))
+            .open(target)
             .map_err(|e| refuse(&e.kind().to_string()))?;
         file.write_all(&bytes)
             .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))
             .map_err(|e| refuse(&e.kind().to_string()))
+    }
+
+    fn link(&self, name: &str, target: &Path) -> Result<(), String> {
+        std::os::unix::fs::symlink(target, self.root.join("bin").join(name))
+            .map_err(|e| format!("path_links {name}: {}", e.kind()))
+    }
+
+    fn init_repo(&self, at: &str, origin: &str) -> Result<(), String> {
+        let refuse = |reason: String| format!("repos {at}: {reason}");
+        let repo = self.destination(at).map_err(refuse)?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&repo)
+            .map_err(|e| refuse(e.kind().to_string()))?;
+        let home = self.root.join("home");
+        let git = |args: &[&str]| -> Result<(), String> {
+            // Never a git configuration (the caller's, or one a scenario copied into the sandbox
+            // home), hooks, a monitor or templates; never credentials or a terminal prompt.
+            let status = Command::new(GIT)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_AUTHOR_NAME", "QA Runner")
+                .env("GIT_AUTHOR_EMAIL", "qa@fogon.invalid")
+                .env("GIT_COMMITTER_NAME", "QA Runner")
+                .env("GIT_COMMITTER_EMAIL", "qa@fogon.invalid")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|e| format!("{GIT}: {}", e.kind()))?;
+            status
+                .success()
+                .then_some(())
+                .ok_or_else(|| format!("git {} failed", args.first().unwrap_or(&"")))
+        };
+        git(&[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "-q",
+            "--template=",
+            ".",
+        ])
+        .map_err(refuse)?;
+        git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-verify",
+            "--no-gpg-sign",
+            "-m",
+            "initial",
+        ])
+        .map_err(refuse)?;
+        git(&["remote", "add", "--", "origin", origin]).map_err(refuse)
     }
 
     fn dir(&self, rel: &str) -> Result<PathBuf, String> {

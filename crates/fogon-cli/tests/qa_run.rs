@@ -310,11 +310,14 @@ fn a_step_sees_only_the_cleared_environment() {
             "FOGON_EMULATOR_TOKEN",
             "FOGON_EMULATOR_URL",
             "FOGON_TEST_CREDENTIAL_STORE",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
             "HOME",
             "PATH"
         ],
         "{one}"
     );
+    assert!(one.contains("ENV GIT_CONFIG_GLOBAL=/dev/null\n"), "{one}");
     assert!(
         one.contains("ENV PATH={tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin\n"),
         "{one}"

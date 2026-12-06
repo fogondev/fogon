@@ -10,7 +10,7 @@ mod validate_tests;
 pub use placeholder::{Placeholder, PlaceholderError, PlaceholderValues, placeholders_in, render};
 pub use result::{
     EVIDENCE_CAP, ExitKind, Normalizer, ScenarioSummary, StepOutcome, StepRecord, StepStatus,
-    check_expectation, classify, evidence_text, slug,
+    check_expectation, classify, evidence_text, slug, unified_diff,
 };
 pub use scenario::{
     Emulators, Expectation, FileCopy, Input, MulticaEmulator, ProviderEmulator, RepoFixture,

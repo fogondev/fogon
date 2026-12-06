@@ -263,12 +263,7 @@ fn names_modes_origins_timeouts_and_links_follow_the_schema() {
             at: "r".to_owned(),
             origin: fine.to_owned(),
         });
-        // Only part B keeps it from passing.
-        assert_eq!(
-            refusals(&s),
-            vec!["scenario \"doctor\": repos: needs part B of FOGO-74"],
-            "{fine}"
-        );
+        assert!(validate(&s).is_ok(), "{fine}");
     }
     for bad in [0, 301] {
         let mut s = scenario("");
@@ -298,13 +293,10 @@ fn names_modes_origins_timeouts_and_links_follow_the_schema() {
 }
 
 #[test]
-fn part_b_keys_are_refused_with_the_part_b_message() {
+fn terminal_input_interrupt_and_stand_in_keys_are_accepted() {
     let mut s = scenario("");
     s.steps[0].tty = true;
-    assert_eq!(
-        refusals(&s),
-        vec!["scenario \"doctor\": tty: needs part B of FOGO-74"]
-    );
+    assert!(validate(&s).is_ok());
     for set in [
         |s: &mut Scenario| s.steps[0].input = vec![Input::Line("y".to_owned())],
         |s: &mut Scenario| s.steps[0].interrupt_after_ms = Some(10),
@@ -319,7 +311,7 @@ fn part_b_keys_are_refused_with_the_part_b_message() {
     ] {
         let mut s = scenario("");
         set(&mut s);
-        assert!(refusals(&s)[0].ends_with("needs part B of FOGO-74"));
+        assert!(validate(&s).is_ok());
     }
 }
 
@@ -332,4 +324,14 @@ fn messages_escape_control_characters_in_names() {
     for line in refusals(&s) {
         assert!(!line.chars().any(char::is_control), "{line:?}");
     }
+}
+
+#[test]
+fn an_empty_wait_for_is_refused() {
+    let mut s = scenario("");
+    s.steps[0].input = vec![Input::Wait(WaitLine {
+        wait_for: Some(String::new()),
+        line: "x".to_owned(),
+    })];
+    assert!(refusals(&s)[0].contains("input[0].wait_for"));
 }

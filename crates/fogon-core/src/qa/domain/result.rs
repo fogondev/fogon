@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::scenario::Expectation;
 
 /// Largest stdout or stderr kept per step in the evidence, in bytes.
@@ -208,6 +210,74 @@ pub fn evidence_text(
         cap(&outcome.stderr),
     );
     normalizer.apply(&text)
+}
+
+/// The lines that differ between two texts: `-` for a base line, `+` for a head line.
+fn changed_lines(base: &[&str], head: &[&str]) -> Vec<String> {
+    let (n, m) = (base.len(), head.len());
+    // Longest common subsequence; a text too large for the table is shown as wholly changed.
+    if n.saturating_mul(m) > 4_000_000 {
+        let removed = base.iter().map(|l| format!("-{l}"));
+        return removed
+            .chain(head.iter().map(|l| format!("+{l}")))
+            .collect();
+    }
+    let mut table = vec![vec![0_u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if base[i] == head[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < n || j < m {
+        if i < n && j < m && base[i] == head[j] {
+            (i, j) = (i + 1, j + 1);
+        } else if j >= m || (i < n && table[i + 1][j] >= table[i][j + 1]) {
+            out.push(format!("-{}", base[i]));
+            i += 1;
+        } else {
+            out.push(format!("+{}", head[j]));
+            j += 1;
+        }
+    }
+    out
+}
+
+/// The text of an evidence file without its `duration:` line, which differs on every run.
+fn without_duration(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| !line.starts_with("duration: "))
+        .collect()
+}
+
+/// `diff.txt`: the step files of the base against those of the head, `(file name, text)` each,
+/// durations left out. Empty when nothing differs.
+#[must_use]
+pub fn unified_diff(base: &[(String, String)], head: &[(String, String)]) -> String {
+    let mut names: Vec<&str> = base.iter().chain(head).map(|(n, _)| n.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let find = |files: &'_ [(String, String)], name: &str| -> String {
+        let text = files.iter().find(|(n, _)| n == name).map(|(_, t)| t);
+        text.map_or_else(String::new, Clone::clone)
+    };
+    let mut out = String::new();
+    for name in names {
+        let (b, h) = (find(base, name), find(head, name));
+        let lines = changed_lines(&without_duration(&b), &without_duration(&h));
+        if !lines.is_empty() {
+            let _ = write!(out, "--- base/{name}\n+++ head/{name}\n");
+            for line in lines {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 /// A file-name-safe form of a step name: lowercase letters, digits and `-`, at most 40 characters.
