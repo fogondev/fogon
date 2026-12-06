@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "rules": [
+    { "args": ["--version"], "stdout": "2.1.3 (Claude Code)\n", "exit": 0 },
+    {
+      "args": ["auth", "status"],
+      "env": { "CLAUDE_CONFIG_DIR": { "suffix": "/roles/ciso/claude" } },
+      "stderr": "Not logged in. Run claude /login\n",
+      "exit": 1
+    },
+    { "args": ["auth", "status"], "stdout": "Logged in\n", "exit": 0 }
+  ]
+}
