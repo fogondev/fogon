@@ -83,3 +83,52 @@ None.
 
 The contract patch 1.2.1 (`getIssueTimeline`) is missing from the PR (DevOps F1). The code matches what the
 human confirmed; landing the contract is a process item for the Chief of Staff / human before merge.
+
+---
+
+# Round 2: emulator extension (CISO)
+
+Head `071cdbf` (code at `8c53083`): the emulator serves `listIssues`, `listIssueRuns` and `getIssueTimeline` per
+`multica.yaml` 1.2.1 and `multica-emulator.yaml` 1.1.0; design review `.fogon/reviews/FOGO-45-design.md`.
+
+**Verdict: approved (0 blocking, 0 new non-blocking).** S1–S4 from round 1 stand and go to the follow-up issue, as
+the human decided.
+
+## Scanner results (CI, `security` workflow, run 47628517662, on `071cdbf`)
+
+| Scanner  | Job          | Outcome |
+|----------|--------------|---------|
+| gitleaks | 146015408955 | pass    |
+| semgrep  | 146015408902 | pass    |
+| trivy    | 146015408881 | pass    |
+
+Quality workflow run 47628517618: architecture, coverage, deny, lint, test pass.
+
+## Design findings, checked in the code
+
+- **D1** (fixed `400` reason): `list_issues` answers `the query does not follow listIssues in the contract`; the
+  escaped query is only in the log line and `unexpected`. Done.
+- **D2** (no wrap or panic): `offset` is at most 10 digits, parsed as `u64`; `offset + 100` cannot overflow `u64`;
+  the page uses `skip`/`take` (no slice indexing), and `usize::try_from` falls back to `usize::MAX`. Done.
+- **D3** (501 before 404): `handle` drops the route when a query is present on any operation other than `listIssues`,
+  so it answers 501 and is recorded before the issue lookup. Done.
+
+## Other checks
+
+- **Query parser** (`parse_issue_query`): exact four names, each once, no percent-decoding, `limit` must be `100`,
+  UUIDs checked, strict number grammar; anything else is `None` → 400 + `unexpected`.
+- **Auth**: the new routes go through the same bearer and `X-Workspace-Slug` checks as every `/api/` route; a foreign
+  `workspace_id` → 403.
+- **Header**: `X-Timeline-Truncated` is written only from `timelines[id].truncated`, which seed validation
+  restricts to `""`, `activity`, `comment`, `activity,comment`; `with_state` re-validates through `Seed::from_json`;
+  no route writes timelines. No CRLF can reach the header.
+- **Example seed and demo**: placeholder token `mul_placeholder_token`, emulator on `127.0.0.1`, `env -i` with only
+  `FOGON_EMULATOR_*` variables, no personal data, no real run output, no real host. The PR `## Demo` (run by the
+  human) shows only the localhost emulator URL and `<repo>/`.
+- No new dependency; the emulator stays a dev/test crate.
+
+## Process note (not a finding)
+
+Neither the Developer nor DevOps could run `examples/demo.sh` (role policy). The human ran it and rejected a
+`make demo` target as a way around the role policies; that stays a policy decision for later. I agree with that
+reasoning.
