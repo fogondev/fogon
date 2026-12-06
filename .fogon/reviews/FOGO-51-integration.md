@@ -1,9 +1,10 @@
 # FOGO-51 integration report
 
-Result: approved (second run; the first run was rejected for a clippy `print_stdout` error in `crates/fogon-cli/tests/init.rs`, fixed in f55c935).
-
-The project is a Rust CLI and has no compose environment, so the gate is `make check` plus CI on PR #40.
+Result: rejected (third run, head ab572c8). Earlier runs: rejected for clippy print_stdout (fixed), then approved on f55c935.
 
 ## Commands
-- `make check` on f55c935 -> green (rustfmt, clippy, tests, docs, scripts, stray artifacts).
-- `gh pr checks 40` -> all green: lint, test, coverage, architecture, deny, semgrep, gitleaks, trivy.
+- `make check` on ab572c8 -> green locally.
+- `gh pr checks 40` -> "no checks reported": PR #40 is `CONFLICTING`/`DIRTY` against `develop`, so GitHub does not run the pull_request workflows on the new head.
+- `git merge-tree` of the head with `origin/develop` -> content conflicts in `crates/fogon-cli/Cargo.toml`, `crates/fogon-cli/src/login.rs`, `crates/fogon-cli/src/main.rs` (and more).
+
+Required CI checks cannot be green until the branch is updated from `develop`.
