@@ -1,5 +1,35 @@
 # FOGO-75 security review (CISO)
 
+## Pass 2: PR #52 at `ad6307b` (code at `6c9a8a9`): **approved**
+
+- **F1 is fixed.** `value_violation` now runs the `..` segment check on every candidate: the whole value, the part
+  after the first `=`, and the part attached to a short option. The hostile-values test now covers
+  `--config=../x`, `--dir=..` and `-o../x`, in run arguments, env values, input lines and `wait_for`.
+- **N19 is fixed.** `Input::Wait` is a `WaitLine` struct with `deny_unknown_fields`, and a parser test refuses an
+  extra key.
+- **N20 is fixed.** A single-dash value containing `/` or `~` is refused, and `-vo/abs` is tested.
+- **N21 stays accepted residual risk.** QA has no concurrent writer.
+- **The rest is unchanged since pass 1.** The diff `7c2f7bb..6c9a8a9` touches only the validator, the model and
+  tests. No dependencies changed.
+
+### Scanners (CI, `security` workflow, run 47688798567 on `ad6307b`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 146206311322 | pass |
+| semgrep (`p/default`) | 146206311530 | pass |
+| trivy | 146206311484 | pass |
+
+The other checks of run 47688798681 also pass: lint, test, coverage, deny, architecture.
+
+### Non-blocking, for A2 (FOGO-80)
+
+- **N22:** rule 3 splits on `/` and `=` only. A value such as `--x=host:../y` passes. That is fine while no `fogon`
+  option takes a `host:path` or comma-separated list of paths. When A2 or part B adds an option like that, extend
+  the split.
+- **N18 still applies.** Execution must take only a `ValidatedScenario`, and removing the `needs part A2` refusal
+  must be the only change to the validation path.
+
 ## Pass 1: PR #52 at `4b986ed` (code at `8c51aab`): **rejected**
 
 - Threat model: `.fogon/reviews/FOGO-75-design.md` (FOGO-74 threat model, a prompt-injected QA writes hostile
