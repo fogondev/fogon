@@ -60,6 +60,13 @@ WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob", "LS"}
 NETWORK_TOOLS = {"WebFetch", "WebSearch"}
 
+# Variables that change which program runs or what it loads: setting them redirects an allowed command.
+HIJACK_VARIABLE = re.compile(
+    r"^(?:PATH|MULTICA_CLI_PATH|BASH_ENV|ENV|ZDOTDIR|IFS|PAGER|EDITOR|VISUAL|SHELL|"
+    r"GIT_[A-Z_]*|GH_[A-Z_]*|DYLD_[A-Z_]*|LD_[A-Z_]*|NODE_OPTIONS|PYTHONPATH|PYTHONSTARTUP|RUSTC_WRAPPER|"
+    r"CARGO_[A-Z_]*_RUNNER|[A-Z_]*_PAGER)="
+)
+
 SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||\n")
 REDIRECT = re.compile(r"(?:\d?>>?|&>)\s*([^\s;&|]+)")
 
@@ -121,8 +128,11 @@ def check_read(path, root):
 
 def check_bash(command, policy, root):
     normalized = command.replace('"$MULTICA_CLI_PATH"', "multica").replace("$MULTICA_CLI_PATH", "multica")
+    # Quotes and backslashes do not change the words the shell runs (`gh "auth"` is `gh auth`), so the
+    # patterns are also checked with them removed.
+    unquoted = re.sub(r"[\"'\\]", "", normalized)
     for pattern, reason in FORBIDDEN_PATTERNS:
-        if re.search(pattern, normalized):
+        if re.search(pattern, normalized) or re.search(pattern, unquoted):
             raise Blocked(reason)
     for target in REDIRECT.findall(normalized):
         if target != "/dev/null" and not target.startswith("&"):
@@ -136,8 +146,10 @@ def check_bash(command, policy, root):
             words = shlex.split(segment)
         except ValueError:
             raise Blocked("unparsable command")
-        # Skip leading VAR=value assignments.
+        # Skip leading VAR=value assignments, except those that redirect which program runs.
         while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            if HIJACK_VARIABLE.match(words[0]):
+                raise Blocked("changing how commands are found")
             words = words[1:]
         if not words:
             continue

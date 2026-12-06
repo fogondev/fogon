@@ -21,7 +21,7 @@ class GuardTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.out = os.path.join(cls.tmp.name, "agent-home")
-        subprocess.run(["ruby", BUILD, "--out", cls.out, "--install-root", "/Users/fogon/.fogon", "--stack-commands", "node,npm,npx"], check=True,
+        subprocess.run(["ruby", BUILD, "--out", cls.out, "--install-root", "/Users/fogon/.fogon", "--stack-commands", "node,npm,npx,cargo"], check=True,
                        capture_output=True)
         cls.workdir = os.path.join(cls.tmp.name, "workdir")
         os.makedirs(cls.workdir)
@@ -164,6 +164,33 @@ class GuardTest(unittest.TestCase):
         for command, reason in cases:
             with self.subTest(command=command):
                 self.assertBlocked("developer", "Bash", {"command": command}, reason)
+
+    def test_quotes_and_escapes_cannot_hide_a_forbidden_pattern(self):
+        cases = [
+            ('gh "auth" token', "GitHub admin or raw API"),
+            ("gh 'auth' token", "GitHub admin or raw API"),
+            ('g"h" auth token', "GitHub admin or raw API"),
+            ("gh a\\uth token", "GitHub admin or raw API"),
+            ('git push origin "develop"', "protected branch"),
+            ('gh pr "merge" 12', "human's decision"),
+            ("cat ~/.fogon/claude-oauth-'token'", "reading credentials"),
+        ]
+        for command, reason in cases:
+            with self.subTest(command=command):
+                self.assertBlocked("developer", "Bash", {"command": command}, reason)
+
+    def test_the_command_lookup_cannot_be_redirected(self):
+        cases = [
+            'MULTICA_CLI_PATH=/tmp/x "$MULTICA_CLI_PATH" issue list',
+            'MULTICA_CLI_PATH=/tmp/x; "$MULTICA_CLI_PATH" issue list',
+            "PATH=/tmp/evil:$PATH git status",
+            "GIT_SSH_COMMAND=/tmp/x git fetch",
+            "DYLD_INSERT_LIBRARIES=/tmp/x.dylib git status",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                self.assertBlocked("developer", "Bash", {"command": command}, "changing how commands are found")
+        self.assertAllowed("developer", "Bash", {"command": "RUST_LOG=debug cargo test"})
 
     def test_git_options_cannot_hide_a_push_or_run_commands(self):
         cases = [
