@@ -1,8 +1,8 @@
-# FOGO-52 integration report (re-run after security rejection, head 9981208)
+# FOGO-52 integration report (third run, head 42c2eb7)
 
 Rust CLI workspace, no compose/Docker environment: docker steps do not apply.
 
 - `make check`: exit 0.
-- `gh pr checks 46`: architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy all pass.
-- B1/S1/S3 fixes come with tests (redaction unit tests, binary criterion-23 case, scripted-prompter test).
-- Not verified: interactive path under a real pseudo-terminal (`script`). The devops guard blocks overriding HOME for an isolated run. A human still needs one manual `fogon init` under `script` before merge.
+- `gh pr checks 46`: all 8 checks pass; PR mergeable.
+- Covers the human's pty findings: SSH origins accepted, wrong answers re-asked, steps renumbered.
+- Not verified by me: the interactive path in a real pty (devops guard blocks the isolated HOME it needs). The human re-checks it before merge.
