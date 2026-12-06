@@ -55,7 +55,7 @@ pub(crate) fn serve(listener: &TcpListener, state: &Arc<Mutex<State>>, stop: &At
         if active.load(Ordering::Acquire) >= MAX_CONNECTIONS {
             warn(&describe(503, "-", "-", "busy"));
             let _ = stream.set_write_timeout(Some(IDLE));
-            respond(&mut stream, 503, &json!({"error": "busy"}));
+            respond(&mut stream, 503, &json!({"error": "busy"}), None);
             continue;
         }
         active.fetch_add(1, Ordering::AcqRel);
@@ -73,8 +73,8 @@ fn connection(mut stream: TcpStream, state: &Mutex<State>) {
     let _ = stream.set_write_timeout(Some(IDLE));
     match read_request(&mut stream) {
         Ok(Some(request)) => {
-            let (status, body) = guarded(&request, || lock(state).handle(&request));
-            respond(&mut stream, status, &body);
+            let (status, body, truncated) = guarded(&request, || lock(state).handle(&request));
+            respond(&mut stream, status, &body, truncated.as_deref());
         }
         Ok(None) => {}
         Err(refused) => {
@@ -83,6 +83,7 @@ fn connection(mut stream: TcpStream, state: &Mutex<State>) {
                 &mut stream,
                 refused.status,
                 &json!({"error": refused.reason}),
+                None,
             );
             drain(&mut stream);
         }
@@ -90,7 +91,10 @@ fn connection(mut stream: TcpStream, state: &Mutex<State>) {
 }
 
 /// Runs a handler; a panic answers 500 instead of stopping the server.
-fn guarded(request: &Request, handler: impl FnOnce() -> (u16, Value)) -> (u16, Value) {
+fn guarded(
+    request: &Request,
+    handler: impl FnOnce() -> (u16, Value, Option<String>),
+) -> (u16, Value, Option<String>) {
     catch_unwind(AssertUnwindSafe(handler)).unwrap_or_else(|_| {
         warn(&describe(
             500,
@@ -98,7 +102,7 @@ fn guarded(request: &Request, handler: impl FnOnce() -> (u16, Value)) -> (u16, V
             &request.path,
             "internal error",
         ));
-        (500, json!({"error": "internal error"}))
+        (500, json!({"error": "internal error"}), None)
     })
 }
 
@@ -223,10 +227,15 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
+/// Writes the answer. `truncated`, when given, is the value of `X-Timeline-Truncated`; it only
+/// ever comes from the seed enum, so it holds no character that could end the header.
+fn respond(stream: &mut TcpStream, status: u16, body: &Value, truncated: Option<&str>) {
     let text = body.to_string();
+    let extra = truncated.map_or_else(String::new, |cut| {
+        format!("X-Timeline-Truncated: {cut}\r\n")
+    });
     let head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
         reason_phrase(status),
         text.len()
     );

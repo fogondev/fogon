@@ -86,3 +86,7 @@ if [ -z "$fingerprint" ]; then
 fi
 run sync --apply "$fingerprint"
 run sync
+
+# What the brigade cost and where the work waited. A fixed period keeps the output reproducible.
+run stats --since 2026-01-01 --until 2026-02-01
+run stats --since 2026-01-01 --until 2026-02-01 --json

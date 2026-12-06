@@ -73,7 +73,10 @@ impl Seed {
     }
 }
 
-const TOP_LEVEL: [&str; 11] = [
+const TOP_LEVEL: [&str; 14] = [
+    "issues",
+    "task_runs",
+    "timelines",
     "token",
     "server_version",
     "clock",
@@ -200,6 +203,10 @@ impl Check {
         let (workflows, projects, project_ids) =
             self.workflows_and_projects(root, &statuses, &agent_ids);
         let resources = self.resources(root, &project_ids);
+        let (issues, issue_ids) = self.issues(root, &statuses.0, &project_ids);
+        doc.insert("issues".to_owned(), issues);
+        doc.insert("task_runs".to_owned(), self.task_runs(root, &issue_ids));
+        doc.insert("timelines".to_owned(), self.timelines(root, &issue_ids));
         doc.insert("other_workspaces".to_owned(), list(&others));
         doc.insert("statuses".to_owned(), Value::Array(statuses.1));
         doc.insert("runtimes".to_owned(), list(&runtimes));
@@ -381,6 +388,229 @@ impl Check {
         }
     }
 
+    /// `null`, absent or a date-time.
+    fn optional_time(&mut self, path: &str, item: &Object, key: &str) {
+        match item.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) if is_date_time(text) => {}
+            Some(_) => self.bad(&format!("{path}.{key}"), "not a date-time"),
+        }
+    }
+
+    fn time(&mut self, path: &str, item: &Object, key: &str) {
+        if !item
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(is_date_time)
+        {
+            self.bad(&format!("{path}.{key}"), "not a date-time");
+        }
+    }
+
+    /// The seeded issues (`SeedIssue`) and their IDs.
+    fn issues(
+        &mut self,
+        root: &Object,
+        statuses: &HashSet<String>,
+        projects: &HashSet<String>,
+    ) -> (Value, HashSet<String>) {
+        let items = self.objects(root, "issues");
+        let (mut ids, mut keys) = (HashSet::new(), HashSet::new());
+        for (path, item) in &items {
+            ids.insert(self.id(path, item));
+            match item.get("identifier").and_then(Value::as_str) {
+                Some(key) if is_issue_key(key) => {
+                    if !keys.insert(key.to_owned()) {
+                        self.bad(&format!("{path}.identifier"), "duplicate identifier");
+                    }
+                }
+                _ => self.bad(&format!("{path}.identifier"), "not a valid issue key"),
+            }
+            match item.get("project_id") {
+                Some(Value::Null) => {}
+                Some(Value::String(id)) if projects.contains(id) => {}
+                _ => self.bad(&format!("{path}.project_id"), "not a seeded project"),
+            }
+            if !item
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|key| statuses.contains(key))
+            {
+                self.bad(&format!("{path}.status"), "not in the status catalog");
+            }
+            self.time(path, item, "updated_at");
+            self.optional_time(path, item, "last_activity_at");
+        }
+        (list(&items), ids)
+    }
+
+    /// The seeded map of issue ID → items, each list checked by `each`; the map as it came.
+    fn by_issue(
+        &mut self,
+        root: &Object,
+        key: &str,
+        issues: &HashSet<String>,
+        mut each: impl FnMut(&mut Self, &str, &str, &Value),
+    ) -> Value {
+        let mut out = Object::new();
+        match root.get(key) {
+            None => {}
+            Some(Value::Object(map)) => {
+                for (issue, value) in map {
+                    let path = format!("{key}.{}", crate::ids::escape(issue.as_bytes()));
+                    if !issues.contains(issue) {
+                        self.bad(&path, "not a seeded issue");
+                    }
+                    each(self, &path, issue, value);
+                    out.insert(issue.clone(), value.clone());
+                }
+            }
+            Some(_) => self.bad(key, "not an object"),
+        }
+        Value::Object(out)
+    }
+
+    /// `task_runs`: runs (`SeedTaskRun`) by issue ID.
+    fn task_runs(&mut self, root: &Object, issues: &HashSet<String>) -> Value {
+        self.by_issue(root, "task_runs", issues, |check, path, issue, value| {
+            let Some(runs) = value.as_array() else {
+                check.bad(path, "not an array");
+                return;
+            };
+            for (at, run) in runs.iter().enumerate() {
+                let at = format!("{path}[{at}]");
+                let Some(run) = run.as_object() else {
+                    check.bad(&at, "not an object");
+                    continue;
+                };
+                check.id(&at, run);
+                if run.get("issue_id").and_then(Value::as_str) != Some(issue) {
+                    check.bad(&format!("{at}.issue_id"), "must equal the key of the list");
+                }
+                match run.get("agent_id") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(id)) if is_uuid(id) => {}
+                    Some(_) => check.bad(&format!("{at}.agent_id"), "not a UUID"),
+                }
+                if run
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                {
+                    check.bad(&format!("{at}.status"), "must be a non-empty string");
+                }
+                check.time(&at, run, "created_at");
+                check.optional_time(&at, run, "started_at");
+                check.optional_time(&at, run, "completed_at");
+                check.usage(&at, run);
+            }
+        })
+    }
+
+    fn usage(&mut self, run_path: &str, run: &Object) {
+        let path = format!("{run_path}.usage");
+        let lines = match run.get("usage") {
+            None | Some(Value::Null) => return,
+            Some(Value::Array(lines)) => lines,
+            Some(_) => return self.bad(&path, "not an array"),
+        };
+        for (at, line) in lines.iter().enumerate() {
+            let at = format!("{path}[{at}]");
+            let Some(line) = line.as_object() else {
+                self.bad(&at, "not an object");
+                continue;
+            };
+            for key in ["provider", "model"] {
+                if line
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                {
+                    self.bad(&format!("{at}.{key}"), "must be a non-empty string");
+                }
+            }
+            for key in [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+            ] {
+                if !line.get(key).is_some_and(Value::is_u64) {
+                    self.bad(&format!("{at}.{key}"), "must be a non-negative integer");
+                }
+            }
+        }
+    }
+
+    /// `timelines`: entries and the cut flag by issue ID.
+    fn timelines(&mut self, root: &Object, issues: &HashSet<String>) -> Value {
+        self.by_issue(root, "timelines", issues, |check, path, _, value| {
+            let Some(timeline) = value.as_object() else {
+                check.bad(path, "not an object");
+                return;
+            };
+            for key in timeline
+                .keys()
+                .filter(|k| !["entries", "truncated"].contains(&k.as_str()))
+            {
+                check.bad(
+                    &format!("{path}.{}", crate::ids::escape(key.as_bytes())),
+                    "unknown field",
+                );
+            }
+            match timeline.get("truncated") {
+                None => {}
+                Some(Value::String(cut))
+                    if ["", "activity", "comment", "activity,comment"].contains(&cut.as_str()) => {}
+                Some(_) => check.bad(
+                    &format!("{path}.truncated"),
+                    "must be empty, activity, comment or activity,comment",
+                ),
+            }
+            let Some(entries) = timeline.get("entries").and_then(Value::as_array) else {
+                check.bad(&format!("{path}.entries"), "required array");
+                return;
+            };
+            for (at, entry) in entries.iter().enumerate() {
+                let at = format!("{path}.entries[{at}]");
+                match entry.as_object() {
+                    Some(entry) => check.entry(&at, entry),
+                    None => check.bad(&at, "not an object"),
+                }
+            }
+        })
+    }
+
+    fn entry(&mut self, path: &str, entry: &Object) {
+        self.id(path, entry);
+        self.time(path, entry, "created_at");
+        let kind = entry.get("type").and_then(Value::as_str);
+        if !matches!(kind, Some("activity" | "comment")) {
+            self.bad(&format!("{path}.type"), "must be activity or comment");
+        }
+        if kind != Some("activity") {
+            return;
+        }
+        let action = entry.get("action").and_then(Value::as_str);
+        if action.is_none() {
+            self.bad(&format!("{path}.action"), "must be a string");
+        }
+        if action == Some("status_changed") {
+            for key in ["from", "to"] {
+                let named = entry
+                    .get("details")
+                    .and_then(|d| d.get(key))
+                    .and_then(Value::as_str);
+                if named.is_none_or(str::is_empty) {
+                    self.bad(
+                        &format!("{path}.details.{key}"),
+                        "must be a non-empty string",
+                    );
+                }
+            }
+        }
+    }
+
     fn resources(&mut self, root: &Object, projects: &HashSet<String>) -> Value {
         let mut out = Object::new();
         match root.get("resources") {
@@ -421,6 +651,56 @@ fn list(items: &[(String, &Object)]) -> Value {
             .map(|(_, item)| Value::Object((*item).clone()))
             .collect(),
     )
+}
+
+/// `^[A-Z][A-Z0-9]*-[0-9]+$`, at most 128 characters.
+fn is_issue_key(key: &str) -> bool {
+    key.len() <= 128
+        && key.split_once('-').is_some_and(|(prefix, number)| {
+            let mut letters = prefix.bytes();
+            letters.next().is_some_and(|b| b.is_ascii_uppercase())
+                && letters.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                && !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// The `DateTime` pattern of the emulator contract: RFC 3339 with an optional fraction of 1 to 9
+/// digits and `Z` or a numeric offset. No calendar check.
+fn is_date_time(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let digits = |from: usize, to: usize| {
+        bytes
+            .get(from..to)
+            .is_some_and(|part| part.iter().all(u8::is_ascii_digit))
+    };
+    let head = bytes.len() >= 20
+        && digits(0, 4)
+        && digits(5, 7)
+        && digits(8, 10)
+        && digits(11, 13)
+        && digits(14, 16)
+        && digits(17, 19)
+        && [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')]
+            .iter()
+            .all(|&(at, sign)| bytes[at] == sign);
+    if !head {
+        return false;
+    }
+    let mut rest = &bytes[19..];
+    if rest[0] == b'.' {
+        let n = rest[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if !(1..=9).contains(&n) {
+            return false;
+        }
+        rest = &rest[1 + n..];
+    }
+    rest == b"Z"
+        || (rest.len() == 6
+            && matches!(rest[0], b'+' | b'-')
+            && rest[1..3].iter().all(u8::is_ascii_digit)
+            && rest[3] == b':'
+            && rest[4..].iter().all(u8::is_ascii_digit))
 }
 
 /// `^[a-z][a-z0-9_]*$`.

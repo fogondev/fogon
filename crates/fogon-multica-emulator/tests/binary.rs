@@ -166,7 +166,7 @@ fn a_missing_seed_file_exits_2_and_a_busy_port_exits_1() {
 fn ac6_every_refusal_prints_one_stderr_line() {
     let running = Running::start(&seed_path());
     let addr = running.addr;
-    assert_eq!(call(addr, "GET", "/api/issues", "").status, 501);
+    assert_eq!(call(addr, "GET", "/api/inbox", "").status, 501);
     assert_eq!(
         call(
             addr,
@@ -185,7 +185,7 @@ fn ac6_every_refusal_prints_one_stderr_line() {
     assert_eq!(
         lines,
         [
-            "emulator: 501 GET /api/issues: not in the contract: GET /api/issues",
+            "emulator: 501 GET /api/inbox: not in the contract: GET /api/inbox",
             "emulator: 501 DELETE /api/projects/00000000-0000-4000-8000-00000000001e: not in the contract: DELETE /api/projects/00000000-0000-4000-8000-00000000001e",
             "emulator: 401 GET /api/agents: unauthorized",
         ]

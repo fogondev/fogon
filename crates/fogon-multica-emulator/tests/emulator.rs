@@ -12,9 +12,22 @@ use fogon_multica_emulator::{Emulator, Seed};
 use serde_json::{Value, json};
 use support::{TOKEN, call, exchange, get, request, seed};
 
+const WORKSPACE_ID: &str = "00000000-0000-4000-8000-000000000001";
+const PROJECT_ID: &str = "00000000-0000-4000-8000-00000000001e";
+const ISSUES_QUERY: &str = "/api/issues?workspace_id=00000000-0000-4000-8000-000000000001&project_id=00000000-0000-4000-8000-00000000001e&limit=100&offset=0";
+
 /// Every operation of the contract with a valid path, for the authentication tests.
-const ENDPOINTS: [(&str, &str); 22] = [
+const ENDPOINTS: [(&str, &str); 25] = [
     ("GET", "/api/workspaces"),
+    ("GET", ISSUES_QUERY),
+    (
+        "GET",
+        "/api/issues/00000000-0000-4000-8000-000000000101/task-runs",
+    ),
+    (
+        "GET",
+        "/api/issues/00000000-0000-4000-8000-000000000101/timeline",
+    ),
     (
         "PATCH",
         "/api/workspaces/00000000-0000-4000-8000-000000000001",
@@ -209,7 +222,7 @@ fn ac6_what_is_outside_the_contract_answers_501_and_is_listed_as_unexpected() {
     let addr = emulator.local_addr();
     let project = "/api/projects/00000000-0000-4000-8000-00000000001e";
     for (method, path) in [
-        ("GET", "/api/issues"),
+        ("GET", "/api/inbox"),
         ("DELETE", "/api/agents"),
         ("GET", "/api/agents?include_archived=true"),
         ("DELETE", project),
@@ -401,4 +414,257 @@ fn with_state_changes_the_state_and_keeps_the_log_and_the_token() {
 #[should_panic(expected = "with_state: the changed state is not a seed")]
 fn with_state_panics_when_the_changed_state_is_not_a_valid_seed() {
     start().with_state(|state| state["agents"] = json!([{"id": "nope"}]));
+}
+
+// ---- issues, runs and timelines (FOGO-45) ----
+
+fn issues_path(workspace: &str, project: &str, offset: &str) -> String {
+    format!("/api/issues?workspace_id={workspace}&project_id={project}&limit=100&offset={offset}")
+}
+
+/// A seed with `many` issues in the project and three in another one.
+fn crowded_seed(many: usize) -> Seed {
+    let mut text: Value =
+        serde_json::from_str(&std::fs::read_to_string(support::seed_path()).unwrap()).unwrap();
+    let other = "00000000-0000-4000-8000-0000000000aa";
+    text["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": other, "title": "other", "workflow_id": null, "archived_at": null}));
+    text["task_runs"] = json!({});
+    text["timelines"] = json!({});
+    let issues: Vec<Value> = (0..many + 3)
+        .map(|n| {
+            let project = if n < many { PROJECT_ID } else { other };
+            json!({"id": format!("00000000-0000-4000-8000-{:012x}", 0x1000 + n),
+                   "identifier": format!("MANY-{n}"), "project_id": project, "status": "todo",
+                   "updated_at": "2026-01-01T00:00:00Z", "title": "kept"})
+        })
+        .collect();
+    text["issues"] = Value::Array(issues);
+    Seed::from_json(&text.to_string()).unwrap()
+}
+
+fn unexpected(emulator: &Emulator) -> usize {
+    emulator.log()["unexpected"].as_array().unwrap().len()
+}
+
+#[test]
+fn e2_issues_are_paged_in_seed_order_by_project() {
+    let emulator = Emulator::start(crowded_seed(150)).unwrap();
+    let addr = emulator.local_addr();
+    let first = get(addr, &issues_path(WORKSPACE_ID, PROJECT_ID, "0")).body;
+    assert_eq!(first["issues"].as_array().unwrap().len(), 100);
+    assert_eq!(first["issues"][0]["identifier"], "MANY-0");
+    assert_eq!(first["issues"][0]["title"], "kept");
+    assert_eq!(
+        (&first["has_more"], &first["total"], &first["offset"]),
+        (&json!(true), &json!(150), &json!(0))
+    );
+    let second = get(addr, &issues_path(WORKSPACE_ID, PROJECT_ID, "100")).body;
+    assert_eq!(second["issues"].as_array().unwrap().len(), 50);
+    assert_eq!(second["issues"][0]["identifier"], "MANY-100");
+    assert_eq!(second["has_more"], false);
+    let unknown = get(
+        addr,
+        &issues_path(WORKSPACE_ID, "00000000-0000-4000-8000-0000000000bb", "0"),
+    )
+    .body;
+    assert_eq!(unknown["issues"], json!([]));
+    assert_eq!(unknown["has_more"], false);
+    // An offset past the end, or the biggest allowed, is an empty page and never a panic.
+    for offset in ["150", "9999999999"] {
+        let past = get(addr, &issues_path(WORKSPACE_ID, PROJECT_ID, offset)).body;
+        assert_eq!(past["issues"], json!([]), "{offset}");
+    }
+    assert_eq!(unexpected(&emulator), 0);
+}
+
+#[test]
+fn e3_a_query_outside_the_contract_is_400_and_another_workspace_is_403() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let good = format!("workspace_id={WORKSPACE_ID}&project_id={PROJECT_ID}&limit=100&offset=0");
+    let bad = [
+        String::new(),
+        format!("workspace_id={WORKSPACE_ID}&project_id={PROJECT_ID}&limit=100"),
+        format!("{good}&extra=1"),
+        format!("{good}&offset=1"),
+        good.replace("limit=100", "limit=50"),
+        good.replace("offset=0", "offset=-1"),
+        good.replace("offset=0", "offset=01"),
+        good.replace("offset=0", "offset=12345678901"),
+        good.replace(PROJECT_ID, "not-a-uuid"),
+        good.replace("-8000-00000000001e", "-8000-00000000001E"),
+        good.replace("limit=100", "limit=%31%30%30"),
+    ];
+    for (count, query) in bad.iter().enumerate() {
+        let answer = get(addr, &format!("/api/issues?{query}"));
+        assert_eq!(answer.status, 400, "{query}");
+        assert_eq!(
+            answer.body["error"], "the query does not follow listIssues in the contract",
+            "a fixed reason, never the query"
+        );
+        assert_eq!(unexpected(&emulator), count + 1);
+    }
+    let before = unexpected(&emulator);
+    let foreign = get(
+        addr,
+        &issues_path("00000000-0000-4000-8000-000000000002", PROJECT_ID, "0"),
+    );
+    assert_eq!(foreign.status, 403);
+    assert_eq!(unexpected(&emulator), before);
+}
+
+#[test]
+fn e4_runs_are_returned_as_seeded_and_unknown_issues_are_404() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let issue = "/api/issues/00000000-0000-4000-8000-000000000101/task-runs";
+    let runs = get(addr, issue).body;
+    assert_eq!(runs.as_array().unwrap().len(), 3);
+    assert_eq!(runs[0]["usage"][0]["model"], "claude-opus-5-5");
+    assert_eq!(runs[0]["usage"][0]["cache_read_tokens"], 910_000);
+    assert_eq!(
+        get(
+            addr,
+            "/api/issues/00000000-0000-4000-8000-0000000000ee/task-runs"
+        )
+        .status,
+        404
+    );
+    // A seeded issue with no runs, and `usage: null`, as seeded.
+    emulator.with_state(|state| {
+        state["task_runs"] = json!({});
+        state["issues"][0]["extra_field"] = json!("kept");
+    });
+    assert_eq!(get(addr, issue).body, json!([]));
+    emulator.with_state(|state| {
+        state["task_runs"] = json!({"00000000-0000-4000-8000-000000000101": [{
+            "id": "00000000-0000-4000-8000-0000000000c1", "issue_id": "00000000-0000-4000-8000-000000000101",
+            "status": "queued", "created_at": "2026-01-02T00:00:00Z", "usage": null, "unknown": [1]}]});
+    });
+    let queued = get(addr, issue).body;
+    assert_eq!(
+        (&queued[0]["usage"], &queued[0]["unknown"]),
+        (&Value::Null, &json!([1]))
+    );
+    let query = get(addr, &format!("{issue}?x=1"));
+    assert_eq!(query.status, 501);
+}
+
+#[test]
+fn e5_the_timeline_is_a_bare_array_and_the_header_follows_the_seed() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let path = |n: u32| format!("/api/issues/00000000-0000-4000-8000-00000000010{n}/timeline");
+    let first = get(addr, &path(1));
+    assert_eq!(first.body.as_array().unwrap().len(), 9);
+    assert_eq!(first.body[4]["type"], "comment");
+    assert_eq!(
+        first.header("x-timeline-truncated"),
+        None,
+        "an empty value sends no header"
+    );
+    assert_eq!(
+        get(addr, &path(2)).header("x-timeline-truncated"),
+        None,
+        "no key, no header"
+    );
+    assert_eq!(
+        get(addr, &path(3)).header("x-timeline-truncated"),
+        Some("activity")
+    );
+    assert_eq!(
+        get(
+            addr,
+            "/api/issues/00000000-0000-4000-8000-0000000000ee/timeline"
+        )
+        .status,
+        404
+    );
+    for value in ["comment", "activity,comment"] {
+        emulator.with_state(|state| {
+            state["timelines"]["00000000-0000-4000-8000-000000000101"]["truncated"] = json!(value);
+        });
+        assert_eq!(
+            get(addr, &path(1)).header("x-timeline-truncated"),
+            Some(value)
+        );
+    }
+    let before = unexpected(&emulator);
+    let limited = get(addr, &format!("{}?limit=10", path(1)));
+    assert_eq!(limited.status, 501);
+    assert_eq!(limited.header("x-timeline-truncated"), None);
+    assert_eq!(unexpected(&emulator), before + 1);
+}
+
+#[test]
+fn e7_an_invalid_seed_names_every_problem_by_path() {
+    let mut seed: Value =
+        serde_json::from_str(&std::fs::read_to_string(support::seed_path()).unwrap()).unwrap();
+    let issue = "00000000-0000-4000-8000-000000000101";
+    seed["issues"][1]["status"] = json!("nope");
+    seed["issues"][1]["identifier"] = json!("FOGO-1");
+    seed["issues"][2]["project_id"] = json!("00000000-0000-4000-8000-0000000000bb");
+    seed["task_runs"]["00000000-0000-4000-8000-0000000000ee"] = json!([]);
+    seed["task_runs"][issue][0]["issue_id"] = json!("00000000-0000-4000-8000-000000000102");
+    seed["task_runs"][issue][1]["usage"][0]["input_tokens"] = json!(-1);
+    seed["task_runs"][issue][1]["usage"][0]["output_tokens"] = json!(1.5);
+    seed["task_runs"][issue][2]["id"] = json!("00000000-0000-4000-8000-000000000101");
+    seed["timelines"][issue]["entries"][0]["id"] = json!("not-a-uuid");
+    seed["timelines"][issue]["entries"][1]["details"] = json!({"from": "a"});
+    seed["timelines"][issue]["truncated"] = json!("everything");
+    let errors = Seed::from_json(&seed.to_string()).unwrap_err();
+    let lines = errors.lines();
+    let at = "00000000-0000-4000-8000-000000000101";
+    for want in [
+        "seed: issues[1].status: not in the status catalog".to_owned(),
+        "seed: issues[1].identifier: duplicate identifier".to_owned(),
+        "seed: issues[2].project_id: not a seeded project".to_owned(),
+        "seed: task_runs.00000000-0000-4000-8000-0000000000ee: not a seeded issue".to_owned(),
+        format!("seed: task_runs.{at}[0].issue_id: must equal the key of the list"),
+        format!("seed: task_runs.{at}[1].usage[0].input_tokens: must be a non-negative integer"),
+        format!("seed: task_runs.{at}[1].usage[0].output_tokens: must be a non-negative integer"),
+        format!("seed: task_runs.{at}[2].id: duplicate ID"),
+        format!("seed: timelines.{at}.entries[0].id: not a UUID"),
+        format!("seed: timelines.{at}.entries[1].details.to: must be a non-empty string"),
+        format!(
+            "seed: timelines.{at}.truncated: must be empty, activity, comment or activity,comment"
+        ),
+    ] {
+        assert!(lines.contains(&want), "{want} in {lines:#?}");
+    }
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.contains("mul_placeholder_token"))
+    );
+}
+
+#[test]
+fn e8_a_seed_without_the_new_keys_still_loads_and_the_state_round_trips() {
+    let mut old: Value =
+        serde_json::from_str(&std::fs::read_to_string(support::seed_path()).unwrap()).unwrap();
+    for key in ["issues", "task_runs", "timelines"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
+    let emulator = Emulator::start(Seed::from_json(&old.to_string()).unwrap()).unwrap();
+    let state = emulator.state();
+    assert_eq!(
+        (&state["issues"], &state["task_runs"], &state["timelines"]),
+        (&json!([]), &json!({}), &json!({}))
+    );
+    let addr = emulator.local_addr();
+    assert_eq!(
+        get(addr, &issues_path(WORKSPACE_ID, PROJECT_ID, "0")).body["total"],
+        0
+    );
+    // A state with the new keys is a seed again, and gives the same state.
+    let full = Emulator::start(seed()).unwrap();
+    let mut saved = full.state();
+    saved["token"] = json!(TOKEN);
+    let again = Emulator::start(Seed::from_json(&saved.to_string()).unwrap()).unwrap();
+    assert_eq!(again.state(), full.state());
+    assert_eq!(full.state()["issues"].as_array().unwrap().len(), 3);
 }

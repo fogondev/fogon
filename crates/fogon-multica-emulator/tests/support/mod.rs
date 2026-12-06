@@ -28,6 +28,18 @@ pub(crate) fn seed() -> Seed {
 pub(crate) struct Answer {
     pub(crate) status: u16,
     pub(crate) body: Value,
+    /// The header lines, as received.
+    pub(crate) head: String,
+}
+
+impl Answer {
+    /// The value of a response header (name compared in lowercase).
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.head.lines().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.to_ascii_lowercase() == name).then(|| value.trim())
+        })
+    }
 }
 
 /// Sends `raw` bytes and reads until the server closes the connection.
@@ -50,6 +62,7 @@ pub(crate) fn read_answer(stream: &mut TcpStream) -> Option<Answer> {
     Some(Answer {
         status,
         body: serde_json::from_str(body).unwrap_or(Value::Null),
+        head: head.to_owned(),
     })
 }
 
