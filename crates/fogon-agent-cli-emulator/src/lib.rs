@@ -6,6 +6,7 @@
 //! Exit 1: the call is supported but failed. No network is used.
 
 mod args;
+mod confine;
 mod gh;
 mod multica;
 mod state;
@@ -76,11 +77,13 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
             return 98;
         }
     };
+    // File flags may only name files inside the run root: the directory of the state file.
+    let root = path.parent().unwrap_or(Path::new("/"));
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = if tool == "multica" {
-        multica::run(&mut state, &words, cwd)
+        multica::run(&mut state, &words, cwd, root)
     } else {
-        gh::run(&mut state, &words)
+        gh::run(&mut state, &words, cwd, root)
     };
     let (code, unsupported) = match result {
         Ok(text) => {

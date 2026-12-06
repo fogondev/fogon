@@ -268,8 +268,8 @@ fn assert_clean(output: &Output) {
         assert!(
             !shown
                 .chars()
-                .any(|c| c == '\u{1b}' || ('\u{200b}'..='\u{202e}').contains(&c)),
-            "raw control or bidi character in {shown:?}"
+                .any(|c| (c.is_control() && c != '\n') || fogon_core::shared::domain::is_cf(c)),
+            "raw control or format character in {shown:?}"
         );
     }
 }
@@ -277,7 +277,8 @@ fn assert_clean(output: &Output) {
 #[test]
 fn s1_record_derived_strings_never_reach_the_terminal_raw() {
     let (dir, evals) = suite_copy();
-    let hostile = "x\\u001b[31m\\u202ey";
+    // ESC, CR, NEL, bidi override and isolate, and a tag character (a surrogate pair in JSON).
+    let hostile = "x\\u001b[31m\\r\\u0085\\u202e\\u2067\\udb40\\udc41y";
     let label = dir.path().join("label.json");
     std::fs::copy(evals.join("records/cos-new-request.fail.json"), &label).unwrap();
     edit(
@@ -308,7 +309,7 @@ fn s1_record_derived_strings_never_reach_the_terminal_raw() {
     }
     let out = run(&["eval", "grade", "--evals", s(&evals), s(&label)]);
     assert!(
-        text(&out.stdout).contains("x?[31m?y"),
+        text(&out.stdout).contains("x?[31m?????y"),
         "{}",
         text(&out.stdout)
     );

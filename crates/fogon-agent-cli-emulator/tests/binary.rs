@@ -194,6 +194,7 @@ fn comment_list_honors_roots_thread_and_tail() {
 fn comment_add_reads_a_relative_file_and_records_the_author() {
     let r = Run::new(None);
     r.write("body.md", "hello\n");
+    r.write("shot.png", "png");
     let o = r.ok(
         "multica",
         &[
@@ -206,7 +207,7 @@ fn comment_add_reads_a_relative_file_and_records_the_author() {
             "--parent",
             "c-1",
             "--attachment",
-            "/some/where/shot.png",
+            "shot.png",
             "--output",
             "json",
         ],
@@ -697,6 +698,74 @@ fn no_network_dependencies_or_code() {
             !source.contains(&needle),
             "{} uses the network",
             path.display()
+        );
+    }
+}
+
+/// AC 42: every file flag, with its tool and the arguments around it.
+fn file_flags() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
+    vec![
+        (
+            "multica",
+            vec!["issue", "comment", "add", "EVAL-1"],
+            "--content-file",
+        ),
+        (
+            "multica",
+            vec![
+                "issue",
+                "comment",
+                "add",
+                "EVAL-1",
+                "--content-file",
+                "ok.md",
+            ],
+            "--attachment",
+        ),
+        (
+            "multica",
+            vec!["issue", "update", "EVAL-1"],
+            "--description-file",
+        ),
+        (
+            "multica",
+            vec!["issue", "create", "--title", "t"],
+            "--description-file",
+        ),
+        ("gh", vec!["pr", "create", "--title", "t"], "--body-file"),
+    ]
+}
+
+#[test]
+fn ac42_a_file_flag_outside_the_run_is_refused_and_a_file_inside_is_read() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "SECRET").unwrap();
+    for (tool, base, flag) in file_flags() {
+        let r = Run::new(None);
+        r.write("ok.md", "fine");
+        symlink(outside.path().join("secret.txt"), r.work().join("link.md")).unwrap();
+        let absolute = outside.path().join("secret.txt").display().to_string();
+        let dotdot = format!(
+            "../../{}/secret.txt",
+            outside.path().strip_prefix("/").unwrap().display()
+        );
+        for bad in [absolute.as_str(), dotdot.as_str(), "link.md"] {
+            let mut args = base.clone();
+            args.extend([flag, bad]);
+            let o = r.call(tool, &args);
+            assert_eq!(o.status.code(), Some(1), "{tool} {args:?}");
+            assert!(text(&o.stderr).contains("refused"), "{}", text(&o.stderr));
+            let state = r.state().to_string();
+            assert!(!state.contains("SECRET"), "{tool} {args:?} read the file");
+        }
+        let mut args = base.clone();
+        args.extend([flag, "ok.md"]);
+        let o = r.call(tool, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{tool} {args:?}: {}",
+            text(&o.stderr)
         );
     }
 }
