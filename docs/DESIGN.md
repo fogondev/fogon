@@ -44,6 +44,19 @@ El producto final es una app de escritorio fácil de instalar, con CLI y, más a
 
 **Orquestador:** el piloto (Fases 1 a 3) y el MVP con los primeros usuarios usan Multica a través de `MulticaAdapter`; en el onboarding, el usuario ingresa la URL y el token de su Multica. Si el concepto funciona, se construye un orquestador propio dentro de `fogond`, inspirado en Multica, y Multica queda como opción para quien ya lo use.
 
+**Pantallas de la app (MVP):** la app reemplaza al asistente que hoy hace de intermediario entre el humano y la brigada.
+
+| Pantalla | Qué hace | Prioridad |
+| --- | --- | --- |
+| Bandeja de decisiones | Las preguntas que la brigada le hace al humano (D39 y otras), con contexto, opciones, recomendación y respuesta en un clic | MVP |
+| The Pass | PRs listos para revisar: resumen de la CoS, tamaño, checks, veredictos de los gates, capturas, link para mergear en GitHub | MVP |
+| Tablero | Cada issue en su gate, qué agente trabaja en ella y qué está trabado | MVP |
+| Brigada | Agentes, roles y `factory.yaml`; el plan de `fogon sync` visual y aplicarlo con confirmación | MVP |
+| Onboarding | `fogon init` y `fogon login` con formularios; el token se guarda en el llavero del sistema | MVP |
+| Terminal en vivo | Ver a un agente trabajar en tiempo real (xterm.js) | Después del MVP |
+
+La app no edita código ni mergea: el merge sigue siendo del humano, en GitHub.
+
 **Configuración en dos niveles:**
 
 | Nivel | Qué guarda | Dónde | Versionado |
