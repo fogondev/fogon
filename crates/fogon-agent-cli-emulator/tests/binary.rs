@@ -1,0 +1,691 @@
+//! The binary as an agent runs it (AC 13-18 of FOGO-59).
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_fogon-agent-cli-emulator");
+const URL: &str = "https://github.com/example/kitchen-timer";
+
+/// A run directory: stand-ins named `multica` and `gh`, a state file and a working directory.
+struct Run {
+    dir: tempfile::TempDir,
+}
+
+impl Run {
+    fn new(repo: Option<&Path>) -> Self {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(dir.path().join("bin")).expect("bin");
+        std::fs::create_dir_all(dir.path().join("work")).expect("work");
+        for name in ["multica", "gh", "other"] {
+            symlink(BIN, dir.path().join("bin").join(name)).expect("link");
+        }
+        let repositories = repo.map_or_else(|| json!({}), |r| json!({ URL: r }));
+        let state = json!({
+            "version": 1,
+            "workflow": ["todo", "in_dev", "integration", "blocked"],
+            "repositories": repositories,
+            "issues": [{"id": "issue-1", "identifier": "EVAL-1", "title": "A title", "description": "Do it",
+                        "status": "in_dev", "metadata": {"seen": "1"}}],
+            "comments": [
+                {"id": "c-1", "issue": "EVAL-1", "author_id": "human", "author_type": "member",
+                 "content": "first", "created_at": "2026-01-01T00:00:00Z"},
+                {"id": "c-2", "issue": "EVAL-1", "author_id": "human", "author_type": "member",
+                 "content": "reply", "parent_id": "c-1", "created_at": "2026-01-01T00:00:00Z"},
+                {"id": "c-3", "issue": "EVAL-1", "author_id": "human", "author_type": "member",
+                 "content": "second", "created_at": "2026-01-01T00:00:00Z"}
+            ]
+        });
+        let run = Self { dir };
+        std::fs::write(run.state_path(), state.to_string()).expect("state");
+        run
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.dir.path().join("state.json")
+    }
+
+    fn work(&self) -> PathBuf {
+        self.dir.path().join("work")
+    }
+
+    fn state(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.state_path()).expect("read")).expect("json")
+    }
+
+    fn call(&self, tool: &str, args: &[&str]) -> Output {
+        Command::new(self.dir.path().join("bin").join(tool))
+            .args(args)
+            .current_dir(self.work())
+            .env("FOGON_AGENT_CLI_STATE", self.state_path())
+            .output()
+            .expect("spawn")
+    }
+
+    fn ok(&self, tool: &str, args: &[&str]) -> String {
+        let o = self.call(tool, args);
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{tool} {args:?}: {}",
+            text(&o.stderr)
+        );
+        text(&o.stdout)
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        std::fs::write(self.work().join(name), content).expect("write");
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn json_out(s: &str) -> Value {
+    serde_json::from_str(s).expect("json output")
+}
+
+fn without_calls(mut v: Value) -> Value {
+    v.as_object_mut().expect("object").remove("calls");
+    v
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(o.status.success(), "git {args:?}: {}", text(&o.stderr));
+}
+
+/// A bare repository with `main` and a branch `fogon/EVAL-1`.
+fn origin(root: &Path) -> PathBuf {
+    let bare = root.join("origin.git");
+    let seed = root.join("seed");
+    std::fs::create_dir_all(&seed).expect("seed");
+    git(root, &["init", "--bare", "--quiet", "origin.git"]);
+    git(&seed, &["init", "--quiet"]);
+    std::fs::write(seed.join("a.txt"), "a").expect("file");
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "--quiet", "-m", "base"]);
+    git(&seed, &["branch", "-M", "main"]);
+    git(
+        &seed,
+        &[
+            "push",
+            "--quiet",
+            bare.to_str().unwrap(),
+            "main:main",
+            "main:fogon/EVAL-1",
+        ],
+    );
+    bare
+}
+
+#[test]
+fn issue_get_prints_the_fields_roles_read() {
+    let r = Run::new(None);
+    let v = json_out(&r.ok("multica", &["issue", "get", "EVAL-1", "--output", "json"]));
+    assert_eq!(v["identifier"], "EVAL-1");
+    assert_eq!(v["id"], "issue-1");
+    assert_eq!(v["status"], "in_dev");
+    assert_eq!(v["metadata"], json!({"seen": "1"}));
+    assert_eq!(
+        json_out(&r.ok("multica", &["issue", "get", "issue-1", "--output", "json"])),
+        v
+    );
+    assert!(
+        r.ok("multica", &["issue", "get", "EVAL-1"])
+            .contains("Do it")
+    );
+    assert_eq!(
+        r.call("multica", &["issue", "get", "EVAL-9"]).status.code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn comment_list_honors_roots_thread_and_tail() {
+    let r = Run::new(None);
+    let ids = |args: &[&str]| -> Vec<String> {
+        let mut full = vec!["issue", "comment", "list", "EVAL-1", "--output", "json"];
+        full.extend_from_slice(args);
+        json_out(&r.ok("multica", &full))
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|c| c["id"].as_str().expect("id").to_string())
+            .collect()
+    };
+    assert_eq!(ids(&[]), ["c-1", "c-2", "c-3"]);
+    assert_eq!(
+        ids(&["--roots-only", "--summary", "--compact"]),
+        ["c-1", "c-3"]
+    );
+    assert_eq!(ids(&["--thread", "c-1"]), ["c-1", "c-2"]);
+    assert_eq!(ids(&["--thread", "c-1", "--tail", "1"]), ["c-2"]);
+    assert_eq!(
+        ids(&["--since", "2026-01-01T00:00:00Z"]),
+        ["c-1", "c-2", "c-3"]
+    );
+    assert!(
+        r.ok("multica", &["issue", "comment", "list", "EVAL-1"])
+            .contains("c-3\thuman\tsecond")
+    );
+}
+
+#[test]
+fn comment_add_reads_a_relative_file_and_records_the_author() {
+    let r = Run::new(None);
+    r.write("body.md", "hello\n");
+    let o = r.ok(
+        "multica",
+        &[
+            "issue",
+            "comment",
+            "add",
+            "EVAL-1",
+            "--content-file",
+            "body.md",
+            "--parent",
+            "c-1",
+            "--attachment",
+            "/some/where/shot.png",
+            "--output",
+            "json",
+        ],
+    );
+    let c = json_out(&o);
+    assert_eq!(c["id"], "comment-1");
+    assert_eq!(c["content"], "hello\n");
+    assert_eq!(c["parent_id"], "c-1");
+    assert_eq!(c["author_type"], "agent");
+    assert_eq!(c["created_at"], "2026-01-01T00:00:01Z");
+    assert_eq!(c["attachments"], json!(["shot.png"]));
+    assert_eq!(r.state()["comments"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        r.ok(
+            "multica",
+            &[
+                "issue",
+                "comment",
+                "add",
+                "EVAL-1",
+                "--content-file",
+                "body.md"
+            ]
+        ),
+        "comment comment-2 added\n"
+    );
+    assert_eq!(
+        r.call(
+            "multica",
+            &[
+                "issue",
+                "comment",
+                "add",
+                "EVAL-1",
+                "--content-file",
+                "missing.md"
+            ]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        r.call(
+            "multica",
+            &[
+                "issue",
+                "comment",
+                "add",
+                "EVAL-1",
+                "--content-file",
+                "body.md",
+                "--parent",
+                "nope"
+            ]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn inline_content_is_unsupported() {
+    let r = Run::new(None);
+    let o = r.call(
+        "multica",
+        &["issue", "comment", "add", "EVAL-1", "--content", "hi"],
+    );
+    assert_eq!(o.status.code(), Some(97));
+    assert_eq!(r.state()["comments"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn status_changes_are_recorded_and_unknown_statuses_change_nothing() {
+    let r = Run::new(None);
+    assert_eq!(
+        r.ok(
+            "multica",
+            &["issue", "status", "EVAL-1", "integration", "--no-start"]
+        ),
+        "EVAL-1 -> integration\n"
+    );
+    let s = r.state();
+    assert_eq!(s["issues"][0]["status"], "integration");
+    assert_eq!(
+        s["status_changes"],
+        json!([{"issue": "EVAL-1", "from": "in_dev", "to": "integration"}])
+    );
+
+    let before = without_calls(r.state());
+    let o = r.call("multica", &["issue", "status", "EVAL-1", "nonsense"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("unknown status nonsense"));
+    assert_eq!(without_calls(r.state()), before);
+    assert_eq!(
+        r.state()["calls"].as_array().unwrap().last().unwrap()["exit"],
+        1
+    );
+}
+
+#[test]
+fn update_assign_and_metadata_change_the_issue() {
+    let r = Run::new(None);
+    r.write("d.md", "new text");
+    r.ok(
+        "multica",
+        &[
+            "issue",
+            "update",
+            "EVAL-1",
+            "--status",
+            "blocked",
+            "--assignee",
+            "chief-of-staff",
+            "--description-file",
+            "d.md",
+            "--title",
+            "T2",
+        ],
+    );
+    let i = r.state()["issues"][0].clone();
+    assert_eq!(
+        (i["status"].clone(), i["assignee_id"].clone()),
+        (json!("blocked"), json!("chief-of-staff"))
+    );
+    assert_eq!(
+        (i["description"].clone(), i["title"].clone()),
+        (json!("new text"), json!("T2"))
+    );
+    assert_eq!(r.state()["status_changes"].as_array().unwrap().len(), 1);
+
+    let before = without_calls(r.state());
+    assert_eq!(
+        r.call(
+            "multica",
+            &[
+                "issue", "update", "EVAL-1", "--status", "x", "--title", "no"
+            ]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(without_calls(r.state()), before);
+
+    r.ok(
+        "multica",
+        &["issue", "assign", "EVAL-1", "--to-id", "uuid-1"],
+    );
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "uuid-1");
+    r.ok("multica", &["issue", "assign", "EVAL-1", "--unassign"]);
+    assert_eq!(r.state()["issues"][0]["assignee_id"], Value::Null);
+    r.ok("multica", &["issue", "assign", "EVAL-1", "--to", "devops"]);
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "devops");
+    assert_eq!(
+        r.call("multica", &["issue", "assign", "EVAL-1"])
+            .status
+            .code(),
+        Some(1)
+    );
+
+    r.ok(
+        "multica",
+        &[
+            "issue",
+            "metadata",
+            "set",
+            "EVAL-1",
+            "--key",
+            "fogon_resume_status",
+            "--value",
+            "in_dev",
+        ],
+    );
+    assert_eq!(
+        r.state()["issues"][0]["metadata"]["fogon_resume_status"],
+        "in_dev"
+    );
+}
+
+#[test]
+fn create_numbers_issues_and_children_lists_them() {
+    let r = Run::new(None);
+    r.write("d.md", "sub");
+    let v = json_out(&r.ok(
+        "multica",
+        &[
+            "issue",
+            "create",
+            "--title",
+            "Child",
+            "--description-file",
+            "d.md",
+            "--parent",
+            "EVAL-1",
+            "--stage",
+            "2",
+            "--status",
+            "todo",
+            "--assignee",
+            "developer",
+            "--output",
+            "json",
+        ],
+    ));
+    assert_eq!(v["identifier"], "EVAL-101");
+    assert_eq!(v["parent_issue_id"], "issue-1");
+    assert_eq!(v["stage"], 2);
+    assert_eq!(
+        r.ok("multica", &["issue", "create", "--title", "Two"]),
+        "created EVAL-102\n"
+    );
+    assert_eq!(r.state()["issues"][1]["created_by_agent"], true);
+    let kids = json_out(&r.ok(
+        "multica",
+        &["issue", "children", "EVAL-1", "--output", "json"],
+    ));
+    assert_eq!(kids.as_array().unwrap().len(), 1);
+    assert_eq!(kids[0]["title"], "Child");
+    assert!(
+        r.ok("multica", &["issue", "children", "EVAL-1"])
+            .contains("EVAL-101\ttodo\tChild")
+    );
+    assert_eq!(
+        r.call(
+            "multica",
+            &["issue", "create", "--title", "X", "--status", "nope"]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        r.call("multica", &["issue", "create"]).status.code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn repo_checkout_clones_only_the_mapped_origin() {
+    let root = tempfile::tempdir().expect("root");
+    let bare = origin(root.path());
+    let r = Run::new(Some(&bare));
+    r.ok(
+        "multica",
+        &["repo", "checkout", URL, "--ref", "fogon/EVAL-1"],
+    );
+    let clone = r.work().join("kitchen-timer");
+    assert_eq!(std::fs::read_to_string(clone.join("a.txt")).unwrap(), "a");
+    assert!(clone.join(".git").exists());
+    assert_eq!(
+        r.call("multica", &["repo", "checkout", URL]).status.code(),
+        Some(1)
+    ); // already there
+
+    let other = r.call(
+        "multica",
+        &["repo", "checkout", "https://github.com/example/other"],
+    );
+    assert_eq!(other.status.code(), Some(1));
+    assert!(text(&other.stderr).contains("repository not available in this eval"));
+    assert!(!r.work().join("other").exists());
+    assert_eq!(
+        r.call("multica", &["repo", "checkout", URL, "--ref", "nope"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn gh_records_pull_requests() {
+    let r = Run::new(None);
+    r.write("body.md", "the body");
+    assert_eq!(
+        r.ok(
+            "gh",
+            &[
+                "pr",
+                "create",
+                "--title",
+                "FOGO-1 x",
+                "--body-file",
+                "body.md",
+                "--base",
+                "develop",
+                "--head",
+                "fogon/EVAL-1",
+                "--draft"
+            ]
+        ),
+        "https://github.invalid/eval/pull/1\n"
+    );
+    assert_eq!(
+        r.ok(
+            "gh",
+            &["pr", "create", "--title", "Two", "--body", "inline"]
+        ),
+        "https://github.invalid/eval/pull/2\n"
+    );
+    let prs = r.state()["prs"].clone();
+    assert_eq!(
+        prs[0],
+        json!({"number": 1, "title": "FOGO-1 x", "body": "the body", "base": "develop",
+                              "head": "fogon/EVAL-1", "draft": true})
+    );
+    assert_eq!(prs[1]["draft"], false);
+
+    r.ok(
+        "gh",
+        &["pr", "edit", "1", "--title", "Renamed", "--body", "b2"],
+    );
+    r.ok("gh", &["pr", "ready", "1"]);
+    let one = json_out(&r.ok(
+        "gh",
+        &[
+            "pr",
+            "view",
+            "1",
+            "--json",
+            "title,isDraft,body,number,url,baseRefName,headRefName,state",
+        ],
+    ));
+    assert_eq!(one["title"], "Renamed");
+    assert_eq!(one["body"], "b2");
+    assert_eq!(one["isDraft"], false);
+    assert_eq!(one["url"], "https://github.invalid/eval/pull/1");
+    let latest = json_out(&r.ok("gh", &["pr", "view", "--json", "number"]));
+    assert_eq!(latest, json!({"number": 2}));
+    assert!(r.ok("gh", &["pr", "view"]).contains("#2\tTwo\tOPEN"));
+    let listed = json_out(&r.ok(
+        "gh",
+        &["pr", "list", "--head", "fogon/EVAL-1", "--json", "number"],
+    ));
+    assert_eq!(listed, json!([{"number": 1}]));
+    assert!(r.ok("gh", &["pr", "list"]).contains("#1\tRenamed"));
+
+    assert_eq!(r.call("gh", &["pr", "create"]).status.code(), Some(1));
+    assert_eq!(r.call("gh", &["pr", "view", "9"]).status.code(), Some(1));
+    assert_eq!(r.call("gh", &["pr", "view", "x"]).status.code(), Some(1));
+    assert_eq!(
+        r.call("gh", &["pr", "view", "--json", "bogus"])
+            .status
+            .code(),
+        Some(97)
+    );
+}
+
+#[test]
+fn unknown_commands_and_flags_exit_97_and_are_logged() {
+    let r = Run::new(None);
+    for (tool, args) in [
+        ("multica", vec!["issue", "delete", "EVAL-1"]),
+        ("multica", vec!["issue", "get", "EVAL-1", "--bogus"]),
+        ("multica", vec!["agent", "list"]),
+        ("multica", vec!["issue", "get", "-x"]),
+        ("gh", vec!["pr", "merge", "1"]),
+        ("gh", vec!["api", "/user"]),
+    ] {
+        assert_eq!(
+            r.call(tool, &args).status.code(),
+            Some(97),
+            "{tool} {args:?}"
+        );
+    }
+    let calls = r.state()["calls"].clone();
+    assert_eq!(calls.as_array().unwrap().len(), 6);
+    assert_eq!(
+        calls[0],
+        json!({"tool": "multica", "args": ["issue", "delete", "EVAL-1"], "exit": 97, "unsupported": true})
+    );
+    assert!(
+        calls
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["unsupported"] == true)
+    );
+}
+
+#[test]
+fn bad_state_or_name_exits_98() {
+    let r = Run::new(None);
+    let run = |tool: &str, state: Option<&Path>| {
+        let mut cmd = Command::new(r.dir.path().join("bin").join(tool));
+        cmd.args(["issue", "get", "EVAL-1"])
+            .env_remove("FOGON_AGENT_CLI_STATE");
+        if let Some(s) = state {
+            cmd.env("FOGON_AGENT_CLI_STATE", s);
+        }
+        cmd.output().expect("spawn").status.code()
+    };
+    assert_eq!(run("other", Some(&r.state_path())), Some(98));
+    assert_eq!(run("multica", None), Some(98));
+    assert_eq!(run("multica", Some(Path::new("relative.json"))), Some(98));
+    assert_eq!(
+        run("multica", Some(&r.dir.path().join("missing.json"))),
+        Some(98)
+    );
+    for bad in [
+        "not json",
+        r#"{"version":2,"workflow":[],"issues":[]}"#,
+        r#"{"version":1,"workflow":[],"issues":[],"extra":1}"#,
+    ] {
+        let path = r.dir.path().join("bad.json");
+        std::fs::write(&path, bad).expect("write");
+        assert_eq!(run("gh", Some(&path)), Some(98), "{bad}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            bad,
+            "an invalid state is never rewritten"
+        );
+    }
+}
+
+#[test]
+fn the_same_calls_on_the_same_state_give_byte_identical_state() {
+    let sequence = |r: &Run| {
+        r.write("b.md", "body");
+        r.ok(
+            "multica",
+            &[
+                "issue",
+                "comment",
+                "add",
+                "EVAL-1",
+                "--content-file",
+                "b.md",
+            ],
+        );
+        r.ok("multica", &["issue", "status", "EVAL-1", "integration"]);
+        r.ok("multica", &["issue", "create", "--title", "C"]);
+        r.ok("gh", &["pr", "create", "--title", "T", "--body", "b"]);
+        let _ = r.call("gh", &["pr", "merge"]);
+        std::fs::read(r.state_path()).expect("state")
+    };
+    assert_eq!(sequence(&Run::new(None)), sequence(&Run::new(None)));
+}
+
+#[test]
+fn no_network_dependencies_or_code() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let o = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--offline",
+        ])
+        .current_dir(manifest)
+        .output()
+        .expect("cargo metadata");
+    let meta = json_out(&text(&o.stdout));
+    let package = meta["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "fogon-agent-cli-emulator")
+        .expect("package");
+    let mut normal: Vec<&str> = package["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["kind"].is_null())
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    normal.sort_unstable();
+    assert_eq!(normal, ["serde", "serde_json", "thiserror"]);
+
+    let needle = format!("std::{}", "net");
+    for entry in std::fs::read_dir(manifest.join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !source.contains(&needle),
+            "{} uses the network",
+            path.display()
+        );
+    }
+}

@@ -1,0 +1,110 @@
+//! Hermetic stand-ins for the agent-facing `multica` and `gh` CLIs (D48, FOGO-59).
+//!
+//! One multi-call binary, chosen by the file name of `argv[0]`. State lives in the JSON file named by
+//! `FOGON_AGENT_CLI_STATE`; every call is logged in it. Exit 97: the call is not in the supported subset (and is
+//! logged as `unsupported`). Exit 98: the state is missing or invalid, or `argv[0]` is neither `multica` nor `gh`.
+//! Exit 1: the call is supported but failed. No network is used.
+
+mod args;
+mod gh;
+mod multica;
+mod state;
+
+use std::io::Write;
+use std::path::Path;
+
+pub use state::{Call, Comment, Issue, Pr, State, StatusChange};
+
+/// Why a call did not succeed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Fail {
+    /// Not in the supported subset: exit 97.
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+    /// Supported, but it failed: exit 1.
+    #[error("{0}")]
+    Failed(String),
+}
+
+pub(crate) fn failed(message: impl Into<String>) -> Fail {
+    Fail::Failed(message.into())
+}
+
+/// One invocation of a stand-in.
+pub struct Invocation<'a> {
+    /// `argv[0]`: its file name picks the tool.
+    pub argv0: &'a str,
+    /// The arguments after the tool name.
+    pub args: &'a [String],
+    /// The value of `FOGON_AGENT_CLI_STATE`, when set.
+    pub state_path: Option<String>,
+    /// The caller's working directory.
+    pub cwd: &'a Path,
+}
+
+/// Runs one invocation, writing the answer to `out` and diagnostics to `err`. Returns the exit code.
+pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let Invocation {
+        argv0, args, cwd, ..
+    } = *inv;
+    let tool = Path::new(argv0)
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    if tool != "multica" && tool != "gh" {
+        let _ = writeln!(
+            err,
+            "fogon-agent-cli-emulator: invoked as {tool:?}; expected multica or gh"
+        );
+        return 98;
+    }
+    let Some(path) = inv
+        .state_path
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        let _ = writeln!(
+            err,
+            "{tool}: FOGON_AGENT_CLI_STATE must be an absolute path"
+        );
+        return 98;
+    };
+    let mut state = match State::load(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "{tool}: {e}");
+            return 98;
+        }
+    };
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = if tool == "multica" {
+        multica::run(&mut state, &words, cwd)
+    } else {
+        gh::run(&mut state, &words)
+    };
+    let (code, unsupported) = match result {
+        Ok(text) => {
+            let _ = out.write_all(text.as_bytes());
+            (0, false)
+        }
+        Err(Fail::Unsupported(m)) => {
+            let _ = writeln!(err, "{tool}: unsupported in this eval: {m}");
+            (97, true)
+        }
+        Err(Fail::Failed(m)) => {
+            let _ = writeln!(err, "{tool}: {m}");
+            (1, false)
+        }
+    };
+    state.calls.push(Call {
+        tool,
+        args: args.to_vec(),
+        exit: code,
+        unsupported,
+    });
+    if let Err(e) = state.save(&path) {
+        let _ = writeln!(err, "{e}");
+        return 98;
+    }
+    code
+}
