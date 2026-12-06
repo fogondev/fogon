@@ -7,6 +7,9 @@
 
 mod dto;
 mod errors;
+mod pack;
+
+pub use pack::EmbeddedBrigadePack;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

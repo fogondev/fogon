@@ -157,6 +157,12 @@ pub enum EntityKind {
     Agent,
     /// A project.
     Project,
+    /// The workflow of a project.
+    Workflow,
+    /// A repository (the workspace registry or a project's resources).
+    Repo,
+    /// A status of the workspace catalog.
+    Status,
 }
 
 impl EntityKind {
@@ -167,6 +173,9 @@ impl EntityKind {
             Self::Runtime => "runtime",
             Self::Agent => "agent",
             Self::Project => "project",
+            Self::Workflow => "workflow",
+            Self::Repo => "repo",
+            Self::Status => "status",
         }
     }
 
@@ -177,6 +186,9 @@ impl EntityKind {
             "runtime" => Some(Self::Runtime),
             "agent" => Some(Self::Agent),
             "project" => Some(Self::Project),
+            "workflow" => Some(Self::Workflow),
+            "repo" => Some(Self::Repo),
+            "status" => Some(Self::Status),
             _ => None,
         }
     }
@@ -272,6 +284,46 @@ pub struct ProjectState {
     pub remote_id: RemoteId,
 }
 
+/// A workflow to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkflow {
+    /// The project it belongs to (one workflow per project).
+    pub project: FogonId,
+    /// ID in the orchestrator.
+    pub remote_id: RemoteId,
+}
+
+/// A stored workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowState {
+    /// Fogón ID.
+    pub id: FogonId,
+    /// The project it belongs to.
+    pub project: FogonId,
+    /// ID in the orchestrator.
+    pub remote_id: RemoteId,
+}
+
+/// A registry repository added by sync, to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRegistryRepo {
+    /// URL, as written in the registry.
+    pub url: String,
+    /// When sync added it.
+    pub added_at: Timestamp,
+}
+
+/// A stored registry repository: only the ones sync added are ever removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryRepoState {
+    /// Fogón ID.
+    pub id: FogonId,
+    /// URL, as written in the registry.
+    pub url: String,
+    /// When sync added it.
+    pub added_at: Timestamp,
+}
+
 /// How a sync run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncOutcome {
@@ -315,6 +367,10 @@ pub enum ChangeAction {
     Updated,
     /// Deleted from the orchestrator.
     Deleted,
+    /// Taken under Fogón's control without touching the orchestrator.
+    Adopted,
+    /// Released from Fogón's control without touching the orchestrator.
+    Forgotten,
 }
 
 impl ChangeAction {
@@ -325,6 +381,8 @@ impl ChangeAction {
             Self::Created => "created",
             Self::Updated => "updated",
             Self::Deleted => "deleted",
+            Self::Adopted => "adopted",
+            Self::Forgotten => "forgotten",
         }
     }
 
@@ -335,6 +393,8 @@ impl ChangeAction {
             "created" => Some(Self::Created),
             "updated" => Some(Self::Updated),
             "deleted" => Some(Self::Deleted),
+            "adopted" => Some(Self::Adopted),
+            "forgotten" => Some(Self::Forgotten),
             _ => None,
         }
     }
@@ -347,8 +407,9 @@ pub struct SyncChange {
     pub action: ChangeAction,
     /// To which kind of entity.
     pub kind: EntityKind,
-    /// Name of the entity.
-    pub name: Name,
+    /// What the change is about: the Fogón name of an agent, project or workflow, the URL of a
+    /// repo, the key of a status. 1–2048 characters without control characters.
+    pub subject: String,
     /// Fogón ID, when the entity had one (a change can describe an entity already removed).
     pub fogon_id: Option<FogonId>,
     /// ID in the orchestrator, when known.
@@ -429,7 +490,14 @@ mod tests {
 
     #[test]
     fn text_ids_round_trip() {
-        for kind in [EntityKind::Runtime, EntityKind::Agent, EntityKind::Project] {
+        for kind in [
+            EntityKind::Runtime,
+            EntityKind::Agent,
+            EntityKind::Project,
+            EntityKind::Workflow,
+            EntityKind::Repo,
+            EntityKind::Status,
+        ] {
             assert_eq!(EntityKind::parse(kind.id()), Some(kind));
             assert_eq!(kind.to_string(), kind.id());
         }
@@ -444,6 +512,8 @@ mod tests {
             ChangeAction::Created,
             ChangeAction::Updated,
             ChangeAction::Deleted,
+            ChangeAction::Adopted,
+            ChangeAction::Forgotten,
         ] {
             assert_eq!(ChangeAction::parse(a.id()), Some(a));
         }

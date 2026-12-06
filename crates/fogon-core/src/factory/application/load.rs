@@ -8,7 +8,7 @@ use crate::factory::domain::{
     OrchestratorDraft, OrchestratorKind, Project, ProjectDraft, Provider, Repo, Role, Runtime,
     RuntimeKind,
 };
-use crate::shared::domain::{InvalidName, Name, Secret, quote};
+use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote};
 
 /// Most characters of an agent's personality.
 const MAX_PERSONALITY: usize = 1000;
@@ -89,6 +89,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
         .collect();
     let projects = v.projects(&draft.projects, &declared);
     let human = v.human(draft.human.and_then(|human| human.language));
+    let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
     match (orchestrator, human) {
         (Some(orchestrator), Some(human)) if v.issues.is_empty() => Ok(Factory {
             orchestrator,
@@ -97,6 +98,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
             agents,
             projects,
             human,
+            memory_repo,
         }),
         _ => Err(v.issues),
     }
@@ -283,6 +285,10 @@ impl Validator<'_> {
                     None
                 }
             };
+            let machine_ok = self.machine_ok(
+                &format!("runtimes[{index}].machine"),
+                raw.machine.as_deref(),
+            );
             let Some(name) = name else { continue };
             if out.iter().any(|runtime| runtime.name == name) {
                 self.issue(
@@ -291,11 +297,69 @@ impl Validator<'_> {
                 );
                 continue;
             }
-            if let Some(kind) = kind {
-                out.push(Runtime { name, kind });
+            if let (Some(kind), true) = (kind, machine_ok) {
+                out.push(Runtime {
+                    name,
+                    kind,
+                    machine: raw.machine.clone(),
+                });
             }
         }
         out
+    }
+
+    /// Whether the machine (when present) is valid; reports why not.
+    fn machine_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
+        let Some(raw) = raw else { return true };
+        if !self.plain(path, raw) {
+            return false;
+        }
+        let valid = (1..=63).contains(&raw.len())
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if !valid {
+            self.issue(
+                path,
+                "must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
+            );
+        }
+        valid
+    }
+
+    /// Whether the display name (when present) is valid; reports why not.
+    fn display_name_ok(&mut self, path: &str, raw: Option<&str>) -> bool {
+        let Some(raw) = raw else { return true };
+        if !self.plain(path, raw) {
+            return false;
+        }
+        let trimmed = raw.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.chars().count() <= 64
+            && !trimmed.chars().any(char::is_control);
+        if !valid {
+            self.issue(
+                path,
+                "must have 1 to 64 characters after trimming, without control characters",
+            );
+        }
+        valid
+    }
+
+    fn repo_url(&mut self, path: &str, raw: &str) -> bool {
+        match check_repo_url(raw) {
+            Ok(()) => true,
+            Err(reason) => {
+                self.issue(path, format!("invalid repository URL: {reason}"));
+                false
+            }
+        }
+    }
+
+    fn memory_repo(&mut self, raw: Option<&str>) -> Option<String> {
+        const PATH: &str = "memory.repo";
+        let raw = raw?;
+        (self.plain(PATH, raw) && self.repo_url(PATH, raw)).then(|| raw.to_owned())
     }
 
     fn level(&mut self, path: &str, raw: Option<&str>) -> Option<Level> {
@@ -351,6 +415,8 @@ impl Validator<'_> {
     ) -> Option<Agent> {
         let at = |field: &str| format!("agents[{index}].{field}");
         let name = self.name(&at("name"), &raw.name);
+        let display_name_ok =
+            self.display_name_ok(&at("display_name"), raw.display_name.as_deref());
         let role = self.role(&at("role"), &raw.role);
         let provider = self.agent_provider(&at("provider"), &raw.provider, providers);
         let runtime = self.agent_runtime(&at("runtime"), &raw.runtime, runtimes);
@@ -360,6 +426,11 @@ impl Validator<'_> {
         let strictness = self.level(&at("strictness"), raw.strictness.as_deref());
         Some(Agent {
             name: name?,
+            display_name: display_name_ok.then(|| {
+                raw.display_name
+                    .as_deref()
+                    .map(|text| text.trim().to_owned())
+            })?,
             role: role?,
             provider: provider?,
             runtime: runtime?,
@@ -488,6 +559,8 @@ impl Validator<'_> {
             }
             if raw.url.trim().is_empty() {
                 self.issue(&url_path, "must not be empty");
+            } else if !self.repo_url(&url_path, &raw.url) {
+                // reported
             } else if repos.iter().any(|repo| repo.url == raw.url) {
                 self.issue(&url_path, format!("duplicate repo url {}", quote(&raw.url)));
             } else {

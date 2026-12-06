@@ -78,6 +78,7 @@ fn valid() -> FactoryDraft {
         runtimes: vec![RuntimeDraft {
             name: "local".into(),
             kind: Some("host".into()),
+            machine: None,
         }],
         agents: vec![agent("architect", "architect"), agent("dev", "developer")],
         projects: vec![ProjectDraft {
@@ -97,6 +98,7 @@ fn valid() -> FactoryDraft {
         human: Some(HumanDraft {
             language: Some("es-AR".into()),
         }),
+        memory_repo: None,
     }
 }
 
@@ -567,6 +569,95 @@ fn the_token_never_appears_in_any_debug_or_display() {
     );
     assert!(!text.contains(TOKEN), "{text}");
     assert!(text.contains("Secret(***)"));
+}
+
+#[test]
+fn the_sync_keys_load_and_are_checked() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.memory_repo = Some("https://github.com/fogondev/brigade-memory".into());
+    draft.runtimes[0].machine = Some("fogon-mac-mini.local_1".into());
+    draft.agents[0].display_name = Some("  Chief of Staff  ".into());
+    let factory = load(draft, &env).unwrap();
+    assert_eq!(
+        factory.memory_repo(),
+        Some("https://github.com/fogondev/brigade-memory")
+    );
+    assert_eq!(
+        factory.runtimes()[0].machine.as_deref(),
+        Some("fogon-mac-mini.local_1")
+    );
+    assert_eq!(
+        factory.agents()[0].display_name.as_deref(),
+        Some("Chief of Staff")
+    );
+
+    let cases: Vec<(Mutation, &str)> = vec![
+        (
+            Box::new(|d| d.memory_repo = Some("http://github.com/a/b".into())),
+            "memory.repo: invalid repository URL: only https:// URLs are allowed",
+        ),
+        (
+            Box::new(|d| d.runtimes[0].machine = Some(String::new())),
+            "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
+        ),
+        (
+            Box::new(|d| d.runtimes[0].machine = Some("a".repeat(64))),
+            "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
+        ),
+        (
+            Box::new(|d| d.runtimes[0].machine = Some("bad host".into())),
+            "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
+        ),
+        (
+            Box::new(|d| d.agents[0].display_name = Some("   ".into())),
+            "agents[0].display_name: must have 1 to 64 characters after trimming, without control characters",
+        ),
+        (
+            Box::new(|d| d.agents[0].display_name = Some("a".repeat(65))),
+            "agents[0].display_name: must have 1 to 64 characters after trimming, without control characters",
+        ),
+        (
+            Box::new(|d| d.agents[0].display_name = Some("a\u{1b}b".into())),
+            "agents[0].display_name: must have 1 to 64 characters after trimming, without control characters",
+        ),
+        (
+            Box::new(|d| d.agents[0].display_name = Some("${MULTICA_URL}".into())),
+            "agents[0].display_name: environment variable references are only allowed in orchestrator.url, orchestrator.token and orchestrator.workspace",
+        ),
+    ];
+    for (mutate, expected) in cases {
+        let mut draft = valid();
+        mutate(&mut draft);
+        assert_eq!(only_issue(draft, &env), expected);
+    }
+}
+
+#[test]
+fn repo_urls_follow_the_strict_rules() {
+    let env = FakeEnv::standard();
+    for bad in [
+        "http://github.com/a/b",
+        "ssh://git@github.com/a/b",
+        "file:///etc/passwd",
+        "ext::sh -c id",
+        "https://user:secret@github.com/a/b",
+        "-https://github.com/a/b",
+        "https://github.com/a b",
+        "https://github.com/a?x=1",
+    ] {
+        for memory in [false, true] {
+            let mut draft = valid();
+            if memory {
+                draft.memory_repo = Some(bad.into());
+            } else {
+                draft.projects[0].repos[1].url = bad.into();
+            }
+            let issue = only_issue(draft, &env);
+            assert!(issue.contains("invalid repository URL"), "{bad}: {issue}");
+            assert!(!issue.contains("secret"), "{issue}");
+        }
+    }
 }
 
 #[test]

@@ -11,6 +11,7 @@ pub struct Factory {
     pub(crate) agents: Vec<Agent>,
     pub(crate) projects: Vec<Project>,
     pub(crate) human: Human,
+    pub(crate) memory_repo: Option<String>,
 }
 
 impl Factory {
@@ -48,6 +49,12 @@ impl Factory {
     #[must_use]
     pub fn human(&self) -> &Human {
         &self.human
+    }
+
+    /// URL of the memory repository, when configured.
+    #[must_use]
+    pub fn memory_repo(&self) -> Option<&str> {
+        self.memory_repo.as_deref()
     }
 }
 
@@ -160,6 +167,8 @@ pub struct Runtime {
     pub name: Name,
     /// Kind of runtime.
     pub kind: RuntimeKind,
+    /// Host name the orchestrator daemon of that machine registers with.
+    pub machine: Option<String>,
 }
 
 /// A role of the default pack.
@@ -227,6 +236,16 @@ impl Level {
             _ => None,
         }
     }
+
+    /// The word used in `factory.yaml`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
 }
 
 /// An agent of the brigade.
@@ -234,6 +253,8 @@ impl Level {
 pub struct Agent {
     /// Unique name.
     pub name: Name,
+    /// Name of the agent in the orchestrator; the agent name when absent.
+    pub display_name: Option<String>,
     /// Role.
     pub role: Role,
     /// Provider that runs it.
@@ -294,6 +315,31 @@ impl LanguageTag {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// How the tag is written in agent instructions: the English name of the language
+    /// (`Spanish`), followed by the tag in parentheses when it has more than the language
+    /// (`Spanish (es-AR)`); an unknown language is the tag itself.
+    #[must_use]
+    pub fn english_name(&self) -> String {
+        let (language, rest) = match self.0.split_once('-') {
+            Some((language, _)) => (language, true),
+            None => (self.0.as_str(), false),
+        };
+        let name = match language {
+            "en" => "English",
+            "es" => "Spanish",
+            "pt" => "Portuguese",
+            "fr" => "French",
+            "de" => "German",
+            "it" => "Italian",
+            _ => return self.0.clone(),
+        };
+        if rest {
+            format!("{name} ({})", self.0)
+        } else {
+            name.to_owned()
+        }
+    }
 }
 
 impl fmt::Display for LanguageTag {
@@ -339,6 +385,21 @@ mod tests {
             assert!(LanguageTag::parse(bad).is_none(), "{bad}");
         }
         assert_eq!(LanguageTag::default().to_string(), "en");
+    }
+
+    #[test]
+    fn language_names_are_english() {
+        let name =
+            |tag: &str| LanguageTag::parse(tag).map_or_else(String::new, |tag| tag.english_name());
+        assert_eq!(name("es"), "Spanish");
+        assert_eq!(name("es-AR"), "Spanish (es-AR)");
+        assert_eq!(name("en"), "English");
+        assert_eq!(name("pt-br"), "Portuguese (pt-br)");
+        assert_eq!(name("fr"), "French");
+        assert_eq!(name("de"), "German");
+        assert_eq!(name("it"), "Italian");
+        assert_eq!(name("ja"), "ja");
+        assert_eq!(name("zh-Hant-TW"), "zh-Hant-TW");
     }
 
     #[test]

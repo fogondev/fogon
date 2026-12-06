@@ -18,6 +18,13 @@ pub(crate) struct FileDto {
     #[serde(default)]
     projects: Vec<ProjectDto>,
     human: Option<HumanDto>,
+    memory: Option<MemoryDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryDto {
+    repo: String,
 }
 
 #[derive(Deserialize)]
@@ -36,12 +43,14 @@ struct RuntimeDto {
     name: String,
     #[serde(rename = "type")]
     kind: Option<String>,
+    machine: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentDto {
     name: String,
+    display_name: Option<String>,
     role: String,
     provider: String,
     runtime: String,
@@ -89,6 +98,7 @@ impl FileDto {
                 .map(|runtime| RuntimeDraft {
                     name: runtime.name,
                     kind: runtime.kind,
+                    machine: runtime.machine,
                 })
                 .collect(),
             agents: self
@@ -96,6 +106,7 @@ impl FileDto {
                 .into_iter()
                 .map(|agent| AgentDraft {
                     name: agent.name,
+                    display_name: agent.display_name,
                     role: agent.role,
                     provider: agent.provider,
                     runtime: agent.runtime,
@@ -124,6 +135,7 @@ impl FileDto {
             human: self.human.map(|human| HumanDraft {
                 language: human.language,
             }),
+            memory_repo: self.memory.map(|memory| memory.repo),
         }
     }
 }

@@ -10,13 +10,15 @@
 //! - Response bodies are capped at 1 MiB while they are read and never copied into errors.
 
 mod config;
+mod sync;
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::factory::application::{Orchestrator, OrchestratorError};
+use fogon_core::factory::application::{AgentSpec, Orchestrator, OrchestratorError};
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use reqwest::{Client, Response, StatusCode, redirect};
 use serde::Deserialize;
@@ -24,6 +26,8 @@ use serde::Deserialize;
 pub use config::{ConfigError, UrlProblem};
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Cap for list responses (agents carry their full instructions).
+const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_VERSION_LEN: usize = 64;
 const WORKSPACE_HEADER: HeaderName = HeaderName::from_static("x-workspace-slug");
 
@@ -53,6 +57,8 @@ pub struct MulticaOrchestrator {
     workspace: String,
     workspace_header: HeaderValue,
     timeouts: Timeouts,
+    /// Agents as the latest snapshot saw them, so `update_agent` sends only what differs.
+    agents: Mutex<HashMap<String, AgentSpec>>,
 }
 
 impl fmt::Debug for MulticaOrchestrator {
@@ -157,6 +163,7 @@ impl MulticaOrchestrator {
             workspace,
             workspace_header,
             timeouts,
+            agents: Mutex::new(HashMap::new()),
         })
     }
 
@@ -179,26 +186,33 @@ impl MulticaOrchestrator {
                 status.as_u16()
             )));
         }
-        self.read_capped(response, path).await
+        self.read_capped(response, &format!("GET {path}"), MAX_BODY_BYTES)
+            .await
     }
 
-    /// Reads the body chunk by chunk and stops as soon as it passes 1 MiB.
-    async fn read_capped(&self, mut response: Response, path: &str) -> Result<Vec<u8>, Failure> {
+    /// Reads the body chunk by chunk and stops as soon as it passes `cap` bytes.
+    async fn read_capped(
+        &self,
+        mut response: Response,
+        call: &str,
+        cap: usize,
+    ) -> Result<Vec<u8>, Failure> {
         let status = response.status().as_u16();
+        let mib = cap / (1024 * 1024);
         let too_large = || {
             unexpected(format!(
-                "GET {path} returned HTTP {status} with a body over 1 MiB"
+                "{call} returned HTTP {status} with a body over {mib} MiB"
             ))
         };
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+            .is_some_and(|length| length > cap as u64)
         {
             return Err(too_large());
         }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|e| self.unreachable(&e))? {
-            if body.len() + chunk.len() > MAX_BODY_BYTES {
+            if body.len() + chunk.len() > cap {
                 return Err(too_large());
             }
             body.extend_from_slice(&chunk);

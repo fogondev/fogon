@@ -17,6 +17,8 @@ pub struct FactoryDraft {
     pub projects: Vec<ProjectDraft>,
     /// The `human` section, when present.
     pub human: Option<HumanDraft>,
+    /// `memory.repo`, when the `memory` section is present.
+    pub memory_repo: Option<String>,
 }
 
 /// The `orchestrator` section, unvalidated.
@@ -39,6 +41,8 @@ pub struct RuntimeDraft {
     pub name: String,
     /// Runtime type; `host` when omitted.
     pub kind: Option<String>,
+    /// Host name of the machine.
+    pub machine: Option<String>,
 }
 
 /// One entry of `agents`, unvalidated.
@@ -46,6 +50,8 @@ pub struct RuntimeDraft {
 pub struct AgentDraft {
     /// Agent name.
     pub name: String,
+    /// Name in the orchestrator.
+    pub display_name: Option<String>,
     /// Role id.
     pub role: String,
     /// Provider id.
