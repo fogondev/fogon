@@ -12,6 +12,7 @@ pub struct Factory {
     pub(crate) projects: Vec<Project>,
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
+    pub(crate) attribution: bool,
 }
 
 impl Factory {
@@ -55,6 +56,13 @@ impl Factory {
     #[must_use]
     pub fn memory_repo(&self) -> Option<&str> {
         self.memory_repo.as_deref()
+    }
+
+    /// Whether the agents carry Fogón's attribution in commits and pull requests (D49): on
+    /// unless the file says `attribution: false`.
+    #[must_use]
+    pub fn attribution(&self) -> bool {
+        self.attribution
     }
 }
 

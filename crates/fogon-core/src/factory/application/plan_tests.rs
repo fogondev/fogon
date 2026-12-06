@@ -92,6 +92,7 @@ pub(super) fn draft() -> FactoryDraft {
             language: Some("es".into()),
         }),
         memory_repo: Some(MEMORY.into()),
+        attribution: None,
     }
 }
 

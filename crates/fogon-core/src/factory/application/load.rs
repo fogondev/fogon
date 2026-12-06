@@ -99,6 +99,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
             projects,
             human,
             memory_repo,
+            attribution: draft.attribution.unwrap_or(true),
         }),
         _ => Err(v.issues),
     }

@@ -44,7 +44,23 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
 struct Settings {
     permissions: Permissions,
     hooks: Hooks,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attribution: Option<Attribution>,
 }
+
+/// Claude Code's `attribution` setting (it replaces the deprecated `includeCoAuthoredBy`).
+/// The texts are fixed here: `factory.yaml` can only turn them on or off (D49).
+#[derive(Serialize)]
+struct Attribution {
+    commit: &'static str,
+    pr: &'static str,
+}
+
+const FOGON_ATTRIBUTION: Attribution = Attribution {
+    // These texts replace Claude Code's own default, so Claude's credit is repeated here.
+    commit: "Co-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    pr: "Built with [Fogón](https://fogon.dev) · 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+};
 
 #[derive(Serialize)]
 struct Permissions {
@@ -76,7 +92,12 @@ pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
 }
 
 /// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules and the guard hook.
-pub(super) fn settings_json(policy: &RolePolicy, guard: &str, dir: &str) -> String {
+pub(super) fn settings_json(
+    policy: &RolePolicy,
+    guard: &str,
+    dir: &str,
+    attribution: bool,
+) -> String {
     let mut deny: Vec<String> = ALWAYS_DENIED
         .iter()
         .map(|rule| (*rule).to_owned())
@@ -104,6 +125,7 @@ pub(super) fn settings_json(policy: &RolePolicy, guard: &str, dir: &str) -> Stri
                 }],
             }],
         },
+        attribution: attribution.then_some(FOGON_ATTRIBUTION),
     })
 }
 
@@ -117,6 +139,9 @@ pub(super) struct Manifest {
     pub(super) dir: String,
     pub(super) stack_commands: Vec<String>,
     pub(super) allow_group_writable_guard: bool,
+    /// Absent in manifests written before attribution existed: those installs had none.
+    #[serde(default)]
+    pub(super) attribution: bool,
     pub(super) roles: Vec<String>,
 }
 

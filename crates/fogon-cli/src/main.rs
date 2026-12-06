@@ -173,7 +173,7 @@ fn main() -> ExitCode {
                         guard,
                         allow_group_writable_guard,
                     };
-                    permissions::install(&mut out, &mut err, args, home.as_deref())
+                    permissions::install(&mut out, &mut err, args, &cli.config, home.as_deref())
                 }
                 PermissionsCommand::Check { dir } => {
                     permissions::check(&mut out, &mut err, dir, home.as_deref())

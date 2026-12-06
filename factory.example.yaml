@@ -33,6 +33,13 @@ runtimes:
 # memory:
 #   repo: https://github.com/example/brigade-memory
 
+# Fogón attribution (on by default): the commits of the agents end with a `Co-authored-by:
+# fogondev-agent` trailer and a Claude trailer, and their pull requests with a "Built with Fogón"
+# and "Generated with Claude Code" footer. Set to false to write no attribution at all: Claude
+# Code then uses its own default. The texts are fixed by Fogón; this key can only turn them on or
+# off. It is read by `fogon permissions install`, so reinstall after changing it.
+# attribution: false
+
 # The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso.
 # `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
 # Optional per agent: personality (free text, up to 1000 characters) and the low/medium/high

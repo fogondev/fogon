@@ -91,6 +91,71 @@ fn install_then_check_with_the_default_directory() {
     assert_eq!(check.stdout, "");
 }
 
+/// Installs with a factory file holding `extra` and returns the generated developer settings.
+fn settings_with_factory(extra: &str) -> Option<String> {
+    let (_tmp, home, guard) = setup()?;
+    let config = home.join("factory.yaml");
+    fs::write(
+        &config,
+        format!(
+            "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: ws\n{extra}"
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["--config", config.to_str().unwrap()])
+        .args(["permissions", "install", "--guard", &guard])
+        .env("HOME", &home)
+        .env("MULTICA_API_TOKEN", "t")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    Some(fs::read_to_string(home.join(".fogon/roles/developer/claude/settings.json")).unwrap())
+}
+
+#[test]
+fn attribution_is_on_by_default_and_a_factory_key_turns_it_off() {
+    if let Some(settings) = settings_with_factory("") {
+        assert!(
+            settings.contains("Co-authored-by: fogondev-agent <"),
+            "{settings}"
+        );
+        assert!(settings.contains("Built with [Fogón](https://fogon.dev)"));
+        assert!(settings.contains("Co-Authored-By: Claude <noreply@anthropic.com>"));
+        assert!(settings.contains("Generated with [Claude Code](https://claude.com/claude-code)"));
+    }
+    if let Some(settings) = settings_with_factory("attribution: true\n") {
+        assert!(settings.contains("fogondev-agent"));
+    }
+    if let Some(settings) = settings_with_factory("attribution: false\n") {
+        assert!(!settings.contains("attribution"), "{settings}");
+        assert!(!settings.contains("fogondev-agent"));
+    }
+}
+
+#[test]
+fn install_without_a_factory_file_keeps_attribution_on() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let missing = home.join("none.yaml");
+    let run = fogon(
+        &[
+            "--config",
+            missing.to_str().unwrap(),
+            "permissions",
+            "install",
+            "--guard",
+            &guard,
+        ],
+        Some(&home),
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let settings =
+        fs::read_to_string(home.join(".fogon/roles/developer/claude/settings.json")).unwrap();
+    assert!(settings.contains("Built with [Fogón](https://fogon.dev)"));
+}
+
 #[test]
 fn install_refuses_a_bad_stack_command_before_writing() {
     let Some((_tmp, home, guard)) = setup() else {

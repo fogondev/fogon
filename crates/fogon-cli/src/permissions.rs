@@ -31,13 +31,27 @@ fn target_dir(dir: Option<PathBuf>, home: Option<&str>) -> Result<PathBuf, Strin
     }
 }
 
-/// Installs; returns the exit code.
+/// The `attribution` key of the factory file (D49): on when there is no file, or no key. A file
+/// that exists but does not load is an error, so a typo never turns attribution on silently.
+fn attribution_setting(err: &mut dyn Write, config: &Path) -> Option<bool> {
+    if !config.exists() {
+        return Some(true);
+    }
+    crate::config::load(err, config, &crate::ProcessEnvironment)
+        .map(|factory| factory.attribution())
+}
+
+/// Installs; returns the exit code. `config` is the factory file, read for `attribution`.
 pub(crate) fn install(
     out: &mut dyn Write,
     err: &mut dyn Write,
     args: InstallArgs,
+    config: &Path,
     home: Option<&str>,
 ) -> ExitCode {
+    let Some(attribution) = attribution_setting(err, config) else {
+        return ExitCode::FAILURE;
+    };
     let options = (|| {
         let stack = StackCommands::parse(args.stack_commands.as_deref().unwrap_or(""))
             .map_err(|error| error.to_string())?;
@@ -52,6 +66,7 @@ pub(crate) fn install(
             guard,
             stack_commands: stack,
             allow_group_writable_guard: args.allow_group_writable_guard,
+            attribution,
         })
     })();
     let options = match options {
