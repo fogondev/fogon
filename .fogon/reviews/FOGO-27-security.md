@@ -89,6 +89,54 @@ small doc commit.
 - **N3. Size over the guideline** (about 950 production lines against about 800). This is not a security problem.
   The modules are split by concern and easy to review.
 
-## Verdict
+### Round 1 verdict
 
 Rejected: two blocking findings (F1, F2), both small and stricter than today.
+
+## Round 2: approved
+
+Head `24981b2` (fix in `675ad42`; `24981b2` adds only the integration report).
+
+### Scanners
+
+| Scanner | Local run | CI on PR #11, head `24981b2` |
+| --- | --- | --- |
+| `semgrep scan --config p/default` | Not run: not installed on the agent host (N1) | pass |
+| `gitleaks detect` | Not run: not installed on the agent host (N1) | pass |
+| `trivy fs .` | Not run: not installed on the agent host (N1) | pass |
+
+No high or critical results. At review time, the CI jobs lint, test, coverage and architecture were still pending on
+`24981b2`. DevOps reported `make check` green and all 8 checks passing on `675ad42`, and `24981b2` changes only a
+Markdown file.
+
+### Round 1 findings
+
+- **F1: closed.** In `check_bash`, any `MULTICA_CLI_PATH` left after the two substitutions blocks with `changing
+  MULTICA_CLI_PATH`. I looked for other ways to set or reach the variable: `printf -v`, `read`, `for`, `typeset`,
+  `export`, `declare`, `${(P)x}` and `eval`. Each one either contains the name (and is blocked) or is already blocked or
+  not on any allowlist. Tests cover the three forms for every role, and the parity case stays allowed.
+- **F2: closed as specified.** The forbidden patterns also run on each segment's dequoted words, with the same
+  reasons. A segment that cannot be parsed is skipped here but blocked later as `unparsable command`. A
+  backslash-newline continuation splits into a segment with a trailing backslash, which is also unparsable. Tests:
+  `tests/guard_quoting.rs`.
+- **N2: closed.** `-okdir` is in the `find` pattern.
+
+### New non-blocking findings
+
+- **N4. Other shell word rewrites still hide a forbidden word.**
+  - ANSI-C quoting `gh $'auth' token`: the tokenizer keeps the `$`.
+  - Brace expansion `gh {auth,} token`.
+  - A glob that matches a file the agent created first: `gh au?h token` after writing a file named `auth`.
+  - zsh `${:-auth}`.
+
+  The impact is the same as a gap the spec already lists ("cannot follow shell variables": `A=auth; gh $A token`).
+  Under the round-3 escalation decision of FOGO-26, the guard is best effort against shell word rewriting, and option
+  2 is the follow-up. So these do not block. Cheap stricter blocks are possible for the follow-up: `$'`, `$"`, and an
+  unquoted `{…,…}` in a word. **Recommendation:** the follow-up issue should be scheduled soon, not left open-ended.
+  Its whole class allows credential reads (`gh auth token`, `cat ~/.multi*/config.json`), and the "never read or
+  print credentials" rule rests on it.
+- **N1** (scanners missing on the agent host) stays open for the human or DevOps.
+
+### Round 2 verdict
+
+Approved: zero blocking findings, and no scanner high or critical result.
