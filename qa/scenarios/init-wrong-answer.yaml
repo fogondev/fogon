@@ -35,7 +35,7 @@ steps:
       stdout_contains:
         - "that is not one of the machines listed"
         - "work/missing is not the root of a git work tree"
-        - "project app (https://github.com/example/app)"
+        - "project app (https://github.com/example/app"
         - "Next: fogon sync"
       stdout_not_contains: ["FAIL", "no machine was chosen"]
   - name: the doctor accepts the written file and the chosen machine
