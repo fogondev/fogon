@@ -158,7 +158,6 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
         &[],
     );
     assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
-    println!("{}", run.stdout); // shown with --nocapture: the demo of the pull request
     let steps = [
         "2. Orchestrator and token",
         "Token stored in the test keychain.",
