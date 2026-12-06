@@ -12,6 +12,7 @@ mod init_project;
 mod login;
 mod memory;
 mod permissions;
+mod qa;
 mod stats;
 mod store;
 mod sync;
@@ -81,6 +82,9 @@ enum Command {
     /// tokens.
     #[command(subcommand)]
     Eval(eval::EvalCommand),
+    /// The QA runner (D53): scenarios run against binaries built from the reviewed commit.
+    #[command(subcommand)]
+    Qa(qa::QaCommand),
     /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
     /// doctor.
     ///
@@ -346,6 +350,7 @@ fn main() -> ExitCode {
             return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, command),
+        Some(Command::Qa(command)) => return qa::run(&mut err, command),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
             let paths = (cli.config, cli.state);

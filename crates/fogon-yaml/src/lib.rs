@@ -9,10 +9,12 @@ mod dto;
 mod errors;
 mod evals;
 mod pack;
+mod qa;
 mod render;
 
 pub use evals::YamlCaseParser;
 pub use pack::EmbeddedBrigadePack;
+pub use qa::YamlScenarioParser;
 pub use render::render_factory;
 
 use std::io::Read;

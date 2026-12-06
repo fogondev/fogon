@@ -26,7 +26,7 @@ pub(crate) fn map(location: &str, error: &Error) -> FactorySourceError {
     }
 }
 
-fn describe(error: &Error) -> String {
+pub(crate) fn describe(error: &Error) -> String {
     match error {
         Error::SerdeUnknownField { field, .. } => format!("unknown field {}", quote(field)),
         Error::SerdeMissingField { field, .. } => {
