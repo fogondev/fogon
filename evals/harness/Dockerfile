@@ -40,4 +40,6 @@ RUN chmod 755 /opt/fogon/bin/fogon /opt/fogon/stand-ins/fogon-agent-cli-emulator
 ENV PATH=/opt/fogon/stand-ins:/opt/fogon/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin \
     DISABLE_AUTOUPDATER=1 \
     CARGO_NET_OFFLINE=true
+# Never root by default; `fogon eval` runs it with `--user <host uid>:<host gid>` anyway.
+USER 65534:65534
 ENTRYPOINT ["/opt/fogon/bin/fogon", "eval", "container-turn"]

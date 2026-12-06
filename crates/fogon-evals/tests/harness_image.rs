@@ -47,6 +47,23 @@ fn every_from_is_pinned_by_digest_and_there_are_two_stages() {
 }
 
 #[test]
+fn the_image_ends_as_a_numeric_non_root_user() {
+    let all = instructions(&harness("Dockerfile"));
+    let user = all
+        .iter()
+        .rev()
+        .find_map(|i| i.strip_prefix("USER "))
+        .expect("a USER instruction");
+    let (uid, gid) = user.split_once(':').expect("uid:gid");
+    assert!(uid.parse::<u32>().is_ok_and(|n| n != 0), "{user}");
+    assert!(gid.parse::<u32>().is_ok_and(|n| n != 0), "{user}");
+    // It comes after every install, so the installs run as root and the binaries stay root-owned.
+    let last_run = all.iter().rposition(|i| i.starts_with("RUN ")).unwrap();
+    let at = all.iter().rposition(|i| i.starts_with("USER ")).unwrap();
+    assert!(at > last_run);
+}
+
+#[test]
 fn claude_code_is_pinned_by_version_and_verified_by_sha256() {
     let dockerfile = harness("Dockerfile");
     let all = instructions(&dockerfile);
