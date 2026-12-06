@@ -118,3 +118,60 @@ Result: **rejected**. One blocking finding, five non-blocking.
 | Quoted, chained, piped, `env`, `xargs` bypasses | yes, except F1 |
 | Real check of the installed guard | yes (criterion 11) |
 | ADR 0010 amended with the human's decision and why | yes |
+
+---
+
+# Round 2 (spec commit `aea574d`)
+
+Result: **approved**. No blocking findings.
+
+## How round 1 was handled
+
+- **F1, fixed.** G2 refuses `gh config` except `get|list`. G3 refuses `gh browse` and `--web`/`-w`, including `-w`
+  inside a short-option group. Both have tests in criterion 5b. The sweep I asked for goes beyond F1 and closes more
+  vectors:
+  - `gh repo clone|fork -- <git options>` (G4);
+  - git options and subcommands that take a command (T1, T2);
+  - `git credential fill` (T3);
+  - crafted bare repositories (T4 + E1 + W1), with a real git test that checks a marker command never runs (5c).
+  - `rg --pre` and `sort --compress-program` (H1).
+- **F2, fixed** (S1). **F3, fixed** (criterion 4). **F6, fixed** (criterion 11 must be in the PR before
+  security_review approves).
+- **F4 and F5, accepted as follow-ups.** They are recorded in Non-goals and Security for the Chief of Staff.
+
+## What I checked in the new design
+
+- **E1 cannot be undone by the agent.**
+  - `unset` is neither a safe helper nor a role command, so it is refused.
+  - `GIT_CONFIG_*`, `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_GLOBAL` assignments are outside `ASSIGNABLE`.
+  - `env`, `export`, `git -c`, `--config-env` and `git config <write>` are refused.
+  - Command-line scope outranks the repository's own config.
+  - `safe.bareRepository` needs git 2.38 or later; the agents' machine has 2.50.1.
+- **Crafted non-bare repositories.**
+  - A `.git` directory or a `gitdir:` file needs a write to a path with a `.git` component, which W1 refuses
+    (case-folded).
+  - `--git-dir`, `--work-tree` and a global `--bare` are refused (T4).
+  - `git init --template` is refused (T1).
+  - `.gitmodules` `update = !cmd` is ignored by git outside config, and filter or diff drivers need config.
+- **The other safe helpers** (`jq`, `grep`, `diff`, `file`, `tail`, `stat`, `test`, `mkdir`, ...) have no option that
+  runs a command from an argument.
+- **The CISO scanners.** `semgrep` rules do not execute. `gitleaks --log-opts` only reaches `git log` options that run
+  commands through config, and E1 and W1 control that config.
+- **The real check.** E1 only holds if the role's `settings.json` `env` reaches the session. Criterion 11 checks this
+  for real (`git config --get safe.bareRepository` prints `explicit` in a role session), so the check is the real
+  install, not a mock.
+
+## Non-blocking notes
+
+- **N1:** G3's short-cluster rule (`-…w…`) and T1's `--template` also refuse harmless forms, such as
+  `git commit --template`. This is acceptable fail-closed behavior. Keep the reasons explicit so an agent knows to use
+  the long form or another route.
+- **N2:** `gh pr create -e/--editor` and `gh issue create -e` open an editor taken from env or defaults. The agent
+  cannot set either, and there is no TTY, so this is not a vector. Mentioned for the sweep table's completeness.
+- **N3 (carried):** the follow-ups the Chief of Staff should file are:
+  - a narrower Multica token (residual risk: `make`/`docker`/stack commands);
+  - F4: workflow moves and rejection counters;
+  - F5: pinning `repo checkout`;
+  - write-through-argument options (`git log --output`, `gitleaks --report-path`).
+- **N4:** at security_review I will check that the implementation matches the sweep table rule by rule, and that the
+  criterion 11 refusals and the `gh config list` pre-check are in the PR.
