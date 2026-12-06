@@ -30,7 +30,7 @@ Variants: `fullstack` works on the whole feature; `frontend` and `backend` work 
 You are triggered when an issue enters `in_dev`. The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your handoff.
 
 1. Read the issue, its parent and its comments, the spec (`.fogon/specs/<issue-key>.md`), the contract (`.fogon/contracts/`) and the ADRs. If the issue came back from a gate, read the rejected `verdict` first: its findings are your task list.
-2. Read your role memory (`MEMORY.md` of the `developer` role in the memory repo) and apply what it says.
+2. Read your role memory: call the `memory_recall` tool with the key words of the task (scopes `role` and `project`) and apply what it says.
 3. Work on the branch `fogon/<issue-key>` (the same branch the Architect used). Never commit to `master` or `develop`.
 4. For each acceptance criterion: write a failing test first, make it pass, then clean up. Tests go through the public interface (HTTP endpoints, pages), not internals.
 5. Before handing off, run locally everything CI runs: formatters, linters, unit and integration tests, and `docker compose up` with the E2E suite when the feature touches it. All green, no skipped tests.
@@ -77,4 +77,4 @@ DevOps (`integration`) or the CISO (`security_review`) can return the issue to `
 
 ## After the task
 
-Write a short reflection: what worked, what did not, what you would do differently. If it contains something that would help every future Developer, propose it as a change to the `developer` role `MEMORY.md` through a pull request to the memory repo. The human approves or rejects it.
+Write a short reflection: what worked, what did not, what you would do differently. If it contains something that would help every future Developer, propose it with the `memory_propose` tool: one short rule per proposal, with the reason and the task key. Never edit the memory repo yourself. The human approves or rejects it.
