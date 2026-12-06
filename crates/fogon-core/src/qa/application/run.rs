@@ -4,12 +4,14 @@ use std::time::Duration;
 
 use super::check::{RunRequest, check_request};
 use super::exec_ports::{
-    Builder, BuiltBinaries, Emulator, EvidenceStore, ProcessRunner, Sandbox, StepSpec, Workspace,
+    Builder, BuiltBinaries, Emulator, EvidenceStore, InputLine, ProcessRunner, Sandbox, StepSpec,
+    Workspace,
 };
 use super::ports::{QaFilesystem, ScenarioParser};
 use crate::qa::domain::{
-    ExitKind, Normalizer, PlaceholderValues, Refusal, Scenario, ScenarioSummary, Step, StepOutcome,
-    StepRecord, StepStatus, ValidatedScenario, classify, evidence_text, render, slug,
+    ExitKind, Input, Normalizer, PlaceholderValues, Refusal, Scenario, ScenarioSummary, Step,
+    StepOutcome, StepRecord, StepStatus, ValidatedScenario, classify, evidence_text, render, slug,
+    unified_diff,
 };
 use crate::shared::domain::quote;
 
@@ -17,6 +19,10 @@ use crate::shared::domain::quote;
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// Timeout of a step that sets none, in seconds.
 const DEFAULT_TIMEOUT_S: u32 = 30;
+/// Where the provider emulator's script goes, in the step's private `bin/`.
+const PROVIDER_SCRIPT: &str = "bin/fogon-provider-emulator.json";
+/// The terminal type of a step under a pseudo-terminal.
+const TERM: &str = "xterm-256color";
 /// The Multica emulator, a binary of the build.
 const MULTICA_EMULATOR: &str = "fogon-multica-emulator";
 
@@ -93,29 +99,10 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
         Ok(ready) => ready,
         Err(refusal) => return RunOutcome::refused(&refusal),
     };
-    let mut builds = Vec::new();
-    for checkout in &checkouts {
-        match deps.builder.build(&checkout.path) {
-            Ok(built) => builds.push(built),
-            Err(failure) => {
-                let file = if checkout.label == "head" {
-                    "build.log"
-                } else {
-                    "build-base.log"
-                };
-                let _ = deps.store.write(&out, file, &failure.0);
-                return RunOutcome {
-                    code: 3,
-                    stdout: Vec::new(),
-                    stderr: Some(format!(
-                        "qa: the build of the {} failed; see {}",
-                        checkout.label,
-                        out.join(file).display()
-                    )),
-                };
-            }
-        }
-    }
+    let builds = match build_all(&checkouts, &out, deps) {
+        Ok(builds) => builds,
+        Err(failed) => return failed,
+    };
     for built in &builds {
         for scenario in &scenarios {
             if let Err(refusal) = check_programs(scenario.scenario(), built) {
@@ -131,6 +118,8 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
     let mut keep_out: Vec<PathBuf> = checkouts.iter().map(|c| c.path.clone()).collect();
     keep_out.push(out.clone());
     for scenario in &scenarios {
+        // The step files of each checkout, head first; `None` when the scenario could not run.
+        let mut written: Vec<Option<Vec<(String, String)>>> = Vec::new();
         for (checkout, built) in checkouts.iter().zip(&builds) {
             let ctx = Context {
                 checkout,
@@ -140,9 +129,14 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
                 caller_home,
                 deps,
             };
-            match run_scenario(scenario.scenario(), &ctx, &mut result.stdout) {
-                Ok(true) => {}
-                Ok(false) => result.code = 1,
+            let mut files = Vec::new();
+            let ran = match run_scenario(scenario.scenario(), &ctx, &mut result.stdout, &mut files)
+            {
+                Ok(true) => true,
+                Ok(false) => {
+                    result.code = 1;
+                    true
+                }
                 Err(reason) => {
                     result.code = 1;
                     result.stdout.push(format!(
@@ -150,12 +144,54 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
                         scenario.scenario().name,
                         checkout.label
                     ));
+                    false
                 }
+            };
+            written.push(ran.then_some(files));
+        }
+        if let [Some(head), Some(base)] = &written[..] {
+            let dir = out.join(&scenario.scenario().name);
+            let diff = unified_diff(base, head);
+            if let Err(reason) = deps.store.write(&dir, "diff.txt", &diff) {
+                result.code = 1;
+                result.stdout.push(format!("ERROR diff.txt: {reason}"));
             }
         }
     }
     result.stdout.push(format!("evidence: {}", out.display()));
     result
+}
+
+/// Builds every checkout; a failure is the run's outcome (exit 3, with its log in `--out`).
+fn build_all(
+    checkouts: &[Checkout],
+    out: &Path,
+    deps: &RunDeps<'_>,
+) -> Result<Vec<BuiltBinaries>, RunOutcome> {
+    let mut builds = Vec::new();
+    for checkout in checkouts {
+        match deps.builder.build(&checkout.path) {
+            Ok(built) => builds.push(built),
+            Err(failure) => {
+                let file = if checkout.label == "head" {
+                    "build.log"
+                } else {
+                    "build-base.log"
+                };
+                let _ = deps.store.write(out, file, &failure.0);
+                return Err(RunOutcome {
+                    code: 3,
+                    stdout: Vec::new(),
+                    stderr: Some(format!(
+                        "qa: the build of the {} failed; see {}",
+                        checkout.label,
+                        out.join(file).display()
+                    )),
+                });
+            }
+        }
+    }
+    Ok(builds)
 }
 
 /// Every precondition that needs no build: the commits, the checkouts' state, `--out`.
@@ -282,6 +318,20 @@ fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
             .and_then(|m| u32::from_str_radix(m, 8).ok());
         sandbox.copy_in(&checkout.path, &file.from, &file.to, mode)?;
     }
+    for repo in &scenario.repos {
+        sandbox.init_repo(&repo.at, &repo.origin)?;
+    }
+    for (name, target) in &scenario.path_links {
+        let built = ctx
+            .built
+            .get(target)
+            .ok_or("path_links: not in the build")?;
+        sandbox.link(name, built)?;
+    }
+    if let Some(provider) = &scenario.emulators.provider {
+        // Not a server: the stand-in reads its script next to itself (FOGO-54).
+        sandbox.copy_in(&checkout.path, &provider.script, PROVIDER_SCRIPT, None)?;
+    }
     let emulator = match &scenario.emulators.multica {
         None => None,
         Some(multica) => {
@@ -330,6 +380,7 @@ fn run_scenario(
     scenario: &Scenario,
     ctx: &Context<'_>,
     lines: &mut Vec<String>,
+    files: &mut Vec<(String, String)>,
 ) -> Result<bool, String> {
     let checkout = ctx.checkout;
     let prepared = prepare(scenario, ctx)?;
@@ -346,7 +397,8 @@ fn run_scenario(
             }
         } else {
             let spec = step_spec(scenario, index, &prepared, ctx);
-            let record = run_step(step, index, &spec, &prepared, ctx)?;
+            let (record, file) = run_step(step, index, &spec, &prepared, ctx)?;
+            files.push(file);
             stopped = record.status == StepStatus::Timeout;
             record
         };
@@ -382,7 +434,7 @@ fn run_step(
     spec: &Result<StepSpec, String>,
     prepared: &Prepared,
     ctx: &Context<'_>,
-) -> Result<StepRecord, String> {
+) -> Result<(StepRecord, (String, String)), String> {
     let (outcome, status, missed) = match spec {
         Ok(spec) => {
             let outcome = ctx.deps.runner.run(spec);
@@ -410,7 +462,7 @@ fn run_step(
     let text = evidence_text(&step.run, &cwd, &outcome, &prepared.normalizer);
     let file = format!("{:02}-{}.txt", index + 1, slug(&step.name));
     ctx.deps.store.write(&prepared.dir, &file, &text)?;
-    Ok(StepRecord {
+    let record = StepRecord {
         name: step.name.clone(),
         status,
         exit: match outcome.exit {
@@ -419,7 +471,8 @@ fn run_step(
         },
         duration_ms: outcome.duration_ms,
         failed_expectations: missed,
-    })
+    };
+    Ok((record, (file, text)))
 }
 
 fn step_spec(
@@ -451,6 +504,9 @@ fn step_spec(
             format!("{}/keychain", values.tmp),
         ),
     ];
+    if step.tty {
+        env.push(("TERM".to_owned(), TERM.to_owned()));
+    }
     env.extend(
         scenario
             .env
@@ -463,6 +519,22 @@ fn step_spec(
         cwd,
         env,
         timeout: Duration::from_secs(u64::from(step.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S))),
+        tty: step.tty,
+        input: step
+            .input
+            .iter()
+            .map(|input| match input {
+                Input::Line(line) => InputLine {
+                    wait_for: None,
+                    line: render(line, values),
+                },
+                Input::Wait(wait) => InputLine {
+                    wait_for: wait.wait_for.as_deref().map(|text| render(text, values)),
+                    line: render(&wait.line, values),
+                },
+            })
+            .collect(),
+        interrupt_after: step.interrupt_after_ms.map(Duration::from_millis),
     })
 }
 

@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fmt;
 
 use super::placeholder::{Placeholder, PlaceholderError, placeholders_in};
@@ -79,9 +78,6 @@ pub fn validate(scenario: &Scenario) -> Result<ValidatedScenario, Vec<Refusal>> 
         uses_multica: scenario.emulators.multica.is_some(),
     };
     check.scenario(scenario);
-    if check.out.is_empty() {
-        check.part_b(scenario);
-    }
     if check.out.is_empty() {
         Ok(ValidatedScenario(scenario.clone()))
     } else {
@@ -242,34 +238,6 @@ impl Check {
         }
         if let Some(reason) = value_violation(value) {
             self.refuse(field, reason);
-        }
-    }
-
-    /// Keys that need part B of FOGO-74 are refused until it is merged.
-    fn part_b(&mut self, s: &Scenario) {
-        let mut keys = BTreeSet::new();
-        if s.emulators.provider.is_some() {
-            keys.insert("emulators.provider");
-        }
-        if !s.repos.is_empty() {
-            keys.insert("repos");
-        }
-        if !s.path_links.is_empty() {
-            keys.insert("path_links");
-        }
-        for step in &s.steps {
-            if step.tty {
-                keys.insert("tty");
-            }
-            if !step.input.is_empty() {
-                keys.insert("input");
-            }
-            if step.interrupt_after_ms.is_some() {
-                keys.insert("interrupt_after_ms");
-            }
-        }
-        for key in keys {
-            self.refuse(key, "needs part B of FOGO-74");
         }
     }
 }
