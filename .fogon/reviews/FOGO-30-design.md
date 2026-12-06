@@ -91,3 +91,30 @@ I checked these from the CISO's Bash tool shell on the agent host (zsh, non-inte
 - E3 and E4, the `cd`/`pushd` rule (FOGO-35 already refuses that, so this is defense in depth), and the false
   positives listed in the spec.
 - Reasons echo only text the agent wrote, at most 60 characters. Literal secrets are refused earlier.
+
+# Round 2
+
+Spec revision 2 at `97dcff5` on `fogon/FOGO-30`. **Verdict: approved (0 blocking).**
+
+| Round 1 finding | Revision 2 | Status |
+| --- | --- | --- |
+| F1 glob with `/` read as a ref | E2 requires the word to start with `/`, `./`, `../`, `~/`, `$HOME/` or `${HOME}/`; the three ref/refspec commands are in AC 6; the soundness argument is rewritten | resolved |
+| F2 non-ASCII parameter names | A `$` followed by a byte `>= 0x80` is recorded in every context where `$` expands, and E1 refuses it; AC 7b and AC 21 | resolved |
+| F3 `$@` / `$*` | A row in the Problem table; AC 7a pins E1 as the refusing step | resolved |
+| N1 `~` / `=` after `:` in assignment values | Recorded; AC 9 and AC 21 | resolved |
+| N2 `EQUALS` off | Assumptions rewritten with the observed options | resolved |
+| N3 forced refspec `+HEAD:x` | Listed in "Known gaps"; follow-up proposed to the Chief of Staff | accepted (pre-existing, out of scope) |
+
+Checked again in this round:
+
+- A path start cannot become a ref or refspec source: git refuses a source that starts with `./`, `../` or `/`
+  (for example `./x:refs/heads/main`), and `~/` and `$HOME/` become absolute paths. The destination side of a
+  refspec (`HEAD:ma?n`) does not start with a path form, so E2 refuses it.
+- The flipped allowed tests (AC 20) and the new false positives (`crates/*/...`) are documented. The way out (`./`)
+  is in the reason text.
+
+For the security review I will check:
+
+1. That every AC 6/7a/7b case is tested with its trigger file present.
+2. That the scan's records cover unquoted text, double quotes and unquoted here-document bodies.
+3. That no existing blocked test changed its reason.
