@@ -168,14 +168,23 @@ def decide(event, policy):
 
 
 def main(argv):
-    policy_path = argv[argv.index("--policy") + 1] if "--policy" in argv else os.environ["FOGON_POLICY"]
-    with open(policy_path) as f:
-        policy = json.load(f)
-    event = json.load(sys.stdin)
+    # Claude Code blocks a tool call only on exit code 2; any other failure would let it through.
+    # So every error (missing or malformed policy, malformed event, a bug here) blocks.
     try:
+        policy_path = argv[argv.index("--policy") + 1] if "--policy" in argv else os.environ["FOGON_POLICY"]
+        with open(policy_path) as f:
+            policy = json.load(f)
+        if not isinstance(policy, dict):
+            raise ValueError("policy is not an object")
+        event = json.load(sys.stdin)
+        if not isinstance(event, dict) or not isinstance(event.get("tool_input", {}), dict):
+            raise ValueError("event is not an object")
         decide(event, policy)
     except Blocked as exc:
         print(f"fogon policy ({policy.get('role', '?')}): {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - fail closed on anything unexpected
+        print(f"fogon policy: blocked: the guard could not check this call ({type(exc).__name__})", file=sys.stderr)
         return 2
     return 0
 
