@@ -1,11 +1,11 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: revision 6 (2026-12-06). Parts A–D are built and merged. ADR 0011 is accepted. D55 (Andrew) moves real runs
-into a Docker container: **Part E is redesigned and split into E1–E3, and waits for ADR 0012 (`proposed`: the eval
-image and network egress)** before its design review. E1 (hardening, AC 42–43) does not depend on it. Part F changes
-only to run its grader in the same container. See "Revision 2" to "Revision 6" at the end.
+Status: revision 7 (2026-12-06). Parts A–D are built and merged. ADRs 0011 and 0014 are accepted. D55 (Andrew) moves
+real runs into a Docker container: **Part E is redesigned and split into E1–E3** (ADR 0014: the eval image and
+network egress). E1 (hardening, AC 42–43) does not depend on it. Part F changes only to run its grader in the same
+container. See "Revision 2" to "Revision 7" at the end.
 New dependencies: none in Fogón's binaries (the Docker adapter uses `std::process`). The eval image adds a pinned
-base image and a pinned Claude Code build, which are the human's choice (ADR 0012).
+base image and a pinned Claude Code build, chosen by the human (ADR 0014).
 Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
 local file formats, specified in this spec (section "File formats").
 Depends on: FOGO-31 (emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
@@ -573,7 +573,7 @@ Production code only (tests, suite data, goldens and docs excluded):
 | B | Rubric v1 and its seven checks, message header parsing, rubric in `grade`, `fogon eval compare`; records from real comments with goldens | about 600 | 2 |
 | D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact and `ScriptedAgentRunner`, harness brief, `fogon eval replay`; six scripted agents | about 650 | 3 |
 | E1 | Stand-in file confinement and the shared `Cf` predicate (AC 42–43) | about 200 | 4 |
-| E2 | The eval container: Dockerfile, image tag, `fogon-docker` adapter (status, build, image), `CredentialKey::eval_provider`, `fogon eval setup`, `container-turn` preflight and permissions install, doctor's eval lines (AC 57–64) | about 600 | 5, after ADR 0012 and design review |
+| E2 | The eval container: Dockerfile, image tag, `fogon-docker` adapter (status, build, image), `CredentialKey::eval_provider`, `fogon eval setup`, `container-turn` preflight and permissions install, doctor's eval lines (AC 57–64) | about 600 | 5, after design review |
 | E3 | `fogon eval run`: selection and reuse, plan and confirmation, agent markers, `AgentProvider` for Claude Code, container run with live cap and kill, refused/timeout outcomes, tamper check, redaction (AC 29–34, 36–41, 55, 65–66) | about 650 | 6, after E2 |
 | F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2), in the eval container | about 350 | 7, after E3 |
 
@@ -587,15 +587,15 @@ E3 **FOGO-73** (stage 6), F **FOGO-65** (stage 7).
 ## Part E — real runs (`fogon eval run`) in a container, per ADR 0011 decision 1 and D55
 
 Revision 6 (D55): real runs execute the agent in a Docker container instead of as a dedicated OS user. Part E
-depends on ADR 0012 (`proposed`: the image's base and how Claude Code gets into it, and network egress) and needs
+depends on ADR 0014 (accepted: the image's base and how Claude Code gets into it, and network egress) and needs
 its design review again. It is split in three parts for size (see "Size estimate and split"):
 
 - **E1 (FOGO-64): hardening that precedes any real run.** AC 42–43, unchanged and already approved in revision 5.
-  Does not depend on ADR 0012 or the container.
+  Does not depend on ADR 0014 or the container.
 - **E2: the eval container.** The image, `fogon eval setup`, `fogon doctor`'s eval lines, the in-container preflight.
 - **E3: `fogon eval run`.** Selection, plan, confirmation, the live cap, the container runner, collection.
 
-### Decisions for Part E (reversible unless marked ADR 0012)
+### Decisions for Part E (reversible unless marked ADR 0014)
 
 - **E1. One invocation is one change.** `fogon eval run` takes a baseline and a candidate brigade and runs, on both,
   only the cases the change affects. The 5M-token cap applies to the whole invocation (both sides, every repeat).
@@ -648,7 +648,7 @@ its design review again. It is split in three parts for size (see "Size estimate
   `fogon` (D32), whose keychain has no eval entry. Andrew's assistant runs inside Claude Code, so it can prepare and
   explain, run `fogon doctor`, `fogon eval check|grade|compare|replay`, but `fogon eval setup` and `fogon eval run`
   are typed by the human in a plain terminal (ADR 0011 decision 1: no agent can start a real run).
-- **E11. One image, versioned in the repo, built locally (ADR 0012 decision 1).** `evals/harness/Dockerfile` (with
+- **E11. One image, versioned in the repo, built locally (ADR 0014 decision 1).** `evals/harness/Dockerfile` (with
   `evals/harness/.dockerignore`) builds the image `fogon-eval:<tag>` in two stages: a builder stage that compiles
   `fogon` and `fogon-agent-cli-emulator` from the repository (`cargo build --release --locked`) and a runtime stage
   with the base image, `git`, Claude Code at a pinned version, the two binaries in `/opt/fogon/bin` (owned by root,
@@ -656,9 +656,9 @@ its design review again. It is split in three parts for size (see "Size estimate
   `FROM` is pinned by digest; Claude Code by version and SHA-256. `<tag>` is the first 12 hex digits of a hash of the
   Dockerfile, `Cargo.lock` and the git tree id of `crates/` (computed with `git`), so a stale image is detected. The
   image is built only on the user's machine and never pushed to a registry (Claude Code's license does not allow
-  redistributing it). Base and Claude Code distribution: ADR 0012 decision 1 (recommended: the Rust toolchain image
-  of `rust-toolchain.toml`'s version, slim variant, because the developer and DevOps cases run `cargo test` on the
-  fixture; plus the official native Claude Code build).
+  redistributing it). Base and Claude Code distribution: ADR 0014 decision 1, option A (accepted): the official Rust
+  toolchain image of `rust-toolchain.toml`'s version, slim variant, because the developer and DevOps cases run `cargo
+  test` on the fixture; plus the official native Claude Code build.
 - **E12. What the container sees and may do.** `docker run --rm --init --name fogon-eval-<run id>` with:
   `--user <host uid>:<host gid>` (refused when the host uid is 0); `--read-only`; `--tmpfs /tmp:rw,nosuid,nodev,size=512m`;
   `--cap-drop ALL`; `--security-opt no-new-privileges`; `--pids-limit 512`; `--memory 4g`; `--cpus 2`; one bind
@@ -687,11 +687,11 @@ its design review again. It is split in three parts for size (see "Size estimate
   `eval image: fogon-eval:<tag> present` or `missing or out of date (run: fogon eval setup)`; `eval token: stored in
   <keychain name>` or `not set (run: fogon eval setup)`. Each probe has a 10-second timeout; output from the engine is
   printed through the existing sanitizer.
-- **E15. Network egress (ADR 0012 decision 2).** Needed: HTTPS to the Anthropic API (`api.anthropic.com:443`), which
+- **E15. Network egress (ADR 0014 decision 2).** Needed: HTTPS to the Anthropic API (`api.anthropic.com:443`), which
   is all Claude Code needs with non-essential traffic disabled (E12). Not needed: everything else (the fixture has no
-  dependencies and cargo runs offline; git remotes are local; the stand-ins make no network call). Recommended in ADR
-  0012: the default bridge network with non-essential traffic disabled for now, and an allow-list proxy before
-  certifying community packs (D52). The image build (`fogon eval setup`) needs the network to fetch the base images,
+  dependencies and cargo runs offline; git remotes are local; the stand-ins make no network call). Decided in ADR
+  0014 (option A): the default bridge network with non-essential traffic disabled; the allow-list proxy waits until
+  community brigades are evaluated (D52). The image build (`fogon eval setup`) needs the network to fetch the base images,
   crates and Claude Code; the run does not.
 - **E16. Process layout.** The image's entrypoint is `/opt/fogon/bin/fogon eval container-turn`, a hidden subcommand
   that only runs where `/.dockerenv` exists: it runs the preflight (E7), installs the role's permissions into
@@ -908,11 +908,11 @@ makes smuggled text visible to the grader).
 
 ## Requests to the Chief of Staff
 
-- **Blocking E2 and E3: ADR 0012** (`proposed`): the eval image's base and how Claude Code gets into it (decision 1),
-  and network egress (decision 2). Please present it to the human. E1 (FOGO-64) does not depend on it.
-- After ADR 0012 is accepted: the CISO's design review of revision 6 (E2, E3, and the container changes to F).
-- The human's part: run `fogon eval setup` once (it asks for the token) and type the one confirmation run at
-  `ready_for_human` of E3. The dedicated eval user of revision 5 is no longer needed (D55).
+- ADR 0014 is accepted (1 = A, 2 = A). Next: the CISO's design review of revisions 6–7 (E2, E3, and the container
+  changes to F), on FOGO-72.
+- The human's part (confirmed: a person only): run `fogon eval setup` once (it asks for the token) and type the one
+  confirmation run at `ready_for_human` of E3, both in a plain terminal. The assistant prepares and verifies
+  everything else. The dedicated eval user of revision 5 is no longer needed (D55).
 - Non-blocking, optional: a DevOps job that builds the eval image weekly (no tokens, no secret) so a broken digest or
   Claude Code checksum is caught before someone needs a real run. A gate/CI change, so it is DevOps's call.
 - Non-blocking: `evals/runs/` must be git-ignored (one line in `.gitignore`, Part D). `.gitignore` is not a gate file;
@@ -974,10 +974,21 @@ makes smuggled text visible to the grader).
   57–64), **E3** (`fogon eval run` in the container; AC 29–34, 36–41, 55, 65–66). AC 35, 54 and 56 are removed.
 - New decisions E11–E16: image and tag, container flags and mounts, token handling, engine and doctor, egress,
   process layout. E4, E7, E8, E10 rewritten for the container; E9 unchanged.
-- **ADR 0012 (`proposed`)**: the image's base and Claude Code distribution (decision 1) and network egress (decision
-  2). E2 and E3 wait for it.
+- **ADR 0012 (`proposed`, renumbered 0014 in revision 7)**: the image's base and Claude Code distribution (decision 1)
+  and network egress (decision 2). E2 and E3 wait for it.
 - Part F: the grader runs in the eval container with an empty mounted directory (F3, F4, AC 46, 52, 53).
 - Interpretation flagged to the Chief of Staff: D55's goal says "anyone, Andrew or his assistant, runs `fogon eval
   setup` once and then `fogon eval run`", while ADR 0011 decision 1 and E10 (kept, as asked) say no agent can start a
   real run. The spec keeps E10: the assistant can prepare and check everything, but `setup` (hidden token prompt) and
   `run` (spending confirmation) are typed by the human in a plain terminal.
+
+## Revision 7 (2026-12-06): ADR 0014 accepted
+
+- The container ADR is renumbered from 0012 to **0014**: 0012 is the shared Rust compilation cache ADR (FOGO-71,
+  PR #42, opened first) and 0013 the QA ADR (FOGO-74). Every reference is updated.
+- ADR 0014 is accepted (Andrew): decision 1 = A (official Rust slim image plus Claude Code's native build), decision
+  2 = A (default network, non-essential traffic off; the allow-list proxy waits for D52). E11 and E15 now state the
+  decision instead of the recommendation. No other design change.
+- Confirmed by the human: a person only. `fogon eval setup` and `fogon eval run` are typed by a person in a terminal;
+  the assistant prepares and verifies everything else. E10 and ADR 0011 decision 1 are unchanged.
+- Next: the CISO's design review of revisions 6–7 on FOGO-72 (E2), covering E3 (FOGO-73) and F's container changes.

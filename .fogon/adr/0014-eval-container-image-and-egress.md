@@ -1,6 +1,7 @@
-# ADR 0012: The eval container — what the image is built from, and what network it gets
+# ADR 0014: The eval container — what the image is built from, and what network it gets
 
-Status: proposed
+Status: accepted (2026-12-06, by Andrew, relayed by the human on FOGO-59). Numbered 0012 while proposed; renumbered
+because 0012 is the shared Rust compilation cache ADR (FOGO-71) and 0013 the QA ADR (FOGO-74).
 Date: 2026-12-06
 Issue: FOGO-59 (spec: `.fogon/specs/FOGO-59.md`, Part E, revision 6), FOGO-64
 Deciders: the human (D39: a new runtime artifact and its sources). The Architect recommends; the Chief of Staff
@@ -98,7 +99,19 @@ brigades written by others (D52's certified community packs), B becomes required
 
 ## Decision
 
-(Pending the human's choice.)
+The human's words: "Decision 1: A. Official Rust image plus Claude Code. Decision 2: A. Normal network with Claude
+Code's non-essential traffic off. The allowlist proxy waits until community brigades are evaluated (D52).
+Confirmation: a person only."
+
+- **Decision 1: option A.** The runtime stage is the official Rust slim image of `rust-toolchain.toml`'s version,
+  pinned by digest, plus `git` and Claude Code's official native build, pinned by version and SHA-256. If the native
+  build cannot be pinned that way when E2 is built, the Developer stops and asks; it does not switch to C.
+- **Decision 2: option A.** The running container uses Docker's default bridge network with Claude Code's
+  non-essential traffic turned off (E12). The allow-list proxy (option B) waits until community brigades are evaluated
+  (D52); it will be a follow-up issue then.
+- **Confirmation (not a choice in this ADR, recorded here):** a person only. `fogon eval setup` and `fogon eval run`
+  are typed by a person in a plain terminal; the assistant prepares and verifies everything else. ADR 0011 decision 1
+  and the spec's E10 are unchanged.
 
 ## Consequences
 
