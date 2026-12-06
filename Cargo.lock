@@ -465,6 +465,7 @@ dependencies = [
  "fogon-claude-code",
  "fogon-core",
  "fogon-multica",
+ "fogon-multica-emulator",
  "fogon-sqlite",
  "fogon-yaml",
  "serde_json",
@@ -515,6 +516,15 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "fogon-multica-emulator"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

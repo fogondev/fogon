@@ -23,6 +23,8 @@ fogon-yaml = { path = "../fogon-yaml" }
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+# Dev and test tool only (D48): never a normal dependency.
+fogon-multica-emulator = { path = "../fogon-multica-emulator" }
 serde_json.workspace = true
 tempfile.workspace = true
 
