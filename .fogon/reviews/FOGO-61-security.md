@@ -66,7 +66,34 @@ None.
   run commands, so the impact is low (a confusing failure or an odd checkout).
 - **Fix**: reject a `--ref` starting with `-` (exit 1), or verify it with `git rev-parse --verify --end-of-options`.
 
+## Second pass (after the human's rejection), head `0fcb8a4`
+
+The human did not merge: the six `.profraw` files (N2 above) should have stopped the PR. I reported them as
+non-blocking hygiene; they were files outside the issue's scope, committed from an agent's machine, and that alone
+is reason to reject at this gate. Changes since the first pass (`5a8528c..0fcb8a4`):
+
+- `08fc0fc`: the six `.profraw` files deleted. `git ls-tree` of the branch has no `.profraw`/`.profdata`; the diff
+  against `develop` is only the new crate, `Cargo.lock`, the review reports and the gate change below.
+- `b54dc80` (DevOps): `scripts/check_stray_artifacts.sh`, run by `make artifacts` (in `make check`) and in the
+  `architecture` CI job. It only reads `git ls-files` and greps a fixed pattern; no input from the PR is executed, and
+  `set -euo pipefail` plus `|| true` on the empty grep is correct. It also blocks tracked `.env`, `target/` and
+  `.fogon/tmp/`, which is useful against secret commits. CI log: "no stray artifacts tracked".
+- Crate code (`crates/fogon-agent-cli-emulator/`) unchanged since the first pass.
+
+Scanners on `0fcb8a4` (`security` run 47649629883, conclusion `success`): gitleaks job 146082459121 "no leaks found";
+semgrep job 146082459091 334 rules on 372 files, 0 findings; trivy job 146082458915 clean (HIGH, CRITICAL). The other
+required checks (run 47649629457) pass.
+
+Status of the findings: N2 fixed (and now enforced by CI). N1 and N3 unchanged, non-blocking, as above. Still open
+from the human's request: `*.profraw` in `.gitignore` (DevOps could not write it); the CI check already prevents a
+repeat, so it is hygiene, but the Chief of Staff should get it done or explain it before presenting the PR again.
+
+**Second-pass verdict: approved (0 blocking).**
+
 ## Reflection
+
+Missed: I classified committed build artifacts as non-blocking. Rule for next time: any file in the diff outside
+the issue's scope (artifacts, other crates, local files) is blocking at `security_review`, whatever its content.
 
 The design's N4 was written as "one binary test per flag in Part C" but stayed non-blocking, so the developer did
 not pick it up: when a design finding must land in a specific part, the spec or that part's acceptance criteria have
