@@ -1,9 +1,9 @@
 # FOGO-59: Brigade evals — cases graded by effects and a versioned rubric (D48)
 
-Status: revision 4 (2026-12-06). Parts A–D (token-free tiers T0–T2) passed design review (FOGO-59-design.md) and are
+Status: revision 5 (2026-12-06). Parts A–D (token-free tiers T0–T2) passed design review (FOGO-59-design.md) and are
 being built. ADR 0011 is **accepted** (decision 1: option A, 5M-token cap; decision 2: option B, Sonnet 5.5 grades
-prose). **Parts E (real runs) and F (model-graded prose) are specified in full and ready for design review.** See
-"Revision 2" to "Revision 4" at the end.
+prose). **Parts E (real runs) and F (model-graded prose) are revised after the CISO's rejection (B1, B2, N6–N9) and
+ready for design review again.** See "Revision 2" to "Revision 5" at the end.
 Contracts: none. No HTTP endpoint is added or changed. The case, rubric, scripted agent and run record files are
 local file formats, specified in this spec (section "File formats").
 Depends on: FOGO-31 (emulator conventions), FOGO-41/45 (metrics domain: `UsageLine`, `TokenCounts`, `Cost`,
@@ -72,7 +72,8 @@ prose grader port and adapter and `fogon eval grade --judge` (F). See "Parts E a
 - No multi-step chains (a case is one role's turn). Chains are a later case kind; the record format leaves room for
   them (`turns` is a list).
 - No brigade presets, community packs or certification (D52), and no `fogon brigade check` validator (D52).
-- No emulation of the real Multica agent API and no use of the real `multica`/`gh` CLIs during an eval (decision 2).
+- No emulation of the real Multica agent API and no use of the real `multica`/`gh` CLIs during an eval (decision 2;
+  in Part E enforced by the dedicated eval user with no logins, E7).
 - No GitHub emulator for reviews, checks or merges: the `gh` stand-in records PR creation and edits only.
 - No statistics beyond counts, pass rates and medians.
 - In Parts A–D: no real provider run and no model grading (Parts E, F).
@@ -136,8 +137,12 @@ version, runner kind (`scripted` or a provider), provider or model. It lists whi
 ### 8. Fail closed toward real systems
 
 During any run the agent's `PATH` starts with the stand-ins, `MULTICA_CLI_PATH` is the stand-in, `HOME` is an empty
-temporary directory, git global and system config are disabled and every remote is a local path. A real `multica` or
-`gh` reached by absolute path has no login or config and fails. Details in "Security".
+temporary directory, git global and system config are disabled and every remote is a local path. In Parts A–D the
+agent is a scripted list of `multica`/`gh`/`git` calls with the harness's environment, so it cannot reach a real
+`multica` or `gh` at all. In Part E the agent is a model with a shell, which can override `HOME` or call a real CLI
+by absolute path; there the guarantee comes from the OS account, not the environment: real runs refuse to start
+unless they run as a dedicated eval user that holds no Multica, GitHub or git login at all (E7). Details in
+"Security" and Part E.
 
 ### 9. Where the code goes (D42)
 
@@ -565,7 +570,7 @@ Production code only (tests, suite data, goldens and docs excluded):
 | C | `fogon-agent-cli-emulator` (`multica` and `gh` stand-ins) | about 550 | 1 |
 | B | Rubric v1 and its seven checks, message header parsing, rubric in `grade`, `fogon eval compare`; records from real comments with goldens | about 600 | 2 |
 | D | `run_case` use case and ports, `fogon-evals` materialize/collect/redact and `ScriptedAgentRunner`, harness brief, `fogon eval replay`; six scripted agents | about 650 | 3 |
-| E | `ClaudeCodeAgentRunner` (permissions install, invocation, streaming usage), case selection and reuse, live cap, login probe, tamper check, `fogon eval run` with confirmation (ADR 0011 decision 1); stand-in file confinement and the shared `Cf` predicate (AC 42–43) | about 650 | 4, after D and its design review |
+| E | `ClaudeCodeAgentRunner` (permissions install, invocation, streaming usage), case selection and reuse, live cap, agent markers, host-login check, login probe, tamper check, `fogon eval run` with confirmation (ADR 0011 decision 1); stand-in file confinement and the shared `Cf` predicate (AC 42–43) | about 750 | 4, after D and its design review |
 | F | `ProseGrader` port and adapter, rubric `grader` and `judge` criteria, `grade --judge`, judgments in `compare` (ADR 0011 decision 2) | about 350 | 5, after E |
 
 A and C are independent; B needs A's record format; D needs A and C. Each part is one behavior a reviewer can check
@@ -597,31 +602,54 @@ Needs its own design review before FOGO-64 starts (it was not part of the A–D 
   of every assistant message as it arrives (total of the four token kinds, as `TokenCounts::total`, the number `fogon
   stats` shows). When the invocation's cumulative total reaches 5,000,000 the running agent's process group is killed,
   the turn is recorded with `outcome: budget`, and no further case starts. The cap is a constant in the code
-  (`EVAL_TOKEN_CAP`), not a flag: raising it is a new human decision (ADR 0011).
+  (`EVAL_TOKEN_CAP`), not a flag: raising it is a new human decision (ADR 0011). The stream may repeat a message's
+  usage on several events (one per content block) and carries subagents' messages too: the live sum counts each
+  assistant message id once (its latest usage), includes messages of subagents (events with a parent tool use), and
+  the turn's recorded usage is the larger of the live sum and the final `result` total.
 - **E5. Plan check before spending.** The plan's estimate is the sum of each run's case `budget.tokens` (a case
   without `budget` counts as 2,000,000). A plan whose estimate is above the cap is refused before the confirmation
   (exit 2, `plan needs about <n> tokens, over the 5,000,000 cap: narrow it with --case or --reuse`). Before each run
   starts, if cumulative + that case's budget is above the cap, the run is not started and listed as `not run
   (budget)`.
 - **E6. Confirmation on a terminal only.** After the plan check, `Spend up to <estimate> tokens (~$<cost> at API
-  prices; cap 5,000,000) on <n> runs? [y/N]` is read from the controlling terminal. Stdin not a terminal: exit 2
-  `eval run needs an interactive terminal to confirm spending`, before anything is materialized. No flag skips it.
-- **E7. Production permissions, production user.** The candidate role's permissions are installed into the run's
-  `config/` with the existing installer (`fogon-claude-code`, FOGO-29), whose guard-trust rule refuses a guard owned by
-  the installing user. So, like the brigade (D32), evals run as the agents' user: run by another user, `fogon eval run`
-  exits 2 with the installer's refusal and the hint `run evals as the agents' user (D32)`. The rule is not weakened
-  for evals.
+  prices; cap 5,000,000) on <n> runs? [y/N]` is written to and read from `/dev/tty`. Stdin is not a terminal, or
+  `/dev/tty` cannot be opened: exit 2 `eval run needs an interactive terminal to confirm spending`, before anything is
+  materialized. No flag skips it. The terminal is one barrier among three, not the only one (E10).
+- **E7. A dedicated eval user with no logins.** A real run executes a model with a shell, so the OS account it runs as
+  is the boundary: it must hold nothing the eval must not touch. Real runs run as a **dedicated eval user**
+  (`fogon-eval` in the setup guide), separate from the human and from the agents' user `fogon` (D32): no admin rights,
+  no Multica login, no `gh` login, no git credentials or SSH keys, no keychain items for GitHub or Multica, and no
+  read access to the agents' user's home. Its only secret is its own `CLAUDE_CODE_OAUTH_TOKEN`. Before anything is
+  materialized, `fogon eval run` checks that the account it runs as has no login (`HostLogins` check): it inspects
+  the account's home as the OS reports it (`dscl` on macOS, `getent passwd` on Linux) **and** `$HOME` for
+  `.multica/`, `.config/gh/hosts.yml`, `.git-credentials`, `.ssh/id_*`, a git `credential.helper` in the global or
+  system config, and on macOS a keychain internet password for `github.com` (`security find-internet-password -s
+  github.com`, exit code only, never the secret); and the environment for `GH_TOKEN`, `GITHUB_TOKEN`,
+  `GH_ENTERPRISE_TOKEN`, `MULTICA_*`. Any finding exits 2 naming what was found (never its value) and `run evals as
+  the dedicated eval user (see evals/README.md)`. The candidate role's permissions are still installed into the run's
+  `config/` with the existing installer (FOGO-29); its rule against a guard owned by the installing user holds, since
+  the guard belongs to the admin account. The rule is not weakened for evals.
 - **E8. Login is the given token only.** Before materializing, the runner probes `claude auth status` with the exact
   run environment (the FOGO-57 probe and parser): it must answer `loggedIn: true` with `authMethod: "oauth_token"`.
   Anything else (including a keychain or config-dir login) exits 2 `eval run needs CLAUDE_CODE_OAUTH_TOKEN and no
   other login`. The run's `CLAUDE_CONFIG_DIR` is the fresh install in `config/`, never the user's.
 - **E9. Effects are protected from the agent.** `state.json` and `origin.git` live outside `run/`, the agent's
   workspace, so the role's guard denies writes to them through its path rules. `collect` runs `git` on `origin.git`
-  with `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and compares `origin.git/config` and `origin.git/hooks/`
-  with a snapshot taken at materialize: any difference is `effects.collect_error: origin tampered` and the run fails.
+  with `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and compares `origin.git/config`, `origin.git/hooks/`,
+  `origin.git/info/attributes`, `origin.git/info/grafts` and `origin.git/objects/info/alternates` with a snapshot
+  taken at materialize (the last three do not exist at materialize, so any of them appearing counts): any difference
+  is `effects.collect_error: origin tampered` and the run fails.
   Residual risk, stated: an agent running as the same OS user could still forge `state.json` through a command the
   guard does not parse as a write. The candidate brigade is the human's own; evals measure it, they do not defend
-  against it.
+  against it. With E7 such a forgery can only spoil the eval's own grade, never reach a real system.
+- **E10. No agent can start a real run (ADR 0011).** Three independent barriers, each enough on its own in the normal
+  case: (1) `fogon eval run` and `fogon eval grade --judge` exit 2 before anything else when any agent marker is in
+  their environment: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_CLI_PATH`, any `MULTICA_*`, or
+  `FOGON_AGENT_CLI_STATE` (`real runs cannot start inside an agent session`); (2) the terminal confirmation (E6);
+  (3) the dedicated eval user (E7): brigade agents run as `fogon`, which has the Multica login and is refused. The
+  barriers also cover the human's own assistant, which runs inside Claude Code: real runs are typed by the human in a
+  plain terminal. No Fogón agent, including the Developer of this part, ever performs a real run; the one
+  confirmation run against the real CLI is the human's (see "Behavior").
 
 ### Behavior
 
@@ -631,8 +659,9 @@ Needs its own design review before FOGO-64 starts (it was not part of the A–D 
 
 1. Load the suite; select cases (E2); apply `--reuse` (E3); build the plan: case × side × repeat (`--repeat` 1–3,
    default 1), with the model per role (case `model`, else the role pack's model, else the provider default).
-2. Refuse on the plan check (E5); check the terminal (E6); check the installer's guard rule (E7) and the login probe
-   (E8). All of these happen before the first materialize.
+2. In this order, each refusal exiting 2: agent markers (E10); host logins of the account (E7); the plan check (E5);
+   the terminal (E6); the installer's guard rule (E7) and the provider login probe (E8). All of these happen before
+   the first materialize.
 3. Print the plan (cases, sides, repeats, reused records, estimate) and ask for confirmation (E6).
 4. Run one at a time, baseline then candidate per case: materialize (Part D), install the role's permissions into
    `config/`, run the agent, collect, redact (the token is the secret, Part D's function), write
@@ -647,9 +676,13 @@ Needs its own design review before FOGO-64 starts (it was not part of the A–D 
 messages' `usage` feed the live counter (E4), the final `result` event gives `num_turns`, `duration_ms`, the model and
 whether the turn ended on `error_max_turns`. Non-JSON lines are ignored; no `result` event means `outcome: crashed`
 with the usage counted so far (partial usage is always counted, on timeout, crash or budget). The transcript itself
-is never stored in the record. Before coding, the Developer confirms these flags and event fields against the
-installed Claude Code (`claude --help`, one real run under the cap), records the version in the PR, and encodes the
-shapes in a provider emulator example script; tests run only against the provider emulator.
+is never stored in the record. The Developer checks the flags against `claude --help` and `claude --version` of the
+installed Claude Code (neither spends tokens), records the version in the PR as `MIN_EVAL_CLI_VERSION` (a constant;
+an older CLI is refused, exit 2), and encodes the expected event shapes (from the CLI's documentation) in a provider
+emulator example script; every test runs against the provider emulator. **No agent performs a real run (E10).** The
+first real run is the human's confirmation run, as the eval user, under the cap, on one case: the Chief of Staff asks
+for it at `ready_for_human` and its output (plan, per-run line, cumulative tokens) is pasted into the PR before merge.
+If the real events differ from the emulator script, the PR goes back to `in_dev`.
 
 ### Acceptance criteria (Part E)
 
@@ -662,23 +695,39 @@ shapes in a provider emulator example script; tests run only against the provide
     E5).
 32. The live cap: with the provider emulator scripted to emit assistant usage that crosses 5,000,000 mid-turn, the
     agent is killed, the record has `outcome: budget` and the usage counted up to the kill, and no further case runs;
-    the remaining runs are listed as `not run (budget)`. `EVAL_TOKEN_CAP` is a constant (no flag, no variable).
+    the remaining runs are listed as `not run (budget)`. `EVAL_TOKEN_CAP` is a constant (no flag, no variable). The
+    emulator script also repeats one message's usage on two events (counted once), emits a subagent message (counted),
+    and ends with a `result` total higher than the live sum (the record keeps the higher one).
 33. Partial usage is recorded and counted toward the cap on `timeout`, `crashed` and `budget` outcomes.
-34. Without a terminal on stdin: exit 2 before materializing (E6); answering anything but `y`/`yes` exits 2 with
-    nothing run.
-35. Run by the user who owns the guard: exit 2 with the installer's refusal and the D32 hint (E7).
+34. Without a terminal on stdin: exit 2 before materializing (E6); with a terminal on stdin but no openable
+    `/dev/tty` (test: a new session without a controlling terminal): exit 2; under a pseudo-terminal, answering
+    anything but `y`/`yes` exits 2 with nothing run.
+35. Run by the user who owns the guard: exit 2 with the installer's refusal (E7).
 36. Login probe: an emulator answering `authMethod: "none"`, `"claude.ai"` or `loggedIn: false` stops the run with
     exit 2 (E8); the probe is called with the run environment, not the caller's.
 37. The agent's environment equals Part D's allowlist plus exactly `CLAUDE_CODE_OAUTH_TOKEN`; the token's value
     never appears in a record or in the terminal output (it is replaced by `[redacted]` where the agent echoed it).
 38. The provider is invoked with the arguments above, in `run/`, with `CLAUDE_CONFIG_DIR` inside `config/`, and the
     installed `settings.json` there carries the candidate role's guard policy.
-39. Tampering: a test that rewrites `origin.git/config` or adds a hook during the turn makes `collect` report
-    `origin tampered` and the run fail.
-40. Brigade agents cannot start a real run: there is no terminal in an agent run (E6), and the guard policies of the
-    roles do not allow running `fogon eval run` (checked against the installed policies in a test, or stated in the
-    PR if the guard's command list already excludes it).
+39. Tampering: a test that, during the turn, rewrites `origin.git/config`, adds a hook, or creates
+    `info/attributes`, `info/grafts` or `objects/info/alternates` makes `collect` report `origin tampered` and the run
+    fail (one test each).
+40. Agent markers (E10), binary tests under a pseudo-terminal: with each of `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`,
+    `MULTICA_CLI_PATH`, `MULTICA_TOKEN` (any `MULTICA_*`) and `FOGON_AGENT_CLI_STATE` set, `fogon eval run` and
+    `fogon eval grade --judge` exit 2 with `real runs cannot start inside an agent session`, before any other check
+    and with no provider call (the emulator's log is empty).
 41. No test spends tokens: every Part E test uses the provider emulator.
+54. Host logins (E7), binary tests, each exiting 2 before any provider call and naming the finding without its value:
+    `$HOME` pointing to a directory with `.multica/`; with `.config/gh/hosts.yml`; with `.git-credentials`; with
+    `.ssh/id_ed25519`; a global git config with `credential.helper`; and `GH_TOKEN` set. The OS-reported home is
+    checked too (unit test of the check with a fake account lookup where `$HOME` is clean and the account's home has
+    `.multica/`: refused). This covers the CISO's scenario: an agent that sets `HOME=<real home>` and calls the real
+    `multica` by absolute path can only do so as an account the check has proven has no login.
+55. `MIN_EVAL_CLI_VERSION`: a provider emulator reporting an older `--version` makes `eval run` and `grade --judge`
+    exit 2 before any run.
+56. `evals/README.md` has the setup of the eval user (create the account without admin rights, give it its own
+    `CLAUDE_CODE_OAUTH_TOKEN`, no other login, the agents' user's home not readable by it) and states that real runs
+    are typed by the human in a plain terminal, never from an agent or an assistant session.
 
 Hardening carried from earlier security reviews, required before the first real run (a model is now the caller):
 
@@ -716,12 +765,16 @@ makes smuggled text visible to the grader).
   never calls a model, and shows stored judgments.
 - **F3. Same spending controls as Part E.** The grader is a provider run: the same terminal confirmation (with the
   estimate: about 4,000 input tokens per message plus 300 per criterion), the same live `EVAL_TOKEN_CAP` for the
-  invocation, the same login probe (`CLAUDE_CODE_OAUTH_TOKEN` only), the same environment allowlist.
+  invocation, the same login probe (`CLAUDE_CODE_OAUTH_TOKEN` only), the same environment allowlist, and the same
+  preconditions: no agent markers (E10), the dedicated eval user with no host logins (E7), `/dev/tty` (E6).
 - **F4. A grader that can only answer.** One provider call per message (all of its applicable `judge` criteria at
   once), in a fresh empty temporary directory, with a fresh `CLAUDE_CONFIG_DIR` whose `settings.json` denies every
   tool and has no hooks, MCP servers or memory files, `--max-turns 1`, the model from F1, and every tool disabled on
-  the command line (the flag for an empty tool set in the installed Claude Code, verified and recorded in the PR as in
-  Part E). The grader never sees the repository, the record or any file.
+  the command line (the flag for an empty tool set in the installed Claude Code, read from `claude --help` and recorded
+  in the PR). Two independent barriers, because the flag's name has changed across Claude Code versions: the deny-all
+  `settings.json`, and the CLI version check (`MIN_EVAL_CLI_VERSION`, AC 55, also applied to the grader). The human's
+  confirmation run (Part E "Behavior") includes one `grade --judge` on its record, and the PR shows the grader made no
+  tool call (its `result` event reports zero tool uses). The grader never sees the repository, the record or any file.
 - **F5. The message is quoted data.** The prompt is a versioned template `evals/harness/grader.md`
   (`grader_prompt_version`): instructions, the criteria (id, question, pass anchor), then the message body between
   two delimiter lines that carry a fresh random nonce (UUID v7, already a workspace dependency), with the instruction
@@ -748,7 +801,8 @@ makes smuggled text visible to the grader).
     grader (test: the provider emulator's log has no grader call).
 46. The grader is invoked with `--max-turns 1`, the pinned model, the empty tool set, in an empty temporary directory,
     with a fresh config dir whose `settings.json` denies every tool and has no hooks; its environment equals Part E's
-    allowlist (AC 37).
+    allowlist (AC 37). A provider emulator reporting a version below `MIN_EVAL_CLI_VERSION` is refused (exit 2)
+    before any grader call; a scripted grader answer whose `result` reports a tool use makes that message `ungraded`.
 47. The prompt carries the message between nonce delimiters; a message containing tag characters, bidi controls or
     zero-width characters reaches the grader with each one escaped visibly (test on the rendered prompt).
 48. Answer parsing (unit tests): a valid object gives the verdicts; text around the object, a missing, extra or
@@ -759,13 +813,20 @@ makes smuggled text visible to the grader).
 51. `compare` refuses judgments with different grader model, rubric version or grader prompt version, naming the
     field.
 52. Spending: no terminal → exit 2 before any call; the plan over the cap is refused; the live cap stops the grader
-    like an agent (same tests as AC 31–34, through the grader path).
+    like an agent (same tests as AC 31–34, through the grader path); agent markers and host logins refuse it (AC 40,
+    54, through `grade --judge`).
 53. No test spends tokens: every Part F test uses the provider emulator.
 
 ## Requests to the Chief of Staff
 
-- Parts E and F need the CISO's design review (this handoff) before FOGO-64 and FOGO-65 leave `backlog`. Order: E after
-  D (FOGO-63) is merged; F after E.
+- Parts E and F need the CISO's design review before FOGO-64 and FOGO-65 leave `backlog`. Order: E after D (FOGO-63)
+  is merged; F after E.
+- **A human setup step before the first real run (not before development: every test uses emulators):** create the
+  dedicated eval user (E7, AC 56) on the machine where real runs happen, without admin rights, with its own
+  `CLAUDE_CODE_OAUTH_TOKEN` and no Multica, GitHub or git login, and make sure it cannot read the agents' user's home.
+  This extends D32 (agents' own OS user) to evals; please present it to the human and, if accepted, record it as a
+  decision in `docs/DESIGN.md`. The human then types the one confirmation run (Part E "Behavior") at
+  `ready_for_human` of FOGO-64.
 - Non-blocking: `evals/runs/` must be git-ignored (one line in `.gitignore`, Part D). `.gitignore` is not a gate file;
   flagged so DevOps is not surprised.
 
@@ -793,3 +854,24 @@ makes smuggled text visible to the grader).
 - Part E gains AC 42 (stand-in file confinement, CISO N1 on PR #36) and AC 43 (one shared `Cf` predicate, security
   review of PR #35 R1/R2), as the Chief of Staff asked. Estimate raised from about 550 to about 650 lines.
 - Part F is specified in full: decisions F1–F7, AC 44–53, about 350 lines.
+
+## Revision 5 (2026-12-06): CISO design review of Parts E and F (rejected 1/3)
+
+- B1 (the eval agent, a model with a shell, ran as `fogon`, which holds the live Multica and GitHub logins): real runs
+  now run as a **dedicated eval user with no logins** (E7, the CISO's preferred fix), and `fogon eval run` refuses
+  when the account has any Multica, GitHub, git or SSH credential, checked in both the OS-reported home and `$HOME`,
+  plus token variables (AC 54). Decision 8 and the Non-goal are rewritten: in Part E the guarantee is the OS account,
+  not the environment. The guard-owner rule of the installer still holds. Human setup step in "Requests".
+- B2 ("no agent can start a real run" did not hold): the Developer's real run is removed (the human does the one
+  confirmation run); new E10 with three barriers, the first being an agent-marker refusal (`CLAUDECODE`,
+  `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_CLI_PATH`, `MULTICA_*`, `FOGON_AGENT_CLI_STATE`) in `eval run` and `grade
+  --judge`; AC 40 is now a binary test for each marker under a pseudo-terminal.
+- N6: the answer is read from `/dev/tty`; refused when it cannot be opened or stdin is not a terminal (E6, AC 34).
+- N7: live usage is deduplicated by message id, includes subagent messages, and the record keeps the larger of the
+  live sum and the `result` total (E4, AC 32).
+- N8: `info/attributes`, `info/grafts` and `objects/info/alternates` join the tamper snapshot (E9, AC 39).
+- N9: `MIN_EVAL_CLI_VERSION` refuses older CLIs for agent and grader; the deny-all settings stay as the second
+  barrier; the confirmation run checks the grader made no tool call; a grader answer reporting a tool use is
+  `ungraded` (F4, AC 46, 55).
+- Part E estimate raised from about 650 to about 750 lines (host-login check, agent markers, `/dev/tty`, version
+  check). It stays one behavior: these are the preconditions of the first real run and cannot ship after it.
