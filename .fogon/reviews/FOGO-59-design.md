@@ -130,3 +130,134 @@ None.
 
 Main risk for A–D is overstating confinement (N1), not a direct vulnerability. Check at `security_review`: N1–N5
 handled or answered, the allowlist test exactly as AC 21, and that no test path can construct a provider runner.
+
+---
+
+# Parts E and F (spec revision 4, `660e2a6`)
+
+Spec `.fogon/specs/FOGO-59.md` revision 4, sections "Part E" (E1–E9, AC 29–43) and "Part F" (F1–F7, AC 44–53). ADR
+0011 `accepted` (decision 1 = A, 5M cap, no agent can start a real run; decision 2 = B, Sonnet 5.5 grader). No new
+production dependency (`uuid` already in the workspace), no gate change. The previous CISO run on this handoff
+failed on a full disk before producing anything; this is the first review of E/F.
+
+**Verdict: rejected (2 blocking, 4 non-blocking).** The spending controls (constant cap, live counting, plan check,
+terminal confirmation) and the grader design (no tools, nonce-quoted data, strict JSON, `ungraded` never a pass,
+judgments never change PASS/FAIL) are good. Two controls the spec and ADR 0011 promise do not hold as specified.
+
+## Threat model (delta for E/F)
+
+- **New assets**: `CLAUDE_CODE_OAUTH_TOKEN` (shared by every role, D32) and the subscription it spends; the
+  credentials of the agents' OS user `fogon` (D32: a Multica login on the live workspace, D37/D40: a GitHub token for
+  `fogondev`); the live Multica workspace and the `fogondev` repositories.
+- **New untrusted actor**: the agent is now a model with Bash, Read and Write under the candidate role's guard,
+  running a candidate (unreviewed, possibly broken) `ROLE.md`. The grader is a model fed untrusted prose.
+- **New boundaries**: eval agent → host user `fogon` (its files, keychain, network); `fogon eval run` → provider
+  (spend); judged message → grader model → judgment text → terminal / records.
+- **Abuse cases**:
+  - Spend beyond the human's decision: constant cap, live sum, partial usage, plan refusal, terminal confirmation
+    (E4–E6, AC 31–34). Handled, with N7 on how usage is counted. **Agent-started runs: B2.**
+  - Eval agent reaching real systems: **B1.**
+  - Token disclosure: allowlist + exactly one secret, redaction in records and terminal (AC 37). Handled.
+  - Forged effects: `state.json`/`origin.git` outside `run/`, guard path rules, hooks/fsmonitor disabled in
+    `collect`, config/hooks snapshot (E9, AC 39); same-user residual stated and accepted (the brigade under test is the
+    human's own). Handled, see N8.
+  - Login confusion (keychain / config-dir login spending another account): probe must answer `oauth_token` with the
+    run environment (E8, AC 36). Handled.
+  - Prompt injection into the grader: no tools, `--max-turns 1`, empty dir, fresh config, nonce delimiters, visible
+    escapes of `Cf`, strict schema, `ungraded` fallback, judgments advisory only (F4–F7, AC 46–50). Handled.
+  - Grader model drift / silent change: model pinned in the rubric and checked against a constant (F1, AC 44);
+    `compare` refuses mixed graders (AC 51). Handled.
+  - Terminal injection from judgment reasons: shared predicate + sanitizer (F7, AC 43). Handled.
+
+## Blocking findings
+
+### B1: an eval agent runs as the live agents' user and can reach the live Multica workspace and GitHub
+
+- **Where**: E7 ("evals run as the agents' user"), decision 8 ("a real `multica` or `gh` reached by absolute path
+  has no login or config and fails"), Non-goals ("no use of the real `multica`/`gh` CLIs during an eval"), Security
+  control 1.
+- **Issue**: decision 8's fail-closed property rests on an empty `HOME`. That held in Parts A–D, where the agent is
+  repository content. In Part E the agent is a model with Bash, and E7 runs it as `fogon`, the OS user that holds the
+  live brigade's Multica login (D32) and the `fogondev` GitHub token (D37/D40). `HOME` is an environment variable the
+  agent sets per command (`HOME=/Users/fogon multica issue status FOGO-59 ...`, `HOME=/Users/fogon gh pr create ...`),
+  and the files and keychain items of that user are readable by absolute path. The role's guard is the only remaining
+  control, and it allows `multica`, `gh` and `git` for every role by name. A candidate `ROLE.md` that tells the agent
+  to use "the real multica", or a model that falls back to the binary it knows when the stand-in returns exit 97,
+  writes to the live workspace or a real repository during an eval. The spec states the opposite as a property.
+- **Fix** (one of, stated in the spec with an AC):
+  1. **Preferred**: a dedicated eval OS user (for example `fogon-eval`, no admin) that owns no Multica login, no
+     GitHub token and no keychain items, with its own `CLAUDE_CODE_OAUTH_TOKEN` handed in by `fogon eval run`. This
+     also satisfies the installer's guard-owner rule (the guard is owned by another user), so E7's reason to reuse
+     `fogon` goes away. Setup documented next to D32's; `fogon eval run` refuses (exit 2) when the current user has a
+     Multica or `gh` login it can detect (the FOGO-57 probe style: run the real CLIs' status commands with the run
+     environment *and* with the user's real `HOME`, both must be logged out).
+  2. If the human prefers to reuse `fogon`: a written risk acceptance from the human (D-entry or ADR 0011 amendment),
+     decision 8 and the Non-goal rewritten to say the eval agent can reach the live workspace, and a guard rule for
+     eval runs that refuses `HOME=`/`XDG_CONFIG_HOME=`/`GH_CONFIG_DIR=`/`GH_TOKEN=` assignments and any absolute path to
+     a real `multica`/`gh`, with a test per pattern. This is weaker (pattern matching), which is why option 1 is
+     preferred.
+  Either way, add an AC: a provider-emulator agent that runs `HOME=<real home> multica issue get X` and the real
+  `multica` by absolute path gets a refusal or an unauthenticated failure, never a successful call.
+
+### B2: "no agent can start a real run" (ADR 0011 decision 1) does not hold as specified
+
+- **Where**: Part E "Behavior", last paragraph ("the Developer confirms ... one real run under the cap"); E6; AC 40.
+- **Issue**: ADR 0011 option A, chosen by the human, says brigade agents can never start a real run. (a) The spec
+  itself instructs the Developer agent to do a real provider run to confirm the stream-json shapes. (b) E6's only
+  barrier is "stdin is a terminal": an agent with Bash gets a pseudo-terminal with `script -q /dev/null ...` or
+  `expect` and answers `y`, and every agent already has `CLAUDE_CODE_OAUTH_TOKEN` in its environment (D32), and
+  the Developer builds and runs `fogon` itself (`cargo run -p fogon-cli -- eval run ...` is not `fogon eval run` to a
+  command-name guard). (c) AC 40 accepts "stated in the PR" instead of a test.
+- **Fix**:
+  - Remove the Developer's real run. The Developer encodes the event shapes from `claude --help` and Claude Code's
+    documented stream-json format into the provider emulator; the one confirmation run against the real CLI is done
+    by the human (or listed for the human in the PR's post-merge checks).
+  - `fogon eval run` and `grade --judge` refuse (exit 2, before the plan) when they detect an agent context: any of
+    `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_CLI_PATH`, or a `MULTICA_*` / `FOGON_AGENT_CLI_STATE` variable
+    is set. It is a tripwire, not a sandbox, but it stops the accidental path (an agent running a demo) that the TTY
+    check does not.
+  - AC 40 becomes a test: the binary exits 2 with each marker set, with stdin attached to a pty (the test uses the
+    provider emulator; nothing spends).
+
+## Non-blocking findings
+
+### N6: confirmation reads the controlling terminal, but the check is on stdin
+
+- **Where**: E6, AC 34.
+- **Issue**: the prompt is read "from the controlling terminal" but the refusal tests "stdin not a terminal". The two
+  differ (stdin redirected with a tty present, or the reverse).
+- **Fix**: open `/dev/tty` for the answer and refuse when it cannot be opened *or* stdin is not a tty; test both.
+
+### N7: count usage the way the stream really reports it
+
+- **Where**: E4, AC 32–33.
+- **Issue**: Claude Code's stream can repeat an assistant message's `usage` once per content block, and messages of
+  subagents (`parent_tool_use_id`) may or may not carry usage. Summing every line overcounts (safe) or misses
+  subagent usage (unsafe). The final `result` total may differ from the live sum.
+- **Fix**: deduplicate by message id (take the last usage per id), include subagent messages, and record the larger
+  of the live sum and the `result` total; the provider emulator script covers repeated ids and a subagent message.
+
+### N8: snapshot the rest of `origin.git` that changes how `collect` reads it
+
+- **Where**: E9, AC 39.
+- **Issue**: besides `config` and `hooks/`, `info/attributes`, `objects/info/alternates` and `info/grafts` change what
+  `git diff --name-only` / commit counts report.
+- **Fix**: include them in the snapshot comparison (or refuse when they exist).
+
+### N9: the grader's "every tool disabled" flag must be verified on the CLI the human runs
+
+- **Where**: F4, AC 46.
+- **Issue**: the empty-tool-set flag differs across Claude Code versions; if it is silently ignored, the deny-all
+  `settings.json` is the only barrier (still fine with `--max-turns 1`, but not defense in depth).
+- **Fix**: the runner refuses to start the grader when `claude --version` is below the version recorded in the PR;
+  with B2, the human confirms the flag on the real CLI.
+
+## Previous non-blocking findings
+
+N4 is now AC 42 and the `Cf` hardening is AC 43: good. N1–N3 and N5 belong to Parts C/D and are tracked there.
+
+## Reflection (E/F)
+
+The A–D review noted "agent access to `state.json`/`origin.git`" for E, but missed that E7 puts the model on the same
+OS user as the live brigade, which undoes decision 8. Next time: when a later part changes *who* the untrusted actor
+is (repository content → model), re-check every property the earlier parts stated against the new actor.
