@@ -172,8 +172,7 @@ pub(crate) fn unexpected(reason: impl Into<String>) -> OrchestratorError {
 }
 
 fn flatten(failure: Failure) -> OrchestratorError {
-    let Failure::Orchestrator(error) = failure;
-    error
+    failure.into_error()
 }
 
 fn decode<T: for<'de> Deserialize<'de>>(body: &[u8], operation: &str) -> Result<T> {
@@ -334,6 +333,20 @@ impl MulticaOrchestrator {
             .await
             .map_err(flatten)?;
         decode(&body, &sent.operation)
+    }
+
+    /// Like [`Self::read`], but a body over `cap` is `Ok(None)` instead of an error, so the caller
+    /// can skip that one record.
+    pub(crate) async fn read_unless_too_large<T: for<'de> Deserialize<'de>>(
+        &self,
+        sent: Sent,
+        cap: usize,
+    ) -> Result<Option<T>> {
+        match self.read_capped(sent.response, &sent.operation, cap).await {
+            Ok(body) => decode(&body, &sent.operation).map(Some),
+            Err(Failure::TooLarge(_)) => Ok(None),
+            Err(other) => Err(flatten(other)),
+        }
     }
 
     async fn list<T: for<'de> Deserialize<'de>>(&self, template: &str) -> Result<T> {

@@ -139,8 +139,9 @@ pub struct Cost {
 }
 
 impl Cost {
-    /// Adds one usage row; `None` when the sum does not fit (it never wraps). An unpriced `api`
-    /// model is pushed to `unpriced`.
+    /// Adds one usage row; `None` when the sum, or a row counter, does not fit (it never wraps),
+    /// or when the cost no longer fits in 64 bits of micro-USD. An unpriced `api` model is pushed
+    /// to `unpriced`.
     #[must_use]
     pub fn add(
         mut self,
@@ -149,28 +150,37 @@ impl Cost {
         unpriced: &mut Vec<ModelId>,
     ) -> Option<Self> {
         if rules.billing_of(&line.provider) == Billing::Subscription {
-            self.subscription_rows += 1;
+            self.subscription_rows = self.subscription_rows.checked_add(1)?;
         } else if let Some(price) = rules.price(&line.model) {
             self.scaled = self.scaled.checked_add(row_cost(line.tokens, price)?)?;
-            self.priced_rows += 1;
+            self.priced_rows = self.priced_rows.checked_add(1)?;
         } else {
-            self.unpriced_rows += 1;
+            self.unpriced_rows = self.unpriced_rows.checked_add(1)?;
             if !unpriced.contains(&line.model) {
                 unpriced.push(line.model.clone());
             }
         }
-        Some(self)
+        self.fits()
     }
 
-    /// Adds the cost of another group.
+    /// Adds the cost of another group; `None` as in [`Cost::add`].
     #[must_use]
     pub fn merge(self, other: Self) -> Option<Self> {
-        Some(Self {
+        Self {
             scaled: self.scaled.checked_add(other.scaled)?,
-            priced_rows: self.priced_rows + other.priced_rows,
-            subscription_rows: self.subscription_rows + other.subscription_rows,
-            unpriced_rows: self.unpriced_rows + other.unpriced_rows,
-        })
+            priced_rows: self.priced_rows.checked_add(other.priced_rows)?,
+            subscription_rows: self
+                .subscription_rows
+                .checked_add(other.subscription_rows)?,
+            unpriced_rows: self.unpriced_rows.checked_add(other.unpriced_rows)?,
+        }
+        .fits()
+    }
+
+    /// `self` when the cost in micro-USD fits in 64 bits, so that showing it never fails.
+    fn fits(self) -> Option<Self> {
+        u64::try_from(round_div(self.scaled, MILLION)).ok()?;
+        Some(self)
     }
 
     /// Whether at least one row has a cost.
@@ -311,6 +321,65 @@ mod tests {
         assert_eq!(factory_provider(&name("claude")), "claude-code");
         assert_eq!(factory_provider(&name("codex")), "codex");
         assert_eq!(factory_provider(&name("other")), "other");
+    }
+
+    fn rules_with_price(model: &str, price: Price) -> CostRules {
+        CostRules {
+            prices: PriceTable::defaults().with_overrides(&[(model.to_owned(), price)]),
+            billing: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_cost_above_u64_micro_usd_is_an_error_not_no_cost() {
+        // 10^14 tokens at 10^6 USD per million tokens is 10^20 micro-USD, above u64::MAX.
+        let price = Price {
+            input: 1_000_000_000_000,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+        };
+        let rules = rules_with_price("pricey", price);
+        let big = UsageLine {
+            provider: ProviderName::new("claude").unwrap(),
+            model: ModelId::new("pricey").unwrap(),
+            tokens: TokenCounts {
+                input: 100_000_000_000_000,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+            },
+        };
+        assert_eq!(Cost::default().add(&rules, &big, &mut Vec::new()), None);
+        // Two halves that fit alone but not together are refused when merged.
+        let half = UsageLine {
+            tokens: TokenCounts {
+                input: 10_000_000_000_000,
+                ..big.tokens
+            },
+            ..big.clone()
+        };
+        let part = Cost::default()
+            .add(&rules, &half, &mut Vec::new())
+            .expect("fits");
+        assert_eq!(part.micro_usd(), Some(10_000_000_000_000_000_000));
+        assert_eq!(part.merge(part), None);
+    }
+
+    #[test]
+    fn row_counters_never_wrap() {
+        let full = Cost {
+            priced_rows: u64::MAX,
+            ..Cost::default()
+        };
+        assert_eq!(full.merge(full), None);
+        let mut unpriced = Vec::new();
+        let one = line("claude", "mystery", 1);
+        let full = Cost {
+            unpriced_rows: u64::MAX,
+            ..Cost::default()
+        };
+        assert_eq!(full.add(&CostRules::default(), &one, &mut unpriced), None);
     }
 
     #[test]

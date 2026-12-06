@@ -98,6 +98,23 @@ impl InitProjectPlan {
             .all(|f| matches!(f.action, FileAction::Keep | FileAction::SkipSymlink(_)))
     }
 
+    /// The top-level directories the user should commit after the plan was applied: `.fogon` and
+    /// `.github`, except one whose every path was skipped as a symbolic link (nothing of it is
+    /// ours to commit).
+    #[must_use]
+    pub fn directories_to_commit(&self) -> Vec<&'static str> {
+        [".fogon", ".github"]
+            .into_iter()
+            .filter(|dir| {
+                !self
+                    .files
+                    .iter()
+                    .filter(|f| f.path.starts_with(dir))
+                    .all(|f| matches!(f.action, FileAction::SkipSymlink(_)))
+            })
+            .collect()
+    }
+
     /// The plan as the lines the user reads.
     #[must_use]
     pub fn render(&self) -> Vec<String> {
@@ -226,6 +243,9 @@ pub fn apply_init_project(
         };
         match &file.action {
             FileAction::Keep | FileAction::SkipSymlink(_) => {}
+            // A link made after the plan (or after the user confirmed) is still not written through.
+            FileAction::Create(_) | FileAction::Append(_)
+                if symlink_on_path(files, &plan.root, &file.path).is_some() => {}
             FileAction::Create(content) => {
                 if let Some(parent) = full.parent() {
                     files.create_dir_all(parent).map_err(&io)?;
@@ -265,7 +285,7 @@ mod tests {
     struct FakeFiles {
         files: RefCell<BTreeMap<PathBuf, String>>,
         dirs: RefCell<Vec<PathBuf>>,
-        links: Vec<PathBuf>,
+        links: RefCell<Vec<PathBuf>>,
     }
 
     impl FakeFiles {
@@ -279,15 +299,17 @@ mod tests {
             fake
         }
 
-        fn with_links(mut self, links: &[&str]) -> Self {
-            self.links = links.iter().map(PathBuf::from).collect();
+        fn with_links(self, links: &[&str]) -> Self {
+            self.links
+                .borrow_mut()
+                .extend(links.iter().map(PathBuf::from));
             self
         }
     }
 
     impl Files for FakeFiles {
         fn is_symlink(&self, path: &Path) -> bool {
-            self.links.iter().any(|link| link == path)
+            self.links.borrow().iter().any(|link| link == path)
         }
         fn exists(&self, path: &Path) -> bool {
             self.files.borrow().contains_key(path)
@@ -444,6 +466,43 @@ mod tests {
         assert!(!stored.keys().any(|p| p.starts_with("/repo/.github")));
         assert!(!stored.keys().any(|p| p.starts_with("/repo/.fogon/adr")));
         assert!(stored.contains_key(&PathBuf::from("/repo/.fogon/contracts/.gitkeep")));
+    }
+
+    #[test]
+    fn a_directory_skipped_as_a_symlink_is_not_one_to_commit() {
+        let plan_for = |links: &[&str]| {
+            let files = FakeFiles::with(&[("/repo/.git", "")]).with_links(links);
+            plan_init_project(&files, &root(), &TEMPLATES).unwrap()
+        };
+        assert_eq!(plan_for(&[]).directories_to_commit(), [".fogon", ".github"]);
+        assert_eq!(
+            plan_for(&["/repo/.github"]).directories_to_commit(),
+            [".fogon"]
+        );
+        assert_eq!(
+            plan_for(&["/repo/.fogon"]).directories_to_commit(),
+            [".github"]
+        );
+        // One link below `.fogon` still leaves the other file to commit.
+        assert_eq!(
+            plan_for(&["/repo/.fogon/adr"]).directories_to_commit(),
+            [".fogon", ".github"]
+        );
+    }
+
+    #[test]
+    fn a_link_made_after_the_plan_is_not_written_through() {
+        let files = FakeFiles::with(&[("/repo/.git", ""), ("/repo/.gitignore", "target\n")]);
+        let plan = plan_init_project(&files, &root(), &TEMPLATES).unwrap();
+        files
+            .links
+            .borrow_mut()
+            .extend(["/repo/.gitignore", "/repo/.github"].map(PathBuf::from));
+        apply_init_project(&files, &plan).unwrap();
+        let stored = files.files.borrow();
+        assert_eq!(stored[&PathBuf::from("/repo/.gitignore")], "target\n");
+        assert!(!stored.keys().any(|p| p.starts_with("/repo/.github")));
+        assert!(stored.contains_key(&PathBuf::from("/repo/.fogon/adr/.gitkeep")));
     }
 
     #[test]
