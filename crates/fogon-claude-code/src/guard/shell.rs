@@ -58,13 +58,44 @@ fn check_expansion(content: &[u8]) -> Result<(), Blocked> {
     }
     for i in (0..content.len()).filter(|&i| colon(i)) {
         let ok = content.get(i + 1).is_some_and(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'?' | b' ' | b'\t')
+            if b.is_ascii_alphabetic() {
+                is_plain_modifier(*b)
+            } else {
+                b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'?' | b' ' | b'\t')
+            }
         });
         if !ok {
             return Err(arithmetic());
         }
     }
+    // Zsh reads `(` in a default word as a glob qualifier, which can run code (S30).
+    if content.iter().any(|b| matches!(b, b'(' | b')')) {
+        return Err(Blocked::new("parenthesis outside quotes"));
+    }
     Ok(())
+}
+
+/// The zsh history modifiers that only rewrite a path or a case. The others (`F:expr:`, `s`, `g`,
+/// `w`, ...) can evaluate arithmetic or run substitutions.
+fn is_plain_modifier(b: u8) -> bool {
+    b"aAcehlPqQrtu".contains(&b)
+}
+
+/// Modifiers after an unbraced `$name`: `:` and a letter must be a plain modifier. A `:` followed
+/// by anything else is literal text (`$PATH:/bin`). Returns the index after the modifiers.
+fn modifiers(bytes: &[u8], mut j: usize) -> Result<usize, Blocked> {
+    while bytes.get(j) == Some(&b':') && bytes.get(j + 1).is_some_and(u8::is_ascii_alphabetic) {
+        if !is_plain_modifier(bytes[j + 1]) {
+            return Err(arithmetic());
+        }
+        j += 2;
+        if matches!(bytes[j - 1], b'h' | b't') {
+            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+        }
+    }
+    Ok(j)
 }
 
 /// Reads a `${...}` expansion whose content starts at `from`; returns the index after the `}`.
@@ -97,24 +128,32 @@ fn dollar(bytes: &[u8], i: usize, in_double: bool) -> Result<usize, Blocked> {
     while at(j).is_some_and(|b| b"^=~+#".contains(&b)) {
         j += 1;
     }
+    let mut named = false;
     if at(j).is_some_and(|b| b.is_ascii_alphabetic() || b == b'_') {
         while at(j).is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
             j += 1;
         }
+        named = true;
     } else if at(j).is_some_and(|b| b"@*#?!$-".contains(&b) || b.is_ascii_digit()) {
         j += 1;
+        named = true;
     }
-    if at(j) != Some(b'[') || j == i + 1 {
-        return Ok(i + 1);
+    if at(j) == Some(b'[') && (named || j > i + 1) {
+        let close = bytes[j..]
+            .iter()
+            .position(|&b| b == b']')
+            .ok_or_else(unparsable)?;
+        if !is_plain_number(&bytes[j + 1..j + close]) {
+            return Err(arithmetic());
+        }
+        j += close + 1;
+        named = true;
     }
-    let close = bytes[j..]
-        .iter()
-        .position(|&b| b == b']')
-        .ok_or_else(unparsable)?;
-    if !is_plain_number(&bytes[j + 1..j + close]) {
-        return Err(arithmetic());
+    if named {
+        modifiers(bytes, j)
+    } else {
+        Ok(i + 1)
     }
-    Ok(j + close + 1)
 }
 
 /// Reads a double-quoted string whose content starts at `from`; returns the index after the
@@ -133,16 +172,19 @@ fn double_quoted(bytes: &[u8], from: usize) -> Result<usize, Blocked> {
     Ok(bytes.len())
 }
 
-/// Whether the `{` at `i` is a plain `@{...}` (`HEAD@{1}`, `@{u}`), which zsh keeps literal.
-fn is_plain_at_brace(bytes: &[u8], i: usize) -> bool {
+/// If the `{` at `i` opens a plain `@{...}` (`HEAD@{1}`, `@{u}`), which zsh keeps literal, returns
+/// the index after its `}`. The content must be only `[A-Za-z0-9._/-]` without `..`, so the scan
+/// never goes past a byte that cannot be part of it (linear time).
+fn plain_at_brace(bytes: &[u8], i: usize) -> Option<usize> {
     if i == 0 || bytes[i - 1] != b'@' {
-        return false;
+        return None;
     }
-    let Some(len) = bytes[i + 1..].iter().position(|&b| b == b'}') else {
-        return false;
-    };
-    let content = &bytes[i + 1..i + 1 + len];
-    !content.contains(&b',') && !content.windows(2).any(|w| w == b"..")
+    let content = &bytes[i + 1..];
+    let len = content
+        .iter()
+        .position(|b| !(b.is_ascii_alphanumeric() || b"._/-".contains(b)))?;
+    let plain = len > 0 && content[len] == b'}' && !content[..len].windows(2).any(|w| w == b"..");
+    plain.then_some(i + len + 2)
 }
 
 /// Splits a command into segments on `||`, `&&`, `;`, `|`, newlines and every control-operator
@@ -199,11 +241,14 @@ pub(super) fn split_segments(text: &str) -> Result<Vec<&str>, Blocked> {
             }
             b'<' if at(i + 1) == Some(b'<') => return Err(Blocked::new("here-document")),
             b'(' | b')' => return Err(Blocked::new("parenthesis outside quotes")),
-            b'{' if is_plain_at_brace(bytes, i) => {
-                i += 1;
-                continue;
-            }
-            b'{' => return Err(Blocked::new("brace expansion")),
+            b'{' => match plain_at_brace(bytes, i) {
+                Some(end) => {
+                    i = end;
+                    plain = i;
+                    continue;
+                }
+                None => return Err(Blocked::new("brace expansion")),
+            },
             b'|' if before == Some(b'>') || (before == Some(b'&') && before2 == Some(b'>')) => {
                 i += 1;
                 continue;

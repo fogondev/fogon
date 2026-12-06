@@ -264,6 +264,90 @@ fn ac8_helpers_and_file_descriptors_cannot_assign() {
     );
 }
 
+/// Security review F1: `@{` must not rescan to the next `}` for every `{`.
+#[test]
+fn review_f1_a_run_of_at_braces_is_decided_in_linear_time() {
+    let h = harness();
+    h.bash_blocked("developer", "echo HEAD@{a;curl x}", "brace expansion");
+    h.bash_blocked("developer", "echo HEAD@{'a'}", "brace expansion");
+    h.bash_allowed("developer", "git log HEAD@{-1} @{u} main@{2.days.ago}");
+    let command = format!("echo {}", "@{".repeat(500_000));
+    let started = std::time::Instant::now();
+    h.bash_blocked("developer", &command, "brace expansion");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// Security review F2: zsh modifiers evaluate arithmetic (`:F:expr:`), braced or not.
+#[test]
+fn review_f2_only_harmless_modifiers_pass() {
+    let h = harness();
+    all_blocked(
+        &h,
+        &[
+            "echo $x:F:HOME=0:h; git status",
+            "echo $x:F:RUST_LOG:h",
+            "echo $x[1]:F:RUST_LOG:h",
+            "echo \"$x:F:RUST_LOG:h\"",
+            "RUST_LOG=HOME=0; echo ${x:F:RUST_LOG:h}",
+            "echo ${x:s/a/b/}",
+            "echo ${x:h:F:y:h}",
+            "echo $x:s/a/b/",
+        ],
+        ARITHMETIC,
+    );
+    all_allowed(
+        &h,
+        &[
+            "echo $x:h $x:t $x:r $x:e $x:a $x:A $x:l $x:u $x:q $x:Q $x:P $x:c",
+            "echo ${x:h2} ${x:t:r} \"${x:h}\"",
+            "echo $PATH:/bin $x:1 \"$x: a\"",
+        ],
+    );
+}
+
+/// Security review F3: a default word can carry a glob qualifier.
+#[test]
+fn review_f3_parentheses_inside_an_expansion_are_refused() {
+    all_blocked(
+        &harness(),
+        &[
+            "echo ${x:-*(e,.fogon/tmp/x.sh,)}",
+            "echo \"${x:-a(b)}\"",
+            "echo ${x:-)}",
+        ],
+        "parenthesis outside quotes",
+    );
+}
+
+/// Security review N3: a value with `=` in an allowed variable never reaches arithmetic.
+#[test]
+fn review_n3_an_equals_in_an_allowed_variable_cannot_be_evaluated() {
+    let h = harness();
+    for route in [
+        "echo $[RUST_LOG]",
+        "echo ${x[RUST_LOG]}",
+        "echo $x[RUST_LOG]",
+        "echo ${x:RUST_LOG}",
+        "echo ${x:1:RUST_LOG}",
+        "echo ${x:F:RUST_LOG:h}",
+        "echo $x:F:RUST_LOG:h",
+        "printf '%d' RUST_LOG",
+        "printf -v RUST_LOG x",
+        "test -t RUST_LOG",
+        "[ -t RUST_LOG ]",
+        "ls *([RUST_LOG])",
+        "echo x {RUST_LOG}>f",
+        "RANDOM=RUST_LOG",
+    ] {
+        h.bash_blocked("developer", &format!("RUST_LOG=HOME=0; {route}"), "");
+    }
+    h.bash_allowed("developer", "RUST_LOG=HOME=0 cargo test");
+}
+
 #[test]
 fn ac9_parentheses_and_braces_outside_quotes_are_refused() {
     let h = harness();
