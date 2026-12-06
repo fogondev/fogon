@@ -82,6 +82,71 @@ fn files_over_the_cap_and_directories_are_not_read() {
     );
 }
 
+/// A symlink under `evals/` that points outside it is refused wherever it is listed or read.
+#[cfg(unix)]
+#[test]
+fn listed_files_that_are_symlinks_out_of_the_suite_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let outside = tempfile::tempdir().unwrap();
+    write(&outside.path().join("secret.txt"), "7\nsecret");
+    write(&outside.path().join("scripted.json"), "{}");
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("cases/ok.yaml"), "x");
+    let leave = |from: &str, to: &str| {
+        let from = dir.path().join(from);
+        std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+        symlink(outside.path().join(to), from).unwrap();
+    };
+    leave("cases/linked.yaml", "secret.txt");
+    leave("records/linked.json", "secret.txt");
+    leave("rubric.yaml", "secret.txt");
+    leave("scripted/linked.json", "scripted.json");
+    let suite = FsSuite::new(dir.path(), Lenient);
+    let left = "leaves the evals directory";
+
+    let cases = suite.cases().unwrap();
+    assert_eq!(cases[0].name, "linked");
+    assert_eq!(cases[0].case, Err(left.to_owned()), "never parsed, never echoed");
+    assert_eq!(cases[1].case, Err("parsed 1 bytes".to_owned()), "inside is fine");
+    assert_eq!(suite.case("linked").unwrap_err(), format!("case linked: {left}"));
+    assert_eq!(suite.rubric().unwrap_err(), left);
+    assert_eq!(suite.records().unwrap()[0].record, Err(left.to_owned()));
+    assert_eq!(suite.scripted_agent("linked").unwrap_err(), left);
+}
+
+/// A symlinked directory is as bad as a symlinked file.
+#[cfg(unix)]
+#[test]
+fn a_listed_directory_that_is_a_symlink_out_of_the_suite_is_an_error() {
+    let outside = tempfile::tempdir().unwrap();
+    write(&outside.path().join("a.yaml"), "x");
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("cases")).unwrap();
+    let error = FsSuite::new(dir.path(), Lenient)
+        .cases()
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("leaves the evals directory"), "{error}");
+}
+
+#[test]
+fn scripted_agents_are_read_and_validated_by_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("scripted/a.json"),
+        r#"{"version": 1, "case": "a", "steps": [{"sleep_ms": 1}]}"#,
+    );
+    write(&dir.path().join("scripted/b.json"), r#"{"version": 1, "case": "b", "steps": [{"exec": 1}]}"#);
+    let suite = FsSuite::new(dir.path(), Lenient);
+    assert_eq!(suite.scripted().unwrap(), ["a", "b"]);
+    assert_eq!(suite.scripted_agent("a").unwrap().steps.len(), 1);
+    let bad = suite.scripted_agent("b").unwrap_err();
+    assert!(bad.starts_with("invalid scripted agent"), "{bad}");
+    assert!(suite.scripted_agent("../a").unwrap_err().contains("not a case id"));
+    assert!(suite.scripted_agent("missing").is_err());
+}
+
 #[test]
 fn reads_the_role_pack_and_the_workflow() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,14 +1,22 @@
 //! `fogon eval check` and `fogon eval grade`: brigade evals that spend no tokens (D48).
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use fogon_core::evals::application::{check_suite, compare_records, grade_record};
-use fogon_core::evals::domain::{CaseComparison, CaseGrade, Comparison, percent_delta, printable};
+use fogon_core::evals::application::{
+    RunOptions, SuiteSource, check_suite, compare_records, grade_record, run_case,
+};
+use fogon_core::evals::domain::{
+    Case, CaseComparison, CaseGrade, Comparison, ScriptedAgent, percent_delta, printable,
+};
 use fogon_core::metrics::domain::CostRules;
-use fogon_evals::{FsSuite, read_brigade, read_record, read_records};
+use fogon_evals::{
+    FsRecordSink, FsSuite, FsWorkspace, ScriptedAgentRunner, read_brigade, read_record,
+    read_records,
+};
 use fogon_yaml::YamlCaseParser;
 
 use crate::say;
@@ -67,6 +75,147 @@ pub(crate) enum EvalCommand {
         #[arg(long, value_name = "DIR", default_value = "evals")]
         evals: PathBuf,
     },
+    /// Replay the scripted agents end to end: no provider, no tokens.
+    ///
+    /// Each case is materialized in a temporary run directory, its scripted agent runs against the
+    /// `multica` and `gh` stand-ins and `git`, the effects are collected into a record under
+    /// `--out`, and the record is graded. Exit code 0 when every case passes, 1 when any fails,
+    /// 2 on invalid input.
+    Replay {
+        /// A case to replay (repeatable); all cases with a scripted agent when absent.
+        #[arg(long = "case", value_name = "ID")]
+        cases: Vec<String>,
+        /// The evals directory.
+        #[arg(long, value_name = "DIR", default_value = "evals")]
+        evals: PathBuf,
+        /// The role pack (`<role>/ROLE.md`).
+        #[arg(long, value_name = "DIR", default_value = "roles")]
+        roles: PathBuf,
+        /// The workflow template.
+        #[arg(
+            long,
+            value_name = "FILE",
+            default_value = "templates/workflow/brigade.json"
+        )]
+        workflow: PathBuf,
+        /// Where the records are written.
+        #[arg(long, value_name = "DIR", default_value = "evals/runs")]
+        out: PathBuf,
+        /// Keep the run directories and print their paths.
+        #[arg(long)]
+        keep: bool,
+    },
+}
+
+/// What `fogon eval replay` was asked.
+struct ReplayArgs<'a> {
+    cases: &'a [String],
+    evals: &'a Path,
+    roles: &'a Path,
+    workflow: &'a Path,
+    out: &'a Path,
+    keep: bool,
+}
+
+/// The agent CLI emulator, next to the `fogon` binary.
+fn emulator() -> Result<PathBuf, String> {
+    let hint = "fogon-agent-cli-emulator not found next to fogon (cargo build -p fogon-agent-cli-emulator)";
+    let exe = std::env::current_exe().map_err(|_| hint.to_owned())?;
+    let found = exe
+        .parent()
+        .map(|dir| dir.join("fogon-agent-cli-emulator"))
+        .filter(|path| path.is_file());
+    found.ok_or_else(|| hint.to_owned())
+}
+
+/// The cases to replay and their scripted agents.
+fn replay_plan(
+    suite: &FsSuite<YamlCaseParser>,
+    wanted: &[String],
+) -> Result<Vec<(Case, ScriptedAgent)>, String> {
+    let scripted = suite.scripted().map_err(|e| e.to_string())?;
+    let ids: Vec<String> = if wanted.is_empty() {
+        suite
+            .cases()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|c| c.name)
+            .filter(|name| scripted.contains(name))
+            .collect()
+    } else {
+        wanted.to_vec()
+    };
+    let mut plan = Vec::new();
+    for id in ids {
+        let case = suite.case(&id)?;
+        let agent = suite
+            .scripted_agent(&id)
+            .map_err(|e| format!("{}: no usable scripted agent: {e}", printable(&id)))?;
+        if let Some(problem) = agent.problems().first() {
+            return Err(format!("scripted/{}: {problem}", printable(&id)));
+        }
+        plan.push((case, agent));
+    }
+    Ok(plan)
+}
+
+fn replay(out: &mut dyn Write, err: &mut dyn Write, args: &ReplayArgs<'_>) -> ExitCode {
+    let invalid = |err: &mut dyn Write, reason: &str| {
+        say(err, &safe(&format!("error: {reason}")));
+        ExitCode::from(2)
+    };
+    let emulator = match emulator() {
+        Ok(path) => path,
+        Err(reason) => return invalid(err, &reason),
+    };
+    if let Err(reason) = read_brigade(args.roles, args.workflow) {
+        return invalid(err, &format!("cannot read the brigade: {reason}"));
+    }
+    let suite = FsSuite::new(args.evals, YamlCaseParser);
+    let (plan, rubric) = match replay_plan(&suite, args.cases).and_then(|p| Ok((p, suite.rubric()?))) {
+        Ok(pair) => pair,
+        Err(reason) => return invalid(err, &reason),
+    };
+    let workspace = match FsWorkspace::new(args.evals, args.roles, args.workflow, emulator) {
+        Ok(workspace) => workspace,
+        Err(reason) => return invalid(err, &reason),
+    };
+    let sink = FsRecordSink::new(args.out);
+    let options = RunOptions {
+        rubric_version: rubric.version,
+        keep: args.keep,
+        ..RunOptions::default()
+    };
+    let (mut passed, mut failed) = (0, 0);
+    for (case, agent) in plan {
+        let runner = ScriptedAgentRunner::new(
+            args.evals,
+            BTreeMap::from([(case.id.clone(), agent)]),
+        );
+        let outcome = match run_case(&workspace, &runner, &sink, &case, &options) {
+            Ok(outcome) => outcome,
+            Err(reason) => return invalid(err, &format!("{}: {reason}", case.id)),
+        };
+        match grade_record(&suite, &outcome.record, &CostRules::default()) {
+            Ok(grade) => {
+                print_grade(out, &grade);
+                if grade.passed {
+                    passed += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+            Err(reason) => return invalid(err, &format!("{}: {reason}", case.id)),
+        }
+        if let Some(kept) = outcome.kept {
+            say(out, &safe(&format!("  kept: {kept}")));
+        }
+    }
+    say(
+        out,
+        &format!("replay: {} cases, {passed} passed, {failed} failed", passed + failed),
+    );
+    ExitCode::from(u8::from(failed > 0))
 }
 
 /// Runs an eval subcommand.
@@ -96,6 +245,25 @@ pub(crate) fn run(out: &mut dyn Write, err: &mut dyn Write, command: EvalCommand
             candidate,
             evals,
         } => compare(out, err, &evals, &baseline, &candidate),
+        EvalCommand::Replay {
+            cases,
+            evals,
+            roles,
+            workflow,
+            out: dir,
+            keep,
+        } => replay(
+            out,
+            err,
+            &ReplayArgs {
+                cases: &cases,
+                evals: &evals,
+                roles: &roles,
+                workflow: &workflow,
+                out: &dir,
+                keep,
+            },
+        ),
     }
 }
 

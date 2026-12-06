@@ -479,6 +479,17 @@ fn repo_checkout_clones_only_the_mapped_origin() {
 }
 
 #[test]
+fn a_ref_that_looks_like_an_option_is_refused_and_nothing_is_cloned() {
+    let root = tempfile::tempdir().expect("root");
+    let bare = origin(root.path());
+    let r = Run::new(Some(&bare));
+    let out = r.call("multica", &["repo", "checkout", URL, "--ref", "--orphan"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("--ref cannot start with '-'"));
+    assert!(!r.work().join("kitchen-timer").exists());
+}
+
+#[test]
 fn gh_records_pull_requests() {
     let r = Run::new(None);
     r.write("body.md", "the body");
