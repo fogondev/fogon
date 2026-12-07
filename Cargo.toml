@@ -15,6 +15,8 @@ publish = false
 # are chosen by the human (D39); add them here when a crate first uses them.
 [workspace.dependencies]
 async-trait = "0.1.92"
+# HTTP server of `fogond` (ADR 0015); `fogon-daemon` alone. Minimal features: no `ws`, no `macros`.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
 clap = { version = "4.6.10", features = ["derive"] }
 # Linear-time patterns for the role guard, with Unicode `\b`, `\s` and `\w`; `fogon-claude-code` alone (ADR 0005).
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-perl"] }
@@ -34,6 +36,8 @@ apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
 # No-echo terminal prompt for the token (ADR 0006); `fogon-cli` alone.
 rpassword = "=7.5.5"
+# Per-start API token of `fogond` (ADR 0015); `fogon-daemon` alone.
+getrandom = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
 # YAML parser for `factory.yaml`, deserialize only (ADR 0003); used by `fogon-yaml` alone.
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
