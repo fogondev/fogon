@@ -840,6 +840,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fogon-brasa"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "brasa-core",
+ "brasa-mcp",
+ "fogon-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "fogon-claude-code"
 version = "0.1.0"
 dependencies = [
