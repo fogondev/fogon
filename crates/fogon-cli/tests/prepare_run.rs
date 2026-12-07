@@ -84,7 +84,17 @@ fn scene() -> Scene {
 }
 
 fn prepare(scene: &Scene, args: &[&str], stdin: &[u8]) -> Out {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fogon"))
+    prepare_in(scene, Some(&scene.run), args, stdin)
+}
+
+/// Runs the hook with `CLAUDE_PROJECT_DIR` set to `project` (unset for `None`).
+fn prepare_in(scene: &Scene, project: Option<&Path>, args: &[&str], stdin: &[u8]) -> Out {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
+    command.env_remove("CLAUDE_PROJECT_DIR");
+    if let Some(project) = project {
+        command.env("CLAUDE_PROJECT_DIR", project);
+    }
+    let mut child = command
         .arg("prepare-run")
         .args(args)
         .env("GIT_CONFIG_GLOBAL", &scene.gitconfig)
@@ -161,21 +171,67 @@ fn a_second_turn_leaves_the_clone_as_the_role_left_it() {
 }
 
 #[test]
-fn bad_input_never_fails_the_turn_and_clones_nothing() {
+fn a_bad_project_directory_never_fails_the_turn_and_clones_nothing() {
     let s = scene();
-    let relative = json!({"cwd": "run"}).to_string();
-    let missing = json!({"cwd": s.root.join("nowhere")}).to_string();
-    for stdin in [
-        b"not json".to_vec(),
-        b"{}".to_vec(),
-        relative.into_bytes(),
-        missing.into_bytes(),
+    let elsewhere = s.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let link = s.root.join("link");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    let relative = PathBuf::from("run");
+    let missing = s.root.join("nowhere");
+    let through_link = link.join(".");
+    for project in [
+        None,
+        Some(&relative),
+        Some(&missing),
+        Some(&link),
+        Some(&through_link),
     ] {
-        let out = prepare(&s, &["--repo", URL], &stdin);
+        let out = prepare_in(
+            &s,
+            project.map(PathBuf::as_path),
+            &["--repo", URL],
+            &event(&s.run),
+        );
         assert_eq!(out.code, Some(0));
-        assert!(out.stderr.contains("nothing cloned"), "{}", out.stderr);
+        assert!(
+            out.stderr.contains("nothing cloned"),
+            "{project:?}: {}",
+            out.stderr
+        );
     }
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     assert!(!s.run.join("kitchen").exists());
+}
+
+/// CISO Q1: the role moves the session's cwd with `cd`, so the event's cwd never decides where
+/// the clone goes; the session's project directory does.
+#[test]
+fn the_event_cwd_never_moves_the_clone() {
+    let s = scene();
+    let elsewhere = s.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    for stdin in [event(&elsewhere), b"not json".to_vec()] {
+        let out = prepare(&s, &["--repo", URL], &stdin);
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+    }
+    assert!(s.run.join("kitchen/README.md").exists());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+/// The clone is built outside the run directory and moved in whole: nothing half-made stays in
+/// the private staging area either.
+#[test]
+fn the_staging_area_is_private_and_left_empty() {
+    let s = scene();
+    assert_eq!(prepare(&s, &["--repo", URL], &event(&s.run)).code, Some(0));
+    let staging = s.root.join(".fogon/run/prepare-run");
+    let mode = std::fs::metadata(&staging).unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o700
+    );
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
 }
 
 #[test]

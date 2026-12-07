@@ -439,7 +439,19 @@ fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitC
 /// The `UserPromptSubmit` hook (D70), reading the hook event from standard input.
 fn prepare_run_command(repos: &[String]) -> ExitCode {
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    prepare_run::run(&mut out, &mut err, &mut std::io::stdin().lock(), repos)
+    let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
+    let home = std::env::var("HOME").ok();
+    let place = prepare_run::Place {
+        project: project.as_deref(),
+        home: home.as_deref(),
+    };
+    prepare_run::run(
+        &mut out,
+        &mut err,
+        &mut std::io::stdin().lock(),
+        repos,
+        &place,
+    )
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.

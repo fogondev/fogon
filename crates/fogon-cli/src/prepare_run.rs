@@ -3,9 +3,12 @@
 //! directory lacks, so the role never has to write `.git/config` or `.git/hooks`, which its
 //! sandbox protects.
 //!
-//! It never runs git on a path that already exists: whatever is there may be the role's work,
-//! and a role-written `.git` must never reach a git that runs outside the sandbox. It never
-//! fails the turn either: every problem is one line on stderr and exit 0.
+//! The run directory is the session's project directory (`CLAUDE_PROJECT_DIR`), never the
+//! event's `cwd`, which the role moves with `cd` (CISO Q1); it must be canonical, so no symlink
+//! leads it elsewhere. Each clone is built in a private staging directory the sandbox cannot
+//! reach and moved into the run directory with one `rename`, so no link planted meanwhile can
+//! steer where git writes. It never runs git on a path that already exists, and never fails
+//! the turn: every problem is one line on stderr and exit 0.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,23 +19,36 @@ use fogon_core::shared::domain::check_repo_url;
 /// A hook event is a few kilobytes; the prompt can be longer, but nothing near this.
 const MAX_EVENT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Reads the hook event from `stdin` and clones every missing repository of `repos` into its
-/// `cwd`, reporting each clone on `out` (Claude Code adds it to the role's context).
+/// Where a hook runs: the session's project directory and the agent user's home.
+pub(crate) struct Place<'a> {
+    /// `CLAUDE_PROJECT_DIR`.
+    pub(crate) project: Option<&'a str>,
+    /// `HOME`.
+    pub(crate) home: Option<&'a str>,
+}
+
+/// Reads (and ignores) the hook event on `stdin`, then clones every missing repository of
+/// `repos` into the project directory, reporting each clone on `out` (Claude Code adds it to
+/// the role's context).
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
     stdin: &mut dyn Read,
     repos: &[String],
+    place: &Place<'_>,
 ) -> ExitCode {
-    let dir = match run_directory(stdin) {
-        Ok(dir) => dir,
+    // Claude Code writes the event whatever the hook does with it; read it so it never blocks.
+    let _ = std::io::copy(&mut stdin.take(MAX_EVENT_BYTES), &mut std::io::sink());
+    let dirs = run_directory(place.project).and_then(|dir| Ok((dir, staging(place.home)?)));
+    let (dir, staging) = match dirs {
+        Ok(dirs) => dirs,
         Err(reason) => {
             let _ = writeln!(err, "fogon prepare-run: {reason}; nothing cloned");
             return ExitCode::SUCCESS;
         }
     };
     for url in repos {
-        match prepare(&dir, url) {
+        match prepare(&dir, &staging, url) {
             Ok(Some(path)) => {
                 let _ = writeln!(out, "fogon: cloned {url} into {} (D70)", path.display());
             }
@@ -45,27 +61,34 @@ pub(crate) fn run(
     ExitCode::SUCCESS
 }
 
-/// The event's working directory: absolute and an existing directory.
-fn run_directory(stdin: &mut dyn Read) -> Result<PathBuf, String> {
-    let mut text = String::new();
-    stdin
-        .take(MAX_EVENT_BYTES)
-        .read_to_string(&mut text)
-        .map_err(|_| "cannot read the hook event".to_owned())?;
-    let event: serde_json::Value =
-        serde_json::from_str(&text).map_err(|_| "the hook event is not JSON".to_owned())?;
-    let cwd = event
-        .get("cwd")
-        .and_then(serde_json::Value::as_str)
-        .map(PathBuf::from)
-        .ok_or_else(|| "the hook event has no cwd".to_owned())?;
-    if !cwd.is_absolute() {
-        return Err("the hook's cwd is not absolute".to_owned());
+/// The project directory: set, absolute, an existing directory, and canonical.
+fn run_directory(project: Option<&str>) -> Result<PathBuf, String> {
+    let dir = PathBuf::from(project.ok_or("CLAUDE_PROJECT_DIR is not set")?);
+    if !dir.is_absolute() {
+        return Err("CLAUDE_PROJECT_DIR is not absolute".to_owned());
     }
-    if !std::fs::metadata(&cwd).is_ok_and(|m| m.is_dir()) {
-        return Err("the hook's cwd is not a directory".to_owned());
+    match dir.canonicalize() {
+        Ok(canonical) if canonical == dir && canonical.is_dir() => Ok(dir),
+        Ok(_) => Err("CLAUDE_PROJECT_DIR is not a canonical directory".to_owned()),
+        Err(_) => Err("CLAUDE_PROJECT_DIR does not exist".to_owned()),
     }
-    Ok(cwd)
+}
+
+/// `<home>/.fogon/run/prepare-run`, private to the agent user: outside every sandbox's writes.
+fn staging(home: Option<&str>) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let home = PathBuf::from(home.ok_or("HOME is not set")?);
+    let dir = home.join(".fogon/run/prepare-run");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
+    let meta = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!("{} is not a private directory", dir.display()));
+    }
+    Ok(dir)
 }
 
 /// The directory a clone of `url` goes into: its last path segment without `.git`, a plain name.
@@ -90,23 +113,41 @@ fn clone_name(url: &str) -> Result<&str, String> {
 }
 
 /// Clones `url` into `dir` unless its directory exists; the new clone's path when it cloned.
-fn prepare(dir: &Path, url: &str) -> Result<Option<PathBuf>, String> {
+/// git writes only under `staging`; the finished clone enters `dir` with one `rename`, which
+/// never follows a link that took the target's place.
+fn prepare(dir: &Path, staging: &Path, url: &str) -> Result<Option<PathBuf>, String> {
     let target = dir.join(clone_name(url)?);
     // `symlink_metadata`: a dangling link is something the role put there, too.
     if std::fs::symlink_metadata(&target).is_ok() {
         return Ok(None);
     }
-    // An empty template: no sample hooks, nothing from `init.templateDir`.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let built = staging.join(format!("{}-{nanos}", std::process::id()));
+    let result = clone(url, &built).and_then(|()| {
+        std::fs::rename(&built, &target)
+            .map_err(|e| format!("cannot move the clone into place: {}", e.kind()))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&built);
+    }
+    result.map(|()| Some(target))
+}
+
+/// `git clone` into `into`, which must not exist; an empty template: no sample hooks, nothing
+/// from `init.templateDir`.
+fn clone(url: &str, into: &Path) -> Result<(), String> {
     let output = Command::new("git")
         .args(["clone", "--quiet", "--template=", "--", url])
-        .arg(&target)
-        .current_dir(dir)
+        .arg(into)
+        .current_dir("/")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if output.status.success() {
-        Ok(Some(target))
+        Ok(())
     } else {
         let reason = String::from_utf8_lossy(&output.stderr);
         Err(reason
