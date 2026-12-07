@@ -91,6 +91,15 @@ pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context, mov
             "multica: files outside the working directory are not allowed",
         ));
     }
+    // The guard cannot confirm that a file read by the CLI lies inside the role's read globs (FOGO-111).
+    if args.first().map(String::as_str) == Some("chat")
+        && args.get(1).map(String::as_str) == Some("wakeup")
+        && args.iter().any(|word| is_flag(word, "--instruction-file"))
+    {
+        return Err(Blocked::new(
+            "multica: --instruction-file is not allowed; pass --instruction",
+        ));
+    }
     // The path is the leading words up to the first flag; at most three are read.
     let path: Vec<&str> = args
         .iter()

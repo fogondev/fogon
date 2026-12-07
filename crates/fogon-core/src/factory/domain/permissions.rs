@@ -143,9 +143,10 @@ const NOT_ALLOWED: [&str; 37] = [
 
 /// The `multica` subcommand paths a role may ever be granted: every one is a leaf command of the
 /// `multica` CLI 0.11.1 (checked with `multica <path> --help`), except `issue pull-requests`,
-/// which has `link` and `unlink`: the guard refuses those two words. Everything else, in particular `agent`,
+/// which has `link` and `unlink`: the guard refuses those two words. The `chat` paths are the agent-side
+/// commands: they act on the current conversation only (FOGO-111). Everything else, in particular `agent`,
 /// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable.
-pub const GRANTABLE_MULTICA: [&str; 25] = [
+pub const GRANTABLE_MULTICA: [&str; 34] = [
     "version",
     "repo checkout",
     "attachment download",
@@ -171,6 +172,15 @@ pub const GRANTABLE_MULTICA: [&str; 25] = [
     "issue wakeup get",
     "issue wakeup disable",
     "issue wakeup checkin",
+    "chat history",
+    "chat thread",
+    "chat wakeup create",
+    "chat wakeup list",
+    "chat wakeup get",
+    "chat wakeup cancel",
+    "chat wakeup checkin",
+    "chat wakeup finish",
+    "chat wakeup update",
 ];
 
 /// A validated list of `multica` subcommand paths, each in [`GRANTABLE_MULTICA`].
