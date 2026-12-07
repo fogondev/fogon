@@ -38,12 +38,9 @@ pub fn redact_paths(text: &str) -> String {
     let mut previous: Option<char> = None;
     while let Some(c) = rest.chars().next() {
         let boundary = previous.is_none_or(|p| !is_path_char(p));
-        if boundary && let Some((after, slash)) = home(rest) {
-            out.push('~');
-            if slash {
-                out.push('/');
-            }
-            previous = Some(if slash { '/' } else { '~' });
+        if let Some((after, replacement)) = home(rest, boundary) {
+            out.push_str(replacement);
+            previous = replacement.chars().last();
             rest = after;
             continue;
         }
@@ -72,35 +69,47 @@ fn name(text: &str) -> Option<&str> {
     (!name.is_empty()).then(|| &text[name.len()..])
 }
 
-/// When `text` starts with a home directory: the text after it, and whether a Windows
-/// separator after it was taken (to be written as `/`).
-fn home(text: &str) -> Option<(&str, bool)> {
+/// A Windows path separator at the start of `text` (`/`, `\`, or `\` escaped as `\\`), and the
+/// text after it.
+fn separator(text: &str) -> Option<&str> {
+    text.strip_prefix("\\\\")
+        .or_else(|| text.strip_prefix('\\'))
+        .or_else(|| text.strip_prefix('/'))
+}
+
+/// When `text` starts with a home directory: the text after it and what replaces it.
+/// `/Users/<name>` and `/home/<name>` are found anywhere, even inside a longer path (their `/`
+/// is the boundary); `/root`, `~<name>` and a drive only where a path starts.
+fn home(text: &str, boundary: bool) -> Option<(&str, &'static str)> {
     for prefix in ["/Users/", "/home/"] {
         if let Some(after) = text.strip_prefix(prefix) {
-            return name(after).map(|after| (after, false));
+            let replacement = if boundary { "~" } else { "/~" };
+            return name(after).map(|after| (after, replacement));
         }
     }
+    if !boundary {
+        return None;
+    }
     if let Some(after) = text.strip_prefix("/root") {
-        return (!after.starts_with(is_name_char)).then_some((after, false));
+        return (!after.starts_with(is_name_char)).then_some((after, "~"));
     }
     if let Some(after) = text.strip_prefix('~') {
-        return name(after).map(|after| (after, false));
+        // A name starts with a letter: `~10ms` is an approximation, not a home.
+        if !after.starts_with(char::is_alphabetic) {
+            return None;
+        }
+        return name(after).map(|after| (after, "~"));
     }
-    let bytes = text.as_bytes();
-    let windows = bytes.len() > 9
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'/' | b'\\')
-        && bytes[3..8].eq_ignore_ascii_case(b"users")
-        && matches!(bytes[8], b'/' | b'\\');
-    if windows {
-        let after = name(&text[9..])?;
-        return Some(match after.strip_prefix('\\') {
-            Some(after) => (after, true),
-            None => (after, false),
-        });
-    }
-    None
+    let mut chars = text.chars();
+    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    let rest = chars.as_str().strip_prefix(':').filter(|_| drive)?;
+    let rest = separator(rest)?;
+    let users = rest.get(..5).filter(|u| u.eq_ignore_ascii_case("users"))?;
+    let after = name(separator(&rest[users.len()..])?)?;
+    Some(match separator(after) {
+        Some(after) => (after, "~/"),
+        None => (after, "~"),
+    })
 }
 
 /// Why a read record cannot be imported, beyond its shape: a format version this build does
@@ -172,6 +181,17 @@ mod tests {
             ("Ask ~andrew/notes or ~andrew", "Ask ~/notes or ~"),
             ("Already ~/x and /usr/root/x", "Already ~/x and /usr/root/x"),
             ("/Users/an.drew/x", "~/x"),
+            (
+                "/System/Volumes/Data/Users/andrew/x",
+                "/System/Volumes/Data/~/x",
+            ),
+            (
+                "/mnt/c/Users/andrew/x and /var/home/ci",
+                "/mnt/c/~/x and /var/~",
+            ),
+            ("HOME:/Users/andrew", "HOME:/~"),
+            ("C:\\\\Users\\\\andrew\\\\x", "~/x"),
+            ("Took ~10ms, then ~5 minutes", "Took ~10ms, then ~5 minutes"),
         ] {
             assert_eq!(redact_paths(text), redacted, "{text}");
         }
