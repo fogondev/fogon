@@ -822,7 +822,12 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Multica personal access token (`orchestrator.token`). Grants full access to the account (D32).
+      description: |
+        Multica personal access token (`orchestrator.token`). Grants full access to the account (D32). The run
+        endpoints (`listAgentTasks`, `getIssue`, `listIssueComments`, `listIssueWakeups`, `createIssueWakeup`) are
+        sent instead with the agent run's task token (`mat_`, `MULTICA_TOKEN` of the run): scoped to that agent
+        and that run, read per call from the run, never stored or logged. Either way the adapter never follows a
+        redirect, so no token reaches another host.
   parameters:
     WorkspaceSlug:
       name: X-Workspace-Slug
