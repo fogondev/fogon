@@ -1,4 +1,4 @@
-use crate::factory::domain::{Role, RolePermissions, StackCommands};
+use crate::factory::domain::{GitScope, Role, RolePermissions, StackCommands};
 
 /// What the guard enforces for one role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,10 @@ pub struct RolePolicy {
     pub multica: Vec<String>,
     /// Whether the network tools are allowed.
     pub network: bool,
+    /// `git` confined to the working directory (FOGO-74).
+    pub git_scope: Option<GitScope>,
+    /// The `gh` subcommands the role may run; `None` leaves `gh` unrestricted.
+    pub gh: Option<Vec<String>>,
 }
 
 /// Builds the policy of a role from its permissions and the project's stack commands.
@@ -31,6 +35,8 @@ pub fn role_policy(role: Role, permissions: &RolePermissions, stack: &StackComma
         commands,
         multica: permissions.multica.names().to_vec(),
         network: permissions.network,
+        git_scope: permissions.git_scope,
+        gh: permissions.gh.as_ref().map(|gh| gh.names().to_vec()),
     }
 }
 
@@ -69,6 +75,20 @@ mod tests {
         permissions.multica = MulticaCommands::new(vec!["issue get".to_owned()]);
         let policy = role_policy(Role::Developer, &permissions, &stack());
         assert_eq!(policy.multica, ["issue get"]);
+    }
+
+    #[test]
+    fn git_scope_and_gh_are_copied() {
+        let mut with_keys = permissions(false);
+        with_keys.git_scope = Some(GitScope::Workdir);
+        with_keys.gh = Some(crate::factory::domain::GhCommands::new(vec![
+            "pr view".to_owned(),
+        ]));
+        let policy = role_policy(Role::Developer, &with_keys, &stack());
+        assert_eq!(policy.git_scope, Some(GitScope::Workdir));
+        assert_eq!(policy.gh, Some(vec!["pr view".to_owned()]));
+        let plain = role_policy(Role::Ciso, &permissions(false), &stack());
+        assert_eq!((plain.git_scope, plain.gh), (None, None));
     }
 
     #[test]
