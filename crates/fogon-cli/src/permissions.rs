@@ -36,15 +36,37 @@ fn target_dir(dir: Option<PathBuf>, home: Option<&str>) -> Result<PathBuf, Strin
 /// The `attribution` key of the factory file (D49) and the agent of each role: attribution is on
 /// when there is no file, or no key, and then no role has an agent. A file that exists but does
 /// not load is an error, so a typo never turns attribution on silently.
-fn factory_settings(
-    err: &mut dyn Write,
-    config: &Path,
-) -> Option<(bool, Vec<fogon_core::factory::domain::Agent>)> {
+fn factory_settings(err: &mut dyn Write, config: &Path) -> Option<FactorySettings> {
     if !config.exists() {
-        return Some((true, Vec::new()));
+        return Some(FactorySettings {
+            attribution: true,
+            agents: Vec::new(),
+            orchestrator_host: None,
+        });
     }
-    crate::config::load(err, config, &crate::ProcessEnvironment)
-        .map(|factory| (factory.attribution(), factory.agents().to_vec()))
+    crate::config::load(err, config, &crate::ProcessEnvironment).map(|factory| FactorySettings {
+        attribution: factory.attribution(),
+        agents: factory.agents().to_vec(),
+        orchestrator_host: host_of(factory.orchestrator().url()),
+    })
+}
+
+/// What an install takes from the factory file.
+struct FactorySettings {
+    attribution: bool,
+    agents: Vec<fogon_core::factory::domain::Agent>,
+    /// The orchestrator's host, for the roles' sandbox (D68).
+    orchestrator_host: Option<String>,
+}
+
+/// The host of an `http(s)://host[:port]/...` URL; `None` for anything else.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 /// The memory repo path the servers get, canonical and under the canonical `<home>/.fogon/`
@@ -100,7 +122,12 @@ pub(crate) fn install(
     config: &Path,
     home: Option<&str>,
 ) -> ExitCode {
-    let Some((attribution, agents)) = factory_settings(err, config) else {
+    let Some(FactorySettings {
+        attribution,
+        agents,
+        orchestrator_host,
+    }) = factory_settings(err, config)
+    else {
         return ExitCode::FAILURE;
     };
     let options = (|| {
@@ -125,6 +152,7 @@ pub(crate) fn install(
             allow_group_writable_guard: args.allow_group_writable_guard,
             attribution,
             mcp: Some(mcp),
+            orchestrator_host,
         })
     })();
     let options = match options {
@@ -181,6 +209,24 @@ pub(crate) fn check(
         Err(error) => {
             say(err, &format!("error: {error}"));
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_of;
+
+    #[test]
+    fn the_host_of_an_orchestrator_url() {
+        for (url, host) in [
+            ("https://m.example.com", Some("m.example.com")),
+            ("https://M.Example.com:8443/api?x=1", Some("m.example.com")),
+            ("http://user@10.0.0.5:8090/", Some("10.0.0.5")),
+            ("ftp://m.example.com", None),
+            ("https://", None),
+        ] {
+            assert_eq!(host_of(url).as_deref(), host, "{url}");
         }
     }
 }

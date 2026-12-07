@@ -102,9 +102,9 @@ fn layout(
     policies: &[RolePolicy],
     guard: &str,
     (dir, dir_text): (&Path, &str),
-    attribution: bool,
-    mcp: Option<&McpSettings>,
+    options: &InstallOptions,
 ) -> Layout {
+    let mcp = options.mcp.as_ref();
     let mut dirs = vec![dir.to_path_buf(), dir.join("roles")];
     let mut files = Vec::new();
     for policy in policies {
@@ -119,7 +119,13 @@ fn layout(
         }
         files.push((
             claude.join("settings.json"),
-            settings_json(policy, guard, dir_text, attribution),
+            settings_json(
+                policy,
+                guard,
+                dir_text,
+                options.attribution,
+                options.orchestrator_host.as_deref(),
+            ),
         ));
         dirs.push(role_dir);
         dirs.push(claude);
@@ -270,13 +276,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             plain_path(&mcp.server, "--mcp-server")?;
             plain_path(&mcp.memory, "--memory")?;
         }
-        let layout = layout(
-            policies,
-            guard_text,
-            (&options.dir, dir_text),
-            options.attribution,
-            options.mcp.as_ref(),
-        );
+        let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
         preflight(&layout, &options.dir)?;
 
         // The installing user owns `--dir` once it exists: that is how its uid is known.
@@ -324,6 +324,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 memory: mcp.memory.display().to_string(),
                 agents: mcp.agents.clone(),
             }),
+            orchestrator_host: options.orchestrator_host.clone(),
         };
         let manifest_path = options.dir.join(MANIFEST);
         write_atomic(&manifest_path, &manifest.to_json())?;
@@ -350,6 +351,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 memory: PathBuf::from(mcp.memory),
                 agents: mcp.agents,
             }),
+            orchestrator_host: manifest.orchestrator_host,
         })
     }
 
@@ -379,13 +381,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         if manifest.dir != dir_text {
             problems.push(format!("manifest: recorded dir is {}", manifest.dir));
         }
-        let layout = layout(
-            policies,
-            guard_text,
-            (&options.dir, dir_text),
-            options.attribution,
-            options.mcp.as_ref(),
-        );
+        let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
         for path in &layout.dirs {
             check_mode(path, true, &mut problems);
         }

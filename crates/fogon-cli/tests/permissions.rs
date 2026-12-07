@@ -478,3 +478,27 @@ fn the_installed_guard_refuses_multica_agent_update_for_every_role() {
         assert_eq!(code, Some(0), "{role}: {stderr}");
     }
 }
+
+/// D68: the roles' sandbox lets `multica` reach the factory's orchestrator, and nothing else of
+/// the factory file.
+#[test]
+fn the_sandbox_allows_the_factory_orchestrator_host() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev", "developer");
+    let run = with_factory(&home, &agents, &install_args(&guard));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let text =
+        fs::read_to_string(home.join(".fogon/roles/developer/claude/settings.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let domains = settings["sandbox"]["network"]["allowedDomains"]
+        .as_array()
+        .unwrap();
+    assert!(
+        domains.contains(&serde_json::json!("multica.example.com")),
+        "{domains:?}"
+    );
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+}
