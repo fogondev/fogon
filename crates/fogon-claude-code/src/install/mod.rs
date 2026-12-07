@@ -145,20 +145,25 @@ pub(crate) fn rendered_files(
     attribution: bool,
 ) -> Vec<(String, String)> {
     let root = Path::new(dir);
-    layout(
-        std::slice::from_ref(policy),
-        guard,
-        (root, dir),
+    // An eval image has no memory server and no project repositories to clone (yet).
+    let options = InstallOptions {
+        dir: root.to_path_buf(),
+        guard: PathBuf::from(guard),
+        stack_commands: StackCommands::default(),
+        allow_group_writable_guard: false,
         attribution,
-        None,
-    )
-    .files
-    .into_iter()
-    .filter_map(|(path, content)| {
-        let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
-        Some((relative, content))
-    })
-    .collect()
+        mcp: None,
+        orchestrator_host: None,
+        repos: Vec::new(),
+    };
+    layout(std::slice::from_ref(policy), guard, (root, dir), &options)
+        .files
+        .into_iter()
+        .filter_map(|(path, content)| {
+            let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
+            Some((relative, content))
+        })
+        .collect()
 }
 
 /// Refuses when a path of the install is a symlink or has the wrong kind; reads only metadata.
