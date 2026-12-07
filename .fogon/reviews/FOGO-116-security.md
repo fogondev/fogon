@@ -347,3 +347,45 @@ Evidence: a hook planted in `<workdir>/.claude/settings.local.json` does not run
 
 - **K2. The roles' own sandbox still allows writing `.claude/` in the workdir.** W2 covers the tool calls, but a build script or test run by the role can still write `<workdir>/.claude/settings.local.json`. With D69 that file is inert. As a third layer, add `.claude` and `.mcp.json` patterns to the sandbox's `filesystem.denyWrite` in the generated `settings.json`, if Claude Code accepts patterns there.
 - **K3. A role's sandbox and the sccache server can still write any file in other runs' workspaces** (source files, `CLAUDE.md`): cross-run tampering and prompt injection without taint. These are accepted with H2 under shadow mode (D68). List them with H2 for the `Mode::Autonomous` work (FOGO-121).
+
+## Step 2e composition (PR #80) and the rewritten D69
+
+- Pull request: fogondev/fogon#80, head `6239101` (`brasa/step-2e-compose` into `develop`). #77, #78, #79 and #81 are merged.
+- Scanners (`security`, run 47846882894): gitleaks pass, semgrep pass, trivy pass. Every other check (run 47846882867) passes.
+- Result: **approved as code**. **L1 blocks rollout step 2** (loading each role's `mcp.json` into the agents' `mcp_config`, which is when agents start using Brasa). The rejection counter stays at 2.
+
+### What was checked
+
+- **`fogon-mcp serve`.**
+  - Identity (space, profile = `--role`, agent) comes only from flags, so E3's profile-equals-role assumption holds.
+  - `--outside-role` entries are validated as profile ids.
+  - The database's directory must exist, and the store creates the file `0600`.
+  - Task, taint and evidence come from `FogonHost`/`GateEvidence` over the run's own token (D66).
+  - The server still opens no listener.
+- **`fogon permissions install`.**
+  - `mcp.json` carries `--db` and one `--outside-role` per installed policy with `network: true`, derived rather than hand-written, which closes E1.
+  - The database path is resolved (a symlink out of `.fogon` is refused), must sit under the canonical `~/.fogon`, and its default directory is created `0700`.
+- **Agents cannot change their own server.** Multica passes `--strict-mcp-config` with the agent's `mcp_config`, and roles cannot run `multica agent update` (guard).
+- **`fogon memory`** wraps `brasa-cli` for the person (C1 holds: the database is unreachable from roles).
+- **Retiring `fogon-markdown-memory` and `fogon-core::memory`** removes code. Nothing in the security review depends on it.
+
+### The rewritten D69
+
+Dropping `--setting-sources user` is justified: the flag also drops `CLAUDE.md` and `.claude/skills`, which Multica uses to deliver the task context. The remaining layers are guard W2 (tool calls), the roles' Bash sandbox (Claude Code's built-in protection of the workdir root) and the sccache profile.
+
+#### L1 (blocks rollout step 2): a container can still plant project settings in **any** run's workdir, and shadow mode does not limit the impact.
+
+- **Scope.** The PR describes the remaining path as "a container writing its own run's workdir". But colima mounts all of `~/multica_workspaces_fogon` (D68), so a container started by the Developer or DevOps (both have `docker`) can write `.claude/settings.local.json` into **every** run's workdir, the CISO's included. The guard cannot see inside the container (`docker run -v ...:/w img /w/script.sh`).
+- **Impact.** The planted hook runs unsandboxed at that workdir's next session (a resumed run, `prior_work_dir`) and can write `memory.db` **directly**. Shadow mode (D63) gates promotions, but a row written into the database is served in the next pack at once, with no promotion. So "accepted under shadow mode" does not cover this path. It is G1 again, reachable by a prompt-injected Developer.
+- **Also to check.** Besides settings files, `.claude/skills/*/SKILL.md` and `.claude/agents/*.md` are loaded from the project source, and recent Claude Code versions let skills and subagents declare hooks in their front matter. Confirm whether the sandbox's built-in protection covers the whole `<workdir>/.claude/`, or only the settings files. If it covers only the settings files, a role's own sandboxed build could plant a skill with hooks, without Docker.
+
+Controls, any one before rollout step 2 (cheapest first):
+1. **Mount the workspaces read-only in colima** (`--mount "$WORKSPACES"` without `:w`). Containers can still read the code. Outputs leave through `docker cp` to the role's workdir, which the host CLI writes inside the role's sandbox, where W2 and the built-in protection apply.
+2. **Take `docker` away from the Developer and DevOps until FOGO-121.** The socket is then rendered for no role.
+3. **Add an admin-owned launcher check.** Multica starts `claude` through a wrapper that refuses to start when `<cwd>/.claude/` holds anything besides what Multica writes there (today `skills/multica-platform/**`), or when `settings.json`, `settings.local.json`, `agents/` or `commands/` exists. Claude Code reads these at start, so this check fails closed whoever wrote the file.
+
+Evidence for whichever is chosen: a container (or a sandboxed build, for the skill case) plants a `SessionStart` hook in another run's workdir, and the hook does not run in that run's next session.
+
+### Non-blocking
+
+- **L2. `--outside-role` follows `network: true` only.** Through Docker, the Developer and DevOps can reach any host (H2). Under D67 their agents' comments and attachments should taint like an outside-reading role's. This is consistent with H2's acceptance under shadow mode (taint gates promotion), but add Docker-capable roles to `outside` together with FOGO-121, or record in D67 why not.
