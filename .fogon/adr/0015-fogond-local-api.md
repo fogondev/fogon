@@ -1,11 +1,10 @@
 # ADR 0015: The `fogond` local API — HTTP framework, event stream, authentication, writes, GitHub, titles and chat
 
-Status: accepted (2026-12-07, by Andrew, relayed on FOGO-85; recorded as D58, D59 and D60 in `docs/DESIGN.md`),
-except **Decision 10: proposed** (a new production dependency, D39; the human decides)
+Status: accepted (2026-12-07, by Andrew, relayed on FOGO-85; recorded as D58, D59, D60 and D61 in `docs/DESIGN.md`)
 Date: 2026-12-06 (revision 2: Andrew's app concept adds screens, human writes including merge, GitHub reads and
 writes, and a resumable stream; Decisions 2 and 4 revised, Decisions 5 and 6 added. Revision 3, 2026-12-07: D57
 puts the chat with the Chief of Staff in v1, Decision 7 added; Decision 6 decided by Andrew. Revision 4, 2026-12-07:
-D60 picks 7B, Multica's native chat, from FOGO-108's evidence; Decision 10 added)
+D60 picks 7B, Multica's native chat, from FOGO-108's evidence; Decision 10 added and decided by Andrew, D61)
 Issue: FOGO-85 (spec: `.fogon/specs/FOGO-85.md`, contract: `.fogon/contracts/fogond.yaml`)
 Deciders: the human (D39: a new framework and new production dependencies). The Architect recommends; the Chief of
 Staff presents the options.
@@ -396,7 +395,7 @@ station's policy, effective from the next run, with no live pause of the agent.
   goes through the `Forge` port, whichever backend is active.
 - D48: GitHub's REST API and device flow need an HTTP emulator (`fogon-github-emulator`, a dev tool, never shipped).
 
-## Decision 10: how `fogond` learns of new chat messages (D60) — Status: proposed
+## Decision 10: how `fogond` learns of new chat messages (D60) — Status: accepted (option A, D61)
 
 D60 asks for Multica's realtime WebSocket chat events, re-emitted on fogond's SSE stream, with polling as the
 fallback. Fogón has no WebSocket client: `reqwest` 0.13 (the workspace's HTTP client) does not speak WebSocket, and
@@ -447,6 +446,13 @@ whole per turn. Add B as part CH3 when the human wants instant replies or the po
 is resolved and approved. If the human picks B now, CH3 is created and stays blocked until its tree is resolved and
 the license check is clean.
 
+### Decided (D61)
+
+**Option A: polling only in v1**, by Andrew on 2026-12-07 (relayed on FOGO-85). No WebSocket dependency now. A
+WebSocket client can be added later behind the same `ChatPort`, as its own ADR revision: a D39 decision with the tree
+resolved, Multica's handshake verified, and the CH3 acceptance criteria kept in the spec as the starting point. No new
+production dependency comes from this decision.
+
 ## Consequences
 
 - `fogon-daemon` gets these direct production dependencies, exact versions and features:
@@ -479,6 +485,6 @@ the license check is clean.
 - The chat (D60) adds Multica's chat sessions, message pages, sends with `steer` and `submission_id`, the pending task
   and the comment list since an anchor to `fogon-multica` and `multica.yaml`; `chat_sessions`, `chat_issue_notes`
   and `chat_answers` to the state; and to the emulator chat sessions, one task per input batch, `steer`,
-  `submission_id` de-duplication, the pending task and a scripted Chief of Staff (with Decision 10 B, also the
-  WebSocket chat events). FOGO-109 (the CoS role learns the chat and its wakeups, D46) is the human's.
+  `submission_id` de-duplication, the pending task and a scripted Chief of Staff. New chat messages are found by
+  polling (Decision 10, D61); no WebSocket client and no new dependency in v1. FOGO-109 (the CoS role learns the chat and its wakeups, D46) is the human's.
 - Live pauses of an agent and editing the brigade are out of v1 (D59); they need their own ADR and CISO review.

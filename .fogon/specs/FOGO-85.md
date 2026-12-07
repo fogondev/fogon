@@ -2,7 +2,7 @@
 
 Revision 6 (2026-12-07): D60, the Chief of Staff chat runs on Multica's native chat (7B; the desk issue is the
 fallback); the thread merges the session with the CoS's `to: [human]` notes from issue runs (new part CH4); how fogond
-receives Multica's realtime chat events is ADR 0015 Decision 10, **proposed**, for the human (D39).
+learns of new chat messages is ADR 0015 Decision 10, decided by Andrew: polling only in v1 (D61).
 Revision 5 (2026-12-07): fixes the CISO's design review pass 1 (`.fogon/reviews/FOGO-85-design.md`): forgery-proof
 refusal detection (F1), shared deny and allow lists with an install re-check (F2), and N1 to N6.
 Revision 4 (2026-12-07): ADR 0015 accepted (D58, D59). Adds approval cards with "Always allow" (D59), "Continue
@@ -225,16 +225,13 @@ held with that project's Chief of Staff agent:
   characters, else dropped. They are agent-made and untrusted, exactly like card strings. Tapping one sends a normal
   human message whose text is the label; a chip is never a command to fogond.
 
-**Live updates (ADR 0015 Decision 10, proposed, the human decides).** D60 asks for Multica's realtime WebSocket
-events (`chat:message`, `chat:done`, `chat:quick_actions`, `chat:session_*`), re-emitted on fogond's SSE stream, with
-polling as the fallback. The workspace has no WebSocket client, so this needs a new production dependency (D39),
-asked of the human. What does not change with the answer: polling is built in every case (it is the fallback), the
-app sees the same `chat.message` and `chat.cos_state` events either way, and the latency target of AC54 holds for
-both. **Polling** (CH1): while a session's CoS is `thinking`, or for 60 seconds after a human send, fogond polls
-`pending-task` and the newest message page every 2 seconds; otherwise each collector cycle. **WebSocket** (a
-separate part, CH3, only if the human approves it): one connection per workspace, authenticated with the Multica
-token, subscribed to the chat events of the stored sessions; any drop falls back to polling and reconnects with
-backoff (1 s doubling to 60 s); after a reconnect fogond reads the newest page once, so nothing is missed.
+**Live updates: polling (ADR 0015 Decision 10, D61).** In v1 fogond finds new chat messages by polling (part CH1):
+while a session's CoS is `thinking`, or for 60 seconds after a human send, it polls `pending-task` and the newest
+message page every 2 seconds; otherwise once per collector cycle. New messages and state changes go out on fogond's
+SSE stream as `chat.message` and `chat.cos_state`. Multica's realtime WebSocket events (`chat:message`, `chat:done`,
+`chat:quick_actions`, `chat:session_*`) are not used in v1: a client would be a new production dependency (D39), and
+Andrew chose polling only (D61). It can be added later behind the same `ChatPort` without changing the app's API
+(see "After v1").
 
 **Notes from issue runs: a merged timeline (part CH4).** A CoS run on an *issue* cannot post into the chat session (`multica
 chat` works only inside a chat turn). So the app's thread merges two sources:
@@ -611,8 +608,7 @@ Write details:
 | Chat sessions: create (`POST /api/chat/sessions`), get or list | chat | **missing** | **missing** |
 | Chat messages: send (`POST .../messages` with `content`, `steer`, `submission_id`), read a page (`GET .../messages/page`) | chat | **missing** | **missing** |
 | Chat pending task (`GET .../pending-task`) | `cos_state` | **missing** | **missing** |
-| Realtime chat events (`chat:message`, `chat:done`, `chat:quick_actions`, `chat:session_*`) | CH3 only (Decision 10) | **missing** | **missing** |
-| A Chief of Staff that answers in the chat | chat tests | n/a | **missing**: a scripted CoS. Human messages that arrive before a turn starts form **one input batch**, answered by **one task** (`queued` → `running` → `completed`, seen through `pending-task`), whose reply is the next scripted message of the seed (text, card, `quick_actions`, or a `failure_reason`). A `steer` message during a turn ends that turn's script step and starts the next with the steer text. A repeated `submission_id` returns the first message and creates nothing. With CH3, the same changes are pushed as the WebSocket events above |
+| A Chief of Staff that answers in the chat | chat tests | n/a | **missing**: a scripted CoS. Human messages that arrive before a turn starts form **one input batch**, answered by **one task** (`queued` → `running` → `completed`, seen through `pending-task`), whose reply is the next scripted message of the seed (text, card, `quick_actions`, or a `failure_reason`). A `steer` message during a turn ends that turn's script step and starts the next with the steer text. A repeated `submission_id` returns the first message and creates nothing |
 
 `gh` operations, all run as the human through `fogon-github`; the stand-in in `fogon-agent-cli-emulator` has `pr
 view` and `pr list`, and needs **`pr view --json` with `statusCheckRollup`, `reviewDecision`, `headRefOid`,
@@ -657,8 +653,7 @@ uses each one confirms the path and payload against the Multica server version i
 
 - **Inputs:** loopback HTTP (headers, path segments, query, JSON bodies: reason, comment, title, description, path,
   name, URL, token); `factory.yaml`; the state; the memory repo; Multica responses (now including titles, run
-  messages, chat messages with `quick_actions` and `failure_reason`, and comments of project issues); with CH3,
-  Multica's realtime WebSocket events; `gh` output (JSON of PRs, review file contents).
+  messages, chat messages with `quick_actions` and `failure_reason`, and comments of project issues); `gh` output (JSON of PRs, review file contents).
 - **Boundaries:** (1) other local users and processes vs. the daemon: the `0600` connection file and token;
   (2) browser pages vs. the daemon: `Host`, `Origin`, CORS, JSON content type; (3) agent-written text vs. the
   human's screen: escaping, the summarizer's allow-lists and scrub, titles cut and escaped, chat cards validated
@@ -866,15 +861,6 @@ and temporary directories.
   thread of the CoS comment, with fogond's header; nothing is sent to the session; `steer: true` with it is
   `400 invalid_body`; answering it twice is `409 conflict`.
 
-**CH3 — Multica's realtime chat events (only if the human approves Decision 10)**
-
-- AC58b. With the emulator's WebSocket: a CoS reply emits `chat.message` within 1 second of the emulator's
-  `chat:message`/`chat:done`, and `chat.cos_state` follows the session events; each message id is emitted once even
-  when the WebSocket event and a poll both see it.
-- AC58c. When the emulator drops the WebSocket, fogond falls back to polling (AC54 holds), reconnects with backoff
-  (1 s doubling to 60 s), and after reconnecting reads the newest page once; a message sent during the drop is
-  emitted exactly once. The Multica token is never in a URL, log line or event.
-
 **AP1 — approval cards (read)**
 
 - AC59. (Core) The refusal parser gives `command` + program for "command not allowed for this role: pnpm",
@@ -1025,7 +1011,7 @@ CH2, CH4, AP2, G1) has its own CISO design check before code.
 Sub-issues (all children of FOGO-85, in `backlog`): C1 FOGO-88, C2 FOGO-89, C3 FOGO-90, C4 FOGO-91, C5 FOGO-92,
 C6 FOGO-93, C7 FOGO-94, C8 FOGO-95, CH1 FOGO-96, CH2 FOGO-97, AP1 FOGO-98, AP2 FOGO-99, G1 FOGO-100, G2 FOGO-101,
 W1 FOGO-102, W2 FOGO-103, W3 FOGO-104, W4 FOGO-105, W5 FOGO-106, W6 FOGO-107, CH4 FOGO-112 (D60); D0 is FOGO-87.
-CH3 is created only if the human picks Decision 10 B.
+There is no CH3: Andrew chose polling only (D61); the WebSocket client is under "After v1".
 
 The shared rules for writes (expected state, `Idempotency-Key`, per-target lock) are built by the first write part
 that lands and reused by the rest (about 100 lines, counted in W2's estimate). The shared `factory.yaml` write
@@ -1057,14 +1043,14 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 4 | CH1 | Chat session thread (read), cards, quick actions, CoS state, order up | AC51–AC55 (with AC53b) | about 515: core card schema and parser (fogond-only types refused) 155, `ChatPort` and the thread use cases (order, de-duplication, quick actions, failure) 90, `fogon-multica` sessions, message page, pending task 110, `fogon-sqlite` `chat_sessions` 30, collector session polling with the fast cadence and events 70, three endpoints 60; the emulator's chat and scripted CoS are not counted (dev tool). Above the 400 target, under 800; the parser and the thread that shows it are one behavior, and the session reads are what the thread is. First of stage 4 (D57: the app's primary view) |
 | 5 | CH2 | Sending to the Chief of Staff in the session | AC56–AC58 (with AC56b) | about 250: core message header builder and answer validation 80, `fogon-sqlite` `chat_answers` 30, endpoint with the shared write rules, `steer` and `submission_id` 100, `fogon-multica` send message 40 |
 | 6 | CH4 | Notes from issue runs in the thread, and answering them | AC58d–AC58f | about 280: core note selection (CoS agent id, `to: [human]`) and merge into the thread 70, `fogon-multica` comments since an anchor 50, `fogon-sqlite` `chat_issue_notes` and anchors 50, collector reads of changed issues 60, answer routing to an issue comment (reuses CH2's header and W2's add-comment) 50. After CH2 and W2 |
-| 6 | CH3 | Multica's realtime chat events (only if the human approves Decision 10 B) | AC58b–AC58c | about 280: WebSocket client in `fogon-multica` 180, fallback, backoff and catch-up read 60, event mapping 40; emulator WebSocket not counted. Not created until the human decides |
 
 Each write (W1 to W6) has its own CISO design check on its sub-issue before code, as asked.
 
 ## After v1 (D59) — not split, no sub-issues
 
 The chat with the Chief of Staff (D57) and approval cards after a refusal (D59) are in v1. These two stay out, each
-needing its own ADR and CISO review (plus the narrower GitHub grant the CISO noted):
+needing its own ADR and CISO review (plus Multica's realtime chat events, D61, and the narrower GitHub grant the
+CISO noted):
 
 ### Live pauses (an agent waiting for "Allow once")
 
@@ -1074,6 +1060,17 @@ needing its own ADR and CISO review (plus the narrower GitHub grant the CISO not
   agents' user would need a way to reach the human's daemon, which v1's design forbids (loopback + a token only the
   human can read). It needs its own ADR: a second, narrower token for the agents' user, request timeouts (a run waits
   for the human), and what "Always allow" writes (the role policy, which D46 keeps out of the brigade's hands).
+
+### Multica's realtime chat events (D61: not in v1)
+
+- A WebSocket client in `fogon-multica` for `chat:message`, `chat:done`, `chat:quick_actions` and `chat:session_*`,
+  behind the same `ChatPort`, with polling kept as the fallback. It needs a D39 decision (`tokio-tungstenite` or
+  another client, with its tree resolved by a run with network) and a check of Multica's WebSocket handshake. About
+  280 production lines. Starting acceptance criteria:
+  - a CoS reply emits `chat.message` within 1 second of the emulator's `chat:message`/`chat:done`, and each message
+    id is emitted once even when the WebSocket event and a poll both see it;
+  - when the WebSocket drops, fogond falls back to polling (AC54 holds), reconnects with backoff (1 s doubling to
+    60 s) and reads the newest page once after reconnecting; the Multica token is never in a URL, log line or event.
 
 ### A narrower GitHub grant (CISO N6)
 
