@@ -81,6 +81,13 @@ class BrasaTest(unittest.TestCase):
         self.assertEqual(violations(ws), ["fogon-core: the core cannot depend on brasa-core"])
 
 
+    def test_only_a_fogon_entry_point_wraps_brasa_cli(self):
+        ws = workspace(**{"fogon-core": [], "brasa-cli": [], "fogon-cli": [("brasa-cli", None)]})
+        self.assertEqual(violations(ws), [])
+        ws = workspace(**{"fogon-core": [], "brasa-cli": [], "fogon-brasa": [("brasa-cli", None)]})
+        self.assertEqual(violations(ws), ["fogon-brasa: only an entry point may wrap brasa-cli"])
+
+
 class UnlistedTest(unittest.TestCase):
     def test_a_crate_outside_the_members_is_reported(self):
         metadata = {"packages": [{"id": "a", "manifest_path": "/w/crates/fogon-core/Cargo.toml"}], "workspace_members": ["a"]}

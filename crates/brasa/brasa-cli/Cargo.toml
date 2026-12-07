@@ -11,6 +11,9 @@ publish.workspace = true
 keywords = ["agents", "memory", "llm", "cli"]
 
 # Brasa never depends on a `fogon-*` crate (D62).
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "brasa"
 path = "src/main.rs"

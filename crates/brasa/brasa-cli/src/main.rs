@@ -1,120 +1,22 @@
-//! `brasa`: what people do with an agent team's memory. Look at the three tiers, forget, pin,
-//! resolve a contradiction, export what is safe to share, import it back, and back up.
-//!
-//! People never approve what agents learn (D63); they can see it and take it back.
-
-mod commands;
+//! `brasa`: the command line of [`brasa_cli`].
 
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::Parser;
 
 /// Look at and manage the memory of a team of AI agents.
 #[derive(Debug, Parser)]
 #[command(name = "brasa", version, about)]
-pub(crate) struct Cli {
-    /// The memory database (default: `$BRASA_DB`).
-    #[arg(long, global = true, value_name = "PATH")]
-    db: Option<PathBuf>,
-
-    /// The memory space: one team or project (default: `$BRASA_SPACE`, then `default`).
-    #[arg(long, global = true)]
-    space: Option<String>,
-
-    #[command(subcommand)]
-    command: Command,
-}
-
-/// A tier, or all of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum TierChoice {
-    /// Notes of tasks in progress.
-    Working,
-    /// Lessons of finished tasks.
-    Episodic,
-    /// Rules of a profile.
-    Semantic,
-    /// Every tier.
-    All,
-}
-
-/// An export format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Format {
-    /// One JSON record per line; `import` reads it back.
-    Jsonl,
-    /// For people to read.
-    Markdown,
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum Command {
-    /// The live entries, by tier.
-    Show {
-        /// Only this profile (a role).
-        #[arg(long)]
-        profile: Option<String>,
-        /// Only this tier.
-        #[arg(long, value_enum, default_value = "all")]
-        tier: TierChoice,
-    },
-    /// Move an entry to the archive: agents never see it again.
-    Forget {
-        /// The entry.
-        id: String,
-        /// Why, kept in the event log.
-        #[arg(long)]
-        reason: String,
-    },
-    /// Pin an entry: it never expires and is never merged away.
-    Pin {
-        /// The entry.
-        id: String,
-    },
-    /// Unpin an entry.
-    Unpin {
-        /// The entry.
-        id: String,
-    },
-    /// Clear the contradictions of an entry, so it is served again.
-    Resolve {
-        /// The entry.
-        id: String,
-        /// Why, kept in the event log.
-        #[arg(long)]
-        reason: String,
-    },
-    /// Write the lessons and rules that are safe to share: untainted, uncontradicted, with
-    /// home directories stripped.
-    Export {
-        /// The format.
-        #[arg(long, value_enum, default_value = "jsonl")]
-        format: Format,
-    },
-    /// Read a JSON Lines export into the space. Records already present are skipped.
-    Import {
-        /// The export file.
-        file: PathBuf,
-    },
-    /// Write a consistent copy of the database to a private directory, keeping the last few.
-    Backup {
-        /// The directory (created `0700`).
-        #[arg(long, value_name = "DIR")]
-        dir: PathBuf,
-        /// How many copies to keep.
-        #[arg(long, default_value_t = 7)]
-        keep: usize,
-    },
-    /// Check the database: schema, file permissions and what each tier holds.
-    Doctor,
+struct Cli {
+    #[command(flatten)]
+    args: brasa_cli::Args,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
-    match commands::run(&cli, &mut out) {
+    match brasa_cli::run(&cli.args, &mut out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             let _ = writeln!(std::io::stderr(), "brasa: {message}");
