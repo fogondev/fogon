@@ -1,5 +1,49 @@
 # FOGO-86 security review
 
+## Round 4 (head `402fba2`): approved
+
+After the third rejection, the Chief of Staff decided to keep the rule and implement it more strictly, and reset the
+counter to 0.
+
+### Scanners (CI, `security` workflow, run 47724998274, head 402fba2)
+
+| Scanner | Job | Outcome |
+|---|---|---|
+| gitleaks | 146321097066 | pass |
+| semgrep (`p/default`) | 146321097361 | pass |
+| trivy | 146321097290 | pass |
+
+Run 47724998273 (architecture, coverage, deny, lint, test) passes too. No high or critical scanner result.
+
+### F5 and the `file:` class
+
+- A word with `%` or `\` in a location (`-C`, `cd`/`pushd`, `fetch`, `worktree add|remove`) is refused, never decoded.
+- The only `file:` form accepted is `file:///<absolute path>`, resolved literally with realpath. `file://host/...`,
+  `file:/...`, `file:path` and `file://host` are refused. Tests cover `%2F..`, `%2e%2e`, `file:<abs>`, `file:/<abs>`
+  and `%` in a plain word, and the F1, F3 and N4 tests are still there.
+
+### One-pass sweep of the ways git turns a word into a local repository
+
+| Form | Result |
+|---|---|
+| plain absolute or relative path, `..`, symlinks (existing, or a symlinked parent of a new leaf) | realpath, refused outside |
+| words after `--`, option values (`-b br`) | every positional is checked |
+| `file:///abs`, `file:////abs` | literal realpath |
+| `file://host/abs`, `file:/abs`, `file:abs`, percent-encoding, backslash | refused |
+| `FILE://...` | not a local transport in git (remote-helper error) |
+| `$`, backtick, `~`, globs | refused (shell would expand) |
+| `-C`/`--git-dir`/`--work-tree`/`GIT_DIR=`/`-c` | location rule, or refused for every role |
+| `clone`, `pull`, `remote`, `submodule`, `config` | not on the allow-list |
+
+### Non-blocking
+
+- **N5, transports that are not local paths**: `host:path` and `ssh://` (local loopback ssh) and `<helper>::<address>`
+  remote helpers are not location-checked. They depend on network or on helpers git disables by default (`ext::`), and
+  QA has `network: false`. If QA ever gets network access, restrict `fetch` to configured remote names (QA only needs
+  `git fetch origin`).
+- **Process note**: the counter reset after the limit was decided by the Chief of Staff. D19 sends the conflict to the
+  Chief of Staff, so this is within the rule. The human sees it here.
+
 ## Round 3 (head `fbde774`): rejected, 1 blocking finding; rejection limit reached
 
 ### Scanners (CI, `security` workflow, run 47724441551, head fbde774)
