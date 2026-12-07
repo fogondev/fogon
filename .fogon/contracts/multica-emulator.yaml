@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: fogon-multica-emulator (inspection endpoints and seed format)
-  version: 1.2.0
+  version: 1.3.0
   description: |
     `fogon-multica-emulator` is a dev/test tool (FOGO-31, spec `.fogon/specs/FOGO-31.md`): a stateful, in-memory
-    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.3.0 with the behavior
+    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.4.0 with the behavior
     described in the spec, plus the two endpoints below, which only the emulator has. Any other request answers 501
     (`not in the contract`) and is recorded in `unexpected`.
 
@@ -23,6 +23,11 @@ info:
     any, as Multica does (verified live on FOGO-127 and FOGO-128, 2026-12-07; D71 therefore waits for
     `ready_for_human`); a wakeup created on such an issue is disabled at once (assumed, not observed). The seed gains `comments`, served by `listIssueComments` in seed order and never cut.
     Additive: every 1.1.0 seed is a valid 1.2.0 seed with the same behavior.
+
+    1.3.0 (FOGO-89, part C2 of FOGO-85): `SeedIssue` names the optional `title` and `created_at` of `multica.yaml`
+    1.4.0, served by `listIssues` exactly as seeded. Additive for every seed that used them as Multica writes them:
+    a seed whose issue has a `created_at` that is neither a `DateTime` nor null, or a `title` that is neither a
+    string nor null, is now rejected.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
     line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a
@@ -362,7 +367,7 @@ components:
       type: object
       required: [id, identifier, project_id, status, updated_at]
       additionalProperties: true
-      description: '`IssueSummary` of multica.yaml; other fields (title, ...) are kept and returned.'
+      description: '`IssueSummary` of multica.yaml; other fields (description, ...) are kept and returned.'
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -382,6 +387,16 @@ components:
           $ref: '#/components/schemas/DateTime'
         last_activity_at:
           description: Optional; returned as seeded (absent stays absent).
+          oneOf:
+            - $ref: '#/components/schemas/DateTime'
+            - type: 'null'
+        title:
+          type: [string, 'null']
+          description: |
+            Since 1.3.0. Optional; returned byte for byte as seeded (absent stays absent). The emulator never escapes
+            or cuts it, so a seed can carry control or bidi characters, or more than 200 characters, to test the client.
+        created_at:
+          description: Since 1.3.0. Optional; returned as seeded (absent stays absent).
           oneOf:
             - $ref: '#/components/schemas/DateTime'
             - type: 'null'
