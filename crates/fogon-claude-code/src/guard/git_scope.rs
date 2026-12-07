@@ -89,7 +89,14 @@ impl Scope {
         if word.contains(['$', '`', '*', '?', '[', '{']) || word.starts_with('~') {
             return None;
         }
-        let path = word.strip_prefix("file://").unwrap_or(word);
+        // git ignores the host of a `file://` URL (`file://localhost/p`, `file://zz/p` read `/p`).
+        let path = match word.strip_prefix("file:") {
+            Some(url) => {
+                let url = url.strip_prefix("//").unwrap_or(url);
+                &url[url.find('/')?..]
+            }
+            None => word,
+        };
         Some(realpath(&base.join(path)))
     }
 

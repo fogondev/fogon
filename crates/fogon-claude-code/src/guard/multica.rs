@@ -41,6 +41,12 @@ fn check_download(args: &[String], policy: &Policy, ctx: &Context) -> Check {
             "multica attachment download needs {DESTINATION}"
         )));
     }
+    // A short cluster with `o` could hide the shorthand of the destination (security review N4).
+    if args.iter().any(|w| {
+        w.starts_with('-') && !w.starts_with("--") && !w.starts_with("-o") && w.contains('o')
+    }) {
+        return Err(Blocked::new("multica attachment download option cluster"));
+    }
     for destination in destinations {
         let dir = destination.filter(|dir| {
             !dir.is_empty() && !dir.starts_with('~') && !dir.contains(['$', '`', '*', '?', '['])

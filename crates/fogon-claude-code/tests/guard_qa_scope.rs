@@ -145,6 +145,10 @@ fn ac31_locations_outside_the_working_directory_are_refused() {
         format!("cd {t} && git fetch ../x"),
         format!("git fetch {t} x"),
         format!("git fetch file://{t} x"),
+        // git ignores the host of a file URL (security review F3).
+        format!("git fetch file://localhost{t} x"),
+        format!("git fetch file://zz{t} x"),
+        "git fetch file://zz x".to_owned(),
         format!("git worktree add {t}/w"),
         "git worktree add ../../w".to_owned(),
         // The scene's own `T` through a relative path: no dependence on where the temp root is.
@@ -336,6 +340,7 @@ fn ac38_a_symlink_in_the_destination_and_a_missing_option_are_refused() {
             "multica attachment download ID -o=/tmp/x".to_owned(),
             "multica attachment download ID -o/tmp/x".to_owned(),
             "multica attachment download ID -o".to_owned(),
+            "multica attachment download ID -Xo /tmp/x".to_owned(),
             "multica attachment list ID".to_owned(),
             "multica attachment upload F".to_owned(),
         ] {
