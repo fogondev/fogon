@@ -41,6 +41,32 @@ Heads: #68 `443466f` (fixes `56c82c2`), #69 `518ab1b` (merge `ea8ef21`, N6 `518a
 - **N10.** `Consolidate::tainted` is reported by the caller, like `Note` and `CloseTask` (N2). I will check it at FOGO-116 together with N2.
 - Carried over, as Andrew decided: N1 (before autonomous mode), N2 (FOGO-116), N4 host items and pointers (FOGO-117), N8 (step 6 documentation).
 
+## Round 3 (2026-12-07): approved
+
+Heads: #68 `0bcf0c7`, #69 `a3a4acf` (merge `1d30938`). The only change since round 2 is `crates/brasa/brasa-core/src/domain/validate.rs`.
+
+### Scanners (CI, `security` workflow)
+
+| PR | Run | gitleaks | semgrep | trivy |
+|---|---|---|---|---|
+| #68 | 47765302257 | pass | pass | pass |
+| #69 | 47765333231 | pass | pass | pass |
+
+#68: every check passes. #69: every check passes except `test` (run 47765333126). It failed on `fogon-cli::login::a_missing_url_or_workspace_names_the_flag`, a test this change does not touch. The same test passed in the same run's `coverage` job and on #68, so it looks flaky. It is not a security finding, but it needs a re-run before merge.
+
+### Verified
+
+- **F2b** fixed. In `looks_host`, any well-formed dotted name followed by `/`, or by `:` and a digit, is a link whatever its TLD. Tests cover `fogon-rules.ar/ciso`, `evil.fr/rules`, `evil.zip/payload` and `evil.fr:8443`.
+- **F3b** fixed. Combining marks in the five ranges are refused in any text with Latin letters. Tests cover U+0307, U+0336 and U+0301. Precomposed Spanish letters pass.
+
+### Non-blocking (round 3)
+
+- **N11.** File-and-line references such as `service.rs:602` or `Cargo.toml:12` now count as links (dotted name followed by `:` and a digit). This is a usability cost, not a security issue. If lessons need them, exempt a final label that is a known source extension (`rs`, `toml`, `md`, `py`, `ts`) when what follows the `:` is only digits.
+
+Open items, unchanged: N1 (before autonomous mode), N2 and N10 (FOGO-116), N4 host items and pointers (FOGO-117), N8 and N9 (step 6 documentation).
+
+Result: **approved**. No blocking findings remain, and no scanner reports a high or critical result.
+
 ## Scanners (CI, `security` workflow)
 
 | PR | Scanner | Run | Outcome |
