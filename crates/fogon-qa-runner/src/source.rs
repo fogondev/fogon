@@ -1,5 +1,7 @@
 //! The repository the runner builds: its own clone, fetched by SHA with a hardened git
-//! (behavior 11). No hook, `insteadOf`, proxy or credential helper of the caller's applies.
+//! (behavior 11). No hook, `insteadOf`, `http.proxy` from git config or credential helper of the
+//! caller's applies; only the environment proxy variables pass, because the agent sandbox reaches
+//! the network through them.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -16,6 +18,28 @@ use crate::sweep::{CLONE_PREFIX, sweep_clones, write_owner};
 const GIT: &str = "/usr/bin/git";
 /// The only `PATH` git gets.
 const PATH: &str = "/usr/bin:/bin";
+/// The only variables git inherits besides the fixed ones: the agent sandbox reaches the network
+/// only through its proxy, so without them git cannot reach GitHub from a role's turn.
+const PROXY_VARS: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+/// The proxy settings of `vars` that git keeps, in [`PROXY_VARS`] order.
+fn proxy_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = vars
+        .into_iter()
+        .filter(|(key, _)| PROXY_VARS.contains(&key.as_str()))
+        .collect();
+    kept.sort_by_key(|(key, _)| PROXY_VARS.iter().position(|name| name == key));
+    kept
+}
 /// Looks up the home repository URL of a project.
 type HomeLookup = Box<dyn Fn(&str) -> Result<String, String>>;
 
@@ -96,6 +120,7 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(proxy_env(std::env::vars()))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{GIT}: {}", e.kind()))?;
@@ -247,5 +272,42 @@ impl SourceClone for GitClone {
             .map(|entry| entry.get(3..).unwrap_or(entry).to_owned())
             .collect();
         Ok(CloneState { head, tree, status })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proxy_env;
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_owned(), value.to_owned())
+    }
+
+    #[test]
+    fn git_keeps_only_the_proxy_settings() {
+        let kept = proxy_env([
+            pair("GH_TOKEN", "secret"),
+            pair("https_proxy", "http://localhost:1"),
+            pair("HOME", "/Users/x"),
+            pair("HTTPS_PROXY", "http://localhost:2"),
+            pair("NO_PROXY", "localhost"),
+            pair("GIT_SSH_COMMAND", "sh -c x"),
+            // CISO N2: whatever could weaken TLS or run a proxy command stays out.
+            pair("GIT_SSL_NO_VERIFY", "1"),
+            pair("GIT_SSL_CAINFO", "/tmp/ca.pem"),
+            pair("SSL_CERT_FILE", "/tmp/ca.pem"),
+            pair("CURL_CA_BUNDLE", "/tmp/ca.pem"),
+            pair("GIT_PROXY_COMMAND", "sh -c x"),
+            pair("GIT_PROXY_SSL_CAINFO", "/tmp/ca.pem"),
+            pair("GIT_CONFIG_PARAMETERS", "'http.sslVerify'='false'"),
+        ]);
+        assert_eq!(
+            kept,
+            [
+                pair("HTTPS_PROXY", "http://localhost:2"),
+                pair("NO_PROXY", "localhost"),
+                pair("https_proxy", "http://localhost:1"),
+            ]
+        );
     }
 }
