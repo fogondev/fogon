@@ -241,16 +241,21 @@ pub(super) fn settings_json(
 
 /// `mcp.json` of a role: starts `fogon-mcp serve` with the role, agent and memory path the agent
 /// cannot choose (ADR 0010). Passed to the provider CLI with `--mcp-config`.
-pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings) -> String {
-    let args = [
+pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> String {
+    let mut args = vec![
         "serve".to_owned(),
         "--role".to_owned(),
         role.to_owned(),
         "--agent".to_owned(),
         agent.to_owned(),
-        "--memory".to_owned(),
+        "--db".to_owned(),
         mcp.memory.display().to_string(),
     ];
+    // D67 and CISO E1: the roles whose agents read outside text, from the installed policies.
+    for role in outside {
+        args.push("--outside-role".to_owned());
+        args.push((*role).to_owned());
+    }
     pretty(&serde_json::json!({
         "mcpServers": { "fogon-memory": {
             "command": mcp.server.display().to_string(),

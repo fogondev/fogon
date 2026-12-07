@@ -228,8 +228,8 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
-        /// The memory repo working copy the memory servers read (default `$FOGON_MEMORY_PATH`,
-        /// then `$HOME/.fogon/memory`). It must resolve to a place under `$HOME/.fogon/`.
+        /// Brasa's database the memory servers use (default `$FOGON_MEMORY_PATH`, then
+        /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
         memory: Option<PathBuf>,
         /// The `fogon-mcp` executable (default: next to this executable).
