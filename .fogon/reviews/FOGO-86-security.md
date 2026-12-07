@@ -1,5 +1,48 @@
 # FOGO-86 security review
 
+## Round 5 (head `ba94ea4`): approved, after the human's review
+
+### What the human caught that I missed (round 4)
+
+`check_download` resolved a relative `-o`/`--output-dir` against the session cwd and ignored an earlier `cd`. So
+`cd /tmp && multica attachment download abc -o .fogon/reviews` passed (also with `;`), and the file landed in
+`/tmp/.fogon/reviews/`. The generic write check already handled `cd` + relative path; the new rule did not. I checked
+the destination string against the globs and its symlinks, but not *from where* it resolves. Proposed to role memory.
+
+### Scanners (CI, `security` workflow, run 47726951569, head ba94ea4)
+
+| Scanner | Job | Outcome |
+|---|---|---|
+| gitleaks | 146327324660 | pass |
+| semgrep (`p/default`) | 146327324974 | pass |
+| trivy | 146327325068 | pass |
+
+Run 47726951516 (architecture, coverage, deny, lint, test) passes too. No high or critical scanner result.
+
+### The fix
+
+- `bash.rs`: `directory_change_ranges` is the same detection the generic write and glob checks use (a segment whose
+  command is `cd` or `pushd`, after assignments). `moved_before` is true when any such segment starts before the
+  download's segment, whatever the separator (`&&`, `;`, `||`, `|`, newline). A `|` or a subshell makes this stricter
+  than the shell, which is the safe direction.
+- `multica.rs`: after a directory change, a relative destination is refused; an absolute one is still checked against
+  the write globs and for symlinks. A download with no `-o` is refused (the CLI default is `.`, confirmed by the human).
+- Other ways to change directory: `popd`, `builtin`, `command`, `exec` and `env` are not allowed commands. Loop and
+  group keywords (`for`, `while`, `do`) are not commands either, so a `cd` cannot run before a download that comes
+  earlier in the text. A `cd` in an earlier Bash call moves the session cwd, which the hook reports, so `ctx.cwd`
+  follows it.
+- `git_scope`: `Scope` follows `cd`/`pushd` (same command names) and taints the line when one leaves the working
+  directory. The new tests cover `cd <outside>` with every separator before `git status`, `git -C . status` and
+  `git fetch origin`. `git add` is not on the allow-list.
+- The tests cover the human's three rows, plus `||`, `|`, one and two newlines, with `-o`, `--output-dir` and
+  `--output-dir=`, for the CISO and Developer policies.
+
+### Residual (non-blocking)
+
+- I did not run a `fogon guard` binary from this branch (the CISO machine has no `cargo`, by policy). The tests drive
+  the same guard code, and the human's table was produced with the branch's binary. It is worth re-running that table
+  once before merge.
+
 ## Round 4 (head `402fba2`): approved
 
 After the third rejection, the Chief of Staff decided to keep the rule and implement it more strictly, and reset the
