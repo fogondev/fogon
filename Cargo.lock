@@ -358,6 +358,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "brasa-cli"
+version = "0.1.0"
+dependencies = [
+ "brasa-core",
+ "brasa-sqlite",
+ "clap",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "brasa-core"
 version = "0.1.0"
 dependencies = [
