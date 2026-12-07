@@ -12,10 +12,15 @@
 mod evidence;
 mod host;
 mod pack;
+mod reflection;
 mod run;
 
 pub use evidence::GateEvidence;
 pub use host::FogonHost;
 pub use host::is_tainted;
 pub use pack::turn_pack;
-pub use run::{Connect, ENV_FILE, EnvRun, RunAccess, RunSource, Runs, access, read_turn};
+pub use reflection::{
+    REFLECT_AT, Reflection, Scheduled, reflection_instruction, reflection_state,
+    schedule_reflection,
+};
+pub use run::{Connect, ENV_FILE, EnvRun, RunAccess, RunPorts, RunSource, Runs, access, read_turn};

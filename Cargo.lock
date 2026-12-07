@@ -977,7 +977,6 @@ dependencies = [
  "brasa-sqlite",
  "clap",
  "fogon-brasa",
- "fogon-core",
  "fogon-multica",
  "rmcp",
  "serde_json",

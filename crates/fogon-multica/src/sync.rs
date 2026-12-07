@@ -217,7 +217,7 @@ fn fill(template: &str, ids: &[&RemoteId]) -> Result<String> {
     Ok(path)
 }
 
-fn encode(value: &Value) -> Result<Vec<u8>> {
+pub(crate) fn encode(value: &Value) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| unexpected("a request body could not be written"))
 }
 

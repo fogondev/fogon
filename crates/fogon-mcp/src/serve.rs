@@ -9,8 +9,7 @@ use brasa_core::application::ports::SystemClock;
 use brasa_core::domain::{Policy, ProfileId};
 use brasa_mcp::{BrasaServer, Identity, Settings as ServerSettings};
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{Connect, EnvRun, FogonHost, GateEvidence, RunAccess, Runs};
-use fogon_core::workflow::application::IssueThreads;
+use fogon_brasa::{Connect, EnvRun, FogonHost, GateEvidence, RunAccess, RunPorts, Runs};
 use fogon_multica::{MulticaOrchestrator, Timeouts};
 use rmcp::ServiceExt;
 
@@ -92,7 +91,7 @@ fn connect() -> Connect {
             Timeouts::default(),
         )
         .map_err(|e| format!("the orchestrator cannot be reached: {e}"))?;
-        Ok(Arc::new(multica) as Arc<dyn IssueThreads>)
+        Ok(Arc::new(multica) as Arc<dyn RunPorts>)
     })
 }
 

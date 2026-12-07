@@ -845,14 +845,23 @@ fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
             "{role}"
         );
         assert_eq!(hooks[1]["timeout"], 60, "{role}");
+        // D71: when a turn would end, the reflection check, with the same flags.
+        let stop = &settings["hooks"]["Stop"][0]["hooks"][0];
+        assert_eq!(
+            stop["command"],
+            format!("{server} reflected --role {role} --agent {agent} --db {db} --budget {budget}"),
+            "{role}"
+        );
+        assert_eq!(stop["timeout"], 60, "{role}");
         // The server the role calls ranks with the same budget.
         let args =
             json(&s.file(&format!("roles/{role}/mcp.json")))["mcpServers"]["fogon-memory"]["args"]
                 .clone();
         assert_eq!(args[8], budget.to_string(), "{role}");
     }
-    // A role with no agent has no memory to push.
+    // A role with no agent has no memory to push, and no reflection to check.
     let ciso = json(&s.file("roles/ciso/claude/settings.json"));
+    assert!(ciso["hooks"].get("Stop").is_none());
     assert_eq!(
         ciso["hooks"]["UserPromptSubmit"][0]["hooks"]
             .as_array()

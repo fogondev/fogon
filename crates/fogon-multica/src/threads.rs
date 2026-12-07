@@ -40,6 +40,8 @@ struct TaskRow {
 struct IssueRow {
     id: String,
     identifier: String,
+    #[serde(default)]
+    status: String,
     creator_type: String,
     creator_id: String,
 }
@@ -130,6 +132,7 @@ impl IssueThreads for MulticaOrchestrator {
         Ok(IssueRef {
             id: remote(&row.id, "issue")?,
             key: row.identifier,
+            status: row.status,
         })
     }
 
@@ -165,6 +168,7 @@ impl IssueThreads for MulticaOrchestrator {
             issue: IssueRef {
                 id: remote(&row.id, "issue")?,
                 key: row.identifier,
+                status: row.status,
             },
             creator: author(&row.creator_type, &row.creator_id)?,
             comments,

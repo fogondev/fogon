@@ -49,6 +49,8 @@ pub struct IssueRef {
     pub id: RemoteId,
     /// The key people use, for example `FOGO-116`.
     pub key: String,
+    /// Its workflow status key, for example `in_dev` or `done`.
+    pub status: String,
 }
 
 /// One comment of a thread.

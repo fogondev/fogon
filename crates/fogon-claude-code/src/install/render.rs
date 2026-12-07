@@ -180,6 +180,8 @@ struct Hooks {
     pre_tool_use: Vec<Matcher>,
     #[serde(rename = "UserPromptSubmit", skip_serializing_if = "Vec::is_empty")]
     user_prompt_submit: Vec<Matcher>,
+    #[serde(rename = "Stop", skip_serializing_if = "Vec::is_empty")]
+    stop: Vec<Matcher>,
 }
 
 #[derive(Serialize)]
@@ -202,7 +204,7 @@ struct Hook {
 /// A clone of a project repository takes seconds; a slow network gets a few minutes.
 const CLONE_TIMEOUT_SECONDS: u32 = 300;
 
-/// A pack reads the run's issue once and the local database: seconds at most.
+/// A memory hook reads the run's issue, its wakeups and the local database: seconds at most.
 const PACK_TIMEOUT_SECONDS: u32 = 60;
 
 /// The command Claude Code runs before every turn of the role (D70), outside its sandbox: it
@@ -255,7 +257,7 @@ pub(super) fn settings_json(
     guard: &str,
     dir: &str,
     options: &InstallOptions,
-    pack: Option<String>,
+    memory: Option<&MemoryHooks>,
 ) -> String {
     let repos = options.repos.as_slice();
     let mut deny: Vec<String> = ALWAYS_DENIED
@@ -285,7 +287,17 @@ pub(super) fn settings_json(
                     timeout: None,
                 }],
             }],
-            user_prompt_submit: turn_hooks(guard, repos, pack),
+            user_prompt_submit: turn_hooks(guard, repos, memory.map(|m| m.pack.clone())),
+            stop: memory.map_or_else(Vec::new, |m| {
+                vec![Matcher {
+                    matcher: None,
+                    hooks: vec![Hook {
+                        kind: "command",
+                        command: m.reflected.clone(),
+                        timeout: Some(PACK_TIMEOUT_SECONDS),
+                    }],
+                }]
+            }),
         },
         sandbox: sandbox(policy, options.orchestrator_host.as_deref()),
         env: GIT_ENV.into_iter().collect(),
@@ -338,14 +350,23 @@ pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings, outside: &[&s
     }))
 }
 
-/// The command Claude Code runs before every turn of a role with an agent (D64), outside its
-/// sandbox: it prints the run's context pack. The paths were refused if they need quoting.
-pub(super) fn pack_command(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> String {
-    format!(
-        "{} pack {}",
-        mcp.server.display(),
-        memory_args(role, agent, mcp, outside).join(" ")
-    )
+/// The memory hooks of a role with an agent, run outside its sandbox: before every turn the
+/// context pack and the reflection wakeup (D64, D71), and when a turn would end the reflection
+/// check (D71). The paths were refused if they need quoting.
+pub(super) struct MemoryHooks {
+    pack: String,
+    reflected: String,
+}
+
+impl MemoryHooks {
+    pub(super) fn new(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> Self {
+        let args = memory_args(role, agent, mcp, outside).join(" ");
+        let server = mcp.server.display();
+        Self {
+            pack: format!("{server} pack {args}"),
+            reflected: format!("{server} reflected {args}"),
+        }
+    }
 }
 
 /// The memory settings of an install, as recorded in the manifest.

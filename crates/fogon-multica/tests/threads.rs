@@ -29,7 +29,7 @@ fn id(value: &str) -> RemoteId {
 
 fn issue_json() -> String {
     format!(
-        "{{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-116\",\"creator_type\":\"member\",\
+        "{{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-116\",\"status\":\"in_dev\",\"creator_type\":\"member\",\
          \"creator_id\":\"{MEMBER}\",\"title\":\"t\",\"description\":\"d\"}}"
     )
 }
@@ -78,6 +78,7 @@ async fn the_run_issue_is_found_with_the_run_token_and_workspace_id() {
         .await
         .unwrap();
     assert_eq!((issue.id.as_str(), issue.key.as_str()), (ISSUE, "FOGO-116"));
+    assert_eq!(issue.status, "in_dev");
     for request in server.requests() {
         assert_eq!(
             request.header("authorization"),

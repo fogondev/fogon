@@ -5,6 +5,7 @@
 //! never opens a network listener.
 
 mod pack;
+mod reflected;
 mod serve;
 
 use std::io::Write;
@@ -28,6 +29,9 @@ enum Command {
     /// Print the context pack of the current run, for the hook Claude Code runs before every
     /// turn (D64). Never fails the turn: a problem is one stderr line and exit 0.
     Pack(ServeArgs),
+    /// For the hook Claude Code runs when a turn would end (D71): in a run on a `done` issue
+    /// whose agent has not reflected yet, keep the turn going once. Never fails the turn.
+    Reflected(ServeArgs),
 }
 
 /// Identity and locations of one server; they come from the command line, never from tool input.
@@ -58,13 +62,20 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         // Exit 2 from a `UserPromptSubmit` hook blocks the role's turn: the pack never does.
-        Err(error) if std::env::args().nth(1).as_deref() == Some("pack") => {
+        Err(error)
+            if matches!(
+                std::env::args().nth(1).as_deref(),
+                Some("pack" | "reflected")
+            ) =>
+        {
             let first = error.to_string();
             let line = first.lines().next().unwrap_or("bad flags");
-            let _ = writeln!(
-                std::io::stderr(),
-                "fogon-mcp pack: {line}; no context pack this turn"
-            );
+            let message = if std::env::args().nth(1).as_deref() == Some("pack") {
+                format!("pack: {line}; no context pack this turn")
+            } else {
+                format!("reflected: {line}; the turn ends")
+            };
+            let _ = writeln!(std::io::stderr(), "fogon-mcp {message}");
             return ExitCode::SUCCESS;
         }
         Err(error) => error.exit(),
@@ -79,5 +90,6 @@ fn main() -> ExitCode {
             }
         },
         Command::Pack(args) => pack::run(&args, &mut std::io::stdin().lock()),
+        Command::Reflected(args) => reflected::run(&args, &mut std::io::stdin().lock()),
     }
 }

@@ -33,8 +33,9 @@ it in your context already, call `context_pack` with the task; call it with a qu
 lessons for something specific. Items that did not fit are pointers; fetch them with `recall`.
 - While you work, `remember` short facts you will need again in this task (where things are, \
 what you tried). Notes die with the task unless a lesson keeps them.
-- When your part of the task is done, call `outcomes` to see what was verified, then `reflect` \
-once, with up to five short lessons, each citing the outcomes that back it. A lesson that cites \
+- When the task is finished (your host may wake you for it), call `outcomes` to see what was \
+verified, then `reflect` once, with up to five short lessons, each citing the outcomes that \
+back it. A lesson that cites \
 no real outcome is dropped. Say when a lesson confirms or contradicts an entry you were shown \
 in this task (by `context_pack`, or by `recall` with the task).
 - `consolidate` only when Brasa says your long-term memory is full.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use fogon_core::factory::domain::RemoteId;
 use fogon_core::shared::domain::Secret;
-use fogon_core::workflow::application::IssueThreads;
+use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
 use fogon_core::workflow::domain::IssueRef;
 use serde::Deserialize;
 
@@ -45,8 +45,14 @@ pub trait RunSource: Send + Sync {
     fn current(&self) -> Result<RunAccess, String>;
 }
 
-/// Builds the issue reader of a run.
-pub type Connect = Arc<dyn Fn(&RunAccess) -> Result<Arc<dyn IssueThreads>, String> + Send + Sync>;
+/// What a run reaches the orchestrator through, with its own credential: its issues and their
+/// wakeups (D71).
+pub trait RunPorts: IssueThreads + IssueWakeups {}
+
+impl<T: IssueThreads + IssueWakeups + ?Sized> RunPorts for T {}
+
+/// Builds the orchestrator access of a run.
+pub type Connect = Arc<dyn Fn(&RunAccess) -> Result<Arc<dyn RunPorts>, String> + Send + Sync>;
 
 /// The run's variables: the per-turn file named by `MULTICA_TASK_ENV_FILE` when that is set,
 /// the process environment otherwise.
@@ -138,15 +144,20 @@ impl Runs {
         Self { source, connect }
     }
 
-    /// The current run's issue and a reader for it.
-    pub(crate) async fn issue(&self) -> Result<(IssueRef, Arc<dyn IssueThreads>), String> {
+    /// The current run's issue and the orchestrator access of the run.
+    pub(crate) async fn issue(&self) -> Result<(IssueRef, Arc<dyn RunPorts>), String> {
+        self.current().await.map(|(_, issue, ports)| (issue, ports))
+    }
+
+    /// The current run, its issue and its orchestrator access.
+    pub(crate) async fn current(&self) -> Result<(RunAccess, IssueRef, Arc<dyn RunPorts>), String> {
         let run = self.source.current()?;
-        let threads = (self.connect)(&run)?;
-        let issue = threads
+        let ports = (self.connect)(&run)?;
+        let issue = ports
             .run_issue(&run.agent_id, &run.task_id)
             .await
             .map_err(|e| format!("the run's issue cannot be read: {e}"))?;
-        Ok((issue, threads))
+        Ok((run, issue, ports))
     }
 }
 

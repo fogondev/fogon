@@ -13,7 +13,7 @@ use brasa_mcp::{Host, Identity};
 use fogon_brasa::{Connect, FogonHost, GateEvidence, RunAccess, RunSource, Runs};
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
-use fogon_core::workflow::application::IssueThreads;
+use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
 use fogon_core::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 
 const CISO: &str = "c1500000-0000-4000-8000-000000000000";
@@ -102,6 +102,7 @@ fn thread(comments: Vec<ThreadComment>) -> IssueThread {
         issue: IssueRef {
             id: id("issue-116"),
             key: "FOGO-116".to_owned(),
+            status: "in_dev".to_owned(),
         },
         creator: author(AuthorKind::Member, ANDREW),
         comments,
@@ -111,7 +112,7 @@ fn thread(comments: Vec<ThreadComment>) -> IssueThread {
 
 fn runs(fake: &Fake, run: Option<&'static str>) -> Runs {
     let fake = fake.clone();
-    let connect: Connect = Arc::new(move |_| Ok(Arc::new(fake.clone()) as Arc<dyn IssueThreads>));
+    let connect: Connect = Arc::new(move |_| Ok(Arc::new(fake.clone()) as _));
     Runs::new(Arc::new(Fixed(run)), connect)
 }
 
@@ -316,4 +317,26 @@ async fn a_run_whose_own_role_reads_outside_text_is_tainted() {
     let own: BTreeSet<String> = ["ciso".to_owned()].into();
     let networked = host(&evidence, Some("run-1")).reading_outside(own);
     assert!(networked.tainted().await.unwrap());
+}
+
+#[async_trait]
+impl IssueWakeups for Fake {
+    async fn waits_for_status(
+        &self,
+        _: &RemoteId,
+        _: &RemoteId,
+        _: &str,
+    ) -> Result<bool, OrchestratorError> {
+        Ok(true)
+    }
+
+    async fn wake_at_status(
+        &self,
+        _: &RemoteId,
+        _: &RemoteId,
+        _: &str,
+        _: &str,
+    ) -> Result<(), OrchestratorError> {
+        Ok(())
+    }
 }
