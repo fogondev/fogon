@@ -1,5 +1,79 @@
 # FOGO-77 design review (CISO)
 
+## Pass 2: FOGO-74 spec revision 5 (`01ace41` on `fogon/FOGO-74`): **rejected**
+
+- Scope: `be7a364..01ace41`: behavior 11, behaviors 3 and 8, AC 25–37, and Security.
+- Result: **rejected**, 2 blocking findings and 2 non-blocking. This is rejection 2 of 3 at this gate.
+
+### How pass 1 was addressed
+
+- **F2 is fixed.** QA never writes to a remote: `push`, `send-pack` and `remote-*` are refused, `gh` is read-only,
+  and the report travels as comment attachments. This closes the GitHub Actions path, and pass 1's N1 is moot.
+- **F1 is partly fixed.**
+  - The location rule (`-C`, `--git-dir`, `--work-tree`, `cd`, session cwd, local and `file://` remotes) is right.
+  - The tip SHA from `ls-remote` closes the ref-swap race.
+  - AC 33 covers writes by the shell and the helpers.
+  - The before and after checks with exit 4 are good defense in depth.
+  - What is not fixed is new finding F3, below.
+- N2 (temp `HOME`, `GIT_CONFIG_GLOBAL=/dev/null`), N3 (no agent mentions, QA files are data), N4 (FOGO-80 N3 and N4
+  folded in) and N5 (the race in AC 25 b) are all fixed.
+
+### F3 (blocking): QA's `git` still writes files to any path, from a repository inside the working directory
+- **Where:** behavior 11, "Guard", `git_scope: workdir`, and AC 31. The rule confines where the repository and work
+  tree are. It does not confine where git subcommands and options write files. The current guard has no rule for
+  these options: `crates/fogon-claude-code/src/guard/arguments.rs` only checks options that run commands. Examples,
+  each run from a repository QA owns under `.fogon/tmp/`, so every location check passes:
+  - `git log -1 --format='<any text>' --output=T/crates/x/build.rs`. Diff-family options accept `--output`, and the
+    file content is fully QA's.
+  - `git checkout-index -a --prefix=T/`. This writes every file of QA's index, `build.rs` included, into the clone.
+  - `git apply --unsafe-paths --directory=T p.patch`, and `git merge-file T/x a b`.
+  - `git init T`, `git init --separate-git-dir=...` and `git clone --separate-git-dir=...`.
+  - `git archive -o`, `git format-patch -o` and `git bundle create T/x`, which write files of their own.
+- **Impact:** QA starts `fogon qa run` and waits for the clone; finding it takes one `find` (pass 1). QA then
+  overwrites a crate's `build.rs` before cargo reaches that crate, and the planted script restores the original file.
+  `git status` compares content, so after the build it is clean, and the exit-4 check does not see it. That is
+  FOGO-80 N1 again, through a form the spec now knows about. It is not an unknown "form the guard misses".
+- **Fix:**
+  - For a role with `git_scope: workdir`, make QA's git an **allowlist** of subcommands, the same way `gh` and
+    `multica` work. QA's list holds only what its procedure needs: `status`, `log`, `show`, `diff`, `rev-parse`,
+    `ls-files`, `ls-tree`, `merge-base`, `cat-file`, `fetch`, `checkout`, `switch`, `branch`, `worktree add|list|remove`.
+    It has no `init`, `clone`, `commit`, `apply`, `am`, `checkout-index`, `merge-file`, `archive`, `format-patch` or
+    `bundle`: QA no longer needs its own repository or commits.
+  - Also refuse, in any position: `--output` and its abbreviations (git accepts unambiguous prefixes, so match the
+    way `arguments.rs` already does), `-o`, `--output-directory`, `--prefix`, `--unsafe-paths` and
+    `--separate-git-dir`.
+  - Add each case above to AC 31, and drop `git commit -m x` from its allowed list.
+  - Rewrite the residual risk around the allowlist.
+
+### F4 (blocking): the import path cannot run: no role may call `multica attachment`, and its output path is unguarded
+- **Where:** behavior 11, "Bringing the report in" step 1; behavior 8 (CISO and Developer); the CISO and Developer
+  front matter.
+- **Impact:**
+  - Neither the CISO nor the Developer has `attachment` in its `multica` list. The live guard refused my
+    `multica attachment --help`: "multica subcommand not allowed for this role: attachment".
+  - So the gate cannot import QA's report, and a rejected QA verdict cannot be read. The pressure is to work around
+    it, for example by pasting the attachment's text into a commit.
+  - Once `attachment download` is allowed, its output path is a write the guard does not see, unless the guard
+    checks it.
+- **Fix:**
+  - Add the exact read subcommand, for example `attachment download`, to the CISO and Developer `multica` lists in
+    behavior 8. Add nothing else.
+  - The guard confines its output option (`-o`/`--output` or the directory argument; check `multica attachment
+    --help`) to the role's write globs.
+  - Add an AC: `attachment download <id> -o .fogon/tmp/qa-import/x` is allowed for the CISO, and `-o T/x` or
+    `-o ~/x` is refused.
+  - If the CLI cannot name the output path, the spec says where it writes and that this place is inside the run
+    directory.
+
+### Non-blocking
+
+- **N6, bundle read by other agents.** The evidence bundle carries the PR build's raw output into the CISO's and the
+  Developer's context. Behavior 8 already calls QA files data. Add the same line to the CISO's "Bringing the report
+  in" steps: never run a command from them.
+- **N7, the exit-4 check is not a guarantee.** A build script can restore what it changed, so the check catches only
+  careless tampering. That is fine as defense in depth, but the Security text should not count it as a control for
+  (i). Condition (i) rests on the guard (F3) and on the sandbox follow-up.
+
 ## Pass 1: FOGO-74 spec revision 4 (`be7a364` on `fogon/FOGO-74`), behavior 11: **rejected**
 
 - Scope: behavior 11 ("Checkout provenance"), AC 25–34, and the revision 4 changes to the Security section.
