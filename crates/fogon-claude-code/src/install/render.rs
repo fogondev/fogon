@@ -129,11 +129,13 @@ struct SandboxNetwork {
 }
 
 /// Hosts every role's tools need: GitHub, crates.io and npm.
-const ALLOWED_DOMAINS: [&str; 8] = [
+const ALLOWED_DOMAINS: [&str; 9] = [
     "github.com",
     "api.github.com",
     "codeload.github.com",
     "objects.githubusercontent.com",
+    // Where `gh run view --log` reads CI logs from; without it no role can see why CI failed.
+    "results-receiver.actions.githubusercontent.com",
     "index.crates.io",
     "static.crates.io",
     "crates.io",
