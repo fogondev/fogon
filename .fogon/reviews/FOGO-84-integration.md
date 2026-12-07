@@ -1,0 +1,19 @@
+# FOGO-84 integration report (DevOps)
+
+Branch `fogon/FOGO-84` at f977b5d, up to date with `origin/develop`. PR 94 (draft, base `develop`).
+
+## Result: not decided (blocked on CI)
+
+- Docker Compose environment: the repository has no compose file; the product is a Rust CLI, so there is no
+  service environment to start. E2E is `crates/fogon-cli/tests/e2e.rs`, run by nextest.
+- `make fmt` and `make lint` (clippy, warnings as errors): green.
+- `make check`, test step: stops at `fogon-cli::doctor` and others. Cause is the review sandbox, which denies
+  binding a local port (`bind: Os { code: 1, kind: PermissionDenied }` at
+  `crates/fogon-multica/tests/support/mod.rs:84`). It affects the doctor, login, init, stats, sync, emulator and
+  daemon tests that start a loopback server. Not a code defect, but it means the full suite did not run here.
+- Eval tests selected by name (`eval|container|interrupt|image`): 14 of 15 pass; the one failure is the same
+  bind denial (`doctor the_eval_lines_follow_a_running_engine...`).
+- CI on the pull request: `gh pr checks 94` reports no checks and `gh run list --branch fogon/FOGO-84` is empty.
+  No required check has run, so the gate cannot be met.
+
+Needed: CI runs on the PR (or a person runs `make check` outside the sandbox) and is green.
