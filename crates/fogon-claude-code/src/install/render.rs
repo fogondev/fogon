@@ -126,7 +126,12 @@ struct SandboxNetwork {
     /// macOS certificate checks: without them Go tools such as `gh` and `multica` fail TLS.
     allow_mach_lookup: [&'static str; 2],
     allow_unix_sockets: Vec<&'static str>,
+    /// Listening on a local port, which the project's tests and QA's emulators need (D74).
+    allow_local_binding: bool,
 }
+
+/// The commands that run the project's own code: its builds and tests, and QA's scenarios.
+const RUNS_PROJECT_CODE: [&str; 3] = ["make", "cargo", "fogon qa run"];
 
 /// Hosts every role's tools need: GitHub, crates.io and npm.
 const ALLOWED_DOMAINS: [&str; 9] = [
@@ -167,6 +172,12 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>) -> Sandbox {
             strict_allowlist: true,
             allow_mach_lookup: ["com.apple.trustd.agent", "com.apple.trustd"],
             allow_unix_sockets,
+            // D74: only the roles that run the project's code; loopback only, as the sandbox
+            // still filters every outgoing connection through its proxy.
+            allow_local_binding: policy
+                .commands
+                .iter()
+                .any(|command| RUNS_PROJECT_CODE.contains(&command.as_str())),
         },
     }
 }

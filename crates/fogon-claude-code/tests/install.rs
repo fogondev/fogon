@@ -718,6 +718,9 @@ fn every_role_runs_bash_in_the_os_sandbox() {
             serde_json::json!(["~/.fogon/run/sccache.sock"])
         };
         assert_eq!(network["allowUnixSockets"], sockets, "{role}");
+        // D74: local ports for the roles that run the project's code (tests, QA emulators).
+        let binds = matches!(role, "developer" | "devops" | "qa");
+        assert_eq!(network["allowLocalBinding"], binds, "{role}");
     }
     assert_eq!(setup.check(), Vec::<String>::new());
 }
