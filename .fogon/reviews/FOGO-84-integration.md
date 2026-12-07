@@ -25,3 +25,10 @@ Needed: CI runs on the PR (or a person runs `make check` outside the sandbox) an
 not on the allow list), so the failing test names are not recorded here. A local `--no-fail-fast` run shows only
 loopback-bind failures from the sandbox, so it does not reproduce a code failure either. `coverage` likely fails
 because it runs the same suite.
+
+## Update 2: head 066eb3a — rejected again
+
+CI run 47905388015: lint, coverage, architecture, deny, gitleaks, semgrep, trivy pass; `test` (job 146928571473)
+fails after 2m44s. Coverage passing means the suite compiles and the pty test fix may have worked, so the
+failure is likely a different test (or a test that only fails under the `test` job's runner settings). The job
+log is not readable from the review sandbox, so the test name is not recorded here.
