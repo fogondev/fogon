@@ -1,5 +1,7 @@
 //! The repository the runner builds: its own clone, fetched by SHA with a hardened git
-//! (behavior 11). No hook, `insteadOf`, proxy or credential helper of the caller's applies.
+//! (behavior 11). No hook, `insteadOf`, `http.proxy` from git config or credential helper of the
+//! caller's applies; only the environment proxy variables pass, because the agent sandbox reaches
+//! the network through them.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -290,6 +292,14 @@ mod tests {
             pair("HTTPS_PROXY", "http://localhost:2"),
             pair("NO_PROXY", "localhost"),
             pair("GIT_SSH_COMMAND", "sh -c x"),
+            // CISO N2: whatever could weaken TLS or run a proxy command stays out.
+            pair("GIT_SSL_NO_VERIFY", "1"),
+            pair("GIT_SSL_CAINFO", "/tmp/ca.pem"),
+            pair("SSL_CERT_FILE", "/tmp/ca.pem"),
+            pair("CURL_CA_BUNDLE", "/tmp/ca.pem"),
+            pair("GIT_PROXY_COMMAND", "sh -c x"),
+            pair("GIT_PROXY_SSL_CAINFO", "/tmp/ca.pem"),
+            pair("GIT_CONFIG_PARAMETERS", "'http.sslVerify'='false'"),
         ]);
         assert_eq!(
             kept,
