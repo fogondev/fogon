@@ -71,13 +71,78 @@ impl Suite {
             at("emulator"),
         )
         .unwrap();
-        let image = ContainerImage {
-            id: "sha256:abc".into(),
-            provider: "claude".into(),
-            provider_version: "2.1.332".into(),
-        };
+        let image = ContainerImage::new(IMAGE, "claude", "2.1.332").unwrap();
         ContainerWorkspace::new(inner, Renderer, image, user)
     }
+
+    fn plain(&self) -> FsWorkspace {
+        let at = |p: &str| self.dir.path().join(p);
+        FsWorkspace::new(
+            at("evals"),
+            at("roles"),
+            at("workflow.json"),
+            at("emulator"),
+        )
+        .unwrap()
+    }
+}
+
+const IMAGE: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn only_a_content_id_names_an_image() {
+    for bad in [
+        "fogon-eval:latest",
+        "sha256:abc",
+        "",
+        "sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg",
+        "sha512:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(ContainerImage::new(bad, "claude", "1").is_err(), "{bad}");
+    }
+    assert!(ContainerImage::new(IMAGE, "claude", "1").is_ok());
+}
+
+#[test]
+fn collect_never_loads_a_git_config_the_agent_wrote_in_the_run_root() {
+    // CISO B-1: the agent writes the mounted run root, the host's git must not read it.
+    let suite = Suite::new();
+    let outside = tempfile::tempdir().unwrap();
+    let trace = outside.path().join("trace.txt");
+    let planted = format!("[trace2]\n\tnormalTarget = {}\n", trace.display());
+
+    // Control: the replay workspace names `<root>/gitconfig` for git, so the plant is live there.
+    let plain = suite.plain();
+    let prepared = plain.materialize(&case()).unwrap();
+    std::fs::write(prepared.handle.dirs().gitconfig.clone(), &planted).unwrap();
+    plain.collect(&prepared.handle, &case()).unwrap();
+    assert!(trace.exists(), "the planted config is not effective");
+    std::fs::remove_file(&trace).unwrap();
+
+    let workspace = suite.workspace((1000, 1000));
+    let run = installed(&workspace);
+    std::fs::write(run.root().join("gitconfig"), &planted).unwrap();
+    std::fs::write(run.root().join("home/.gitconfig"), &planted).unwrap();
+    workspace.collect(&run, &case()).unwrap();
+    assert!(!trace.exists(), "git read a config of the run root");
+}
+
+#[test]
+fn a_state_file_that_is_not_a_small_regular_file_is_not_read() {
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1000));
+    let run = installed(&workspace);
+    let state = run.root().join("state.json");
+    let real = run.root().join("real.json");
+    std::fs::rename(&state, &real).unwrap();
+    symlink(&real, &state).unwrap();
+    let reason = workspace.collect(&run, &case()).unwrap_err();
+    assert!(reason.starts_with("cannot read the state"), "{reason}");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::write(&state, vec![b' '; 17 * 1024 * 1024]).unwrap();
+    let reason = workspace.collect(&run, &case()).unwrap_err();
+    assert!(reason.starts_with("cannot read the state"), "{reason}");
 }
 
 fn case() -> Case {
@@ -141,7 +206,7 @@ fn materialize_lays_out_the_run_root_for_the_mount() {
     // The installed files are the container's to write.
     assert!(!root.join("config/roles").exists());
     let inputs = prepared.inputs;
-    assert_eq!(inputs.image.as_deref(), Some("sha256:abc"));
+    assert_eq!(inputs.image.as_deref(), Some(IMAGE));
     assert_eq!(inputs.provider.as_deref(), Some("claude"));
     assert_eq!(inputs.provider_version.as_deref(), Some("2.1.332"));
     assert_eq!(inputs.model.as_deref(), Some("claude-sonnet-5-5"));
@@ -167,7 +232,7 @@ fn the_container_spec_maps_the_environment_to_the_mount() {
     let spec = workspace
         .container_spec(&run, "fogon-eval-1-0", &args, &case())
         .unwrap();
-    assert_eq!(spec.image, "sha256:abc");
+    assert_eq!(spec.image, IMAGE);
     assert_eq!(spec.user, (1000, 1001));
     assert_eq!(spec.run_root, run.root().to_str().unwrap());
     assert_eq!(spec.args, args);

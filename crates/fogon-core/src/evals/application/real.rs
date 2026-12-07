@@ -347,7 +347,8 @@ fn plan<'a, W: RealWorkspace, P: AgentProvider>(
         let found: Vec<&RunRecord> = request
             .reuse
             .iter()
-            .filter(|r| r.case == case.id && r.inputs == expected)
+            // A record without an image id is never reused, whatever the workspace says (E3).
+            .filter(|r| r.case == case.id && r.inputs.image.is_some() && r.inputs == expected)
             .take(repeat as usize)
             .collect();
         let reused = u32::try_from(found.len()).unwrap_or(repeat);

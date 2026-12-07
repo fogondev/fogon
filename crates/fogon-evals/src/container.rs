@@ -30,13 +30,33 @@ const SIZE_TTL: Duration = Duration::from_secs(1);
 /// The eval image of a run and what runs in it, as the engine and the image reported them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerImage {
-    /// The engine's content id of the image (`sha256:...`): the container runs by it, so that what
-    /// the record says is what ran (CISO S4).
-    pub id: String,
-    /// The provider's name, as recorded.
-    pub provider: String,
-    /// The provider CLI's version inside the image.
-    pub provider_version: String,
+    id: String,
+    provider: String,
+    provider_version: String,
+}
+
+impl ContainerImage {
+    /// An image by the engine's content id (`sha256:` and 64 hex digits): the container runs by
+    /// it, so that what the record says is what ran (CISO S4). A tag is refused (CISO N-3).
+    /// `provider` is the provider's name and `provider_version` its CLI's version in the image.
+    ///
+    /// # Errors
+    /// A one-line reason when `id` is not a content id.
+    pub fn new(id: &str, provider: &str, provider_version: &str) -> Result<Self, String> {
+        let digits = id.strip_prefix("sha256:").unwrap_or_default();
+        if digits.len() != 64
+            || !digits
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("the image id is not a sha256 content id".to_owned());
+        }
+        Ok(Self {
+            id: id.to_owned(),
+            provider: provider.to_owned(),
+            provider_version: provider_version.to_owned(),
+        })
+    }
 }
 
 /// What git reads from a bare repository and a hostile agent could plant a command in (E9).
@@ -218,7 +238,10 @@ impl<R: InstallRenderer> CaseWorkspace for ContainerWorkspace<R> {
         if let Some(what) = Self::tampered(handle) {
             return Err(format!("tampered: {what}"));
         }
-        self.inner.collect(&handle.run, case)
+        // The agent writes the run root, so the host's git runs with nothing of it in its
+        // environment (CISO B-1).
+        self.inner
+            .collect_with(&handle.run, case, &self.inner.isolated_env())
     }
 
     fn discard(&self, handle: ContainerRun) {
