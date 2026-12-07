@@ -33,6 +33,16 @@
 
 ## Phase 2: Fogón MVP
 
+> **Now: Brasa first (D62–D65, `docs/adr/ADR-001-context-layer.md`).** All other work is paused until Brasa works and the brigade uses it. Paused: FOGO-85 (design PR #66, CISO-approved, waits on the flaky-test fix #67), FOGO-83 (E3b-2, PR #56), FOGO-89 (fogond C2, PR #65, at The Pass), FOGO-48, the fogond sub-issues and the desktop app.
+>
+> - [ ] Step 0: verify the run-start channel (MCP `initialize` instructions or `CLAUDE.md` in the role's `CLAUDE_CONFIG_DIR`)
+> - [ ] Step 1: `brasa-core` and `brasa-sqlite` (domain, rules, ports, schema, FTS5, archive, events, backups)
+> - [ ] Step 2: `brasa-mcp`, `brasa-cli`, `fogon-brasa` (evidence from gates, CI, QA, merges), migration of the 14 entries and 26 proposals, `fogon-markdown-memory` retired
+> - [ ] Step 3: context packs in every run, budgets per role
+> - [ ] Step 4: spec slices per part
+> - [ ] Step 5: shadow mode, 2 weeks in the background, then human approval off
+> - [ ] Step 6: docs (`crates/brasa/README.md`, `docs/brasa/`) and a standalone usage example
+
 - [x] Revisit D38: `fogondev/fogon` public with rulesets, bot account `fogondev-agent` (D40)
 - [x] Rust workspace skeleton: `fogon-core` by contexts, adapter and entry point crates (D41, D42), license (D43), quality gates and CI (D44)
 - [x] Make the CI jobs required status checks: ruleset `required-checks` on `master` and `develop` (lint, test, coverage, deny, architecture, gitleaks, semgrep, trivy)
