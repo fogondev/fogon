@@ -39,12 +39,17 @@ if [ -x "$SCCACHE_BIN" ]; then
   chmod 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
   # D68 (CISO H1, H1b and H6 on FOGO-116): the server runs rustc, and with it every proc macro and
   # linker of the code the roles build, outside their Claude Code sandbox. So it gets its own,
-  # deny-by-default for writes and network: it writes only its cache and socket, the workspaces
-  # and its temp dir; it reads nothing the roles cannot (no ~/.fogon but its cache and socket,
-  # ~/.multica, ~/.ssh, ~/.config/gh, ~/.claude, keychains, a run's task-env.json); it talks only
-  # on its own socket. Seatbelt matches real paths, hence `pwd -P`; the last matching rule wins.
+  # deny-by-default for writes and network. It writes only its cache and socket, the workspaces
+  # (never `.claude/` or `.mcp.json`: CISO J1), its own temp dir and a run's `tmp/` (J2). It
+  # reads nothing the roles cannot (no ~/.fogon but its cache and socket, ~/.multica, ~/.ssh,
+  # ~/.config/gh, ~/.claude, keychains, a run's task-env.json), and talks only on its own socket.
+  # Seatbelt matches real paths, hence `pwd -P`; the last matching rule wins.
   REAL_HOME=$(cd "$HOME" && pwd -P)
   REAL_TMP=$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
+  # J2: the server's own temp directory; rustc gets the client's TMPDIR, a run's `tmp/`.
+  SCCACHE_TMP="$REAL_TMP/fogon-sccache"
+  mkdir -p -m 700 "$SCCACHE_TMP"
+  TMP_RE=$(printf '%s' "$REAL_TMP" | sed 's/[.[\*^$()+?{|]/\\&/g')
   REAL_WORKSPACES=$(cd "$WORKSPACES" && pwd -P)
   SCCACHE_PROFILE="$HOME/.fogon/run/sccache.sb"
   cat > "$SCCACHE_PROFILE" <<PROFILE
@@ -63,12 +68,14 @@ if [ -x "$SCCACHE_BIN" ]; then
   (subpath "$REAL_HOME/.fogon/run"))
 (allow file-write*
   (subpath "$REAL_WORKSPACES")
-  (subpath "$REAL_TMP")
+  (subpath "$SCCACHE_TMP")
+  (regex #"^$TMP_RE/multica-claude-warm-[^/]+/tmp/")
   (literal "/dev/null")
   (literal "/dev/zero")
   (literal "/dev/dtracehelper")
   (subpath "/dev/fd"))
 (deny file-read* file-write* (regex #"/multica-claude-warm-[^/]+/task-env\\.json\$"))
+(deny file-write* (regex #"/\\.[cC][lL][aA][uU][dD][eE](/|\$)" #"/\\.[mM][cC][pP]\\.[jJ][sS][oO][nN]\$"))
 (deny network*)
 (allow network-bind network-inbound
   (local unix-socket (path-literal "$REAL_HOME/.fogon/run/sccache.sock")))
@@ -82,7 +89,7 @@ PROFILE
   # The server runs in the foreground of its own background job: `--start-server` daemonizes through a
   # step the profile refuses. A failure must not stop the runtime: without the server, each build's
   # client starts one inside its own role's sandbox.
-  SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/sandbox-exec -f "$SCCACHE_PROFILE" "$SCCACHE_BIN" \
+  TMPDIR="$SCCACHE_TMP" SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/sandbox-exec -f "$SCCACHE_PROFILE" "$SCCACHE_BIN" \
     >/dev/null 2>&1 &
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     [ -S "$SCCACHE_SERVER_UDS" ] && break
