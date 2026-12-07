@@ -89,6 +89,10 @@ if [ -x "$SCCACHE_BIN" ]; then
   (global-name "com.apple.securityd"))
 PROFILE
   chmod 600 "$SCCACHE_PROFILE"
+  # A server left from an earlier start, or one started without this profile, would keep the socket and
+  # make the wait below pass: stop it first, so the one that serves the builds is always this sandboxed one.
+  "$SCCACHE_BIN" --stop-server >/dev/null 2>&1 || true
+  rm -f "$SCCACHE_SERVER_UDS"
   # The server runs in the foreground of its own background job: `--start-server` daemonizes through a
   # step the profile refuses. A failure must not stop the runtime: without the server, each build's
   # client starts one inside its own role's sandbox.
