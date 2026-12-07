@@ -4,7 +4,7 @@ Run: python3 -m unittest discover -s scripts
 """
 import unittest
 
-from check_architecture import violations
+from check_architecture import unlisted, violations
 
 
 def workspace(**crates):
@@ -44,11 +44,48 @@ class ViolationsTest(unittest.TestCase):
 
     def test_workspace_crates_are_named_fogon(self):
         ws = workspace(**{"fogon-core": [], "helpers": []})
-        self.assertEqual(violations(ws), ["helpers: workspace crates must be named fogon-*"])
+        self.assertEqual(violations(ws), ["helpers: workspace crates must be named fogon-* or brasa-*"])
 
     def test_dev_dependencies_are_not_checked(self):
         ws = workspace(**{"fogon-core": [("sqlx", "dev")]})
         self.assertEqual(violations(ws), [])
+
+
+class BrasaTest(unittest.TestCase):
+    def test_the_intended_layout_passes(self):
+        ws = workspace(**{
+            "fogon-core": [],
+            "brasa-core": [("async-trait", None), ("serde", None), ("thiserror", None), ("tokio", "dev")],
+            "brasa-sqlite": [("brasa-core", None), ("sqlx", None)],
+            "brasa-cli": [("brasa-core", None), ("brasa-sqlite", None)],
+            "fogon-brasa": [("fogon-core", None), ("brasa-core", None), ("brasa-sqlite", None)],
+        })
+        self.assertEqual(violations(ws), [])
+
+    def test_brasa_never_depends_on_fogon(self):
+        ws = workspace(**{"fogon-core": [], "brasa-core": [], "brasa-sqlite": [("brasa-core", None), ("fogon-core", None)]})
+        self.assertEqual(violations(ws), ["brasa-sqlite: Brasa cannot depend on Fogón (fogon-core)"])
+
+    def test_brasa_core_stays_pure(self):
+        ws = workspace(**{"brasa-core": [("sqlx", None)], "brasa-sqlite": []})
+        self.assertIn("the core cannot depend on sqlx", violations(ws)[0])
+        ws = workspace(**{"brasa-core": [("brasa-sqlite", None)], "brasa-sqlite": []})
+        self.assertEqual(violations(ws), ["brasa-core: the core cannot depend on brasa-sqlite"])
+
+    def test_brasa_adapters_cannot_depend_on_each_other(self):
+        ws = workspace(**{"brasa-core": [], "brasa-sqlite": [], "brasa-mcp": [("brasa-sqlite", None)]})
+        self.assertEqual(violations(ws), ["brasa-mcp: an adapter cannot depend on another adapter (brasa-sqlite)"])
+
+    def test_fogon_core_cannot_use_brasa(self):
+        ws = workspace(**{"fogon-core": [("brasa-core", None)], "brasa-core": []})
+        self.assertEqual(violations(ws), ["fogon-core: the core cannot depend on brasa-core"])
+
+
+class UnlistedTest(unittest.TestCase):
+    def test_a_crate_outside_the_members_is_reported(self):
+        metadata = {"packages": [{"id": "a", "manifest_path": "/w/crates/fogon-core/Cargo.toml"}], "workspace_members": ["a"]}
+        manifests = ["/w/crates/fogon-core/Cargo.toml", "/w/crates/helpers/Cargo.toml"]
+        self.assertEqual(unlisted(metadata, manifests), ["/w/crates/helpers/Cargo.toml: a crate outside the workspace members"])
 
 
 if __name__ == "__main__":
