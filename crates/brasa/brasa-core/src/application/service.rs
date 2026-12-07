@@ -9,9 +9,10 @@ use super::requests::{
 };
 use crate::domain::rules::{self, check_consolidation, merged_evidence};
 use crate::domain::{
-    ArchiveReason, ContextItem, ContextPack, ContextRequest, Entry, EntryId, EventKind, Evidence,
-    ItemKind, Mode, NewEntry, NewEvent, Outcome, Policy, ProfileId, Provenance, SpaceId, TaskId,
-    TextLimits, Tier, Timestamp, assemble, entry_label, render_profile_memory, validate_text,
+    AgentId, ArchiveReason, ContextItem, ContextPack, ContextRequest, Entry, EntryId, EventKind,
+    Evidence, ItemKind, Mode, NewEntry, NewEvent, Outcome, Policy, ProfileId, Provenance, SpaceId,
+    TaskId, TextLimits, Tier, Timestamp, assemble, entry_label, render_profile_memory,
+    validate_text,
 };
 
 /// The most entries one use case reads at once.
@@ -111,13 +112,60 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
         Ok(())
     }
 
+    /// Whether `agent` already closed its part of `task`.
+    async fn closed(
+        &self,
+        space: &SpaceId,
+        task: &TaskId,
+        agent: &AgentId,
+    ) -> Result<bool, BrasaError> {
+        let events = self
+            .store
+            .events(&EventQuery {
+                space: space.clone(),
+                entry: None,
+                task: Some(task.clone()),
+                kinds: vec![EventKind::Closed],
+                limit: SCAN,
+            })
+            .await?;
+        Ok(events.iter().any(|e| e.event.actor == agent.as_str()))
+    }
+
+    /// Whether `entry` was shown to an agent of `task`, in a pack or a search.
+    async fn served_in(
+        &self,
+        space: &SpaceId,
+        entry: &EntryId,
+        task: &TaskId,
+    ) -> Result<bool, BrasaError> {
+        let events = self
+            .store
+            .events(&EventQuery {
+                space: space.clone(),
+                entry: Some(entry.clone()),
+                task: Some(task.clone()),
+                kinds: vec![EventKind::Served],
+                limit: 1,
+            })
+            .await?;
+        Ok(!events.is_empty())
+    }
+
     /// Write a working note.
     ///
     /// # Errors
     /// [`BrasaError::Rejected`] when the text is refused (the refusal is logged),
     /// [`BrasaError::Limit`] when the agent already wrote [`Policy::max_notes_per_task`] notes in
-    /// the task, or a storage error.
+    /// the task, [`BrasaError::Invalid`] when the agent already closed its part of the task, or a
+    /// storage error.
     pub async fn note(&self, note: Note) -> Result<EntryId, BrasaError> {
+        if self.closed(&note.space, &note.task, &note.agent).await? {
+            return Err(BrasaError::Invalid(format!(
+                "{} already closed its part of {}",
+                note.agent, note.task
+            )));
+        }
         let text = match validate_text(&note.text, self.limits()) {
             Ok(text) => text,
             Err(rejection) => {
@@ -193,13 +241,27 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
     /// A storage error or [`BrasaError::Evidence`]. Lessons that are refused are reported in
     /// [`CloseReport::lessons`], not as errors.
     pub async fn close_task(&self, close: CloseTask) -> Result<CloseReport, BrasaError> {
+        // One close per agent and task: otherwise repeated closes would bypass the lesson cap.
+        if self.closed(&close.space, &close.task, &close.agent).await? {
+            return Err(BrasaError::Invalid(format!(
+                "{} already closed its part of {}",
+                close.agent, close.task
+            )));
+        }
         let now = self.clock.now();
         let outcomes = self.evidence.outcomes(&close.task).await?;
         let notes_query = Query::space(close.space.clone(), SCAN)
             .profile(close.profile.clone())
             .tiers(&[Tier::Working])
             .task(close.task.clone());
-        let notes = self.store.find(&notes_query).await?;
+        // Only the caller's notes: other agents of the profile may still be working on the task.
+        let notes: Vec<Entry> = self
+            .store
+            .find(&notes_query)
+            .await?
+            .into_iter()
+            .filter(|n| n.provenance.agent.as_ref() == Some(&close.agent))
+            .collect();
         let tainted = close.tainted || notes.iter().any(|n| n.provenance.tainted);
 
         let mut report = CloseReport::default();
@@ -237,7 +299,34 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             report.lessons.push(fate);
         }
 
-        for note in &notes {
+        report.archived_notes = self.archive_notes(&close, &notes, now).await?;
+
+        if rules::ended_well(&outcomes) {
+            report.reinforced = self
+                .reinforce(&close.space, &close.profile, &close.task, now)
+                .await?;
+        }
+        let detail = format!("{} lessons", close.lessons.len());
+        self.log(
+            &close.space,
+            EventKind::Closed,
+            None,
+            Some(&close.task),
+            close.agent.as_str(),
+            detail,
+        )
+        .await?;
+        Ok(report)
+    }
+
+    /// Archive the caller's working notes of a closed task.
+    async fn archive_notes(
+        &self,
+        close: &CloseTask,
+        notes: &[Entry],
+        now: Timestamp,
+    ) -> Result<usize, BrasaError> {
+        for note in notes {
             self.store
                 .archive(&close.space, &note.id, ArchiveReason::TaskClosed, now)
                 .await?;
@@ -251,14 +340,7 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             )
             .await?;
         }
-        report.archived_notes = notes.len();
-
-        if rules::ended_well(&outcomes) {
-            report.reinforced = self
-                .reinforce(&close.space, &close.profile, &close.task, now)
-                .await?;
-        }
-        Ok(report)
+        Ok(notes.len())
     }
 
     async fn keep_lesson(
@@ -291,7 +373,15 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             LessonLink::Confirms(id) | LessonLink::Contradicts(id) => {
                 let found = self.store.get(&close.space, id).await?;
                 match found {
-                    Some(e) if e.profile == close.profile && e.tier != Tier::Working => Some(e),
+                    Some(e) if e.profile == close.profile && e.tier != Tier::Working => {
+                        // A lesson may only judge what the agent was shown in this task.
+                        if !self.served_in(&close.space, id, &close.task).await? {
+                            return Ok(LessonFate::Dropped {
+                                reason: format!("entry {id} was not shown in this task"),
+                            });
+                        }
+                        Some(e)
+                    }
                     _ => {
                         return Ok(LessonFate::Dropped {
                             reason: format!("no live entry {id} of {} to link to", close.profile),
@@ -737,6 +827,12 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
     /// # Errors
     /// A storage error.
     pub async fn context_pack(&self, request: &ContextRequest) -> Result<ContextPack, BrasaError> {
+        if request.query.chars().count() > Recall::MAX_QUERY {
+            return Err(BrasaError::Invalid(format!(
+                "the query is longer than {} characters",
+                Recall::MAX_QUERY
+            )));
+        }
         let mut items = self.memory_items(request).await?;
         let mut failures = Vec::new();
         for source in &self.sources {

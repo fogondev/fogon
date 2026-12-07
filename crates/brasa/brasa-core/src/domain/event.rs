@@ -36,12 +36,14 @@ pub enum EventKind {
     Pinned,
     /// A person unpinned an entry.
     Unpinned,
-    /// An entry was put in a context pack.
+    /// An entry was put in a context pack or returned by a search.
     Served,
+    /// An agent closed its part of a task.
+    Closed,
 }
 
 impl EventKind {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Written,
         Self::Rejected,
         Self::Confirmed,
@@ -57,6 +59,7 @@ impl EventKind {
         Self::Pinned,
         Self::Unpinned,
         Self::Served,
+        Self::Closed,
     ];
 
     /// The kind's name.
@@ -78,6 +81,7 @@ impl EventKind {
             Self::Pinned => "pinned",
             Self::Unpinned => "unpinned",
             Self::Served => "served",
+            Self::Closed => "closed",
         }
     }
 
