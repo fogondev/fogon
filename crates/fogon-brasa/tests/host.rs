@@ -277,15 +277,43 @@ async fn an_agent_attachment_taints_only_when_its_role_reads_outside_text() {
     let evidence = fake(vec![attaching(AuthorKind::Agent, DEV)]);
     assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
     let outside: BTreeSet<String> = ["developer".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside(outside.clone());
+    let networked = host(&evidence, Some("run-1")).reading_outside(outside);
     assert!(networked.tainted().await.unwrap());
 
     // An agent whose role cannot be read fails closed.
     let unknown = fake(vec![attaching(AuthorKind::Agent, ANDREW)]);
     assert!(host(&unknown, Some("run-1")).tainted().await.unwrap());
 
-    // Without attachments, the rule does not apply.
+    // Without an outside-reading role, a plain comment by an agent never taints.
     let plain = fake(vec![comment(AuthorKind::Agent, DEV, "No files.", 9)]);
-    let networked = host(&plain, Some("run-1")).reading_outside(outside);
+    assert!(!host(&plain, Some("run-1")).tainted().await.unwrap());
+    let other: BTreeSet<String> = ["qa".to_owned()].into();
+    let networked = host(&plain, Some("run-1")).reading_outside(other);
     assert!(!networked.tainted().await.unwrap());
+}
+
+#[tokio::test]
+async fn an_outside_reading_agent_taints_with_a_comment_too() {
+    use std::collections::BTreeSet;
+    // CISO E2: an agent that reads outside text can paste it in a comment body as well.
+    let evidence = fake(vec![comment(
+        AuthorKind::Agent,
+        DEV,
+        "Pasted from a page.",
+        9,
+    )]);
+    let outside: BTreeSet<String> = ["developer".to_owned()].into();
+    let networked = host(&evidence, Some("run-1")).reading_outside(outside);
+    assert!(networked.tainted().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_run_whose_own_role_reads_outside_text_is_tainted() {
+    use std::collections::BTreeSet;
+    // CISO E3: the run itself may have read outside text, whatever the thread holds.
+    let evidence = fake(vec![]);
+    assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
+    let own: BTreeSet<String> = ["ciso".to_owned()].into();
+    let networked = host(&evidence, Some("run-1")).reading_outside(own);
+    assert!(networked.tainted().await.unwrap());
 }

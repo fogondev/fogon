@@ -33,7 +33,8 @@ impl FogonHost {
     }
 
     /// The roles whose agents can read text from outside the workspace, today those with
-    /// `network: true` (D67). An attachment by one of their agents taints the run.
+    /// `network: true` (D67). A comment or an attachment by one of their agents taints the run,
+    /// and so does a run of one of these roles.
     #[must_use]
     pub fn reading_outside(mut self, roles: BTreeSet<String>) -> Self {
         self.outside = roles;
@@ -41,6 +42,10 @@ impl FogonHost {
     }
 
     async fn is_tainted(&self) -> Result<bool, String> {
+        // CISO E3: a run whose own role reads outside text may have read it itself.
+        if self.outside.contains(self.identity.profile.as_str()) {
+            return Ok(true);
+        }
         let (issue, threads) = self.runs.issue().await?;
         let thread = threads
             .thread(&issue.id)
@@ -52,8 +57,8 @@ impl FogonHost {
         self.outside_attachment(&thread, threads.as_ref()).await
     }
 
-    /// Whether an agent of a role that reads outside text attached files to the thread. An
-    /// agent whose role cannot be told fails closed.
+    /// Whether an agent of a role that reads outside text wrote to the thread, in a comment or
+    /// an attachment (D67, CISO E2). An agent whose role cannot be told fails closed.
     async fn outside_attachment(
         &self,
         thread: &IssueThread,
@@ -61,7 +66,10 @@ impl FogonHost {
     ) -> Result<bool, String> {
         let mut roles: HashMap<&RemoteId, Option<String>> = HashMap::new();
         for comment in &thread.comments {
-            if comment.author.kind != AuthorKind::Agent || comment.attachments == 0 {
+            // With no outside-reading role, only attachments need the author's role: an
+            // unknown role still fails closed for them.
+            let relevant = comment.attachments > 0 || !self.outside.is_empty();
+            if comment.author.kind != AuthorKind::Agent || !relevant {
                 continue;
             }
             let author = &comment.author.id;
