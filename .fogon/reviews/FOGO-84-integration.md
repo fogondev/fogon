@@ -39,3 +39,8 @@ Branch merged with `develop` (includes PR 95, the broken-pipe test fix) and is u
 lint, test, coverage, architecture, deny pass; gitleaks, semgrep, trivy pass (run 47908192315). All 8 checks green.
 No compose environment exists in this repository (Rust CLI); E2E is `crates/fogon-cli/tests/e2e.rs`, run inside `test`.
 Earlier red `test` runs were most likely the pty test (fixed in 066eb3a) and the broken-pipe flake fixed by PR 95.
+
+## Update 4: head d7fd39d (security review fix B-1) — approved
+
+CI run 47930193298 and 47930193343 on d7fd39d: lint, test, coverage, architecture, deny, gitleaks, semgrep and
+trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
