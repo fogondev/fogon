@@ -13,6 +13,7 @@ mod config;
 mod sync;
 mod threads;
 mod usage;
+mod wakeups;
 
 use std::collections::HashMap;
 use std::fmt;

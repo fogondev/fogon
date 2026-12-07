@@ -19,13 +19,12 @@ brasa-mcp = { path = "../brasa/brasa-mcp" }
 brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
 fogon-brasa = { path = "../fogon-brasa" }
-fogon-core = { path = "../fogon-core" }
 fogon-multica = { path = "../fogon-multica" }
 rmcp.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

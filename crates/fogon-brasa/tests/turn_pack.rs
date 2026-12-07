@@ -15,7 +15,7 @@ use brasa_mcp::Identity;
 use fogon_brasa::{Connect, FogonHost, RunAccess, RunSource, Runs, turn_pack};
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
-use fogon_core::workflow::application::IssueThreads;
+use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
 use fogon_core::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread};
 
 type Memory = Brasa<InMemoryStore, NoEvidence, SystemClock>;
@@ -50,6 +50,7 @@ fn issue() -> IssueRef {
     IssueRef {
         id: RemoteId::new("issue-123").unwrap(),
         key: "FOGO-123".to_owned(),
+        status: "in_dev".to_owned(),
     }
 }
 
@@ -75,7 +76,7 @@ impl RunSource for Run {
 }
 
 fn host(role: &str, run: bool) -> FogonHost {
-    let connect: Connect = Arc::new(|_| Ok(Arc::new(Issue) as Arc<dyn IssueThreads>));
+    let connect: Connect = Arc::new(|_| Ok(Arc::new(Issue) as _));
     FogonHost::new(
         Identity::new("default", role, role).unwrap(),
         Runs::new(Arc::new(Run(run)), connect),
@@ -146,4 +147,26 @@ async fn a_rule_that_does_not_fit_the_budget_becomes_a_pointer() {
         "{text}"
     );
     assert!(text.contains("Not included"), "{text}");
+}
+
+#[async_trait]
+impl IssueWakeups for Issue {
+    async fn waits_for_status(
+        &self,
+        _: &RemoteId,
+        _: &RemoteId,
+        _: &str,
+    ) -> Result<bool, OrchestratorError> {
+        Ok(true)
+    }
+
+    async fn wake_at_status(
+        &self,
+        _: &RemoteId,
+        _: &RemoteId,
+        _: &str,
+        _: &str,
+    ) -> Result<(), OrchestratorError> {
+        Ok(())
+    }
 }

@@ -17,7 +17,7 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::StackCommands;
 
 use self::render::{
-    MANIFEST_FORMAT, Manifest, McpRecord, hook_command, mcp_json, pack_command, policy_json,
+    MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, hook_command, mcp_json, policy_json,
     settings_json,
 };
 
@@ -125,10 +125,10 @@ fn layout(
                 mcp_json(&policy.role, agent, mcp, &outside),
             ));
         }
-        let pack = memory.map(|(mcp, agent)| pack_command(&policy.role, agent, mcp, &outside));
+        let hooks = memory.map(|(mcp, agent)| MemoryHooks::new(&policy.role, agent, mcp, &outside));
         files.push((
             claude.join("settings.json"),
-            settings_json(policy, guard, dir_text, options, pack),
+            settings_json(policy, guard, dir_text, options, hooks.as_ref()),
         ));
         dirs.push(role_dir);
         dirs.push(claude);

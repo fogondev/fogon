@@ -356,3 +356,62 @@ fn a_budget_out_of_range_still_stops_the_server() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// `fogon-mcp reflected` with `args` and the `Stop` event `event` on stdin, no Multica run.
+fn reflected(args: &[&str], event: &str) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
+    command.arg("reflected").args(args);
+    for key in [
+        "MULTICA_TASK_ENV_FILE",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TOKEN",
+        "MULTICA_WORKSPACE_ID",
+        "MULTICA_TASK_ID",
+        "MULTICA_AGENT_ID",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(event.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// D71: the end-of-turn hook never traps a run. Without a run, with bad flags, or when a stop
+/// hook already kept the turn going, it lets the turn end: no decision on stdout, exit 0.
+#[test]
+fn the_reflection_hook_never_traps_a_run() {
+    let (_dir, db) = seeded();
+    let db = db.to_str().unwrap();
+    let good = ["--role", "developer", "--agent", "developer", "--db", db];
+    let fresh = r#"{"hook_event_name":"Stop","stop_hook_active":false}"#;
+    for (args, event, stderr_lines) in [
+        (good.to_vec(), fresh, 1),
+        (
+            vec!["--role", "Bad Role", "--agent", "d", "--db", db],
+            fresh,
+            1,
+        ),
+        (vec!["--nope"], fresh, 1),
+        (
+            good.to_vec(),
+            r#"{"hook_event_name":"Stop","stop_hook_active":true}"#,
+            0,
+        ),
+    ] {
+        let out = reflected(&args, event);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr.lines().count(), stderr_lines, "{args:?}: {stderr}");
+    }
+}

@@ -15,7 +15,7 @@ use crate::run::Runs;
 /// are read from the current run on every call.
 pub struct FogonHost {
     identity: Identity,
-    runs: Runs,
+    pub(crate) runs: Runs,
     /// Roles that can read text from outside the workspace (D67): their agents' attachments
     /// taint the run.
     outside: BTreeSet<String>,

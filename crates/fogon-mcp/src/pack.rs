@@ -33,6 +33,8 @@ pub(crate) fn run(args: &ServeArgs, stdin: &mut dyn Read) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The pack, then the run's reflection wakeup (D71): a wakeup that cannot be registered is one
+/// stderr line and never costs the turn its pack.
 fn pack(args: &ServeArgs) -> Result<String, Failure> {
     let settings = validate(args)?;
     let budget = settings.budget;
@@ -43,8 +45,15 @@ fn pack(args: &ServeArgs) -> Result<String, Failure> {
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
         let (memory, host) = compose(settings).await?;
-        fogon_brasa::turn_pack(&memory, &host, budget)
+        let pack = fogon_brasa::turn_pack(&memory, &host, budget)
             .await
-            .map_err(Failure::Runtime)
+            .map_err(Failure::Runtime)?;
+        if let Err(reason) = fogon_brasa::schedule_reflection(&host).await {
+            let _ = writeln!(
+                std::io::stderr(),
+                "fogon-mcp pack: {reason}; no reflection wakeup"
+            );
+        }
+        Ok(pack)
     })
 }
