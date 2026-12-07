@@ -129,7 +129,8 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
         .map_err(|e| format!("{GIT}: {}", e.kind()))?;
     if !output.status.success() {
         return Err(format!(
-            "git {} failed: {}",
+            // CISO N1: quoted, so the reader sees it as data and not as the runner's own words.
+            "git {} failed: git said: \"{}\"",
             args.first().unwrap_or(&""),
             first_line(&output.stderr)
         ));
