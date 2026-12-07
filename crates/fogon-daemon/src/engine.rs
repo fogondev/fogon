@@ -34,8 +34,8 @@ impl Clock for SystemClock {
 pub(crate) enum ServiceError {
     /// The `project` is not one of the factory's.
     UnknownProject,
-    /// The state could not be read; one line, safe to show.
-    State(String),
+    /// The state could not be read. The detail is not served.
+    State,
 }
 
 /// What the last collector cycles did.
@@ -132,7 +132,7 @@ impl Engine {
             .await
             .map_err(|error| match error {
                 MetricsError::UnknownProject => ServiceError::UnknownProject,
-                other => ServiceError::State(quote(&other.to_string())),
+                _ => ServiceError::State,
             })?;
         let collected_at = self
             .status
@@ -148,9 +148,9 @@ fn rfc3339(at: Timestamp) -> Option<String> {
 }
 
 /// The local day of this machine around `now`, as `[start, end)`. The offset comes from the
-/// system's `date` (no time-zone crate); when it cannot be had the day is the UTC one.
+/// system's `/bin/date`, not one found through `PATH` (no time-zone crate); when it cannot be had the day is the UTC one.
 async fn local_day(now: Timestamp) -> (Timestamp, Timestamp) {
-    let output = tokio::process::Command::new("date")
+    let output = tokio::process::Command::new("/bin/date")
         .arg("+%z")
         .output()
         .await

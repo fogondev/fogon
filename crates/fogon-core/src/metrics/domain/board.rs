@@ -27,7 +27,13 @@ impl IssueTitle {
         Self(
             escaped
                 .chars()
-                .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
+                .map(|c| {
+                    if matches!(c, '\n' | '\t' | '\u{2028}' | '\u{2029}') {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
                 .take(MAX_TITLE)
                 .collect(),
         )

@@ -149,6 +149,8 @@ fn titles_are_escaped_one_line_and_cut_by_characters() {
     assert_eq!(IssueTitle::new(&wide).as_str().chars().count(), 200);
     assert!(IssueTitle::new(&wide).as_str().ends_with('é'));
     assert_eq!(IssueTitle::new("a\u{1b}[2J").as_str(), "a<U+001B>[2J");
+    // Unicode line and paragraph separators break a line too.
+    assert_eq!(IssueTitle::new("a\u{2028}b\u{2029}c").as_str(), "a b c");
 }
 
 /// The world of the board tests: issues, their timelines, the factory and the day.

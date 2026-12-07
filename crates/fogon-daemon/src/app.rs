@@ -98,9 +98,11 @@ async fn service(State(app): State<Arc<App>>, Query(query): Query<ServiceQuery>)
         Err(ServiceError::UnknownProject) => {
             failure(StatusCode::NOT_FOUND, "not_found", "no such project")
         }
-        Err(ServiceError::State(reason)) => {
-            failure(StatusCode::INTERNAL_SERVER_ERROR, "internal", &reason)
-        }
+        Err(ServiceError::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
     }
 }
 
