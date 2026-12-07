@@ -2,6 +2,27 @@
 
 Part C2 of FOGO-85: collector, service board and issue titles.
 
+## Pass 2: head `396232f`: **approved**
+
+The develop merge (`ba54b35`) dropped this issue's contract change (security pass 3, F2). The Architect re-applied it
+in `396232f`, on top of `cc5d060`, by the human's decision (card `q-fogo-89-contract-before-merge`).
+
+- **Text only.** `git diff cc5d060 396232f` touches `.fogon/contracts/multica.yaml` and
+  `.fogon/contracts/multica-emulator.yaml` only; no code, spec, ADR or CI file.
+- **`multica.yaml` 1.3.0 → 1.4.0.** `IssueSummary.title` and `created_at`, optional and nullable, the same as the
+  text of `84a95dd` reviewed in pass 1. `listIssues` no longer says titles are ignored. The title rule now matches
+  `IssueTitle::new` on the branch: line breaks and tabs become a space, any other control or format character
+  becomes `<U+XXXX>`, cut to 200 characters. The code also maps U+2028 and U+2029 to a space; they are line breaks,
+  so the text covers them.
+- **S4 settled.** A malformed `created_at` skips that issue with a warning naming its ID, as a malformed `updated_at`
+  does, which is what `fogon-multica/src/usage.rs` does.
+- **`multica-emulator.yaml` 1.2.0 → 1.3.0.** `SeedIssue.title` and `created_at`, returned exactly as seeded so tests
+  can seed hostile titles; the emulator stays a dev tool on 127.0.0.1.
+
+Security pass 3's F2 is closed. No new threat: the contract now describes the controls the code already has.
+Routing: my approve move at this gate is `in_dev`, not `ready_for_human` as the handoff asked; since the head moved,
+the Developer can hand it straight on so integration, QA and security review confirm CI on `396232f`.
+
 ## Pass 1: head `84a95dd`: **approved**
 
 Reviewed: spec `.fogon/specs/FOGO-85.md` ("Collector", "Kitchen state", "3. Service (board)", "Issue titles",
