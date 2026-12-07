@@ -87,6 +87,16 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/api/issue-statuses", "listIssueStatuses"),
     ("POST", "/api/issue-statuses", "createIssueStatus"),
     ("GET", "/api/issues", "listIssues"),
+    (
+        "POST",
+        "/_emulator/issues/{}/status",
+        "setEmulatorIssueStatus",
+    ),
+    ("GET", "/api/agents/{}/tasks", "listAgentTasks"),
+    ("GET", "/api/issues/{}", "getIssue"),
+    ("GET", "/api/issues/{}/comments", "listIssueComments"),
+    ("GET", "/api/issues/{}/wakeups", "listIssueWakeups"),
+    ("POST", "/api/issues/{}/wakeups", "createIssueWakeup"),
     ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
     ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
     ("GET", "/api/runtimes", "listRuntimes"),
@@ -283,6 +293,43 @@ static PROJECT_WORKFLOW: ObjectSchema = ObjectSchema {
     min_props: 0,
 };
 
+static WAKEUP_CONDITION: ObjectSchema = ObjectSchema {
+    required: &["type", "field", "value"],
+    fields: &[
+        ("type", Schema::Is("issue_field")),
+        ("field", Schema::Is("status")),
+        ("value", Schema::Matches(is_status_key)),
+    ],
+    closed: true,
+    min_props: 0,
+};
+static WAKEUP: ObjectSchema = ObjectSchema {
+    required: &[
+        "agent_id",
+        "condition",
+        "instruction",
+        "kind",
+        "mode",
+        "timezone",
+    ],
+    fields: &[
+        ("agent_id", Schema::Uuid),
+        ("condition", Schema::Object(&WAKEUP_CONDITION)),
+        ("instruction", NAME),
+        ("kind", Schema::Is("event")),
+        ("mode", Schema::Is("once")),
+        ("timezone", Schema::Is("UTC")),
+    ],
+    closed: true,
+    min_props: 0,
+};
+static ISSUE_STATUS: ObjectSchema = ObjectSchema {
+    required: &["status"],
+    fields: &[("status", Schema::Matches(is_status_key))],
+    closed: true,
+    min_props: 0,
+};
+
 /// `^#[0-9a-f]{6}$`.
 fn is_color(text: &str) -> bool {
     text.strip_prefix('#').is_some_and(|hex| {
@@ -305,6 +352,8 @@ fn body_schema(operation: &str) -> Option<&'static ObjectSchema> {
         "updateProjectTitle" => &PROJECT_TITLE,
         "setProjectWorkflow" => &PROJECT_WORKFLOW,
         "addProjectRepo" => &GITHUB_REPO,
+        "createIssueWakeup" => &WAKEUP,
+        "setEmulatorIssueStatus" => &ISSUE_STATUS,
         _ => return None,
     })
 }
@@ -413,13 +462,19 @@ impl State {
     /// Answers one request; returns the status, the JSON body and the value of the
     /// `X-Timeline-Truncated` header when the answer has one.
     pub(crate) fn handle(&mut self, request: &Request) -> (u16, Value, Option<String>) {
-        // Only `listIssues` takes a query string; on any other route it is outside the contract.
+        // Only `listIssues`, `listAgentTasks` and `listIssueComments` take a query string; on any
+        // other route it is outside the contract.
         let (bare, query) = match request.path.split_once('?') {
             Some((path, query)) => (path, Some(query)),
             None => (request.path.as_str(), None),
         };
-        let found = route(&request.method, bare)
-            .filter(|(operation, _)| query.is_none() || *operation == "listIssues");
+        let found = route(&request.method, bare).filter(|(operation, _)| {
+            query.is_none()
+                || matches!(
+                    *operation,
+                    "listIssues" | "listAgentTasks" | "listIssueComments"
+                )
+        });
         let inspection = matches!(found, Some(("getEmulatorState" | "getEmulatorLog", _)));
         self.truncated = None;
         let outcome = match &found {
@@ -474,11 +529,24 @@ impl State {
             "getEmulatorState" => return ok!(self.dump()),
             "getEmulatorLog" => return ok!(self.log_value()),
             "listWorkspaces" => return ok!(self.workspaces()),
+            "setEmulatorIssueStatus" => {
+                let body = parse_body(&ISSUE_STATUS, &request.body)?;
+                let id = ids.first().copied().unwrap_or_default();
+                return self.set_issue_status(id, text(&body, "status"));
+            }
             _ => {}
         }
-        match request.header("x-workspace-slug") {
+        // A run names the workspace by ID (D71); everything else by slug.
+        let (header, want) = match request.header("x-workspace-id") {
+            Some(id) => (Some(id), &self.workspace()["id"]),
+            None => (
+                request.header("x-workspace-slug"),
+                &self.workspace()["slug"],
+            ),
+        };
+        match header {
             None => return Err(refuse(400, "missing X-Workspace-Slug")),
-            Some(slug) if Some(slug) != self.workspace()["slug"].as_str() => {
+            Some(value) if Some(value) != want.as_str() => {
                 return Err(refuse(403, "not a member of this workspace"));
             }
             Some(_) => {}
@@ -496,6 +564,25 @@ impl State {
             "listWorkflows" => ok!(json!({"workflows": self.workflows()})),
             "listProjects" => ok!(json!({"projects": self.live("projects")})),
             "listProjectResources" => self.resources(ids.first().copied().unwrap_or_default()),
+            "listAgentTasks" => self.agent_tasks(
+                ids.first().copied().unwrap_or_default(),
+                query.unwrap_or_default(),
+            ),
+            "getIssue" => self.issue(ids.first().copied().unwrap_or_default()),
+            "listIssueComments" => {
+                if query != Some("fold=false") {
+                    return Err(unexpected(
+                        400,
+                        "the query does not follow listIssueComments in the contract".to_owned(),
+                    ));
+                }
+                let id = ids.first().copied().unwrap_or_default();
+                ok!(self.issue_data("comments", id, json!([]))?)
+            }
+            "listIssueWakeups" => {
+                let id = ids.first().copied().unwrap_or_default();
+                ok!(self.issue_data("wakeups", id, json!([]))?)
+            }
             _ => self.write(operation, ids, request),
         }
     }
@@ -535,6 +622,150 @@ impl State {
         Ok(self.doc[key].get(id).cloned().unwrap_or(empty))
     }
 
+    /// `listAgentTasks`: the agent's runs across every issue, newest first, at most `limit=20`.
+    fn agent_tasks(&self, agent: &str, query: &str) -> Outcome {
+        if query != "limit=20" {
+            return Err(unexpected(
+                400,
+                "the query does not follow listAgentTasks in the contract".to_owned(),
+            ));
+        }
+        if !self.has("agents", agent) {
+            return Err(refuse(404, "agent not found"));
+        }
+        let mut runs: Vec<Value> = self.doc["task_runs"]
+            .as_object()
+            .into_iter()
+            .flat_map(|by_issue| by_issue.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter(|run| run["agent_id"] == agent)
+            .cloned()
+            .collect();
+        // RFC 3339 in one zone sorts as text; ties keep the later-added run first.
+        runs.reverse();
+        runs.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+        runs.truncate(20);
+        ok!(Value::Array(runs))
+    }
+
+    /// `getIssue`: the seeded issue.
+    fn issue(&self, id: &str) -> Outcome {
+        self.doc["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|issue| issue["id"] == id)
+            .cloned()
+            .map_or_else(|| Err(refuse(404, "issue not found")), |issue| ok!(issue))
+    }
+
+    /// `createIssueWakeup`: adds a live `once` wakeup (Multica never deduplicates), and fires it at
+    /// once when the issue already meets its condition, as Multica's scheduler does at its next check.
+    fn create_wakeup(&mut self, issue: &str, body: Map<String, Value>) -> Outcome {
+        if !self.has("issues", issue) {
+            return Err(refuse(404, "issue not found"));
+        }
+        if !self.has("agents", text(&body, "agent_id")) {
+            return Err(refuse(422, "agent not found"));
+        }
+        let mut wakeup = body;
+        wakeup.insert("id".to_owned(), json!(self.ids.next_id()));
+        wakeup.insert("issue_id".to_owned(), json!(issue));
+        wakeup.insert("enabled".to_owned(), json!(true));
+        wakeup.insert("fire_count".to_owned(), json!(0));
+        let wakeup = Value::Object(wakeup);
+        self.issue_rows("wakeups", issue).push(wakeup.clone());
+        let status = self.issue_status(issue);
+        self.fire(issue, &status);
+        Ok((201, wakeup))
+    }
+
+    /// `setEmulatorIssueStatus`: moves the issue and fires the wakeups it now meets.
+    fn set_issue_status(&mut self, issue: &str, status: &str) -> Outcome {
+        if !self.status_keys().contains(status) {
+            return Err(refuse(400, "status not in the catalog"));
+        }
+        let Some(row) = self.doc["issues"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"] == issue)
+        else {
+            return Err(refuse(404, "issue not found"));
+        };
+        row["status"] = json!(status);
+        ok!(json!({"fired": self.fire(issue, status)}))
+    }
+
+    fn issue_status(&self, issue: &str) -> String {
+        self.doc["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"] == issue)
+            .and_then(|row| row["status"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// The per-issue list under `key`, created empty when the issue has none.
+    fn issue_rows(&mut self, key: &str, issue: &str) -> &mut Vec<Value> {
+        let map = self.doc.entry(key.to_owned()).or_insert_with(|| json!({}));
+        if !map.is_object() {
+            *map = json!({});
+        }
+        let list = map
+            .as_object_mut()
+            .map(|m| m.entry(issue.to_owned()).or_insert_with(|| json!([])));
+        match list {
+            Some(Value::Array(rows)) => rows,
+            _ => unreachable!("a per-issue list is an array"),
+        }
+    }
+
+    /// Fires every live wakeup of `issue` whose condition `status` meets: counts the fire,
+    /// disables a `once` wakeup, and queues a run of its agent. The queued runs, in wakeup order.
+    fn fire(&mut self, issue: &str, status: &str) -> Vec<Value> {
+        let clock = self.doc["clock"].clone();
+        let meets = |w: &Value| {
+            w["enabled"] == true
+                && w["condition"]["type"] == "issue_field"
+                && w["condition"]["field"] == "status"
+                && w["condition"]["value"] == status
+        };
+        let due: Vec<usize> = self
+            .issue_rows("wakeups", issue)
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| meets(w))
+            .map(|(at, _)| at)
+            .collect();
+        let mut fired = Vec::new();
+        for at in due {
+            let run_id = self.ids.next_id();
+            let wakeup = &mut self.issue_rows("wakeups", issue)[at];
+            let count = wakeup["fire_count"].as_u64().unwrap_or(0) + 1;
+            wakeup["fire_count"] = json!(count);
+            wakeup["last_task_id"] = json!(run_id);
+            if wakeup["mode"] == "once" {
+                wakeup["enabled"] = json!(false);
+            }
+            let run = json!({
+                "id": run_id,
+                "issue_id": issue,
+                "agent_id": wakeup["agent_id"],
+                "status": "queued",
+                "created_at": clock,
+                "trigger": "wakeup",
+                "instruction": wakeup["instruction"],
+            });
+            self.issue_rows("task_runs", issue).push(run.clone());
+            fired.push(run);
+        }
+        fired
+    }
+
     /// `getIssueTimeline`: the seeded entries, and the header when the seed says the log was cut.
     fn timeline(&mut self, id: &str) -> Outcome {
         let answer = self.issue_data("timelines", id, json!({"entries": []}))?;
@@ -567,6 +798,7 @@ impl State {
             "removeProjectResource" => {
                 self.remove_resource(id, ids.get(1).copied().unwrap_or_default())
             }
+            "createIssueWakeup" => self.create_wakeup(id, body),
             _ => Err(unexpected(501, format!("not implemented: {operation}"))),
         }
     }
@@ -1001,7 +1233,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 24);
+        assert_eq!(operations.len(), 29);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),
