@@ -389,3 +389,29 @@ Evidence for whichever is chosen: a container (or a sandboxed build, for the ski
 ### Non-blocking
 
 - **L2. `--outside-role` follows `network: true` only.** Through Docker, the Developer and DevOps can reach any host (H2). Under D67 their agents' comments and attachments should taint like an outside-reading role's. This is consistent with H2's acceptance under shadow mode (taint gates promotion), but add Docker-capable roles to `outside` together with FOGO-121, or record in D67 why not.
+
+### L1 fix (PR #82) and L2 on #80
+
+- #82, head `a76158c` (`brasa/step-2e-readonly-mounts` into `develop`). Scanners (`security`, run 47848371689): gitleaks, semgrep and trivy pass. Every other check (run 47848371514) passes.
+- #80, head `f3aadf3` (new commits `c6de966`, `f3aadf3`, docs only). Scanners (`security`, run 47848494227): gitleaks, semgrep and trivy pass. Every other check (run 47848494219) passes.
+- Result: **approved**. L1 is fixed, and L2 is answered in D67. **G1 is closed, subject to M1 at rollout.** The rejection counter stays at 2.
+
+#### What was checked
+
+- **L1, containers.** colima now mounts `~/multica_workspaces_fogon` without `:w` (read-only). The PR's evidence, on a throwaway profile with the same VM and mount type: a container's write to `.claude/settings.local.json` through the bind mount fails with "Read-only file system", while builds, named volumes and `docker cp` still work. `docker cp` writes through the host CLI inside the role's sandbox, where W2 and the built-in protection apply.
+- **L1, skills and agents.** With the sandbox on, creating `.claude/skills`, `.claude/agents`, `.claude/commands` or `.claude/hooks` in the workdir fails with "Operation not permitted" (Claude Code 2.1.337). The built-in protection covers the whole root `.claude/`. D69 records it.
+- **L2.** D67 records why the Docker roles do not count as reading outside text. Counting them would taint every Developer and DevOps run, so shadow mode would measure nothing. Promotions stay human-approved in shadow mode (D63). H2 closes with FOGO-121 before `Mode::Autonomous`, or those roles start counting. Accepted: taint gates promotion, and the person still approves promotions.
+
+#### Condition at rollout
+
+- **M1. Verify the read-only mount on the live VM.** colima keeps the mounts of a VM that already exists, and the runtime only runs `colima start` when colima is not running. So the fix takes effect only after `colima stop` and a runtime restart (rollout step 1). After the restart, as the agent user:
+  - `docker run --rm -v ~/multica_workspaces_fogon:/w alpine touch /w/x` must fail;
+  - so must a `--privileged` container's `mount -o remount,rw` of the share (lima's vz driver should enforce read-only on the host side; confirm it);
+  - `docker run --rm -v ~:/h alpine ls /h` must show nothing outside the workspaces.
+
+  Record the result in D68. Hardening, optional: have the runtime check the mount mode (`colima list --json`, or the write probe above) and refuse to start the daemon if the share is writable, so a forgotten `colima stop` fails closed.
+
+#### Open items, unchanged
+
+- P2, P3, H2 (container network and the Docker roles' taint, FOGO-121) and K3: before `Mode::Autonomous`.
+- H4 (FOGO-122) and P4.
