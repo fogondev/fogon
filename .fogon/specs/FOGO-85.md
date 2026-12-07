@@ -1,5 +1,7 @@
 # FOGO-85: `fogond` local API v1 for the desktop app
 
+Revision 5 (2026-12-07): fixes the CISO's design review pass 1 (`.fogon/reviews/FOGO-85-design.md`): forgery-proof
+refusal detection (F1), shared deny and allow lists with an install re-check (F2), and N1 to N6.
 Revision 4 (2026-12-07): ADR 0015 accepted (D58, D59). Adds approval cards with "Always allow" (D59), "Continue
 with GitHub" through the OAuth device flow (D59), the WebSocket ticket path for later, and the final split.
 Revision 3 put the chat with the Chief of Staff in v1 (D57). Revision 2 rewrote the spec for Andrew's app concept
@@ -76,7 +78,7 @@ writes, each write its own sub-issue with its own CISO review.
 ### Connection file
 
 `~/.fogon/fogond.json`, mode `0600`:
-`{"schema": "fogon.daemon/v1", "url": "http://127.0.0.1:<port>", "token": "<64 hex>", "pid": <n>, "started_at": "<RFC 3339>"}`.
+`{"schema": "fogon.daemon/v1", "url": "http://127.0.0.1:<port>", "token": "<64 hex>", "pid": <n>, "exe": "<absolute path of the running fogond>", "started_at": "<RFC 3339>"}`.
 
 - Written after the bind, through a `0600` temporary file in the same directory renamed over the old one.
 - Refused (exit 1) when `~/.fogon` is not a directory owned by the user or is writable by group or others; created
@@ -286,24 +288,61 @@ When the guard refuses a command, the human sees a card in the project's Chief o
 <station>" adds the rule to that station's policy, effective from the next run. No live pause: the refused run goes
 on (the agent sees the refusal, as today).
 
-**Detection (part AP1).** The collector already reads the run messages of in-flight runs (C5). A tool result marked
-as an error whose text contains `fogon policy (<role>): <reason>` is a refusal. `fogon-core` parses `<reason>`:
+**Detection (part AP1; CISO F1).** The collector already reads the run messages of in-flight runs (C5). Text that
+merely *contains* the guard's words proves nothing: a failing `grep` or `cat` over someone else's text, or a
+prompt-injected agent, can print them. A refusal becomes a card only when **all** of these hold:
+
+1. **Exact form.** The message is the error result of a `Bash` tool call of that run, and its whole text (trimmed of
+   one trailing newline) matches, anchored at both ends and on one line:
+   `PreToolUse:Bash hook error: [<guard> guard --policy <dir>/roles/<role>/policy.json]: fogon policy (<role>): <reason>`
+   where `<guard>` and `<dir>` are the values the station's generated `settings.json` uses (computed by the same
+   generator as C6), and both `<role>` are the role of the run's station.
+2. **Same tool call.** The subject parsed from `<reason>` (table below) appears in the same tool call's `command`
+   input as a command word: the first word of a segment after splitting on whitespace and `; & | ( )`, or, for
+   `multica`, the words right after a `multica` command word. AP1 reads up to 16 KiB of that `command` for this check
+   only; it is held in memory for the check and never stored, logged or returned.
+3. **Real refusal.** `fogond` runs the guard's own evaluator (`fogon-claude-code`, the same code the hook runs) on
+   that `command` with the station's computed policy. The evaluator must refuse it with the same `<reason>`. If the
+   current policy allows the command, there is no card.
+
+`fogon-core` parses `<reason>`:
 
 | Reason | Kind | Allowable |
 | --- | --- | --- |
-| `command not allowed for this role: <program>` | `command` | yes, when `<program>` matches `[a-z0-9][a-z0-9._+-]{0,31}` and is not on the hard-deny list |
-| `multica subcommand not allowed for this role: <words>` | `multica` | yes, when `<words>` is 1 to 3 words of `[a-z-]{1,24}` |
+| `command not allowed for this role: <program>` | `command` | yes, when `<program>` matches `[a-z0-9][a-z0-9._+-]{0,31}` and is not hard-denied |
+| `multica subcommand not allowed for this role: <words>` | `multica` | only when `<words>` is on the multica allow-list below |
 | anything else (globs, command substitution, redirection, paths outside the workspace, reading credentials, interpreters, `(none)`) | `structural` | no |
 
-- Hard-deny list (in `fogon-core`, never allowable from the app): `sh`, `bash`, `zsh`, `fish`, `env`, `xargs`,
-  `python`, `python3`, `node`, `ruby`, `perl`, `osascript`, `sudo`, `su`, `ssh`, `scp`, `sftp`, `curl`, `wget`, `nc`,
-  `ncat`, `socat`, `security`, `launchctl`, `chmod`, `chown`, `rm`, `dd`, `kill`, `pkill`, `killall`.
-- `fogond` generates an `approval` card (author `fogond`, like `order_up`) with: `station` (the agent of the run),
-  `role`, `issue`, `run`, `kind`, `subject` (the program or the multica words; nothing else of the command), `reason`
-  (one of the fixed strings above, never the guard's full text, which holds paths), `allowable`, `refused_at`.
-  One card per (station, kind, subject) and day; repeats increase `count`.
-- Nothing the agent wrote reaches the card: the subject is re-parsed and allow-listed; the rest of the command, its
-  output and the hook's paths are dropped (same rule as the line).
+**What can never be allowed from the app (CISO F2).** One source in `fogon-core` (`shared::domain::commands`),
+used by the guard, by the approval parser and by `fogon permissions install`:
+
+- The guard's own lists move from `fogon-claude-code/src/guard/bash.rs` into that module, unchanged:
+  `FORBIDDEN_COMMANDS` (launchers, privilege escalation, dynamic execution, reading the environment) and
+  `INTERPRETERS` (`bash`, `sh`, `zsh`, `python`, `python3`, `node`, `ruby`, `perl`). The guard imports them from
+  there; its behavior does not change.
+- `HARD_DENY` adds the programs that run arbitrary code, reach the network, or change the machine:
+  - shells and code runners: `fish`, `dash`, `ksh`, `csh`, `tcsh`, `awk`, `gawk`, `mawk`, `nawk`, `sed`, `lua`,
+    `luajit`, `php`, `tclsh`, `wish`, `expect`, `deno`, `bun`, `bunx`, `npx`, `pnpx`, `irb`, `jshell`, `R`,
+    `Rscript`, `julia`, `swift`, `osascript`, `gdb`, `lldb`, `vi`, `vim`, `nvim`, `emacs`, `less`, `more`, `find`,
+    `open`, `docker`, `podman`, `colima`, `crontab`, `at`;
+  - network: `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget`, `nc`, `ncat`, `socat`, `telnet`, `ftp`;
+  - the machine and its secrets: `security`, `launchctl`, `defaults`, `chmod`, `chown`, `chflags`, `rm`, `dd`,
+    `kill`, `pkill`, `killall`, `fogon`.
+- **Multica allow-list** (anything else is hard-denied, so role separation holds): `issue get`, `issue list`,
+  `issue children`, `issue runs`, `issue pull-requests`, `issue comment list`, `issue comment add`,
+  `issue metadata get`, `issue metadata list`, `issue metadata set`, `issue status`, `issue assign`, `issue create`,
+  `issue update`, `repo checkout`, `version`. Nothing under `agent`, `auth`, `login`, `config`, `daemon`, `workspace`,
+  `member`, `runtime`, `squad`, `autopilot`, `skill`, `project`, `workflow`, `chat` or `env` can be allowed.
+- **Code runners of the project** (`cargo`, `make`, `just`, `npm`, `pnpm`, `yarn`, `go`, `rustc`, `gcc`, `cc`,
+  `clang`, `pytest`, `tox`, `gradle`, `mvn`) are allowable but the card has `runs_code: true` and the app shows a
+  warning: allowing one lets the station run whatever the repository's build scripts contain.
+
+**The card.** `fogond` generates an `approval` card (author `fogond`, like `order_up`) with: `station` (the agent of
+the run), `role`, `issue`, `run`, `kind`, `subject` (the program or the multica words; nothing else of the command),
+`reason` (one of the fixed strings above, never the guard's full text, which holds paths), `allowable`,
+`runs_code`, `refused_at`. One card per (station, kind, subject) and day; repeats increase `count`. Nothing the agent
+wrote reaches the card: the subject is re-parsed and allow-listed; the rest of the command, its output and the hook's
+paths are dropped (same rule as the line).
 
 **"Always allow" (part AP2, a write; its own CISO review).** `POST /v1/approvals/{card}/allow` `{station}` +
 `Idempotency-Key`:
@@ -316,6 +355,9 @@ as an error whose text contains `fogon policy (<role>): <reason>` is a refusal. 
    form); the card warns the human the first time.
 4. `fogon permissions install` reads `agents[].allow` and adds those programs or multica subcommands to that
    station's generated policy (the same generator, D17), so `policy.json` stays the single source the guard reads.
+   It **re-checks every entry** against the same `fogon-core` lists and refuses the whole install (exit 1, one line
+   per bad entry, nothing written) when an entry is hard-denied or not on the multica allow-list, so a hand-edited
+   `factory.yaml` cannot slip one in either (CISO F2).
 5. **Effect.** `fogond` runs as the human and never runs `sudo` (D32); the policy files belong to the agents' user.
    The rule is in force from the agents' next run **after** `sudo -u <agents' user> -H fogon permissions install`
    runs. The answer and the card show that exact command; the brigade view shows the rule as `pending_install` until
@@ -333,12 +375,18 @@ GitHub".
   memory, keyed by `flow` (16 random bytes, hex); at most one flow at a time.
 - `GET /v1/setup/github/device/{flow}`: `fogond` polls GitHub at its `interval` (never faster, honoring
   `slow_down`) and answers `pending`, `authorized` (with the GitHub `login`), `denied` or `expired`. On `authorized`
-  the token goes to the keychain under the GitHub host and the flow is deleted.
+  the token goes to the keychain and the flow is deleted. The keychain entry uses the Fogón-specific service
+  `dev.fogon.github` with the account `<api host>` (the host of `github.api_url` when the token was issued), never a
+  service `gh` or git credential helpers use.
 - `POST /v1/setup/github/method` `{method: "gh" | "oauth"}` picks the backend (kept in the state);
   `POST /v1/setup/github/signout` deletes the keychain token.
 - The client id is compiled in; `factory.yaml` may override `github.client_id` and `github.api_url` (tests, GitHub
   Enterprise). The URL `fogond` contacts is shown in the answer before the first request, as the CLI does.
-- No client secret exists anywhere. The token is never logged, returned or sent to any host but `github.api_url`.
+- No client secret exists anywhere. The token is never logged or returned, and is sent only to the host it was
+  issued for (CISO N6): if `github.api_url` later names another host, no keychain entry matches it, `github_method`
+  `oauth` reports `signed_in: false`, and the human signs in again; the old entry is never sent to the new host.
+- Scope `repo` gives write access to every repository of the human; accepted for the merge in v1. The narrower
+  option, a GitHub App installed per repository, is listed under "After v1".
 
 ## WebSocket later (D58)
 
@@ -358,7 +406,9 @@ from `POST /v1/ws-tickets` (single use, 30 seconds, bound to the target and the 
   token is stored in the keychain (boolean). Never the token.
 - `POST /v1/setup/projects/inspect` `{"path": "<absolute>"}` (a POST because a path is not a resource): whether the
   folder exists, is the root of a git work tree, has `.fogon/` (and which of `adr/`, `contracts/`, `specs/`,
-  `scope.md`), its `origin` remote URL (the home repo), linked repos (the project's other repos in `factory.yaml`,
+  `scope.md`), its `origin` remote URL (the home repo; userinfo, query and fragment removed before it is returned,
+  CISO N1, so `https://user:token@github.com/o/r.git?x=1` is `https://github.com/o/r.git`; an scp-like
+  `git@github.com:o/r.git` is kept), linked repos (the project's other repos in `factory.yaml`,
   when it is already a project), and the station count (agents on that project's team, else 0). The path must be
   absolute, canonical, under `$HOME`, not a symlink at any level; it reads only directory entries and
   `.git/config`, never file contents.
@@ -402,7 +452,9 @@ output. It builds each line from a fixed template and a few allow-listed fields:
 - **Paths.** Shown relative to the run's work directory, only when they match `[A-Za-z0-9._/-]{1,160}`, contain no
   `..` segment, and no segment is on the deny-list: `.env*`, `*.pem`, `*.key`, `id_*`, `.ssh`, `.gnupg`, `.aws`,
   `.netrc`, `.npmrc`, `.pypirc`, `credentials*`, `secrets*`, `*.p12`, `fogond.json`, `.claude`, `keychain*`. Any
-  other path becomes `a file`. "Files touched" lists only paths that passed this rule, from `Edit`/`Write`-type tools.
+  other path becomes `a file`, and so does (CISO N4) an absolute path that is not inside the run's work directory, a
+  path that resolves outside it, and any path when the work directory is unknown. An absolute path inside the work
+  directory is shown relative to it. "Files touched" lists only paths that passed this rule, from `Edit`/`Write`-type tools.
 - **Defense in depth.** Every finished line goes through `scrub`: any substring that starts with a known secret
   prefix (`ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`, `sk-`, `sk-ant-`, `xox`, `AKIA`, `-----BEGIN`, `mul_`,
   `eyJ`) or is a run of 24 or more characters of `[A-Za-z0-9+/_=-]` is replaced by `[redacted]`; then hidden and
@@ -554,9 +606,20 @@ uses each one confirms the path and payload against the Multica server version i
   `fogon-multica`; received once by `POST /v1/setup/orchestrator` and never logged or echoed); the human's GitHub
   session (stays inside `gh`; Fogón never reads it); secrets agents may have read (never forwarded: only summarized
   lines).
-- **Residual risk:** a stale connection file after a crash names a port another local user could bind; the app
-  would send an old, already worthless token and could be shown false data. Accepted for v1; the app shows `pid`
-  and `started_at`.
+- **Residual risk and the app's daemon check (CISO N5):** a stale connection file after a crash names a port another
+  local user could bind. Reads would send an old, already worthless token and could be shown false data; W5 would
+  send the **Multica token**. So the app's Tauri (Rust) side, before every request that carries a secret in its body
+  (W5) and at each connect, checks that the file's `pid` is alive, owned by the current user, runs the file's `exe`
+  (an executable named `fogond`), and started at or before `started_at`; on any mismatch it sends nothing and shows
+  "fogond is not running". A challenge (HMAC of a nonce with the token) was considered and not chosen: it would need
+  a new direct crypto dependency (D39) and protects nothing more against a same-user process, which can read the
+  file anyway. Reads before the check are accepted for v1.
+
+**Requirements for the desktop app issue (CISO N3).** The contract marks agent text `x-fogon-untrusted` and says
+"markdown with raw HTML disabled". The app must also: allow links only with `https:` (never `javascript:`, `file:`,
+`data:`, `tauri:`); load no remote images (or only from an allow-list); ship a strict Tauri CSP (`default-src 'self'`,
+no `unsafe-inline` or `unsafe-eval` for scripts, `connect-src` limited to `http://127.0.0.1:*`); and keep the token in
+the Rust side where possible. An XSS in the webview holds the bearer token, and with it merge and "Always allow".
 
 ## Acceptance criteria
 
@@ -567,7 +630,7 @@ and temporary directories.
 **C1 — server and security envelope**
 
 - AC1. `fogond` listens on `127.0.0.1` only and writes `~/.fogon/fogond.json` (mode `0600`, `fogon.daemon/v1`, `url`,
-  64 lowercase hex `token`, `pid`, `started_at`).
+  64 lowercase hex `token`, `pid`, `exe` equal to the running binary's canonical path, `started_at`).
 - AC2. Two starts give two different tokens; the first token is refused by the second daemon.
 - AC3. `~/.fogon` writable by group or others, or not owned by the user: exit 1, no file.
 - AC4. A file whose `url` accepts TCP: exit 1 `error: fogond is already running at <url>`; refusing: replaced.
@@ -639,7 +702,9 @@ and temporary directories.
 
 - AC29. (Core) Each row of the summarizer table produces its line for a fixture; a `Bash` command `curl -H
   "Authorization: token ghp_x…"` gives `Ran a command`; `cat .env` gives `Ran cat`; a `Read` of `~/.ssh/id_ed25519`,
-  `../x` or `a/.env.local` gives `Read a file`; assistant text and tool output give no line.
+  `../x` or `a/.env.local` gives `Read a file`; (CISO N4) with work directory `/w/r`, `/etc/hosts`, `/w/other/x`,
+  `/w/r/../s/x` and any path with an unknown work directory give `Read a file`, and `/w/r/src/a.rs` gives
+  `Read src/a.rs`; assistant text and tool output give no line.
 - AC30. (Core) `scrub` replaces every listed prefix and any 24-character run with `[redacted]`, escapes hidden
   characters and cuts at 120; a property test feeds random strings with an embedded fixture secret and the secret
   never appears in any line.
@@ -677,14 +742,16 @@ and temporary directories.
   at a time; `GET /v1/setup/orchestrator` returns URL, workspace and `token_stored` without the token.
 - AC40. `POST /v1/setup/projects/inspect` reports `.fogon/` contents, `origin`, linked repos and station count for a
   temporary git repo; a relative path, a path outside `$HOME`, a symlink at any level or a missing folder is `400
-  invalid_path`; no file content is read but `.git/config`.
+  invalid_path`; no file content is read but `.git/config`. An `origin` of `https://user:tok@github.com/o/r.git?a=b#c`
+  is returned as `https://github.com/o/r.git` (no `tok` anywhere in the response).
 
 **CH1 — chat thread (read) and cards**
 
 - AC51. (Core) The card parser accepts a valid card of each type and returns `card_error` (one line) for: an unknown
   type, a missing field, each limit exceeded by one character or item, an option id that repeats, a card id that
-  repeats in the thread, a `from_role` that is not a role, an `issue` that is not an issue key; an invalid card's
-  message keeps its text.
+  repeats in the thread, a `from_role` that is not a role, an `issue` that is not an issue key, and (CISO N2) a card
+  of type `order_up` or `approval` in any comment, since only fogond produces those and `author: fogond` is never
+  derived from a comment; an invalid card's message keeps its text.
 - AC52. `POST /v1/chat/{project}/desk` creates one desk issue (assigned to the project's Chief of Staff agent,
   metadata `fogon_kind=desk`) in the emulator and stores it; a second call returns the same desk; `GET
   /v1/chat/{project}` returns it and `cos_state`. Before it exists, `GET .../messages` is `409 desk_missing`.
@@ -712,13 +779,26 @@ and temporary directories.
 **AP1 — approval cards (read)**
 
 - AC59. (Core) The refusal parser gives `command` + program for "command not allowed for this role: pnpm",
-  `multica` + words for "multica subcommand not allowed for this role: agent list", and `structural` for each other
-  guard reason in a fixture list taken from the guard's tests; a program on the hard-deny list, or one that fails
-  the pattern, is `allowable: false`.
+  `multica` + words for "multica subcommand not allowed for this role: issue comment add", and `structural` for each
+  other guard reason in a fixture list taken from the guard's tests. `allowable: false` for: every entry of
+  `FORBIDDEN_COMMANDS`, `INTERPRETERS` and `HARD_DENY` (including `awk`, `lua`, `php`, `tclsh`, `expect`, `deno`,
+  `bun`, `npx`, `open`, `docker`), a program that fails the pattern, and the multica words `agent update`,
+  `auth login`, `login`, `config set`, `daemon start`, `workspace list`, `member add`, `runtime list`, `squad create`,
+  `autopilot create`, `skill import`, `issue delete`. `runs_code: true` for `cargo`, `make` and `pnpm`. The guard's
+  existing tests pass unchanged after its lists move to `fogon-core`.
 - AC60. Against emulator run messages with a refused `pnpm add zod`, the Chief of Staff thread gets one `approval`
   card from `fogond` with station, role, issue, run, `kind: command`, `subject: pnpm`, `allowable: true`; the card
   holds neither `add zod`, nor the hook's path, nor the guard's full text; a second refusal of `pnpm` the same day
   increases `count` instead of adding a card; the card survives a daemon restart.
+- AC60b. (Forgery, CISO F1) No card is created for:
+  - a successful or failed `Bash` result whose output *contains* the exact guard line after other text (for
+    example `grep` over a file that holds it), or before other text;
+  - an error result with the exact guard line for a role other than the run station's role;
+  - a guard line naming `pnpm` when the tool call's `command` has no `pnpm` command word (`echo pnpm`, `ls pnpm/`);
+  - a guard line naming `pnpm` for a station whose current computed policy allows `pnpm` (the evaluator does not
+    refuse it);
+  - a guard line whose bracketed command is not the station's guard and policy path;
+  - a result of a tool other than `Bash`.
 - AC61. `GET /v1/approvals?status=open` lists it; `POST /v1/approvals/{card}/dismiss` moves it to `dismissed`.
 
 **AP2 — "Always allow" (a write)**
@@ -731,6 +811,8 @@ and temporary directories.
 - AC63. A `structural` or hard-denied card, a station that differs from the card's, or a card already decided is
   `409 not_allowed`, and `factory.yaml` is unchanged (same bytes); the request cannot name the rule (an extra field is
   `400 invalid_body`).
+- AC63b. `fogon permissions install` with a hand-edited `factory.yaml` whose `allow` holds `{command: awk}`,
+  `{command: bash}` or `{multica: agent update}` exits 1 naming each bad entry and writes nothing.
 
 **G1 — "Continue with GitHub"**
 
@@ -743,6 +825,9 @@ and temporary directories.
   `signout` deletes the token and the pass reports `github: "unavailable"`.
 - AC66. No request goes to any host but `github.api_url` (default `https://api.github.com`) and its web host for the
   device flow; the client id comes from the build or `github.client_id`; there is no client secret field anywhere.
+- AC66b. (CISO N6) The token is stored under keychain service `dev.fogon.github`, account = the issuing API host.
+  After `github.api_url` is changed to another host, no request to the new host carries the old token, the setup
+  check reports `oauth` not signed in, and a new device flow stores a second entry for the new host.
 
 **W1 — memory**
 
@@ -778,6 +863,10 @@ and temporary directories.
 - AC49. A valid token is checked against the emulator, stored in the test keychain, and the `orchestrator` section
   is written; a refused token is `400 invalid_token`; in neither case does the token appear in any response, event
   or log line.
+- AC49b. (CISO N5, a test of the app's Tauri-side check, a pure function over the process facts) The check refuses,
+  and the app sends nothing, when the file's `pid` is not alive, belongs to another user, runs another executable
+  than `exe`, or started after `started_at`; it accepts the real daemon. This AC lands with the desktop app's
+  connection code; C1 writes `exe` into the file (AC1) and W5's design check confirms the check before W5 merges.
 
 **W6 — bring a project**
 
@@ -845,18 +934,18 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | Stage | Part | Behavior | ACs | Size estimate |
 | --- | --- | --- | --- | --- |
 | 0 | D0 = FOGO-87 (DevOps) | `deny.toml` exception for `matchit` | `cargo deny check licenses` passes with C1's tree | about 2 lines (config) |
-| 5 | AP1 | Approval cards after a guard refusal | AC59–AC61 | about 290: core refusal parser and hard-deny list 90, `fogon-sqlite` `approval_cards` 60, collector detection 40, card in the CoS thread 40, list and dismiss endpoints 60 |
-| 6 | AP2 | "Always allow" from an approval card | AC62–AC63 | about 260: core `agents[].allow` model and validation 60, `fogon-yaml` load and render of `allow` 40, `fogon permissions install` reads `allow` 60, allow and installed endpoints 80, reinstall command text 20 |
-| 5 | G1 | "Continue with GitHub" sign-in (device flow) | AC64, AC66 | about 260: `fogon-github` device flow client 120, keychain entry 30, three endpoints 80, `github_method` setting 30 |
+| 5 | AP1 | Approval cards after a guard refusal | AC59–AC61 (with AC60b) | about 410: core refusal parser, shared command lists (guard lists moved to `fogon-core` unchanged, `HARD_DENY`, multica allow-list, `runs_code`) 150, collector detection with the anchored form, same-call subject and guard re-evaluation 100, `fogon-sqlite` `approval_cards` 60, card in the CoS thread 40, list and dismiss endpoints 60. CISO design check before code (F1, F2) |
+| 6 | AP2 | "Always allow" from an approval card | AC62–AC63 (with AC63b) | about 290: core `agents[].allow` model and validation against the shared lists 70, `fogon-yaml` load and render of `allow` 40, `fogon permissions install` reads and re-checks `allow` 80, allow and installed endpoints 80, reinstall command text 20 |
+| 5 | G1 | "Continue with GitHub" sign-in (device flow) | AC64, AC66, AC66b | about 280: `fogon-github` device flow client 120, keychain entry per issuing host 50, three endpoints 80, `github_method` setting 30 |
 | 6 | G2 | GitHub REST backend for the pass and merge | AC65 | about 220: REST pulls, check runs, contents, merge with `sha`, user 180, backend selection 40 |
-| 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 430: options and start 70, connection file 70, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
+| 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 440: options and start 70, connection file with `exe` 80, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
 | 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 420: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 80 |
 | 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 | about 400: core diff and kitchen state 130, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, collector events 40, kitchen state endpoint 30 |
 | 4 | C4 | Activity and stats | AC27–AC28 | about 330: `fogon-sqlite` paging query 90, core activity status 40, activity endpoint 70, stats document moved to core 90, stats endpoint 40 |
-| 4 | C5 | The line | AC29–AC32 | about 440: core summarizer, path rule, scrub 170, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
+| 4 | C5 | The line | AC29–AC32 | about 460: core summarizer, path rule (with work-directory containment) and scrub 190, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
 | 4 | C7 | The pass | AC35–AC38 | about 450: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `gh` stand-in additions (not counted) |
-| 4 | C8 | Setup reads and doctor | AC39–AC40 | about 310: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules 140 |
+| 4 | C8 | Setup reads and doctor | AC39–AC40 | about 330: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules and `origin` stripping 160 |
 | 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
 | 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
 | 5 | W3 | Fire a ticket | AC45–AC46 | about 130: `fogon-multica` create issue 50, endpoint 80 (reuses W2's write rules; if W3 lands first it carries them, about +100) |
@@ -865,7 +954,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 6 | W6 | Bring a project | AC50 | about 150: endpoint over `fogon init project` and the shared `factory.yaml` write |
 | — | X0 (human's assistant; not a brigade sub-issue) | Verify Multica chat and comment wake-ups on the real server: REST paths of chat, whether a chat turn keeps the provider session, coalescing of messages during a turn, tokens per message for a desk comment vs. a chat message (5 messages each, read with `fogon stats`); record in `docs/phase0/` | the report answers each question with evidence | no production code |
 | — | X1 (Andrew, D46; not a brigade sub-issue; also teaches the CoS that `approval` cards come from fogond) | The Chief of Staff role and workflow know the desk: answer there, cards in the header, relay other roles' questions as `relayed_question`, never treat the desk as a ticket | an eval case (D48) where the CoS answers a desk message with a valid `question` card | role files, not production code |
-| 4 | CH1 | Chat thread (read), desk, cards, CoS state, order up | AC51–AC55 | about 450: core card schema and parser 150, `ChatPort` and desk use cases 60, `fogon-multica` list comments, create desk, metadata 90, `fogon-sqlite` `chat_desks` 40, collector desk polling and events 50, three endpoints 60. Above the 400 target, under 800; the parser and the thread that shows it are one behavior. First of stage 4 (D57: the app's primary view) |
+| 4 | CH1 | Chat thread (read), desk, cards, CoS state, order up | AC51–AC55 | about 455: core card schema and parser (fogond-only types refused) 155, `ChatPort` and desk use cases 60, `fogon-multica` list comments, create desk, metadata 90, `fogon-sqlite` `chat_desks` 40, collector desk polling and events 50, three endpoints 60. Above the 400 target, under 800; the parser and the thread that shows it are one behavior. First of stage 4 (D57: the app's primary view) |
 | 5 | CH2 | Sending to the Chief of Staff | AC56–AC58 | about 200: core message header builder and answer validation 80, endpoint with the shared write rules 90, `fogon-multica` comment authorship check 30 (the emulator's scripted CoS is not counted) |
 
 Each write (W1 to W6) has its own CISO design check on its sub-issue before code, as asked.
@@ -873,7 +962,7 @@ Each write (W1 to W6) has its own CISO design check on its sub-issue before code
 ## After v1 (D59) — not split, no sub-issues
 
 The chat with the Chief of Staff (D57) and approval cards after a refusal (D59) are in v1. These two stay out, each
-needing its own ADR and CISO review:
+needing its own ADR and CISO review (plus the narrower GitHub grant the CISO noted):
 
 ### Live pauses (an agent waiting for "Allow once")
 
@@ -883,6 +972,11 @@ needing its own ADR and CISO review:
   agents' user would need a way to reach the human's daemon, which v1's design forbids (loopback + a token only the
   human can read). It needs its own ADR: a second, narrower token for the agents' user, request timeouts (a run waits
   for the human), and what "Always allow" writes (the role policy, which D46 keeps out of the brigade's hands).
+
+### A narrower GitHub grant (CISO N6)
+
+- A GitHub App installed on chosen repositories, instead of the OAuth app's `repo` scope, which reaches every
+  repository of the human. Needs its own ADR (app registration, installation tokens, who holds the private key).
 
 ### Editing the brigade from the app (v1 is read-only, D59)
 
