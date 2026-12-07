@@ -141,14 +141,14 @@ fn moving_the_issue_fires_its_wakeups_once_and_queues_a_run_of_each_agent() {
     let emulator = start();
     let addr = emulator.local_addr();
     let path = format!("/api/issues/{ISSUE}/wakeups");
-    run_call(addr, "POST", &path, &wake(CISO, "done"));
-    run_call(addr, "POST", &path, &wake(DEVOPS, "done"));
+    run_call(addr, "POST", &path, &wake(CISO, "ready_for_human"));
+    run_call(addr, "POST", &path, &wake(DEVOPS, "ready_for_human"));
     run_call(addr, "POST", &path, &wake(DEVOPS, "qa"));
     assert_eq!(
         move_issue(addr, ISSUE, "security_review").body["fired"],
         json!([])
     );
-    let done = move_issue(addr, ISSUE, "done");
+    let done = move_issue(addr, ISSUE, "ready_for_human");
     assert_eq!(done.status, 200);
     let fired = done.body["fired"].as_array().unwrap().clone();
     let agents: Vec<&Value> = fired.iter().map(|run| &run["agent_id"]).collect();
@@ -174,7 +174,10 @@ fn moving_the_issue_fires_its_wakeups_once_and_queues_a_run_of_each_agent() {
         .find(|run| run["id"] == fired[0]["id"]);
     assert_eq!(woken.unwrap()["issue_id"], ISSUE);
     move_issue(addr, ISSUE, "in_dev");
-    assert_eq!(move_issue(addr, ISSUE, "done").body["fired"], json!([]));
+    assert_eq!(
+        move_issue(addr, ISSUE, "ready_for_human").body["fired"],
+        json!([])
+    );
     let rows = run_call(addr, "GET", &path, "").body;
     let counts: Vec<(&Value, &Value)> = rows
         .as_array()
@@ -191,22 +194,22 @@ fn moving_the_issue_fires_its_wakeups_once_and_queues_a_run_of_each_agent() {
         ]
     );
     let state = emulator.state();
-    assert_eq!(state["issues"][1]["status"], "done");
+    assert_eq!(state["issues"][1]["status"], "ready_for_human");
     assert_eq!(state["task_runs"][ISSUE].as_array().unwrap().len(), 3);
 }
 
-/// What makes a reflection loop possible: a wakeup on an issue that already meets the condition
-/// fires at once.
+/// What makes a reflection loop possible: a wakeup on an open issue that already meets the
+/// condition fires at once.
 #[test]
-fn a_wakeup_created_on_a_finished_issue_fires_at_once() {
+fn a_wakeup_whose_condition_already_holds_fires_at_once() {
     let emulator = start();
     let addr = emulator.local_addr();
-    let path = format!("/api/issues/{DONE}/wakeups");
+    let path = format!("/api/issues/{ISSUE}/wakeups");
     assert_eq!(
-        run_call(addr, "POST", &path, &wake(CISO, "done")).status,
+        run_call(addr, "POST", &path, &wake(CISO, "in_dev")).status,
         201
     );
-    let runs = &emulator.state()["task_runs"][DONE];
+    let runs = &emulator.state()["task_runs"][ISSUE];
     let queued: Vec<&Value> = runs
         .as_array()
         .unwrap()
@@ -217,6 +220,35 @@ fn a_wakeup_created_on_a_finished_issue_fires_at_once() {
     assert_eq!(queued[0]["agent_id"], CISO);
 }
 
+/// FOGO-127 and FOGO-128, live: closing an issue disables its wakeups before any fires, even
+/// one waiting for that very status; one created on a closed issue never fires either.
+#[test]
+fn closing_an_issue_disables_its_wakeups_without_firing_them() {
+    let emulator = start();
+    let addr = emulator.local_addr();
+    let path = format!("/api/issues/{ISSUE}/wakeups");
+    run_call(addr, "POST", &path, &wake(CISO, "done"));
+    run_call(addr, "POST", &path, &wake(DEVOPS, "qa"));
+    assert_eq!(move_issue(addr, ISSUE, "done").body["fired"], json!([]));
+    let rows = run_call(addr, "GET", &path, "").body;
+    for wakeup in rows.as_array().unwrap() {
+        assert_eq!(
+            (&wakeup["enabled"], &wakeup["fire_count"]),
+            (&json!(false), &json!(0))
+        );
+    }
+    let closed = format!("/api/issues/{DONE}/wakeups");
+    let created = run_call(addr, "POST", &closed, &wake(CISO, "done"));
+    assert_eq!(created.body["enabled"], false);
+    assert_eq!(
+        emulator.state()["task_runs"][DONE]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn the_seed_carries_wakeups_and_refuses_bad_ones() {
     let mut doc: Value =
@@ -224,12 +256,12 @@ fn the_seed_carries_wakeups_and_refuses_bad_ones() {
     doc["wakeups"] = json!({ISSUE: [{
         "id": "00000000-0000-4000-8000-000000000201",
         "agent_id": CISO,
-        "condition": {"type": "issue_field", "field": "status", "value": "done"},
+        "condition": {"type": "issue_field", "field": "status", "value": "qa"},
         "enabled": true,
         "mode": "once"
     }]});
     let emulator = Emulator::start(Seed::from_json(&doc.to_string()).unwrap()).unwrap();
-    let fired = move_issue(emulator.local_addr(), ISSUE, "done").body;
+    let fired = move_issue(emulator.local_addr(), ISSUE, "qa").body;
     assert_eq!(fired["fired"].as_array().unwrap().len(), 1);
     doc["wakeups"] = json!({ISSUE: [{"id": "x", "agent_id": "y", "enabled": "no"}]});
     let errors = Seed::from_json(&doc.to_string()).unwrap_err().to_string();

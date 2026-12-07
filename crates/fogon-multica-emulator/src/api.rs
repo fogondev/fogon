@@ -661,7 +661,8 @@ impl State {
     }
 
     /// `createIssueWakeup`: adds a live `once` wakeup (Multica never deduplicates), and fires it at
-    /// once when the issue already meets its condition, as Multica's scheduler does at its next check.
+    /// once when the open issue already meets its condition, as Multica's scheduler does at its
+    /// next check; on a closed issue it is disabled at once.
     fn create_wakeup(&mut self, issue: &str, body: Map<String, Value>) -> Outcome {
         if !self.has("issues", issue) {
             return Err(refuse(404, "issue not found"));
@@ -677,8 +678,14 @@ impl State {
         let wakeup = Value::Object(wakeup);
         self.issue_rows("wakeups", issue).push(wakeup.clone());
         let status = self.issue_status(issue);
-        self.fire(issue, &status);
-        Ok((201, wakeup))
+        self.settle(issue, &status);
+        Ok((
+            201,
+            self.issue_rows("wakeups", issue)
+                .last()
+                .cloned()
+                .unwrap_or(wakeup),
+        ))
     }
 
     /// `setEmulatorIssueStatus`: moves the issue and fires the wakeups it now meets.
@@ -695,7 +702,24 @@ impl State {
             return Err(refuse(404, "issue not found"));
         };
         row["status"] = json!(status);
-        ok!(json!({"fired": self.fire(issue, status)}))
+        ok!(json!({"fired": self.settle(issue, status)}))
+    }
+
+    /// What Multica does when an issue is at `status`: a closed issue (`done`, `cancelled`)
+    /// disables every live wakeup without firing any (verified live, 2026-12-07); otherwise the
+    /// wakeups the status meets fire.
+    fn settle(&mut self, issue: &str, status: &str) -> Vec<Value> {
+        if matches!(status, "done" | "cancelled") {
+            let clock = self.doc["clock"].clone();
+            for wakeup in self.issue_rows("wakeups", issue) {
+                if wakeup["enabled"] == true {
+                    wakeup["enabled"] = json!(false);
+                    wakeup["disabled_at"] = clock.clone();
+                }
+            }
+            return Vec::new();
+        }
+        self.fire(issue, status)
     }
 
     fn issue_status(&self, issue: &str) -> String {

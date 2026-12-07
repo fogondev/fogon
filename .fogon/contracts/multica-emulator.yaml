@@ -19,7 +19,9 @@ info:
     condition it meets as Multica's scheduler does: each fired wakeup counts the fire, a `once` wakeup is disabled,
     and a `queued` run of its agent is added to `task_runs` with `trigger: wakeup` and the wakeup's instruction. A
     wakeup created on an issue whose status already meets its condition fires at once, as the real scheduler does
-    at its next check. The seed gains `comments`, served by `listIssueComments` in seed order and never cut.
+    at its next check. An issue that reaches `done` or `cancelled` disables all its live wakeups without firing
+    any, as Multica does (verified live on FOGO-127 and FOGO-128, 2026-12-07; D71 therefore waits for
+    `ready_for_human`); a wakeup created on such an issue is disabled at once (assumed, not observed). The seed gains `comments`, served by `listIssueComments` in seed order and never cut.
     Additive: every 1.1.0 seed is a valid 1.2.0 seed with the same behavior.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one

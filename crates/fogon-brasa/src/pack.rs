@@ -38,7 +38,7 @@ pub async fn turn_pack<S: MemoryStore, E: EvidenceProvider, C: Clock>(
     Ok(format!(
         "Fogón put your memory for {task} ({}) here before this turn (D64). Call \
          `context_pack` with a query to rank earlier lessons for what you are about to do, and \
-         `recall` for the pointers. Do not call `reflect` now: when the issue is done, Fogón \
+         `recall` for the pointers. Do not call `reflect` now: when the issue is ready for the human, Fogón \
          wakes you to reflect on its verified outcomes (D71).\n\n{}",
         identity.profile,
         render_pack(&pack)

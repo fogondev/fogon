@@ -173,17 +173,26 @@ async fn the_first_turn_on_an_open_issue_registers_one_reflection_wakeup() {
     let wakeups = issue.wakeups();
     assert_eq!(wakeups.len(), 1);
     let (agent, status, instruction) = &wakeups[0];
-    assert_eq!((agent.as_str(), status.as_str()), (AGENT, "done"));
-    for part in ["FOGO-123", "`outcomes`", "`reflect`", "D71"] {
+    assert_eq!(
+        (agent.as_str(), status.as_str()),
+        (AGENT, "ready_for_human")
+    );
+    for part in [
+        "FOGO-123",
+        "ready for the human",
+        "`outcomes`",
+        "`reflect`",
+        "D71",
+    ] {
         assert!(instruction.contains(part), "{part}: {instruction}");
     }
 }
 
-/// A reflection run must not schedule another one: the condition already holds, so it would
-/// fire again at once.
+/// A reflection run must not schedule another one: at `ready_for_human` it would fire again at
+/// once, and Multica disables a wakeup on a `done` or `cancelled` issue without firing it.
 #[tokio::test]
-async fn a_finished_issue_gets_no_new_wakeup() {
-    for status in ["done", "cancelled"] {
+async fn an_issue_ready_for_the_human_or_closed_gets_no_new_wakeup() {
+    for status in ["ready_for_human", "done", "cancelled"] {
         let issue = Issue::new(status);
         assert_eq!(
             schedule_reflection(&host(&issue)).await.unwrap(),
@@ -194,14 +203,14 @@ async fn a_finished_issue_gets_no_new_wakeup() {
 }
 
 #[tokio::test]
-async fn a_reflection_is_due_only_once_the_issue_is_done_and_until_the_agent_closes() {
+async fn a_reflection_is_due_once_the_issue_is_ready_for_the_human_and_until_the_agent_closes() {
     let memory = memory();
     let open = Issue::new("in_dev");
     assert_eq!(
         reflection_state(&memory, &host(&open)).await.unwrap(),
         Reflection::NotDue
     );
-    let done = Issue::new("done");
+    let done = Issue::new("ready_for_human");
     assert_eq!(
         reflection_state(&memory, &host(&done)).await.unwrap(),
         Reflection::Missing
@@ -210,6 +219,13 @@ async fn a_reflection_is_due_only_once_the_issue_is_done_and_until_the_agent_clo
     close(&memory, "architect").await;
     assert_eq!(
         reflection_state(&memory, &host(&done)).await.unwrap(),
+        Reflection::Missing
+    );
+    // A run on the closed issue owes it too.
+    assert_eq!(
+        reflection_state(&memory, &host(&Issue::new("done")))
+            .await
+            .unwrap(),
         Reflection::Missing
     );
     close(&memory, "developer").await;
