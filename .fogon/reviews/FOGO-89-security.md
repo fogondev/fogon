@@ -2,6 +2,35 @@
 
 Part C2 of FOGO-85: collector, service board and issue titles. PR #65 (`fogon/FOGO-89` → `develop`).
 
+## Pass 4: head `ab57c04`: **approved**
+
+Re-review after the Architect re-applied the contract (`396232f`, design review pass 2 approved) and the issue went
+back through integration and QA.
+
+- **No code change since pass 3.** `git diff --stat 5ad462a ab57c04` touches only `.fogon/contracts/multica.yaml`,
+  `.fogon/contracts/multica-emulator.yaml` and `.fogon/reviews/**`. Nothing under `crates/`, `qa/`, `Cargo.*` or
+  `.github/`. The pass 3 review of the code stands.
+- **F2 closed.** The contract now names `IssueSummary.title` and `created_at` (multica 1.4.0, emulator 1.3.0) and
+  describes the untrusted-title rule the code applies (design review pass 2).
+- **QA pass 2** imported: `.fogon/reviews/FOGO-89-qa.md` (replaces pass 1's report) and
+  `.fogon/reviews/FOGO-89-qa/pass-6-live.evidence.md`. Names, size and UTF-8 checked; content identical to the
+  attachments; the evidence differs from pass 5 only in the head SHA and timings.
+- **DevOps F3 (flaky `test` on `7435301`).** A docs-only commit; the same code passed `test` and `coverage` on
+  `cdf910a`. Not a security matter; it belongs in its own issue.
+
+### Scanners (CI, `security` workflow run 47943145015, head `ab57c04`, conclusion success)
+
+| Scanner | Job | Result |
+| --- | --- | --- |
+| gitleaks | 147061595833 | pass |
+| semgrep (`p/default`) | 147061595959 | pass |
+| trivy (HIGH, CRITICAL) | 147061595240 | pass |
+
+Architecture, deny and lint pass on the head too (run 47943144946); `test` and `coverage` were still running at
+review time on this docs-only commit, and passed on `cdf910a` with identical code.
+
+Open non-blocking notes S1 and S5 stay as in pass 3. Approved: zero blocking findings.
+
 ## Pass 3: head `5ad462a`: **approved**
 
 Re-review after the Brasa pause: `develop` (`417c08b`) was merged into the branch (`ba54b35`), then the integration
