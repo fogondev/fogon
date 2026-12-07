@@ -319,3 +319,31 @@ Evidence: a hook planted in `<workdir>/.claude/settings.local.json` does not run
 #### Non-blocking
 
 - **J2. The sccache server may write the whole user temp dir** (`DARWIN_USER_TEMP_DIR`). That includes every warm directory except `task-env.json`, and any file the daemon or Claude Code keeps there for processes that run unsandboxed. Give the server its own `TMPDIR` (for example `$REAL_TMP/fogon-sccache`) and allow only that.
+
+## J1 and J2: D69 (PR #79, stacked on #77)
+
+- Pull request: fogondev/fogon#79, head `05eb794` (`brasa/step-2e-claude-config` into `brasa/step-2e-sandbox`).
+- Scanners (`security`, run 47789673865): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47789673916): all pass except `deny` (RUSTSEC-2026-0649, H5, fixed by #78).
+- Result: **approved**. J1 is fixed in code and design, and J2 is fixed. **G1 closes when the D69 rollout is verified in a real Multica run (K1)**, a condition for the step 2e composition. The rejection counter stays at 2.
+
+### What was checked
+
+- **J1, primary control (D69).** Each agent starts Claude Code with `--setting-sources user`, so `<workdir>/.claude/settings.json` and `settings.local.json` are never loaded. The role's settings come from `CLAUDE_CONFIG_DIR` (the user source), under `~/.fogon/roles/<role>/`, which neither the roles' sandbox (not in `allowWrite`) nor the guard (`~/.fogon`) nor the sccache server (writes denied outside its cache and `run/`) can write. Multica's `--strict-mcp-config` already ignores `<workdir>/.mcp.json`. Local evidence: a planted `SessionStart` hook runs without the flag and does not run with it.
+- **J1, second layer.** Guard W2 refuses Write, Edit and Bash redirections to any path with a `.claude` component, in any case, or named `.mcp.json`. A test covers it for all six roles. The sccache profile denies the same writes with a case-insensitive regex placed after the workspace allow, so the deny wins.
+- **J2 fixed.** The server gets its own `TMPDIR` (`$DARWIN_USER_TEMP_DIR/fogon-sccache`, `0700`). Of the temp dir, it may write only that directory and a run's `multica-claude-warm-*/tmp/`. The warm directory itself and `task-env.json` are not writable. The temp path is escaped for the regex with `sed`. The PR's evidence: seven write probes denied, `memory.db` unreadable, and a real build of 106 crates.
+- **Managed settings not used:** they would also disable the human's own hooks on the machine. That is reasonable, given the primary control above.
+
+### Condition (blocks the step 2e composition)
+
+- **K1. D69 is a rollout step, not code. Verify it as Multica runs it.** The control works only once each of the six agents carries `--setting-sources user` in its `custom_args`, and the evidence was a plain `claude -p`, not a Multica run (warm pool included). Before composing Brasa:
+  1. confirm with `multica agent get` that every agent has the argument;
+  2. repeat the planted-hook test inside a real Multica run of one agent (a `SessionStart` or `PreToolUse` hook in its workdir's `.claude/settings.local.json` must not run);
+  3. record both in D69.
+
+  If Multica reserves or drops the flag, the PR's own fallback applies: Brasa is not composed.
+
+### Non-blocking
+
+- **K2. The roles' own sandbox still allows writing `.claude/` in the workdir.** W2 covers the tool calls, but a build script or test run by the role can still write `<workdir>/.claude/settings.local.json`. With D69 that file is inert. As a third layer, add `.claude` and `.mcp.json` patterns to the sandbox's `filesystem.denyWrite` in the generated `settings.json`, if Claude Code accepts patterns there.
+- **K3. A role's sandbox and the sccache server can still write any file in other runs' workspaces** (source files, `CLAUDE.md`): cross-run tampering and prompt injection without taint. These are accepted with H2 under shadow mode (D68). List them with H2 for the `Mode::Autonomous` work (FOGO-121).
