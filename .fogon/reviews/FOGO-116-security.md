@@ -150,3 +150,28 @@ None of P1–P6 (#71) is addressed in #72. P1 and P5 remain conditions for step 
 
 - C1: condition for step 2e.
 - P1 and P5 (#71): conditions for step 2e. P2 and P3: before `Mode::Autonomous`. P4 and P6: open.
+
+## Step 2e part 1: P1 and D67 (PR #75)
+
+- Pull request: fogondev/fogon#75, head `7935aa2` (`brasa/step-2e-taint` into `develop`).
+- Scanners (`security`, run 47781607723): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47781607366): all pass except `test`. It failed on `fogon-cli::login::a_missing_url_or_workspace_names_the_flag`, the same flaky test seen in FOGO-115. This change does not touch it, and it passed in the same run's `coverage` job. It is not a security finding, but it needs a re-run before merge.
+- Result: **approved**. 0 blocking findings, 3 non-blocking. P1 and P6 are closed.
+
+### What was checked
+
+- **P1 closed.** The comment list is requested with `fold=false`. A next-page cursor (`X-Multica-Next-Before`) now counts as a cut list, like `X-Comments-Truncated`. A body over 8 MiB is still a read error, and a read error means tainted. Tests cover the unfolded request and the cursor.
+- **P6 closed by D67.** An agent comment with attachments taints the run when the author's role is in `reading_outside`. It also taints when the role cannot be told (no front-matter `id:`) or the role lookup fails. `tainted()` maps any error to `true`. Comments and attachments from non-members still taint (unchanged).
+
+### Non-blocking findings
+
+- **E1. `reading_outside` defaults to empty. Condition for the step 2e composition.** With `FogonHost::new(...)` alone, no role ever counts as reading outside text. That is correct today, because no role has `network: true`. But a composition that forgets the builder fails open the day one does. When `fogon-mcp` composes the host, derive the set from the installed role packs (`network: true`), not from a hand-written list, and add a test that a role pack with network makes its agents' attachments taint.
+- **E2. D67 covers only attachments.** An agent of an outside-reading role can paste outside text into a comment body just as easily. Once any role has network, treat that role's comments like its attachments (or record in D67 why not).
+- **E3. The run's own role is not checked.** When the running agent's own role reads outside text, the run itself is tainted whatever the thread says (ADR-001: "a run read untrusted text"). `FogonHost` knows its identity's profile: `tainted()` should return `true` when that profile is in `reading_outside`. Same timing as E1.
+- Hardening, optional: if Multica ever returns a folded root (a dropped-reply count) despite `fold=false`, treating that field as `truncated` would make P1 robust to a server that ignores the parameter.
+
+### Open items
+
+- C1 and P5: conditions for step 2e.
+- P2 and P3: before `Mode::Autonomous`.
+- P4, C2b and C6: open.
