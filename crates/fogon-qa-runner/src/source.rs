@@ -111,6 +111,11 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
             "core.fsmonitor=false",
             "-c",
             file_protocol,
+            // The agent sandbox's proxy wants its credentials (in the proxy URL) on the first
+            // CONNECT; git's default waits for a challenge the proxy never sends. Claude Code sets
+            // this through GIT_CONFIG_PARAMETERS, which stays cleared, so it is fixed here.
+            "-c",
+            "http.proxyAuthMethod=basic",
         ])
         .args(args)
         .current_dir(dir)
