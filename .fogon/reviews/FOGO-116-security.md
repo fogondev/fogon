@@ -547,3 +547,23 @@ Open, unchanged:
   3. Optionally, record the SHA-256 of what was installed and refuse binaries not built from a commit on `develop` (`git -C "$REPO" merge-base --is-ancestor HEAD origin/develop`, run as the user). Then a branch under review cannot become the guard by a single command.
   4. Evidence: a symlink swapped into `target/release/fogon` (or a loop racing it) installs nothing readable from a root-only file, and a `.env` with `$(id)` runs nothing.
 - **Rejection count.** It reaches 3 (D19). The role would move the issue to `blocked` and assign it to the Chief of Staff, but Andrew's standing instruction on this issue forbids changing status or assignee, so the escalation is his call.
+
+### PR #92 re-review: U1 closed
+
+- Head `f68e5a2`. `security` run 47890357671: gitleaks pass, semgrep pass, trivy pass.
+- Result: **approved; U1 closed.**
+
+#### What was checked
+
+- **Binaries and `.env`.** Both are read by `sudo -u "$SUDO_USER" /bin/cat --` into a root `mktemp -d`, then installed from there. A link to a root-only file now fails with the user's rights, and nothing is copied (the run exits 1).
+- **The `.env` is never sourced or `eval`'d.**
+  - `env_pairs` keeps only `MULTICA_URL`, `MULTICA_API_TOKEN` and `MULTICA_WORKSPACE`, with literal values; the key sits in a quoted `case` pattern.
+  - Each pair is one argv element of `env -i`, so it cannot add other variables. `PATH` is fixed and `HOME` comes from `dscl`.
+  - The test feeds `$(...)`, backticks, `PATH` and `BASH_ENV` and confirms that nothing runs and only the three keys pass.
+- **Sudo scope.** The NOPASSWD rule covers only the root-owned helper, which takes no arguments.
+
+#### Non-blocking
+
+- **W1.** `mktemp -d` takes `$TMPDIR` if sudo keeps it. If that were the user's `/var/folders/.../T`, the user could rename root's work directory and put a directory of links in its place before `install`, which would bring back the root read. macOS's default sudoers does not keep `TMPDIR`, so `/tmp` (sticky) is used, but the helper should not depend on it. Use `mktemp -d /private/tmp/fogon-rollout.XXXXXX` (or a root-owned directory) explicitly.
+- **W2.** `if ! as_user .env | env_pairs` checks the status of `env_pairs`, not of `cat`. An unreadable `.env` gives an empty environment instead of the intended message. `permissions install` then fails on the missing variables, so this fails, just less clearly.
+- **W3 (residual, accepted by design).** The binaries are whatever the checkout built. With NOPASSWD, any process running as `andrewortiz` (including the build script of a brigade branch) can install itself as the guard and the hooks of every agent without a prompt. Anything that can already run as `andrewortiz` reaches a lot either way. Recommended before `fogond` takes over: refuse to install unless `HEAD` is on `origin/develop` (checked as the user), or record the hash and show it for confirmation.
