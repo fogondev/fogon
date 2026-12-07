@@ -2,6 +2,61 @@
 
 Part C2 of FOGO-85: collector, service board and issue titles. PR #65 (`fogon/FOGO-89` → `develop`).
 
+## Pass 3: head `5ad462a`: **approved**
+
+Re-review after the Brasa pause: `develop` (`417c08b`) was merged into the branch (`ba54b35`), then the integration
+report (`5ad462a`). QA report and evidence imported from QA's verdict: `.fogon/reviews/FOGO-89-qa.md` and
+`.fogon/reviews/FOGO-89-qa/pass-5-live.evidence.md` (names, size and UTF-8 checked; content identical to the
+attachments). QA approved with AC16–AC20 `PASS (CI)` by Andrew's decision and live usage scenarios unchanged.
+
+### What changed in the PR's own code since pass 2
+
+Compared the PR's production files at `0816258` (pass 2) and `5ad462a`. Develop alone changed `fogon-daemon/src/main.rs`
+(signal handlers installed before the connection file is published) and `fogon-multica-emulator/src/seed.rs`
+(`comments`, `wakeups`); both come from reviewed develop work and do not touch C2's logic. The one change to C2 code:
+
+- **`IssueTitle::new`** (`fogon-core/src/metrics/domain/board.rs`): `escape_hidden` was removed from `fogon-core` on
+  develop (memory moved to Brasa). The title now maps `\n`, `\t`, U+2028, U+2029 to a space and writes every control
+  character and every `is_cf` character (`fogon-core/src/shared/domain/format_char.rs`, develop's single sanitizer
+  list: Cf, separators, variation selectors, blank letters) as `<U+XXXX>`, then cuts to 200 characters. Bidi controls,
+  zero-width characters, tags and terminal escapes are still escaped; the test
+  `titles_are_escaped_one_line_and_cut_by_characters` is unchanged and passes. The adapter, sqlite read and engine
+  paths are unchanged, so N1–N4 and S1–S3 still hold (S1 keeps `/bin/date`, S3 the fixed `500` body).
+
+### Scanners (CI, `security` workflow run 47914665228, head `5ad462a`, conclusion success)
+
+| Scanner | Job | Result |
+| --- | --- | --- |
+| gitleaks | 146961158313 | success, every step successful |
+| semgrep (`p/default`) | 146961158937 | success, every step successful |
+| trivy (HIGH, CRITICAL) | 146961159112 | success, every step successful |
+
+The job log text could not be read in this run (the sandbox does not let `gh` write its log cache); the outcome is
+from the run's job and step conclusions. The scanners fail their job on a finding (pass 1 and 2 logs). The other
+required checks (architecture, coverage, deny, lint, test) pass in run 47914665220.
+
+### Blocking findings
+
+None.
+
+### Non-blocking findings
+
+- **F2 (DevOps) / QA F1, contract lost in the merge: must land before merge.** `.fogon/contracts/multica.yaml` on the
+  branch is develop's 1.3.0 and still says `listIssues` titles "are ignored"; `multica-emulator.yaml` (1.2.0) has no
+  `title` / `created_at`. The code reads, escapes and stores both. Trust boundary (4) of FOGO-85 ("parse only listed
+  fields") and the rule that the adapter is coded against `multica.yaml` both need the contract to name these fields
+  and the untrusted-title rule. Not exploitable, and the Developer cannot fix it, so it does not reject. The Architect
+  re-applies the text of `84a95dd` as multica 1.4.0 and emulator 1.3.0, with the S4 wording (a malformed
+  `created_at` skips that record). If that commit carries only that text, it needs no new CISO pass; any other change
+  to the branch comes back to this gate. The Chief of Staff confirms it before the human merges.
+- **S5. `is_cf` is narrower than the old hidden set.** It leaves visible U+034F (combining grapheme joiner),
+  U+17B4–U+17B5, U+180B–U+180D and U+180F, private use and noncharacters, which `escape_hidden` escaped. None reorders
+  text or hides a line; a title could still carry an invisible joiner. For the owner of `shared::is_cf`: consider the
+  remaining `Default_Ignorable_Code_Point` ranges so every sanitizer gains them.
+- **S1** (one `/bin/date` process per `GET /v1/service`) and **S4** (now part of F2) stay as in pass 2.
+
+Approved: zero blocking findings, scanners green on the head.
+
 ## Pass 2: head `0816258`: **approved**
 
 Re-review of the delta since pass 1 (`bf19d0e..0816258`): commit `93048f3` (fix and hardening) and `0816258`
