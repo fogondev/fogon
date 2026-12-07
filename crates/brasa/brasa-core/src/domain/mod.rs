@@ -10,6 +10,7 @@ mod hidden;
 mod ids;
 mod outcome;
 mod policy;
+mod portable;
 mod render;
 pub mod rules;
 mod tier;
@@ -23,6 +24,9 @@ pub use hidden::{first_hidden, is_hidden};
 pub use ids::{AgentId, EntryId, IdError, OutcomeId, ProfileId, SpaceId, TaskId};
 pub use outcome::{Outcome, OutcomeKind};
 pub use policy::{Mode, Policy};
+pub use portable::{
+    PORTABLE_VERSION, PortableEntry, check_portable, redact_paths, render_markdown,
+};
 pub use render::{entry_label, render_entries, render_pack, render_profile_memory};
 pub use tier::Tier;
 pub use time::Timestamp;
