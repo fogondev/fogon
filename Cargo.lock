@@ -978,6 +978,7 @@ dependencies = [
  "clap",
  "fogon-brasa",
  "fogon-multica",
+ "fogon-multica-emulator",
  "rmcp",
  "serde_json",
  "tempfile",
