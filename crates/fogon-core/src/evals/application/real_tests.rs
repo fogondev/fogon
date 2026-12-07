@@ -203,6 +203,7 @@ struct Ws {
     roles: BTreeMap<String, String>,
     message: String,
     image: String,
+    without_image: bool,
     free: u64,
     disk: AtomicU64,
     materialized: Counter,
@@ -217,6 +218,7 @@ impl Ws {
                 .collect(),
             message: "step: in_dev".into(),
             image: "image-1".into(),
+            without_image: false,
             free: MIN_FREE_BYTES,
             disk: AtomicU64::new(0),
             materialized: Counter::default(),
@@ -226,7 +228,7 @@ impl Ws {
         Inputs {
             case_blob: case.id.clone(),
             fixture_tree: "tree".into(),
-            image: Some(self.image.clone()),
+            image: (!self.without_image).then(|| self.image.clone()),
             brief_version: 1,
             rubric_version: 0,
             roles: BTreeMap::new(),
@@ -553,6 +555,19 @@ fn a_record_from_another_image_or_without_an_image_is_never_reused() {
         assert_eq!(report.reused.len(), 0, "{image:?}");
         assert_eq!(report.runs.len(), 2, "{image:?}");
     }
+}
+
+#[test]
+fn a_record_without_an_image_is_not_reused_even_when_the_workspace_has_none_either() {
+    // CISO B-2: the rule is the core's, not the workspace's.
+    let cases = [case("c1", "ciso", None)];
+    let mut world = ciso_changed(Engine::default());
+    world.base.without_image = true;
+    let bare = old_record(&world, &cases[0], None);
+    assert_eq!(bare.inputs.image, None);
+    let report = world.run(&cases, &[], &[bare]).unwrap();
+    assert_eq!(report.reused.len(), 0);
+    assert_eq!(report.runs.len(), 2);
 }
 
 #[test]

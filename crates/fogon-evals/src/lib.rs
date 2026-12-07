@@ -12,6 +12,7 @@ use fogon_core::evals::domain::{BrigadeView, Case, Rubric, RunRecord, ScriptedAg
 use serde::Deserialize;
 
 mod brief;
+mod container;
 mod env;
 mod image;
 mod runner;
@@ -19,6 +20,7 @@ mod sink;
 mod workspace;
 
 pub use brief::BRIEF_VERSION;
+pub use container::{CONTAINER_PATH, ContainerImage, ContainerRun, ContainerWorkspace};
 pub use env::{AGENT_ENV_KEYS, RunDirs, agent_env};
 pub use image::{DOCKERFILE, DOCKERIGNORE, image_context};
 pub use runner::ScriptedAgentRunner;

@@ -164,10 +164,23 @@ gateway, Colima's `host.lima.internal`), the local network and a cloud metadata 
 unauthenticated services on your machine, know that a run could reach them. An allow-list proxy waits until community
 brigades are evaluated (D52).
 
-### What is not checked yet
+### What the token cap does not see
 
-Only the checks of this part exist: the live token cap, the disk cap of `/eval`, the tamper check of `config/` and the
-rule that the agent cannot start `claude` inside the container come with `fogon eval run`.
+The 5,000,000-token cap bounds the agent's own Claude Code session: the stream that `docker run` prints. A process the
+agent starts inside the container (another `claude -p`, a raw HTTPS call with the token it inherits) is not counted;
+the turn's timeout is the only bound on it. Two partial mitigations, both tripwires and not locks: the role's guard
+policy has no `claude` in its command list, and every turn is started with `--disallowedTools "Bash(claude:*)"`. Claude
+Code 2.1.332 has no way to read the OAuth token from a file descriptor or a helper (`apiKeyHelper` is for API keys), so
+the token travels in `CLAUDE_CODE_OAUTH_TOKEN`, passed by name only.
+
+### The tamper check
+
+The agent shares the container user with the files in `/eval`. After the turn, the host compares what git would read
+from `origin.git` (`config`, `hooks/`, `info/attributes`, `info/grafts`, `objects/info/alternates`) with what it was
+before, and the files the installer wrote under `config/roles/<role>/` (the guard policy and `settings.json`) with an
+install the host rendered itself from the same permissions. Any difference, or a missing file, makes the run's effects
+unreadable: the record fails with `tampered: <file> changed`, and git is never run on that repository. Other files
+Claude Code writes under `config/` (sessions, caches) are not compared.
 
 ### Opt-in tests with a real engine
 

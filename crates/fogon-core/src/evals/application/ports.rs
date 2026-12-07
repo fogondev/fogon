@@ -82,3 +82,21 @@ pub trait SuiteSource {
     /// leaves it.
     fn file_problems(&self, case: &Case) -> Vec<String>;
 }
+
+/// What the eval container's installer writes for a role (FOGO-59 E9, N15). The host renders it
+/// from the same permissions source before `docker run`, so that after the turn it can tell
+/// whether the agent changed what was installed.
+pub trait InstallRenderer {
+    /// The permissions source of `role`, written to `config/` for the container to install from.
+    ///
+    /// # Errors
+    /// A one-line reason when the role has no permissions.
+    fn source(&self, role: &str) -> Result<String, String>;
+
+    /// The files the installer writes for `role` under `config/`: the path relative to `config/`
+    /// and the exact content. Files Claude Code writes later (sessions, caches) are not listed.
+    ///
+    /// # Errors
+    /// A one-line reason when the role has no permissions.
+    fn expected(&self, role: &str) -> Result<Vec<(String, String)>, String>;
+}
