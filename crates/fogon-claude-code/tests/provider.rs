@@ -6,7 +6,9 @@
 mod common;
 
 use common::{Harness, ROLES};
-use fogon_claude_code::{ClaudeCodeProvider, ClaudeInstallRenderer, config_dir_of};
+use fogon_claude_code::{
+    ClaudeCodeProvider, ClaudeInstallRenderer, config_dir_of, install_from_source, read_source,
+};
 use fogon_core::evals::application::{AgentProvider, InstallRenderer};
 use fogon_core::evals::domain::{StreamEvent, TurnMeter};
 use fogon_core::factory::application::{BrigadePack, role_policy};
@@ -166,9 +168,13 @@ fn the_rendered_install_carries_the_roles_guard_policy() {
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         "/opt/fogon/bin/fogon guard --policy /eval/config/roles/developer/policy.json"
     );
-    // The permissions source is the policy the guard reads.
-    assert_eq!(renderer.source("developer").unwrap(), files[0].1);
+    // The permissions source carries the policy the guard reads, and the attribution flag.
+    let source: Value = serde_json::from_str(&renderer.source("developer").unwrap()).unwrap();
+    assert_eq!(source["attribution"], true);
     let policy: Value = serde_json::from_str(&files[0].1).unwrap();
+    for key in ["role", "write", "deny_write", "commands", "multica", "network"] {
+        assert_eq!(source[key], policy[key], "{key}");
+    }
     assert_eq!(policy["role"], "developer");
     assert!(
         policy["commands"]
@@ -180,6 +186,78 @@ fn the_rendered_install_carries_the_roles_guard_policy() {
     assert!(renderer.source("nobody").is_err());
 }
 
+fn installed_matches_expected(renderer: &ClaudeInstallRenderer, role: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = renderer.source(role).unwrap();
+    install_from_source(role, &source, "/opt/fogon/bin/fogon", tmp.path()).unwrap();
+    for (path, content) in renderer.expected(role).unwrap() {
+        let on_disk = std::fs::read_to_string(tmp.path().join(&path)).unwrap();
+        assert_eq!(on_disk, content, "{role}: {path}");
+    }
+}
+
+#[test]
+fn the_container_install_writes_exactly_what_the_host_rendered() {
+    // AC 84.6: for every role, with and without the attribution flag, and for a candidate policy.
+    let stack = StackCommands::new(vec!["cargo".to_owned()]);
+    for attribution in [true, false] {
+        let policies: Vec<_> = ROLES
+            .iter()
+            .map(|role| {
+                let doc = EmbeddedBrigadePack.role(*role).unwrap();
+                let mut policy = role_policy(*role, &doc.permissions, &stack);
+                policy.commands.push("one-more-command".to_owned());
+                policy
+            })
+            .collect();
+        let renderer = ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", attribution);
+        for role in ROLES {
+            installed_matches_expected(&renderer, role.id());
+        }
+    }
+    for role in ROLES {
+        installed_matches_expected(&renderer(), role.id());
+    }
+}
+
+#[test]
+fn the_container_install_refuses_a_source_of_another_role_or_a_symlink() {
+    let renderer = renderer();
+    let source = renderer.source("developer").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let wrong = install_from_source("architect", &source, "/opt/fogon/bin/fogon", tmp.path());
+    assert!(wrong.is_err());
+    let invalid = install_from_source("developer", "{}", "/opt/fogon/bin/fogon", tmp.path());
+    assert!(invalid.is_err());
+    // A planted symlink where a directory goes is never followed.
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), tmp.path().join("roles")).unwrap();
+    let linked = install_from_source("developer", &source, "/opt/fogon/bin/fogon", tmp.path());
+    assert!(linked.is_err());
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn the_source_directory_must_hold_exactly_one_regular_role_file() {
+    let source = renderer().source("developer").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(read_source(tmp.path()).is_err(), "none");
+    std::fs::write(tmp.path().join("developer.json"), &source).unwrap();
+    assert_eq!(
+        read_source(tmp.path()).unwrap(),
+        ("developer".to_owned(), source.clone())
+    );
+    std::fs::write(tmp.path().join("architect.json"), &source).unwrap();
+    assert!(read_source(tmp.path()).is_err(), "two");
+    let linked = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("developer.json"), linked.path().join("developer.json"))
+        .unwrap();
+    assert!(read_source(linked.path()).is_err(), "symlink");
+    let odd = tempfile::tempdir().unwrap();
+    std::fs::write(odd.path().join("..json"), &source).unwrap();
+    assert!(read_source(odd.path()).is_err(), "not a role id");
+}
+
 #[test]
 fn the_installed_policy_denies_claude_in_bash() {
     let harness = Harness::new();
@@ -189,7 +267,7 @@ fn the_installed_policy_denies_claude_in_bash() {
         }
     }
     // The installed policy is the rendered one: the guard reads exactly it.
-    let rendered = renderer().source("developer").unwrap();
+    let rendered = renderer().expected("developer").unwrap()[0].1.clone();
     let policy: Value = serde_json::from_str(&rendered).unwrap();
     assert!(
         !policy["commands"]

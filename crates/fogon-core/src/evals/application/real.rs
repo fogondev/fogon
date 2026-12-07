@@ -147,6 +147,9 @@ pub struct RealRequest<'a> {
     pub price_micro_usd_per_mtok: u64,
     /// The kill escalation and watchdog clock.
     pub timing: StopTiming,
+    /// A stop request the caller owns (SIGINT, SIGTERM, SIGHUP): once set, the running turn is
+    /// stopped through the kill escalation and no further run starts.
+    pub interrupt: &'a AtomicBool,
 }
 
 /// What `run_real` talks to.
@@ -204,6 +207,8 @@ pub struct RealReport {
     pub not_run: Vec<String>,
     /// Tokens spent by the whole invocation.
     pub tokens: u64,
+    /// The invocation was stopped by `RealRequest::interrupt`.
+    pub interrupted: bool,
 }
 
 struct Planned<'a> {
@@ -399,6 +404,10 @@ where
     for (index, run) in planned.iter().enumerate() {
         let name = format!("{} {}", printable(&run.case.id), run.side.label());
         let budget = run.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET);
+        if request.interrupt.load(Ordering::SeqCst) {
+            report.interrupted = true;
+            stopped = Some("interrupted");
+        }
         let reason = match stopped {
             Some(reason) => Some(reason),
             None if spent.saturating_add(budget) > EVAL_TOKEN_CAP => Some("budget"),
@@ -424,6 +433,7 @@ where
             token: request.token,
             name: format!("fogon-eval-{}-{}", request.run_id, index + 1),
             timing: request.timing,
+            interrupt: request.interrupt,
             spent_before: spent,
             notes: RefCell::default(),
         };
@@ -445,21 +455,37 @@ where
             Some("refused") => stopped = Some("stopped after a refused run"),
             _ => {}
         }
+        if notes.interrupted {
+            report.interrupted = true;
+            stopped = Some("interrupted");
+        }
         let _ = writeln!(
             out,
-            "{name} #{}: {}, {} tokens (total {spent})",
+            "{name} #{}: {}, {} tokens (total {spent}){}",
             run.repeat + 1,
             printable(turn.unwrap_or("unknown")),
-            notes.tokens
+            notes.tokens,
+            if notes.interrupted {
+                " (interrupted)"
+            } else {
+                ""
+            }
         );
         if let Some(finding) = &notes.finding {
             let _ = writeln!(out, "  {finding}");
+        }
+        if let Some(kept) = &outcome.kept {
+            let _ = writeln!(out, "  kept: {}", printable(kept));
         }
         report.runs.push(RealRunReport {
             side: run.side,
             repeat: run.repeat,
             record: outcome.record,
-            finding: notes.finding,
+            finding: if notes.interrupted {
+                Some("interrupted".to_owned())
+            } else {
+                notes.finding
+            },
             unparsed: notes.unparsed,
         });
     }
@@ -470,6 +496,7 @@ where
 /// What a turn leaves besides its record.
 #[derive(Debug, Default)]
 struct Notes {
+    interrupted: bool,
     tokens: u64,
     finding: Option<String>,
     unparsed: u32,
@@ -498,6 +525,7 @@ struct ContainerRunner<'a, W, E, P> {
     token: &'a Secret,
     name: String,
     timing: StopTiming,
+    interrupt: &'a AtomicBool,
     spent_before: u64,
     notes: RefCell<Notes>,
 }
@@ -554,17 +582,19 @@ where
             result,
             stops,
             timed_out,
+            interrupted,
             last_line,
         } = self.stream(&spec, handle, limit, &mut meter);
         let (outcome, exit_code) = match result {
             _ if stops.over_cap => ("budget", None),
             _ if timed_out => ("timeout", None),
-            _ if stops.oversize || stops.disk => ("crashed", None),
+            _ if stops.oversize || stops.disk || interrupted => ("crashed", None),
             Ok(3) => ("refused", Some(3)),
             Ok(code) => ("exited", Some(code)),
             Err(_) => ("crashed", None),
         };
         let mut notes = self.notes.borrow_mut();
+        notes.interrupted = interrupted;
         notes.tokens = meter.total();
         notes.unparsed = meter.unparsed();
         if outcome == "refused" {
@@ -579,6 +609,7 @@ struct Streamed {
     result: Result<i32, EngineError>,
     stops: Stops,
     timed_out: bool,
+    interrupted: bool,
     last_line: String,
 }
 
@@ -594,7 +625,13 @@ struct Watchdog<'a, W: RealWorkspace, E> {
     timing: StopTiming,
     timed_out: &'a AtomicBool,
     disk: &'a AtomicBool,
+    /// The caller's stop request, and whether this turn was stopped by it.
+    interrupt: &'a AtomicBool,
+    interrupted: &'a AtomicBool,
 }
+
+/// How often the watchdog looks at the caller's stop request.
+const INTERRUPT_CHECK: Duration = Duration::from_millis(250);
 
 impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
     /// Runs until the sender is dropped, which is when `run` has returned (or unwound).
@@ -609,6 +646,7 @@ impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
             let wait = match stopped_at {
                 None => timing
                     .poll
+                    .min(INTERRUPT_CHECK)
                     .min(self.limit.saturating_sub(started.elapsed())),
                 Some(at) => {
                     let next = match stage {
@@ -630,7 +668,9 @@ impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => {}
             }
             let Some(at) = stopped_at else {
-                if started.elapsed() >= self.limit {
+                if self.interrupt.load(Ordering::SeqCst) {
+                    self.interrupted.store(true, Ordering::SeqCst);
+                } else if started.elapsed() >= self.limit {
                     self.timed_out.store(true, Ordering::SeqCst);
                 } else if self.workspace.run_root_bytes(self.handle) > MAX_RUN_ROOT_BYTES {
                     self.disk.store(true, Ordering::SeqCst);
@@ -681,6 +721,7 @@ where
         let engine = self.engine;
         let timed_out = AtomicBool::new(false);
         let disk = AtomicBool::new(false);
+        let interrupted = AtomicBool::new(false);
         let mut stops = Stops::default();
         let mut last_line = String::new();
         let mut killed = false;
@@ -698,6 +739,8 @@ where
             timing: self.timing,
             timed_out: &timed_out,
             disk: &disk,
+            interrupt: self.interrupt,
+            interrupted: &interrupted,
         };
         let result = std::thread::scope(|scope| {
             let (stop, stopped) = channel::<()>();
@@ -740,6 +783,7 @@ where
             result,
             stops,
             timed_out: timed_out.load(Ordering::SeqCst),
+            interrupted: interrupted.load(Ordering::SeqCst),
             last_line,
         }
     }

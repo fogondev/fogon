@@ -6,6 +6,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+use fogon_core::evals::application::AgentProvider;
 
 use fogon_core::evals::application::{
     ContainerEngine, SetupPorts, SetupRequest, Terminal, eval_doctor_lines, eval_setup,
@@ -27,7 +30,7 @@ pub(crate) fn engine() -> DockerEngine {
 }
 
 /// The image tag of the tree at `root`, when it is a Fogón source tree.
-fn tag_of(root: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn tag_of(root: &Path) -> std::io::Result<Option<String>> {
     Ok(image_context(root)?.map(|files| {
         let files: Vec<(&str, &[u8])> = files
             .iter()
@@ -46,7 +49,7 @@ pub(crate) fn doctor_lines(store: &dyn CredentialStore) -> Vec<String> {
 }
 
 /// Who started the process, from its environment and `id -un`.
-struct ProcessHost;
+pub(crate) struct ProcessHost;
 
 impl HostContext for ProcessHost {
     fn is_set(&self, name: &str) -> bool {
@@ -63,7 +66,7 @@ impl HostContext for ProcessHost {
 }
 
 /// One answer of `id`.
-fn id(flag: &str) -> Option<String> {
+pub(crate) fn id(flag: &str) -> Option<String> {
     let output = Command::new("id").arg(flag).output().ok()?;
     output
         .status
@@ -291,12 +294,90 @@ impl PreflightHost for ContainerHost {
     }
 }
 
-/// `fogon eval container-turn`: the image's entrypoint. In this build it only proves the
-/// container's preflight (E7); the turn itself comes with `fogon eval run`.
+/// Where the host put the role's permissions source, as the container sees it.
+const SOURCE_DIR: &str = "/eval/config/permissions-source";
+/// The guard in the image, and Claude Code.
+const GUARD: &str = "/opt/fogon/bin/fogon";
+const CLAUDE: &str = "/usr/local/bin/claude";
+/// How long the login probe may take, and the most of its output that is read.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const PROBE_MAX_OUTPUT: u64 = 64 * 1024;
+
+/// The refusal line of the turn's steps before Claude Code starts (exit 3).
+fn refused(reason: &str) -> String {
+    format!("preflight: refused: {reason}")
+}
+
+/// Step 3 and 4 of E16: the role of the permissions source, which must be the role of
+/// `CLAUDE_CONFIG_DIR`, installed under `config_root` for the guard at `guard`.
+fn install_role(
+    source_dir: &Path,
+    config_root: &Path,
+    guard: &str,
+    claude_config_dir: Option<&str>,
+) -> Result<String, String> {
+    let (role, source) =
+        fogon_claude_code::read_source(source_dir).map_err(|reason| refused(&reason))?;
+    if claude_config_dir != Some(fogon_claude_code::config_dir_of(&role).as_str()) {
+        return Err(refused("permissions source missing or ambiguous"));
+    }
+    fogon_claude_code::install_from_source(&role, &source, guard, config_root)
+        .map_err(|reason| refused(&reason))?;
+    Ok(role)
+}
+
+/// Step 5 of E16: `claude auth status` says logged in with the stored token. Nothing it prints is
+/// shown.
+fn logged_in_with_token(claude: &Path, args: &[String]) -> bool {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let Ok(mut child) = Command::new(claude)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return false;
+    };
+    // The reader runs apart, so a probe that prints nothing cannot outlive the deadline.
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(PROBE_MAX_OUTPUT).read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    status.is_some_and(|status| {
+        fogon_host_runtime::logged_in_method(status.code(), &bytes).as_deref() == Some("oauth_token")
+    })
+}
+
+/// `fogon eval container-turn`: the image's entrypoint (E16). The preflight, then the role's
+/// permissions are installed from the source the host wrote, the login is probed, and Claude Code
+/// replaces this process with `args`.
 pub(crate) fn container_turn(
     out: &mut dyn Write,
     err: &mut dyn Write,
     preflight_only: bool,
+    args: &[String],
 ) -> ExitCode {
     if !Path::new("/.dockerenv").exists() {
         say(
@@ -307,16 +388,120 @@ pub(crate) fn container_turn(
     }
     if let Some(finding) = preflight(&ContainerHost).first() {
         // One line naming the finding, never a value.
-        say(out, &format!("preflight: refused: {finding}"));
+        say(out, &refused(&finding.to_string()));
         return ExitCode::from(3);
     }
     if preflight_only {
         say(out, "preflight: ok");
         return ExitCode::SUCCESS;
     }
-    say(
-        err,
-        "error: the turn is not available in this build (fogon eval run comes with FOGO-73)",
-    );
+    let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    if let Err(line) = install_role(
+        Path::new(SOURCE_DIR),
+        Path::new("/eval/config"),
+        GUARD,
+        config_dir.as_deref(),
+    ) {
+        say(out, &line);
+        return ExitCode::from(3);
+    }
+    let probe = fogon_claude_code::ClaudeCodeProvider.login_probe_args();
+    if !logged_in_with_token(Path::new(CLAUDE), &probe) {
+        say(out, &refused("not logged in with the stored token"));
+        return ExitCode::from(3);
+    }
+    use std::os::unix::process::CommandExt;
+    let error = Command::new(CLAUDE).args(args).exec();
+    say(err, &format!("error: cannot start claude: {:?}", error.kind()));
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+mod turn_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn write_source(dir: &Path, role: &str, attribution: bool) {
+        let policy = fogon_core::factory::application::RolePolicy {
+            role: role.to_owned(),
+            write: vec!["**".into()],
+            deny_write: vec![],
+            commands: vec!["git".into()],
+            multica: vec![],
+            network: false,
+            git_scope: None,
+            gh: None,
+        };
+        let renderer = fogon_claude_code::ClaudeInstallRenderer::new(
+            vec![policy],
+            GUARD,
+            attribution,
+        );
+        use fogon_core::evals::application::InstallRenderer;
+        std::fs::write(dir.join(format!("{role}.json")), renderer.source(role).unwrap()).unwrap();
+    }
+
+    fn claude_dir(role: &str) -> String {
+        fogon_claude_code::config_dir_of(role)
+    }
+
+    #[test]
+    fn the_role_is_installed_only_when_it_matches_the_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        write_source(&source, "developer", true);
+        let root = tmp.path().join("config");
+        std::fs::create_dir(&root).unwrap();
+        let role = install_role(&source, &root, GUARD, Some(&claude_dir("developer"))).unwrap();
+        assert_eq!(role, "developer");
+        assert!(root.join("roles/developer/claude/settings.json").is_file());
+        // A different role in CLAUDE_CONFIG_DIR, or none, refuses.
+        for config in [Some(claude_dir("architect")), None] {
+            let line = install_role(&source, &root, GUARD, config.as_deref()).unwrap_err();
+            assert_eq!(line, "preflight: refused: permissions source missing or ambiguous");
+        }
+    }
+
+    #[test]
+    fn zero_two_or_linked_sources_refuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let root = tmp.path().join("config");
+        std::fs::create_dir(&root).unwrap();
+        let config = claude_dir("developer");
+        assert!(install_role(&source, &root, GUARD, Some(&config)).is_err());
+        write_source(&source, "developer", true);
+        write_source(&source, "architect", true);
+        assert!(install_role(&source, &root, GUARD, Some(&config)).is_err());
+        std::fs::remove_file(source.join("architect.json")).unwrap();
+        std::fs::remove_file(source.join("developer.json")).unwrap();
+        let elsewhere = tmp.path().join("elsewhere.json");
+        write_source(tmp.path(), "elsewhere", true);
+        std::os::unix::fs::symlink(&elsewhere, source.join("developer.json")).unwrap();
+        assert!(install_role(&source, &root, GUARD, Some(&config)).is_err());
+    }
+
+    fn fake_claude(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_login_probe_accepts_only_a_logged_in_oauth_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = vec!["auth".to_owned(), "status".to_owned()];
+        let probe = |body: &str| logged_in_with_token(&fake_claude(tmp.path(), body), &args);
+        assert!(probe(r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'"#));
+        assert!(!probe(r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'"#));
+        assert!(!probe(r#"echo '{"loggedIn":false,"authMethod":"none"}'; exit 1"#));
+        assert!(!probe("echo not json"));
+        assert!(!probe(r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'; exit 1"#));
+        assert!(!logged_in_with_token(&tmp.path().join("missing"), &args));
+    }
 }

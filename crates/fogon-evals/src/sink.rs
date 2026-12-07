@@ -1,27 +1,45 @@
 //! Writes run records to the `--out` directory.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use fogon_core::evals::application::RecordSink;
 use fogon_core::evals::domain::{RunRecord, relative_inside};
 
-/// Stores each record as `<out>/<case>.<runner>.json`, atomically.
-#[derive(Debug, Clone)]
+/// Stores each record as `<out>/<case>.<runner>.json`, atomically. A record with a label (a real
+/// run's side) is stored as `<out>/<case>.<label>.<n>.json`, `n` counting from 1 per case and
+/// label in this sink, so the runs of both sides and every repeat keep their own file.
+#[derive(Debug)]
 pub struct FsRecordSink {
     out: PathBuf,
+    counts: Mutex<BTreeMap<String, u32>>,
 }
 
 impl FsRecordSink {
     /// A sink that writes under `out`, creating it when needed.
     #[must_use]
     pub fn new(out: impl Into<PathBuf>) -> Self {
-        Self { out: out.into() }
+        Self {
+            out: out.into(),
+            counts: Mutex::default(),
+        }
+    }
+
+    fn file_name(&self, record: &RunRecord) -> String {
+        let Some(label) = &record.label else {
+            return format!("{}.{}.json", record.case, record.inputs.runner);
+        };
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = counts.entry(format!("{}.{label}", record.case)).or_default();
+        *seen += 1;
+        format!("{}.{label}.{seen}.json", record.case)
     }
 }
 
 impl RecordSink for FsRecordSink {
     fn store(&self, record: &RunRecord) -> Result<(), String> {
-        let name = format!("{}.{}.json", record.case, record.inputs.runner);
+        let name = self.file_name(record);
         if !relative_inside(&name) || name.contains('/') {
             return Err(format!("{name:?} is not a record file name"));
         }

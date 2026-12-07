@@ -18,6 +18,8 @@ FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG CLAUDE_CODE_SHA256_AMD64=a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026
 ARG CLAUDE_CODE_SHA256_ARM64=50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0
+# What `fogon eval run` reads to refuse an image whose Claude Code is too old (FOGO-84 R3).
+LABEL dev.fogon.claude-code-version=$CLAUDE_CODE_VERSION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*

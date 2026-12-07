@@ -83,12 +83,24 @@ pub(crate) enum EvalCommand {
     /// then proves with a smoke check that the container sees no credential or socket. Run it
     /// from the repository root. Exit code 0 when ready, 2 on any refusal or failure.
     Setup(crate::eval_setup::SetupArgs),
+    /// Run the brigade's cases with the real provider, baseline against candidate, and compare.
+    ///
+    /// Spends tokens: it shows the plan and the most it may spend, and asks on the terminal
+    /// (`/dev/tty`) before it starts; only `y` or `yes` goes on. Type it yourself in a plain
+    /// terminal, from the repository root, after `fogon eval setup`: it refuses inside an agent
+    /// session. The whole invocation is capped at 5,000,000 tokens. Ctrl-C stops the running
+    /// container and starts nothing more. Exit code 0 when no pair regressed, 1 when one did or a
+    /// run did not complete, 2 when refused or interrupted.
+    Run(crate::eval_run::RunArgs),
     /// The eval container's entrypoint. Only runs inside the container.
     #[command(hide = true)]
     ContainerTurn {
         /// Run the preflight and stop.
         #[arg(long)]
         preflight_only: bool,
+        /// The arguments of Claude Code's turn, passed on untouched.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Replay the scripted agents end to end: no provider, no tokens.
     ///
@@ -133,7 +145,7 @@ struct ReplayArgs<'a> {
 }
 
 /// The agent CLI emulator, next to the `fogon` binary.
-fn emulator() -> Result<PathBuf, String> {
+pub(crate) fn emulator() -> Result<PathBuf, String> {
     let hint = "fogon-agent-cli-emulator not found next to fogon (cargo build -p fogon-agent-cli-emulator)";
     let exe = std::env::current_exe().map_err(|_| hint.to_owned())?;
     let found = exe
@@ -244,9 +256,11 @@ pub(crate) fn run(
 ) -> ExitCode {
     match command {
         EvalCommand::Setup(args) => crate::eval_setup::setup(out, err, store, &args),
-        EvalCommand::ContainerTurn { preflight_only } => {
-            crate::eval_setup::container_turn(out, err, preflight_only)
-        }
+        EvalCommand::Run(args) => crate::eval_run::run(out, err, store, &args),
+        EvalCommand::ContainerTurn {
+            preflight_only,
+            args,
+        } => crate::eval_setup::container_turn(out, err, preflight_only, &args),
         EvalCommand::Check {
             evals,
             roles,
@@ -427,7 +441,7 @@ fn compare(
     }
 }
 
-fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {
+pub(crate) fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {
     for case in &comparison.cases {
         print_case(out, case);
     }

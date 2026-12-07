@@ -148,3 +148,19 @@ fn a_spec_for_root_is_refused_and_the_token_is_only_a_flag() {
     assert!(!spec.with_token);
     assert!(spec.with_token().with_token);
 }
+
+#[test]
+fn the_cli_version_is_compared_as_numbers() {
+    // AC 55
+    for old in ["2.1.331", "2.1.40", "2.0.999", "1.9.9999", "2.1"] {
+        assert!(!cli_version_is_enough(old), "{old}");
+    }
+    for fine in ["2.1.332", "2.2.0", "3.0", "2.1.332.0", "10.0.0"] {
+        assert!(cli_version_is_enough(fine), "{fine}");
+    }
+    for unreadable in ["", "x", "2", "2.1.", "2..1", "2.1.3-beta", "2.1.332 ", "1.2.3.4.5"] {
+        assert!(!cli_version_is_enough(unreadable), "{unreadable:?}");
+        assert!(!is_cli_version(unreadable), "{unreadable:?}");
+    }
+    assert!(is_cli_version("2.1.332"));
+}

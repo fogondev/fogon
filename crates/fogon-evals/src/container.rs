@@ -314,7 +314,7 @@ impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
     fn free_bytes(&self) -> u64 {
         // `df` because std has no portable call for it and `unsafe` is forbidden; unknown is zero,
         // which refuses the run instead of risking a full disk.
-        let tmp = std::env::temp_dir();
+        let tmp = self.inner.base_dir();
         Command::new("df")
             .arg("-Pk")
             .arg(&tmp)

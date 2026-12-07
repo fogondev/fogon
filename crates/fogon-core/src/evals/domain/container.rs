@@ -5,6 +5,51 @@ use crate::shared::domain::Secret;
 
 /// The repository name of the eval image: `fogon-eval:<tag>`.
 pub const EVAL_IMAGE: &str = "fogon-eval";
+/// The oldest Claude Code the eval image may carry: the version E3b-1 read from the built image.
+pub const MIN_EVAL_CLI_VERSION: &str = "2.1.332";
+
+/// A version of two to four numeric parts (`2.1.332`), as numbers; `None` for anything else.
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    let parts: Vec<u64> = version
+        .split('.')
+        .map(|part| {
+            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| part.parse().ok()).flatten()
+        })
+        .collect::<Option<_>>()?;
+    (2..=4).contains(&parts.len()).then_some(parts)
+}
+
+/// Whether `id` is an engine content id: `sha256:` and 64 lowercase hex digits.
+#[must_use]
+pub fn is_content_id(id: &str) -> bool {
+    id.strip_prefix("sha256:").is_some_and(|digits| {
+        digits.len() == 64 && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether `version` is a plain numeric version, as the image's label must be.
+#[must_use]
+pub fn is_cli_version(version: &str) -> bool {
+    version_parts(version).is_some()
+}
+
+/// Whether `version` is at least [`MIN_EVAL_CLI_VERSION`], compared as numbers (`2.1.40` is older
+/// than `2.1.332`); an unreadable version is not.
+#[must_use]
+pub fn cli_version_is_enough(version: &str) -> bool {
+    let (Some(have), Some(min)) = (version_parts(version), version_parts(MIN_EVAL_CLI_VERSION))
+    else {
+        return false;
+    };
+    let width = have.len().max(min.len());
+    let pad = |mut parts: Vec<u64>| {
+        parts.resize(width, 0);
+        parts
+    };
+    pad(have) >= pad(min)
+}
+
 /// Where the run root is mounted inside the container: the only bind mount.
 pub const EVAL_MOUNT: &str = "/eval";
 /// The environment variable that carries the token, by name, into the container.

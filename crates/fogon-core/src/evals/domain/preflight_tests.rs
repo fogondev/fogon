@@ -347,6 +347,32 @@ fn a_mount_is_checked_by_file_system_type_not_only_by_path() {
 }
 
 #[test]
+fn a_tmpfs_under_proc_or_dev_is_only_what_the_engine_mounts() {
+    // AC 84.4 (carried N-2, CISO N1): a host tmpfs directory shows root `/user/1000` or `/`.
+    let tmpfs_at = |point: &str, root: &str| MountFact {
+        root: root.to_owned(),
+        ..mount(point, false, "tmpfs")
+    };
+    for wrong in [
+        tmpfs_at("/proc/x", "/user/1000"),
+        tmpfs_at("/dev/x", "/user/1000"),
+        // Root `/` is a whole file system, but not one the engine mounts there.
+        tmpfs_at("/proc/x", "/"),
+        tmpfs_at("/dev/x", "/"),
+        tmpfs_at("/proc/kcore", "/user/1000"),
+    ] {
+        let mut fake = Fake::clean();
+        let point = wrong.point.clone();
+        fake.mounts.push(wrong);
+        assert_eq!(only(&fake), Finding::Mount(point));
+    }
+    let mut fake = Fake::clean();
+    fake.mounts.push(tmpfs_at("/proc/acpi", "/"));
+    fake.mounts.push(tmpfs_at("/proc/keys", "/null"));
+    assert_eq!(preflight(&fake), []);
+}
+
+#[test]
 fn it_reads_the_kernels_status_and_mount_table() {
     let status = "Name:\tfogon\nUid:\t501\t501\t501\t501\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\nNoNewPrivs:\t1\n";
     assert_eq!(

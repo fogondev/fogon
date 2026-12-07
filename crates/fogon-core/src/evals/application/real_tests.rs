@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::real::{
@@ -12,8 +12,8 @@ use super::real::{
     RealWorkspace, RunSide, StopTiming, run_real,
 };
 use super::{
-    CaseWorkspace, ClientSignal, ContainerEngine, EngineError, EngineStatus, Prepared, RecordSink,
-    RunOptions, Terminal,
+    CaseWorkspace, ClientSignal, ContainerEngine, EngineError, EngineStatus, ImageInfo, Prepared,
+    RecordSink, RunOptions, Terminal,
 };
 use crate::evals::domain::{
     Budget, Case, CommentEffect, ContainerSpec, EVAL_TOKEN_CAP, Effects, Expectation, Inputs,
@@ -83,6 +83,12 @@ impl ContainerEngine for Engine {
     }
     fn image_present(&self, _: &str) -> Result<bool, EngineError> {
         Ok(true)
+    }
+    fn image_info(&self, _: &str) -> Result<ImageInfo, EngineError> {
+        Err(EngineError("not used".into()))
+    }
+    fn running(&self, _: &str) -> Result<Vec<String>, EngineError> {
+        Ok(vec![])
     }
     fn images(&self, _: &str) -> Result<Vec<String>, EngineError> {
         Ok(vec![])
@@ -364,6 +370,7 @@ struct World {
     tty: Tty,
     out: Vec<u8>,
     timing: StopTiming,
+    interrupt: std::sync::Arc<AtomicBool>,
 }
 
 /// Intervals short enough that a test of the escalation takes milliseconds.
@@ -391,6 +398,7 @@ impl World {
                 asked: vec![],
             },
             out: vec![],
+            interrupt: std::sync::Arc::default(),
         }
     }
 
@@ -411,6 +419,7 @@ impl World {
             run_id: "r",
             price_micro_usd_per_mtok: 3_000_000,
             timing: self.timing,
+            interrupt: &self.interrupt,
         };
         let ports = RealPorts {
             baseline: &self.base,
@@ -893,6 +902,34 @@ fn a_stream_with_too_many_distinct_ids_kills_the_container_as_crashed() {
     let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert!(world.engine.was_killed("fogon-eval-r-1"));
+}
+
+#[test]
+fn an_interrupt_stops_the_running_container_and_starts_nothing_more() {
+    // AC 78 (core part): the caller's flag goes through the kill escalation.
+    let silent = Script {
+        lines: vec![],
+        code: 0,
+        silent: true,
+        fail: false,
+    };
+    let mut world = ciso_changed(Engine::with(vec![silent]));
+    world.timing = quick();
+    let flag = std::sync::Arc::clone(&world.interrupt);
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    setter.join().unwrap();
+    assert!(report.interrupted);
+    assert!(world.engine.was_killed("fogon-eval-r-1"));
+    assert_eq!(report.runs.len(), 1);
+    assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
+    assert_eq!(report.runs[0].finding.as_deref(), Some("interrupted"));
+    assert_eq!(report.not_run, ["c1 candidate: not run (interrupted)"]);
+    assert!(world.output().contains("(interrupted)"));
+    assert_eq!(world.engine.calls().iter().filter(|c| c.starts_with("run ")).count(), 1);
 }
 
 #[test]

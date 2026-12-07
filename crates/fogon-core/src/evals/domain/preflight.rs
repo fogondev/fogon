@@ -31,7 +31,21 @@ const FORBIDDEN_PREFIXES: [&str; 2] = ["MULTICA_", "ANTHROPIC_"];
 const TUNNEL_DEVICES: [&str; 4] = ["tunl0", "sit0", "ip6tnl0", "ip6gre0"];
 /// File-system types allowed at a mount point under `/dev`, `/proc` and `/sys` (R1).
 const DEV_TYPES: [&str; 4] = ["tmpfs", "devpts", "mqueue", "shm"];
-const PROC_TYPES: [&str; 2] = ["proc", "tmpfs"];
+const PROC_TYPES: [&str; 1] = ["proc"];
+/// Paths under `/proc` that the engine masks: files with a bind of the container's own
+/// `/dev/null` (a `tmpfs` with root `/null`), directories with an empty `tmpfs` (root `/`).
+const PROC_MASKED: [&str; 10] = [
+    "/proc/acpi",
+    "/proc/asound",
+    "/proc/interrupts",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/scsi",
+    "/proc/sched_debug",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+];
 const SYS_TYPES: [&str; 2] = ["sysfs", "cgroup2"];
 /// Paths under `/sys` that the engine itself masks with a tmpfs (seen in the built image's
 /// `mountinfo` under E12's flags on Colima; the second is masked by newer engines).
@@ -245,9 +259,16 @@ fn wrong_mount(mount: &MountFact) -> bool {
         kind != "tmpfs" || mount.root != "/"
     } else if under("/dev") {
         let own = matches!(point, "/dev" | "/dev/shm" | "/dev/pts" | "/dev/mqueue");
-        !DEV_TYPES.contains(&kind) || (own && mount.root != "/")
+        // A `tmpfs` exists only at `/dev` and `/dev/shm`, as a whole file system; a host
+        // directory that is itself a tmpfs shows another root (CISO S-2, N1).
+        let tmpfs_elsewhere = kind == "tmpfs" && !matches!(point, "/dev" | "/dev/shm");
+        !DEV_TYPES.contains(&kind) || (own && mount.root != "/") || tmpfs_elsewhere
     } else if under("/proc") {
-        !PROC_TYPES.contains(&kind)
+        // A `tmpfs` is only the engine's mask of a known path; `proc` mounts keep any root.
+        let masked = kind == "tmpfs"
+            && PROC_MASKED.contains(&point)
+            && matches!(mount.root.as_str(), "/" | "/null");
+        !masked && !PROC_TYPES.contains(&kind)
     } else if under("/sys") {
         // The engine masks these paths with an empty tmpfs, a whole file system (root `/`).
         let masked = kind == "tmpfs" && mount.root == "/" && SYS_MASKED.contains(&point);
