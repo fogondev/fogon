@@ -7,7 +7,7 @@
 use fogon_core::factory::application::{
     BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate,
 };
-use fogon_core::factory::domain::{MulticaCommands, Role, RolePermissions};
+use fogon_core::factory::domain::{GhCommands, GitScope, MulticaCommands, Role, RolePermissions};
 use serde::Deserialize;
 
 const CHIEF_OF_STAFF: &str = include_str!("../../../roles/chief-of-staff/ROLE.md");
@@ -46,6 +46,10 @@ struct PermissionsDto {
     stack_commands: bool,
     #[serde(default)]
     network: bool,
+    #[serde(default)]
+    git_scope: Option<String>,
+    #[serde(default)]
+    gh: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +126,26 @@ fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             "invalid permissions in roles/{id}/ROLE.md: multica: {error}"
         ))
     })?;
+    let git_scope = permissions
+        .git_scope
+        .as_deref()
+        .map(GitScope::parse)
+        .transpose()
+        .map_err(|value| {
+            invalid(&format!(
+                "invalid permissions in roles/{id}/ROLE.md: git_scope: {value} is not workdir"
+            ))
+        })?;
+    let gh = permissions
+        .gh
+        .as_deref()
+        .map(GhCommands::parse)
+        .transpose()
+        .map_err(|entry| {
+            invalid(&format!(
+                "invalid permissions in roles/{id}/ROLE.md: gh: {entry} is not two words"
+            ))
+        })?;
     Ok(RoleDoc {
         description: front.description,
         instructions: text.to_owned(),
@@ -133,6 +157,8 @@ fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             multica,
             stack_commands: permissions.stack_commands,
             network: permissions.network,
+            git_scope,
+            gh,
         },
     })
 }

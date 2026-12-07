@@ -23,6 +23,19 @@ pub(super) struct Policy {
     #[serde(default)]
     pub(super) multica: Vec<String>,
     pub(super) network: bool,
+    /// `workdir` confines `git` (FOGO-74). Absent: `git` is as it was.
+    #[serde(default)]
+    pub(super) git_scope: Option<GitScope>,
+    /// The two-word `gh` subcommands the role may run. Absent: `gh` is as it was.
+    #[serde(default)]
+    pub(super) gh: Option<Vec<String>>,
+}
+
+/// The only value of `git_scope`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum GitScope {
+    Workdir,
 }
 
 /// Reads the policy through a bounded reader.

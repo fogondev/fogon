@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use fogon_core::factory::application::{McpSettings, RolePolicy};
+use fogon_core::factory::domain::GitScope;
 
 /// Version of the manifest format.
 pub(super) const MANIFEST_FORMAT: u32 = 1;
@@ -30,6 +31,11 @@ struct PolicyFile<'a> {
     commands: &'a [String],
     multica: &'a [String],
     network: bool,
+    /// Written only for a role that has the key, so the other policies do not change (FOGO-74).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gh: Option<&'a [String]>,
 }
 
 /// `policy.json`: what the guard enforces for the role.
@@ -41,6 +47,8 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
         commands: &policy.commands,
         multica: &policy.multica,
         network: policy.network,
+        git_scope: policy.git_scope.map(GitScope::as_str),
+        gh: policy.gh.as_deref(),
     })
 }
 
@@ -201,5 +209,34 @@ pub(super) struct Manifest {
 impl Manifest {
     pub(super) fn to_json(&self) -> String {
         pretty(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(git_scope: Option<GitScope>, gh: Option<Vec<String>>) -> RolePolicy {
+        RolePolicy {
+            role: "qa".to_owned(),
+            write: Vec::new(),
+            deny_write: Vec::new(),
+            commands: Vec::new(),
+            multica: Vec::new(),
+            network: false,
+            git_scope,
+            gh,
+        }
+    }
+
+    /// FOGO-74, AC 34: both keys are written when the role has them and only then.
+    #[test]
+    fn policy_json_writes_git_scope_and_gh_only_for_a_role_that_has_them() {
+        let with = policy(Some(GitScope::Workdir), Some(vec!["pr view".to_owned()]));
+        let text = policy_json(&with);
+        assert!(text.contains("\"git_scope\": \"workdir\""), "{text}");
+        assert!(text.contains("\"pr view\""), "{text}");
+        let without = policy_json(&policy(None, None));
+        assert!(!without.contains("git_scope") && !without.contains("\"gh\""));
     }
 }
