@@ -522,3 +522,28 @@ Open, unchanged:
 - **T1 (contract hygiene).** `bearerAuth` still describes only the personal access token (D32, full account). The run endpoints use the run's task token (`mat_`), which has another scope and lifetime. Add a second scheme, or a note, for the task token, saying it is read per call from the run and never stored or logged. Also state there what the adapter already does in code: redirects are never followed (`redirect::Policy::none()` in `fogon-multica`), so the token never reaches another host.
 - **T2 (dev tool).** `createIssueWakeup` in the emulator appends without a cap. That is fine for a loopback test tool, but worth a limit if the emulator ever serves long demos.
 - **T3 (note).** `listAgentTasks` looks for the run among the agent's 20 newest. An agent with more than 20 newer runs would not find its own run. It fails closed (no pack, treated as tainted, no wakeup), so this costs function, not safety.
+
+### D71 amendment (PR #93) and one-step host rollout (PR #92)
+
+#### PR #93: reflection at `ready_for_human`, approved
+
+- Head `9f11816`. `security` run 47889737567: gitleaks pass, semgrep pass, trivy pass.
+- **Wakeups.** No wakeup is created at `ready_for_human`, `done` or `cancelled`, so a reflection run never re-schedules itself. The `Stop` hook asks for the reflection at `ready_for_human` and `done`, still at most once and fail-open. The instruction remains fixed text. The emulator now models Multica's close-time cleanup; the "created on a closed issue" case is marked as assumed, not observed.
+- **V1 (non-blocking).** Lessons are now written before the human's decision at The Pass, so the merge or a rejection by the human is never among the outcomes they cite. When the human rejects or sends back a PR, earlier lessons from that task may teach the opposite of what happened. Expected: let a later `done` without merge, or a return to `in_dev`, mark that task's lessons as contradicted, or keep them out of promotion until the issue closes merged.
+
+#### PR #92: one-step rollout, **rejected** (U1 blocking)
+
+- Head `83fbe4a`. `security` run 47887073295: gitleaks pass, semgrep pass, trivy pass. The other checks pass too.
+- **U1 (blocking): a passwordless root helper that reads user-controlled paths as root.**
+  - `/usr/local/sbin/fogon-rollout` runs as root for `andrewortiz` with NOPASSWD.
+  - **Binaries.** It checks that `$REPO/target/release/{fogon,fogon-mcp}` is not a symlink (final component only), then has root `install` it into `/usr/local/bin` with mode 755. Every directory on that path is owned by `andrewortiz`. A process running as `andrewortiz` can swap the file for a symlink between the check and the copy, or point `target`/`release` elsewhere, so root copies any root-only file to a world-readable path. That is an arbitrary root-file read: `/var/db/dslocal` password hashes, the System keychain.
+  - **`.env`.** It is opened by root (`< "$REPO/.env"`, same check-then-open race) and fed to `eval` in a shell running as `fogon`.
+    - Any process running as `andrewortiz` gets code execution as the agent user, with no password: the GitHub, Claude and Multica tokens and `memory.db`.
+    - A root-only file swapped in for `.env` echoes back through zsh's errors.
+  - **Who runs code as `andrewortiz`.** The `cargo build` of brigade-written branches (build scripts, proc macros) and Andrew's own assistant, so this is not only Andrew. Before NOPASSWD every one of these steps needed his password.
+- **Expected fix.**
+  1. Read every source **with the invoking user's rights, never root's**. Root writes only the destination: for example `sudo -u "$SUDO_USER" cat "$REPO/target/release/$bin" > "/usr/local/bin/.$bin.new"`, then `chmod`/`chown` and `mv -f`. Or have the user stage the files and let root take them only through a descriptor opened by the user.
+  2. Never `eval` the `.env`. Read it as `$SUDO_USER` and pass only an allow-list of keys (the orchestrator URL and token variables), parsed as `KEY=value`, into an `env` for `fogon permissions install`.
+  3. Optionally, record the SHA-256 of what was installed and refuse binaries not built from a commit on `develop` (`git -C "$REPO" merge-base --is-ancestor HEAD origin/develop`, run as the user). Then a branch under review cannot become the guard by a single command.
+  4. Evidence: a symlink swapped into `target/release/fogon` (or a loop racing it) installs nothing readable from a root-only file, and a `.env` with `$(id)` runs nothing.
+- **Rejection count.** It reaches 3 (D19). The role would move the issue to `blocked` and assign it to the Chief of Staff, but Andrew's standing instruction on this issue forbids changing status or assignee, so the escalation is his call.
