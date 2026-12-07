@@ -27,3 +27,5 @@ Branch `fogon/FOGO-89` at cbe48c2, PR #65.
 - CI run 47941711240 at 7435301: architecture, coverage, deny, gitleaks, lint, semgrep, trivy pass; `test` FAILED at step "Run make test" (exit code 2).
 - The failing test name is not readable from the devops sandbox (gh log cache is not writable; the raw API is denied). `coverage`, which runs the same suite, passed on the same commit, and no code changed since the green run on ba54b35, so this points to a flaky test.
 - The report commit below triggers a new CI run on the new head; the result is added in the verdict.
+- CI run 47942495405 / 47942495351 at cdf910a (same code, report commit only): all 8 checks pass, including `test`. The earlier `test` failure is unexplained and did not repeat on identical code; I could not read its log, so I treat it as an unidentified flake and record it as a non-blocking finding.
+- Result: approved.
