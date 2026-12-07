@@ -368,3 +368,39 @@ fn ac38_a_symlink_in_the_destination_and_a_missing_option_are_refused() {
         assert_ne!(verdict, Verdict::Allow, "{role}");
     }
 }
+
+/// Human review of PR #59: a `cd` earlier on the line, with any separator, moves the relative
+/// destination of the download and the repository of `git`.
+#[test]
+fn a_directory_change_earlier_on_the_line_is_not_ignored_with_any_separator() {
+    let s = scene();
+    let t = &s.t;
+    for sep in [" && ", "; ", " || ", " | ", "\n", "\n\n"] {
+        for role in ["ciso", "developer"] {
+            for dest in [
+                "-o .fogon/tmp/qa-import",
+                "--output-dir .fogon/tmp/qa-import",
+                "--output-dir=.fogon/tmp/qa-import",
+                "-o .fogon/reviews",
+            ] {
+                let command = format!("cd {t}{sep}multica attachment download abc {dest}");
+                let verdict =
+                    s.h.run_in(&s.h.workdir, role, "Bash", &json!({ "command": command }));
+                assert_ne!(verdict, Verdict::Allow, "{role}: {command:?}");
+            }
+        }
+        for git in ["git status", "git -C . status", "git fetch origin"] {
+            let command = format!("cd {t}{sep}{git}");
+            s.blocked("qa", &command, "outside the working directory");
+        }
+    }
+    // Without a `cd` the same download passes, and a `cd` after it does not matter.
+    for command in [
+        "multica attachment download abc -o .fogon/tmp/qa-import; cd /tmp",
+        "multica attachment download abc -o .fogon/tmp/qa-import",
+    ] {
+        let verdict =
+            s.h.run_in(&s.h.workdir, "ciso", "Bash", &json!({ "command": command }));
+        assert_eq!(verdict, Verdict::Allow, "{command}");
+    }
+}

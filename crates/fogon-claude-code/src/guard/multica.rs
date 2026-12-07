@@ -23,7 +23,7 @@ const DESTINATION: &str = "--output-dir";
 
 /// `attachment download` writes a file, so its destination must lie inside the role's write globs
 /// with no symlink on the way (FOGO-74, revision 6, F4).
-fn check_download(args: &[String], policy: &Policy, ctx: &Context) -> Check {
+fn check_download(args: &[String], policy: &Policy, ctx: &Context, moved: bool) -> Check {
     let mut destinations = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {
@@ -52,6 +52,12 @@ fn check_download(args: &[String], policy: &Policy, ctx: &Context) -> Check {
             !dir.is_empty() && !dir.starts_with('~') && !dir.contains(['$', '`', '*', '?', '['])
         });
         let dir = dir.ok_or_else(|| Blocked::new("multica attachment download destination"))?;
+        // After a `cd` the relative destination points somewhere the guard did not resolve.
+        if moved && !dir.starts_with('/') {
+            return Err(Blocked::new(
+                "multica attachment download: relative destination after a directory change",
+            ));
+        }
         check_write(&format!("{}/x", dir.trim_end_matches('/')), policy, ctx)?;
         let mut walked = ctx.cwd.clone();
         for part in Path::new(dir).components() {
@@ -68,7 +74,7 @@ fn check_download(args: &[String], policy: &Policy, ctx: &Context) -> Check {
 
 /// Blocks a `multica` call whose subcommand the role may not run. `args` are the words after
 /// `multica`, after quote removal.
-pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context) -> Check {
+pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context, moved: bool) -> Check {
     if args
         .iter()
         .any(|word| OVERRIDES.iter().any(|flag| is_flag(word, flag)))
@@ -111,7 +117,7 @@ pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context) -> 
         )));
     }
     if allowed && path.starts_with(&["attachment", "download"]) {
-        return check_download(args, policy, ctx);
+        return check_download(args, policy, ctx, moved);
     }
     if allowed {
         return Ok(());

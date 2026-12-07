@@ -422,18 +422,43 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
 fn check_command_arguments(
     name: &str,
     args: &[String],
-    policy: &Policy,
+    (policy, ctx, moved): (&Policy, &Context, bool),
     scope: Option<&mut Scope>,
-    ctx: &Context,
 ) -> Check {
     match (name, scope) {
-        ("multica", _) => check_multica(args, policy, ctx)?,
+        ("multica", _) => check_multica(args, policy, ctx, moved)?,
         ("git", Some(scope)) => scope.check_git(args)?,
         ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
         ("gh", _) => check_gh_list(args, policy)?,
         _ => {}
     }
     check_arguments(name, args)
+}
+
+/// Where the segments that are a `cd` or `pushd` are in the text.
+fn directory_change_ranges(
+    all_words: &[Option<Vec<String>>],
+    scan: &Scan,
+    rules: &Rules,
+) -> Vec<Range<usize>> {
+    all_words
+        .iter()
+        .zip(&scan.segments)
+        .filter(|(words, _)| {
+            words
+                .as_ref()
+                .is_some_and(|w| is_directory_change(w, rules))
+        })
+        .map(|(_, segment)| segment.range.clone())
+        .collect()
+}
+
+/// Whether a `cd` or `pushd` came earlier on the line: it moves where relative paths point,
+/// whatever the separator.
+fn moved_before(directory_changes: &[Range<usize>], segment: &Segment) -> bool {
+    directory_changes
+        .iter()
+        .any(|r| r.start < segment.range.start)
 }
 
 /// FOGO-74: with a `gh` list, only a command whose first two words match an entry passes.
@@ -502,23 +527,14 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         let (_, operator, target) = redirection(&found, 0, &text, rules);
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
-    let directory_changes: Vec<Range<usize>> = all_words
-        .iter()
-        .zip(&scan.segments)
-        .filter(|(words, _)| {
-            words
-                .as_ref()
-                .is_some_and(|words| is_directory_change(words, rules))
-        })
-        .map(|(_, segment)| segment.range.clone())
-        .collect();
+    let directory_changes = directory_change_ranges(&all_words, &scan, rules);
     let mut scope = policy.git_scope.map(|_| Scope::new(ctx));
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
         let (assignments, words) = split_assignments(&words, rules);
-        for word in assignments {
-            check_assignment(word, rules)?;
-        }
+        assignments
+            .iter()
+            .try_for_each(|w| check_assignment(w, rules))?;
         let Some(first) = words.first() else { continue };
         let name = basename(first);
         if let Some((_, reason)) = FORBIDDEN_COMMANDS.iter().find(|(c, _)| *c == name) {
@@ -536,7 +552,8 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
                 "command not allowed for this role: {name}"
             )));
         }
-        check_command_arguments(name, &words[1..], policy, scope.as_mut(), ctx)?;
+        let moved = moved_before(&directory_changes, segment);
+        check_command_arguments(name, &words[1..], (policy, ctx, moved), scope.as_mut())?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }
