@@ -312,7 +312,9 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
             "--agent",
             "arch",
             "--db",
-            db
+            db,
+            "--budget",
+            "12000"
         ])
     );
     // The database's directory exists and only its user can enter it.

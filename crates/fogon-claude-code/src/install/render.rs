@@ -202,6 +202,9 @@ struct Hook {
 /// A clone of a project repository takes seconds; a slow network gets a few minutes.
 const CLONE_TIMEOUT_SECONDS: u32 = 300;
 
+/// A pack reads the run's issue once and the local database: seconds at most.
+const PACK_TIMEOUT_SECONDS: u32 = 60;
+
 /// The command Claude Code runs before every turn of the role (D70), outside its sandbox: it
 /// clones each project repository the run directory lacks. `repos` are plain `https://` URLs.
 pub(super) fn prepare_run_command(guard: &str, repos: &[String]) -> String {
@@ -212,18 +215,47 @@ pub(super) fn prepare_run_command(guard: &str, repos: &[String]) -> String {
         })
 }
 
+/// The hooks of every turn: the clone of the project repositories (D70), then the context pack
+/// (D64). None when there is neither.
+fn turn_hooks(guard: &str, repos: &[String], pack: Option<String>) -> Vec<Matcher> {
+    let mut hooks = Vec::new();
+    if !repos.is_empty() {
+        hooks.push(Hook {
+            kind: "command",
+            command: prepare_run_command(guard, repos),
+            timeout: Some(CLONE_TIMEOUT_SECONDS),
+        });
+    }
+    if let Some(command) = pack {
+        hooks.push(Hook {
+            kind: "command",
+            command,
+            timeout: Some(PACK_TIMEOUT_SECONDS),
+        });
+    }
+    if hooks.is_empty() {
+        return Vec::new();
+    }
+    vec![Matcher {
+        matcher: None,
+        hooks,
+    }]
+}
+
 /// The command Claude Code runs before every tool call of the role.
 pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
     format!("{guard} guard --policy {dir}/roles/{role}/policy.json")
 }
 
-/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard and clone hooks, and
-/// the sandbox. Of `options` it reads the attribution, the orchestrator host and the repositories.
+/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard, the turn hooks
+/// (clone, and the context pack when the role has an agent) and the sandbox. Of `options` it
+/// reads the attribution, the orchestrator host and the repositories.
 pub(super) fn settings_json(
     policy: &RolePolicy,
     guard: &str,
     dir: &str,
     options: &InstallOptions,
+    pack: Option<String>,
 ) -> String {
     let repos = options.repos.as_slice();
     let mut deny: Vec<String> = ALWAYS_DENIED
@@ -253,18 +285,7 @@ pub(super) fn settings_json(
                     timeout: None,
                 }],
             }],
-            user_prompt_submit: if repos.is_empty() {
-                Vec::new()
-            } else {
-                vec![Matcher {
-                    matcher: None,
-                    hooks: vec![Hook {
-                        kind: "command",
-                        command: prepare_run_command(guard, repos),
-                        timeout: Some(CLONE_TIMEOUT_SECONDS),
-                    }],
-                }]
-            },
+            user_prompt_submit: turn_hooks(guard, repos, pack),
         },
         sandbox: sandbox(policy, options.orchestrator_host.as_deref()),
         env: GIT_ENV.into_iter().collect(),
@@ -272,29 +293,59 @@ pub(super) fn settings_json(
     })
 }
 
-/// `mcp.json` of a role: starts `fogon-mcp serve` with the role, agent and memory path the agent
-/// cannot choose (ADR 0010). Passed to the provider CLI with `--mcp-config`.
-pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> String {
+/// Tokens of a role's context pack (D64; ADR-001: from 4 k for the Chief of Staff and DevOps
+/// to 12 k for the Architect, who reads the most).
+pub(super) fn pack_budget(role: &str) -> u32 {
+    match role {
+        "chief-of-staff" | "devops" => 4_000,
+        "architect" => 12_000,
+        "developer" | "ciso" => 8_000,
+        _ => 6_000,
+    }
+}
+
+/// The flags of `fogon-mcp` for a role: the role, agent, memory path and budget the agent
+/// cannot choose (ADR 0010), and the roles whose agents read outside text (D67).
+fn memory_args(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> Vec<String> {
     let mut args = vec![
-        "serve".to_owned(),
         "--role".to_owned(),
         role.to_owned(),
         "--agent".to_owned(),
         agent.to_owned(),
         "--db".to_owned(),
         mcp.memory.display().to_string(),
+        "--budget".to_owned(),
+        pack_budget(role).to_string(),
     ];
     // D67 and CISO E1: the roles whose agents read outside text, from the installed policies.
     for role in outside {
         args.push("--outside-role".to_owned());
         args.push((*role).to_owned());
     }
+    args
+}
+
+/// `mcp.json` of a role: starts `fogon-mcp serve` with [`memory_args`]. Passed to the provider
+/// CLI with `--mcp-config`.
+pub(super) fn mcp_json(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> String {
+    let mut args = vec!["serve".to_owned()];
+    args.extend(memory_args(role, agent, mcp, outside));
     pretty(&serde_json::json!({
         "mcpServers": { "fogon-memory": {
             "command": mcp.server.display().to_string(),
             "args": args,
         } }
     }))
+}
+
+/// The command Claude Code runs before every turn of a role with an agent (D64), outside its
+/// sandbox: it prints the run's context pack. The paths were refused if they need quoting.
+pub(super) fn pack_command(role: &str, agent: &str, mcp: &McpSettings, outside: &[&str]) -> String {
+    format!(
+        "{} pack {}",
+        mcp.server.display(),
+        memory_args(role, agent, mcp, outside).join(" ")
+    )
 }
 
 /// The memory settings of an install, as recorded in the manifest.

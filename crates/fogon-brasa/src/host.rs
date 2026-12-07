@@ -41,6 +41,15 @@ impl FogonHost {
         self
     }
 
+    /// The task of the current run: its issue, read with the run's own credential.
+    ///
+    /// # Errors
+    /// When there is no run or its issue cannot be read.
+    pub async fn current_task(&self) -> Result<TaskId, String> {
+        let (issue, _) = self.runs.issue().await?;
+        TaskId::new(issue.key).map_err(|e| e.to_string())
+    }
+
     async fn is_tainted(&self) -> Result<bool, String> {
         // CISO E3: a run whose own role reads outside text may have read it itself.
         if self.outside.contains(self.identity.profile.as_str()) {

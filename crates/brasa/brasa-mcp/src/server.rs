@@ -27,9 +27,10 @@ use crate::memory::AgentMemory;
 const INSTRUCTIONS: &str = "Brasa is your team's memory. It learns from verified outcomes \
 (reviews, CI, merges), not from opinions.
 
-- At the start of a task call `context_pack` with the task: it gives your profile's long-term \
-rules, earlier lessons linked to the task and your working notes, within a budget. Items that \
-did not fit are listed as pointers; fetch them with `recall`.
+- At the start of a task you get a context pack: your profile's long-term rules, earlier \
+lessons linked to the task and your working notes, within a budget. If your host did not put \
+it in your context already, call `context_pack` with the task; call it with a query to rank \
+lessons for something specific. Items that did not fit are pointers; fetch them with `recall`.
 - While you work, `remember` short facts you will need again in this task (where things are, \
 what you tried). Notes die with the task unless a lesson keeps them.
 - When your part of the task is done, call `outcomes` to see what was verified, then `reflect` \

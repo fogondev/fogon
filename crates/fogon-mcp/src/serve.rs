@@ -50,6 +50,7 @@ pub(crate) struct Settings {
     pub(crate) identity: Identity,
     pub(crate) db: PathBuf,
     pub(crate) outside: BTreeSet<String>,
+    pub(crate) budget: usize,
 }
 
 /// Checks every flag; nothing is read from the environment here.
@@ -77,6 +78,7 @@ pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
         identity,
         db: args.db.clone(),
         outside,
+        budget: usize::try_from(args.budget).unwrap_or(usize::MAX),
     })
 }
 
@@ -94,6 +96,25 @@ fn connect() -> Connect {
     })
 }
 
+/// Brasa as Fogón composes it for one agent.
+pub(crate) type Memory = Brasa<SqliteStore, GateEvidence, SystemClock>;
+
+/// Brasa over the database, with gate verdicts as evidence, and the host of the agent's runs.
+pub(crate) async fn compose(settings: Settings) -> Result<(Memory, FogonHost), Failure> {
+    let store = SqliteStore::open(&settings.db)
+        .await
+        .map_err(|e| Failure::Runtime(format!("{}: {e}", settings.db.display())))?;
+    let runs = Runs::new(Arc::new(EnvRun), connect());
+    let memory = Brasa::new(
+        store,
+        GateEvidence::new(runs.clone()),
+        SystemClock,
+        Policy::default(),
+    );
+    let host = FogonHost::new(settings.identity, runs).reading_outside(settings.outside);
+    Ok((memory, host))
+}
+
 /// Validates the flags and serves MCP on stdin and stdout until the client closes them.
 pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
     let settings = validate(args)?;
@@ -104,23 +125,14 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
         .build()
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
-        let store = SqliteStore::open(&settings.db)
-            .await
-            .map_err(|e| Failure::Runtime(format!("{}: {e}", settings.db.display())))?;
-        let runs = Runs::new(Arc::new(EnvRun), connect());
-        let memory = Brasa::new(
-            store,
-            GateEvidence::new(runs.clone()),
-            SystemClock,
-            Policy::default(),
-        );
-        let host = FogonHost::new(settings.identity, runs).reading_outside(settings.outside);
+        let budget_tokens = settings.budget;
+        let (memory, host) = compose(settings).await?;
         let server = BrasaServer::new(
             Arc::new(memory),
             Arc::new(host),
             ServerSettings {
                 name: SERVER_NAME.to_owned(),
-                ..ServerSettings::default()
+                budget_tokens,
             },
         );
         let running = server
@@ -146,6 +158,7 @@ mod tests {
             db: std::env::temp_dir().join("memory.db"),
             space: "default".to_owned(),
             outside_roles: outside.iter().map(|r| (*r).to_owned()).collect(),
+            budget: 6_000,
         }
     }
 

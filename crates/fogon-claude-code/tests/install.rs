@@ -574,7 +574,9 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
             "--agent",
             "arch",
             "--db",
-            db.to_str().unwrap()
+            db.to_str().unwrap(),
+            "--budget",
+            "12000"
         ])
     );
     assert_eq!(
@@ -752,7 +754,7 @@ fn the_outside_roles_come_from_the_policies_with_network() {
         .map(|a| a.as_str().unwrap())
         .collect();
     assert_eq!(
-        args[7..],
+        args[9..],
         ["--outside-role", "devops", "--outside-role", "qa"]
     );
 }
@@ -811,4 +813,59 @@ fn a_repository_that_is_not_a_plain_https_url_is_refused() {
         assert!(refused.contains("repository"), "{url}: {refused}");
         assert!(!setup.dir.join("permissions.json").exists(), "{url}");
     }
+}
+
+/// D64, Brasa step 3: before every turn, outside the sandbox, `fogon-mcp pack` puts the run's
+/// context pack in the context of each role with an agent, within the role's budget (ADR-001:
+/// from 4 k for the Chief of Staff and DevOps to 12 k for the Architect).
+#[test]
+fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
+    let Some(s) = setup() else { return };
+    let options = InstallOptions {
+        repos: vec!["https://github.com/fogondev/fogon".to_owned()],
+        ..s.with_mcp()
+    };
+    install(&options).unwrap();
+    let server = s.guard.display();
+    let db = s.root.join("home/.fogon/brasa/memory.db");
+    let db = db.display();
+    for (role, agent, budget) in [("architect", "arch", 12_000), ("developer", "dev", 8_000)] {
+        let settings = json(&s.file(&format!("roles/{role}/claude/settings.json")));
+        let hooks = &settings["hooks"]["UserPromptSubmit"][0]["hooks"];
+        assert!(
+            hooks[0]["command"]
+                .as_str()
+                .unwrap()
+                .contains(" prepare-run "),
+            "{role}"
+        );
+        assert_eq!(
+            hooks[1]["command"],
+            format!("{server} pack --role {role} --agent {agent} --db {db} --budget {budget}"),
+            "{role}"
+        );
+        assert_eq!(hooks[1]["timeout"], 60, "{role}");
+        // The server the role calls ranks with the same budget.
+        let args =
+            json(&s.file(&format!("roles/{role}/mcp.json")))["mcpServers"]["fogon-memory"]["args"]
+                .clone();
+        assert_eq!(args[8], budget.to_string(), "{role}");
+    }
+    // A role with no agent has no memory to push.
+    let ciso = json(&s.file("roles/ciso/claude/settings.json"));
+    assert_eq!(
+        ciso["hooks"]["UserPromptSubmit"][0]["hooks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(s.check().is_empty(), "{:?}", s.check());
+
+    // Without repositories the pack still arrives.
+    install(&s.with_mcp()).unwrap();
+    let hooks = &json(&s.file("roles/developer/claude/settings.json"))["hooks"]["UserPromptSubmit"]
+        [0]["hooks"];
+    assert_eq!(hooks.as_array().unwrap().len(), 1);
+    assert!(hooks[0]["command"].as_str().unwrap().contains(" pack "));
 }

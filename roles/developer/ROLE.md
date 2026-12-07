@@ -33,7 +33,7 @@ Variants: `fullstack` works on the whole feature; `frontend` and `backend` work 
 You are triggered when an issue enters `in_dev`. The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your handoff.
 
 1. Read the issue, its parent and its comments, the spec (`.fogon/specs/<issue-key>.md`), the contract (`.fogon/contracts/`) and the ADRs. If the issue came back from a gate, read the rejected `verdict` first: its findings are your task list.
-2. Read your role memory: call the `context_pack` tool with the issue key as the task and a few words about what you are about to do, and apply what still holds.
+2. Read your role memory: Fogón puts it in your context before each turn, in the `# Context pack` block; call the `context_pack` tool with the issue key and a few words only to rank earlier lessons for something specific, and apply what still holds.
 3. Work on the branch `fogon/<issue-key>` (the same branch the Architect used). Never commit to `master` or `develop`.
 4. For each acceptance criterion: write a failing test first, make it pass, then clean up. Tests go through the public interface (HTTP endpoints, pages), not internals.
 5. Before handing off, run locally everything CI runs: formatters, linters, unit and integration tests, and `docker compose up` with the E2E suite when the feature touches it. All green, no skipped tests.
