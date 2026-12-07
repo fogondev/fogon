@@ -117,3 +117,60 @@ anything high or critical.
 - The confirmation run in the PR body: the command, the prompt (`Spend up to 4000000 tokens (~$160.00 ...; cap
   5000000) on 2 runs? [y/N]`), and the 5,000,000 cap that no flag raises.
 - The opt-in Docker tests (`FOGON_TEST_DOCKER=1`) on Colima, as for FOGO-82.
+
+---
+
+# Second pass (head `720118e`, fix in `d7fd39d`)
+
+**Result: approved.** Zero blocking findings. Rejection count for this gate stays at 1.
+
+## Scanners (CI, `security` workflow run 47930810383, head `720118e`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 147018398803 | pass |
+| semgrep (`p/default`) | 147018398617 | pass |
+| trivy | 147018398186 | pass |
+
+No high or critical result. On code head `d7fd39d`, all 8 checks passed (runs 47930193343 and 47930193298).
+
+On `720118e`, `test` (run 47930810636, job 147018400513) **failed**. `720118e` differs from `d7fd39d` only in
+`.fogon/reviews/FOGO-84-integration.md`, so the same code passed `test` one commit earlier: this is a flaky test,
+not a change. I could not read the job log: `gh run view --log-failed` cannot write its cache in my sandbox, and the
+guard blocks the raw API. If the flaky test is one of this PR's pty or signal tests (AC 78), the Developer should find
+the race before merge; a flaky kill test can hide a real race in the stop path. This is an open item for the merge
+gate, not a security finding.
+
+## Findings of the first pass
+
+| Finding | How `d7fd39d` handles it | Status |
+| --- | --- | --- |
+| B-1 | `preflight` skips the variable finding only when the name is `STAND_IN_VARIABLE` (`MULTICA_CLI_PATH`) **and** `env_value(name)` is exactly `STAND_IN_PATH` (`/opt/fogon/stand-ins/multica`). The value is compared and never reported. Both constants live in `fogon-core`, and `ContainerWorkspace::container_spec` uses them, so the two lists share one source. Tests: the stand-in value passes; `""`, `/usr/bin/multica` and `/opt/fogon/stand-ins/multica/x` are findings; `MULTICA_TOKEN`, `MULTICA_SERVER_URL` and `MULTICA_CLI_PATH2` with the stand-in value are findings. `the_environment_of_a_run_passes_the_preflights_variable_rules` runs `preflight` over the `env` of the real `container_spec` plus the token name and expects no variable finding. | Resolved |
+| N-A | No change, as allowed. | Accepted |
+| N-B | README now says only `--max-turns` bounds an orphaned container. | Resolved |
+| N-C | Not done (optional). | Accepted |
+
+Nothing else in the code changed. The diff since `e2697fe` touches only `preflight.rs`, its tests, `domain/mod.rs`
+(exports), `eval_setup.rs` (`env_value` of the container host), `fogon-evals` `container.rs` and its tests, the README
+and the integration report.
+
+## QA's files
+
+One report, `FOGO-84-qa.md` (3202 bytes), and one evidence file, `pass-12-eval-run.evidence.md` (12430 bytes). Both are
+UTF-8 text, and their names match the required patterns. The report is imported over the first-pass report; the
+evidence goes to `.fogon/reviews/FOGO-84-qa/pass-12-eval-run.evidence.md`, next to pass 11.
+
+## For the human (`ready_for_human`), not run by any agent
+
+- The confirmation run in the PR body: `fogon eval setup`, then the `eval run` command with `--case
+  ciso-rejects-missing-auth`. The expected prompt is `Spend up to 4000000 tokens (~$160.00 at API prices; cap 5000000)
+  on 2 runs? [y/N]`. The cap is 5,000,000 tokens and no flag raises it. B-1 shows that only this run proves the
+  container turn end to end; if a container is refused, the issue goes back to `in_dev`.
+- The opt-in Docker tests (`FOGON_TEST_DOCKER=1`) on Colima.
+- Before merging: rerun the failed `test` job on `720118e`, and if it fails again, name the test.
+
+## Reflection
+
+What I caught: B-1, a conflict between two lists that each part built correctly on its own (the preflight's prefix in
+E3b-1, the run environment in E3b-2). No fake-based test could see it. Next time, at the part that first joins a
+security check with the real input it checks, ask for a test that feeds the real producer's output into the check.
