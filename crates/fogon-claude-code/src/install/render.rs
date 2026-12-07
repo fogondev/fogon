@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use fogon_core::factory::application::{McpSettings, RolePolicy};
+use fogon_core::factory::application::{InstallOptions, McpSettings, RolePolicy};
 use fogon_core::factory::domain::GitScope;
 
 /// Version of the manifest format.
@@ -178,11 +178,14 @@ struct Permissions {
 struct Hooks {
     #[serde(rename = "PreToolUse")]
     pre_tool_use: Vec<Matcher>,
+    #[serde(rename = "UserPromptSubmit", skip_serializing_if = "Vec::is_empty")]
+    user_prompt_submit: Vec<Matcher>,
 }
 
 #[derive(Serialize)]
 struct Matcher {
-    matcher: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matcher: Option<&'static str>,
     hooks: Vec<Hook>,
 }
 
@@ -191,6 +194,22 @@ struct Hook {
     #[serde(rename = "type")]
     kind: &'static str,
     command: String,
+    /// Seconds; Claude Code's default when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout: Option<u32>,
+}
+
+/// A clone of a project repository takes seconds; a slow network gets a few minutes.
+const CLONE_TIMEOUT_SECONDS: u32 = 300;
+
+/// The command Claude Code runs before every turn of the role (D70), outside its sandbox: it
+/// clones each project repository the run directory lacks. `repos` are plain `https://` URLs.
+pub(super) fn prepare_run_command(guard: &str, repos: &[String]) -> String {
+    repos
+        .iter()
+        .fold(format!("{guard} prepare-run"), |command, url| {
+            command + " --repo '" + url + "'"
+        })
 }
 
 /// The command Claude Code runs before every tool call of the role.
@@ -198,14 +217,15 @@ pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
     format!("{guard} guard --policy {dir}/roles/{role}/policy.json")
 }
 
-/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard hook and the sandbox.
+/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard and clone hooks, and
+/// the sandbox. Of `options` it reads the attribution, the orchestrator host and the repositories.
 pub(super) fn settings_json(
     policy: &RolePolicy,
     guard: &str,
     dir: &str,
-    attribution: bool,
-    orchestrator_host: Option<&str>,
+    options: &InstallOptions,
 ) -> String {
+    let repos = options.repos.as_slice();
     let mut deny: Vec<String> = ALWAYS_DENIED
         .iter()
         .map(|rule| (*rule).to_owned())
@@ -226,16 +246,29 @@ pub(super) fn settings_json(
         permissions: Permissions { deny },
         hooks: Hooks {
             pre_tool_use: vec![Matcher {
-                matcher: "*",
+                matcher: Some("*"),
                 hooks: vec![Hook {
                     kind: "command",
                     command: hook_command(guard, dir, &policy.role),
+                    timeout: None,
                 }],
             }],
+            user_prompt_submit: if repos.is_empty() {
+                Vec::new()
+            } else {
+                vec![Matcher {
+                    matcher: None,
+                    hooks: vec![Hook {
+                        kind: "command",
+                        command: prepare_run_command(guard, repos),
+                        timeout: Some(CLONE_TIMEOUT_SECONDS),
+                    }],
+                }]
+            },
         },
-        sandbox: sandbox(policy, orchestrator_host),
+        sandbox: sandbox(policy, options.orchestrator_host.as_deref()),
         env: GIT_ENV.into_iter().collect(),
-        attribution: attribution.then_some(FOGON_ATTRIBUTION),
+        attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
     })
 }
 
@@ -293,6 +326,9 @@ pub(super) struct Manifest {
     /// Absent in manifests written before the sandbox let `multica` reach its server (D68).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) orchestrator_host: Option<String>,
+    /// Absent in manifests written before the clone hook (D70): those installs had none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) repos: Vec<String>,
 }
 
 impl Manifest {

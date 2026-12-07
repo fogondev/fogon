@@ -10,7 +10,7 @@ permissions:
   read: ["**"]
   write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".fogon/tmp/**"]
   commands: [multica, git, gh]
-  multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
+  multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign, issue create, issue update]
   stack_commands: true                # only to resolve dependency trees in a scratch copy (see D39 below)

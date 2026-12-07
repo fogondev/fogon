@@ -64,6 +64,7 @@ impl Setup {
             attribution: true,
             mcp: None,
             orchestrator_host: None,
+            repos: Vec::new(),
         }
     }
 
@@ -754,4 +755,60 @@ fn the_outside_roles_come_from_the_policies_with_network() {
         args[7..],
         ["--outside-role", "devops", "--outside-role", "qa"]
     );
+}
+
+/// D70: before every turn, outside the sandbox, `fogon prepare-run` clones the project
+/// repositories the run directory lacks; without repositories there is no such hook.
+#[test]
+fn every_role_clones_the_project_repositories_before_each_turn() {
+    let Some(setup) = setup() else { return };
+    let repos = vec![
+        "https://github.com/fogondev/fogon".to_owned(),
+        "https://github.com/fogondev/fogon.dev".to_owned(),
+    ];
+    let options = InstallOptions {
+        repos: repos.clone(),
+        ..setup.options()
+    };
+    install(&options).unwrap();
+    let guard = setup.guard.display();
+    for role in ROLES {
+        let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
+        let hook = &settings["hooks"]["UserPromptSubmit"][0]["hooks"][0];
+        assert_eq!(hook["type"], "command", "{role}");
+        assert_eq!(
+            hook["command"],
+            format!(
+                "{guard} prepare-run --repo 'https://github.com/fogondev/fogon' \
+                 --repo 'https://github.com/fogondev/fogon.dev'"
+            ),
+            "{role}"
+        );
+        assert_eq!(hook["timeout"], 300, "{role}");
+    }
+    assert!(setup.check().is_empty(), "{:?}", setup.check());
+
+    install(&setup.options()).unwrap();
+    let settings = json(&setup.file("roles/qa/claude/settings.json"));
+    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+}
+
+/// A repository that is not a plain `https://` URL never reaches the hook's command line.
+#[test]
+fn a_repository_that_is_not_a_plain_https_url_is_refused() {
+    let Some(setup) = setup() else { return };
+    for url in [
+        "http://github.com/o/r",
+        "https://github.com/o/r';touch x'",
+        "https://github.com/o/$(id)",
+        "https://github.com/o/r r",
+    ] {
+        let options = InstallOptions {
+            repos: vec![url.to_owned()],
+            ..setup.options()
+        };
+        let refused = install(&options).unwrap_err();
+        assert!(refused.contains("repository"), "{url}: {refused}");
+        assert!(!setup.dir.join("permissions.json").exists(), "{url}");
+    }
 }

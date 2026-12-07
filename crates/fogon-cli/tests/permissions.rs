@@ -511,3 +511,29 @@ fn the_sandbox_allows_the_factory_orchestrator_host() {
     let check = with_factory(&home, &agents, &["check"]);
     assert_eq!(check.code, Some(0), "{}", check.stderr);
 }
+
+/// D70: every role's settings clone each project's home repository before a turn; other repos
+/// of a project are not cloned.
+#[test]
+fn the_clone_hook_carries_the_home_repository_of_each_project() {
+    let extra = concat!(
+        "providers: [claude-code]\n",
+        "runtimes:\n  - name: local\n    type: host\n    machine: m1\n",
+        "agents:\n  - name: dev\n    role: developer\n    provider: claude-code\n    runtime: local\n",
+        "projects:\n  - name: kitchen\n    repos:\n",
+        "      - url: https://github.com/example/kitchen\n        home: true\n",
+        "      - url: https://github.com/example/docs\n",
+        "    team:\n      - dev\n",
+    );
+    let Some(text) = settings_with_factory(extra) else {
+        return;
+    };
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        command.ends_with(" prepare-run --repo 'https://github.com/example/kitchen'"),
+        "{command}"
+    );
+}

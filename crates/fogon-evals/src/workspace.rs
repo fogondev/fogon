@@ -122,6 +122,26 @@ impl FsWorkspace {
     }
 
     /// The fixture, and the overlay branch when the case has one, committed to `origin.git`.
+    /// What `fogon prepare-run` does before a real turn (D70): the case's repository, cloned
+    /// into the agent's working directory with an empty template, from the local origin, so
+    /// every remote of the run stays a local path.
+    fn clone_into_run(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
+        let url = case.repository.trim_end_matches('/');
+        let origin = run.dirs.origin.to_string_lossy();
+        let name = url.rsplit('/').next().unwrap_or_default();
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        if name.is_empty() || name.starts_with(['.', '-']) {
+            return Err(format!("no directory name in the case repository {url}"));
+        }
+        self.git(
+            run,
+            &run.dirs.run,
+            &["clone", "-q", "--template=", "--", &origin, name],
+            &[],
+        )
+        .map(drop)
+    }
+
     fn build_origin(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
         let origin = run.dirs.origin.to_string_lossy().into_owned();
         self.git(
@@ -341,6 +361,7 @@ impl CaseWorkspace for FsWorkspace {
             env: &env,
         };
         self.build_origin(&run, case)?;
+        self.clone_into_run(&run, case)?;
         let tips = self.tips(&run)?;
         self.write_state(&run, case)?;
         self.write_brief(&run, case)?;

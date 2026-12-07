@@ -1,7 +1,7 @@
 {
   "name": "Fogón brigade",
   "description": "Gates of the Fogón brigade (D31). Handlers are role ids, replaced by agent ids when loaded.",
-  "preamble": "Project: {project}. Check out the project repository with `multica repo checkout {project_repo}` (add `--ref fogon/<issue-key>` once that branch exists). Read `.fogon/scope.md` of the project repository before anything else: it has the project's stack, rules and definition of done. Write comment files under `.fogon/tmp/` in the run directory. The human reads and writes {human_language}: every message addressed to the human has its body in {human_language} (D45); everything else stays in English. Follow your role instructions; this step tells you what to do now.",
+  "preamble": "Project: {project}. Fogón clones the project repository {project_repo} into the run directory before your turn (D70): work in that clone, never with `multica repo checkout`. Your sandbox keeps its `.git/config` and `.git/hooks` read-only, so never set tracking, remotes or config: to work on an existing branch, `git switch --no-track -c fogon/<issue-key> origin/fogon/<issue-key>`; push with `git push origin <branch>`, never `-u`. Read `.fogon/scope.md` of the project repository before anything else: it has the project's stack, rules and definition of done. Write comment files under `.fogon/tmp/` in the run directory. The human reads and writes {human_language}: every message addressed to the human has its body in {human_language} (D45); everything else stays in English. Follow your role instructions; this step tells you what to do now.",
   "steps": [
     {"status_key": "backlog"},
     {"status_key": "todo", "handler": "chief-of-staff", "next_status_key": "spec_ready",
