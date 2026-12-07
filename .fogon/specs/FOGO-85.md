@@ -834,6 +834,10 @@ is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are inde
 sub-issue is created in `backlog`; the Chief of Staff promotes them after the design review. Every write (W1 to W6,
 CH2, AP2, G1) has its own CISO design check before code.
 
+Sub-issues (all children of FOGO-85, in `backlog`): C1 FOGO-88, C2 FOGO-89, C3 FOGO-90, C4 FOGO-91, C5 FOGO-92,
+C6 FOGO-93, C7 FOGO-94, C8 FOGO-95, CH1 FOGO-96, CH2 FOGO-97, AP1 FOGO-98, AP2 FOGO-99, G1 FOGO-100, G2 FOGO-101,
+W1 FOGO-102, W2 FOGO-103, W3 FOGO-104, W4 FOGO-105, W5 FOGO-106, W6 FOGO-107; D0 is FOGO-87.
+
 The shared rules for writes (expected state, `Idempotency-Key`, per-target lock) are built by the first write part
 that lands and reused by the rest (about 100 lines, counted in W2's estimate). The shared `factory.yaml` write
 (parse, change, render, re-parse, backup, atomic replace; about 80 lines) is built by W5 and reused by W6 and AP2.
