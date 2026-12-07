@@ -1,33 +1,29 @@
-# FOGO-83 QA report
+# FOGO-83 QA report (second pass)
 
-- Head: 2700572 (pull request #56) · Base: develop 99f5742
+- Head: bbea5f6 (pull request #56; differs from 61b6c99 only in the integration report) · Base: develop 99f5742
 - Environment: macOS Darwin 25.2.0, agents' user
-- Budget: 0 exploratory scenarios (see below)
+- Budget: 0 exploratory scenarios (library with no entry point)
 
 ## Acceptance criteria
 
 | AC | Result | Evidence |
 | --- | --- | --- |
-| 38 | PASS (CI) | `test`, `coverage` run 47892684337; test `the_turn_arguments_are_the_spec_ones_and_match_the_emulator_script`, `the_rendered_install_carries_the_roles_guard_policy`, config dir test |
-| 39 | PASS (CI) | `test` run 47892684337; `each_watched_file_of_origin_marks_the_run_tampered`, `a_hook_symlink_is_tampering` |
-| 41 | PASS (CI) | tests use the fake engine and emulator; Docker only behind `FOGON_TEST_DOCKER=1`; `test` run 47892684337 |
-| 76 | PASS (CI) | `a_changed_or_deleted_install_marks_the_run_tampered`, `an_untouched_run_is_collected` (session file case at tests/container.rs:226) |
-| 77 | PASS (CI) | `the_installed_policy_denies_claude_in_bash`; README documents what the cap does not see |
+| 38 | PASS (CI) | `test`/`coverage` green at 61b6c99 per the integration verdict; provider.rs tests on argv, config dir, installed policy |
+| 39 | PASS (CI) | tests/container.rs tamper tests (config, hook, info/attributes, grafts, alternates, hook symlink) |
+| 41 | PASS (CI) | fake engine and emulator only; Docker behind `FOGON_TEST_DOCKER=1` |
+| 76 | PASS (CI) | changed/deleted install marks tampered; session file does not |
+| 77 | PASS (CI) | `the_installed_policy_denies_claude_in_bash`; README states what the cap does not see |
 
-I read each test against its criterion. I did not run them locally: QA may not run cargo.
+Not run locally (QA may not run cargo). The 8 checks on the new head were still pending when I read them; they were green at 61b6c99 and the only later change is a docs file.
 
-## Before and after
-No scenario applies. The PR adds a library with no entry point (`fogon eval run` is E3b-3), so no command's behavior changed and `fogon qa run` has nothing to drive.
-PR changes to `qa/scenarios/**` and `qa/seeds/**`: none.
+## Security fixes since the first pass
+B-1: test `collect_never_loads_a_git_config_the_agent_wrote_in_the_run_root` exists (tests/container.rs:108). B-2: reuse filter requires `image.is_some()` (real.rs:351). Read, not executed.
 
-## Reproduced bugs
-None named.
-
-## Exploratory
-Not tried: nothing user-reachable exists yet. Re-test through the CLI in E3b-3.
+## Before and after / Reproduced bugs / Exploratory
+None applicable: no entry point until E3b-3. No changes to `qa/**`.
 
 ## Repository hygiene
-Files added: the integration report, provider.rs, container.rs, their tests, `claude-turn.json`. No generated or binary artifacts.
+Added files: provider.rs, container.rs, their tests, `claude-turn.json`, and review reports under `.fogon/reviews/`. No generated or binary artifacts.
 
 ## Findings
 None.

@@ -113,3 +113,44 @@ point. Imported as `.fogon/reviews/FOGO-83-qa.md`.
 ## For the human (`ready_for_human`), not run by any agent
 
 - Unchanged from FOGO-82: the opt-in Docker tests (`FOGON_TEST_DOCKER=1`) are run by the human on Colima.
+
+---
+
+# Second pass (head `bbea5f6`, fixes in `61b6c99`)
+
+**Result: approved.** Zero blocking findings. Rejection count for this gate stays at 1.
+
+## Scanners (CI, `security` workflow run 47896190753, head `bbea5f6`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 146899283581 | pass |
+| semgrep (`p/default`) | 146899284047 | pass |
+| trivy | 146899284084 | pass |
+
+Other required checks (run 47896190661): architecture, coverage, deny, lint and test all pass. No high or critical
+result.
+
+## Findings of the first pass
+
+| Finding | How `61b6c99` handles it | Status |
+| --- | --- | --- |
+| B-1 | `ContainerWorkspace::collect` calls `collect_with` with `isolated_env()`: `env_clear` then `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_TERMINAL_PROMPT=0`, `HOME`/`TMPDIR` set to the host temp dir, and `PATH` limited to `/usr/bin:/bin` plus the configured git's directory. `tips` now passes the `-c` safe flags too. The test plants `trace2.normalTarget` in `gitconfig` and `home/.gitconfig`; its control run on the replay workspace shows the plant does write the trace file there, and the container workspace writes none. That control confirms the original finding. `origin.git/config` (where `include.path` could also sit) stays under the tamper snapshot, and repository-scope config cannot set `trace2.*`. | Resolved |
+| B-2 | `real.rs:351` filters on `r.inputs.image.is_some()`; core test with `image: None` on both sides. | Resolved |
+| N-1 | `read_state`: `symlink_metadata` must be a regular file of at most 16 MiB, and the read is bounded with `take`. The container has exited before `collect`, so the gap between the check and the open is not reachable by the agent. Test with a symlink and a 17 MiB file. | Resolved |
+| N-2 | Not in this PR; belongs to FOGO-84. | Carried: the Chief of Staff adds it to FOGO-84's description; I check it at FOGO-84's `security_review`. |
+| N-3 | `ContainerImage::new` accepts only `sha256:` and 64 lowercase hex digits; fields are private. | Resolved |
+
+The replay workspace (`FsWorkspace::collect`) keeps the run-root environment, which is correct there: its agents are
+scripted, code-trust repository content (Parts A–D).
+
+## QA's files
+
+One attachment on QA's second verdict: `FOGO-83-qa.md` (1591 bytes, UTF-8 text, name as required), no `.evidence.md`.
+Imported over the first-pass report as `.fogon/reviews/FOGO-83-qa.md`.
+
+## For the human (`ready_for_human`)
+
+- No entry point exists yet; nothing here can spend. The human's confirmation run of the real stream shapes and
+  `--max-turns` is in E3b-3 (FOGO-84), as the spec says.
+- Make sure FOGO-84's description lists N-2 (S-2 of FOGO-82).
