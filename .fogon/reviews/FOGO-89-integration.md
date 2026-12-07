@@ -20,3 +20,10 @@ Branch `fogon/FOGO-89` at cbe48c2, PR #65.
 - No compose environment in this project; CI is the integration run.
 - Open item, not a CI failure: the merge took `develop`'s `multica.yaml` 1.3.0 and emulator 1.2.0 unchanged, so the `title` / `created_at` contract change is not on the branch (the code already follows it). The Architect must re-apply it as multica 1.4.0 and emulator 1.3.0 (original text in 84a95dd) before merge.
 - Result: approved.
+
+## Re-run at 7435301 (contract re-applied, text only)
+
+- Commits since the last approval: 396232f (contracts multica 1.4.0, emulator 1.3.0) and review docs only; no code change.
+- CI run 47941711240 at 7435301: architecture, coverage, deny, gitleaks, lint, semgrep, trivy pass; `test` FAILED at step "Run make test" (exit code 2).
+- The failing test name is not readable from the devops sandbox (gh log cache is not writable; the raw API is denied). `coverage`, which runs the same suite, passed on the same commit, and no code changed since the green run on ba54b35, so this points to a flaky test.
+- The report commit below triggers a new CI run on the new head; the result is added in the verdict.
