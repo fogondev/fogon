@@ -2,6 +2,28 @@
 
 Part C2 of FOGO-85: collector, service board and issue titles. PR #65 (`fogon/FOGO-89` → `develop`).
 
+## Pass 2: head `0816258`: **approved**
+
+Re-review of the delta since pass 1 (`bf19d0e..0816258`): commit `93048f3` (fix and hardening) and `0816258`
+(integration report only).
+
+- **S1: partly addressed, accepted.** `local_day` now runs `/bin/date`, not one found through `PATH`. It still starts
+  one process per `GET /v1/service`; same user, authenticated endpoint, so it stays a non-blocking note (cache the
+  offset per collector cycle when convenient).
+- **S2: fixed.** `IssueTitle::new` maps U+2028 and U+2029 to a space, with a test (`board_tests.rs`).
+- **S3: fixed.** `ServiceError::State` carries no detail; the `500` body is the fixed `the state could not be read`.
+  The detail is now not logged either; a log line would help debugging, not security.
+- **S4: open**, contract wording only; the Developer cannot edit contracts. For the Architect at the next change
+  of `multica.yaml`.
+- `fogon-markdown-memory/src/memory.rs`: two timing bounds in tests loosened (500 ms → 30 s, 100 ms → 5 s) to fix
+  the integration flake. Tests only; the functional assertions are unchanged. No security impact.
+
+Scanners (CI, `security` workflow run 47741010307, head `0816258`, conclusion success): gitleaks 146371955508 no leaks
+found; semgrep 146371955502 339 rules on 568 files, 0 findings; trivy 146371955234 clean (HIGH, CRITICAL). The other
+required checks (architecture, coverage, deny, lint, test) pass in run 47741010471.
+
+Approved: zero blocking findings.
+
 ## Pass 1: head `30cb086`: **approved**
 
 Production code reviewed by hand at `cbe48c2` (the later commit `30cb086` only adds the integration report):
