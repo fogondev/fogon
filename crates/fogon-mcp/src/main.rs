@@ -1,10 +1,10 @@
 //! Fogón memory MCP server for the agents.
 //!
-//! Driving adapter of the memory context (D9), built on `rmcp`. `fogon-mcp serve` speaks MCP
-//! over stdio for one role and one agent; it never opens a network listener.
+//! Composes Brasa (ADR-001) for Fogón: Brasa's tools over stdio for one role and one agent, its
+//! SQLite database, and the run's Multica issue as the source of taint and evidence (D66). It
+//! never opens a network listener.
 
 mod serve;
-mod server;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -29,18 +29,22 @@ enum Command {
 /// Identity and locations of one server; they come from the command line, never from tool input.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ServeArgs {
-    /// Role whose memory this server reads (for example `architect`).
+    /// Role whose memory this server serves (for example `architect`): Brasa's profile.
     #[arg(long)]
     pub(crate) role: String,
     /// Name of the agent that started this server.
     #[arg(long)]
     pub(crate) agent: String,
-    /// The memory repo working copy.
+    /// Brasa's database; created (mode 0600) when missing. Its directory must exist.
     #[arg(long)]
-    pub(crate) memory: PathBuf,
-    /// The agent's task checkout; its `.fogon/` is the project memory. Defaults to the current directory.
-    #[arg(long)]
-    pub(crate) project_dir: Option<PathBuf>,
+    pub(crate) db: PathBuf,
+    /// The memory world the brigade shares.
+    #[arg(long, default_value = "default")]
+    pub(crate) space: String,
+    /// A role whose agents can read text from outside the workspace (D67); repeat for each.
+    /// `fogon permissions install` derives them from the installed role packs.
+    #[arg(long = "outside-role")]
+    pub(crate) outside_roles: Vec<String>,
 }
 
 fn main() -> ExitCode {

@@ -986,16 +986,17 @@ dependencies = [
 name = "fogon-mcp"
 version = "0.1.0"
 dependencies = [
+ "brasa-core",
+ "brasa-mcp",
+ "brasa-sqlite",
  "clap",
+ "fogon-brasa",
  "fogon-core",
- "fogon-markdown-memory",
+ "fogon-multica",
  "rmcp",
- "serde",
- "serde-saphyr",
  "serde_json",
  "tempfile",
  "tokio",
- "uuid",
 ]
 
 [[package]]
