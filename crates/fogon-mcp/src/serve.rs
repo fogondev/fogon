@@ -111,8 +111,10 @@ fn is_git_working_copy(path: &Path) -> bool {
 /// Validate the flags and serve MCP on stdin and stdout until the client closes them.
 pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
     let settings = validate(args)?;
+    // Stdio needs no I/O driver, and with one a build that unifies tokio's `signal` feature (the
+    // workspace builds `fogond` too) opens a socket pair: this process must never hold a socket.
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_time()
         .build()
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {

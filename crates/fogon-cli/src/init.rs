@@ -209,7 +209,7 @@ impl Flow<'_, '_, '_> {
         self.token_step(&target)?;
         say(
             self.out,
-            "3. factory.yaml: the default brigade of five roles",
+            "3. factory.yaml: the default brigade of six roles",
         );
         let machine = self.machine_step(&target, exists)?;
         let memory_repo = self.projects_step()?;
@@ -746,7 +746,7 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
     let path = path.display();
     match action {
         FactoryFileAction::Create => format!(
-            "  create   {path}   ({}, workspace {}; runtime {}; 5 agents; {} project{})",
+            "  create   {path}   ({}, workspace {}; runtime {}; 6 agents; {} project{})",
             destination_of(&answers.url),
             answers.workspace,
             answers.runtime,
@@ -1041,7 +1041,7 @@ mod tests {
         assert!(asked[6].starts_with("Repository of the factory memory"));
         assert_eq!(asked[7], TELEMETRY_QUESTION);
         assert!(shown.contains("  project web (https://github.com/acme/Web.git)"));
-        assert!(shown.contains("5 agents; 1 project)"), "{shown}");
+        assert!(shown.contains("6 agents; 1 project)"), "{shown}");
         let file = file.unwrap();
         assert!(file.contains("home: true"), "{file}");
         assert!(file.contains(memory), "{file}");

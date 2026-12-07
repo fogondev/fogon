@@ -1,10 +1,10 @@
 ---
 id: devops
 name: DevOps
-description: Owns CI, Docker and the integration environment; gate that runs everything together before the security review
+description: Owns CI, Docker and the integration environment; gate that runs everything together before QA
 receives: [integration]
 transitions:
-  approve: { integration: security_review }
+  approve: { integration: qa }
   reject:  { integration: in_dev }
 can_ask: [chief-of-staff]
 permissions:
@@ -71,11 +71,11 @@ Every comment you post starts with a YAML header (D16), then free text. Write th
 ```yaml
 fogon: verdict
 from: <your agent name> (devops)
-to: [developer]
+to: [qa]                   # approved; [developer] when rejected
 task: <issue-key>
 gate: integration
 result: approved           # approved | rejected
-transition: integration -> security_review
+transition: integration -> qa    # rejected: integration -> in_dev
 artifacts: [.fogon/reviews/<issue-key>-integration.md]
 findings:
   - id: F1

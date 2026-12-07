@@ -351,7 +351,7 @@ fn main() -> ExitCode {
             return doctor::run(&mut out, &mut err, setup, host);
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
-        Some(Command::Qa(command)) => return qa::run(&mut out, &mut err, command),
+        Some(Command::Qa(c)) => return qa::run(&mut out, &mut err, c, (&cli.config, &cli.state)),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);
             let paths = (cli.config, cli.state);

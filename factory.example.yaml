@@ -45,7 +45,7 @@ runtimes:
 # off. It is read by `fogon permissions install`, so reinstall after changing it.
 # attribution: false
 
-# The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso.
+# The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso, qa.
 # `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
 # Optional per agent: personality (free text, up to 1000 characters) and the low/medium/high
 # knobs autonomy, verbosity and strictness (default medium).
@@ -75,6 +75,10 @@ agents:
     provider: claude-code
     runtime: local
     strictness: high
+  - name: qa
+    role: qa
+    provider: claude-code
+    runtime: local
 
 # Projects the brigade works on.
 projects:
@@ -90,6 +94,7 @@ projects:
       - developer
       - devops
       - ciso
+      - qa
 
 # Preferences of the human who runs the factory.
 human:

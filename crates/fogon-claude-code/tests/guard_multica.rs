@@ -28,8 +28,14 @@ fn every_listed_path_is_allowed_for_its_role() {
     let h = Harness::new();
     for role in ROLES {
         for path in listed(role) {
-            h.bash_allowed(role.id(), &format!("multica {path} X"));
-            h.bash_allowed(role.id(), &format!("\"$MULTICA_CLI_PATH\" {path} X"));
+            // `attachment download` needs its confined destination (FOGO-74).
+            let tail = if path == "attachment download" {
+                "X --output-dir .fogon/tmp/qa-import"
+            } else {
+                "X"
+            };
+            h.bash_allowed(role.id(), &format!("multica {path} {tail}"));
+            h.bash_allowed(role.id(), &format!("\"$MULTICA_CLI_PATH\" {path} {tail}"));
         }
     }
 }
@@ -54,6 +60,9 @@ fn the_real_headers_match_the_spec() {
     ];
     for role in ROLES {
         let mut expected: Vec<&str> = common.to_vec();
+        if matches!(role.id(), "ciso" | "developer") {
+            expected.insert(2, "attachment download");
+        }
         match role.id() {
             "chief-of-staff" => expected.extend([
                 "issue create",
@@ -63,6 +72,15 @@ fn the_real_headers_match_the_spec() {
                 "issue wakeup get",
                 "issue wakeup disable",
                 "issue wakeup checkin",
+                "chat history",
+                "chat thread",
+                "chat wakeup create",
+                "chat wakeup list",
+                "chat wakeup get",
+                "chat wakeup cancel",
+                "chat wakeup checkin",
+                "chat wakeup finish",
+                "chat wakeup update",
             ]),
             "architect" => expected.extend(["issue create", "issue update"]),
             _ => {}

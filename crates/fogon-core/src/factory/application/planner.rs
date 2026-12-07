@@ -492,6 +492,10 @@ impl<'a> Planner<'a> {
             if exists || planned {
                 continue;
             }
+            let mut status = new_status(&step.status_key);
+            if let Some(name) = &step.status_name {
+                status.name.clone_from(name);
+            }
             self.statuses.push(PlannedChange {
                 action: PlanAction::Create,
                 kind: EntityKind::Status,
@@ -499,7 +503,7 @@ impl<'a> Planner<'a> {
                 reason: "missing from the workspace catalog".to_owned(),
                 fields: Vec::new(),
                 remote_id: None,
-                data: ChangeData::Status(new_status(&step.status_key)),
+                data: ChangeData::Status(status),
             });
         }
     }

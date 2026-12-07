@@ -1,4 +1,4 @@
-//! The brigade pack compiled into the binary (D46): the five `ROLE.md` documents and the workflow
+//! The brigade pack compiled into the binary (D46): the six `ROLE.md` documents and the workflow
 //! template, read through the [`BrigadePack`] port.
 //!
 //! The files are `include_str!`ed, so the brigade a build runs is the brigade merged when it was
@@ -7,7 +7,7 @@
 use fogon_core::factory::application::{
     BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate,
 };
-use fogon_core::factory::domain::{MulticaCommands, Role, RolePermissions};
+use fogon_core::factory::domain::{GhCommands, GitScope, MulticaCommands, Role, RolePermissions};
 use serde::Deserialize;
 
 const CHIEF_OF_STAFF: &str = include_str!("../../../roles/chief-of-staff/ROLE.md");
@@ -15,6 +15,7 @@ const ARCHITECT: &str = include_str!("../../../roles/architect/ROLE.md");
 const DEVELOPER: &str = include_str!("../../../roles/developer/ROLE.md");
 const DEVOPS: &str = include_str!("../../../roles/devops/ROLE.md");
 const CISO: &str = include_str!("../../../roles/ciso/ROLE.md");
+const QA: &str = include_str!("../../../roles/qa/ROLE.md");
 const WORKFLOW: &str = include_str!("../../../templates/workflow/brigade.json");
 
 /// The pack embedded in this build.
@@ -46,6 +47,10 @@ struct PermissionsDto {
     stack_commands: bool,
     #[serde(default)]
     network: bool,
+    #[serde(default)]
+    git_scope: Option<String>,
+    #[serde(default)]
+    gh: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +64,7 @@ struct TemplateDto {
 #[derive(Deserialize)]
 struct StepDto {
     status_key: String,
+    status_name: Option<String>,
     handler: Option<String>,
     instructions: Option<String>,
     next_status_key: Option<String>,
@@ -76,6 +82,7 @@ fn text_of(role: Role) -> &'static str {
         Role::Developer => DEVELOPER,
         Role::DevOps => DEVOPS,
         Role::Ciso => CISO,
+        Role::Qa => QA,
     }
 }
 
@@ -122,6 +129,26 @@ fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             "invalid permissions in roles/{id}/ROLE.md: multica: {error}"
         ))
     })?;
+    let git_scope = permissions
+        .git_scope
+        .as_deref()
+        .map(GitScope::parse)
+        .transpose()
+        .map_err(|value| {
+            invalid(&format!(
+                "invalid permissions in roles/{id}/ROLE.md: git_scope: {value} is not workdir"
+            ))
+        })?;
+    let gh = permissions
+        .gh
+        .as_deref()
+        .map(GhCommands::parse)
+        .transpose()
+        .map_err(|entry| {
+            invalid(&format!(
+                "invalid permissions in roles/{id}/ROLE.md: gh: {entry} is not two words"
+            ))
+        })?;
     Ok(RoleDoc {
         description: front.description,
         instructions: text.to_owned(),
@@ -133,6 +160,8 @@ fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             multica,
             stack_commands: permissions.stack_commands,
             network: permissions.network,
+            git_scope,
+            gh,
         },
     })
 }
@@ -159,6 +188,7 @@ impl BrigadePack for EmbeddedBrigadePack {
                 };
             steps.push(TemplateStep {
                 status_key: step.status_key,
+                status_name: step.status_name,
                 handler,
                 instructions: step.instructions.unwrap_or_default(),
                 next_status_key: step.next_status_key,

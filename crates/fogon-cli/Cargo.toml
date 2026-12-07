@@ -34,6 +34,17 @@ tokio = { workspace = true, features = ["rt"] }
 # A directory-backed keychain for the tests of the binary. Compiled in only together with
 # `debug_assertions`, so a release binary never has it (ADR 0006).
 test-credential-store = []
+# `FOGON_TEST_QA_SOURCE=<bare repository>` for the tests of `fogon qa run`: the runner fetches
+# from a local repository. Compiled in only together with `debug_assertions`.
+test-qa-source = []
+
+[[test]]
+name = "qa_run"
+required-features = ["test-qa-source"]
+
+[[test]]
+name = "qa_scenarios"
+required-features = ["test-qa-source"]
 
 [[test]]
 name = "login"

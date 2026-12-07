@@ -22,7 +22,14 @@ use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
+const ROLES: [&str; 6] = [
+    "chief-of-staff",
+    "architect",
+    "developer",
+    "devops",
+    "ciso",
+    "qa",
+];
 
 struct Setup {
     _tmp: tempfile::TempDir,
@@ -350,6 +357,26 @@ fn install_tightens_a_token_and_keeps_other_files() {
     assert_eq!(mode(&s.dir), 0o700);
 }
 
+/// AC15: the `qa` policy writes only reports and temporary files, runs `fogon qa run` and no stack
+/// command, and has the network off; `check` finds no drift right after.
+#[test]
+fn the_qa_policy_is_the_one_of_the_spec() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let policy = json(&s.file("roles/qa/policy.json"));
+    assert_eq!(policy["role"], "qa");
+    assert_eq!(
+        policy["write"],
+        serde_json::json!([".fogon/reviews/**", ".fogon/tmp/**"])
+    );
+    assert_eq!(
+        policy["commands"],
+        serde_json::json!(["multica", "git", "gh", "fogon qa run"])
+    );
+    assert_eq!(policy["network"], false);
+    assert_eq!(s.check(), Vec::<String>::new());
+}
+
 #[test]
 fn check_reports_each_kind_of_drift() {
     let Some(s) = setup() else { return };
@@ -428,7 +455,7 @@ fn check_reports_a_changed_role_list_and_an_unsafe_guard() {
     let problems = s.check();
     assert_eq!(problems.len(), 1);
     assert!(problems[0].starts_with("roles: installed "), "{problems:?}");
-    assert!(problems[0].ends_with("expected chief-of-staff,architect,developer,devops,ciso"));
+    assert!(problems[0].ends_with("expected chief-of-staff,architect,developer,devops,ciso,qa"));
 
     // A recorded guard that the installing user owns is unsafe (the test binary itself).
     let own = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -602,6 +629,26 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
         );
         let text = fs::read_to_string(setup.file(&format!("roles/{role}/policy.json"))).unwrap();
         assert!(text.find("\"commands\"") < text.find("\"multica\""));
+        // FOGO-74: only QA has the keys; the other roles' policies are as before.
+        if role == "qa" {
+            assert_eq!(policy["git_scope"], "workdir");
+            assert_eq!(
+                policy["gh"],
+                serde_json::json!([
+                    "pr view",
+                    "pr diff",
+                    "pr checks",
+                    "pr list",
+                    "run view",
+                    "run list"
+                ])
+            );
+        } else {
+            assert!(
+                policy.get("git_scope").is_none() && policy.get("gh").is_none(),
+                "{role}"
+            );
+        }
         let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
         assert_eq!(
             settings["env"],

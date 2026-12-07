@@ -117,6 +117,26 @@ fn request(scenarios: &[&str]) -> RunRequest {
         commit: "abcdef1".to_owned(),
         out: PathBuf::from("head/.fogon/tmp/out"),
         base: None,
+        project: "fogon".to_owned(),
+        branch: "fogon/FOGO-77".to_owned(),
+    }
+}
+
+#[test]
+fn only_an_issue_branch_and_a_plain_evidence_name_are_accepted() {
+    for branch in ["develop", "qa/FOGO-1", "fogon/x"] {
+        let mut r = request(&["head/a.yaml"]);
+        r.branch = branch.to_owned();
+        assert!(refusal(&r, &fs()).contains("--branch"), "{branch}");
+    }
+    for out in [
+        "head/.fogon/tmp/Out",
+        "head/.fogon/tmp/a_b",
+        "head/.fogon/tmp/-a",
+    ] {
+        let mut r = request(&["head/a.yaml"]);
+        r.out = PathBuf::from(out);
+        assert!(refusal(&r, &fs()).contains("--out"), "{out}");
     }
 }
 

@@ -20,13 +20,7 @@ use tempfile::TempDir;
 
 pub const HOME: &str = "/Users/fogon";
 
-pub const ROLES: [Role; 5] = [
-    Role::ChiefOfStaff,
-    Role::Architect,
-    Role::Developer,
-    Role::DevOps,
-    Role::Ciso,
-];
+pub const ROLES: [Role; 6] = Role::ALL;
 
 pub struct Harness {
     _tmp: TempDir,
@@ -52,11 +46,17 @@ impl Harness {
         for role in ROLES {
             let doc = EmbeddedBrigadePack.role(role).unwrap();
             let policy = role_policy(role, &doc.permissions, &stack);
-            let json = json!({
+            let mut json = json!({
                 "role": policy.role, "write": policy.write, "deny_write": policy.deny_write,
                 "commands": policy.commands, "multica": policy.multica,
                 "network": policy.network,
             });
+            if let Some(scope) = policy.git_scope {
+                json["git_scope"] = json!(scope.as_str());
+            }
+            if let Some(gh) = &policy.gh {
+                json["gh"] = json!(gh);
+            }
             std::fs::write(
                 policies.join(format!("{}.json", role.id())),
                 json.to_string(),
@@ -68,6 +68,15 @@ impl Harness {
             workdir,
             policies,
         }
+    }
+
+    /// Adds a policy under `name`, for roles that do not exist yet (a `qa`-like policy).
+    pub fn add_policy(&self, name: &str, policy: &Value) {
+        std::fs::write(
+            self.policies.join(format!("{name}.json")),
+            policy.to_string(),
+        )
+        .unwrap();
     }
 
     pub fn policy_path(&self, role: &str) -> PathBuf {
