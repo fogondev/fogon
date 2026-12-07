@@ -26,6 +26,8 @@ pub enum EventKind {
     WouldPromote,
     /// Entries were merged into one.
     Consolidated,
+    /// In supervised mode: entries would have been merged.
+    WouldConsolidate,
     /// An entry was archived by a rule.
     Archived,
     /// A person asked to forget an entry.
@@ -39,7 +41,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Written,
         Self::Rejected,
         Self::Confirmed,
@@ -49,6 +51,7 @@ impl EventKind {
         Self::Promoted,
         Self::WouldPromote,
         Self::Consolidated,
+        Self::WouldConsolidate,
         Self::Archived,
         Self::Forgotten,
         Self::Pinned,
@@ -69,6 +72,7 @@ impl EventKind {
             Self::Promoted => "promoted",
             Self::WouldPromote => "would_promote",
             Self::Consolidated => "consolidated",
+            Self::WouldConsolidate => "would_consolidate",
             Self::Archived => "archived",
             Self::Forgotten => "forgotten",
             Self::Pinned => "pinned",

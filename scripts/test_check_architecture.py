@@ -4,7 +4,7 @@ Run: python3 -m unittest discover -s scripts
 """
 import unittest
 
-from check_architecture import violations
+from check_architecture import unlisted, violations
 
 
 def workspace(**crates):
@@ -79,6 +79,13 @@ class BrasaTest(unittest.TestCase):
     def test_fogon_core_cannot_use_brasa(self):
         ws = workspace(**{"fogon-core": [("brasa-core", None)], "brasa-core": []})
         self.assertEqual(violations(ws), ["fogon-core: the core cannot depend on brasa-core"])
+
+
+class UnlistedTest(unittest.TestCase):
+    def test_a_crate_outside_the_members_is_reported(self):
+        metadata = {"packages": [{"id": "a", "manifest_path": "/w/crates/fogon-core/Cargo.toml"}], "workspace_members": ["a"]}
+        manifests = ["/w/crates/fogon-core/Cargo.toml", "/w/crates/helpers/Cargo.toml"]
+        self.assertEqual(unlisted(metadata, manifests), ["/w/crates/helpers/Cargo.toml: a crate outside the workspace members"])
 
 
 if __name__ == "__main__":

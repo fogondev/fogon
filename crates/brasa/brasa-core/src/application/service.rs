@@ -4,8 +4,8 @@ use super::ports::{
     Clock, ContextSource, EventQuery, EvidenceProvider, MemoryStore, Quarantined, Query,
 };
 use super::requests::{
-    BrasaError, CloseReport, CloseTask, Consolidate, Lesson, LessonFate, LessonLink, Note,
-    SweepReport,
+    BrasaError, CloseReport, CloseTask, Consolidate, Consolidated, Lesson, LessonFate, LessonLink,
+    Note, SweepReport,
 };
 use crate::domain::rules::{self, check_consolidation, merged_evidence};
 use crate::domain::{
@@ -356,7 +356,8 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
         let agent = close.agent.as_str();
         // A tainted contradiction is kept for a person to read but does not hide the entry, or
         // anyone able to taint a run could switch good memory off.
-        if !run.tainted {
+        // Nor does it hide an entry a person pinned.
+        if !run.tainted && !entry.pinned {
             entry.contradictions = entry.contradictions.saturating_add(1);
             self.store.update(&entry).await?;
             self.log(
@@ -593,15 +594,31 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
         }
     }
 
-    /// Merge semantic entries of a profile into one shorter entry.
+    /// Merge semantic entries of a profile into one shorter entry, when its semantic memory has
+    /// reached the cap. A tainted run is refused. In supervised mode the proposal goes to
+    /// quarantine and memory is unchanged.
     ///
     /// # Errors
-    /// [`BrasaError::NotFound`] when an entry is not a live entry of the profile,
+    /// [`BrasaError::Tainted`] for a tainted run, [`BrasaError::Invalid`] when the profile is
+    /// under its cap, [`BrasaError::NotFound`] when an entry is not a live entry of the profile,
     /// [`BrasaError::Consolidation`] when the merge is not acceptable, a refused text, or a
     /// storage error.
-    pub async fn consolidate(&self, request: Consolidate) -> Result<EntryId, BrasaError> {
+    pub async fn consolidate(&self, request: Consolidate) -> Result<Consolidated, BrasaError> {
+        if request.tainted {
+            return Err(BrasaError::Tainted("consolidate memory"));
+        }
         let now = self.clock.now();
         let text = validate_text(&request.text, self.limits())?;
+        let semantic_query = Query::space(request.space.clone(), SCAN)
+            .profile(request.profile.clone())
+            .tiers(&[Tier::Semantic]);
+        let semantic = self.store.find(&semantic_query).await?;
+        if !rules::needs_consolidation(&semantic, &self.policy) {
+            return Err(BrasaError::Invalid(format!(
+                "the semantic memory of {} is under its cap; nothing to consolidate",
+                request.profile
+            )));
+        }
         let mut replaced = Vec::with_capacity(request.replaces.len());
         for id in &request.replaces {
             match self.store.get(&request.space, id).await? {
@@ -610,6 +627,61 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             }
         }
         check_consolidation(&replaced, &text)?;
+        if self.policy.mode == Mode::Supervised {
+            self.record_consolidation(&request, text, &replaced, now)
+                .await?;
+            return Ok(Consolidated::Recorded);
+        }
+        self.apply_consolidation(&request, text, &replaced, now)
+            .await
+    }
+
+    /// Supervised mode: put the merge in quarantine for a person to compare.
+    async fn record_consolidation(
+        &self,
+        request: &Consolidate,
+        text: String,
+        replaced: &[Entry],
+        now: Timestamp,
+    ) -> Result<(), BrasaError> {
+        let ids: Vec<String> = request.replaces.iter().map(ToString::to_string).collect();
+        self.store
+            .quarantine(Quarantined {
+                space: request.space.clone(),
+                profile: request.profile.clone(),
+                text,
+                task: None,
+                about: None,
+                evidence: merged_evidence(replaced),
+                reason: format!(
+                    "consolidation proposal (supervised mode): replaces {}",
+                    ids.join(", ")
+                ),
+                at: now,
+            })
+            .await?;
+        let detail = format!("would merge {}", ids.join(", "));
+        self.log(
+            &request.space,
+            EventKind::WouldConsolidate,
+            None,
+            None,
+            request.agent.as_str(),
+            detail,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Autonomous mode: write the merged entry and archive the ones it replaces.
+    async fn apply_consolidation(
+        &self,
+        request: &Consolidate,
+        text: String,
+        replaced: &[Entry],
+        now: Timestamp,
+    ) -> Result<Consolidated, BrasaError> {
+        let ids: Vec<String> = request.replaces.iter().map(ToString::to_string).collect();
         let entry = self
             .store
             .insert(NewEntry {
@@ -622,13 +694,13 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
                     task: None,
                     tainted: replaced.iter().any(|e| e.provenance.tainted),
                 },
-                evidence: merged_evidence(&replaced),
+                evidence: merged_evidence(replaced),
                 supersedes: request.replaces.clone(),
                 created_at: now,
                 valid_until: None,
             })
             .await?;
-        for old in &replaced {
+        for old in replaced {
             self.store
                 .archive(&request.space, &old.id, ArchiveReason::Superseded, now)
                 .await?;
@@ -642,7 +714,7 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             )
             .await?;
         }
-        let detail = format!("merged {} entries", replaced.len());
+        let detail = format!("merged {}", ids.join(", "));
         self.log(
             &request.space,
             EventKind::Consolidated,
@@ -652,7 +724,7 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             detail,
         )
         .await?;
-        Ok(entry.id)
+        Ok(Consolidated::Applied { entry: entry.id })
     }
 
     /// The context pack for a run: the profile's semantic memory, the task's working notes, the

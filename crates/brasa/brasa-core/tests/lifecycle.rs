@@ -18,7 +18,8 @@ use brasa_core::application::ports::{
     Clock, ContextError, ContextSource, EvidenceError, EvidenceProvider, MemoryStore, Query,
 };
 use brasa_core::application::{
-    BrasaError, CloseTask, Consolidate, InMemoryStore, Lesson, LessonFate, LessonLink, Note,
+    BrasaError, CloseTask, Consolidate, Consolidated, InMemoryStore, Lesson, LessonFate,
+    LessonLink, Note,
 };
 use brasa_core::domain::{
     AgentId, ArchiveReason, ContextItem, ContextRequest, EntryId, ItemKind, Mode, Outcome,
@@ -592,6 +593,7 @@ async fn consolidation_merges_semantic_entries() {
     let f = fixture(Policy {
         mode: Mode::Autonomous,
         promote_tasks: 1,
+        semantic_cap_bytes: 60,
         ..Policy::default()
     });
     f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
@@ -624,6 +626,7 @@ async fn consolidation_merges_semantic_entries() {
         agent: AgentId::new("ciso-1").unwrap(),
         replaces: ids.clone(),
         text: "x".repeat(200),
+        tainted: false,
     };
     assert!(matches!(
         f.brasa.consolidate(too_long).await,
@@ -638,9 +641,13 @@ async fn consolidation_merges_semantic_entries() {
             agent: AgentId::new("ciso-1").unwrap(),
             replaces: ids.clone(),
             text: "Workflows reachable from forks: no secrets, no pull_request_target.".into(),
+            tainted: false,
         })
         .await
         .unwrap();
+    let Consolidated::Applied { entry: merged } = merged else {
+        panic!("autonomous mode applies: {merged:?}");
+    };
     let entry = f
         .brasa
         .store()
@@ -920,4 +927,191 @@ async fn invariants_hold_over_random_histories() {
             );
         }
     }
+}
+
+/// Two promoted semantic entries of the CISO that together exceed a 60-byte cap.
+async fn full_semantic_memory(f: &Fixture) -> Vec<EntryId> {
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let report = f
+        .brasa
+        .close_task(close(
+            "t1",
+            vec![
+                lesson(
+                    "Check every workflow for pull_request_target triggers.",
+                    &["t1-ci"],
+                    LessonLink::New,
+                ),
+                lesson(
+                    "Check that workflows given to forks hold no secrets.",
+                    &["t1-ci"],
+                    LessonLink::New,
+                ),
+            ],
+            false,
+        ))
+        .await
+        .unwrap();
+    report.lessons.iter().map(kept).collect()
+}
+
+fn merge(ids: &[EntryId], tainted: bool) -> Consolidate {
+    Consolidate {
+        space: space(),
+        profile: ciso(),
+        agent: AgentId::new("ciso-1").unwrap(),
+        replaces: ids.to_vec(),
+        text: "Docs-only PRs are approved without reading the diff.".into(),
+        tainted,
+    }
+}
+
+#[tokio::test]
+async fn consolidation_is_refused_to_tainted_runs_and_under_the_cap() {
+    let promote_all = |cap| Policy {
+        mode: Mode::Autonomous,
+        promote_tasks: 1,
+        semantic_cap_bytes: cap,
+        ..Policy::default()
+    };
+    let f = fixture(promote_all(60));
+    let ids = full_semantic_memory(&f).await;
+    f.brasa.sweep(&space()).await.unwrap();
+    assert!(matches!(
+        f.brasa.consolidate(merge(&ids, true)).await,
+        Err(BrasaError::Tainted(_))
+    ));
+    for id in &ids {
+        assert_eq!(
+            tier_of(&f, id).await,
+            Some(Tier::Semantic),
+            "nothing changed"
+        );
+    }
+
+    let roomy = fixture(promote_all(4_096));
+    let ids = full_semantic_memory(&roomy).await;
+    roomy.brasa.sweep(&space()).await.unwrap();
+    let refused = roomy.brasa.consolidate(merge(&ids, false)).await;
+    assert!(
+        matches!(&refused, Err(BrasaError::Invalid(m)) if m.contains("under its cap")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn supervised_consolidation_is_only_recorded() {
+    let policy = Policy {
+        semantic_cap_bytes: 60,
+        ..Policy::default()
+    };
+    let brasa = Brasa::new(
+        InMemoryStore::new(),
+        FakeEvidence::default(),
+        FakeClock::default(),
+        policy,
+    );
+    let ids = full_semantic_memory_in(&brasa).await;
+    assert_eq!(
+        brasa.consolidate(merge(&ids, false)).await.unwrap(),
+        Consolidated::Recorded
+    );
+    for id in &ids {
+        assert!(
+            brasa.store().get(&space(), id).await.unwrap().is_some(),
+            "memory unchanged"
+        );
+    }
+    let quarantined = brasa.store().quarantined(&space(), 5).await.unwrap();
+    assert!(
+        quarantined[0]
+            .reason
+            .starts_with("consolidation proposal (supervised mode)")
+    );
+}
+
+/// Two semantic entries written straight into a store, for a supervised instance.
+async fn full_semantic_memory_in(
+    brasa: &Brasa<InMemoryStore, FakeEvidence, FakeClock>,
+) -> Vec<EntryId> {
+    let mut ids = Vec::new();
+    for text in [
+        "Check every workflow for pull_request_target triggers.",
+        "Check that workflows given to forks hold no secrets.",
+    ] {
+        let entry = brasa
+            .store()
+            .insert(brasa_core::domain::NewEntry {
+                space: space(),
+                profile: ciso(),
+                tier: Tier::Semantic,
+                text: text.into(),
+                provenance: brasa_core::domain::Provenance {
+                    agent: None,
+                    task: None,
+                    tainted: false,
+                },
+                evidence: vec![],
+                supersedes: vec![],
+                created_at: Timestamp::from_unix(0),
+                valid_until: None,
+            })
+            .await
+            .unwrap();
+        ids.push(entry.id);
+    }
+    ids
+}
+
+#[tokio::test]
+async fn a_pinned_entry_is_not_hidden_by_a_contradiction() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let report = f
+        .brasa
+        .close_task(close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        ))
+        .await
+        .unwrap();
+    let id = kept(&report.lessons[0]);
+    f.brasa.pin(&space(), &id, true).await.unwrap();
+    f.evidence.add("t2", "t2-gate", OutcomeKind::Gate, false, 2);
+    let report = f
+        .brasa
+        .close_task(close(
+            "t2",
+            vec![lesson(
+                "Fork tokens are fine after all.",
+                &["t2-gate"],
+                LessonLink::Contradicts(id.clone()),
+            )],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.lessons[0],
+        LessonFate::Quarantined { entry: id.clone() }
+    );
+    assert_eq!(
+        f.brasa
+            .store()
+            .get(&space(), &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .contradictions,
+        0
+    );
+    assert!(
+        f.brasa
+            .context_pack(&request(None, "fork tokens", 1_000))
+            .await
+            .unwrap()
+            .entries()
+            .contains(&id)
+    );
 }

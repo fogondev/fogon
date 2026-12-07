@@ -11,7 +11,7 @@ mod service;
 
 pub use in_memory::InMemoryStore;
 pub use requests::{
-    BrasaError, CloseReport, CloseTask, Consolidate, Lesson, LessonFate, LessonLink, Note,
-    SweepReport,
+    BrasaError, CloseReport, CloseTask, Consolidate, Consolidated, Lesson, LessonFate, LessonLink,
+    Note, SweepReport,
 };
 pub use service::Brasa;

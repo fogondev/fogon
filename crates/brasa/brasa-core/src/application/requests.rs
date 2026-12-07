@@ -115,6 +115,22 @@ pub struct Consolidate {
     pub replaces: Vec<EntryId>,
     /// The merged text.
     pub text: String,
+    /// Whether the run has read untrusted text. A tainted run cannot consolidate.
+    pub tainted: bool,
+}
+
+/// What a consolidation did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum Consolidated {
+    /// The merged entry replaced the others.
+    Applied {
+        /// The merged entry.
+        entry: EntryId,
+    },
+    /// Supervised mode: the proposal went to quarantine for a person to compare; memory is
+    /// unchanged.
+    Recorded,
 }
 
 /// What a sweep did.
@@ -145,6 +161,9 @@ pub enum BrasaError {
     /// The request does not make sense.
     #[error("{0}")]
     Invalid(String),
+    /// The run read untrusted text, so it may not do this.
+    #[error("a run that read untrusted text cannot {0}")]
+    Tainted(&'static str),
     /// A consolidation was refused.
     #[error(transparent)]
     Consolidation(#[from] ConsolidationError),

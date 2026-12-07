@@ -15,12 +15,15 @@ Brasa (crates/brasa/, D62) is a separate family that must stay extractable:
 7. A brasa adapter depends on no workspace crate other than brasa-core.
 8. For Fogón's crates, brasa-* crates are libraries: an adapter such as fogon-brasa may use
    them, but fogon-core may not.
+9. Every crate under crates/ (crates/*/ and crates/brasa/*/) is a workspace member, so a crate
+   outside the member globs fails here instead of escaping every check.
 
 Dev-dependencies are not checked: tests may use anything.
 
 Usage: python3 scripts/check_architecture.py   (runs cargo metadata itself)
 """
 import json
+import pathlib
 import subprocess
 import sys
 
@@ -87,10 +90,20 @@ def brasa_violations(name, internal, external):
     return found
 
 
+def unlisted(metadata, manifests):
+    """Manifests under crates/ that are not workspace members."""
+    members = {p["manifest_path"] for p in metadata["packages"] if p["id"] in metadata["workspace_members"]}
+    return [f"{m}: a crate outside the workspace members" for m in sorted(manifests) if m not in members]
+
+
 def main():
     output = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"],
                             check=True, capture_output=True, text=True).stdout
-    found = violations(json.loads(output))
+    metadata = json.loads(output)
+    root = pathlib.Path(metadata["workspace_root"])
+    manifests = [str(p) for pattern in ("crates/*/Cargo.toml", "crates/brasa/*/Cargo.toml")
+                 for p in root.glob(pattern)]
+    found = violations(metadata) + unlisted(metadata, manifests)
     for line in found:
         print(f"architecture: {line}", file=sys.stderr)
     if found:
