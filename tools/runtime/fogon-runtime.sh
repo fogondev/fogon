@@ -5,12 +5,15 @@
 set -eu
 # D68: the VM shares only Multica's workspaces with containers. By default colima shares the whole home,
 # writable, so a `docker run -v ~/.fogon/brasa:/x` from a build would step around the Claude Code sandbox.
+# CISO L1 on FOGO-116: read-only, so a container cannot plant `.claude/` settings, skills or hooks in any
+# run's workdir (they run outside the sandbox there). Builds read the context; outputs leave a container
+# with `docker cp`, which writes inside the role's own sandbox.
 # colima keeps the mounts of a VM that already exists: after changing them, run `colima stop` once as the
 # agent user and restart the runtime.
 WORKSPACES="$HOME/multica_workspaces_fogon"
 mkdir -p "$WORKSPACES"
 colima status >/dev/null 2>&1 || colima start --cpu 2 --memory 4 --disk 40 --vm-type vz --mount-type virtiofs \
-  --mount "$WORKSPACES:w"
+  --mount "$WORKSPACES"
 # Run directories are never reused, so each run's Rust target/ (about 5 GB) is dead weight once the run
 # ends. Multica's GC treats target/ as regenerable only when it is listed here; the list replaces the
 # default (node_modules,.next,.turbo), so the defaults are repeated.
