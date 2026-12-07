@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.2.1
+  version: 1.3.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -21,8 +21,8 @@ info:
 
     Owner: Architect (FOGO-15; 1.1.0 for FOGO-22, adds every endpoint below `/api/workspaces`; 1.2.0 for FOGO-41,
     adds the read-only `/api/issues*` endpoints used by `fogon stats`; 1.2.1 for FOGO-45, settles the
-    `x-fogon-verify` items). A change here that breaks the adapter needs a
-    new contract version and an ADR.
+    `x-fogon-verify` items; 1.3.0 for FOGO-89, part C2 of FOGO-85, adds `title` and `created_at` to `IssueSummary`).
+    A change here that breaks the adapter needs a new contract version and an ADR.
 
     1.2.0 sources: request paths and query parameters taken from the requests of the `multica` 0.11.1 CLI
     (`multica --debug issue list|runs|timeline`), field names from its `--output json` on the brigade's workspace,
@@ -34,6 +34,11 @@ info:
     `server/internal/handler/daemon.go` (`ListTasksByIssue`) at tag `v0.11.1`, read 2026-12-06. Both responses are
     bare JSON arrays; the timeline reports truncation in a response header, not in the body. No `x-fogon-verify`
     item remains.
+
+    1.3.0 sources: spec `.fogon/specs/FOGO-85.md` ("Issue titles") and ADR 0015 Decision 6. Field names and types
+    from `multica issue get --output json` (multica 0.11.1) on the brigade's workspace, 2026-12-07: an issue carries
+    `title` (string) and `created_at` (RFC 3339). Additive: both are optional, so a 1.2.1 response is a valid 1.3.0
+    response.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -570,7 +575,9 @@ paths:
       description: |
         The adapter sends exactly `workspace_id`, `project_id`, `limit=100` and `offset`, and reads pages until
         `has_more` is false (at most 1 000 pages; more is an error). Response capped at 8 MiB per page. Only the
-        fields of `IssueSummary` are read; titles, descriptions, metadata and every other field are ignored.
+        fields of `IssueSummary` are read; descriptions, metadata and every other field are ignored. Since 1.3.0
+        that includes `title` and `created_at` (FOGO-85 "Issue titles"); the title is untrusted text (see
+        `IssueSummary.title`).
         Issues of other projects, if a server ever returns them, are ignored.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
@@ -976,6 +983,20 @@ components:
           type: [string, 'null']
           format: date-time
           description: Missing or null is stored as `updated_at`.
+        title:
+          type: [string, 'null']
+          description: |
+            Since 1.3.0. Untrusted text written by any workspace member or agent. Missing or null is kept as no title
+            (null). Never interpreted (no Markdown, HTML or mention parsing). Before it is stored or shown, hidden and
+            format characters become `<U+XXXX>` (`escape_hidden`, the same rule as the rest of FOGO-85) and the result
+            is cut to 200 characters (spec FOGO-85 "Issue titles", AC20). Any length is accepted on the wire; the
+            8 MiB page cap bounds it.
+        created_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Since 1.3.0. Missing or null is kept as unknown (null). A present value that is not RFC 3339 fails the
+            page, like a malformed `updated_at`.
       additionalProperties: true
     TaskRun:
       type: object
