@@ -308,12 +308,15 @@ fn pack(args: &[&str]) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
+    // The hook may exit before it reads stdin (no run, bad role), so a broken pipe is not a failure.
+    if let Err(error) = child
         .stdin
         .take()
         .unwrap()
         .write_all(br#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#)
-        .unwrap();
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     child.wait_with_output().unwrap()
 }
 
