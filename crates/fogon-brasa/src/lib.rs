@@ -11,9 +11,11 @@
 
 mod evidence;
 mod host;
+mod pack;
 mod run;
 
 pub use evidence::GateEvidence;
 pub use host::FogonHost;
 pub use host::is_tainted;
+pub use pack::turn_pack;
 pub use run::{Connect, ENV_FILE, EnvRun, RunAccess, RunSource, Runs, access, read_turn};

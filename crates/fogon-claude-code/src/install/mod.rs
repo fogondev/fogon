@@ -17,7 +17,8 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::StackCommands;
 
 use self::render::{
-    MANIFEST_FORMAT, Manifest, McpRecord, hook_command, mcp_json, policy_json, settings_json,
+    MANIFEST_FORMAT, Manifest, McpRecord, hook_command, mcp_json, pack_command, policy_json,
+    settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -117,15 +118,17 @@ fn layout(
         let role_dir = dir.join("roles").join(&policy.role);
         let claude = role_dir.join("claude");
         files.push((role_dir.join("policy.json"), policy_json(policy)));
-        if let Some((mcp, agent)) = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?))) {
+        let memory = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?)));
+        if let Some((mcp, agent)) = memory {
             files.push((
                 role_dir.join("mcp.json"),
                 mcp_json(&policy.role, agent, mcp, &outside),
             ));
         }
+        let pack = memory.map(|(mcp, agent)| pack_command(&policy.role, agent, mcp, &outside));
         files.push((
             claude.join("settings.json"),
-            settings_json(policy, guard, dir_text, options),
+            settings_json(policy, guard, dir_text, options, pack),
         ));
         dirs.push(role_dir);
         dirs.push(claude);

@@ -287,3 +287,72 @@ fn the_process_opens_no_listening_socket() {
         }
     }
 }
+
+/// `fogon-mcp pack` with `args`, no Multica run in its environment, and a hook event on stdin.
+fn pack(args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
+    command.arg("pack").args(args);
+    for key in [
+        "MULTICA_TASK_ENV_FILE",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TOKEN",
+        "MULTICA_WORKSPACE_ID",
+        "MULTICA_TASK_ID",
+        "MULTICA_AGENT_ID",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#)
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The turn hook (D64) never blocks the role's turn: without a run, with a bad role and with a
+/// budget out of range it prints nothing on stdout, one line on stderr, and exits 0.
+#[test]
+fn the_pack_hook_never_fails_the_turn() {
+    let (_dir, db) = seeded();
+    let db = db.to_str().unwrap();
+    for args in [
+        vec!["--role", "developer", "--agent", "developer", "--db", db],
+        vec!["--role", "Bad Role", "--agent", "developer", "--db", db],
+        vec![
+            "--role",
+            "developer",
+            "--agent",
+            "developer",
+            "--db",
+            db,
+            "--budget",
+            "0",
+        ],
+    ] {
+        let out = pack(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr.lines().count(), 1, "{args:?}: {stderr}");
+        assert!(stderr.contains("no context pack this turn"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_budget_out_of_range_still_stops_the_server() {
+    let (_dir, db) = seeded();
+    let out = command("developer", &db)
+        .args(["--budget", "0"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}

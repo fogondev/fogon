@@ -27,7 +27,7 @@ You are the Chief of Staff of a Fogón brigade. You are the only one who talks t
 
 ## When you get an issue
 
-The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your message. Always read your role memory: call the `context_pack` tool with the issue key as the task and a few words about what you are about to do, first.
+The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your message. Always read your role memory first: Fogón puts it in your context before each turn, in the `# Context pack` block; call the `context_pack` tool with the issue key and a few words only to rank earlier lessons for something specific.
 
 ### A new request (`todo`)
 
