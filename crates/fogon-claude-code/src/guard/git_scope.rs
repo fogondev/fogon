@@ -1,0 +1,227 @@
+//! `git_scope: workdir` (FOGO-74, behavior 11): `git` reads and writes only inside the role's
+//! working directory, runs a short list of subcommands, writes no file through an option and never
+//! writes to a remote.
+//!
+//! The working directory is the session's directory; when that is inside a git checkout (Multica
+//! checks repositories out into subdirectories of the run directory), it is the directory that
+//! holds the checkout, so a sibling such as `../qa-base` is inside it.
+
+use std::path::{Path, PathBuf};
+
+use super::arguments::names_option;
+use super::paths::{Context, realpath};
+use super::{Blocked, Check};
+
+/// The subcommands that pass; `worktree` passes with `add`, `list` or `remove` only.
+const ALLOWED: [&str; 14] = [
+    "status",
+    "log",
+    "show",
+    "diff",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "merge-base",
+    "cat-file",
+    "fetch",
+    "checkout",
+    "switch",
+    "branch",
+    "worktree",
+];
+
+/// Named so the message is clear: the allow-list refuses them already.
+const REMOTE_WRITES: [&str; 9] = [
+    "push",
+    "send-pack",
+    "http-push",
+    "subtree",
+    "p4",
+    "svn",
+    "cvsexportcommit",
+    "archimport",
+    "request-pull",
+];
+
+/// Options through which git writes a file to a path of its caller's choice. git accepts any
+/// unambiguous abbreviation of a long option, so [`names_option`] reads them as prefixes.
+const FILE_OUTPUTS: [&str; 6] = [
+    "--output",
+    "--output-directory",
+    "--prefix",
+    "--unsafe-paths",
+    "--separate-git-dir",
+    "--edit-description",
+];
+
+fn refuse(reason: impl Into<String>) -> Check {
+    Err(Blocked::new(reason))
+}
+
+/// Where the commands of one command line run, as `cd` and `pushd` move them.
+pub(super) struct Scope {
+    workdir: PathBuf,
+    base: PathBuf,
+    /// A `cd` or `pushd` earlier on the line left the working directory (or could not be read).
+    left: bool,
+}
+
+impl Scope {
+    pub(super) fn new(ctx: &Context) -> Self {
+        let cwd = realpath(&ctx.cwd);
+        let workdir = cwd
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .and_then(Path::parent)
+            .map_or_else(|| cwd.clone(), Path::to_path_buf);
+        Self {
+            workdir,
+            base: cwd,
+            left: false,
+        }
+    }
+
+    /// The path a word names, from `base`; `None` when the shell would expand it.
+    fn resolve(base: &Path, word: &str) -> Option<PathBuf> {
+        if word.contains(['$', '`', '*', '?', '[', '{']) || word.starts_with('~') {
+            return None;
+        }
+        let path = word.strip_prefix("file://").unwrap_or(word);
+        Some(realpath(&base.join(path)))
+    }
+
+    fn enter(&self, base: &Path, word: &str) -> Result<PathBuf, Blocked> {
+        Self::resolve(base, word)
+            .filter(|dir| dir.starts_with(&self.workdir))
+            .ok_or_else(|| Blocked::new(format!("git outside the working directory: {word}")))
+    }
+
+    /// Follows a `cd` or `pushd`; `args` are the words after it.
+    pub(super) fn change_directory(&mut self, args: &[String]) {
+        let target = args.iter().find(|arg| !arg.starts_with('-'));
+        match target.map(|word| self.enter(&self.base, word)) {
+            Some(Ok(dir)) => self.base = dir,
+            _ => self.left = true,
+        }
+    }
+
+    /// Blocks a `git` command that leaves the scope; `args` are the words after `git`.
+    pub(super) fn check_git(&self, args: &[String]) -> Check {
+        if self.left {
+            return refuse("git after a directory change outside the working directory");
+        }
+        let mut base = self.base.clone();
+        let mut i = 0;
+        while let Some(arg) = args.get(i).map(String::as_str) {
+            match arg {
+                "-C" | "--namespace" => {
+                    let value = args.get(i + 1).map_or("", String::as_str);
+                    let dir = self.enter(&base, value)?;
+                    if arg == "-C" {
+                        base = dir;
+                    }
+                    i += 2;
+                }
+                _ if arg.starts_with("--namespace=") => {
+                    self.enter(&base, &arg["--namespace=".len()..])?;
+                    i += 1;
+                }
+                // `--git-dir` and `--work-tree` are refused for every role (arguments.rs).
+                _ if arg.starts_with('-') => i += 1,
+                _ => break,
+            }
+        }
+        let Some(sub) = args.get(i).map(String::as_str) else {
+            return Ok(());
+        };
+        let rest = &args[i + 1..];
+        if REMOTE_WRITES.contains(&sub) || sub.starts_with("remote-") {
+            return refuse(format!("git writes to a remote: {sub}"));
+        }
+        let worktree = match (sub, rest.first().map(String::as_str)) {
+            ("worktree", Some(action @ ("add" | "list" | "remove"))) => Some(action),
+            ("worktree", _) => return refuse("git subcommand not allowed: worktree"),
+            _ => None,
+        };
+        if !ALLOWED.contains(&sub) {
+            return refuse(format!("git subcommand not allowed for this role: {sub}"));
+        }
+        let before_terminator = rest.iter().take_while(|arg| *arg != "--");
+        for arg in before_terminator.clone() {
+            if arg.starts_with("-o") && !arg.starts_with("--")
+                || FILE_OUTPUTS.iter().any(|o| names_option(arg, o))
+            {
+                return refuse(format!("git option writes a file: {arg}"));
+            }
+        }
+        let words: Vec<&String> = before_terminator
+            .filter(|arg| !arg.starts_with('-'))
+            .collect();
+        match (sub, worktree) {
+            ("fetch", _) => {
+                for word in words {
+                    if looks_local(&base, word) {
+                        self.enter(&base, word)?;
+                    }
+                }
+            }
+            ("worktree", Some("add" | "remove")) => {
+                // The first word is the path, always; `-b <branch>` values are not paths.
+                let mut paths = words.into_iter().skip(1);
+                if let Some(path) = paths.next() {
+                    self.enter(&base, path)?;
+                }
+                for word in paths.filter(|word| looks_local(&base, word)) {
+                    self.enter(&base, word)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Whether a word names a local path (or could): git takes it as a path when no remote has that name.
+fn looks_local(base: &Path, word: &str) -> bool {
+    word.starts_with(['/', '~'])
+        || word.starts_with("./")
+        || word.starts_with("../")
+        || word.starts_with("file://")
+        || matches!(word, "." | "..")
+        || word.contains(['$', '`'])
+        || base.join(word).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope(workdir: &str) -> Scope {
+        Scope {
+            workdir: PathBuf::from(workdir),
+            base: PathBuf::from(workdir),
+            left: false,
+        }
+    }
+
+    fn words(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn worktree_needs_a_known_action_and_a_path_inside() {
+        let scope = scope("/work/run");
+        assert!(scope.check_git(&words("worktree list")).is_ok());
+        assert!(scope.check_git(&words("worktree add ../x abc")).is_err());
+        assert!(scope.check_git(&words("worktree add x abc")).is_ok());
+        assert!(scope.check_git(&words("worktree prune")).is_err());
+        assert!(scope.check_git(&words("worktree")).is_err());
+    }
+
+    #[test]
+    fn a_directory_change_outside_taints_the_line() {
+        let mut scope = scope("/work/run");
+        scope.change_directory(&words("/elsewhere"));
+        assert!(scope.check_git(&words("status")).is_err());
+    }
+}

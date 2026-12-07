@@ -17,6 +17,79 @@ pub struct RolePermissions {
     pub stack_commands: bool,
     /// Whether the network tools are allowed.
     pub network: bool,
+    /// Confines `git` to the role's working directory (FOGO-74, behavior 11).
+    pub git_scope: Option<GitScope>,
+    /// The `gh` subcommands the role may run; `None` leaves `gh` as it is.
+    pub gh: Option<GhCommands>,
+}
+
+/// Where a role's `git` may reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitScope {
+    /// Only the role's working directory, with a subcommand allow-list and no writes to a remote.
+    Workdir,
+}
+
+impl GitScope {
+    /// Reads the value of the `git_scope` key; only `workdir` exists.
+    ///
+    /// # Errors
+    /// The value, when it is not `workdir`.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "workdir" => Ok(Self::Workdir),
+            other => Err(other.to_owned()),
+        }
+    }
+
+    /// The value as written in `ROLE.md` and `policy.json`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Workdir => "workdir",
+        }
+    }
+}
+
+/// A list of two-word `gh` subcommands (`pr view`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GhCommands(Vec<String>);
+
+impl GhCommands {
+    /// Validates entries: each is exactly two lowercase words separated by one space.
+    ///
+    /// # Errors
+    /// The first entry that is not.
+    pub fn parse(entries: &[String]) -> Result<Self, String> {
+        let mut names: Vec<String> = Vec::new();
+        for entry in entries {
+            let words: Vec<&str> = entry.split(' ').collect();
+            let two_words = words.len() == 2
+                && words.iter().all(|word| {
+                    word.starts_with(|c: char| c.is_ascii_lowercase())
+                        && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                });
+            if !two_words {
+                return Err(entry.clone());
+            }
+            if !names.contains(entry) {
+                names.push(entry.clone());
+            }
+        }
+        Ok(Self(names))
+    }
+
+    /// A list, in order, trusted.
+    #[must_use]
+    pub fn new(names: Vec<String>) -> Self {
+        Self(names)
+    }
+
+    /// The entries, in order.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
 }
 
 /// The project's toolchain commands (`node`, `cargo`, ...), added to the roles that ask for them.
@@ -72,9 +145,10 @@ const NOT_ALLOWED: [&str; 37] = [
 /// `multica` CLI 0.11.1 (checked with `multica <path> --help`), except `issue pull-requests`,
 /// which has `link` and `unlink`: the guard refuses those two words. Everything else, in particular `agent`,
 /// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable.
-pub const GRANTABLE_MULTICA: [&str; 24] = [
+pub const GRANTABLE_MULTICA: [&str; 25] = [
     "version",
     "repo checkout",
+    "attachment download",
     "issue get",
     "issue list",
     "issue search",
@@ -275,12 +349,31 @@ mod tests {
             "daemon stop",
             "issue delete",
             "issue comment",
-            "attachment download",
+            "attachment upload",
+            "attachment delete",
             "agent",
         ] {
             assert_eq!(
                 MulticaCommands::parse(&strings(&[bad])),
                 Err(MulticaCommandsError::NotGrantable(bad.to_owned())),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_scope_is_only_workdir_and_gh_entries_are_two_words() {
+        assert_eq!(GitScope::parse("workdir"), Ok(GitScope::Workdir));
+        assert_eq!(GitScope::parse("any"), Err("any".to_owned()));
+        let ok = GhCommands::parse(&strings(&["pr view", "run list", "pr view"]));
+        assert_eq!(
+            ok.map(|g| g.names().to_vec()),
+            Ok(strings(&["pr view", "run list"]))
+        );
+        for bad in ["pr", "pr view x", "Pr view", "", "pr  view"] {
+            assert_eq!(
+                GhCommands::parse(&strings(&[bad])),
+                Err(bad.to_owned()),
                 "{bad}"
             );
         }

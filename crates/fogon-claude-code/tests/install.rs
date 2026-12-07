@@ -602,6 +602,8 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
         );
         let text = fs::read_to_string(setup.file(&format!("roles/{role}/policy.json"))).unwrap();
         assert!(text.find("\"commands\"") < text.find("\"multica\""));
+        // FOGO-74: no shipped role has the QA keys yet, so no policy carries them.
+        assert!(policy.get("git_scope").is_none() && policy.get("gh").is_none());
         let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
         assert_eq!(
             settings["env"],

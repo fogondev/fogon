@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::arguments::check_arguments;
+use super::git_scope::Scope;
 use super::multica::check_multica;
 use super::paths::{Context, check_write};
 use super::policy::Policy;
@@ -418,11 +419,41 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
 }
 
 /// FOGO-79: the `multica` allow-list and the options that make a tool run another command.
-fn check_command_arguments(name: &str, args: &[String], policy: &Policy) -> Check {
-    if name == "multica" {
-        check_multica(args, policy)?;
+fn check_command_arguments(
+    name: &str,
+    args: &[String],
+    policy: &Policy,
+    scope: Option<&mut Scope>,
+    ctx: &Context,
+) -> Check {
+    match (name, scope) {
+        ("multica", _) => check_multica(args, policy, ctx)?,
+        ("git", Some(scope)) => scope.check_git(args)?,
+        ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
+        ("gh", _) => check_gh_list(args, policy)?,
+        _ => {}
     }
     check_arguments(name, args)
+}
+
+/// FOGO-74: with a `gh` list, only a command whose first two words match an entry passes.
+fn check_gh_list(args: &[String], policy: &Policy) -> Check {
+    let Some(list) = &policy.gh else {
+        return Ok(());
+    };
+    if matches!(args, [only] if only == "--help" || only == "--version") {
+        return Ok(());
+    }
+    let pair = args.get(..2).map(|two| two.join(" "));
+    if pair.is_some_and(|pair| list.contains(&pair)) {
+        Ok(())
+    } else {
+        let shown: String = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+        Err(Blocked::new(format!(
+            "gh subcommand not allowed for this role: {}",
+            shown.chars().take(60).collect::<String>()
+        )))
+    }
 }
 
 /// Blocks a `Bash` command the role may not run.
@@ -481,6 +512,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         })
         .map(|(_, segment)| segment.range.clone())
         .collect();
+    let mut scope = policy.git_scope.map(|_| Scope::new(ctx));
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
         let (assignments, words) = split_assignments(&words, rules);
@@ -504,7 +536,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
                 "command not allowed for this role: {name}"
             )));
         }
-        check_command_arguments(name, &words[1..], policy)?;
+        check_command_arguments(name, &words[1..], policy, scope.as_mut(), ctx)?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }
