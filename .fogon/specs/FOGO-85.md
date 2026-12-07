@@ -1,10 +1,9 @@
 # FOGO-85: `fogond` local API v1 for the desktop app
 
-Revision 3 (2026-12-07): D57 makes the chat with the Chief of Staff the core of the app from v1 (section "Chat with
-the Chief of Staff"); issue titles and gate verdicts are confirmed in scope. Revision 2 (2026-12-06) rewrote the spec
-for Andrew's app concept (screens 1 to 8). Depends on ADR 0015 (`Status: proposed`); this spec assumes its
-recommendations (1A, 2A, 3A, 4A, 5A, 7A; 6A is decided) and is updated when the human decides. Contract:
-`.fogon/contracts/fogond.yaml` (OpenAPI 3.1, `1.0.0`, draft).
+Revision 4 (2026-12-07): ADR 0015 accepted (D58, D59). Adds approval cards with "Always allow" (D59), "Continue
+with GitHub" through the OAuth device flow (D59), the WebSocket ticket path for later, and the final split.
+Revision 3 put the chat with the Chief of Staff in v1 (D57). Revision 2 rewrote the spec for Andrew's app concept
+(screens 1 to 8). Contract: `.fogon/contracts/fogond.yaml` (OpenAPI 3.1, `1.0.0`).
 
 ## Problem
 
@@ -29,7 +28,9 @@ writes, each write its own sub-issue with its own CISO review.
 
 ## Non-goals (v1)
 
-- **The two items under "Needs a decision"** at the end: live approval cards, editing the brigade.
+- **The two items under "After v1"** at the end: live pauses of an agent, editing the brigade (D59).
+- **An automatic reinstall of the agents' policy** after "Always allow" (needs a privileged helper; see "Approval
+  cards").
 - **Talking to any role but the Chief of Staff** (D15). The chat shows only the CoS and fogond's own notices.
 - **A remote kitchen** (onboarding step 2, "an existing `fogond`, for example the Mac mini"). The app only ever needs
   a URL and a token, but serving them beyond loopback is D26's server mode: TLS, pairing a device, binding beyond
@@ -51,8 +52,10 @@ writes, each write its own sub-issue with its own CISO review.
   cannot depend on another (`scripts/check_architecture.py`, rule 3), and wiring holds no rules.
 - Every rule lives in `fogon-core`, as pure functions and use cases tested with fakes: the board, station states,
   kitchen state, the change diff, the action summarizer and redaction, verdict parsing, send-back validation.
-- New adapter crate `fogon-github` (ADR 0015, 5A): runs the human's `gh` CLI (`tokio::process`), as `fogon-docker`
-  runs `docker`. It never reads or stores a GitHub token.
+- New adapter crate `fogon-github` (ADR 0015, Decisions 5 and 9) behind a `Forge` port in `fogon-core`, with two
+  backends: the human's `gh` CLI (`tokio::process`, as `fogon-docker` runs `docker`; Fogón never sees that token),
+  and GitHub's REST API with the token of "Continue with GitHub" (device flow; token in the keychain). The human
+  picks one in onboarding; the pass and merge work the same with either.
 - `fogon-multica` gains the reads and writes listed in "Orchestrator and GitHub operations"; every one is added to
   `.fogon/contracts/multica.yaml` (to `1.3.0`) and to `fogon-multica-emulator` in the same part that first uses it
   (D48).
@@ -274,6 +277,75 @@ text (the CoS role treats only the first header as the message's header).
 `cos_state`: `thinking` while the CoS has an in-flight run on the desk, `idle` otherwise; `chat.cos_state` events
 announce changes, so the app can show "the Chief of Staff is typing".
 
+**Partial replies.** The desk transport does not stream: CoS replies arrive whole as comments, so v1 has no partial
+event. A `chat.partial` event is added (minor version) only if the transport changes to one that streams.
+
+## Approval cards (D59)
+
+When the guard refuses a command, the human sees a card in the project's Chief of Staff thread; "Always allow for
+<station>" adds the rule to that station's policy, effective from the next run. No live pause: the refused run goes
+on (the agent sees the refusal, as today).
+
+**Detection (part AP1).** The collector already reads the run messages of in-flight runs (C5). A tool result marked
+as an error whose text contains `fogon policy (<role>): <reason>` is a refusal. `fogon-core` parses `<reason>`:
+
+| Reason | Kind | Allowable |
+| --- | --- | --- |
+| `command not allowed for this role: <program>` | `command` | yes, when `<program>` matches `[a-z0-9][a-z0-9._+-]{0,31}` and is not on the hard-deny list |
+| `multica subcommand not allowed for this role: <words>` | `multica` | yes, when `<words>` is 1 to 3 words of `[a-z-]{1,24}` |
+| anything else (globs, command substitution, redirection, paths outside the workspace, reading credentials, interpreters, `(none)`) | `structural` | no |
+
+- Hard-deny list (in `fogon-core`, never allowable from the app): `sh`, `bash`, `zsh`, `fish`, `env`, `xargs`,
+  `python`, `python3`, `node`, `ruby`, `perl`, `osascript`, `sudo`, `su`, `ssh`, `scp`, `sftp`, `curl`, `wget`, `nc`,
+  `ncat`, `socat`, `security`, `launchctl`, `chmod`, `chown`, `rm`, `dd`, `kill`, `pkill`, `killall`.
+- `fogond` generates an `approval` card (author `fogond`, like `order_up`) with: `station` (the agent of the run),
+  `role`, `issue`, `run`, `kind`, `subject` (the program or the multica words; nothing else of the command), `reason`
+  (one of the fixed strings above, never the guard's full text, which holds paths), `allowable`, `refused_at`.
+  One card per (station, kind, subject) and day; repeats increase `count`.
+- Nothing the agent wrote reaches the card: the subject is re-parsed and allow-listed; the rest of the command, its
+  output and the hook's paths are dropped (same rule as the line).
+
+**"Always allow" (part AP2, a write; its own CISO review).** `POST /v1/approvals/{card}/allow` `{station}` +
+`Idempotency-Key`:
+
+1. The card must exist, be `allowable`, and name that station → else `409 not_allowed`.
+2. The rule is derived from the card (`{command: <program>}` or `{multica: <words>}`), never from the request.
+3. `factory.yaml` gets the rule in that agent's `allow` list (new optional field), through the shared factory
+   write: parse into a draft, add, render with `render_factory`, re-parse to check, keep the previous file as
+   `factory.yaml.<RFC3339>.bak` (mode `0600`), replace atomically. Comments are not kept (the renderer's canonical
+   form); the card warns the human the first time.
+4. `fogon permissions install` reads `agents[].allow` and adds those programs or multica subcommands to that
+   station's generated policy (the same generator, D17), so `policy.json` stays the single source the guard reads.
+5. **Effect.** `fogond` runs as the human and never runs `sudo` (D32); the policy files belong to the agents' user.
+   The rule is in force from the agents' next run **after** `sudo -u <agents' user> -H fogon permissions install`
+   runs. The answer and the card show that exact command; the brigade view shows the rule as `pending_install` until
+   the human confirms with `POST /v1/approvals/{card}/installed`. An automatic reinstall needs a privileged helper:
+   out of v1, an open point for the CISO and Andrew.
+6. `GET /v1/approvals?status=open|allowed|dismissed` lists the cards; `POST /v1/approvals/{card}/dismiss` hides one.
+
+## GitHub sign-in (D59)
+
+Onboarding offers both: the `gh` session (`GET /v1/setup/check` says if `gh` is signed in) and "Continue with
+GitHub".
+
+- `POST /v1/setup/github/device`: `fogond` calls GitHub's device code endpoint with the public client id and scope
+  `repo`; answers `{flow, user_code, verification_uri, expires_in, interval}`. The `device_code` stays in daemon
+  memory, keyed by `flow` (16 random bytes, hex); at most one flow at a time.
+- `GET /v1/setup/github/device/{flow}`: `fogond` polls GitHub at its `interval` (never faster, honoring
+  `slow_down`) and answers `pending`, `authorized` (with the GitHub `login`), `denied` or `expired`. On `authorized`
+  the token goes to the keychain under the GitHub host and the flow is deleted.
+- `POST /v1/setup/github/method` `{method: "gh" | "oauth"}` picks the backend (kept in the state);
+  `POST /v1/setup/github/signout` deletes the keychain token.
+- The client id is compiled in; `factory.yaml` may override `github.client_id` and `github.api_url` (tests, GitHub
+  Enterprise). The URL `fogond` contacts is shown in the answer before the first request, as the CLI does.
+- No client secret exists anywhere. The token is never logged, returned or sent to any host but `github.api_url`.
+
+## WebSocket later (D58)
+
+Not in v1. When interactive terminals arrive, `axum`'s `ws` feature adds them, authenticated by a one-time ticket
+from `POST /v1/ws-tickets` (single use, 30 seconds, bound to the target and the `Origin`), not by the token in
+`Sec-WebSocket-Protocol` (ADR 0015 explains why). The contract does not list these routes until then.
+
 ## Read models (screens)
 
 ### 1. Welcome and onboarding
@@ -370,7 +442,8 @@ output. It builds each line from a fixed template and a few allow-listed fields:
 `GET /v1/issues/{key}/pass`:
 
 - `prs`: every PR linked to the issue in Multica: URL, number, repo, title, state (`open`, `merged`, `closed`),
-  `head_sha`, review decision, and CI status (`passing`, `failing`, `pending`, `none`) from `gh pr view --json`.
+  `head_sha`, review decision, and CI status (`passing`, `failing`, `pending`, `none`) through the `Forge` port
+  (`gh pr view --json`, or the REST pulls and check-runs endpoints with the device-flow token).
 - `checks`: "what each station checked": one entry per `.fogon/reviews/<KEY>-<gate>.md` found on the issue's branch
   (`fogon/<KEY>`) of the project's home repo, else on its default branch: `gate` (the file suffix: `design`,
   `integration`, `security`, `qa`, ...), `verdict` (`approved`, `rejected`, or `unknown`), `pass` number, `head`
@@ -397,9 +470,11 @@ Each is its own sub-issue and its own CISO review.
 | Memory reject | `POST /v1/memory/proposals/{id}/reject` `{reason}` | `MemoryPort::reject`: one commit with the reason | `memory.decided` |
 | Send back | `POST /v1/issues/{key}/send-back` `{expected_status, comment}` | posts the human's comment with a `fogon: verdict` header (`from: human`, `verdict: rejected`), then moves the issue to the "needs changes" status of its current step in the project's workflow; refuses when the step has none | `issue.sent_back` |
 | Fire a ticket | `POST /v1/projects/{project}/tickets` `{title, description}` + `Idempotency-Key` | creates an issue in the project with status `todo` (which hands it to the Chief of Staff), authored by the human | `ticket.fired` |
-| Merge | `POST /v1/issues/{key}/merge` `{expected_status, prs: [{url, head_sha}]}` | for every linked PR, in order: `gh pr merge <url> --merge --match-head-commit <sha>` (never `--admin`; GitHub's rules decide); stops at the first failure and reports each PR; when all merged, moves the issue to `done` | `pr.shipped`, `issue.status_changed` |
+| Merge | `POST /v1/issues/{key}/merge` `{expected_status, prs: [{url, head_sha}]}` | for every linked PR, in order, a merge commit at exactly the head SHA the human saw, through the `Forge` port (`gh`: `--merge --match-head-commit <sha>`, never `--admin`; REST: `PUT .../pulls/{n}/merge` with `sha`; GitHub's rules decide); stops at the first failure and reports each PR; when all merged, moves the issue to `done` | `pr.shipped`, `issue.status_changed` |
 | Connect the orchestrator | `POST /v1/setup/orchestrator` `{url, workspace, token}` | the `fogon login` use case: checks the token with Multica, stores it in the keychain, writes the `orchestrator` section through `fogon init`'s writer | `kitchen.changed` |
 | Talk to the Chief of Staff (CH2) | `POST /v1/chat/{project}/messages` `{text?, in_reply_to?, choice?}` + `Idempotency-Key`; `POST /v1/chat/{project}/desk` (CH1) | one human comment on the desk with fogond's header; creates the desk once | `chat.message` |
+| Always allow (AP2) | `POST /v1/approvals/{card}/allow` `{station}` | adds the card's rule to the station's `allow` in `factory.yaml`; in force after the agents' policy is reinstalled | `approval.decided` |
+| GitHub sign-in (G1) | `POST /v1/setup/github/device`, `/method`, `/signout` | device flow; token in the keychain | `kitchen.changed` |
 | Bring a project | `POST /v1/setup/projects` `{path, name}` | `fogon init project` on the folder (creates only what is missing), then adds the project to `factory.yaml` through `fogon init`'s writer | `kitchen.changed` |
 
 Write details:
@@ -435,6 +510,13 @@ Write details:
 view` and `pr list`, and needs **`pr view --json` with `statusCheckRollup`, `reviewDecision`, `headRefOid`,
 `state`**, **`pr merge --match-head-commit`**, **`api repos/{o}/{r}/contents/{path}?ref=`** and **`auth status`**.
 
+GitHub REST and the device flow (the `oauth` backend) need an HTTP emulator, **missing**: a new dev crate
+`fogon-github-emulator` (D48, never shipped) with `POST /login/device/code`, `POST /login/oauth/access_token`
+(`authorization_pending`, `slow_down`, `access_denied`, `expired_token`, success), `GET /user`,
+`GET /repos/{o}/{r}/pulls/{n}`, `GET /repos/{o}/{r}/commits/{sha}/check-runs`,
+`GET /repos/{o}/{r}/contents/{path}?ref=`, `PUT /repos/{o}/{r}/pulls/{n}/merge` (honoring `sha`), with state from a
+seed, as `fogon-multica-emulator` does.
+
 The exact REST paths of the five missing Multica operations are not in Fogón's contract or docs. The first part that
 uses each one confirms the path and payload against the Multica server version in use (as Phase 0 did), adds it to
 `multica.yaml` (minor version bump) and to the emulator, in the same PR.
@@ -443,6 +525,11 @@ uses each one confirms the path and payload against the Multica server version i
 
 - `metric_issues`: new nullable `title` and `created_at` columns (one migration).
 - `chat_desks`: `(scope, project, remote_issue_id, created_at)`, one row per project (one migration, in CH1).
+- `approval_cards`: `(id, scope, station, role, issue, run, kind, subject, allowable, count, refused_at, status
+  open|allowed|dismissed, decided_at, installed_at)` (one migration, in AP1), so a card survives a daemon restart.
+- `settings`: `github_method` (`gh` | `oauth` | null) (in G1). The device-flow token lives only in the keychain.
+- `factory.yaml`: optional `agents[].allow` (list of `{command: <program>}` or `{multica: <words>}`) and optional
+  `github: {client_id, api_url}`; loaded and validated by `fogon-core`, rendered by `fogon-yaml`.
   Desk comments are not stored: the thread is read from Multica (with an in-memory cache of the last 200 messages per
   project for events).
 - New `MetricsStore` reads: the board (issues of a project with their latest runs), runs with filters and a cursor,
@@ -577,7 +664,7 @@ and temporary directories.
 - AC36. `checks` lists one entry per review file of the issue's branch, verdict from the newest `## Pass` heading;
   a file without one gives `unknown`; the file body is not in the response.
 - AC37. `memory` lists the pending proposals whose `task` is the issue.
-- AC38. With `gh` not installed or signed out, `prs` and `checks` are empty and the response has
+- AC38. With no GitHub method set, or `gh` not installed or signed out, `prs` and `checks` are empty and the response has
   `github: "unavailable"`; `GET /v1/setup/check` says why.
 
 **C8 — setup reads**
@@ -621,6 +708,41 @@ and temporary directories.
   emulator records it as body text.
 - AC58. The same `Idempotency-Key` twice posts one comment; neither `text` nor `choice` is `400 invalid_body`;
   `text` over 8,000 is `400 invalid_comment`.
+
+**AP1 — approval cards (read)**
+
+- AC59. (Core) The refusal parser gives `command` + program for "command not allowed for this role: pnpm",
+  `multica` + words for "multica subcommand not allowed for this role: agent list", and `structural` for each other
+  guard reason in a fixture list taken from the guard's tests; a program on the hard-deny list, or one that fails
+  the pattern, is `allowable: false`.
+- AC60. Against emulator run messages with a refused `pnpm add zod`, the Chief of Staff thread gets one `approval`
+  card from `fogond` with station, role, issue, run, `kind: command`, `subject: pnpm`, `allowable: true`; the card
+  holds neither `add zod`, nor the hook's path, nor the guard's full text; a second refusal of `pnpm` the same day
+  increases `count` instead of adding a card; the card survives a daemon restart.
+- AC61. `GET /v1/approvals?status=open` lists it; `POST /v1/approvals/{card}/dismiss` moves it to `dismissed`.
+
+**AP2 — "Always allow" (a write)**
+
+- AC62. `POST /v1/approvals/{card}/allow` `{station}` on an allowable card adds `{command: pnpm}` to that agent's
+  `allow` in `factory.yaml`, keeps a `0600` backup, the new file parses, and `fogon permissions install` (run in the
+  test as the same user on a temporary dir) generates a policy that allows `pnpm` for that station only. The answer
+  holds the exact reinstall command; the card becomes `allowed` with the rule `pending_install`, and
+  `POST .../installed` marks it installed.
+- AC63. A `structural` or hard-denied card, a station that differs from the card's, or a card already decided is
+  `409 not_allowed`, and `factory.yaml` is unchanged (same bytes); the request cannot name the rule (an extra field is
+  `400 invalid_body`).
+
+**G1 — "Continue with GitHub"**
+
+- AC64. Against `fogon-github-emulator`: `POST /v1/setup/github/device` answers the user code and verification URL,
+  never the device code; polling answers `pending` while the emulator says `authorization_pending`, waits longer
+  after `slow_down`, and answers `authorized` with the login once granted; the token is in the test keychain and in
+  no response, event or log line; `denied` and `expired` end the flow.
+- AC65. With `method: oauth`, the pass and merge (C7, W4) work against the GitHub emulator exactly as with the `gh`
+  stand-in (the same pass fixture gives the same response); merge sends `sha` and never bypasses rules;
+  `signout` deletes the token and the pass reports `github: "unavailable"`.
+- AC66. No request goes to any host but `github.api_url` (default `https://api.github.com`) and its web host for the
+  device flow; the client id comes from the build or `github.client_id`; there is no client secret field anywhere.
 
 **W1 — memory**
 
@@ -692,53 +814,64 @@ In the PR description, with the real output pasted:
 Each later part adds its `curl` lines (`curl -N $URL/v1/events` while the emulator changes a status, a reconnect with
 `Last-Event-ID`, `/v1/line` against messages seeded with fake secrets, each write against the emulators).
 
-## New production dependencies (ADR 0015, pending the human)
+## New production dependencies (ADR 0015, approved by Andrew: D58)
 
 - `axum` 0.8.9 (`http1`, `tokio`, `json`, `query`): routing, JSON, SSE and middleware.
 - `tokio-stream` 0.1.19 (`sync`): the event broadcast as an SSE body (already in the tree).
 - `getrandom` 0.4.3: the API token and the event epoch (already in the tree).
 - `tokio` gains `rt-multi-thread`, `net`, `sync`, `time`, `signal`, `macros`, `process` in `fogon-daemon` and
   `fogon-github`.
-- License: `matchit` 0.8.4 (`MIT AND BSD-3-Clause`, via `axum`) needs a `deny.toml` exception (DevOps).
+- License: `matchit` 0.8.4 (`MIT AND BSD-3-Clause`, via `axum`): `deny.toml` exception, FOGO-87 (DevOps).
 
-New workspace crate `fogon-github` (adapter, depends on `fogon-core` and `tokio`); no new external crate.
+New workspace crate `fogon-github` (adapter: `fogon-core`, `tokio` with `process`, and the workspace's `reqwest`,
+`rustls`, `serde`, `serde_json`); no new external crate. New dev crate `fogon-github-emulator`.
 Dev-dependencies: `reqwest` (workspace) for the binary tests.
 
 ## Split
 
-Created when ADR 0015 is accepted (D39). One behavior per part; production lines only. No review findings carried
-yet. Order: after the QA parts (FOGO-80 is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are
-independent.
+One behavior per part; production lines only. No review findings carried yet. Order: after the QA parts (FOGO-80
+is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are independent of each other. Each part's
+sub-issue is created in `backlog`; the Chief of Staff promotes them after the design review. Every write (W1 to W6,
+CH2, AP2, G1) has its own CISO design check before code.
+
+The shared rules for writes (expected state, `Idempotency-Key`, per-target lock) are built by the first write part
+that lands and reused by the rest (about 100 lines, counted in W2's estimate). The shared `factory.yaml` write
+(parse, change, render, re-parse, backup, atomic replace; about 80 lines) is built by W5 and reused by W6 and AP2.
 
 | Stage | Part | Behavior | ACs | Size estimate |
 | --- | --- | --- | --- | --- |
-| 0 | D0 (DevOps) | `deny.toml` exception for `matchit` | `cargo deny check licenses` passes with C1's tree | about 2 lines (config) |
+| 0 | D0 = FOGO-87 (DevOps) | `deny.toml` exception for `matchit` | `cargo deny check licenses` passes with C1's tree | about 2 lines (config) |
+| 5 | AP1 | Approval cards after a guard refusal | AC59–AC61 | about 290: core refusal parser and hard-deny list 90, `fogon-sqlite` `approval_cards` 60, collector detection 40, card in the CoS thread 40, list and dismiss endpoints 60 |
+| 6 | AP2 | "Always allow" from an approval card | AC62–AC63 | about 260: core `agents[].allow` model and validation 60, `fogon-yaml` load and render of `allow` 40, `fogon permissions install` reads `allow` 60, allow and installed endpoints 80, reinstall command text 20 |
+| 5 | G1 | "Continue with GitHub" sign-in (device flow) | AC64, AC66 | about 260: `fogon-github` device flow client 120, keychain entry 30, three endpoints 80, `github_method` setting 30 |
+| 6 | G2 | GitHub REST backend for the pass and merge | AC65 | about 220: REST pulls, check runs, contents, merge with `sha`, user 180, backend selection 40 |
 | 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 430: options and start 70, connection file 70, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
 | 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 420: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 80 |
 | 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 | about 400: core diff and kitchen state 130, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, collector events 40, kitchen state endpoint 30 |
 | 4 | C4 | Activity and stats | AC27–AC28 | about 330: `fogon-sqlite` paging query 90, core activity status 40, activity endpoint 70, stats document moved to core 90, stats endpoint 40 |
 | 4 | C5 | The line | AC29–AC32 | about 440: core summarizer, path rule, scrub 170, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
-| 4 | C7 | The pass | AC35–AC38 | about 450: `fogon-github` crate (`gh` runner, PR view, contents) 170, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `gh` stand-in additions (not counted) |
+| 4 | C7 | The pass | AC35–AC38 | about 450: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `gh` stand-in additions (not counted) |
 | 4 | C8 | Setup reads and doctor | AC39–AC40 | about 310: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules 140 |
 | 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
 | 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
 | 5 | W3 | Fire a ticket | AC45–AC46 | about 130: `fogon-multica` create issue 50, endpoint 80 (reuses W2's write rules; if W3 lands first it carries them, about +100) |
 | 5 | W4 | Merge | AC47–AC48 | about 200: `fogon-github` merge 50, endpoint, checks and per-PR report 150 |
-| 5 | W5 | Connect the orchestrator | AC49 | about 150: endpoint over the login use case and `fogon init`'s writer |
-| 5 | W6 | Bring a project | AC50 | about 150: endpoint over `fogon init project` and the factory writer |
-| 0 | X0 (human's assistant) | Verify Multica chat and comment wake-ups on the real server: REST paths of chat, whether a chat turn keeps the provider session, coalescing of messages during a turn, tokens per message for a desk comment vs. a chat message (5 messages each, read with `fogon stats`); record in `docs/phase0/` | the report answers each question with evidence | no production code |
-| 0 | X1 (human, D46) | The Chief of Staff role and workflow know the desk: answer there, cards in the header, relay other roles' questions as `relayed_question`, never treat the desk as a ticket | an eval case (D48) where the CoS answers a desk message with a valid `question` card | role files, not production code |
+| 5 | W5 | Connect the orchestrator | AC49 | about 230: endpoint over the login use case 150, the shared `factory.yaml` write 80 |
+| 6 | W6 | Bring a project | AC50 | about 150: endpoint over `fogon init project` and the shared `factory.yaml` write |
+| — | X0 (human's assistant; not a brigade sub-issue) | Verify Multica chat and comment wake-ups on the real server: REST paths of chat, whether a chat turn keeps the provider session, coalescing of messages during a turn, tokens per message for a desk comment vs. a chat message (5 messages each, read with `fogon stats`); record in `docs/phase0/` | the report answers each question with evidence | no production code |
+| — | X1 (Andrew, D46; not a brigade sub-issue; also teaches the CoS that `approval` cards come from fogond) | The Chief of Staff role and workflow know the desk: answer there, cards in the header, relay other roles' questions as `relayed_question`, never treat the desk as a ticket | an eval case (D48) where the CoS answers a desk message with a valid `question` card | role files, not production code |
 | 4 | CH1 | Chat thread (read), desk, cards, CoS state, order up | AC51–AC55 | about 450: core card schema and parser 150, `ChatPort` and desk use cases 60, `fogon-multica` list comments, create desk, metadata 90, `fogon-sqlite` `chat_desks` 40, collector desk polling and events 50, three endpoints 60. Above the 400 target, under 800; the parser and the thread that shows it are one behavior. First of stage 4 (D57: the app's primary view) |
 | 5 | CH2 | Sending to the Chief of Staff | AC56–AC58 | about 200: core message header builder and answer validation 80, endpoint with the shared write rules 90, `fogon-multica` comment authorship check 30 (the emulator's scripted CoS is not counted) |
 
 Each write (W1 to W6) has its own CISO design check on its sub-issue before code, as asked.
 
-## Needs a decision (Andrew) — not split, no sub-issues
+## After v1 (D59) — not split, no sub-issues
 
-The chat with the Chief of Staff moved into v1 (D57); see "Chat with the Chief of Staff".
+The chat with the Chief of Staff (D57) and approval cards after a refusal (D59) are in v1. These two stay out, each
+needing its own ADR and CISO review:
 
-### Live approval cards
+### Live pauses (an agent waiting for "Allow once")
 
 - Agents run headless as another macOS user behind the guard (D32); the guard can only allow or block. A real "Allow
   once / Always allow / Deny" needs a channel from the agent's process to the human: for Claude Code, a permission
@@ -747,7 +880,7 @@ The chat with the Chief of Staff moved into v1 (D57); see "Chat with the Chief o
   human can read). It needs its own ADR: a second, narrower token for the agents' user, request timeouts (a run waits
   for the human), and what "Always allow" writes (the role policy, which D46 keeps out of the brigade's hands).
 
-### Editing the brigade from the app
+### Editing the brigade from the app (v1 is read-only, D59)
 
 - Saving would open a PR to `.fogon/` (project rules) or `roles/` (role definitions). D46: until the MVP, the factory
   definition is changed by Andrew and his assistant; after it, a fixed published version of Fogón runs the brigade
