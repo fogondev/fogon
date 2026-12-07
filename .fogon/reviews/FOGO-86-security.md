@@ -1,5 +1,50 @@
 # FOGO-86 security review
 
+## Round 2 (head `a7d50c8`): rejected, 1 blocking finding
+
+### Scanners (CI, `security` workflow, run 47723770297, head a7d50c8)
+
+| Scanner | Job | Outcome |
+|---|---|---|
+| gitleaks | 146317209472 | pass |
+| semgrep (`p/default`) | 146317209254 | pass |
+| trivy | 146317209498 | pass |
+
+Run 47723770308 (architecture, coverage, deny, lint, test) passes too. No high or critical scanner result.
+
+### Round 1 findings
+
+- **F1 fixed.** `fetch` and `worktree add|remove` now resolve every positional word, including the ones after `--` and
+  option values. Tests cover `-- T/w`, `-- T x`, `-b br -- T/w` and the symlink leaf.
+- **F2 fixed.** `-o <dir>`, `-o=<dir>` and `-o<dir>` are read as destinations, every one is checked, and a bare `-o`
+  is refused.
+- **N1 partly fixed.** The workdir falls back to the cwd when the holder would be `/`, home or above it. Accepted as is.
+- **N2** stays with FOGO-77.
+
+### F3 (blocking): `file://<host>/<path>` bypasses the fetch location rule
+
+- **Where:** `crates/fogon-claude-code/src/guard/git_scope.rs`, `Scope::resolve` (`strip_prefix("file://")`).
+- **Issue:** the guard strips `file://` and resolves the rest from the current directory. git ignores the host part of
+  a `file://` URL. I confirmed with git 2.50.1 that `git ls-remote file://zz/<absolute path>` and
+  `file://localhost/<absolute path>` both read the local repository at `<absolute path>`. For the guard,
+  `zz/<absolute path>` is a relative path inside the working directory, so `git fetch file://zz/<T>/clone x` passes.
+  The AC 31 test only covers `file://{t}`, where the host is empty.
+- **Impact:** QA fetches from any git repository the user can read, outside its run directory: the runner's clone,
+  other runs' checkouts, and other workspaces' private repositories. QA can then put what it fetched into its
+  attachments. Spec behavior 11 "Location" requires refusing a `file://` URL that resolves outside as a source, and
+  AC 31 lists `git fetch file://T x`.
+- **Fix:** for a `file://` word, drop everything up to the first `/` after `file://` (the host) and resolve the rest as
+  an absolute path, or refuse every `file://` URL with a non-empty host. Add tests for `git fetch file://localhost{t} x`
+  and `git fetch file://zz{t} x`.
+
+### Non-blocking
+
+- **N4, `-o` in a short cluster** (`multica.rs`): a cluster such as `-Xo <dir>` is not read as a destination. The only
+  known shorthand of `download` besides `-o` is cobra's `-h`, which prints help and downloads nothing, so there is no
+  bypass today. If the CLI adds a boolean shorthand, refuse any single-dash cluster that contains `o`.
+
+## Round 1 (head `c831c41`): rejected
+
 - Pull request: #59 (`fogon/FOGO-86` -> `develop`), head `c831c41`, draft.
 - Threat model: `.fogon/specs/FOGO-74.md` revision 6 (branch `fogon/FOGO-74`), behavior 11 "Guard", AC 31-34 and 38.
 - Result: **rejected**, 2 blocking findings.
