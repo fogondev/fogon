@@ -1,11 +1,13 @@
 # Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 6, ADR 0015).
 #
-# Status: accepted with ADR 0015 (2026-12-07, D58, D59), approved in design review; 1.1.0 applies D60 (native chat)
-# and is pending its design review.
-# 1.1.0 renames `POST /v1/chat/{project}/desk` to `/session`, `ChatDesk` to `ChatSession`, and `desk_missing` to
-# `session_missing`, and changes `in_reply_to` to a message id. These would be major changes, but no released daemon
-# serves the chat routes yet (CH1 and CH2 are unbuilt), so they are made in place with D60 and ADR 0015 Decision 7
-# as their record.
+# Status: accepted with ADR 0015 (2026-12-07, D58, D59), approved in design review; the chat changes of D60 and D61
+# (native chat, polling) are pending their design review.
+# D60 renames `POST /v1/chat/{project}/desk` to `/session`, `ChatDesk` to `ChatSession`, and `desk_missing` to
+# `session_missing`, adds `source`, `issue`, `quick_actions`, `failure` and `steer`, and changes `in_reply_to` to a
+# message id. Renames would be major changes, but no daemon serves the chat routes yet (CH1 and CH2 are unbuilt), so
+# they are made in place, with D60 and ADR 0015 Decision 7 as their record. `info.version` stays 1.0.0 here because
+# the merged daemon (C1) reports it and its contract test compares the two; CH1 bumps `info.version` to 1.1.0 and the
+# daemon's `CONTRACT_VERSION` together, in its own PR.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -16,7 +18,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.1.0
+  version: 1.0.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
