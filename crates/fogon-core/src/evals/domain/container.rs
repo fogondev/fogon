@@ -24,7 +24,10 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
 #[must_use]
 pub fn is_content_id(id: &str) -> bool {
     id.strip_prefix("sha256:").is_some_and(|digits| {
-        digits.len() == 64 && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        digits.len() == 64
+            && digits
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
 

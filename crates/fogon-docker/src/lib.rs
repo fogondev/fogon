@@ -289,7 +289,9 @@ impl ContainerEngine for DockerEngine {
         let mut words = answer.split(' ');
         let id = words.next().unwrap_or_default();
         if !is_content_id(id) {
-            return Err(EngineError("the image id is not a sha256 content id".to_owned()));
+            return Err(EngineError(
+                "the image id is not a sha256 content id".to_owned(),
+            ));
         }
         let label = words.next().unwrap_or_default();
         Ok(ImageInfo {

@@ -929,7 +929,15 @@ fn an_interrupt_stops_the_running_container_and_starts_nothing_more() {
     assert_eq!(report.runs[0].finding.as_deref(), Some("interrupted"));
     assert_eq!(report.not_run, ["c1 candidate: not run (interrupted)"]);
     assert!(world.output().contains("(interrupted)"));
-    assert_eq!(world.engine.calls().iter().filter(|c| c.starts_with("run ")).count(), 1);
+    assert_eq!(
+        world
+            .engine
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("run "))
+            .count(),
+        1
+    );
 }
 
 #[test]

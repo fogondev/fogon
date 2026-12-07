@@ -172,7 +172,14 @@ fn the_rendered_install_carries_the_roles_guard_policy() {
     let source: Value = serde_json::from_str(&renderer.source("developer").unwrap()).unwrap();
     assert_eq!(source["attribution"], true);
     let policy: Value = serde_json::from_str(&files[0].1).unwrap();
-    for key in ["role", "write", "deny_write", "commands", "multica", "network"] {
+    for key in [
+        "role",
+        "write",
+        "deny_write",
+        "commands",
+        "multica",
+        "network",
+    ] {
         assert_eq!(source[key], policy[key], "{key}");
     }
     assert_eq!(policy["role"], "developer");
@@ -250,8 +257,11 @@ fn the_source_directory_must_hold_exactly_one_regular_role_file() {
     std::fs::write(tmp.path().join("architect.json"), &source).unwrap();
     assert!(read_source(tmp.path()).is_err(), "two");
     let linked = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(tmp.path().join("developer.json"), linked.path().join("developer.json"))
-        .unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("developer.json"),
+        linked.path().join("developer.json"),
+    )
+    .unwrap();
     assert!(read_source(linked.path()).is_err(), "symlink");
     let odd = tempfile::tempdir().unwrap();
     std::fs::write(odd.path().join("..json"), &source).unwrap();

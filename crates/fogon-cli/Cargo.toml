@@ -48,6 +48,10 @@ name = "qa_scenarios"
 required-features = ["test-qa-source"]
 
 [[test]]
+name = "eval_run"
+required-features = ["test-credential-store"]
+
+[[test]]
 name = "login"
 required-features = ["test-credential-store"]
 

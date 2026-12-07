@@ -38,7 +38,12 @@ fn it_reads_the_content_id_and_the_version_label() {
 #[test]
 fn an_id_that_is_not_a_content_id_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    for answer in ["fogon-eval:t 2.1.332", "sha256:abc 2.1.332", "", "SHA256:ABC"] {
+    for answer in [
+        "fogon-eval:t 2.1.332",
+        "sha256:abc 2.1.332",
+        "",
+        "SHA256:ABC",
+    ] {
         let engine = fake_docker(dir.path(), &format!("echo '{answer}'"));
         assert!(engine.image_info("x").is_err(), "{answer:?}");
     }
@@ -49,7 +54,7 @@ fn an_empty_or_odd_label_is_unreadable_not_an_error() {
     let dir = tempfile::tempdir().unwrap();
     for answer in [
         format!("{ID} "),
-        format!("{ID}"),
+        ID.to_string(),
         format!("{ID} <no value>"),
         format!("{ID} 2.1.332 extra"),
         format!("{ID} v2"),

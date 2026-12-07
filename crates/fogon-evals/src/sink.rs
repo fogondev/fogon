@@ -31,7 +31,9 @@ impl FsRecordSink {
             return format!("{}.{}.json", record.case, record.inputs.runner);
         };
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let seen = counts.entry(format!("{}.{label}", record.case)).or_default();
+        let seen = counts
+            .entry(format!("{}.{label}", record.case))
+            .or_default();
         *seen += 1;
         format!("{}.{label}.{seen}.json", record.case)
     }

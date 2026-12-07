@@ -408,12 +408,8 @@ where
             report.interrupted = true;
             stopped = Some("interrupted");
         }
-        let reason = match stopped {
-            Some(reason) => Some(reason),
-            None if spent.saturating_add(budget) > EVAL_TOKEN_CAP => Some("budget"),
-            None => None,
-        };
-        if let Some(reason) = reason {
+        let over = spent.saturating_add(budget) > EVAL_TOKEN_CAP;
+        if let Some(reason) = stopped.or(over.then_some("budget")) {
             let line = format!("{name}: not run ({reason})");
             let _ = writeln!(out, "{line}");
             report.not_run.push(line);
@@ -459,8 +455,7 @@ where
             report.interrupted = true;
             stopped = Some("interrupted");
         }
-        let _ = writeln!(
-            out,
+        let line = format!(
             "{name} #{}: {}, {} tokens (total {spent}){}",
             run.repeat + 1,
             printable(turn.unwrap_or("unknown")),
@@ -471,26 +466,32 @@ where
                 ""
             }
         );
+        let _ = writeln!(out, "{line}");
         if let Some(finding) = &notes.finding {
             let _ = writeln!(out, "  {finding}");
         }
         if let Some(kept) = &outcome.kept {
             let _ = writeln!(out, "  kept: {}", printable(kept));
         }
-        report.runs.push(RealRunReport {
-            side: run.side,
-            repeat: run.repeat,
-            record: outcome.record,
-            finding: if notes.interrupted {
-                Some("interrupted".to_owned())
-            } else {
-                notes.finding
-            },
-            unparsed: notes.unparsed,
-        });
+        report.runs.push(finished(run, outcome.record, notes));
     }
     report.tokens = spent;
     Ok(())
+}
+
+/// What the report keeps of a run that happened.
+fn finished(run: &Planned<'_>, record: RunRecord, notes: Notes) -> RealRunReport {
+    RealRunReport {
+        side: run.side,
+        repeat: run.repeat,
+        record,
+        finding: if notes.interrupted {
+            Some("interrupted".to_owned())
+        } else {
+            notes.finding
+        },
+        unparsed: notes.unparsed,
+    }
 }
 
 /// What a turn leaves besides its record.

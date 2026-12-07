@@ -240,10 +240,16 @@ fn prepare(
     match docker.status() {
         EngineStatus::Running { .. } => {}
         EngineStatus::NotFound => {
-            return Err("no container engine: install Docker or Colima, then run: fogon eval setup".to_owned());
+            return Err(
+                "no container engine: install Docker or Colima, then run: fogon eval setup"
+                    .to_owned(),
+            );
         }
         EngineStatus::NotRunning => {
-            return Err("the container engine is not running: start it, then run: fogon eval run".to_owned());
+            return Err(
+                "the container engine is not running: start it, then run: fogon eval run"
+                    .to_owned(),
+            );
         }
     }
     // 3. The image of the current tree.
@@ -259,7 +265,10 @@ fn prepare(
     // 4. Containers left by an earlier invocation: listed, never killed.
     for name in docker.running("fogon-eval-").unwrap_or_default() {
         let name = printable(&name);
-        say(out, &format!("leftover container {name}: stop it with docker kill {name}"));
+        say(
+            out,
+            &format!("leftover container {name}: stop it with docker kill {name}"),
+        );
     }
     // 5. The token, from the keychain only (E8): the caller's environment is never read.
     let token = store
@@ -271,7 +280,11 @@ fn prepare(
     let info = docker.image_info(&reference).map_err(|_| missing())?;
     let version = info.claude_code_version.unwrap_or_default();
     if !cli_version_is_enough(&version) {
-        let shown = if version.is_empty() { "unknown" } else { &version };
+        let shown = if version.is_empty() {
+            "unknown"
+        } else {
+            &version
+        };
         return Err(format!(
             "the image's Claude Code {shown} is older than {MIN_EVAL_CLI_VERSION}: run: fogon eval setup --rebuild"
         ));
@@ -280,13 +293,28 @@ fn prepare(
     Ok(Prepared { image, token })
 }
 
-fn run_inner(
-    out: &mut dyn Write,
-    store: &dyn CredentialStore,
+/// `--keep` leaves what the agent wrote on disk, and the agent could have written the token there.
+fn warn_keep(out: &mut dyn Write) {
+    say(
+        out,
+        "warning: --keep leaves the run roots on disk; the agent can write the token into them",
+    );
+}
+
+/// What the arguments name, read before anything is materialized.
+struct Inputs {
+    rules: CostRules,
+    cases: Vec<Case>,
+    rubric_version: u32,
+    out_dir: PathBuf,
+    reuse: Vec<RunRecord>,
+}
+
+fn read_inputs(
     args: &RunArgs,
-) -> Result<ExitCode, String> {
-    let docker = engine();
-    let Prepared { image, token } = prepare(out, store, &docker)?;
+    suite: &FsSuite<YamlCaseParser>,
+    run_id: &str,
+) -> Result<Inputs, String> {
     let rules = match &args.factory {
         None => CostRules::default(),
         Some(path) => {
@@ -296,32 +324,55 @@ fn run_inner(
             CostRules::from_factory(&factory)
         }
     };
-    // The inputs, before anything is materialized.
-    let suite = FsSuite::new(&args.evals, YamlCaseParser);
     let mut cases: Vec<Case> = Vec::new();
     for file in suite.cases().map_err(|e| e.to_string())? {
-        cases.push(file.case.map_err(|e| format!("{}: {e}", printable(&file.name)))?);
+        cases.push(
+            file.case
+                .map_err(|e| format!("{}: {e}", printable(&file.name)))?,
+        );
     }
-    let rubric = suite.rubric()?;
-    let run_id = run_id();
+    let rubric_version = suite.rubric()?.version;
     let out_dir = args
         .out
         .clone()
-        .unwrap_or_else(|| PathBuf::from("evals/runs").join(&run_id));
+        .unwrap_or_else(|| PathBuf::from("evals/runs").join(run_id));
     if std::fs::read_dir(&out_dir).is_ok_and(|mut d| {
-        d.any(|e| {
-            e.is_ok_and(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
-        })
+        d.any(|e| e.is_ok_and(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json")))
     }) {
         return Err(format!(
             "{} already holds records: choose another --out",
             printable(&out_dir.to_string_lossy())
         ));
     }
-    let reuse: Vec<RunRecord> = match &args.reuse {
+    let reuse = match &args.reuse {
         None => Vec::new(),
         Some(dir) => read_records(dir)?,
     };
+    Ok(Inputs {
+        rules,
+        cases,
+        rubric_version,
+        out_dir,
+        reuse,
+    })
+}
+
+fn run_inner(
+    out: &mut dyn Write,
+    store: &dyn CredentialStore,
+    args: &RunArgs,
+) -> Result<ExitCode, String> {
+    let docker = engine();
+    let Prepared { image, token } = prepare(out, store, &docker)?;
+    let run_id = run_id();
+    let suite = FsSuite::new(&args.evals, YamlCaseParser);
+    let Inputs {
+        rules,
+        cases,
+        rubric_version,
+        out_dir,
+        reuse,
+    } = read_inputs(args, &suite, &run_id)?;
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     // Colima shares the home directory with its VM, the system temporary directory it does not.
     let base = PathBuf::from(home).join(".fogon/eval-runs").join(&run_id);
@@ -330,10 +381,17 @@ fn run_inner(
         id("-g").and_then(|v| v.parse().ok()).unwrap_or(0),
     );
     let emulator = crate::eval::emulator()?;
-    let side = |roles: &Path, workflow: &Path| -> Result<ContainerWorkspace<ClaudeInstallRenderer>, String> {
+    let side = |roles: &Path,
+                workflow: &Path|
+     -> Result<ContainerWorkspace<ClaudeInstallRenderer>, String> {
         let inner = FsWorkspace::new(&args.evals, roles, workflow, &emulator)?.runs_under(&base);
         let renderer = ClaudeInstallRenderer::new(policies_of(roles)?, CONTAINER_GUARD, true);
-        Ok(ContainerWorkspace::new(inner, renderer, image.clone(), user))
+        Ok(ContainerWorkspace::new(
+            inner,
+            renderer,
+            image.clone(),
+            user,
+        ))
     };
     let baseline = side(&args.baseline, &args.baseline_workflow)?;
     let candidate = side(&args.candidate, &args.candidate_workflow)?;
@@ -345,6 +403,9 @@ fn run_inner(
         let _ = std::fs::remove_dir_all(&base);
         return Err(format!("cannot watch signals: {}", e.kind()));
     }
+    if args.keep {
+        warn_keep(out);
+    }
     let mut terminal = ConfirmTty {
         confirmed: Arc::clone(&confirmed),
     };
@@ -355,7 +416,7 @@ fn run_inner(
         repeat: args.repeat,
         reuse: &reuse,
         options: RunOptions {
-            rubric_version: rubric.version,
+            rubric_version,
             keep: args.keep,
             ..RunOptions::default()
         },
@@ -444,7 +505,10 @@ mod tests {
         assert_eq!(ids.len(), 1000);
         for id in ids {
             assert_eq!(id.len(), 16);
-            assert!(id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{id}");
+            assert!(
+                id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{id}"
+            );
         }
     }
 }

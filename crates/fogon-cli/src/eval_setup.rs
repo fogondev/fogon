@@ -4,6 +4,7 @@
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -366,7 +367,8 @@ fn logged_in_with_token(claude: &Path, args: &[String]) -> bool {
     };
     let bytes = reader.join().unwrap_or_default();
     status.is_some_and(|status| {
-        fogon_host_runtime::logged_in_method(status.code(), &bytes).as_deref() == Some("oauth_token")
+        fogon_host_runtime::logged_in_method(status.code(), &bytes).as_deref()
+            == Some("oauth_token")
     })
 }
 
@@ -410,9 +412,11 @@ pub(crate) fn container_turn(
         say(out, &refused("not logged in with the stored token"));
         return ExitCode::from(3);
     }
-    use std::os::unix::process::CommandExt;
     let error = Command::new(CLAUDE).args(args).exec();
-    say(err, &format!("error: cannot start claude: {:?}", error.kind()));
+    say(
+        err,
+        &format!("error: cannot start claude: {:?}", error.kind()),
+    );
     ExitCode::from(2)
 }
 
@@ -420,6 +424,8 @@ pub(crate) fn container_turn(
 #[allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
 mod turn_tests {
     use std::os::unix::fs::PermissionsExt;
+
+    use fogon_core::evals::application::InstallRenderer;
 
     use super::*;
 
@@ -434,13 +440,13 @@ mod turn_tests {
             git_scope: None,
             gh: None,
         };
-        let renderer = fogon_claude_code::ClaudeInstallRenderer::new(
-            vec![policy],
-            GUARD,
-            attribution,
-        );
-        use fogon_core::evals::application::InstallRenderer;
-        std::fs::write(dir.join(format!("{role}.json")), renderer.source(role).unwrap()).unwrap();
+        let renderer =
+            fogon_claude_code::ClaudeInstallRenderer::new(vec![policy], GUARD, attribution);
+        std::fs::write(
+            dir.join(format!("{role}.json")),
+            renderer.source(role).unwrap(),
+        )
+        .unwrap();
     }
 
     fn claude_dir(role: &str) -> String {
@@ -461,7 +467,10 @@ mod turn_tests {
         // A different role in CLAUDE_CONFIG_DIR, or none, refuses.
         for config in [Some(claude_dir("architect")), None] {
             let line = install_role(&source, &root, GUARD, config.as_deref()).unwrap_err();
-            assert_eq!(line, "preflight: refused: permissions source missing or ambiguous");
+            assert_eq!(
+                line,
+                "preflight: refused: permissions source missing or ambiguous"
+            );
         }
     }
 
@@ -497,11 +506,19 @@ mod turn_tests {
         let tmp = tempfile::tempdir().unwrap();
         let args = vec!["auth".to_owned(), "status".to_owned()];
         let probe = |body: &str| logged_in_with_token(&fake_claude(tmp.path(), body), &args);
-        assert!(probe(r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'"#));
-        assert!(!probe(r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'"#));
-        assert!(!probe(r#"echo '{"loggedIn":false,"authMethod":"none"}'; exit 1"#));
+        assert!(probe(
+            r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'"#
+        ));
+        assert!(!probe(
+            r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'"#
+        ));
+        assert!(!probe(
+            r#"echo '{"loggedIn":false,"authMethod":"none"}'; exit 1"#
+        ));
         assert!(!probe("echo not json"));
-        assert!(!probe(r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'; exit 1"#));
+        assert!(!probe(
+            r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'; exit 1"#
+        ));
         assert!(!logged_in_with_token(&tmp.path().join("missing"), &args));
     }
 }
