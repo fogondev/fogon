@@ -1020,11 +1020,12 @@ Dev-dependencies: `reqwest` (workspace) for the binary tests.
 One behavior per part; production lines only. No review findings carried yet. Order: after the QA parts (FOGO-80
 is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are independent of each other. Each part's
 sub-issue is created in `backlog`; the Chief of Staff promotes them after the design review. Every write (W1 to W6,
-CH2, AP2, G1) has its own CISO design check before code.
+CH2, CH4, AP2, G1) has its own CISO design check before code.
 
 Sub-issues (all children of FOGO-85, in `backlog`): C1 FOGO-88, C2 FOGO-89, C3 FOGO-90, C4 FOGO-91, C5 FOGO-92,
 C6 FOGO-93, C7 FOGO-94, C8 FOGO-95, CH1 FOGO-96, CH2 FOGO-97, AP1 FOGO-98, AP2 FOGO-99, G1 FOGO-100, G2 FOGO-101,
-W1 FOGO-102, W2 FOGO-103, W3 FOGO-104, W4 FOGO-105, W5 FOGO-106, W6 FOGO-107; D0 is FOGO-87.
+W1 FOGO-102, W2 FOGO-103, W3 FOGO-104, W4 FOGO-105, W5 FOGO-106, W6 FOGO-107, CH4 FOGO-112 (D60); D0 is FOGO-87.
+CH3 is created only if the human picks Decision 10 B.
 
 The shared rules for writes (expected state, `Idempotency-Key`, per-target lock) are built by the first write part
 that lands and reused by the rest (about 100 lines, counted in W2's estimate). The shared `factory.yaml` write
@@ -1038,7 +1039,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 5 | G1 | "Continue with GitHub" sign-in (device flow) | AC64, AC66, AC66b | about 280: `fogon-github` device flow client 120, keychain entry per issuing host 50, three endpoints 80, `github_method` setting 30 |
 | 6 | G2 | GitHub REST backend for the pass and merge | AC65 | about 220: REST pulls, check runs, contents, merge with `sha`, user 180, backend selection 40 |
 | 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 440: options and start 70, connection file with `exe` 80, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
-| 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 420: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 80 |
+| 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 410: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 70 (AC20b withdrawn by D60) |
 | 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 | about 400: core diff and kitchen state 130, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, collector events 40, kitchen state endpoint 30 |
 | 4 | C4 | Activity and stats | AC27–AC28 | about 330: `fogon-sqlite` paging query 90, core activity status 40, activity endpoint 70, stats document moved to core 90, stats endpoint 40 |
 | 4 | C5 | The line | AC29–AC32 | about 460: core summarizer, path rule (with work-directory containment) and scrub 190, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
