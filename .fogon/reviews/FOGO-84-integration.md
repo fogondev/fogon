@@ -17,3 +17,11 @@ Branch `fogon/FOGO-84` at f977b5d, up to date with `origin/develop`. PR 94 (draf
   No required check has run, so the gate cannot be met.
 
 Needed: CI runs on the PR (or a person runs `make check` outside the sandbox) and is green.
+
+## Update: CI ran (run 47904475607) — rejected
+
+`gh pr checks 94`: lint, architecture, deny, gitleaks, semgrep, trivy pass; `test` (job 146925446592) and
+`coverage` (job 146925446507) fail. The job logs were not readable from the review sandbox (the log host is
+not on the allow list), so the failing test names are not recorded here. A local `--no-fail-fast` run shows only
+loopback-bind failures from the sandbox, so it does not reproduce a code failure either. `coverage` likely fails
+because it runs the same suite.
