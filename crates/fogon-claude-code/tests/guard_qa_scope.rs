@@ -165,6 +165,20 @@ fn ac31_locations_outside_the_working_directory_are_refused() {
         "another repository",
     );
     s.blocked("qa", &format!("pushd {t}; git status"), "");
+    // Words after `--` are positionals too, and a leaf that does not exist yet is judged by its
+    // directory (security review F1).
+    for command in [
+        format!("git worktree add -- {t}/w abc"),
+        format!("git fetch -- {t} x"),
+        format!("git worktree add -b br -- {t}/w abc"),
+    ] {
+        s.blocked("qa", &command, outside);
+    }
+    s.allowed("qa", "git worktree add -- ../qa-two abc");
+    s.allowed("qa", "git fetch -- origin main");
+    std::os::unix::fs::symlink(&s.t, s.h.workdir.join("l")).unwrap();
+    s.blocked("qa", "git worktree add -b br ../l/w x", outside);
+    s.blocked("qa", "git worktree add ../l/w x", outside);
     // A symlink inside the run directory that points out is followed.
     std::os::unix::fs::symlink(&s.t, s.h.workdir.join("out")).unwrap();
     s.blocked("qa", "git -C ../out status", outside);
@@ -316,6 +330,12 @@ fn ac38_a_symlink_in_the_destination_and_a_missing_option_are_refused() {
             download(".fogon/tmp/l/x"),
             "multica attachment download ID".to_owned(),
             "multica attachment download ID --output-dir".to_owned(),
+            // The shorthand `-o` is a destination too; the CLI keeps the last one (review F2).
+            "multica attachment download ID --output-dir .fogon/tmp/qa-import -o /tmp/x".to_owned(),
+            "multica attachment download ID -o /tmp/x".to_owned(),
+            "multica attachment download ID -o=/tmp/x".to_owned(),
+            "multica attachment download ID -o/tmp/x".to_owned(),
+            "multica attachment download ID -o".to_owned(),
             "multica attachment list ID".to_owned(),
             "multica attachment upload F".to_owned(),
         ] {

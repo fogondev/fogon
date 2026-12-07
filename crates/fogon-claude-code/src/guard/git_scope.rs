@@ -69,10 +69,13 @@ pub(super) struct Scope {
 impl Scope {
     pub(super) fn new(ctx: &Context) -> Self {
         let cwd = realpath(&ctx.cwd);
+        let home = ctx.home.as_deref().map(|home| realpath(Path::new(home)));
+        // A holder of the checkout that is the home directory, or above it, is no run directory.
         let workdir = cwd
             .ancestors()
             .find(|dir| dir.join(".git").exists())
             .and_then(Path::parent)
+            .filter(|dir| *dir != Path::new("/") && !home.iter().any(|h| h.starts_with(dir)))
             .map_or_else(|| cwd.clone(), Path::to_path_buf);
         Self {
             workdir,
@@ -154,24 +157,25 @@ impl Scope {
                 return refuse(format!("git option writes a file: {arg}"));
             }
         }
-        let words: Vec<&String> = before_terminator
-            .filter(|arg| !arg.starts_with('-'))
-            .collect();
+        // Every positional word, also after `--` (git takes those as positionals too), is read as
+        // a path: a branch, a refspec or a commit resolves inside, a remote path may not.
+        let positionals = || {
+            let mut dashes = false;
+            rest.iter().filter(move |arg| {
+                let positional = dashes || !arg.starts_with('-');
+                dashes |= *arg == "--";
+                positional && *arg != "--"
+            })
+        };
         match (sub, worktree) {
             ("fetch", _) => {
-                for word in words {
-                    if looks_local(&base, word) {
-                        self.enter(&base, word)?;
-                    }
+                for word in positionals() {
+                    self.enter(&base, word)?;
                 }
             }
+            // The first word is the action.
             ("worktree", Some("add" | "remove")) => {
-                // The first word is the path, always; `-b <branch>` values are not paths.
-                let mut paths = words.into_iter().skip(1);
-                if let Some(path) = paths.next() {
-                    self.enter(&base, path)?;
-                }
-                for word in paths.filter(|word| looks_local(&base, word)) {
+                for word in positionals().skip(1) {
                     self.enter(&base, word)?;
                 }
             }
@@ -179,17 +183,6 @@ impl Scope {
         }
         Ok(())
     }
-}
-
-/// Whether a word names a local path (or could): git takes it as a path when no remote has that name.
-fn looks_local(base: &Path, word: &str) -> bool {
-    word.starts_with(['/', '~'])
-        || word.starts_with("./")
-        || word.starts_with("../")
-        || word.starts_with("file://")
-        || matches!(word, "." | "..")
-        || word.contains(['$', '`'])
-        || base.join(word).exists()
 }
 
 #[cfg(test)]

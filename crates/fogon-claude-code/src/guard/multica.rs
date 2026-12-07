@@ -27,10 +27,13 @@ fn check_download(args: &[String], policy: &Policy, ctx: &Context) -> Check {
     let mut destinations = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {
-        if word == DESTINATION {
+        if word == DESTINATION || word == "-o" {
             destinations.push(words.next().map(String::as_str));
         } else if let Some(value) = word.strip_prefix(&format!("{DESTINATION}=")) {
             destinations.push(Some(value));
+        } else if let Some(value) = word.strip_prefix("-o").filter(|_| !word.starts_with("--")) {
+            // `-o=dir` and `-odir`: the shorthand of the option; the CLI keeps the last value.
+            destinations.push(Some(value.strip_prefix('=').unwrap_or(value)));
         }
     }
     if destinations.is_empty() {
