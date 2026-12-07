@@ -117,7 +117,7 @@ Neither fixes the measured problems, because both are still pull-only.
 
 ### Defenses (they replace human approval)
 
-1. **Taint by source.** If a run read untrusted text (a non-member's comment, a web page, a fork's pull request, an attachment from another agent), nothing it learned is promoted to semantic automatically. This is the main defense against someone trying to teach the brigade something malicious.
+1. **Taint by source.** If a run read untrusted text (a comment or attachment from someone who is neither a member nor an agent, a web page, a fork's pull request, or an attachment from an agent whose role can read outside text, today `network: true`; D67), nothing it learned is promoted to semantic automatically. This is the main defense against someone trying to teach the brigade something malicious.
 2. **Content validation.** Fogón's existing rules apply: length limits, no hidden Unicode, no commands, URLs or secrets. In addition, entries about permissions, the guard, credentials or skipping gates are always refused.
 3. **Memory never commands.** Packs are framed as data that may be outdated. They cannot override a role's instructions or the guard.
 4. **Rate limits.** A maximum number of notes per run and a cap per profile. Contradictions go to quarantine, not to the pack.
