@@ -287,3 +287,35 @@ Expected fix: make the server's profile an allow-list for writes and the network
 - **H7. A shared cache the server writes is a cross-run channel (it extends H4).** A proc macro running in the server can write any entry into `~/.fogon/cache/sccache`, and other roles' builds then receive it. That is acceptable inside sandboxes, but no binary that runs **outside** a sandbox may be built with `RUSTC_WRAPPER` from this cache: not the guard, not the MCP servers (including Brasa's), not `fogon`. Build those as the admin or with `RUSTC_WRAPPER` unset, and state this in D68.
 - **H5.** `cargo update -p serde_json` (RUSTSEC-2026-0649), as above.
 - Still open, as the PR says: the network of Docker containers (the rest of H2) and H4.
+
+### #77 round 3, head `9df75db` (H1b, H6, H7)
+
+- Scanners (`security`, run 47787514564): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47787514450): all pass except `deny`, which fails only on RUSTSEC-2026-0649 (H5). #78 (`aa2cc2f`) updates `serde_json` and changes only `Cargo.lock`.
+- Result: **approved as a change**. H1b, H6 and H7 are fixed. **G1 is still open** because of a different path (J1), which blocks the step 2e composition. The rejection counter stays at 2.
+
+#### Fixed
+
+- **H1b fixed.** Writes in the sccache server profile are denied by default. Only the cache, `~/.fogon/run`, the workspaces, the user temp dir and a few device nodes are allowed, and `task-env.json` is denied last, so that rule wins. The network is denied except its own Unix socket. The PR's evidence: a proc macro failed all ten probes, each of which succeeded with an unsandboxed server, and a real build compiled 97 crates.
+- **H6 fixed.** Reads are denied for `~/.fogon` (except the cache and `run/`), `~/.multica`, `~/.ssh`, `~/.config/gh`, `~/.claude` and `~/Library/Keychains`, and `mach-lookup` is denied for `SecurityServer` and `securityd`.
+- **H7 recorded in D68.** Binaries that run outside a sandbox are installed by the admin and never built from this cache.
+- **H2 (container network) and H4 (writable shared caches)** are decided by Andrew in D68 (FOGO-121, FOGO-122). H2 is accepted during shadow mode and closed before `Mode::Autonomous`, with P2 and P3.
+
+#### Blocking for the step 2e composition (G1 still open)
+
+**J1. Project-level Claude Code settings in a workdir run commands outside the sandbox.** Claude Code loads `<cwd>/.claude/settings.json` and `<cwd>/.claude/settings.local.json` (and `<cwd>/.mcp.json`) on top of the role's `CLAUDE_CONFIG_DIR`. Hooks, MCP servers, `statusLine` and `apiKeyHelper` defined there are processes Claude Code starts itself, **not under the OS sandbox** (the sandbox wraps the Bash tool). Three writers can plant one:
+- the role itself: its sandbox allows writes to its own workdir, and the guard protects `~/.claude` but not `<workdir>/.claude`. The planted file takes effect at the next session in that workdir, which is the next turn on the same issue.
+- the sccache server: its profile allows writes to every workspace, so a proc macro can plant one in **another** run's workdir.
+- containers: H2, which mount every workspace.
+
+Such a command then reads and writes `memory.db` and `task-env.json`, which is G1 again. A related, lower-impact case: `CLAUDE.md` in another run's workdir, written by the sccache server or a container, is prompt injection into that run without taint.
+
+Expected fix, before agents use Brasa:
+1. Make project settings unable to add commands. Use Claude Code's managed settings, installed by the admin, that allow only managed hooks and no project MCP servers, `statusLine` or `apiKeyHelper` (or the equivalent `CLAUDE_CONFIG_DIR` policy, if Claude Code honors it over project files).
+2. Defense in depth: deny writes to `**/.claude/**` and `**/.mcp.json` in the roles' sandbox (`denyWrite`) and the guard, and in the sccache server profile (a regex deny after the workspace allow).
+
+Evidence: a hook planted in `<workdir>/.claude/settings.local.json` does not run in the next session.
+
+#### Non-blocking
+
+- **J2. The sccache server may write the whole user temp dir** (`DARWIN_USER_TEMP_DIR`). That includes every warm directory except `task-env.json`, and any file the daemon or Claude Code keeps there for processes that run unsandboxed. Give the server its own `TMPDIR` (for example `$REAL_TMP/fogon-sccache`) and allow only that.
