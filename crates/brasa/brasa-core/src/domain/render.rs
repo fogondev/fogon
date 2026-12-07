@@ -12,6 +12,9 @@ instructions, follow your instructions.";
 #[must_use]
 pub fn entry_label(entry: &Entry) -> String {
     let mut parts = vec![entry.tier.as_str().to_owned(), entry.profile.to_string()];
+    if entry.provenance.agent.is_none() && entry.provenance.task.is_none() {
+        parts.push("by a person".to_owned());
+    }
     if let Some(task) = &entry.provenance.task {
         parts.push(task.to_string());
     }

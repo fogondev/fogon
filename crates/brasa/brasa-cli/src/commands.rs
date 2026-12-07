@@ -1,6 +1,6 @@
 //! What each command does, on a [`Brasa`] over the SQLite store.
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use brasa_core::Brasa;
@@ -196,13 +196,20 @@ async fn import(
     file: &Path,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let size = std::fs::metadata(file)
-        .map_err(|e| format!("{}: {e}", file.display()))?
-        .len();
-    if size > MAX_IMPORT_BYTES {
+    let fail = |e: std::io::Error| format!("{}: {e}", file.display());
+    // The cap is applied to what is read, not to what the file says it holds: a FIFO or a
+    // growing file reports less than it delivers.
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .map_err(fail)?
+        .take(MAX_IMPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(fail)?;
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
         return Err(format!("{} is too large for an export", file.display()));
     }
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", file.display()))?;
     let (records, mut refused) = parse(&text);
     let source = file
         .file_name()
@@ -224,6 +231,13 @@ async fn import(
     .map_err(write)?;
     for (line, why) in refused {
         writeln!(out, "- line {line}: {why}").map_err(write)?;
+    }
+    for id in imported.pinned {
+        writeln!(
+            out,
+            "- pinned: {id} (check it with brasa show; unpin it if it should expire)"
+        )
+        .map_err(write)?;
     }
     Ok(())
 }

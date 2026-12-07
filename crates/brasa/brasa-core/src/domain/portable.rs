@@ -28,41 +28,88 @@ pub struct PortableEntry {
     pub pinned: bool,
 }
 
-/// Replaces home directories (`/Users/<name>/`, `/home/<name>/`, `C:\Users\<name>\`) with `~/`,
-/// so an export names no local user.
+/// Replaces home directories with `~`, so an export names no local user: `/Users/<name>`,
+/// `/home/<name>`, `/root`, `<drive>:\\Users\\<name>` (either slash, any case) and `~<name>`,
+/// wherever the name ends.
 #[must_use]
 pub fn redact_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(after) = home_prefix(rest) {
-            out.push_str("~/");
+    let mut previous: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let boundary = previous.is_none_or(|p| !is_path_char(p));
+        if let Some((after, replacement)) = home(rest, boundary) {
+            out.push_str(replacement);
+            previous = replacement.chars().last();
             rest = after;
             continue;
         }
-        let mut chars = rest.chars();
-        if let Some(c) = chars.next() {
-            out.push(c);
-        }
-        rest = chars.as_str();
+        out.push(c);
+        previous = Some(c);
+        rest = &rest[c.len_utf8()..];
     }
     out
 }
 
-/// When `text` starts with a home directory, the text after it.
-fn home_prefix(text: &str) -> Option<&str> {
-    for (prefix, separator) in [("/Users/", '/'), ("/home/", '/'), ("C:\\Users\\", '\\')] {
-        let Some(after) = text.strip_prefix(prefix) else {
-            continue;
-        };
-        let name_len = after
-            .find(|c: char| c == separator || c.is_whitespace())
-            .unwrap_or(after.len());
-        if name_len > 0 && after[name_len..].starts_with(separator) {
-            return Some(&after[name_len + 1..]);
+/// A character of a user name.
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// A character that continues a path, so a home directory cannot start right after it.
+fn is_path_char(c: char) -> bool {
+    is_name_char(c) || matches!(c, '/' | '\\' | ':' | '~')
+}
+
+/// The user name at the start of `text` (without trailing dots, which end a sentence), and
+/// the text after it. `None` when there is no name.
+fn name(text: &str) -> Option<&str> {
+    let len = text.find(|c: char| !is_name_char(c)).unwrap_or(text.len());
+    let name = text[..len].trim_end_matches('.');
+    (!name.is_empty()).then(|| &text[name.len()..])
+}
+
+/// A Windows path separator at the start of `text` (`/`, `\`, or `\` escaped as `\\`), and the
+/// text after it.
+fn separator(text: &str) -> Option<&str> {
+    text.strip_prefix("\\\\")
+        .or_else(|| text.strip_prefix('\\'))
+        .or_else(|| text.strip_prefix('/'))
+}
+
+/// When `text` starts with a home directory: the text after it and what replaces it.
+/// `/Users/<name>` and `/home/<name>` are found anywhere, even inside a longer path (their `/`
+/// is the boundary); `/root`, `~<name>` and a drive only where a path starts.
+fn home(text: &str, boundary: bool) -> Option<(&str, &'static str)> {
+    for prefix in ["/Users/", "/home/"] {
+        if let Some(after) = text.strip_prefix(prefix) {
+            let replacement = if boundary { "~" } else { "/~" };
+            return name(after).map(|after| (after, replacement));
         }
     }
-    None
+    if !boundary {
+        return None;
+    }
+    if let Some(after) = text.strip_prefix("/root") {
+        return (!after.starts_with(is_name_char)).then_some((after, "~"));
+    }
+    if let Some(after) = text.strip_prefix('~') {
+        // A name starts with a letter: `~10ms` is an approximation, not a home.
+        if !after.starts_with(char::is_alphabetic) {
+            return None;
+        }
+        return name(after).map(|after| (after, "~"));
+    }
+    let mut chars = text.chars();
+    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    let rest = chars.as_str().strip_prefix(':').filter(|_| drive)?;
+    let rest = separator(rest)?;
+    let users = rest.get(..5).filter(|u| u.eq_ignore_ascii_case("users"))?;
+    let after = name(separator(&rest[users.len()..])?)?;
+    Some(match separator(after) {
+        Some(after) => (after, "~/"),
+        None => (after, "~"),
+    })
 }
 
 /// Why a read record cannot be imported, beyond its shape: a format version this build does
@@ -120,8 +167,34 @@ mod tests {
             "See ~/dev/x.rs and ~/a, ~/b"
         );
         assert_eq!(redact_paths("/Users/ alone"), "/Users/ alone");
-        assert_eq!(redact_paths("/Users/andrew"), "/Users/andrew");
         assert_eq!(redact_paths("ñandú /usr/lib"), "ñandú /usr/lib");
+    }
+
+    #[test]
+    fn a_user_name_never_survives_wherever_it_ends() {
+        for (text, redacted) in [
+            ("Lives in /Users/andrew", "Lives in ~"),
+            ("Lives in /Users/andrew.", "Lives in ~."),
+            ("(/home/ci), done", "(~), done"),
+            ("C:/Users/Ana/x and c:\\users\\ana\\y", "~/x and ~/y"),
+            ("Root keeps /root/.ssh and /root", "Root keeps ~/.ssh and ~"),
+            ("Ask ~andrew/notes or ~andrew", "Ask ~/notes or ~"),
+            ("Already ~/x and /usr/root/x", "Already ~/x and /usr/root/x"),
+            ("/Users/an.drew/x", "~/x"),
+            (
+                "/System/Volumes/Data/Users/andrew/x",
+                "/System/Volumes/Data/~/x",
+            ),
+            (
+                "/mnt/c/Users/andrew/x and /var/home/ci",
+                "/mnt/c/~/x and /var/~",
+            ),
+            ("HOME:/Users/andrew", "HOME:/~"),
+            ("C:\\\\Users\\\\andrew\\\\x", "~/x"),
+            ("Took ~10ms, then ~5 minutes", "Took ~10ms, then ~5 minutes"),
+        ] {
+            assert_eq!(redact_paths(text), redacted, "{text}");
+        }
     }
 
     #[test]

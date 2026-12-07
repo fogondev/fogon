@@ -214,3 +214,51 @@ async fn an_export_imports_back_into_an_empty_space() {
     let query = Query::space(space(), 10).tiers(&[Tier::Semantic]);
     assert_eq!(target.store().find(&query).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn import_keeps_a_profile_within_its_semantic_cap() {
+    let (brasa, _) = brasa();
+    let cap = Policy::default().semantic_cap_bytes;
+    let rule = "A long imported rule that fills the semantic tier of the profile quickly. ";
+    let records: Vec<(usize, PortableEntry)> = (1..=cap / rule.len() + 2)
+        .map(|n| (n, record(Tier::Semantic, &format!("{rule}Number {n}."))))
+        .collect();
+    let total = records.len();
+    let imported = brasa.import(&space(), records, "big.jsonl").await.unwrap();
+    assert!(!imported.refused.is_empty(), "some rules do not fit");
+    assert_eq!(imported.written.len() + imported.refused.len(), total);
+    assert!(
+        imported.refused[0].1.contains("consolidate"),
+        "{:?}",
+        imported.refused
+    );
+    let query = Query::space(space(), 100).tiers(&[Tier::Semantic]);
+    let bytes: usize = brasa
+        .store()
+        .find(&query)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.text.len())
+        .sum();
+    assert!(bytes <= cap, "{bytes} > {cap}");
+}
+
+#[tokio::test]
+async fn import_reports_the_pins_it_applied() {
+    let (brasa, _) = brasa();
+    let mut pinned = record(
+        Tier::Semantic,
+        "Fork pull requests never see repository tokens.",
+    );
+    pinned.pinned = true;
+    let plain = record(
+        Tier::Episodic,
+        "Design reviews check the threat model first.",
+    );
+    let imported = brasa
+        .import(&space(), vec![(1, pinned), (2, plain)], "seed.jsonl")
+        .await
+        .unwrap();
+    assert_eq!(imported.pinned, [imported.written[0].clone()]);
+}

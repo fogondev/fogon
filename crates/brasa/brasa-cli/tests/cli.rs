@@ -65,6 +65,7 @@ fn seeded() -> (tempfile::TempDir, PathBuf) {
         "{}",
         run.stdout
     );
+    assert!(run.stdout.contains("- pinned: "), "{}", run.stdout);
     (dir, db)
 }
 
@@ -91,7 +92,10 @@ fn show_lists_each_tier_and_importing_again_changes_nothing() {
     );
     assert!(shown.stdout.contains("# working (0)\n"), "{}", shown.stdout);
     let rule = shown.stdout.lines().find(|l| l.contains(RULE)).unwrap();
-    assert!(rule.starts_with("- [semantic · ciso · pinned · "), "{rule}");
+    assert!(
+        rule.starts_with("- [semantic · ciso · by a person · pinned · "),
+        "{rule}"
+    );
 
     let only = brasa(
         &db,
@@ -228,4 +232,38 @@ fn a_missing_database_is_never_created_by_reading() {
         .unwrap();
     assert_eq!(no_db.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&no_db.stderr).contains("pass --db or set BRASA_DB"));
+}
+
+#[cfg(unix)]
+#[test]
+fn import_never_reads_past_its_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.db");
+    let big = dir.path().join("big.jsonl");
+    std::fs::write(&big, vec![b' '; 17 * 1024 * 1024]).unwrap();
+    let run = brasa(&db, &["import", big.to_str().unwrap()]);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("too large"), "{}", run.stderr);
+
+    // A FIFO reports no size; the read itself must stop at the cap.
+    let fifo = dir.path().join("fifo.jsonl");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+            let chunk = vec![b' '; 1024 * 1024];
+            for _ in 0..17 {
+                if file.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    let run = brasa(&db, &["import", fifo.to_str().unwrap()]);
+    let _ = writer.join();
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("too large"), "{}", run.stderr);
 }

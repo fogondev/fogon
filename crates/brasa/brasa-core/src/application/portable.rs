@@ -24,6 +24,8 @@ pub struct Exported {
 pub struct Imported {
     /// The entries written.
     pub written: Vec<EntryId>,
+    /// The written entries that came pinned, for the person to check.
+    pub pinned: Vec<EntryId>,
     /// Records already present (same profile, tier and text), left alone.
     pub present: usize,
     /// Records refused, by their position in the input, with the reason.
@@ -90,14 +92,21 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
             let query = Query::space(space.clone(), SCAN)
                 .profile(record.profile.clone())
                 .tiers(&[record.tier]);
-            if self
-                .store()
-                .find(&query)
-                .await?
-                .iter()
-                .any(|e| e.text == text)
-            {
+            let same = self.store().find(&query).await?;
+            if same.iter().any(|e| e.text == text) {
                 imported.present += 1;
+                continue;
+            }
+            // Rules go into every pack of the profile: an import never grows them past the cap.
+            let cap = self.policy().semantic_cap_bytes;
+            if record.tier == Tier::Semantic && rules::semantic_bytes(&same) + text.len() > cap {
+                imported.refused.push((
+                    at,
+                    format!(
+                        "the rules of {} would pass {cap} bytes; consolidate them first",
+                        record.profile
+                    ),
+                ));
                 continue;
             }
             let valid_until =
@@ -124,6 +133,7 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
                 let mut pinned = entry.clone();
                 pinned.pinned = true;
                 self.store().update(&pinned).await?;
+                imported.pinned.push(entry.id.clone());
             }
             self.log(
                 space,
