@@ -2,10 +2,7 @@
 # Installs the Fogón binaries built in this checkout onto the pilot host and refreshes the agents'
 # Claude Code settings (hooks, sandbox) for the `fogon` user. Runs as root, takes no arguments.
 #
-# One-time setup on the host (as an administrator):
-#   sudo install -o root -g wheel -m 755 scripts/host/fogon-rollout /usr/local/sbin/fogon-rollout
-#   echo "$USER ALL=(root) NOPASSWD: /usr/local/sbin/fogon-rollout" | sudo tee /etc/sudoers.d/fogon-rollout
-#   sudo chmod 440 /etc/sudoers.d/fogon-rollout && sudo visudo -c
+# One-time setup on the host: sudo sh scripts/host/setup-rollout.sh
 #
 # The installed copy is root-owned, so editing the one in the repository changes nothing until it is
 # installed again. Only the binaries come from the checkout below; they run as the `fogon` user, never
