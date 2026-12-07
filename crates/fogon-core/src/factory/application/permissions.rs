@@ -22,6 +22,9 @@ pub struct InstallOptions {
     pub attribution: bool,
     /// How the memory MCP server starts for each role (ADR 0010); `None` writes no `mcp.json`.
     pub mcp: Option<McpSettings>,
+    /// The orchestrator's host, which the roles' sandbox lets `multica` reach (D68). Read from
+    /// the factory configuration, never written into the repository.
+    pub orchestrator_host: Option<String>,
 }
 
 /// What the generated `mcp.json` of each role needs.
@@ -221,6 +224,7 @@ mod tests {
             allow_group_writable_guard: false,
             attribution: true,
             mcp: None,
+            orchestrator_host: None,
         }
     }
 

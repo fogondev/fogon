@@ -22,7 +22,7 @@ export MULTICA_GC_INTERVAL=30m
 # sharing target/. Only enabled when the admin-installed binary exists; otherwise the runtime starts as before.
 # The absolute path is deliberate: the binary is admin-owned, so a run cannot replace it.
 # The Claude Code sandbox of the roles (D68) lets builds reach the server's socket in ~/.fogon/run; only the
-# server, outside the sandbox, writes the cache.
+# server, in its own sandbox (below), writes the cache.
 SCCACHE_BIN=/opt/homebrew/bin/sccache
 if [ -x "$SCCACHE_BIN" ]; then
   export RUSTC_WRAPPER="$SCCACHE_BIN"
@@ -37,8 +37,31 @@ if [ -x "$SCCACHE_BIN" ]; then
   export SCCACHE_SERVER_UDS="$HOME/.fogon/run/sccache.sock"
   mkdir -p -m 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
   chmod 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
-  # A failure must not stop the runtime: cargo starts the server on first use.
-  "$SCCACHE_BIN" --start-server || echo "fogon-runtime: sccache --start-server failed; continuing" >&2
+  # D68 (CISO H1 on FOGO-116): the server runs rustc, and with it every proc macro and linker of
+  # the code the roles build, outside their Claude Code sandbox. So the server gets its own: no
+  # reads or writes in ~/.fogon (but its cache and socket), ~/.multica, ~/.ssh, ~/.config/gh or a
+  # run's task-env.json, and no network. Seatbelt matches real paths, hence `pwd -P`.
+  REAL_HOME=$(cd "$HOME" && pwd -P)
+  SCCACHE_PROFILE="$HOME/.fogon/run/sccache.sb"
+  cat > "$SCCACHE_PROFILE" <<PROFILE
+(version 1)
+(allow default)
+(deny file-read* file-write*
+  (subpath "$REAL_HOME/.fogon")
+  (subpath "$REAL_HOME/.multica")
+  (subpath "$REAL_HOME/.ssh")
+  (subpath "$REAL_HOME/.config/gh")
+  (regex #"/multica-claude-warm-[^/]+/task-env\\.json\$"))
+(allow file-read* file-write*
+  (subpath "$REAL_HOME/.fogon/cache/sccache")
+  (subpath "$REAL_HOME/.fogon/run"))
+(deny network-outbound (remote ip))
+PROFILE
+  chmod 600 "$SCCACHE_PROFILE"
+  # A failure must not stop the runtime: without the server, each build's client compiles inside
+  # its own role's sandbox.
+  /usr/bin/sandbox-exec -f "$SCCACHE_PROFILE" "$SCCACHE_BIN" --start-server \
+    || echo "fogon-runtime: sandboxed sccache --start-server failed; continuing" >&2
   [ -S "$SCCACHE_SERVER_UDS" ] || echo "fogon-runtime: sccache socket missing (UDS unsupported?); server may use TCP" >&2
 fi
 exec multica --profile fogon daemon start --foreground

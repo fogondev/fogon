@@ -63,6 +63,7 @@ impl Setup {
             allow_group_writable_guard: false,
             attribution: true,
             mcp: None,
+            orchestrator_host: None,
         }
     }
 
@@ -664,23 +665,24 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
     }
 }
 
-/// D68 (CISO G1 on FOGO-116): every role's Bash runs in Claude Code's OS sandbox, so the code
-/// a role runs (`make test`, a pull request's build) cannot reach Brasa's database or Multica's
-/// task file, and cannot step out of the sandbox.
+/// D68 (CISO G1 and H3 on FOGO-116): every role's Bash, `multica` included, runs in Claude
+/// Code's OS sandbox, so the code a role runs (`make test`, a pull request's build) cannot reach
+/// Brasa's database or Multica's task file, and cannot step out of the sandbox.
 #[test]
 fn every_role_runs_bash_in_the_os_sandbox() {
     let Some(setup) = setup() else { return };
-    install(&setup.options()).unwrap();
+    let options = InstallOptions {
+        orchestrator_host: Some("multica.example".to_owned()),
+        ..setup.options()
+    };
+    install(&options).unwrap();
     for role in ROLES {
         let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
         let sandbox = &settings["sandbox"];
         assert_eq!(sandbox["enabled"], true, "{role}");
         assert_eq!(sandbox["failIfUnavailable"], true, "{role}");
         assert_eq!(sandbox["allowUnsandboxedCommands"], false, "{role}");
-        assert_eq!(
-            sandbox["excludedCommands"],
-            serde_json::json!(["multica *"])
-        );
+        assert!(sandbox.get("excludedCommands").is_none(), "{role}");
         let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
         for path in ["~/.fogon/brasa", "~/.multica", "~/.ssh"] {
             assert!(deny_read.contains(&Value::from(path)), "{role}: {path}");
@@ -693,21 +695,30 @@ fn every_role_runs_bash_in_the_os_sandbox() {
         );
         let network = &sandbox["network"];
         assert_eq!(network["strictAllowlist"], true, "{role}");
-        assert!(
-            network["allowedDomains"]
-                .as_array()
-                .unwrap()
-                .contains(&Value::from("github.com"))
-        );
-        assert!(
-            network["allowMachLookup"]
-                .as_array()
-                .unwrap()
-                .contains(&Value::from("com.apple.trustd.agent"))
-        );
-        assert_eq!(
-            network["allowUnixSockets"],
-            serde_json::json!(["~/.colima/default/docker.sock", "~/.fogon/run/sccache.sock"])
-        );
+        let domains = network["allowedDomains"].as_array().unwrap();
+        assert!(domains.contains(&Value::from("github.com")), "{role}");
+        assert!(domains.contains(&Value::from("multica.example")), "{role}");
+        let lookups = network["allowMachLookup"].as_array().unwrap();
+        assert!(lookups.contains(&Value::from("com.apple.trustd.agent")));
+        // CISO H2: the Docker engine only for the roles that run docker.
+        let sockets = if matches!(role, "developer" | "devops") {
+            serde_json::json!(["~/.fogon/run/sccache.sock", "~/.colima/default/docker.sock"])
+        } else {
+            serde_json::json!(["~/.fogon/run/sccache.sock"])
+        };
+        assert_eq!(network["allowUnixSockets"], sockets, "{role}");
     }
+    assert_eq!(setup.check(), Vec::<String>::new());
+}
+
+#[test]
+fn without_an_orchestrator_host_only_the_fixed_domains_are_allowed() {
+    let Some(setup) = setup() else { return };
+    install(&setup.options()).unwrap();
+    let settings = json(&setup.file("roles/developer/claude/settings.json"));
+    let domains = settings["sandbox"]["network"]["allowedDomains"]
+        .as_array()
+        .unwrap();
+    assert!(!domains.iter().any(|d| d == "multica.example"));
+    assert!(domains.contains(&Value::from("index.crates.io")));
 }
