@@ -664,13 +664,11 @@ fn interrupted_with(signal: &str) {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let pid = std::fs::read_to_string(world.path("state/client-pid")).unwrap();
-    // Its parent is `fogon`.
-    let parent = Command::new("ps")
-        .args(["-o", "ppid=", "-p", pid.trim()])
-        .output()
-        .unwrap();
-    let fogon_pid = String::from_utf8_lossy(&parent.stdout).trim().to_owned();
+    // The fake client wrote its own `$PPID`: the process that started it, which is `fogon`.
+    let fogon_pid = std::fs::read_to_string(world.path("state/client-pid"))
+        .unwrap()
+        .trim()
+        .to_owned();
     assert_ne!(fogon_pid, "");
     let sent = Command::new("kill")
         .args(["-s", signal, &fogon_pid])
