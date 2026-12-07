@@ -127,3 +127,26 @@ Fixed. `MemoryStore::record_once` is one `INSERT ... SELECT ... WHERE NOT EXISTS
 ### Still open from part 2b
 
 None of P1–P6 (#71) is addressed in #72. P1 and P5 remain conditions for step 2e, and P2 and P3 for `Mode::Autonomous`.
+
+## Part 2c fixes: C2–C5 (PR #73)
+
+- Pull request: fogondev/fogon#73, head `532295a` (`brasa/step-2c-fixes` into `develop`).
+- Scanners (`security`, run 47778826821): gitleaks pass, semgrep pass, trivy pass. Every other check (run 47778827054) passes too.
+- Result: **approved**. 0 blocking findings. C3, C4 and C5 are fixed, C2 is fixed for every case I listed, and 2 non-blocking items are new (C2b, C6).
+
+### Fixes
+
+- **C2 fixed for the reported cases.** `/Users/<name>` and `/home/<name>` are stripped at the end of a text and before punctuation, and trailing dots are kept as sentence ends. `<drive>:` followed by `Users` with either slash, in any case, is stripped. So are `/root` (but not `/rootfs` or `/usr/root`) and `~<name>`. Tests cover each case.
+- **C3 fixed.** A semantic record is refused when the profile's live rules plus the new text would pass `semantic_cap_bytes`. The check is redone per record, so a single import cannot step past the cap.
+- **C4 fixed.** `entry_label` marks entries with no agent and no task as `by a person`. Only import writes such entries: notes, lessons and consolidations all set an agent, and promotion keeps the provenance it had. `brasa import` lists every pin it applied.
+- **C5 fixed.** The read is capped with `take(MAX_IMPORT_BYTES + 1)`, non-UTF-8 input is refused, and a FIFO test covers it.
+
+### Non-blocking (new)
+
+- **C2b. A home directory after another path segment, or after `:`, still leaks the name (`domain/portable.rs`, `redact_paths`).** A home only matches where the previous character is not a path character, and `/` and `:` count as path characters. These keep the user name: `/System/Volumes/Data/Users/andrew/x`, `/mnt/c/Users/andrew/x` (WSL), `/var/home/andrew/x`, `HOME:/Users/andrew`. So does a Windows path with escaped backslashes (`C:\\Users\\andrew`, common in Rust or JSON snippets). Fix: match `/Users/<name>` and `/home/<name>` anywhere, since their leading `/` is already a boundary. Keep the boundary rule only for `~`, `/root` and the drive letter, accept `\\\\` as a Windows separator, and add these cases to the test table.
+- **C6. `~<name>` also eats approximations (`redact_paths`).** `~10ms` and `takes ~5 minutes` become `~` and `takes ~ minutes`, because digits are name characters. This hurts export quality, not security. Require the name to start with a letter, and keep `~` followed by a digit.
+
+### Open items
+
+- C1: condition for step 2e.
+- P1 and P5 (#71): conditions for step 2e. P2 and P3: before `Mode::Autonomous`. P4 and P6: open.
