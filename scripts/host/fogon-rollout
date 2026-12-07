@@ -1,0 +1,43 @@
+#!/bin/sh
+# Installs the Fogón binaries built in this checkout onto the pilot host and refreshes the agents'
+# Claude Code settings (hooks, sandbox) for the `fogon` user. Runs as root, takes no arguments.
+#
+# One-time setup on the host (as an administrator):
+#   sudo install -o root -g wheel -m 755 scripts/host/fogon-rollout /usr/local/sbin/fogon-rollout
+#   echo "$USER ALL=(root) NOPASSWD: /usr/local/sbin/fogon-rollout" | sudo tee /etc/sudoers.d/fogon-rollout
+#   sudo chmod 440 /etc/sudoers.d/fogon-rollout && sudo visudo -c
+#
+# The installed copy is root-owned, so editing the one in the repository changes nothing until it is
+# installed again. Only the binaries come from the checkout below; they run as the `fogon` user, never
+# as root. The orchestrator settings are read from the checkout's `.env` and never printed.
+set -eu
+
+REPO=/Users/andrewortiz/developments/fogon.dev/fogon
+STACK=node,npm,npx,cargo
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "fogon-rollout: run it with sudo" >&2
+    exit 1
+fi
+for bin in fogon fogon-mcp; do
+    if [ ! -f "$REPO/target/release/$bin" ] || [ -L "$REPO/target/release/$bin" ]; then
+        echo "fogon-rollout: $REPO/target/release/$bin is missing; build it first" >&2
+        exit 1
+    fi
+done
+if [ ! -f "$REPO/.env" ] || [ -L "$REPO/.env" ]; then
+    echo "fogon-rollout: $REPO/.env is missing" >&2
+    exit 1
+fi
+
+for bin in fogon fogon-mcp; do
+    install -o root -g wheel -m 755 "$REPO/target/release/$bin" "/usr/local/bin/$bin"
+done
+for bin in fogon fogon-mcp; do
+    echo "installed /usr/local/bin/$bin $(shasum -a 256 "/usr/local/bin/$bin" | cut -c1-12)"
+done
+
+# shellcheck disable=SC2016 # expanded by the inner shell, as the fogon user
+sudo -u fogon -H /bin/zsh -c 'set -a; eval "$(cat)"; set +a; cd /;
+    /usr/local/bin/fogon permissions install --stack-commands "$0" &&
+    /usr/local/bin/fogon permissions check' "$STACK" < "$REPO/.env"

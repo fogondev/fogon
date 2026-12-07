@@ -35,6 +35,8 @@
 
 > **Brasa first (D62–D65, `docs/adr/ADR-001-context-layer.md`), pause lifted on 2026-12-07:** steps 0–3 work and the brigade gets its context pack every turn, so Fogón work resumes: #65 (FOGO-89) and #66 (FOGO-85) first, then the `fogond` server (FOGO-88) and the desktop app. Brasa steps 4–6 continue alongside.
 >
+> **Host rollout (2026-12-07):** until `fogond` does it, `scripts/host/rollout.sh` builds and installs `fogon`/`fogon-mcp` and refreshes the agents' settings in one step (root-owned helper `/usr/local/sbin/fogon-rollout`, one-time sudoers setup). Requirement for `fogond`: after an upgrade it installs its binaries and refreshes every role's hooks and MCP config itself, with no manual step.
+>
 > - [x] Step 0: run-start channel verified: `CLAUDE.md` in the role's `CLAUDE_CONFIG_DIR` reaches the model whole; MCP `initialize` instructions are cut between 4 and 6 KB; the task pack goes through a tool (FOGO-114)
 > - [x] Step 1: `brasa-core` and `brasa-sqlite` (FOGO-115, PRs #68 and #69, CISO approved in round 3)
 > - [x] Step 2: `brasa-mcp`, `brasa-cli`, `fogon-brasa` (evidence from gates, CI, QA, merges), migration of the 14 entries and 26 proposals, `fogon-markdown-memory` retired
