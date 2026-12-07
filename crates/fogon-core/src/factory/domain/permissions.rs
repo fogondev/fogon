@@ -145,10 +145,11 @@ const NOT_ALLOWED: [&str; 37] = [
 /// `multica` CLI 0.11.1 (checked with `multica <path> --help`), except `issue pull-requests`,
 /// which has `link` and `unlink`: the guard refuses those two words. The `chat` paths are the agent-side
 /// commands: they act on the current conversation only (FOGO-111). Everything else, in particular `agent`,
-/// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable.
-pub const GRANTABLE_MULTICA: [&str; 34] = [
+/// `workspace`, `daemon`, `runtime`, `skill`, `config` and `auth`, is never grantable. Neither is
+/// `repo checkout` (D70): its worktrees keep their git data in the daemon's bare repository, outside
+/// the sandbox, where the daemon runs git unsandboxed; every run clones into its own directory.
+pub const GRANTABLE_MULTICA: [&str; 33] = [
     "version",
-    "repo checkout",
     "attachment download",
     "issue get",
     "issue list",

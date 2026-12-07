@@ -13,7 +13,7 @@ permissions:
   commands: [multica, git, gh, "fogon qa run"]
   git_scope: workdir             # git only inside the run directory; never writes to a remote
   gh: [pr view, pr diff, pr checks, pr list, run view, run list]   # read-only GitHub
-  multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
+  multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign]
   stack_commands: false          # the runner builds; QA never runs cargo or the project's tools directly

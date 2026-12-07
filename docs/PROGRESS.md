@@ -43,6 +43,7 @@
 >   - [ ] OS sandbox for every role (D68, #77), project settings unwritable (D69, #79), serde_json advisory (#78)
 >   - [ ] Composition: `fogon-mcp` serves Brasa, roles use its tools, `fogon memory` wraps `brasa-cli`, `fogon-markdown-memory` retired (stacked on #79)
 >   - [x] Rollout (Andrew, 2026-12-07): `colima stop` and restart the runtime, `fogon permissions install`, load each `mcp.json` into the agent's `mcp_config`, `fogon memory import` of the 7 entries
+  - [ ] D70: own clone per run (CISO N1: the sandbox blocked git in Multica's worktrees); redeploy the workflow with `fogon sync` and the permissions with `fogon permissions install`
 > - [ ] Step 3: context packs in every run, budgets per role
 > - [ ] Step 4: spec slices per part
 > - [ ] Step 5: shadow mode, 2 weeks in the background, then human approval off

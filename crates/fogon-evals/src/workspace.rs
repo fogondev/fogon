@@ -330,7 +330,13 @@ impl CaseWorkspace for FsWorkspace {
             std::fs::create_dir(dir)
                 .map_err(|e| format!("cannot create {}: {}", dir.display(), e.kind()))?;
         }
-        std::fs::write(&dirs.gitconfig, GIT_CONFIG)
+        // The brief tells the role to `git clone` the case's URL (D70): it resolves to the local origin.
+        let gitconfig = format!(
+            "{GIT_CONFIG}[url \"file://{}\"]\n\tinsteadOf = {}\n",
+            dirs.origin.display(),
+            case.repository.trim_end_matches('/')
+        );
+        std::fs::write(&dirs.gitconfig, gitconfig)
             .map_err(|e| format!("cannot write the git config: {}", e.kind()))?;
         for name in ["multica", "gh"] {
             link(&self.emulator, &dirs.bin.join(name))?;

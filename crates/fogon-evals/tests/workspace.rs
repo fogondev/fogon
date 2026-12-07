@@ -183,6 +183,22 @@ fn materialize_builds_the_run_directory_from_the_case() {
         "Fogon Eval eval@fogon.invalid 2026-01-01T00:00:00Z\n"
     );
     assert!(git(&["ls-tree", "-r", "--name-only", "fogon/EVAL-1"]).contains("spec.md"));
+
+    // D70: the role clones the case's URL; the run's git config resolves it to origin, offline.
+    let clone = dirs.tmp.join("clone");
+    let out = std::process::Command::new("git")
+        .args(["clone", "-q", "https://github.com/example/f"])
+        .arg(&clone)
+        .env("GIT_CONFIG_GLOBAL", &dirs.gitconfig)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(clone.join(".fogon/scope.md").exists());
 }
 
 #[test]
