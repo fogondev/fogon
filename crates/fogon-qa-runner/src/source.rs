@@ -103,6 +103,7 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
     } else {
         "protocol.file.allow=never"
     };
+    let proxies = proxy_env(std::env::vars());
     let output = Command::new(GIT)
         .args([
             "-c",
@@ -112,6 +113,7 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
             "-c",
             file_protocol,
         ])
+        .args(proxy_auth(&proxies))
         .args(args)
         .current_dir(dir)
         .env_clear()
@@ -123,7 +125,7 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .envs(proxy_env(std::env::vars()))
+        .envs(proxies.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{GIT}: {}", e.kind()))?;
@@ -136,6 +138,37 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
         ));
     }
     String::from_utf8(output.stdout).map_err(|_| "git printed text that is not UTF-8".to_owned())
+}
+
+/// The agent sandbox's proxy wants its credentials (in the proxy URL) on the first CONNECT; git's
+/// default waits for a challenge the proxy never sends. Claude Code sets this through
+/// `GIT_CONFIG_PARAMETERS`, which stays cleared, so it is set here, and only for a loopback proxy:
+/// a remote proxy offering NTLM would otherwise get its password as basic auth (CISO N1).
+fn proxy_auth(proxies: &[(String, String)]) -> &'static [&'static str] {
+    let loopback = proxies
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("https_proxy"))
+        .all(|(_, url)| matches!(proxy_host(url), "127.0.0.1" | "localhost" | "[::1]"));
+    let any = proxies
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("https_proxy"));
+    if any && loopback {
+        &["-c", "http.proxyAuthMethod=basic"]
+    } else {
+        &[]
+    }
+}
+
+/// The host of a proxy URL: after the scheme and any `user:pass@`, before the port or path.
+fn proxy_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.split('/').next().unwrap_or(rest);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    if rest.starts_with('[') {
+        rest.split_inclusive(']').next().unwrap_or(rest)
+    } else {
+        rest.split(':').next().unwrap_or(rest)
+    }
 }
 
 /// The first non-empty line of git's stderr, printable ASCII only and at most 200 characters, so a
@@ -314,6 +347,26 @@ mod tests {
         );
         assert_eq!(super::first_line(b""), "no message");
         assert_eq!(super::first_line(&[b'a'; 300]).len(), 200);
+    }
+
+    /// CISO N2: dropping this brings FOGO-84's "Proxy CONNECT aborted" back.
+    #[test]
+    fn basic_proxy_auth_only_for_a_loopback_proxy() {
+        let sandbox = [pair("HTTPS_PROXY", "http://srt.abc:secret@127.0.0.1:60657")];
+        assert_eq!(
+            super::proxy_auth(&sandbox),
+            ["-c", "http.proxyAuthMethod=basic"]
+        );
+        let v6 = [pair("https_proxy", "http://u:p@[::1]:8080")];
+        assert_eq!(super::proxy_auth(&v6).len(), 2);
+        let corporate = [
+            pair("HTTPS_PROXY", "http://user:pw@proxy.corp.example:3128"),
+            pair("https_proxy", "http://u:p@127.0.0.1:1"),
+        ];
+        assert_eq!(super::proxy_auth(&corporate).len(), 0);
+        let spoof = [pair("HTTPS_PROXY", "http://127.0.0.1@evil.example:80")];
+        assert_eq!(super::proxy_auth(&spoof).len(), 0);
+        assert_eq!(super::proxy_auth(&[]).len(), 0);
     }
 
     #[test]
