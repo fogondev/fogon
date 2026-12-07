@@ -165,6 +165,11 @@ pub trait MemoryStore: Send + Sync {
     /// Append an event and return its position in the log.
     async fn record(&self, event: NewEvent) -> Result<i64, StoreError>;
 
+    /// Append an event unless the log already has one with the same space, kind, task and
+    /// actor, as one atomic step: of two concurrent calls, only one records. Returns the new
+    /// position, or `None` when such an event existed.
+    async fn record_once(&self, event: NewEvent) -> Result<Option<i64>, StoreError>;
+
     /// Events matching `query`, newest first.
     async fn events(&self, query: &EventQuery) -> Result<Vec<Event>, StoreError>;
 

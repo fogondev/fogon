@@ -352,6 +352,30 @@ impl MemoryStore for SqliteStore {
         .map_err(|e| db(&e))
     }
 
+    async fn record_once(&self, event: NewEvent) -> Result<Option<i64>, StoreError> {
+        // One statement: SQLite runs a write statement under the write lock from its first
+        // step, so the check and the insert cannot interleave with another writer.
+        sqlx::query_scalar(
+            "INSERT INTO events (space, kind, entry, task, actor, detail, at) \
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM events \
+             WHERE space = ? AND kind = ? AND task IS ? AND actor = ?) RETURNING seq",
+        )
+        .bind(event.space.as_str())
+        .bind(event.kind.as_str())
+        .bind(event.entry.as_ref().map(EntryId::as_str))
+        .bind(event.task.as_ref().map(TaskId::as_str))
+        .bind(&event.actor)
+        .bind(&event.detail)
+        .bind(event.at.unix())
+        .bind(event.space.as_str())
+        .bind(event.kind.as_str())
+        .bind(event.task.as_ref().map(TaskId::as_str))
+        .bind(&event.actor)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| db(&e))
+    }
+
     async fn events(&self, query: &EventQuery) -> Result<Vec<Event>, StoreError> {
         let mut sql: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT seq, space, kind, entry, task, actor, detail, at FROM events WHERE space = ",

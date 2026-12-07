@@ -19,7 +19,7 @@ use brasa_core::application::ports::{
 };
 use brasa_core::application::{
     BrasaError, CloseTask, Consolidate, Consolidated, InMemoryStore, Lesson, LessonFate,
-    LessonLink, Note,
+    LessonLink, Note, Recall,
 };
 use brasa_core::domain::{
     AgentId, ArchiveReason, ContextItem, ContextRequest, EntryId, ItemKind, Mode, Outcome,
@@ -193,6 +193,7 @@ async fn learn_three_times(f: &Fixture) -> EntryId {
     let id = kept(&first.lessons[0]);
     for task in ["t2", "t3"] {
         let outcome = format!("{task}-ci");
+        show(f, task, &id).await;
         f.evidence.add(task, &outcome, OutcomeKind::Ci, true, 2);
         let report = f
             .brasa
@@ -400,6 +401,7 @@ async fn what_a_tainted_run_learns_is_never_promoted() {
     let id = kept(&report.lessons[0]);
     for task in ["t2", "t3"] {
         let outcome = format!("{task}-gate");
+        show(&f, task, &id).await;
         f.evidence.add(task, &outcome, OutcomeKind::Gate, true, 2);
         f.brasa
             .close_task(close(
@@ -437,6 +439,7 @@ async fn a_tainted_run_can_neither_confirm_nor_hide_memory() {
         .unwrap();
     let id = kept(&report.lessons[0]);
     f.evidence.add("t2", "t2-gate", OutcomeKind::Gate, true, 2);
+    show(&f, "t2", &id).await;
     let report = f
         .brasa
         .close_task(close(
@@ -533,6 +536,7 @@ async fn contradictions_quarantine_the_lesson_and_hide_the_entry() {
     let id = learn_three_times(&f).await;
     f.brasa.sweep(&space()).await.unwrap();
     f.evidence.add("t5", "t5-gate", OutcomeKind::Gate, false, 5);
+    show(&f, "t5", &id).await;
     let report = f
         .brasa
         .close_task(close(
@@ -877,16 +881,20 @@ async fn invariants_hold_over_random_histories() {
                     ),
                     _ => LessonLink::New,
                 };
+                if let LessonLink::Confirms(id) | LessonLink::Contradicts(id) = &link {
+                    show(&f, &task, id).await;
+                }
                 let lessons = vec![lesson(
                     &format!("Lesson {} of the walk.", next(6)),
                     &[&outcome],
                     link,
                 )];
-                let report = f
-                    .brasa
-                    .close_task(close(&task, lessons, tainted))
-                    .await
-                    .unwrap();
+                let report = match f.brasa.close_task(close(&task, lessons, tainted)).await {
+                    Ok(report) => report,
+                    // An agent closes its part of a task once; the walk may draw the task again.
+                    Err(BrasaError::Invalid(m)) if m.contains("already closed") => continue,
+                    Err(e) => panic!("{e}"),
+                };
                 for fate in &report.lessons {
                     if let LessonFate::Kept { entry } = fate {
                         ids.push(entry.clone());
@@ -1079,6 +1087,7 @@ async fn a_pinned_entry_is_not_hidden_by_a_contradiction() {
     let id = kept(&report.lessons[0]);
     f.brasa.pin(&space(), &id, true).await.unwrap();
     f.evidence.add("t2", "t2-gate", OutcomeKind::Gate, false, 2);
+    show(&f, "t2", &id).await;
     let report = f
         .brasa
         .close_task(close(
@@ -1114,4 +1123,242 @@ async fn a_pinned_entry_is_not_hidden_by_a_contradiction() {
             .entries()
             .contains(&id)
     );
+}
+
+fn recall(task: Option<&str>, query: &str, limit: usize) -> Recall {
+    Recall {
+        space: space(),
+        profile: ciso(),
+        task: task.map(|t| TaskId::new(t).unwrap()),
+        query: query.into(),
+        limit,
+    }
+}
+
+#[tokio::test]
+async fn recall_finds_live_memory_of_the_profile_and_the_task() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let report = f
+        .brasa
+        .close_task(close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        ))
+        .await
+        .unwrap();
+    let lesson_id = kept(&report.lessons[0]);
+    let note_id = f
+        .brasa
+        .note(note(
+            "t2",
+            "The fork workflow lives in ci.yml, job build.",
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let by_words = f
+        .brasa
+        .recall(&recall(None, "repository tokens", 5))
+        .await
+        .unwrap();
+    assert_eq!(
+        by_words.iter().map(|e| &e.id).collect::<Vec<_>>(),
+        vec![&lesson_id]
+    );
+    let notes = f
+        .brasa
+        .recall(&recall(Some("t2"), "fork workflow", 5))
+        .await
+        .unwrap();
+    assert!(notes.iter().any(|e| e.id == note_id), "{notes:?}");
+    let other_task = f
+        .brasa
+        .recall(&recall(Some("t3"), "fork workflow", 5))
+        .await
+        .unwrap();
+    assert!(
+        other_task.iter().all(|e| e.id != note_id),
+        "working notes stay with their task"
+    );
+    let served = f
+        .brasa
+        .store()
+        .events(&brasa_core::application::ports::EventQuery {
+            space: space(),
+            entry: Some(lesson_id.clone()),
+            task: None,
+            kinds: vec![brasa_core::domain::EventKind::Served],
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    let returned = [&by_words, &notes, &other_task]
+        .iter()
+        .filter(|found| found.iter().any(|e| e.id == lesson_id))
+        .count();
+    assert_eq!(
+        served.len(),
+        returned,
+        "every recall that returns it is logged"
+    );
+}
+
+#[tokio::test]
+async fn recall_refuses_out_of_range_requests() {
+    let f = fixture(Policy::default());
+    for bad in [
+        recall(None, "x", 0),
+        recall(None, "x", 21),
+        recall(None, &"x".repeat(501), 5),
+    ] {
+        assert!(
+            matches!(f.brasa.recall(&bad).await, Err(BrasaError::Invalid(_))),
+            "{bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn outcomes_are_the_hosts() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let outcomes = f.brasa.outcomes(&TaskId::new("t1").unwrap()).await.unwrap();
+    assert_eq!(outcomes.len(), 1);
+}
+
+/// Show `id` to the agent of `task`, as a search would, so a lesson of the task may judge it.
+async fn show(f: &Fixture, task: &str, id: &EntryId) {
+    let Some(entry) = f.brasa.store().get(&space(), id).await.unwrap() else {
+        return;
+    };
+    f.brasa
+        .recall(&recall(Some(task), &entry.text, Recall::MAX_LIMIT))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_closes_its_part_of_a_task_once() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    f.brasa
+        .close_task(close("t1", vec![], false))
+        .await
+        .unwrap();
+    let again = f
+        .brasa
+        .close_task(close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        ))
+        .await;
+    assert!(
+        matches!(&again, Err(BrasaError::Invalid(m)) if m.contains("already closed")),
+        "{again:?}"
+    );
+    let late_note = f
+        .brasa
+        .note(note("t1", "A note after closing.", false))
+        .await;
+    assert!(
+        matches!(late_note, Err(BrasaError::Invalid(_))),
+        "{late_note:?}"
+    );
+}
+
+#[tokio::test]
+async fn closing_archives_only_the_callers_notes() {
+    let f = fixture(Policy::default());
+    let mine = f
+        .brasa
+        .note(note("t1", "My note on the task.", false))
+        .await
+        .unwrap();
+    let mut other = note("t1", "Another agent's note on the task.", false);
+    other.agent = AgentId::new("ciso-2").unwrap();
+    let theirs = f.brasa.note(other).await.unwrap();
+    let report = f
+        .brasa
+        .close_task(close("t1", vec![], false))
+        .await
+        .unwrap();
+    assert_eq!(report.archived_notes, 1);
+    assert_eq!(tier_of(&f, &mine).await, None);
+    assert_eq!(tier_of(&f, &theirs).await, Some(Tier::Working));
+}
+
+#[tokio::test]
+async fn a_lesson_judges_only_entries_shown_in_its_task() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let report = f
+        .brasa
+        .close_task(close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        ))
+        .await
+        .unwrap();
+    let id = kept(&report.lessons[0]);
+    f.evidence.add("t2", "t2-gate", OutcomeKind::Gate, false, 2);
+    let blind = f
+        .brasa
+        .close_task(close(
+            "t2",
+            vec![lesson(
+                "Fork tokens are fine after all.",
+                &["t2-gate"],
+                LessonLink::Contradicts(id.clone()),
+            )],
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        blind.lessons[0],
+        LessonFate::Dropped {
+            reason: format!("entry {id} was not shown in this task")
+        }
+    );
+    assert_eq!(
+        f.brasa
+            .store()
+            .get(&space(), &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .contradictions,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_pack_query_has_the_recall_limit() {
+    let f = fixture(Policy::default());
+    let long = request(Some("t1"), &"x".repeat(501), 1_000);
+    assert!(matches!(
+        f.brasa.context_pack(&long).await,
+        Err(BrasaError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn concurrent_closes_of_one_agent_keep_one() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let one = || {
+        close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        )
+    };
+    let (a, b) = tokio::join!(f.brasa.close_task(one()), f.brasa.close_task(one()));
+    let closed = [&a, &b].iter().filter(|r| r.is_ok()).count();
+    assert_eq!(closed, 1, "{a:?} {b:?}");
 }

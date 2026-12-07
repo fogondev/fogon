@@ -331,9 +331,51 @@ async fn contract(store: &dyn MemoryStore) {
     );
 }
 
+/// `record_once` records one event per space, kind, task and actor.
+async fn record_once_contract(store: &dyn MemoryStore) {
+    let closed = |task: &str, actor: &str| NewEvent {
+        space: space("s"),
+        kind: brasa_core::domain::EventKind::Closed,
+        entry: None,
+        task: Some(TaskId::new(task).unwrap()),
+        actor: actor.into(),
+        detail: "1 lessons".into(),
+        at: Timestamp::from_unix(9),
+    };
+    assert!(
+        store
+            .record_once(closed("t1", "ciso-1"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store.record_once(closed("t1", "ciso-1")).await.unwrap(),
+        None
+    );
+    assert!(
+        store
+            .record_once(closed("t1", "ciso-2"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .record_once(closed("t2", "ciso-1"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut other_space = closed("t1", "ciso-1");
+    other_space.space = space("other");
+    assert!(store.record_once(other_space).await.unwrap().is_some());
+}
+
 #[tokio::test]
 async fn the_in_memory_store_meets_the_contract() {
     contract(&InMemoryStore::new()).await;
+    record_once_contract(&InMemoryStore::new()).await;
 }
 
 #[tokio::test]
@@ -346,6 +388,42 @@ async fn the_sqlite_store_meets_the_contract() {
     )
     .await;
     contract(&SqliteStore::open_in_memory().await.unwrap()).await;
+    record_once_contract(&SqliteStore::open_in_memory().await.unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_record_once_records_one_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(
+        SqliteStore::open(&dir.path().join("memory.db"))
+            .await
+            .unwrap(),
+    );
+    let mut calls = Vec::new();
+    for _ in 0..8 {
+        let store = store.clone();
+        calls.push(tokio::spawn(async move {
+            store
+                .record_once(NewEvent {
+                    space: space("s"),
+                    kind: brasa_core::domain::EventKind::Closed,
+                    entry: None,
+                    task: Some(TaskId::new("t1").unwrap()),
+                    actor: "ciso-1".into(),
+                    detail: "race".into(),
+                    at: Timestamp::from_unix(1),
+                })
+                .await
+                .unwrap()
+        }));
+    }
+    let mut recorded = 0;
+    for call in calls {
+        if call.await.unwrap().is_some() {
+            recorded += 1;
+        }
+    }
+    assert_eq!(recorded, 1);
 }
 
 #[tokio::test]
@@ -568,4 +646,42 @@ async fn brasa_runs_on_sqlite() {
         .await
         .unwrap();
     assert_eq!(served.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_closes_of_one_agent_on_sqlite_keep_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("memory.db"))
+        .await
+        .unwrap();
+    let brasa = std::sync::Arc::new(Brasa::new(
+        store,
+        NoEvidence,
+        SystemClock,
+        Policy::default(),
+    ));
+    let mut calls = Vec::new();
+    for _ in 0..8 {
+        let brasa = brasa.clone();
+        calls.push(tokio::spawn(async move {
+            brasa
+                .close_task(brasa_core::application::CloseTask {
+                    space: space("fogon"),
+                    profile: ProfileId::new("developer").unwrap(),
+                    agent: AgentId::new("dev-1").unwrap(),
+                    task: TaskId::new("fogon/FOGO-116").unwrap(),
+                    lessons: vec![],
+                    tainted: false,
+                })
+                .await
+                .is_ok()
+        }));
+    }
+    let mut closed = 0;
+    for call in calls {
+        if call.await.unwrap() {
+            closed += 1;
+        }
+    }
+    assert_eq!(closed, 1);
 }

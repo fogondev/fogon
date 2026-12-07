@@ -165,6 +165,22 @@ impl MemoryStore for InMemoryStore {
         Ok(seq)
     }
 
+    async fn record_once(&self, event: NewEvent) -> Result<Option<i64>, StoreError> {
+        let mut state = self.lock()?;
+        let exists = state.events.iter().any(|e| {
+            e.event.space == event.space
+                && e.event.kind == event.kind
+                && e.event.task == event.task
+                && e.event.actor == event.actor
+        });
+        if exists {
+            return Ok(None);
+        }
+        let seq = i64::try_from(state.events.len()).map_err(|e| StoreError(e.to_string()))? + 1;
+        state.events.push(Event { seq, event });
+        Ok(Some(seq))
+    }
+
     async fn events(&self, query: &EventQuery) -> Result<Vec<Event>, StoreError> {
         let state = self.lock()?;
         Ok(state
