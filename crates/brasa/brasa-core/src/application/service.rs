@@ -16,7 +16,7 @@ use crate::domain::{
 };
 
 /// The most entries one use case reads at once.
-const SCAN: usize = 10_000;
+pub(super) const SCAN: usize = 10_000;
 /// Episodic entries a full-text search may add to a pack.
 const SEARCH_HITS: usize = 20;
 /// Fewest characters of an entry.
@@ -24,7 +24,7 @@ const MIN_ENTRY_CHARS: usize = 10;
 /// The actor name of Brasa's own rules in the event log.
 const RULES: &str = "brasa";
 /// The actor name of a person in the event log.
-const HUMAN: &str = "human";
+pub(super) const HUMAN: &str = "human";
 
 /// What a closing run knows about itself.
 struct Run<'a> {
@@ -76,12 +76,18 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
         &self.policy
     }
 
+    /// Now, by the clock.
+    pub(super) fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     /// The store, for reads the use cases do not cover.
+    #[must_use]
     pub fn store(&self) -> &S {
         &self.store
     }
 
-    fn limits(&self) -> TextLimits {
+    pub(super) fn limits(&self) -> TextLimits {
         TextLimits {
             min_chars: MIN_ENTRY_CHARS,
             max_chars: self.policy.max_entry_chars,
@@ -89,7 +95,7 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn log(
+    pub(super) async fn log(
         &self,
         space: &SpaceId,
         kind: EventKind,
