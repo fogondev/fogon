@@ -1,5 +1,60 @@
 # FOGO-85 design review (CISO)
 
+## Pass 2: head `f741e27`: **approved**
+
+Reviewed the changes since pass 1 (spec revision 5, ADR 0015 Decision 8, contract) against the pass 1 findings and
+the guard (`crates/fogon-claude-code/src/guard/bash.rs`).
+
+### Pass 1 findings
+
+- **F1: fixed.** A card now needs all three checks:
+  - the whole error result of a `Bash` call equals the guard line, anchored at both ends, with the station's own guard
+    command, policy path and role;
+  - the subject is a command word of the same call;
+  - the guard's evaluator refuses that command again under the station's policy.
+
+  The third check makes the detection sound on its own. If the evaluator refuses the command, the hook refused it
+  too, so the command never ran and could not have printed a fake line. AC60b covers every forgery case from pass 1.
+  ADR 0015 Decision 8 no longer claims that agents cannot forge cards.
+- **F2: fixed.**
+  - One shared source in `fogon-core`: the guard's lists move there unchanged, and its tests must pass unchanged.
+  - `HARD_DENY` now covers code runners, network tools and machine tools.
+  - Multica words must be on an allow-list.
+  - `runs_code` comes with a warning.
+  - `fogon permissions install` re-checks the `allow` entries and refuses the whole install on a bad one.
+  - Tested by AC59, AC63 and AC63b.
+- **N1–N6: fixed.**
+  - N1: the `origin` URL is stripped of credentials (AC40, contract `home_repo`).
+  - N2: an `order_up` or `approval` card in a comment gets `card_error` (AC51).
+  - N3: new section "Requirements for the desktop app issue".
+  - N4: the path rule now covers absolute paths and paths outside the work directory (AC29).
+  - N5: the Tauri side checks the process (`pid`, owner, `exe`, start time) before sending a secret (AC49b). I accept
+    the reasoning against an HMAC challenge: a same-user process can read the file anyway.
+  - N6: the token is stored under `dev.fogon.github`, bound to the host that issued it, and never sent to another host
+    (AC66b).
+
+### New non-blocking findings (carry into AP1's CISO design check)
+
+- **N7 (AP1). A deny-list never ends.**
+  - The program pattern `[a-z0-9][a-z0-9._+-]{0,31}` accepts versioned interpreter names. `python3.12`, `node22`,
+    `perl5.34` and `ruby3.3` are not in `INTERPRETERS` or `HARD_DENY`. The guard refuses them only as "not allowed",
+    so they would be allowable, and each one equals a shell.
+  - Other code runners and network tools are missing too: `uv`, `uvx`, `pipx`, `pip`, `poetry`, `openssl`
+    (`s_client`), `dig`, `nslookup`.
+  - Expected:
+    - Normalize a trailing version (`[0-9][0-9.]*$`) before matching the lists, and test it.
+    - Add the tools above.
+    - Mark any program that is not on a small known-safe list with `runs_code: true`, with an "unknown program, may
+      run code" warning. The safe default then no longer depends on the deny-list being complete.
+- **N8 (AP1). Some allowed multica words affect the workflow.** `issue status`, `issue assign`, `issue metadata set`
+  and `issue update` are on the multica allow-list. They let a station move issues between gates or reset
+  `fogon_rejects_*`. The human decides, so this does not block. The card should show a warning for these words,
+  like `runs_code`, for example `affects_workflow: true`.
+
+### Scanners
+
+Not applicable at design review.
+
 ## Pass 1: head `2409ff1`: **rejected**
 
 Reviewed: `.fogon/specs/FOGO-85.md` (revision 4), `.fogon/adr/0015-fogond-local-api.md` (accepted), `.fogon/contracts/fogond.yaml`
