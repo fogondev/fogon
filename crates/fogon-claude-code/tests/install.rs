@@ -688,7 +688,12 @@ fn every_role_runs_bash_in_the_os_sandbox() {
         assert_eq!(sandbox["allowUnsandboxedCommands"], false, "{role}");
         assert!(sandbox.get("excludedCommands").is_none(), "{role}");
         let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
-        for path in ["~/.fogon/brasa", "~/.multica", "~/.ssh"] {
+        for path in [
+            "~/.fogon/brasa",
+            "~/.fogon/fogond.json",
+            "~/.multica",
+            "~/.ssh",
+        ] {
             assert!(deny_read.contains(&Value::from(path)), "{role}: {path}");
         }
         let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();

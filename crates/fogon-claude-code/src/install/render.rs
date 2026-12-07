@@ -114,7 +114,7 @@ struct SandboxFilesystem {
     /// caches of the toolchains. Never `~/.cargo/bin` or anything under `~/.fogon`.
     allow_write: [&'static str; 3],
     /// `multica` reads its run's token and server from the environment, not `~/.multica`.
-    deny_read: [&'static str; 3],
+    deny_read: [&'static str; 4],
 }
 
 #[derive(Serialize)]
@@ -160,7 +160,13 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>) -> Sandbox {
         allow_unsandboxed_commands: false,
         filesystem: SandboxFilesystem {
             allow_write: ["~/.cargo/registry", "~/.cargo/git", "~/.npm"],
-            deny_read: ["~/.fogon/brasa", "~/.multica", "~/.ssh"],
+            // CISO B2 (FOGO-138): fogond's bearer token stays out of every role's reach.
+            deny_read: [
+                "~/.fogon/brasa",
+                "~/.fogon/fogond.json",
+                "~/.multica",
+                "~/.ssh",
+            ],
         },
         network: SandboxNetwork {
             allowed_domains,
