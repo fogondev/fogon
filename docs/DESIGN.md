@@ -383,15 +383,16 @@ fogon/
 ├─ Cargo.toml                 # workspace de Rust
 ├─ crates/
 │  ├─ fogon-core/             # dominio + casos de uso por contexto, sin I/O (D42)
-│  │  └─ src/{shared,factory,workflow,memory}/{domain,application}
+│  │  └─ src/{shared,factory,workflow,...}/{domain,application}
 │  ├─ fogon-multica/          # adapter: puerto Orchestrator contra la REST de Multica
 │  ├─ fogon-sqlite/           # adapter: estado (sea-query + sqlx)
 │  ├─ fogon-host-runtime/     # adapter: RuntimeProvider host (luego remoto y Docker)
 │  ├─ fogon-claude-code/      # adapter: permisos y subagentes para Claude Code (luego Codex, Gemini)
-│  ├─ fogon-markdown-memory/  # adapter: memoria en markdown en git
+│  ├─ fogon-brasa/            # adapter: conecta Brasa con Fogón (evidencia y taint, D62)
+│  ├─ brasa/                  # Brasa: brasa-core, brasa-sqlite, brasa-mcp, brasa-cli (D62)
 │  ├─ fogon-cli/              # entrada: fogon (en el MVP corre los casos de uso en proceso, D41)
 │  ├─ fogon-daemon/           # entrada: fogond, API local
-│  └─ fogon-mcp/              # entrada: MCP fogon-memory (rmcp)
+│  └─ fogon-mcp/              # entrada: sirve Brasa como MCP fogon-memory (rmcp)
 ├─ apps/
 │  └─ desktop/                # Tauri 2 + React (pnpm)
 ├─ roles/                     # pack por defecto

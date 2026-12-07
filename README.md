@@ -15,16 +15,16 @@ rules (`scripts/check_architecture.py`).
 
 | Crate | Kind | What it does |
 | --- | --- | --- |
-| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `workflow`, `memory`, `shared` |
+| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `workflow`, `evals`, `metrics`, `qa`, `shared` |
 | `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
 | `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |
 | `fogon-host-runtime` | driven adapter | Runs agents on the user's machine |
 | `fogon-claude-code` | driven adapter | Role permissions as Claude Code settings and guard hook |
-| `fogon-markdown-memory` | driven adapter | Role and project memory as markdown in git |
+| `fogon-brasa` | driven adapter | Connects Brasa, the memory module in `crates/brasa/` (D62), to Fogón: evidence and taint from the orchestrator |
 | `fogon-cli` | entry point | `fogon` command line |
 | `fogon-daemon` | entry point | `fogond` local API |
-| `fogon-mcp` | entry point | Memory MCP server for the agents |
+| `fogon-mcp` | entry point | Serves Brasa to the agents as the `fogon-memory` MCP server |
 
 Role packs live in `roles/`, project templates in `templates/`.
 

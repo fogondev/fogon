@@ -10,12 +10,10 @@
 //! - [`metrics`]: token usage of the brigade's runs, collected from the orchestrator (D48, D50).
 //! - [`qa`]: the QA runner's scenarios and the confinement of their inputs (D53).
 //! - [`workflow`]: gates, tasks and the structured messages between agents (D16).
-//! - [`memory`]: role, project and episodic memory, with proposals and approval.
 //! - [`shared`]: value objects used by more than one context.
 
 pub mod evals;
 pub mod factory;
-pub mod memory;
 pub mod metrics;
 pub mod qa;
 pub mod shared;
