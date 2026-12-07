@@ -20,6 +20,26 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
+/// Refuse a directory that others can read or enter: the backups would leak through it.
+fn refuse_shared_dir(dir: &Path) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)
+            .map_err(|e| io(dir, &e))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(StoreError(format!(
+                "{} is open to other users (mode {:o}); use a private directory (0700)",
+                dir.display(),
+                mode & 0o777
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn io(path: &Path, error: &std::io::Error) -> StoreError {
     StoreError(format!("{}: {error}", path.display()))
 }
@@ -41,7 +61,8 @@ fn backups(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
 }
 
 impl SqliteStore {
-    /// Write a consistent copy of the database to `dir` (created `0700` if missing) as
+    /// Write a consistent copy of the database to `dir` (created `0700` if missing; refused if
+    /// others can read it) as
     /// `memory-<time>-<n>.db` with mode `0600`, then delete the oldest copies beyond `keep`.
     /// Returns the new copy's path.
     ///
@@ -54,6 +75,7 @@ impl SqliteStore {
         now: Timestamp,
     ) -> Result<PathBuf, StoreError> {
         create_private_dir(dir).map_err(|e| io(dir, &e))?;
+        refuse_shared_dir(dir)?;
         // `memory-<time>-<n>.db`: zero-padded so names sort in time order, `n` for copies made
         // in the same second.
         let stamp = format!("{PREFIX}{:020}", now.unix().max(0));
@@ -66,6 +88,13 @@ impl SqliteStore {
         let target = path
             .to_str()
             .ok_or_else(|| StoreError(format!("{} is not UTF-8", path.display())))?;
+        // The copy is created empty with mode 0600 first, so it is never readable by others,
+        // not even while SQLite writes it. VACUUM INTO accepts an empty file.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&path).map_err(|e| io(&path, &e))?;
         sqlx::query("VACUUM INTO ?")
             .bind(target)
             .execute(self.pool())

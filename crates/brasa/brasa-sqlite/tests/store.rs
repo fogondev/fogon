@@ -403,6 +403,25 @@ async fn files_are_private() {
     assert_eq!(mode(backup.parent().unwrap()), 0o700);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn backups_refuse_a_directory_open_to_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("memory.db"))
+        .await
+        .unwrap();
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let error = store
+        .backup(&shared, 3, Timestamp::from_unix(1))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("open to other users"), "{error}");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn a_newer_schema_is_refused() {
     let dir = tempfile::tempdir().unwrap();
