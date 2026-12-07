@@ -1,5 +1,5 @@
 //! D71 end to end: the real `fogon-mcp` hooks and server against the Multica emulator. A turn on
-//! an open issue registers one reflection wakeup; moving the issue to `done` wakes the agent; the
+//! an open issue registers one reflection wakeup; moving the issue to `ready_for_human` wakes the agent; the
 //! woken run registers nothing more, is kept going until it reflects, then may end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
@@ -153,13 +153,13 @@ fn a_finished_issue_wakes_its_agent_once_and_the_run_ends_only_after_reflecting(
     assert_eq!(registered[0]["agent_id"], CISO);
     assert_eq!(
         registered[0]["condition"],
-        json!({"type": "issue_field", "field": "status", "value": "done"})
+        json!({"type": "issue_field", "field": "status", "value": "ready_for_human"})
     );
     // Not done yet: nothing is owed, the turn ends.
     assert_eq!(stop(&url, RUN, &db, false), "");
 
-    // The issue is done: the CISO, and only the CISO, is woken once.
-    let fired = set_status(&emulator, "done");
+    // The issue is ready for the human: the CISO, and only the CISO, is woken once.
+    let fired = set_status(&emulator, "ready_for_human");
     assert_eq!(fired.len(), 1);
     assert_eq!(fired[0]["agent_id"], CISO);
     let woken = fired[0]["id"].as_str().unwrap().to_owned();
@@ -187,6 +187,10 @@ fn a_finished_issue_wakes_its_agent_once_and_the_run_ends_only_after_reflecting(
     let result = reflect(&url, &woken, &db);
     assert_ne!(result["isError"], true, "{result}");
     assert_eq!(stop(&url, &woken, &db, false), "");
+
+    // The human closes the issue: nothing more fires, nothing is left waiting.
+    assert_eq!(set_status(&emulator, "done").len(), 0);
+    assert!(wakeups(&emulator).iter().all(|w| w["enabled"] == false));
 
     // Every request was one the contract has.
     assert_eq!(emulator.log()["unexpected"], json!([]));

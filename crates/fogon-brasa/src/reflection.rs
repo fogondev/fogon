@@ -4,7 +4,10 @@
 //! does not reflect at all. So:
 //!
 //! - on its turns on an open issue, each agent gets one wakeup, registered by the turn hook
-//!   outside the sandbox, for when the issue reaches `done`;
+//!   outside the sandbox, for when the issue reaches `ready_for_human`: every gate has spoken by
+//!   then, and the issue is still open. Not `done`: Multica disables every wakeup of an issue the
+//!   moment it reaches `done` or `cancelled`, before checking them (verified live on FOGO-127
+//!   and FOGO-128, 2026-12-07), so a wakeup waiting for `done` never fires;
 //! - the woken run is told to reflect, and the end-of-turn hook keeps it going until the agent
 //!   closed its part of the task (`reflect`, with or without lessons).
 
@@ -15,31 +18,34 @@ use brasa_mcp::Host as _;
 
 use crate::FogonHost;
 
-/// The status at which an issue's agents reflect.
-pub const REFLECT_AT: &str = "done";
+/// The status at which an issue's agents reflect: the last one before the human closes it.
+pub const REFLECT_AT: &str = "ready_for_human";
 
-/// Statuses after which an issue gets no more work, and no new wakeup.
-const FINISHED: [&str; 2] = ["done", "cancelled"];
+/// Statuses at or after [`REFLECT_AT`]: no new wakeup (one would fire at once, or never).
+const PAST_REFLECTION: [&str; 3] = [REFLECT_AT, "done", "cancelled"];
+
+/// Statuses in which a run owes its reflection until it closed its part.
+const OWED: [&str; 2] = [REFLECT_AT, "done"];
 
 /// What the turn hook did about the run's reflection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheduled {
-    /// A wakeup now waits for the issue to be done.
+    /// A wakeup now waits for the issue to reach [`REFLECT_AT`].
     Registered,
     /// One was already there (live or spent): nothing added.
     AlreadyWaiting,
-    /// The issue is finished: a wakeup now would fire at once, again and again.
+    /// The issue is at [`REFLECT_AT`] or later: a wakeup now would fire at once, or never.
     Finished,
 }
 
 /// Where the run's reflection stands, at the end of a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reflection {
-    /// The issue is not done: no reflection is due.
+    /// The issue has not reached [`REFLECT_AT`]: no reflection is due.
     NotDue,
     /// The agent closed its part of the task.
     Closed,
-    /// The issue is done and the agent has not reflected yet.
+    /// The issue reached [`REFLECT_AT`] (or `done`) and the agent has not reflected yet.
     Missing,
 }
 
@@ -47,7 +53,8 @@ pub enum Reflection {
 #[must_use]
 pub fn reflection_instruction(key: &str, profile: &str) -> String {
     format!(
-        "{key} is done, so Fogón woke you to reflect on it (D71). Call `outcomes` with the task \
+        "{key} is ready for the human, so its gates have all spoken and Fogón woke you to reflect \
+         on it (D71). Call `outcomes` with the task \
          {key}, then call `reflect` once with the task {key}: up to five short lessons that would \
          help every future {profile}, each citing the outcome ids that back it. If no outcome \
          taught anything, call `reflect` with no lessons; if `reflect` answers that your part \
@@ -63,7 +70,7 @@ pub fn reflection_instruction(key: &str, profile: &str) -> String {
 /// A reason, naming no secret, when the run or the orchestrator cannot be read or written.
 pub async fn schedule_reflection(host: &FogonHost) -> Result<Scheduled, String> {
     let (run, issue, ports) = host.runs.current().await?;
-    if FINISHED.contains(&issue.status.as_str()) {
+    if PAST_REFLECTION.contains(&issue.status.as_str()) {
         return Ok(Scheduled::Finished);
     }
     let waiting = ports
@@ -90,7 +97,7 @@ pub async fn reflection_state<S: MemoryStore, E: EvidenceProvider, C: Clock>(
     host: &FogonHost,
 ) -> Result<Reflection, String> {
     let (issue, _) = host.runs.issue().await?;
-    if issue.status != REFLECT_AT {
+    if !OWED.contains(&issue.status.as_str()) {
         return Ok(Reflection::NotDue);
     }
     let identity = host.identity();

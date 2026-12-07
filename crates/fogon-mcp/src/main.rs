@@ -29,7 +29,7 @@ enum Command {
     /// Print the context pack of the current run, for the hook Claude Code runs before every
     /// turn (D64). Never fails the turn: a problem is one stderr line and exit 0.
     Pack(ServeArgs),
-    /// For the hook Claude Code runs when a turn would end (D71): in a run on a `done` issue
+    /// For the hook Claude Code runs when a turn would end (D71): in a run on an issue ready for the human
     /// whose agent has not reflected yet, keep the turn going once. Never fails the turn.
     Reflected(ServeArgs),
 }

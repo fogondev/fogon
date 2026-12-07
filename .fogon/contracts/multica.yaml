@@ -42,6 +42,9 @@ info:
     `multica` CLI 0.11.1 (`multica --debug issue wakeup create|list`) captured locally and probed on a scratch
     issue of the brigade's workspace, 2026-12-07 (wakeups deleted, issue cancelled). Multica does not deduplicate
     wakeups: a second create adds a second one. A wakeup whose condition already holds fires at the next check.
+    When an issue reaches `done` or `cancelled`, Multica disables all its wakeups without firing them, so a
+    wakeup on an issue waiting for that issue's own `done` never fires (verified live on FOGO-127 and FOGO-128,
+    2026-12-07): D71 waits for `ready_for_human`.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
