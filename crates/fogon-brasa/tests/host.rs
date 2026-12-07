@@ -263,3 +263,29 @@ async fn only_verdicts_of_the_gate_role_count_as_outcomes() {
     let other = evidence.outcomes(&TaskId::new("FOGO-117").unwrap()).await;
     assert!(other.is_err());
 }
+
+fn attaching(kind: AuthorKind, who: &str) -> ThreadComment {
+    let mut c = comment(kind, who, "Evidence attached.", 9);
+    c.attachments = 2;
+    c
+}
+
+#[tokio::test]
+async fn an_agent_attachment_taints_only_when_its_role_reads_outside_text() {
+    use std::collections::BTreeSet;
+    // D67: a developer's attachment is trusted while the developer role has no network.
+    let evidence = fake(vec![attaching(AuthorKind::Agent, DEV)]);
+    assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
+    let outside: BTreeSet<String> = ["developer".to_owned()].into();
+    let networked = host(&evidence, Some("run-1")).reading_outside(outside.clone());
+    assert!(networked.tainted().await.unwrap());
+
+    // An agent whose role cannot be read fails closed.
+    let unknown = fake(vec![attaching(AuthorKind::Agent, ANDREW)]);
+    assert!(host(&unknown, Some("run-1")).tainted().await.unwrap());
+
+    // Without attachments, the rule does not apply.
+    let plain = fake(vec![comment(AuthorKind::Agent, DEV, "No files.", 9)]);
+    let networked = host(&plain, Some("run-1")).reading_outside(outside);
+    assert!(!networked.tainted().await.unwrap());
+}
