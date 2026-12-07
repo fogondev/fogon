@@ -147,7 +147,8 @@ fn ac31_locations_outside_the_working_directory_are_refused() {
         format!("git fetch file://{t} x"),
         format!("git worktree add {t}/w"),
         "git worktree add ../../w".to_owned(),
-        "git -C ../.. status".to_owned(),
+        // The scene's own `T` through a relative path: no dependence on where the temp root is.
+        "git -C ../../t status".to_owned(),
         "git --namespace=../../x log".to_owned(),
     ] {
         s.blocked("qa", &command, outside);
