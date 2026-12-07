@@ -44,7 +44,7 @@
 >   - [x] Composition: `fogon-mcp` serves Brasa, roles use its tools, `fogon memory` wraps `brasa-cli`, `fogon-markdown-memory` retired (stacked on #79)
 >   - [x] Rollout (Andrew, 2026-12-07): `colima stop` and restart the runtime, `fogon permissions install`, load each `mcp.json` into the agent's `mcp_config`, `fogon memory import` of the 7 entries
 > - [x] D70: Fogón clones each project's home repo before every turn (`fogon prepare-run` hook, CISO N1/P1); rollout: install `fogon`, `fogon sync`, `fogon permissions install`; prune the old repo-checkout worktrees (CISO P2) and move aside the old checkout in the run directories of active issues, which the hook skips (CISO Q2) (rollout done 2026-12-07)
-> - [~] Step 3: context packs in every run, budgets per role: the first live run after the rollout (FOGO-123) called no memory tool, so the turn hook now pushes the pack (`fogon-mcp pack`, outside the sandbox, like D70's clone), 4 k (Chief of Staff, DevOps) to 12 k (Architect); rollout: build and install `fogon-mcp`, `fogon permissions install`, reload each `mcp.json` into the agent; then check a live run
+> - [x] Step 3: context packs in every run, budgets per role: the first live run after the rollout (FOGO-123) called no memory tool, so the turn hook now pushes the pack (`fogon-mcp pack`, outside the sandbox, like D70's clone), 4 k (Chief of Staff, DevOps) to 12 k (Architect); rollout: build and install `fogon-mcp`, `fogon permissions install`, reload each `mcp.json` into the agent; then check a live run (verified live 2026-12-07)
 > - [ ] Step 4: spec slices per part
 > - [ ] Step 5: shadow mode, 2 weeks in the background, then human approval off
 > - [ ] Step 6: docs (`crates/brasa/README.md`, `docs/brasa/`) and a standalone usage example
