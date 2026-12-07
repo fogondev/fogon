@@ -18,7 +18,7 @@ pub struct Case {
     pub role: String,
     /// The fixture repository under `fixtures/`.
     pub fixture: String,
-    /// The URL the brief clones the fixture from; the run's git config maps it to the local origin.
+    /// The URL the brief names for the fixture; the run's clone of it points at the local origin.
     pub repository: String,
     /// A branch that exists before the turn.
     #[serde(default)]

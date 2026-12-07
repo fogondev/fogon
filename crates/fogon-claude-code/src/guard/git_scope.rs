@@ -12,9 +12,8 @@ use super::arguments::names_option;
 use super::paths::{Context, realpath};
 use super::{Blocked, Check};
 
-/// The subcommands that pass; `worktree` passes with `add`, `list` or `remove` only. `clone` makes
-/// the run's own checkout (D70).
-const ALLOWED: [&str; 15] = [
+/// The subcommands that pass; `worktree` passes with `add`, `list` or `remove` only.
+const ALLOWED: [&str; 14] = [
     "status",
     "log",
     "show",
@@ -29,16 +28,6 @@ const ALLOWED: [&str; 15] = [
     "switch",
     "branch",
     "worktree",
-    "clone",
-];
-
-/// Options through which `clone` writes config, hooks or a link to other objects into the new
-/// checkout: it must hold only what the remote serves.
-const CLONE_IMPORTS: [&str; 4] = [
-    "--template",
-    "--config",
-    "--reference",
-    "--reference-if-able",
 ];
 
 /// Named so the message is clear: the allow-list refuses them already.
@@ -64,28 +53,6 @@ const FILE_OUTPUTS: [&str; 6] = [
     "--separate-git-dir",
     "--edit-description",
 ];
-
-/// `clone` takes only a remote's history, never a local repository the role could have made
-/// (AC31), and nothing that brings config, hooks or other objects into the checkout.
-fn check_clone<'a>(
-    options: impl Iterator<Item = &'a String>,
-    mut positionals: impl Iterator<Item = &'a String>,
-) -> Check {
-    for arg in options {
-        let short_c = arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c');
-        if short_c || CLONE_IMPORTS.iter().any(|o| names_option(arg, o)) {
-            return refuse(format!("git clone option not allowed: {arg}"));
-        }
-    }
-    if positionals
-        .next()
-        .is_some_and(|url| url.starts_with("https://"))
-    {
-        Ok(())
-    } else {
-        refuse("git clone: only an https:// repository")
-    }
-}
 
 fn refuse(reason: impl Into<String>) -> Check {
     Err(Blocked::new(reason))
@@ -214,12 +181,6 @@ impl Scope {
             })
         };
         match (sub, worktree) {
-            ("clone", _) => {
-                check_clone(before_terminator, positionals())?;
-                for word in positionals().skip(1) {
-                    self.enter(&base, word)?;
-                }
-            }
             ("fetch", _) => {
                 for word in positionals() {
                     self.enter(&base, word)?;
@@ -261,45 +222,6 @@ mod tests {
         assert!(scope.check_git(&words("worktree add x abc")).is_ok());
         assert!(scope.check_git(&words("worktree prune")).is_err());
         assert!(scope.check_git(&words("worktree")).is_err());
-    }
-
-    #[test]
-    fn clone_lands_inside_and_brings_no_config_or_hooks() {
-        let scope = scope("/work/run");
-        assert!(
-            scope
-                .check_git(&words("clone https://github.com/o/r"))
-                .is_ok()
-        );
-        assert!(
-            scope
-                .check_git(&words("clone https://github.com/o/r r"))
-                .is_ok()
-        );
-        assert!(
-            scope
-                .check_git(&words("clone https://github.com/o/r ../r"))
-                .is_err()
-        );
-        assert!(scope.check_git(&words("clone /elsewhere/r.git r")).is_err());
-        assert!(scope.check_git(&words("clone . r")).is_err());
-        assert!(
-            scope
-                .check_git(&words("clone file:///work/run/x r"))
-                .is_err()
-        );
-        for option in [
-            "--template=/t",
-            "--template",
-            "-c",
-            "--config=core.fsmonitor=x",
-            "--reference=/r",
-            "--reference-if-able",
-            "--separate-git-dir=/x",
-        ] {
-            let line = format!("clone {option} https://github.com/o/r");
-            assert!(scope.check_git(&words(&line)).is_err(), "{option}");
-        }
     }
 
     #[test]

@@ -43,12 +43,19 @@ fn factory_settings(err: &mut dyn Write, config: &Path) -> Option<FactorySetting
             attribution: true,
             agents: Vec::new(),
             orchestrator_host: None,
+            repos: Vec::new(),
         });
     }
     crate::config::load(err, config, &crate::ProcessEnvironment).map(|factory| FactorySettings {
         attribution: factory.attribution(),
         agents: factory.agents().to_vec(),
         orchestrator_host: host_of(factory.orchestrator().url()),
+        repos: factory
+            .projects()
+            .iter()
+            .flat_map(|project| project.repos.iter().filter(|repo| repo.home))
+            .map(|repo| repo.url.clone())
+            .collect(),
     })
 }
 
@@ -58,6 +65,8 @@ struct FactorySettings {
     agents: Vec<fogon_core::factory::domain::Agent>,
     /// The orchestrator's host, for the roles' sandbox (D68).
     orchestrator_host: Option<String>,
+    /// Each project's home repository, cloned before every turn (D70).
+    repos: Vec<String>,
 }
 
 /// The host of an `http(s)://host[:port]/...` URL; `None` for anything else.
@@ -146,6 +155,7 @@ pub(crate) fn install(
         attribution,
         agents,
         orchestrator_host,
+        repos,
     }) = factory_settings(err, config)
     else {
         return ExitCode::FAILURE;
@@ -173,6 +183,7 @@ pub(crate) fn install(
             attribution,
             mcp: Some(mcp),
             orchestrator_host,
+            repos,
         })
     })();
     let options = match options {

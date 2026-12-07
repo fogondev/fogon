@@ -25,6 +25,9 @@ pub struct InstallOptions {
     /// The orchestrator's host, which the roles' sandbox lets `multica` reach (D68). Read from
     /// the factory configuration, never written into the repository.
     pub orchestrator_host: Option<String>,
+    /// The home repository of each project (`https://`), which the hook before each turn clones
+    /// into the run directory (D70). Read from the factory configuration.
+    pub repos: Vec<String>,
 }
 
 /// What the generated `mcp.json` of each role needs.
@@ -225,6 +228,7 @@ mod tests {
             attribution: true,
             mcp: None,
             orchestrator_host: None,
+            repos: Vec::new(),
         }
     }
 

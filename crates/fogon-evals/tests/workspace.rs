@@ -184,21 +184,19 @@ fn materialize_builds_the_run_directory_from_the_case() {
     );
     assert!(git(&["ls-tree", "-r", "--name-only", "fogon/EVAL-1"]).contains("spec.md"));
 
-    // D70: the role clones the case's URL; the run's git config resolves it to origin, offline.
-    let clone = dirs.tmp.join("clone");
+    // D70: the run directory holds a clone, as the hook leaves it, whose remote is origin.
+    let clone = dirs.run.join("f");
+    assert!(clone.join(".fogon/scope.md").exists());
     let out = std::process::Command::new("git")
-        .args(["clone", "-q", "https://github.com/example/f"])
-        .arg(&clone)
+        .args(["config", "remote.origin.url"])
+        .current_dir(&clone)
         .env("GIT_CONFIG_GLOBAL", &dirs.gitconfig)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    assert_eq!(
+        Path::new(String::from_utf8_lossy(&out.stdout).trim()),
+        dirs.origin
     );
-    assert!(clone.join(".fogon/scope.md").exists());
 }
 
 #[test]
