@@ -474,3 +474,25 @@ Open, unchanged:
 - **Expected.**
   1. From a Developer run, show whether `$TMPDIR/multica-claude-warm-*/task-env.json` exists under the sandbox's writable `TMPDIR` and whether appending to it fails.
   2. If it does not fail, deny writes to `multica-claude-warm-*` in the generated sandbox (and reads, if the token should not be visible), or have Fogón cross-check `MULTICA_TASK_ID` against Multica (the run's agent must be the installed agent).
+
+### Reflection wakeups and end-of-turn check (PR #90, D71)
+
+- Pull request: fogondev/fogon#90, head `e658076`.
+- Scanners (`security`, run 47881939989): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47881939947): architecture and deny pass. lint, test and coverage were still pending when I read them.
+- Result: **approved**, no blocking finding.
+
+#### What was checked
+
+- **The new write outside the sandbox.** `POST /api/issues/{id}/wakeups` is sent with the run's own token. The issue comes from `run_issue` and the agent from the run. The body is fixed: an `issue_field` condition `status == done`, `mode: once`, and an instruction built only from the issue key (as Multica returns it) and the profile (from flags). Nothing from the role, the prompt or the issue's text reaches it. It never runs on a `done` or `cancelled` issue, so the reflection run does not re-schedule itself. Listing the issue's wakeups first, including spent ones, gives one wakeup per agent and issue, and the list read is bounded by `MAX_LIST_BYTES`. A failure is one stderr line, and the pack still arrives.
+- **The `Stop` hook.**
+  - It blocks only when the issue is `done` and this agent has no `Closed` event in Brasa.
+  - It blocks at most once per stop (`stop_hook_active`), and any error lets the turn end. A run cannot be trapped (tests).
+  - The block reason is fixed text plus the key and the role.
+- **`IssueRef.status`** comes from the same `GET /api/issues/{id}`. When it is missing, it is treated as not finished: at most one wakeup is registered, and the spent-wakeup check stops repeats.
+- **Roles.** A role without `issue wakeup create` now gets one wakeup per issue through admin code. The content is fixed and the target is its own agent, so it gains no new ability.
+
+#### Non-blocking
+
+- **S1 (widens R1).** If R1 holds (a role can rewrite `task-env.json`), a role could also choose the agent and issue of the reflection wakeup. The instruction stays fixed, so the impact is one extra reflection run of another agent on a done issue. It closes together with R1.
+- **S2 (hygiene).** Two concurrent turns of the same agent on one issue can both see no wakeup and register two. The second reflection run finds the task already closed (`reflect` refuses: "already closed its part"), so the only cost is one wasted run.
