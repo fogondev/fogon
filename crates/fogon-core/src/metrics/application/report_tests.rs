@@ -6,8 +6,8 @@ use super::{MetricsError, MetricsStore, ReportRules, UNMAPPED_ROLE, usage_report
 use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    Billing, CostRules, Gate, IssueBatch, IssueCursor, IssueKey, IssueTimeline, ModelId,
-    ProviderName, RemoteRun, RunStatus, StageRules, StatusChange, StatusKey, StoreOutcome,
+    Billing, BoardIssue, CostRules, Gate, IssueBatch, IssueCursor, IssueKey, IssueTimeline,
+    ModelId, ProviderName, RemoteRun, RunStatus, StageRules, StatusChange, StatusKey, StoreOutcome,
     StoredRun, TokenCounts, UsageLine,
 };
 
@@ -29,6 +29,10 @@ impl MetricsStore for Runs {
 
     async fn assign_role(&self, _: &StateScope, _: &RemoteId, _: Role) -> Result<u64, StateError> {
         Ok(0)
+    }
+
+    async fn board(&self, _: &StateScope) -> Result<Vec<BoardIssue>, StateError> {
+        Ok(vec![])
     }
 
     async fn runs_between(

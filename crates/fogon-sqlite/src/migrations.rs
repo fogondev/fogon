@@ -152,7 +152,29 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_sync_tables(),
         add_usage_tables(),
         add_status_change_tables(),
+        add_issue_title_columns(),
     ]
+}
+
+/// Migration 5: the title and creation time of an issue, for the service board (FOGO-89). Both
+/// are null until the issue is fetched again.
+fn add_issue_title_columns() -> Migration {
+    let add = |column: ColumnDef| {
+        SchemaStatement::Alter(Box::new(
+            Table::alter()
+                .table(MetricIssues::Table)
+                .add_column(column)
+                .take(),
+        ))
+    };
+    Migration {
+        version: 5,
+        name: "add_issue_title_columns",
+        statements: vec![
+            add(null_text_col(MetricIssues::Title)),
+            add(null_big_col(MetricIssues::CreatedAt)),
+        ],
+    }
 }
 
 /// Migration 4: the status changes of the factory's issues, and whether an issue's timeline was

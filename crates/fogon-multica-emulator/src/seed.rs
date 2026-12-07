@@ -439,6 +439,13 @@ impl Check {
                 self.bad(&format!("{path}.status"), "not in the status catalog");
             }
             self.time(path, item, "updated_at");
+            if !matches!(
+                item.get("title"),
+                None | Some(Value::Null | Value::String(_))
+            ) {
+                self.bad(&format!("{path}.title"), "must be a string or null");
+            }
+            self.optional_time(path, item, "created_at");
             self.optional_time(path, item, "last_activity_at");
         }
         (list(&items), ids)
@@ -752,6 +759,35 @@ mod tests {
         assert!(found.contains(&"seed: agents[0].runtime_id: not a seeded runtime".to_owned()));
         assert!(found.contains(&"seed: extra: unknown field".to_owned()));
         assert!(found.iter().all(|line| !line.contains("has space")));
+    }
+
+    #[test]
+    fn issue_titles_and_creation_times_are_optional_but_typed() {
+        let issue = |extra: Value| {
+            let mut seed = minimal();
+            let mut item = json!({"id": "00000000-0000-4000-8000-0000000000e1",
+                "identifier": "A-1", "project_id": null,
+                "status": "todo", "updated_at": "2026-01-01T00:00:00Z"});
+            item.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            seed["issues"] = json!([item]);
+            problems(&seed)
+        };
+        let none = Vec::<String>::new();
+        assert_eq!(issue(json!({})), none);
+        assert_eq!(
+            issue(json!({"title": "t", "created_at": "2026-01-01T00:00:00Z"})),
+            none
+        );
+        assert_eq!(issue(json!({"title": null, "created_at": null})), none);
+        assert_eq!(
+            issue(json!({"title": 3, "created_at": "yesterday"})),
+            [
+                "seed: issues[0].title: must be a string or null",
+                "seed: issues[0].created_at: not a date-time"
+            ]
+        );
     }
 
     #[test]

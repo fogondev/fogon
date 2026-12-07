@@ -858,6 +858,7 @@ dependencies = [
  "fogon-core",
  "fogon-keyring",
  "fogon-multica",
+ "fogon-multica-emulator",
  "fogon-sqlite",
  "fogon-yaml",
  "getrandom 0.4.3",
