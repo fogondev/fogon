@@ -88,7 +88,29 @@ fn staging(home: Option<&str>) -> Result<PathBuf, String> {
     if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
         return Err(format!("{} is not a private directory", dir.display()));
     }
+    remove_stale(&dir);
     Ok(dir)
+}
+
+/// Claude Code kills the hook after its timeout (300 s in the settings); a copy left that much
+/// older belongs to no running clone (CISO Q3).
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Removes the staging copies of clones that a timeout killed; younger ones may be in use.
+fn remove_stale(staging: &Path) {
+    let Ok(entries) = std::fs::read_dir(staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|age| age > STALE_AFTER) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The directory a clone of `url` goes into: its last path segment without `.git`, a plain name.

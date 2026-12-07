@@ -263,3 +263,29 @@ fn a_failed_clone_leaves_nothing_behind() {
     assert!(out.stderr.contains("absent"), "{}", out.stderr);
     assert!(!s.run.join("absent").exists());
 }
+
+/// CISO Q3: a clone the hook's timeout killed leaves its staging copy; the next run removes
+/// copies older than the timeout, and leaves a fresh one (another hook may be cloning).
+#[test]
+fn stale_staging_copies_are_removed_and_fresh_ones_kept() {
+    let s = scene();
+    let staging = s.root.join(".fogon/run/prepare-run");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::set_permissions(
+        &staging,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let stale = staging.join("1-1");
+    let fresh = staging.join("2-2");
+    std::fs::create_dir_all(stale.join(".git")).unwrap();
+    std::fs::create_dir(&fresh).unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::open(&stale)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    assert_eq!(prepare(&s, &["--repo", URL], &event(&s.run)).code, Some(0));
+    assert!(!stale.exists());
+    assert!(fresh.exists());
+}
