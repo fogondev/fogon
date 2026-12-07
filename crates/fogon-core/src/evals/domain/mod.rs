@@ -51,8 +51,8 @@ pub use glob::Glob;
 pub use grade::{CaseGrade, CostGrade, Failure, GradeError, Tokens, grade};
 pub use header::MessageHeader;
 pub use preflight::{
-    Finding, MountFact, PreflightHost, ProcessFacts, parse_mountinfo, parse_process_status,
-    preflight,
+    Finding, MountFact, PreflightHost, ProcessFacts, STAND_IN_PATH, STAND_IN_VARIABLE,
+    parse_mountinfo, parse_process_status, preflight,
 };
 pub use record::{
     BranchEffect, CommentEffect, Effects, Inputs, PrEffect, RunRecord, StatusMove, Turn, UsageEntry,

@@ -202,6 +202,10 @@ impl PreflightHost for ContainerHost {
             .collect()
     }
 
+    fn env_value(&self, name: &str) -> Option<String> {
+        std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+    }
+
     fn homes(&self) -> Vec<String> {
         let mut homes: Vec<String> = std::env::var("HOME").into_iter().collect();
         let uid = Self::read("/proc/self/status")

@@ -26,6 +26,11 @@ const FORBIDDEN_VARIABLES: [&str; 16] = [
 ];
 /// The variables a run must not inherit, by prefix.
 const FORBIDDEN_PREFIXES: [&str; 2] = ["MULTICA_", "ANTHROPIC_"];
+/// The one variable of a forbidden prefix that a run sets (E7, N24): where the agent finds its
+/// `multica` command, which in the eval image is a stand-in that talks to no server.
+pub const STAND_IN_VARIABLE: &str = "MULTICA_CLI_PATH";
+/// The only value [`STAND_IN_VARIABLE`] may have: the stand-in the image ships.
+pub const STAND_IN_PATH: &str = "/opt/fogon/stand-ins/multica";
 /// Network devices that exist in every network namespace when the host has the module loaded
 /// (CISO D4); allowed by exact name, they are not counted as a second interface.
 const TUNNEL_DEVICES: [&str; 4] = ["tunl0", "sit0", "ip6tnl0", "ip6gre0"];
@@ -100,6 +105,9 @@ pub struct ProcessFacts {
 pub trait PreflightHost {
     /// The names of the environment variables (never values).
     fn env_names(&self) -> Vec<String>;
+    /// The value of one variable. Only [`STAND_IN_VARIABLE`] is asked for, and the value is
+    /// compared, never reported.
+    fn env_value(&self, name: &str) -> Option<String>;
     /// `$HOME` and the home of the container user in the passwd file.
     fn homes(&self) -> Vec<String>;
     /// Whether the path exists.
@@ -176,8 +184,11 @@ impl fmt::Display for Finding {
 pub fn preflight(host: &dyn PreflightHost) -> Vec<Finding> {
     let mut findings = Vec::new();
     for name in host.env_names() {
-        if FORBIDDEN_VARIABLES.contains(&name.as_str())
-            || FORBIDDEN_PREFIXES.iter().any(|p| name.starts_with(p))
+        let stand_in =
+            name == STAND_IN_VARIABLE && host.env_value(&name).as_deref() == Some(STAND_IN_PATH);
+        if !stand_in
+            && (FORBIDDEN_VARIABLES.contains(&name.as_str())
+                || FORBIDDEN_PREFIXES.iter().any(|p| name.starts_with(p)))
         {
             findings.push(Finding::Variable(name));
         }

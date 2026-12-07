@@ -205,7 +205,7 @@ goes on; there is no flag to skip it. The cap is 5,000,000 tokens for the whole 
 - **Ctrl-C, SIGTERM and SIGHUP** stop the running container (`docker kill`, then SIGTERM and SIGKILL to the `docker`
   client if it ignores that, about 20 seconds at most), record the turn as `crashed` with `(interrupted)` in its line,
   start nothing more and exit 2. Before you have answered `y` they just exit 2. If `fogon` itself is killed with
-  SIGKILL or crashes, the container keeps running until its own `--max-turns` or timeout; the next `eval run` lists it.
+  SIGKILL or crashes, the container keeps running until its own `--max-turns` (the timeout is enforced only by the host's watchdog); the next `eval run` lists it.
 - **Exit codes.** 0 when no case regressed, 1 when one did or a run did not complete, 2 when refused or interrupted.
 - **The `docker` client** gets an empty environment plus `PATH`, `HOME`, `USER`, `DOCKER_HOST`, `DOCKER_CONTEXT`,
   `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` and `XDG_RUNTIME_DIR` (the last four and `USER` are what a

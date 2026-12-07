@@ -7,7 +7,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use fogon_core::evals::application::{CaseWorkspace, InstallRenderer, RealWorkspace};
-use fogon_core::evals::domain::{Budget, Case, Expectation, IssueSpec, Limits, SpecError};
+use fogon_core::evals::domain::{
+    Budget, Case, Expectation, Finding, IssueSpec, Limits, MountFact, PreflightHost, ProcessFacts,
+    SpecError, preflight,
+};
 use fogon_evals::{ContainerImage, ContainerRun, ContainerWorkspace, FsWorkspace};
 
 /// Stands for the installer's output: two files per role, as the container would write them.
@@ -270,6 +273,73 @@ fn the_container_spec_maps_the_environment_to_the_mount() {
     // No host path and no secret in any value.
     assert!(!spec.env.iter().any(|(_, v)| v.contains("fogon-eval-")));
     assert!(!spec.with_token);
+}
+
+/// A container whose environment is a run's; everything else is empty, so that only the
+/// variables are of interest.
+struct SpecEnvironment(Vec<(String, String)>);
+
+impl PreflightHost for SpecEnvironment {
+    fn env_names(&self) -> Vec<String> {
+        self.0.iter().map(|(k, _)| k.clone()).collect()
+    }
+    fn env_value(&self, name: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+    fn homes(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn exists(&self, _: &str) -> bool {
+        false
+    }
+    fn has_ssh_key(&self, _: &str) -> bool {
+        false
+    }
+    fn has_credential_helper(&self, _: &str) -> bool {
+        false
+    }
+    fn has_socket_under(&self, _: &str) -> bool {
+        false
+    }
+    fn process(&self) -> ProcessFacts {
+        ProcessFacts {
+            uid: 1000,
+            cap_bnd: 0,
+            no_new_privs: true,
+        }
+    }
+    fn mounts(&self) -> Vec<MountFact> {
+        Vec::new()
+    }
+    fn init_comm(&self) -> Option<String> {
+        None
+    }
+    fn interfaces(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn the_environment_of_a_run_passes_the_preflights_variable_rules() {
+    // B-1 of the FOGO-84 security review: the host sets the variables and the container's
+    // preflight forbids some; either list can change only if the other does.
+    let suite = Suite::new();
+    let workspace = suite.workspace((1000, 1001));
+    let run = workspace.materialize(&case()).unwrap().handle;
+    let spec = workspace
+        .container_spec(&run, "fogon-eval-1-0", &[], &case())
+        .unwrap();
+    let mut env = spec.env.clone();
+    // The token goes in by name, with a value of its own.
+    env.push(("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "t".to_owned()));
+    let variables: Vec<Finding> = preflight(&SpecEnvironment(env))
+        .into_iter()
+        .filter(|f| matches!(f, Finding::Variable(_)))
+        .collect();
+    assert_eq!(variables, []);
 }
 
 #[test]
