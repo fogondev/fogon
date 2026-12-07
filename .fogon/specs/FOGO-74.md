@@ -1,6 +1,8 @@
 # FOGO-74: QA role (D53) — verify delivered work in the real environment, with evidence
 
-Status: revision 5, after the FOGO-77 design review of behavior 11 (QA never pushes; git confined to the run
+Status: revision 6, after the second FOGO-77 design review (git subcommand allow-list and no file outputs for QA,
+confined `attachment download`, guard work split out as part C1, FOGO-86; see "Revision 6" at the end).
+Revision 5, after the FOGO-77 design review of behavior 11 (QA never pushes; git confined to the run
 directory; before/after build check; see "Revision 5" at the end).
 Revision 4: checkout provenance (behavior 11), asked by the human on FOGO-77 to close FOGO-80's security
 finding N1 before the `fogon qa run` guard rule is turned on (see "Revision 4" at the end).
