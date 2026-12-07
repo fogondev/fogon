@@ -251,6 +251,7 @@ fn orphan(run_dir: &Path, command: &str) -> std::process::Child {
     let ps = |field: &str| {
         let out = Command::new("/bin/ps")
             .args(["-p", &child.id().to_string(), "-o", &format!("{field}=")])
+            .env_clear()
             .output()
             .unwrap_or_else(|e| unreachable!("{e}"));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -277,8 +278,10 @@ fn write_ro(path: &Path, text: &str) {
 fn leftover(run: &Path, name: &str, owner_pid: u32) -> PathBuf {
     let dir = run.join(".fogon/tmp/qa-run").join(name);
     std::fs::create_dir_all(dir.join("tmp")).unwrap_or_default();
+    // Like the runner, with no environment: `lstart` follows the locale (`es_AR` writes `lun. 7 dic.`).
     let started = Command::new("/bin/ps")
         .args(["-p", &owner_pid.to_string(), "-o", "lstart="])
+        .env_clear()
         .output()
         .map_or_else(
             |_| String::new(),
