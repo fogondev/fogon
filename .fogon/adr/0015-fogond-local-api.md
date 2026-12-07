@@ -1,9 +1,11 @@
 # ADR 0015: The `fogond` local API — HTTP framework, event stream, authentication, writes, GitHub, titles and chat
 
-Status: accepted (2026-12-07, by Andrew, relayed on FOGO-85; recorded as D58 and D59 in `docs/DESIGN.md`)
+Status: accepted (2026-12-07, by Andrew, relayed on FOGO-85; recorded as D58, D59 and D60 in `docs/DESIGN.md`),
+except **Decision 10: proposed** (a new production dependency, D39; the human decides)
 Date: 2026-12-06 (revision 2: Andrew's app concept adds screens, human writes including merge, GitHub reads and
 writes, and a resumable stream; Decisions 2 and 4 revised, Decisions 5 and 6 added. Revision 3, 2026-12-07: D57
-puts the chat with the Chief of Staff in v1, Decision 7 added; Decision 6 decided by Andrew)
+puts the chat with the Chief of Staff in v1, Decision 7 added; Decision 6 decided by Andrew. Revision 4, 2026-12-07:
+D60 picks 7B, Multica's native chat, from FOGO-108's evidence; Decision 10 added)
 Issue: FOGO-85 (spec: `.fogon/specs/FOGO-85.md`, contract: `.fogon/contracts/fogond.yaml`)
 Deciders: the human (D39: a new framework and new production dependencies). The Architect recommends; the Chief of
 Staff presents the options.
@@ -254,7 +256,7 @@ agent, one agent turn per human message, a branch per conversation, chat wakeups
 the provider session, whether messages during a turn are coalesced, and its tokens per message could not be checked
 (the Architect may not run `multica chat`; the run has no network). Sub-issue X0 checks them.
 
-### Option A (recommended): a per-project desk issue and its comments
+### Option A (recommended in revision 3; the fallback since D60): a per-project desk issue and its comments
 
 - One issue per project, assigned to its Chief of Staff, marked `fogon_kind=desk` and hidden from the board. The
   human's message is a comment by the human; Multica wakes the assignee on a comment, as it wakes every brigade role
@@ -278,11 +280,34 @@ the provider session, whether messages during a turn are coalesced, and its toke
 
 - Rejected: it bypasses the orchestrator (D27, D42) and the CoS's memory, tools and guard.
 
-### Recommendation
+### Recommendation (revision 3)
 
 Option A now, behind a `ChatPort` in `fogon-core`, so that switching to B after X0 changes the adapter, not the API.
 Either option needs the Chief of Staff role to know the desk and the cards. That change is to `roles/` and the
 workflow template, which D46 reserves to Andrew and his assistant (sub-issue X1).
+
+### Evidence from X0 (FOGO-108) and the decision (D60)
+
+FOGO-108 answered the open questions from Multica's source (`multica-ai/multica` at `e1fe10d66`, the 0.11.1 CLI):
+
+- REST: `POST /api/chat/sessions {agent_id, title, project_id}`; `POST /api/chat/sessions/{id}/messages {content,
+  attachment_ids, steer, submission_id}`; `GET .../messages` and `.../messages/page`; `GET .../pending-task`; normal
+  member auth, the same model as issue comments.
+- A chat turn resumes the provider session (`PriorSessionID`). Messages that arrive before a turn starts form one
+  input batch; `steer` redirects the active turn.
+- A message is text (`content`) plus `message_kind`, `quick_actions` and `failure_reason`; no typed card payload, so
+  cards travel as the YAML header at the start of `content`, parsed by `fogon-core`, as with comments.
+- Realtime events on Multica's WebSocket: `chat:message`, `chat:done`, `chat:quick_actions`, `chat:session_*`,
+  `chat:wakeup_changed`. Token-by-token streaming of reply text is not verified.
+
+Measured for the same 5 messages to the Chief of Staff (claude-sonnet-5-5): desk comments vs. native chat, cache-read
+tokens 1,114,404 vs. 420,913 (−62 %), cache-write 38,586 vs. 22,898 (−41 %), output 5,401 vs. 2,807 (−48 %), replies
+in 7–22 s vs. 4–18 s; about 55 % less cost per message, falling with each turn on the chat.
+
+**Decided (D60): Option B, Multica's native chat.** One session per project, owned by the human, with that project's
+CoS. The thread the app shows merges the session with the CoS's `to: [human]` comments on project issues, because a
+CoS run on an issue cannot post into a chat session. Option A stays the documented fallback behind the same
+`ChatPort`; it is not built in v1. Spec FOGO-85, "Chat with the Chief of Staff", has the details.
 
 ## Decision
 
@@ -297,7 +322,8 @@ Accepted by Andrew on 2026-12-07 (D58, D59):
 5. **GitHub through both the human's `gh` session and "Continue with GitHub"** (D59): 5A plus an OAuth device flow
    (Decision 9). The token of the device flow is kept in the system keychain (a CISO point).
 6. **Issue titles** are kept (6A).
-7. **The chat travels on a per-project desk issue and its comments** (7A).
+7. **The chat travels on Multica's native chat** (7B, D60; it replaces 7A, which was accepted with D58 and is now
+   the fallback).
 - **Dependencies approved:** `axum` 0.8.9; direct use of `tokio-stream` 0.1.19 and `getrandom` 0.4.3; `tokio`'s
   `process` feature; the new internal crate `fogon-github`. **License:** the `BSD-3-Clause` exception for `matchit`
   0.8.4 only (DevOps: FOGO-87).
@@ -370,6 +396,57 @@ station's policy, effective from the next run, with no live pause of the agent.
   goes through the `Forge` port, whichever backend is active.
 - D48: GitHub's REST API and device flow need an HTTP emulator (`fogon-github-emulator`, a dev tool, never shipped).
 
+## Decision 10: how `fogond` learns of new chat messages (D60) — Status: proposed
+
+D60 asks for Multica's realtime WebSocket chat events, re-emitted on fogond's SSE stream, with polling as the
+fallback. Fogón has no WebSocket client: `reqwest` 0.13 (the workspace's HTTP client) does not speak WebSocket, and
+`axum`'s `ws` feature is server-side and not enabled. So a WebSocket client is a new production dependency (D39), and
+the human decides. Polling is built in every option, because it is the fallback; the app sees the same
+`chat.message` and `chat.cos_state` events whichever option runs.
+
+What is not known yet: how a client authenticates and subscribes on Multica's realtime WebSocket (FOGO-108 lists the
+event names from `pkg/protocol/events.go`, not the handshake), and the exact dependency tree. **This run could not
+resolve the tree:** the agent has no network, and `cargo add --offline` finds no `tokio-tungstenite` in the local
+registry cache. Before B is built, a run with network resolves it in a scratch copy (`cargo add`, `cargo tree`,
+`cargo deny check licenses`, never building) and records it here.
+
+### Option A (recommended for v1): polling only; the WebSocket later, if measured need
+
+- While a session's CoS is `thinking`, or for 60 seconds after a human send, fogond polls `pending-task` and the newest
+  message page every 2 seconds; otherwise once per collector cycle (default 15 s).
+- Latency: a reply shows up at most 2 seconds after its turn ends, on turns that take 4–18 seconds (FOGO-108). Replies
+  are whole per turn (`chat:done`), so the WebSocket would not show partial text either.
+- Load: about 1 request per second per active conversation, only while it is active.
+- Pros: no new dependency and no new protocol code; one code path (the fallback is the main path); the emulator
+  needs no WebSocket.
+- Cons: up to 2 seconds of extra latency; a burst of requests during a turn; `chat:wakeup_changed` and session
+  changes are seen at the next cycle.
+- New production dependencies: none.
+
+### Option B: a WebSocket client now (`tokio-tungstenite`, rustls)
+
+- `fogon-multica` keeps one connection per workspace, authenticated with the Multica token (never in a URL),
+  subscribed to the chat events of the stored sessions; drops fall back to polling with backoff 1 s → 60 s and a
+  catch-up read (spec part CH3, AC58b, AC58c).
+- Pros: replies appear about at once; fewer requests; what D60 described.
+- Cons: a new direct production dependency and its tree (typically `tungstenite`, `sha1`, `data-encoding`,
+  `httparse`, `http`, `utf-8`, `rand`; exact versions, features and licenses **unresolved**, see above); Multica's
+  WebSocket handshake must be verified first; the emulator needs a WebSocket server; two code paths to test.
+- New production dependencies: `tokio-tungstenite` (exact version and features to be resolved) as a direct
+  dependency of `fogon-multica`.
+
+### Option C: a minimal WebSocket client written on `hyper` 1 (already in the tree through `reqwest`)
+
+- Rejected: frame parsing, masking and the handshake written by hand are security-sensitive protocol code for a gain
+  of seconds; the handshake check needs SHA-1 anyway (a new crate).
+
+### Recommendation
+
+Option A for v1: every acceptance criterion of the chat holds with it, it adds nothing to the tree, and replies are
+whole per turn. Add B as part CH3 when the human wants instant replies or the polling load shows up, after its tree
+is resolved and approved. If the human picks B now, CH3 is created and stays blocked until its tree is resolved and
+the license check is clean.
+
 ## Consequences
 
 - `fogon-daemon` gets these direct production dependencies, exact versions and features:
@@ -395,11 +472,13 @@ station's policy, effective from the next run, with no live pause of the agent.
 - `deny.toml` needs `{ allow = ["BSD-3-Clause"], crate = "matchit" }` before the first part merges: FOGO-87.
 - `axum` is pinned; an upgrade to 0.9 is its own change with a CISO look at the middleware.
 - The event stream is one-way; terminals add WebSocket with the ticket path above.
-- The desk transport does not stream partial replies: Chief of Staff replies arrive whole, as comments. A
-  `chat.partial` event is added (a minor contract version) only if the transport changes to one that streams.
+- Chief of Staff replies arrive whole, one per chat turn. A `chat.partial` event is added (a minor contract version)
+  only if Multica's chat is shown to stream reply text.
 - Server mode (binding beyond loopback, TLS, remote clients, the concept's "existing `fogond`" onboarding choice)
   needs a new ADR; nothing in v1 prepares it beyond the allow-lists being configurable.
-- The chat adds the comment list, issue metadata and assignment to `fogon-multica`, a `chat_desks` table to the
-  state, and a scripted Chief of Staff to the emulator. X0 (verify Multica chat and comment wake-ups) and X1 (the CoS
-  role learns the desk, D46) are the human's.
+- The chat (D60) adds Multica's chat sessions, message pages, sends with `steer` and `submission_id`, the pending task
+  and the comment list since an anchor to `fogon-multica` and `multica.yaml`; `chat_sessions`, `chat_issue_notes`
+  and `chat_answers` to the state; and to the emulator chat sessions, one task per input batch, `steer`,
+  `submission_id` de-duplication, the pending task and a scripted Chief of Staff (with Decision 10 B, also the
+  WebSocket chat events). FOGO-109 (the CoS role learns the chat and its wakeups, D46) is the human's.
 - Live pauses of an agent and editing the brigade are out of v1 (D59); they need their own ADR and CISO review.

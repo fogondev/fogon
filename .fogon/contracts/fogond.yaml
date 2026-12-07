@@ -1,6 +1,11 @@
-# Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 5, ADR 0015).
+# Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 6, ADR 0015).
 #
-# Status: accepted with ADR 0015 (2026-12-07, D58, D59); CISO design review pass 1 findings addressed, pass 2 pending.
+# Status: accepted with ADR 0015 (2026-12-07, D58, D59), approved in design review; 1.1.0 applies D60 (native chat)
+# and is pending its design review.
+# 1.1.0 renames `POST /v1/chat/{project}/desk` to `/session`, `ChatDesk` to `ChatSession`, and `desk_missing` to
+# `session_missing`, and changes `in_reply_to` to a message id. These would be major changes, but no released daemon
+# serves the chat routes yet (CH1 and CH2 are unbuilt), so they are made in place with D60 and ADR 0015 Decision 7
+# as their record.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -11,7 +16,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -698,25 +703,28 @@ paths:
       tags: [chat]
       operationId: getChat
       x-fogon-part: CH1
-      summary: The project's Chief of Staff desk (null before it exists) and whether the CoS is working on it.
+      summary: >-
+        The project's chat session with its Chief of Staff (null before it exists or once Multica no longer has it)
+        and whether the CoS is in a turn.
       responses:
         "200":
           description: OK.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ChatDesk" }
+              schema: { $ref: "#/components/schemas/ChatSession" }
         default: { $ref: "#/components/responses/Error" }
 
-  /v1/chat/{project}/desk:
+  /v1/chat/{project}/session:
     parameters:
       - $ref: "#/components/parameters/Project"
     post:
       tags: [chat, writes]
-      operationId: createDesk
+      operationId: createChatSession
       x-fogon-part: CH1
       summary: >-
-        Creates the project's desk issue once (assigned to its Chief of Staff, metadata `fogon_kind=desk`); a repeated
-        call returns the existing desk.
+        Creates the project's Multica chat session once, owned by the human, with the project's Chief of Staff agent
+        (`POST /api/chat/sessions`); a repeated call returns the stored session. `409 not_allowed` when the project
+        has no Chief of Staff agent.
       requestBody:
         required: true
         content:
@@ -724,10 +732,10 @@ paths:
             schema: { type: object, additionalProperties: false, maxProperties: 0 }
       responses:
         "200":
-          description: The desk.
+          description: The session.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ChatDesk" }
+              schema: { $ref: "#/components/schemas/ChatSession" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/chat/{project}/messages:
@@ -737,7 +745,10 @@ paths:
       tags: [chat]
       operationId: listChatMessages
       x-fogon-part: CH1
-      summary: The thread, oldest first. `409 desk_missing` before the desk exists.
+      summary: >-
+        The merged thread, oldest first: the session's messages (`source: chat`), the Chief of Staff's `to: [human]`
+        notes on project issues (`source: issue`, part CH4) and fogond's notices (`source: fogond`), ordered by `at`,
+        then source, then `id`. Works before a session exists (then without `chat` messages).
       parameters:
         - { name: cursor, in: query, description: "Opaque, from `next_cursor`.", schema: { type: string, maxLength: 256 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
@@ -758,8 +769,11 @@ paths:
       operationId: sendChatMessage
       x-fogon-part: CH2
       summary: >-
-        Posts one comment by the human on the desk, with a header fogond writes (`fogon: note`, `from: human`,
-        `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text.
+        Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`), or, when
+        `in_reply_to` is a `source: issue` message, posts one human comment on that issue in the thread of the Chief
+        of Staff's comment (part CH4). The content is a header fogond writes (`fogon: note`, `from: human`,
+        `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing`
+        without a session and without an `issue` reply; `steer` with an `issue` reply is `400 invalid_body`.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -772,8 +786,15 @@ paths:
               minProperties: 1
               properties:
                 text: { type: string, maxLength: 8000 }
-                in_reply_to: { type: string, pattern: "^[a-z0-9-]{1,40}$", description: A card id. }
+                in_reply_to:
+                  type: string
+                  pattern: "^(chat|issue):[A-Za-z0-9-]{1,64}$"
+                  description: The id of the message whose card this answers.
                 choice: { type: string, pattern: "^[a-z0-9-]{1,40}$", description: "An option id, or `start`/`change` for a plan." }
+                steer:
+                  type: boolean
+                  default: false
+                  description: Session messages only. Redirects the Chief of Staff's turn in progress instead of queuing.
       responses:
         "201":
           description: Posted (or the stored answer of a repeated `Idempotency-Key`).
@@ -944,7 +965,7 @@ components:
         `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
         `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
         `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`,
-        `desk_missing`; 413 `payload_too_large`;
+        `session_missing`; 413 `payload_too_large`;
         415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 500 `internal`.
       content:
         application/json:
@@ -1426,28 +1447,72 @@ components:
         label: { type: string, x-fogon-untrusted: true }
         commit: { type: string }
 
-    ChatDesk:
+    ChatSession:
       type: object
-      required: [project, desk, cos_agent, cos_state]
+      required: [project, session, cos_agent, cos_state]
       properties:
         project: { type: string }
-        desk:
-          description: The desk issue key; null before it is created.
-          type: [string, "null"]
+        session:
+          description: The project's Multica chat session; null before it is created or once Multica no longer has it.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [id, created_at]
+              properties:
+                id: { type: string }
+                created_at: { $ref: "#/components/schemas/Timestamp" }
         cos_agent: { type: [string, "null"], description: "The project's Chief of Staff agent name; null if none." }
-        cos_state: { type: string, enum: [thinking, idle] }
+        cos_state:
+          type: string
+          enum: [thinking, idle]
+          description: "`thinking` while the session has a pending or running task."
 
     ChatMessage:
       type: object
-      required: [id, at, author, text, card, card_error, in_reply_to, answer]
+      required: [id, at, source, issue, author, text, card, card_error, quick_actions, failure, in_reply_to, answer]
       properties:
-        id: { type: string, description: The comment id; `fogond-<n>` for fogond notices. }
+        id:
+          type: string
+          pattern: "^(chat|issue|fogond):[A-Za-z0-9-]{1,64}$"
+          description: "`chat:<Multica message id>`, `issue:<comment id>` or `fogond:<n>`; unique in the thread."
         at: { $ref: "#/components/schemas/Timestamp" }
+        source:
+          type: string
+          enum: [chat, issue, fogond]
+          description: >-
+            `chat`: a message of the project's session. `issue`: a Chief of Staff comment with `to: [human]` on a
+            project issue (part CH4). `fogond`: a notice fogond generates (`order_up`, `approval`).
+        issue:
+          description: For `source: issue`, the issue the note is on (for a link); otherwise null.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [key, title]
+              properties:
+                key: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
+                title: { type: [string, "null"], maxLength: 200, x-fogon-untrusted: true }
         author:
           type: string
           enum: [human, chief_of_staff, fogond, other]
           description: >-
-            `chief_of_staff` only for comments by the project's CoS agent id, whatever the comment's header says.
+            `chief_of_staff` only for assistant messages of a session whose agent is the project's CoS, or comments by
+            the CoS agent id, whatever a header says.
+        quick_actions:
+          description: >-
+            Reply chips Multica created with the newest CoS reply of the session; `[]` on every other message. Agent-made
+            and untrusted. Tapping one sends a normal human message with the label as text.
+          type: array
+          maxItems: 6
+          items:
+            type: object
+            required: [label]
+            properties:
+              label: { type: string, minLength: 1, maxLength: 80, x-fogon-untrusted: true }
+        failure:
+          description: The turn's `failure_reason`, one line, escaped and cut; null when the turn did not fail.
+          type: [string, "null"]
+          maxLength: 300
+          x-fogon-untrusted: true
         text:
           type: string
           maxLength: 8000
@@ -1458,7 +1523,7 @@ components:
         card_error:
           description: Why the comment's card was not valid (then the app shows `text` only).
           type: [string, "null"]
-        in_reply_to: { type: [string, "null"], description: The card id a human message answers. }
+        in_reply_to: { type: [string, "null"], description: The id of the message whose card this human message answers. }
         answer:
           description: For a card, the human's answer once given.
           oneOf:
@@ -1480,9 +1545,9 @@ components:
 
     Card:
       description: >-
-        A structured card. `question`, `plan` and `relayed_question` are parsed from the `card` key of a Chief of
-        Staff comment's D16 header and are agent-written (untrusted); `order_up` is generated by fogond. Every
-        string is escaped and within its limit.
+        A structured card. `question`, `plan` and `relayed_question` are parsed from the `card` key of the D16 header
+        at the start of a Chief of Staff chat message or issue comment and are agent-written (untrusted); `order_up`
+        and `approval` are generated by fogond only. Every string is escaped and within its limit.
       oneOf:
         - title: question
           type: object
