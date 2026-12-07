@@ -167,10 +167,10 @@ fn the_read_operations_serve_the_seed() {
     let emulator = start();
     let addr = emulator.local_addr();
     let statuses = get(addr, "/api/issue-statuses").body;
-    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 11);
+    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 12);
     assert_eq!(get(addr, "/api/runtimes").body[0]["name"], "Claude (m1)");
     let agents = get(addr, "/api/agents").body;
-    assert_eq!(agents.as_array().unwrap().len(), 5);
+    assert_eq!(agents.as_array().unwrap().len(), 6);
     assert_eq!(
         agents[1]["model"], "opus",
         "fields the contract does not list are kept"
@@ -203,7 +203,7 @@ fn archived_agents_and_projects_are_not_listed() {
     text["projects"][0]["archived_at"] = json!("2026-01-01T00:00:00Z");
     let emulator = Emulator::start(Seed::from_json(&text.to_string()).unwrap()).unwrap();
     let addr = emulator.local_addr();
-    assert_eq!(get(addr, "/api/agents").body.as_array().unwrap().len(), 4);
+    assert_eq!(get(addr, "/api/agents").body.as_array().unwrap().len(), 5);
     assert_eq!(get(addr, "/api/projects").body["projects"], json!([]));
     // An archived project keeps its binding and its resources.
     let flows = get(addr, "/api/issue-workflows").body;

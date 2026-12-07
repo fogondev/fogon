@@ -44,7 +44,8 @@
       "chief-of-staff": "<blob>",
       "ciso": "<blob>",
       "developer": "<blob>",
-      "devops": "<blob>"
+      "devops": "<blob>",
+      "qa": "<blob>"
     },
     "rubric_version": 1,
     "runner": "scripted",

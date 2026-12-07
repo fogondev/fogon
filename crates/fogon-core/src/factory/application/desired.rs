@@ -158,6 +158,21 @@ pub fn placeholders(text: &str) -> Vec<String> {
     found
 }
 
+/// The blocker for a team that has `found` agents for `role` instead of one. The QA role (D53) says
+/// what to add, because a factory written before it has no such agent.
+fn team_blocker(project: &Project, role: Role, found: usize) -> String {
+    let hint = if role == Role::Qa {
+        "; add an agent with role: qa to agents and to this project's team (D53)"
+    } else {
+        ""
+    };
+    format!(
+        "project {}: the workflow needs exactly one {} in the team (found {found}){hint}",
+        project.name,
+        role.id()
+    )
+}
+
 /// Renders the workflow of `project`. `Err` holds the blocker message when the team does not have
 /// exactly one agent for each role that handles a step.
 ///
@@ -186,14 +201,10 @@ pub fn desired_workflow(
             .filter_map(|member| factory.agents().iter().find(|agent| &agent.name == member))
             .filter(|agent| agent.role == role)
             .collect();
-        match team.as_slice() {
-            [one] => handlers.push((role, one.name.clone())),
-            _ => blockers.push(format!(
-                "project {}: the workflow needs exactly one {} in the team (found {})",
-                project.name,
-                role.id(),
-                team.len()
-            )),
+        if let [one] = team.as_slice() {
+            handlers.push((role, one.name.clone()));
+        } else {
+            blockers.push(team_blocker(project, role, team.len()));
         }
     }
     if !blockers.is_empty() {

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::check_tests::{Fs, fs};
@@ -111,16 +112,120 @@ impl Workspace for Ws {
     }
 }
 
+const URL: &str = "https://github.com/fogondev/fogon";
+const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DEV_TIP: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const CLONE_DIR: &str = "/tmp/fogon-qa-clone-1/repo";
+
+type Shared = Rc<RefCell<CloneState>>;
+
+/// A source whose clone shares its state with the test, so a build hook can change it.
+struct FakeSource {
+    url: Result<String, String>,
+    /// What `git ls-remote` says the tip is.
+    tip: String,
+    /// The tips the commit is an ancestor of.
+    reachable: Vec<String>,
+    files: Vec<String>,
+    state: Shared,
+    asked: RefCell<Vec<(String, String)>>,
+    fetched: RefCell<Vec<String>>,
+}
+
+fn clean_state() -> CloneState {
+    CloneState {
+        head: SHA.to_owned(),
+        tree: "tree1".to_owned(),
+        status: vec![],
+    }
+}
+
+impl FakeSource {
+    fn new() -> Self {
+        Self {
+            url: Ok(URL.to_owned()),
+            tip: TIP.to_owned(),
+            reachable: vec![TIP.to_owned(), DEV_TIP.to_owned()],
+            files: vec![".fogon/reviews/FOGO-1-qa.md".to_owned()],
+            state: Rc::new(RefCell::new(clean_state())),
+            asked: RefCell::new(vec![]),
+            fetched: RefCell::new(vec![]),
+        }
+    }
+}
+
+struct FakeClone {
+    reachable: Vec<String>,
+    files: Vec<String>,
+    state: Shared,
+    path: PathBuf,
+}
+
+impl Source for FakeSource {
+    fn home_url(&self, _: &str) -> Result<String, String> {
+        self.url.clone()
+    }
+    fn tip(&self, url: &str, branch: &str) -> Result<String, String> {
+        self.asked
+            .borrow_mut()
+            .push((url.to_owned(), branch.to_owned()));
+        Ok(if branch == "develop" {
+            DEV_TIP.to_owned()
+        } else {
+            self.tip.clone()
+        })
+    }
+    fn fetch(&self, _: &str, sha: &str) -> Result<Box<dyn SourceClone>, String> {
+        self.fetched.borrow_mut().push(sha.to_owned());
+        Ok(Box::new(FakeClone {
+            reachable: self.reachable.clone(),
+            files: self.files.clone(),
+            state: Rc::clone(&self.state),
+            path: PathBuf::from(CLONE_DIR),
+        }))
+    }
+}
+
+impl SourceClone for FakeClone {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+    fn contains(&self, _: &str, tip: &str) -> Result<bool, String> {
+        // The check must use the SHA the remote gave, never a ref.
+        Ok(self.reachable.iter().any(|t| t == tip))
+    }
+    fn fogon_files(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(self.files.clone())
+    }
+    fn checkout(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn state(&self, _: &str) -> Result<CloneState, String> {
+        Ok(self.state.borrow().clone())
+    }
+}
+
 struct Build {
     fails: bool,
+    log: String,
     built: RefCell<u32>,
+    dirs: RefCell<Vec<PathBuf>>,
+    /// Runs during the build, as a build script would.
+    hook: Option<Box<dyn Fn()>>,
 }
 
 impl Builder for Build {
-    fn build(&self, _: &Path) -> Result<BuiltBinaries, BuildFailure> {
+    fn log_paths(&self) -> Vec<(String, String)> {
+        vec![("/home/u/.cargo".to_owned(), "{cargo_home}".to_owned())]
+    }
+    fn build(&self, dir: &Path) -> Result<BuiltBinaries, BuildFailure> {
         *self.built.borrow_mut() += 1;
+        self.dirs.borrow_mut().push(dir.to_path_buf());
+        if let Some(hook) = &self.hook {
+            hook();
+        }
         if self.fails {
-            return Err(BuildFailure("error[E0432]".to_owned()));
+            return Err(BuildFailure(self.log.clone()));
         }
         Ok(BuiltBinaries(BTreeMap::from([
             (
@@ -197,6 +302,7 @@ struct World {
     build: Build,
     runner: Runner,
     store: Store,
+    source: FakeSource,
 }
 
 impl World {
@@ -216,30 +322,44 @@ impl World {
             },
             build: Build {
                 fails: false,
+                log: "error[E0432]".to_owned(),
                 built: RefCell::new(0),
+                dirs: RefCell::new(vec![]),
+                hook: None,
             },
             runner,
             store: Store::default(),
+            source: FakeSource::new(),
         }
     }
 
-    fn run(&self) -> RunOutcome {
-        let request = RunRequest {
+    #[allow(clippy::unused_self)] // a method so the tests read `world.request()`
+    fn request(&self) -> RunRequest {
+        RunRequest {
             scenarios: vec![PathBuf::from("head/a.yaml")],
             repo: PathBuf::from("head"),
             commit: SHA.to_owned(),
             out: PathBuf::from("head/.fogon/tmp/out"),
             base: None,
-        };
-        let deps = RunDeps {
+            project: "fogon".to_owned(),
+            branch: "fogon/FOGO-77".to_owned(),
+        }
+    }
+
+    fn deps(&self) -> RunDeps<'_> {
+        RunDeps {
             fs: &self.fs,
             parser: &self.parser,
             workspace: &self.ws,
             builder: &self.build,
             runner: &self.runner,
             store: &self.store,
-        };
-        run_request(&request, "/Users/someone", &deps)
+            source: &self.source,
+        }
+    }
+
+    fn run(&self) -> RunOutcome {
+        run_request(&self.request(), "/Users/someone", &self.deps())
     }
 
     /// The run is refused (exit 2) before any build, and nothing was written.
@@ -264,21 +384,10 @@ fn a_checkout_at_another_commit_is_refused_before_the_build() {
 fn an_abbreviated_commit_is_refused() {
     let world = World::new(vec![step("one", None)], vec![]);
     let request = RunRequest {
-        scenarios: vec![PathBuf::from("head/a.yaml")],
-        repo: PathBuf::from("head"),
         commit: "0123456".to_owned(),
-        out: PathBuf::from("head/.fogon/tmp/out"),
-        base: None,
+        ..world.request()
     };
-    let deps = RunDeps {
-        fs: &world.fs,
-        parser: &world.parser,
-        workspace: &world.ws,
-        builder: &world.build,
-        runner: &world.runner,
-        store: &world.store,
-    };
-    let outcome = run_request(&request, "", &deps);
+    let outcome = run_request(&request, "", &world.deps());
     assert_eq!(outcome.code, 2);
     assert!(
         outcome
@@ -514,21 +623,10 @@ fn a_base_run_writes_a_diff_of_the_changed_lines_without_durations() {
         vec![head, ok_outcome("same\nold line\n")],
     );
     let request = RunRequest {
-        scenarios: vec![PathBuf::from("head/a.yaml")],
-        repo: PathBuf::from("head"),
-        commit: SHA.to_owned(),
-        out: PathBuf::from("head/.fogon/tmp/out"),
         base: Some((PathBuf::from("base"), SHA.to_owned())),
+        ..world.request()
     };
-    let deps = RunDeps {
-        fs: &world.fs,
-        parser: &world.parser,
-        workspace: &world.ws,
-        builder: &world.build,
-        runner: &world.runner,
-        store: &world.store,
-    };
-    let outcome = run_request(&request, "", &deps);
+    let outcome = run_request(&request, "", &world.deps());
     assert_eq!(outcome.code, 0, "{:?}", outcome.stdout);
     let files = world.store.files.borrow();
     let diff = &files["/run/head/.fogon/tmp/out/alpha/diff.txt"];
@@ -586,4 +684,187 @@ fn a_terminal_step_gets_term_and_its_rendered_input() {
         ]
     );
     assert_eq!(specs[0].interrupt_after, Some(Duration::from_millis(1500)));
+}
+
+// Checkout provenance (behavior 11).
+
+/// Nothing ran: no scenario step, no `pass` in the evidence.
+fn nothing_ran(world: &World) {
+    assert!(world.runner.specs.borrow().is_empty());
+    let files = world.store.files.borrow();
+    assert!(files.keys().all(|k| !k.contains("/alpha/")), "{files:?}");
+}
+
+#[test]
+fn a_build_that_changes_the_clone_ends_the_run_with_exit_4() {
+    let changes: [fn(&mut CloneState); 3] = [
+        |s| s.head = "f".repeat(40),
+        |s| s.status.push("src/planted.rs".to_owned()),
+        |s| s.tree = "tree2".to_owned(),
+    ];
+    for change in changes {
+        let mut world = World::new(vec![step("one", None)], vec![ok_outcome("")]);
+        let state = Rc::clone(&world.source.state);
+        world.build.hook = Some(Box::new(move || change(&mut state.borrow_mut())));
+        let outcome = world.run();
+        assert_eq!(outcome.code, 4, "{:?}", outcome.stdout);
+        assert_eq!(
+            outcome.stderr.as_deref(),
+            Some("qa: the clone changed during the build")
+        );
+        nothing_ran(&world);
+        let files = world.store.files.borrow();
+        assert!(files.contains_key("/run/head/.fogon/tmp/out/build.log"));
+    }
+}
+
+#[test]
+fn only_target_may_appear_in_the_clone_after_the_build() {
+    let mut world = World::new(vec![step("one", None)], vec![ok_outcome("")]);
+    let state = Rc::clone(&world.source.state);
+    world.build.hook = Some(Box::new(move || {
+        state.borrow_mut().status.push("target/".to_owned());
+    }));
+    assert_eq!(world.run().code, 0);
+}
+
+#[test]
+fn a_clone_that_is_not_clean_before_the_build_is_refused() {
+    let world = World::new(vec![step("one", None)], vec![]);
+    world.source.state.borrow_mut().status = vec!["x".to_owned()];
+    world.refused("not clean");
+}
+
+#[test]
+fn the_check_uses_the_sha_the_remote_gave_and_the_build_is_in_the_clone() {
+    let world = World::new(vec![step("one", None)], vec![ok_outcome("")]);
+    assert_eq!(world.run().code, 0);
+    assert_eq!(*world.source.fetched.borrow(), [TIP]);
+    assert_eq!(
+        *world.source.asked.borrow(),
+        [(URL.to_owned(), "fogon/FOGO-77".to_owned())]
+    );
+    let dirs = world.build.dirs.borrow();
+    assert_eq!(*dirs, [PathBuf::from(CLONE_DIR)]);
+    assert!(!dirs[0].starts_with("/run"), "not in the working directory");
+}
+
+#[test]
+fn a_commit_that_is_not_on_the_branch_is_refused_before_the_build() {
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.source.reachable.clear();
+    world.refused(&format!("--commit {SHA} is not on fogon/FOGO-77 of {URL}"));
+}
+
+#[test]
+fn a_base_commit_that_is_not_on_develop_is_refused() {
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.source.reachable = vec![TIP.to_owned()];
+    let request = RunRequest {
+        base: Some((PathBuf::from("base"), SHA.to_owned())),
+        ..world.request()
+    };
+    let outcome = run_request(&request, "", &world.deps());
+    assert_eq!(outcome.code, 2);
+    let stderr = outcome.stderr.unwrap_or_default();
+    assert!(
+        stderr.contains(&format!("--base-commit {SHA} is not on develop")),
+        "{stderr}"
+    );
+    assert_eq!(*world.build.built.borrow(), 0);
+}
+
+#[test]
+fn a_project_whose_home_repository_is_not_a_github_url_is_refused() {
+    for bad in [
+        "file:///x",
+        "/x",
+        "git@github.com:o/r.git",
+        "https://example.com/o/r",
+        "https://github.com/o/r/../x",
+    ] {
+        let mut world = World::new(vec![step("one", None)], vec![]);
+        world.source.url = Ok(bad.to_owned());
+        world.refused("home repository must be");
+        assert!(world.source.fetched.borrow().is_empty(), "{bad}");
+    }
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.source.url = Err("no project \"fogon\"".to_owned());
+    world.refused("--project: no project");
+}
+
+#[test]
+fn a_commit_with_buildable_files_under_fogon_is_refused_before_the_build() {
+    for bad in [
+        ".fogon/reviews/x/build.rs",
+        ".fogon/tmp/Cargo.toml",
+        ".fogon/reviews/.cargo/config.toml",
+    ] {
+        let mut world = World::new(vec![step("one", None)], vec![]);
+        world.source.files = vec![bad.to_owned()];
+        world.refused(bad);
+    }
+}
+
+#[test]
+fn a_staged_rename_out_of_the_qa_directory_is_an_uncommitted_change() {
+    // `git status --no-renames` lists both paths, so the new one is not taken for QA's file.
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.ws.status = vec![
+        "D  .fogon/tmp/x.rs".to_owned(),
+        "A  crates/a/src/x.rs".to_owned(),
+    ];
+    world.refused("uncommitted changes");
+}
+
+#[test]
+fn the_build_log_shows_no_machine_path() {
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.build.fails = true;
+    world.run();
+    let files = world.store.files.borrow();
+    assert_eq!(files["/run/head/.fogon/tmp/out/build.log"], "error[E0432]");
+    drop(files);
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.build.fails = true;
+    world.build.log = format!("{CLONE_DIR}/src/a.rs /home/u/.cargo/registry /Users/someone/x");
+    world.run();
+    let files = world.store.files.borrow();
+    assert_eq!(
+        files["/run/head/.fogon/tmp/out/build.log"],
+        "{repo}/src/a.rs {cargo_home}/registry ~/x"
+    );
+}
+
+#[test]
+fn the_summary_names_its_source_and_a_bundle_is_written() {
+    let world = World::new(vec![step("one", None)], vec![ok_outcome("fine\n")]);
+    assert_eq!(world.run().code, 0);
+    let files = world.store.files.borrow();
+    let summary = &files["/run/head/.fogon/tmp/out/alpha/head/summary.json"];
+    assert!(
+        summary.contains(&format!(
+            "\"source\": {{\"url\": \"{URL}\", \"branch\": \"fogon/FOGO-77\", \"commit\": \"{SHA}\"}}"
+        )),
+        "{summary}"
+    );
+    let bundle = &files["/run/head/.fogon/tmp/out/out.evidence.md"];
+    assert!(
+        bundle.contains(&format!("- head: {URL} fogon/FOGO-77 {SHA}")),
+        "{bundle}"
+    );
+    for part in [
+        "## head/a.yaml",
+        "## alpha/head/01-one.txt",
+        "## alpha/head/summary.json",
+    ] {
+        assert!(bundle.contains(part), "{part}\n{bundle}");
+    }
+}
+
+#[test]
+fn a_refused_request_writes_no_bundle() {
+    let mut world = World::new(vec![step("one", None)], vec![]);
+    world.ws.head = "f".repeat(40);
+    world.refused("HEAD is not the commit given");
 }

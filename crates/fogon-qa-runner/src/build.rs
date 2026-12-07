@@ -104,6 +104,29 @@ impl Builder for CargoBuilder {
         }
         Ok(executables(&messages))
     }
+
+    fn log_paths(&self) -> Vec<(String, String)> {
+        let home = |name: &str, default: &str| {
+            self.get(name)
+                .map(PathBuf::from)
+                .or_else(|| self.get("HOME").map(|home| Path::new(home).join(default)))
+        };
+        let mut paths = Vec::new();
+        for (dir, name) in [
+            (home("CARGO_HOME", ".cargo"), "{cargo_home}"),
+            (home("RUSTUP_HOME", ".rustup"), "{rustup_home}"),
+        ] {
+            paths.extend(dir.map(|d| (d.display().to_string(), name.to_owned())));
+        }
+        let tmp = std::env::temp_dir();
+        paths.extend(
+            std::fs::canonicalize(&tmp)
+                .ok()
+                .map(|d| (d.display().to_string(), "{tmp}".to_owned())),
+        );
+        paths.push((tmp.display().to_string(), "{tmp}".to_owned()));
+        paths
+    }
 }
 
 /// The compiler diagnostics cargo put in its JSON messages, as a person would read them.

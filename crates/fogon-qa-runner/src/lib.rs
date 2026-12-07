@@ -5,6 +5,7 @@ mod build;
 mod evidence;
 mod fs;
 mod process;
+mod source;
 mod sweep;
 mod workspace;
 
@@ -12,4 +13,5 @@ pub use build::CargoBuilder;
 pub use evidence::StdEvidenceStore;
 pub use fs::StdFilesystem;
 pub use process::StdProcessRunner;
+pub use source::StdSource;
 pub use workspace::StdWorkspace;

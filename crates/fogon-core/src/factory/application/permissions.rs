@@ -268,7 +268,14 @@ mod tests {
         let calls = fake.installed.borrow();
         assert_eq!(
             calls[0].0,
-            ["chief-of-staff", "architect", "developer", "devops", "ciso"]
+            [
+                "chief-of-staff",
+                "architect",
+                "developer",
+                "devops",
+                "ciso",
+                "qa"
+            ]
         );
         assert_eq!(calls[0].1, ["node"]);
     }
@@ -282,7 +289,7 @@ mod tests {
         let drift = check_role_permissions(&FakePack, &installer, Path::new("/d"));
         assert_eq!(
             drift,
-            Ok(vec![Drift("5 roles, stack [\"cargo\"]".to_owned())])
+            Ok(vec![Drift("6 roles, stack [\"cargo\"]".to_owned())])
         );
     }
 

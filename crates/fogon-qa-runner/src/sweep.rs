@@ -126,6 +126,20 @@ fn is_our_emulator(pid: u32, run_root: &Path) -> bool {
         return false;
     };
     let inside = |p: &str| fs::canonicalize(p).is_ok_and(|real| real.starts_with(run_root));
+    // The emulator is a binary of the runner's own clone, in the system temporary directory.
+    let in_clone = |p: &str| {
+        let tmp = fs::canonicalize(std::env::temp_dir()).unwrap_or_default();
+        fs::canonicalize(p).is_ok_and(|real| {
+            real.strip_prefix(&tmp).is_ok_and(|rest| {
+                rest.components().next().is_some_and(|first| {
+                    first
+                        .as_os_str()
+                        .to_string_lossy()
+                        .starts_with(CLONE_PREFIX)
+                })
+            })
+        })
+    };
     let named = Path::new(exe)
         .file_name()
         .is_some_and(|n| n == EMULATOR_NAME);
@@ -135,7 +149,7 @@ fn is_our_emulator(pid: u32, run_root: &Path) -> bool {
             .ok()
             .zip(fs::canonicalize(exe).ok())
             .is_some_and(|(live, named)| live == named);
-    named && inside(exe) && inside(seed) && proc_agrees
+    named && (inside(exe) || in_clone(exe)) && inside(seed) && proc_agrees
 }
 
 /// Stops the emulator `dir` recorded, only if the process with that pid is still the one that was
@@ -216,6 +230,41 @@ pub(crate) fn sweep(base: &Path) -> Result<usize, String> {
         }
     }
     Ok(cleaned)
+}
+
+/// The name every clone directory of the runner starts with.
+pub(crate) const CLONE_PREFIX: &str = "fogon-qa-clone-";
+
+/// Removes the clone directories in `tmp` (the system temporary directory) whose runner is dead.
+/// Only a real directory with the runner's prefix, owned by `uid` and mode 0700, is touched.
+pub(crate) fn sweep_clones(tmp: &Path, uid: u32) -> usize {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(entries) = fs::read_dir(tmp) else {
+        return 0;
+    };
+    let mut cleaned = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(CLONE_PREFIX)
+            && fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o777 == 0o700);
+        if !ours {
+            continue;
+        }
+        let abandoned = match owner_alive(&path) {
+            Some(alive) => !alive,
+            None => fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > NO_OWNER_GRACE)),
+        };
+        if abandoned && fs::remove_dir_all(&path).is_ok() {
+            cleaned += 1;
+        }
+    }
+    cleaned
 }
 
 #[cfg(test)]

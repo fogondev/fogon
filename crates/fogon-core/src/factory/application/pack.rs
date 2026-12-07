@@ -16,6 +16,8 @@ pub struct RoleDoc {
 pub struct TemplateStep {
     /// Status the step belongs to.
     pub status_key: String,
+    /// Name sync gives the status when it has to create it; without one, it derives it from the key.
+    pub status_name: Option<String>,
     /// Role that handles the step, when an agent does.
     pub handler: Option<Role>,
     /// Instructions of the step (without the preamble).

@@ -454,7 +454,10 @@ fn copies_never_follow_a_symlink_and_never_overwrite() {
 #[test]
 fn evidence_is_never_overwritten() {
     let dir = tmp();
-    let at = dir.path().join("scn/head");
+    // `--out` is canonical when it reaches the store; the walk refuses a symlink anywhere on it.
+    let at = std::fs::canonicalize(dir.path())
+        .unwrap_or_default()
+        .join("scn/head");
     assert!(!StdEvidenceStore.exists(&at));
     assert!(StdEvidenceStore.write(&at, "01-a.txt", "one").is_ok());
     assert!(StdEvidenceStore.exists(&at));
