@@ -59,6 +59,11 @@ impl Reply {
         Self::json(status, "{\"error\":\"nope\"}")
     }
 
+    pub(crate) fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
     pub(crate) fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self

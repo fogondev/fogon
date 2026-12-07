@@ -13,6 +13,8 @@ pub struct MessageHeader {
     pub task: String,
     /// `transition:` when present.
     pub transition: Option<String>,
+    /// `gate:` of a verdict, for example `security_review`.
+    pub gate: Option<String>,
     /// `result:` of a verdict (`approved` or `rejected`).
     pub result: Option<String>,
     /// `artifacts:` as an inline list.
@@ -69,6 +71,7 @@ impl MessageHeader {
                 "task" => value.clone_into(&mut header.task),
                 "to" => header.to = list(value),
                 "transition" => header.transition = Some(value.to_owned()),
+                "gate" => header.gate = Some(value.to_owned()),
                 "result" => header.result = Some(value.to_owned()),
                 "artifacts" => header.artifacts = list(value),
                 _ => {}
@@ -104,6 +107,11 @@ mod tests {
             Some("design_review -> spec_ready")
         );
         assert_eq!(header.task, "EVAL-3");
+        assert_eq!(header.gate, None);
+        let gated =
+            MessageHeader::parse("```yaml\nfogon: verdict\ngate: security_review  # gate\n```")
+                .unwrap();
+        assert_eq!(gated.gate.as_deref(), Some("security_review"));
     }
 
     #[test]
