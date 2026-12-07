@@ -38,7 +38,8 @@ main() {
         echo "fogon-rollout: run it with sudo from the user who owns the checkout" >&2
         exit 1
     fi
-    work=$(mktemp -d)
+    # Never under the caller's TMPDIR, which they could swap (CISO W1).
+    work=$(mktemp -d /private/tmp/fogon-rollout.XXXXXX)
     trap 'rm -rf "$work"' EXIT
     # Read with the invoking user's rights into root's private directory.
     as_user() { sudo -u "$SUDO_USER" /bin/cat -- "$1"; }
@@ -48,10 +49,12 @@ main() {
             exit 1
         fi
     done
-    if ! as_user "$REPO/.env" | env_pairs > "$work/env"; then
+    if ! as_user "$REPO/.env" > "$work/dotenv"; then
         echo "fogon-rollout: cannot read the checkout's .env" >&2
         exit 1
     fi
+    env_pairs < "$work/dotenv" > "$work/env"
+    rm -f "$work/dotenv"
     for bin in fogon fogon-mcp; do
         install -o root -g wheel -m 755 "$work/$bin" "/usr/local/bin/$bin"
         echo "installed /usr/local/bin/$bin $(shasum -a 256 "/usr/local/bin/$bin" | cut -c1-12)"
