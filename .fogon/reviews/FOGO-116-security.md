@@ -496,3 +496,29 @@ Open, unchanged:
 
 - **S1 (widens R1).** If R1 holds (a role can rewrite `task-env.json`), a role could also choose the agent and issue of the reflection wakeup. The instruction stays fixed, so the impact is one extra reflection run of another agent on a done issue. It closes together with R1.
 - **S2 (hygiene).** Two concurrent turns of the same agent on one issue can both see no wakeup and register two. The second reflection run finds the task already closed (`reflect` refuses: "already closed its part"), so the only cost is one wasted run.
+
+### Contract 1.3.0, emulator 1.2.0 and the reflection-cycle test (PR #91, stacked on #90)
+
+- Pull request: fogondev/fogon#91, head `5883c54`.
+- Scanners (`security`, run 47883323581): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47883323814): architecture and deny pass. lint, test and coverage were still pending when I read them.
+- Result: **approved**, no blocking finding.
+
+#### What was checked
+
+- **`POST /_emulator/issues/{id}/status`.**
+  - The bearer check runs before the route, so the endpoint needs the seed token. The emulator binds `127.0.0.1` only, with bodies of at most 8 MiB and at most 64 connections.
+  - The body is closed (`status` only) and the status must exist in the catalog. A missing issue gives 404, and the request is logged without the token.
+  - It is a dev tool. Nothing in production calls it, and the real adapter has no such path.
+- **The run endpoints in the contract.** Each operation lists exactly what the adapter sends (fixed queries `limit=20` and `fold=false`, `X-Workspace-ID`) and the only fields it reads.
+  - Unread fields are named: the comments' other fields, and a wakeup's `enabled`, `fire_count` and `instruction`.
+  - The adapter writes wakeups only for the run's own agent, with fixed text. `WakeupWrite` is closed (`additionalProperties: false`, constants for `kind`, `mode` and `timezone`).
+  - A cut or paged comment thread is read as untrusted (D66).
+- **S2 closed.** The reflection instruction now tolerates a part that is already closed.
+- **Emulator parity.** Wakeups are not deduplicated, and a condition that already holds fires at once, as in Multica. The end-to-end test runs the real `fogon-mcp` binaries against it.
+
+#### Non-blocking
+
+- **T1 (contract hygiene).** `bearerAuth` still describes only the personal access token (D32, full account). The run endpoints use the run's task token (`mat_`), which has another scope and lifetime. Add a second scheme, or a note, for the task token, saying it is read per call from the run and never stored or logged. Also state there what the adapter already does in code: redirects are never followed (`redirect::Policy::none()` in `fogon-multica`), so the token never reaches another host.
+- **T2 (dev tool).** `createIssueWakeup` in the emulator appends without a cap. That is fine for a loopback test tool, but worth a limit if the emulator ever serves long demos.
+- **T3 (note).** `listAgentTasks` looks for the run among the agent's 20 newest. An agent with more than 20 newer runs would not find its own run. It fails closed (no pack, treated as tainted, no wakeup), so this costs function, not safety.
