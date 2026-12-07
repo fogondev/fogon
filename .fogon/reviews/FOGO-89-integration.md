@@ -6,3 +6,10 @@ Branch `fogon/FOGO-89` at cbe48c2, PR #65.
 - Local `make check`: one failure, `fogon-evals::workspace materialize_builds_the_run_directory_from_the_case` (the fixture's temporary git origin has no `main` on this machine, a git default-branch setting). The crate is untouched by this change.
 - CI on PR #65 (`gh pr checks 65 --watch`): architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy all pass. The same evals test passes in CI.
 - Result: approved.
+
+## Re-run at 93048f3 (after rejection 1)
+
+- Rejection 1: `coverage` failed at bf19d0e on a wall-clock assertion in `fogon-markdown-memory` (run 47740011127).
+- The developer loosened the bounds of that test and its twin (93048f3). CI run 47740633007: architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy all pass.
+- 93048f3 also changes code after the CISO review (S1 `/bin/date`, S2 U+2028/2029, S3 fixed 500 body); the security gate should see it.
+- Result: approved.
