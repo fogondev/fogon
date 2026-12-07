@@ -32,3 +32,10 @@ CI run 47905388015: lint, coverage, architecture, deny, gitleaks, semgrep, trivy
 fails after 2m44s. Coverage passing means the suite compiles and the pty test fix may have worked, so the
 failure is likely a different test (or a test that only fails under the `test` job's runner settings). The job
 log is not readable from the review sandbox, so the test name is not recorded here.
+
+## Update 3: head 30132c0 — approved
+
+Branch merged with `develop` (includes PR 95, the broken-pipe test fix) and is up to date. CI run 47908192553:
+lint, test, coverage, architecture, deny pass; gitleaks, semgrep, trivy pass (run 47908192315). All 8 checks green.
+No compose environment exists in this repository (Rust CLI); E2E is `crates/fogon-cli/tests/e2e.rs`, run inside `test`.
+Earlier red `test` runs were most likely the pty test (fixed in 066eb3a) and the broken-pipe flake fixed by PR 95.
