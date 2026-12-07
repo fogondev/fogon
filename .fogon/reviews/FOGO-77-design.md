@@ -1,5 +1,49 @@
 # FOGO-77 design review (CISO)
 
+## Pass 3: FOGO-74 spec revision 6 (`8d00330` on `fogon/FOGO-74`): **approved**
+
+- Scope: `01ace41..8d00330`: behavior 11 (guard, import), behavior 8, AC 31, 36 and 38, Security, and the split into
+  C1 (FOGO-86) and C (FOGO-77). This review covers both sub-issues; they share this spec revision.
+- Result: **approved**. 0 blocking findings, 2 non-blocking.
+
+### How pass 2 was addressed
+
+- **F3 is fixed.**
+  - `git_scope: workdir` is now an allow-list of read and checkout subcommands. QA has no `init`, `clone`,
+    `commit`, `apply`, `am`, `merge-file`, `checkout-index`, `archive`, `format-patch`, `bundle`, `remote` or
+    `stash`. So QA can no longer author a repository or write a file outside it.
+  - The file-output options are refused with every subcommand, abbreviations included.
+  - The location rule stays as the second layer.
+  - AC 31 lists every case from pass 2.
+  - I checked the allowed list for remaining writers. `fetch` and `worktree add` are covered by the location rule.
+    `checkout`, `switch` and `branch` write only inside a repository in the working directory. The FOGO-79 rules
+    still refuse `-c`, `config`, command-running options and `GIT_*` assignments.
+- **F4 is fixed.** Only the CISO and the Developer get `attachment download`. The guard requires a destination
+  inside the write globs, with no symlink component. AC 38 includes the refused cases.
+- **N6 is fixed:** "QA files are data" is in the CISO's import steps.
+- **N7 is fixed:** the exit-4 check is described as defense in depth only, and condition (i) rests on the guard.
+- **Split.** FOGO-86 (C1, the guard keys) must merge before FOGO-77 turns on `fogon qa run`. At FOGO-77's
+  `security_review` I will check that FOGO-86 is merged into `develop`. If it is not, that is a blocking finding.
+
+### Non-blocking
+
+- **N8, attachment file names come from QA.** If `attachment download` takes a destination *directory* and joins it
+  with the uploaded file name, the name is QA-controlled, for example `../../x` or an absolute name. The guard
+  confines the directory, not the joined path. The Developer should check the CLI:
+  - If the destination can be a file path, the guard requires a file path inside the globs.
+  - If it is a directory, confirm that the CLI uses only the base name of the attachment. If it does not, the guard
+    refuses the download, or the Developer raises a question.
+
+  Add a case to AC 38. At `security_review`, an unconfirmed join is a blocking finding.
+- **N9, attached short forms.** The no-file-output rule should also catch `-o` stuck to its value (`-oT/a`), and
+  any short-option bundle that ends in `o`. Add one case to AC 31.
+
+### Carried findings tied to FOGO-77
+
+FOGO-80 N1 and N2, FOGO-80 N3 and N4, and FOGO-77 security N1 are addressed in the spec (see the pass 1 table).
+FOGO-80 N5 and N6 stay with the human.
+At `security_review` I re-check each one against the code, together with FOGO-86's merge and N8.
+
 ## Pass 2: FOGO-74 spec revision 5 (`01ace41` on `fogon/FOGO-74`): **rejected**
 
 - Scope: `be7a364..01ace41`: behavior 11, behaviors 3 and 8, AC 25–37, and Security.
