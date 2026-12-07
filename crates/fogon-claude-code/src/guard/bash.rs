@@ -443,7 +443,11 @@ fn check_command_arguments(
         ("multica", _) => check_multica(args, policy, ctx, moved)?,
         ("git", Some(scope)) => scope.check_git(args)?,
         ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
-        ("gh", _) => check_gh_list(args, policy)?,
+        // The rules every role has (aliases, extensions, `api`) are reported before the list.
+        ("gh", _) => {
+            check_arguments(name, args)?;
+            check_gh_list(args, policy)?;
+        }
         _ => {}
     }
     check_arguments(name, args)

@@ -58,6 +58,15 @@ fn every_shipped_scenario_passes_on_the_committed_tree() {
     let scratch = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
     let sha = committed_tree(run_dir.path());
     let head = run_dir.path().join("head");
+    // The remote the runner clones from (the test seam): the committed tree as the branch under test.
+    let remote = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+    let remote_url = remote.path().display().to_string();
+    run("/usr/bin/git", &["init", "-q", "--bare"], remote.path());
+    run(
+        "/usr/bin/git",
+        &["push", "-q", &remote_url, "HEAD:refs/heads/fogon/FOGO-1"],
+        &head,
+    );
     let mut files: Vec<String> = std::fs::read_dir(head.join("qa/scenarios"))
         .into_iter()
         .flatten()
@@ -78,7 +87,8 @@ fn every_shipped_scenario_passes_on_the_committed_tree() {
     command
         .current_dir(run_dir.path())
         .env_clear()
-        .env("TMPDIR", scratch.path());
+        .env("TMPDIR", scratch.path())
+        .env("FOGON_TEST_QA_SOURCE", &remote_url);
     for key in [
         "PATH",
         "HOME",
@@ -94,6 +104,10 @@ fn every_shipped_scenario_passes_on_the_committed_tree() {
         .args(["qa", "run"])
         .args(&files)
         .args([
+            "--project",
+            "fogon",
+            "--branch",
+            "fogon/FOGO-1",
             "--repo",
             "head",
             "--commit",

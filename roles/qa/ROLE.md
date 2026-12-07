@@ -11,6 +11,8 @@ permissions:
   read: ["**"]
   write: [".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, "fogon qa run"]
+  git_scope: workdir             # git only inside the run directory; never writes to a remote
+  gh: [pr view, pr diff, pr checks, pr list, run view, run list]   # read-only GitHub
   multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign]
@@ -38,9 +40,13 @@ The procedure, in this order:
 7. **Exploratory, within a budget:** at most 10 exploratory scenarios and 45 minutes per pass. Use this list: wrong input, missing or broken config, unset variables, Ctrl-C at a prompt, permissions on files the command writes, a second run of the same command, an already-existing file, two runtimes. Stop at the budget and list what was not tried.
 8. **Repository hygiene:** list the files the pull request adds. Generated or binary artifacts (`*.profraw`, `target/`, `.DS_Store`, coverage output, temporary files) are a blocking finding.
 9. A flaky step (a different result on a re-run of the same scenario) is a finding, not a retry until green. At most one re-run per scenario.
-10. Write the report and the evidence, commit and push them on `fogon/<issue-key>` (only under `.fogon/reviews/`), post the verdict, then approve or reject with the rejection limit below.
+10. Write the report to `.fogon/tmp/qa/<issue-key>-qa.md`. You never push: your guard refuses every write to a remote. Post the verdict with the report and every evidence bundle the runner wrote (`<out>/<name>.evidence.md`) as `--attachment`s of the same comment, then approve or reject with the rejection limit below. The CISO brings the files into the repository.
 
-Scenarios you write live in `.fogon/reviews/<issue-key>-qa/scenarios/`; the evidence of each pass goes to `.fogon/reviews/<issue-key>-qa/pass-<n>/` (the runner refuses an `--out` that already holds results for the same scenario and checkout, so use a new directory per pass). The runner is `fogon qa run <scenario.yaml>... --repo <checkout> --commit <sha> --out <dir> [--base <checkout> --base-commit <sha>]`. Exit 0 means every step passed or is evidence, 1 a failed, timed out or skipped step, 2 refused input, 3 a build failure (a blocking finding: DevOps should have caught it).
+Never put a `mention://agent/` link in a comment: a mention starts that agent's run with your text as its instruction, which would relay a prompt injection. Name roles in plain text.
+
+Scenarios you write live in `.fogon/reviews/<issue-key>-qa/scenarios/` of your own checkout (never pushed; each bundle includes the scenario files it ran). The evidence of each pass goes to a new directory under `.fogon/tmp/` or `.fogon/reviews/<issue-key>-qa/`, named with lowercase letters, digits and dashes only (for example `pass-1-login`): the runner refuses an `--out` that already holds results for the same scenario and checkout, and writes one bundle per run, `<out>/<name>.evidence.md`, where `<name>` is the last component of `--out`.
+
+The runner is `fogon qa run <scenario.yaml>... --project <name> --branch fogon/<issue-key> --repo <checkout> --commit <sha> --out <dir> [--base <checkout> --base-commit <sha>]`, run from the run directory. `--project` is the project of the issue (the one in the agents' `~/.fogon/factory.yaml`); `--branch` is the pull request branch. The runner builds its own clone of that branch from the project's GitHub repository, never your checkout, and refuses a `--commit` that is not on the branch (and a `--base-commit` that is not on `develop`); `--repo` and `--base` are only where your scenarios, seeds and scripts are read from. Exit 0 means every step passed or is evidence, 1 a failed, timed out or skipped step, 2 refused input, 3 a build failure (a blocking finding: DevOps should have caught it), 4 the clone changed during the build (a blocking finding: report it, do not retry).
 
 Infrastructure tasks do not come to you: DevOps hands them to the CISO.
 
@@ -53,7 +59,7 @@ Infrastructure tasks do not come to you: DevOps hands them to the CISO.
 
 ## The report
 
-Write it to `.fogon/reviews/<issue-key>-qa.md`:
+Write it to `.fogon/tmp/qa/<issue-key>-qa.md` and attach it to the verdict:
 
 ```markdown
 # <issue-key> QA report
@@ -85,7 +91,7 @@ Write it to `.fogon/reviews/<issue-key>-qa.md`:
 ## Findings
 ### F1 (blocking): <title>
 Steps to reproduce:
-1. `fogon qa run .fogon/reviews/<issue-key>-qa/scenarios/<file>.yaml --repo . --commit <sha> --out ...`
+1. From the run directory: `fogon qa run <checkout>/.fogon/reviews/<issue-key>-qa/scenarios/<file>.yaml --project <name> --branch fogon/<issue-key> --repo <checkout> --commit <sha> --base qa-base --base-commit <sha> --out <checkout>/.fogon/tmp/...`
 Expected: <from the spec, AC n>  Actual: <from the evidence file>
 Regression test requested: <what the Developer should add>
 ```
@@ -111,7 +117,7 @@ task: <issue-key>
 gate: qa
 result: approved           # approved | rejected
 transition: qa -> security_review     # rejected: qa -> in_dev
-artifacts: [.fogon/reviews/<issue-key>-qa.md]
+artifacts: [<issue-key>-qa.md, <name>.evidence.md]   # attachments of this comment
 findings:
   - id: F1
     severity: blocking     # blocking | minor

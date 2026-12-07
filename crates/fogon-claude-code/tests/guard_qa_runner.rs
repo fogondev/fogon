@@ -95,6 +95,8 @@ fn a_stack_command_list_with_fogon_is_refused() {
         multica: fogon_core::factory::domain::MulticaCommands::default(),
         stack_commands: true,
         network: false,
+        git_scope: None,
+        gh: None,
     };
     let policy = role_policy(Role::Developer, &permissions, &stack);
     let tmp = tempfile::tempdir().unwrap();

@@ -91,6 +91,8 @@ pub struct ScenarioSummary {
     pub commit: String,
     /// The steps, in order.
     pub steps: Vec<StepRecord>,
+    /// Where the built code came from: `(url, branch, commit)`.
+    pub source: (String, String, String),
 }
 
 /// The expectations a step missed, one line each.

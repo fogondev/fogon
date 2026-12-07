@@ -69,8 +69,23 @@ impl Workspace for StdWorkspace {
     }
 
     fn status(&self, repo: &Path) -> Result<Vec<String>, String> {
-        let text = git(repo, &["status", "--porcelain", "--untracked-files=all"])?;
-        Ok(text.lines().map(str::to_owned).collect())
+        // `-z` prints paths verbatim (no quoting) and `--no-renames` one entry per path, so a
+        // rename out of `.fogon/tmp/` is not taken for a QA file.
+        let text = git(
+            repo,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+        )?;
+        Ok(text
+            .split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     fn has_test_credential_store(&self, repo: &Path) -> bool {
