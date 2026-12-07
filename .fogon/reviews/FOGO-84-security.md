@@ -1,0 +1,119 @@
+# FOGO-84 security review (CISO): E3b-3, the `fogon eval run` command
+
+- Gate: `security_review`
+- PR: #94 (`fogon/FOGO-84` → `develop`), head `8d88f6c`.
+- Threat model: `.fogon/reviews/FOGO-84-design.md` (N1–N5 and "What to verify"), on top of `FOGO-82-design.md`,
+  `FOGO-82-security.md` and `FOGO-83-security.md`.
+- QA: `.fogon/reviews/FOGO-84-qa.md` (approved, imported by this review, with its evidence under
+  `.fogon/reviews/FOGO-84-qa/`).
+- Result: **rejected**. One blocking finding, three non-blocking. Rejection count for this gate: 1.
+
+## Scanners (CI, `security` workflow run 47908974739, head `8d88f6c`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 146940976156 | pass |
+| semgrep (`p/default`) | 146940975945 | pass |
+| trivy | 146940975548 | pass |
+
+Other required checks (run 47908974803): architecture, coverage, deny, lint and test all pass. No scanner reported
+anything high or critical.
+
+## Dependencies
+
+- `Cargo.lock` gains one edge, `fogon-cli` → `uuid`, which is already locked.
+- tokio's `signal` feature adds no package: `signal-hook-registry` was already on tokio's lock entry.
+- No new package, as the design review required.
+
+## Review against the threat model
+
+| Item | Where | Verdict |
+| --- | --- | --- |
+| R2 refusal order | `eval_run.rs` `prepare` | OK. Markers and the agents' account come first, before any file read or engine call (QA saw the account refusal live). Then engine, image by tag, leftover listing, token from the keychain only, version, then `run_real` (plan, terminal). |
+| R3 image id and version | `fogon-docker` `image_info`, `domain/container.rs` | OK. The id must be `sha256:` plus 64 hex digits, and goes through `ContainerImage::new`. A label that is missing (`<no value>`), empty, has spaces or is not numeric is `None`, which is refused. The compare is numeric with padding. The `LABEL` uses the same stage `ARG` as the checksummed binary. |
+| R4 run roots | `eval_run.rs` `private_dirs`, `workspace.rs` `runs_under` | OK. `~/.fogon/eval-runs/<run id>` is created mode 700 and removed unless `--keep`; only each run root is mounted. |
+| R5 terminal | `ConfirmTty` | OK. Stdin must be a terminal and `/dev/tty` must open; only `y`/`yes`. No `cfg`, environment or feature seam; tests use `script(1)`. The test keychain is compiled only with `debug_assertions` plus the feature (`store.rs`). |
+| R6 run id | `run_id` | OK. Last 16 hex digits of `Uuid::now_v7()`, from nothing else. |
+| R7 signals, N2, N3 | `watch_signals`, `real.rs` `Watchdog::watch` | OK. SIGINT, SIGTERM and SIGHUP set the flag. The watchdog checks it every ≤ 250 ms (`INTERRUPT_CHECK`), and the same `stopped_at` path runs the existing escalation: `docker kill`, SIGTERM, then SIGKILL to the client, plus a last kill by name. There is no second kill path. Before `y`, the signal thread removes the base directory and exits 2. `execute` checks the flag before each run. |
+| R9 in-container install | `container_install.rs`, `eval_setup.rs` `container_turn` | OK. Exactly one regular non-symlink `<role>.json` (from `file_type`, not following links), bounded at 256 KiB, `deny_unknown_fields`. The role must match `CLAUDE_CONFIG_DIR`. Writes refuse a symlinked or wrong-kind path, through a temp file and rename. See N-A. |
+| R9 login probe | `logged_in_with_token` | OK. 10 s timeout, output bounded and never printed, stderr discarded. Only `loggedIn` with `oauth_token` and exit 0 pass. |
+| R9 the turn as a whole | `container_turn`, `fogon-evals/src/container.rs:283`, `preflight.rs:28` | **B-1.** |
+| R10 mount roots (N-2, N1) | `preflight.rs` `wrong_mount` | OK. A `tmpfs` under `/proc` is allowed only at `PROC_MASKED` with root `/` or `/null`. Under `/dev`, a `tmpfs` is allowed only at `/dev` and `/dev/shm`. Tests cover root `/` at `/proc/x` and `/dev/x`. The `major:minor` refinement was optional and not done. |
+| AC 67, N4 | `tests/eval_run.rs` | OK. The full argv is compared element by element. The client environment is checked against `CLIENT_ENV`'s nine names plus the token, and the README says why. |
+| N5 `--keep` | `warn_keep`, README, `--help` | OK. |
+| Secrets, error messages | whole diff | OK. The token is never in the argv, `--help` or output. Container names from `ps` are printed through `printable` and never passed back. |
+
+## Blocking findings
+
+### B-1: every real turn is refused by the preflight, because the host sets `MULTICA_CLI_PATH`
+
+- **Where:**
+  - `crates/fogon-evals/src/container.rs:283` sets `("MULTICA_CLI_PATH", STAND_IN)` in the container's `-e` list.
+    The AC 67 test asserts it is there.
+  - `crates/fogon-core/src/evals/domain/preflight.rs:28`: `FORBIDDEN_PREFIXES = ["MULTICA_", "ANTHROPIC_"]`.
+  - `container_turn` runs `preflight(&ContainerHost)` over the process environment before the install (R9.1).
+- **Issue:**
+  - Inside the container the preflight sees `MULTICA_CLI_PATH` and returns `Finding::Variable`. `container_turn`
+    exits 3, the turn is `refused`, and `run_real` stops the invocation.
+  - This happens on every run, so R9 / AC 84.6 ("`container-turn` runs the turn") cannot hold, and the human's
+    confirmation run is certain to fail.
+  - No test reaches it. The binary tests use a scripted `docker`, the turn tests call `install_role` directly, and
+    `eval setup`'s smoke check runs `--preflight-only` without the run's environment.
+  - It fails closed (no tokens are spent). But the fix changes a security control, the E7 prefix rule (N24), so it
+    must come through this gate and not after `ready_for_human`. A broad fix, such as dropping `MULTICA_` from the
+    prefixes or skipping the variable check for the turn, would reopen what N24 closed: `MULTICA_TOKEN` or
+    `MULTICA_SERVER_URL` leaking into the container.
+- **Fix:**
+  - Allow exactly one name of the prefix, `MULTICA_CLI_PATH`, and only when its value is the image's stand-in path
+    (the `STAND_IN` constant, `/opt/fogon/stand-ins/multica`). The preflight will need that one value; the finding
+    still names the variable, never its value. Every other `MULTICA_*` stays a finding, and so does
+    `MULTICA_CLI_PATH` with any other value.
+  - Unit tests: the stand-in value passes; another value and `MULTICA_TOKEN` are findings.
+  - A test that keeps the two lists from drifting: run `preflight` over a fake view whose environment is exactly the
+    `env` of the `ContainerSpec` that `ContainerWorkspace` builds for a run, and expect no finding. Either list can
+    then change only if the other changes too.
+
+## Non-blocking findings
+
+### N-A: the in-container install does not repeat the installer's "guard not owned by the installing user" check
+
+- **Where:** `container_install.rs` `install_from_source`, compared with E16 ("with the existing installer ... the
+  guard is owned by root, so the installer's rule ... holds").
+- **Issue:** the install writes through its own `write_inside`, not the host installer, so that ownership check never
+  runs. Inside the container the guard lives on a read-only root file system and is owned by root (E11), and the
+  preflight refuses a writable root. So the check would always pass and the risk is nil today.
+- **Fix:** none required. If the image layout changes, add a `symlink_metadata(GUARD)` uid-0 check.
+
+### N-B: the README overstates what bounds an orphaned container
+
+- **Where:** `evals/README.md`: "the container keeps running until its own `--max-turns` or timeout".
+- **Issue:** the timeout is enforced only by the host watchdog. A container orphaned by a SIGKILL or a crash of
+  `fogon` has no timeout of its own, so only `--max-turns` bounds it.
+- **Fix:** drop "or timeout".
+
+### N-C: the login probe's reader is joined without a deadline
+
+- **Where:** `eval_setup.rs` `logged_in_with_token`, `reader.join()`.
+- **Issue:** if `claude auth status` leaves a grandchild holding stdout, the read can outlive the 10 s kill. The host
+  watchdog still bounds the turn, so this is only a slower refusal.
+- **Fix:** optional. Drop the reader after the deadline instead of joining it.
+
+## QA's files
+
+- One report, `FOGO-84-qa.md` (5286 bytes), and one evidence file, `pass-11-eval-run.evidence.md` (14613 bytes).
+  Both are UTF-8 text, under 2 MiB, and their names match the required patterns.
+- Imported as `.fogon/reviews/FOGO-84-qa.md` and `.fogon/reviews/FOGO-84-qa/pass-11-eval-run.evidence.md`.
+- QA's pass is consistent with the code, but no test it cites runs `container_turn` with a run's environment, which is
+  how B-1 got through.
+
+## What to verify on the next pass
+
+- B-1's exemption is one exact name with one exact value, and the "spec environment through the preflight" test
+  exists.
+- Nothing else in the diff changes.
+
+## For the human (`ready_for_human`), not run by any agent
+
+- The confirmation run in the PR body: the command, the prompt (`Spend up to 4000000 tokens (~$160.00 ...; cap
+  5000000) on 2 runs? [y/N]`), and the 5,000,000 cap that no flag raises.
+- The opt-in Docker tests (`FOGON_TEST_DOCKER=1`) on Colima, as for FOGO-82.
