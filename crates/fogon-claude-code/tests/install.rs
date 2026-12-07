@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    BrigadePack, Drift, InstallOptions, McpSettings, check_role_permissions,
+    BrigadePack, Drift, InstallOptions, McpSettings, PermissionsInstaller, check_role_permissions,
     install_role_permissions,
 };
 use fogon_core::factory::domain::{Role, StackCommands};
@@ -72,7 +72,7 @@ impl Setup {
         InstallOptions {
             mcp: Some(McpSettings {
                 server: self.guard.clone(),
-                memory: self.root.join("home/.fogon/memory"),
+                memory: self.root.join("home/.fogon/brasa/memory.db"),
                 agents: BTreeMap::from([
                     ("architect".to_owned(), "arch".to_owned()),
                     ("developer".to_owned(), "dev".to_owned()),
@@ -562,7 +562,8 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
     let value = json(&path);
     let server = &value["mcpServers"]["fogon-memory"];
     assert_eq!(server["command"], s.guard.to_str().unwrap());
-    let memory = s.root.join("home/.fogon/memory");
+    let db = s.root.join("home/.fogon/brasa/memory.db");
+    // No role of the embedded pack reads outside text, so no `--outside-role` (D67, E1).
     assert_eq!(
         server["args"],
         serde_json::json!([
@@ -571,8 +572,8 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
             "architect",
             "--agent",
             "arch",
-            "--memory",
-            memory.to_str().unwrap()
+            "--db",
+            db.to_str().unwrap()
         ])
     );
     assert_eq!(
@@ -721,4 +722,36 @@ fn without_an_orchestrator_host_only_the_fixed_domains_are_allowed() {
         .unwrap();
     assert!(!domains.iter().any(|d| d == "multica.example"));
     assert!(domains.contains(&Value::from("index.crates.io")));
+}
+
+/// CISO E1 on FOGO-116: the roles that read outside text come from the installed policies, not
+/// from a list written by hand.
+#[test]
+fn the_outside_roles_come_from_the_policies_with_network() {
+    let Some(s) = setup() else { return };
+    let stack = StackCommands::new(Vec::new());
+    let mut policies: Vec<_> = Role::ALL
+        .into_iter()
+        .map(|role| {
+            let doc = EmbeddedBrigadePack.role(role).unwrap();
+            fogon_core::factory::application::role_policy(role, &doc.permissions, &stack)
+        })
+        .collect();
+    for policy in &mut policies {
+        policy.network = matches!(policy.role.as_str(), "qa" | "devops");
+    }
+    FsPermissionsInstaller
+        .install(&policies, &s.with_mcp())
+        .unwrap();
+    let args = &json(&s.file("roles/architect/mcp.json"))["mcpServers"]["fogon-memory"]["args"];
+    let args: Vec<&str> = args
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        args[7..],
+        ["--outside-role", "devops", "--outside-role", "qa"]
+    );
 }

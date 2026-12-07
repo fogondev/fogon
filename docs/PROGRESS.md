@@ -38,6 +38,11 @@
 > - [x] Step 0: run-start channel verified: `CLAUDE.md` in the role's `CLAUDE_CONFIG_DIR` reaches the model whole; MCP `initialize` instructions are cut between 4 and 6 KB; the task pack goes through a tool (FOGO-114)
 > - [x] Step 1: `brasa-core` and `brasa-sqlite` (FOGO-115, PRs #68 and #69, CISO approved in round 3)
 > - [ ] Step 2: `brasa-mcp`, `brasa-cli`, `fogon-brasa` (evidence from gates, CI, QA, merges), migration of the 14 entries and 26 proposals, `fogon-markdown-memory` retired
+>   - [x] `brasa-mcp`, `brasa-cli`, `fogon-brasa`, taint rules D67 (PRs #70 to #76)
+>   - [x] Migration: 7 legacy entries exported for import, 2 CISO lessons moved to `roles/ciso/ROLE.md` (#74); the 26 proposals stay in the old repo (Andrew's choice)
+>   - [ ] OS sandbox for every role (D68, #77), project settings unwritable (D69, #79), serde_json advisory (#78)
+>   - [ ] Composition: `fogon-mcp` serves Brasa, roles use its tools, `fogon memory` wraps `brasa-cli`, `fogon-markdown-memory` retired (stacked on #79)
+>   - [ ] Rollout (Andrew): `colima stop` and restart the runtime, `fogon permissions install`, load each `mcp.json` into the agent's `mcp_config`, `fogon memory import` of the 7 entries
 > - [ ] Step 3: context packs in every run, budgets per role
 > - [ ] Step 4: spec slices per part
 > - [ ] Step 5: shadow mode, 2 weeks in the background, then human approval off

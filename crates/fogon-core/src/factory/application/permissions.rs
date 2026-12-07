@@ -32,7 +32,7 @@ pub struct InstallOptions {
 pub struct McpSettings {
     /// The `fogon-mcp` executable (an absolute path).
     pub server: PathBuf,
-    /// The memory repo working copy (an absolute path).
+    /// Brasa's database file (an absolute path under `<home>/.fogon/`).
     pub memory: PathBuf,
     /// The one agent of each role, by role id. A role with no agent gets no `mcp.json`.
     pub agents: BTreeMap<String, String>,

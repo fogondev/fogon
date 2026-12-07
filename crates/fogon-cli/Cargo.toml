@@ -16,12 +16,12 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
+brasa-cli = { path = "../brasa/brasa-cli" }
 fogon-core = { path = "../fogon-core" }
 fogon-docker = { path = "../fogon-docker" }
 fogon-evals = { path = "../fogon-evals" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
-fogon-markdown-memory = { path = "../fogon-markdown-memory" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-qa-runner = { path = "../fogon-qa-runner" }
 fogon-sqlite = { path = "../fogon-sqlite" }

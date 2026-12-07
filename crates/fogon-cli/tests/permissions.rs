@@ -302,7 +302,7 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
     // The installed path is canonical: `/bin/ls` is a symlink on some systems.
     let canonical = fs::canonicalize(MCP_SERVER).unwrap();
     assert_eq!(server["command"], canonical.to_str().unwrap());
-    let memory = home.join(".fogon/memory");
+    let db = home.join(".fogon/brasa/memory.db");
     assert_eq!(
         server["args"],
         serde_json::json!([
@@ -311,9 +311,15 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
             "architect",
             "--agent",
             "arch",
-            "--memory",
-            memory
+            "--db",
+            db
         ])
+    );
+    // The database's directory exists and only its user can enter it.
+    let brasa = fs::metadata(home.join(".fogon/brasa")).unwrap();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&brasa.permissions()) & 0o777,
+        0o700
     );
     assert!(!home.join(".fogon/roles/ciso/mcp.json").exists());
 
@@ -350,14 +356,17 @@ fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
             .unwrap()
             .to_owned()
     };
-    let from_flag = home.join(".fogon/flag");
-    let from_env = home.join(".fogon/env");
-    fs::create_dir_all(&from_flag).unwrap();
-    fs::create_dir_all(&from_env).unwrap();
+    let from_flag = home.join(".fogon/flag/memory.db");
+    let from_env = home.join(".fogon/env/memory.db");
+    fs::create_dir_all(home.join(".fogon/flag")).unwrap();
+    fs::create_dir_all(home.join(".fogon/env")).unwrap();
 
     let mut args = install_args(&guard);
     with_factory(&home, &agents, &args);
-    assert_eq!(read(&home), home.join(".fogon/memory").to_str().unwrap());
+    assert_eq!(
+        read(&home),
+        home.join(".fogon/brasa/memory.db").to_str().unwrap()
+    );
 
     let config = home.join("factory.yaml");
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))

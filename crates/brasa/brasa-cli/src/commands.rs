@@ -10,7 +10,7 @@ use brasa_core::domain::{
 };
 use brasa_sqlite::SqliteStore;
 
-use crate::{Cli, Command, Format, TierChoice};
+use crate::{Args, Command, Format, TierChoice};
 
 type Memory = Brasa<SqliteStore, NoEvidence, SystemClock>;
 /// Refused records, by line, with the reason.
@@ -23,7 +23,7 @@ const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 ///
 /// # Errors
 /// A message for the person: what failed and, where it helps, what to do.
-pub(crate) fn run(cli: &Cli, out: &mut dyn Write) -> Result<(), String> {
+pub(crate) fn run(cli: &Args, out: &mut dyn Write) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -31,7 +31,7 @@ pub(crate) fn run(cli: &Cli, out: &mut dyn Write) -> Result<(), String> {
     runtime.block_on(run_async(cli, out))
 }
 
-async fn run_async(cli: &Cli, out: &mut dyn Write) -> Result<(), String> {
+async fn run_async(cli: &Args, out: &mut dyn Write) -> Result<(), String> {
     let db = cli
         .db
         .clone()

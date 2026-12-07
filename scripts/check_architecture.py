@@ -15,6 +15,8 @@ Brasa (crates/brasa/, D62) is a separate family that must stay extractable:
 7. A brasa adapter depends on no workspace crate other than brasa-core.
 8. For Fogón's crates, brasa-* crates are libraries: an adapter such as fogon-brasa may use
    them, but fogon-core may not.
+   brasa-cli's library (the commands people run) is for Fogón's entry points only: `fogon memory`
+   wraps it (ADR-001).
 9. Every crate under crates/ (crates/*/ and crates/brasa/*/) is a workspace member, so a crate
    outside the member globs fails here instead of escaping every check.
 
@@ -56,6 +58,8 @@ def fogon_violations(name, internal, external):
     for dep in internal:
         if dep in ENTRYPOINTS:
             found.append(f"{name}: depends on the entry point {dep}")
+        elif dep in BRASA_ENTRYPOINTS and name not in ENTRYPOINTS:
+            found.append(f"{name}: only an entry point may wrap {dep}")
     if name == CORE:
         for dep in internal:
             found.append(f"{name}: the core cannot depend on {dep}")

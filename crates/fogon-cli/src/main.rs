@@ -110,10 +110,10 @@ enum Command {
     /// `sudo` itself.
     #[command(subcommand)]
     Permissions(PermissionsCommand),
-    /// Review and decide what the agents propose to add to the role memory.
+    /// See and manage what the brigade has learned (Brasa).
     ///
-    /// Every decision is one commit in the local memory repo. Exit code 0 when done, 1 when the
-    /// proposal or entry is unknown or the decision was refused, 2 on a usage error.
+    /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
+    /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
     Memory(memory::MemoryArgs),
     /// Make Multica match `factory.yaml`.
     ///
@@ -228,8 +228,8 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
-        /// The memory repo working copy the memory servers read (default `$FOGON_MEMORY_PATH`,
-        /// then `$HOME/.fogon/memory`). It must resolve to a place under `$HOME/.fogon/`.
+        /// Brasa's database the memory servers use (default `$FOGON_MEMORY_PATH`, then
+        /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
         memory: Option<PathBuf>,
         /// The `fogon-mcp` executable (default: next to this executable).

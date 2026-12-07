@@ -105,6 +105,12 @@ fn layout(
     options: &InstallOptions,
 ) -> Layout {
     let mcp = options.mcp.as_ref();
+    let mut outside: Vec<&str> = policies
+        .iter()
+        .filter(|policy| policy.network)
+        .map(|policy| policy.role.as_str())
+        .collect();
+    outside.sort_unstable();
     let mut dirs = vec![dir.to_path_buf(), dir.join("roles")];
     let mut files = Vec::new();
     for policy in policies {
@@ -114,7 +120,7 @@ fn layout(
         if let Some((mcp, agent)) = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?))) {
             files.push((
                 role_dir.join("mcp.json"),
-                mcp_json(&policy.role, agent, mcp),
+                mcp_json(&policy.role, agent, mcp, &outside),
             ));
         }
         files.push((
