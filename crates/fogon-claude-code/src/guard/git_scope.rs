@@ -89,12 +89,16 @@ impl Scope {
         if word.contains(['$', '`', '*', '?', '[', '{']) || word.starts_with('~') {
             return None;
         }
-        // git ignores the host of a `file://` URL (`file://localhost/p`, `file://zz/p` read `/p`).
+        // git percent-decodes a URL and ignores the host of a `file://` URL, so the guard does not
+        // try to follow either: a `%` anywhere is refused, and so is every `file:` form but
+        // `file:///<absolute path>` (FOGO-86 security review F3, F5).
+        if word.contains(['%', '\\']) {
+            return None;
+        }
         let path = match word.strip_prefix("file:") {
-            Some(url) => {
-                let url = url.strip_prefix("//").unwrap_or(url);
-                &url[url.find('/')?..]
-            }
+            Some(url) => url
+                .strip_prefix("//")
+                .filter(|path| path.starts_with('/'))?,
             None => word,
         };
         Some(realpath(&base.join(path)))

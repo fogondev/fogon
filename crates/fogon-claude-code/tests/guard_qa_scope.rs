@@ -149,6 +149,15 @@ fn ac31_locations_outside_the_working_directory_are_refused() {
         format!("git fetch file://localhost{t} x"),
         format!("git fetch file://zz{t} x"),
         "git fetch file://zz x".to_owned(),
+        // git percent-decodes the path; any `%` and any other `file:` form is refused (review F5).
+        format!(
+            "git fetch file://{}/x%2F..%2F..%2F..%2Fy ref",
+            s.h.workdir.display()
+        ),
+        format!("git fetch file://{}/x%2e%2e/y ref", s.h.workdir.display()),
+        format!("git fetch file:{t} x"),
+        format!("git fetch file:/{t} x"),
+        "git fetch origin%2F..%2F..%2Fx".to_owned(),
         format!("git worktree add {t}/w"),
         "git worktree add ../../w".to_owned(),
         // The scene's own `T` through a relative path: no dependence on where the temp root is.
