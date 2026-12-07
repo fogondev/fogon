@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+/// What a valid request that is not at a real commit says: it got past validation.
+const VALID: &str = "qa: --repo:";
 const GOOD: &str = "version: 1\nname: good\nemulators:\n  multica: { seed: seed.json }\nsteps:\n  - { name: s, run: [fogon, doctor] }\n";
 
 fn root() -> PathBuf {
@@ -38,6 +40,7 @@ impl Run {
             .env_clear()
             .args(["qa", "run"])
             .args(args)
+            .args(["--project", "fogon", "--branch", "fogon/FOGO-1"])
             .output()
             .unwrap_or_else(|e| unreachable!("{e}"))
     }
@@ -76,12 +79,13 @@ fn with_step(extra: &str) -> String {
 }
 
 #[test]
-fn a_valid_scenario_is_refused_until_part_a2() {
+fn a_valid_scenario_in_a_directory_that_is_not_a_git_checkout_is_refused() {
     let run = Run::new();
     run.write("head/s.yaml", GOOD);
     let (code, stderr) = run.run("s.yaml");
     assert_eq!(code, 2);
-    assert!(stderr.contains("needs part A2 of FOGO-74"), "{stderr}");
+    assert!(stderr.contains("--repo:"), "{stderr}");
+    assert!(!run.dir.path().join("head/.fogon/tmp/out").exists());
 }
 
 #[test]
@@ -106,7 +110,7 @@ fn environment_keys_outside_the_allowlist_are_refused() {
     for key in ["FOGON_EMULATOR_URL", "NO_COLOR"] {
         let run = Run::new();
         run.write("head/s.yaml", &format!("version: 1\nname: ok\nenv: {{ {key}: x }}\nsteps:\n  - {{ name: s, run: [fogon] }}\n"));
-        assert!(run.run("s.yaml").1.contains("part A2"), "{key}");
+        assert!(run.run("s.yaml").1.contains(VALID), "{key}");
     }
 }
 
@@ -163,19 +167,22 @@ fn accepted_values_pass() {
             ", \"{tmp}/work/factory.yaml\", \"http://127.0.0.1:1/\", \"git@github.com:o/r.git\"",
         ),
     );
-    assert!(run.run("s.yaml").1.contains("part A2"));
+    assert!(run.run("s.yaml").1.contains(VALID));
 }
 
 #[test]
-fn part_b_keys_are_refused_with_the_part_b_message() {
-    refused(
-        &with_step("").replace("doctor]", "doctor], tty: true"),
-        "scenario \"bad\": tty: needs part B of FOGO-74",
-    );
-    refused(
-        &with_step("").replace("doctor]", "doctor], interrupt_after_ms: 5"),
-        "needs part B of FOGO-74",
-    );
+fn terminal_input_interrupt_and_fixture_keys_pass_validation() {
+    for extra in [
+        "doctor], tty: true",
+        "doctor], interrupt_after_ms: 5",
+        "doctor], input: [{ wait_for: Token, line: x }, \"y\"]",
+    ] {
+        let run = Run::new();
+        run.write("head/s.yaml", &with_step("").replace("doctor]", extra));
+        let (code, stderr) = run.run("s.yaml");
+        assert_eq!(code, 2, "{extra}");
+        assert!(stderr.contains(VALID), "{extra}: {stderr}");
+    }
 }
 
 #[test]
@@ -266,7 +273,7 @@ fn checkouts_and_scenario_files_are_confined() {
 #[test]
 fn every_committed_scenario_is_valid() {
     // The directory test (AC 24): validated without running it. A scenario that is valid is
-    // refused only with the part A2 message.
+    // refused only by the git preconditions (these runs use a made-up commit).
     let root = root()
         .canonicalize()
         .unwrap_or_else(|e| unreachable!("{e}"));
@@ -294,6 +301,7 @@ fn every_committed_scenario_is_valid() {
     let out_dir = format!("{name}/.fogon/tmp/qa-test");
     let mut args: Vec<&str> = files.iter().map(String::as_str).collect();
     args.extend(["--repo", &name, "--commit", SHA, "--out", &out_dir]);
+    args.extend(["--project", "fogon", "--branch", "fogon/FOGO-1"]);
     let out = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .current_dir(parent)
         .env_clear()
@@ -303,5 +311,5 @@ fn every_committed_scenario_is_valid() {
         .unwrap_or_else(|e| unreachable!("{e}"));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2));
-    assert!(stderr.contains("needs part A2 of FOGO-74"), "{stderr}");
+    assert!(stderr.contains(VALID), "{stderr}");
 }

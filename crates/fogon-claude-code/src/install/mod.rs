@@ -17,7 +17,8 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::StackCommands;
 
 use self::render::{
-    MANIFEST_FORMAT, Manifest, McpRecord, hook_command, mcp_json, policy_json, settings_json,
+    MANIFEST_FORMAT, Manifest, McpRecord, hook_command, mcp_json, pack_command, policy_json,
+    settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -102,24 +103,32 @@ fn layout(
     policies: &[RolePolicy],
     guard: &str,
     (dir, dir_text): (&Path, &str),
-    attribution: bool,
-    mcp: Option<&McpSettings>,
+    options: &InstallOptions,
 ) -> Layout {
+    let mcp = options.mcp.as_ref();
+    let mut outside: Vec<&str> = policies
+        .iter()
+        .filter(|policy| policy.network)
+        .map(|policy| policy.role.as_str())
+        .collect();
+    outside.sort_unstable();
     let mut dirs = vec![dir.to_path_buf(), dir.join("roles")];
     let mut files = Vec::new();
     for policy in policies {
         let role_dir = dir.join("roles").join(&policy.role);
         let claude = role_dir.join("claude");
         files.push((role_dir.join("policy.json"), policy_json(policy)));
-        if let Some((mcp, agent)) = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?))) {
+        let memory = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?)));
+        if let Some((mcp, agent)) = memory {
             files.push((
                 role_dir.join("mcp.json"),
-                mcp_json(&policy.role, agent, mcp),
+                mcp_json(&policy.role, agent, mcp, &outside),
             ));
         }
+        let pack = memory.map(|(mcp, agent)| pack_command(&policy.role, agent, mcp, &outside));
         files.push((
             claude.join("settings.json"),
-            settings_json(policy, guard, dir_text, attribution),
+            settings_json(policy, guard, dir_text, options, pack),
         ));
         dirs.push(role_dir);
         dirs.push(claude);
@@ -278,6 +287,17 @@ fn read_manifest(dir: &Path) -> Result<Manifest, PermissionsError> {
         .map_err(|_| manifest_error(&format!("unreadable {}", path.display())))
 }
 
+/// A repository URL the hook's command line can carry quoted: `https://`, then only characters
+/// that are never special to a shell or to git's option parser.
+fn plain_repo_url(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':'))
+    })
+}
+
 impl PermissionsInstaller for FsPermissionsInstaller {
     fn install(
         &self,
@@ -291,17 +311,18 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 "guard path is not canonical: {guard_text}"
             )));
         }
+        for url in &options.repos {
+            if !plain_repo_url(url) {
+                return Err(refused(format!(
+                    "repository is not a plain https:// URL: {url}"
+                )));
+            }
+        }
         if let Some(mcp) = &options.mcp {
             plain_path(&mcp.server, "--mcp-server")?;
             plain_path(&mcp.memory, "--memory")?;
         }
-        let layout = layout(
-            policies,
-            guard_text,
-            (&options.dir, dir_text),
-            options.attribution,
-            options.mcp.as_ref(),
-        );
+        let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
         preflight(&layout, &options.dir)?;
 
         // The installing user owns `--dir` once it exists: that is how its uid is known.
@@ -349,6 +370,8 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 memory: mcp.memory.display().to_string(),
                 agents: mcp.agents.clone(),
             }),
+            orchestrator_host: options.orchestrator_host.clone(),
+            repos: options.repos.clone(),
         };
         let manifest_path = options.dir.join(MANIFEST);
         write_atomic(&manifest_path, &manifest.to_json())?;
@@ -375,6 +398,8 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 memory: PathBuf::from(mcp.memory),
                 agents: mcp.agents,
             }),
+            orchestrator_host: manifest.orchestrator_host,
+            repos: manifest.repos,
         })
     }
 
@@ -404,13 +429,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         if manifest.dir != dir_text {
             problems.push(format!("manifest: recorded dir is {}", manifest.dir));
         }
-        let layout = layout(
-            policies,
-            guard_text,
-            (&options.dir, dir_text),
-            options.attribution,
-            options.mcp.as_ref(),
-        );
+        let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
         for path in &layout.dirs {
             check_mode(path, true, &mut problems);
         }

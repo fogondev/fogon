@@ -33,6 +33,22 @@
 
 ## Phase 2: Fogón MVP
 
+> **Brasa first (D62–D65, `docs/adr/ADR-001-context-layer.md`), pause lifted on 2026-12-07:** steps 0–3 work and the brigade gets its context pack every turn, so Fogón work resumes: #65 (FOGO-89) and #66 (FOGO-85) first, then the `fogond` server (FOGO-88) and the desktop app. Brasa steps 4–6 continue alongside.
+>
+> - [x] Step 0: run-start channel verified: `CLAUDE.md` in the role's `CLAUDE_CONFIG_DIR` reaches the model whole; MCP `initialize` instructions are cut between 4 and 6 KB; the task pack goes through a tool (FOGO-114)
+> - [x] Step 1: `brasa-core` and `brasa-sqlite` (FOGO-115, PRs #68 and #69, CISO approved in round 3)
+> - [x] Step 2: `brasa-mcp`, `brasa-cli`, `fogon-brasa` (evidence from gates, CI, QA, merges), migration of the 14 entries and 26 proposals, `fogon-markdown-memory` retired
+>   - [x] `brasa-mcp`, `brasa-cli`, `fogon-brasa`, taint rules D67 (PRs #70 to #76)
+>   - [x] Migration: 7 legacy entries exported for import, 2 CISO lessons moved to `roles/ciso/ROLE.md` (#74); the 26 proposals stay in the old repo (Andrew's choice)
+>   - [x] OS sandbox for every role (D68, #77), project settings unwritable (D69, #79), serde_json advisory (#78)
+>   - [x] Composition: `fogon-mcp` serves Brasa, roles use its tools, `fogon memory` wraps `brasa-cli`, `fogon-markdown-memory` retired (stacked on #79)
+>   - [x] Rollout (Andrew, 2026-12-07): `colima stop` and restart the runtime, `fogon permissions install`, load each `mcp.json` into the agent's `mcp_config`, `fogon memory import` of the 7 entries
+> - [x] D70: Fogón clones each project's home repo before every turn (`fogon prepare-run` hook, CISO N1/P1); rollout: install `fogon`, `fogon sync`, `fogon permissions install`; prune the old repo-checkout worktrees (CISO P2) and move aside the old checkout in the run directories of active issues, which the hook skips (CISO Q2) (rollout done 2026-12-07)
+> - [x] Step 3: context packs in every run, budgets per role: the first live run after the rollout (FOGO-123) called no memory tool, so the turn hook now pushes the pack (`fogon-mcp pack`, outside the sandbox, like D70's clone), 4 k (Chief of Staff, DevOps) to 12 k (Architect); rollout: build and install `fogon-mcp`, `fogon permissions install`, reload each `mcp.json` into the agent; then check a live run (verified live 2026-12-07)
+> - [ ] Step 4: spec slices per part
+> - [ ] Step 5: shadow mode, 2 weeks in the background, then human approval off
+> - [ ] Step 6: docs (`crates/brasa/README.md`, `docs/brasa/`) and a standalone usage example
+
 - [x] Revisit D38: `fogondev/fogon` public with rulesets, bot account `fogondev-agent` (D40)
 - [x] Rust workspace skeleton: `fogon-core` by contexts, adapter and entry point crates (D41, D42), license (D43), quality gates and CI (D44)
 - [x] Make the CI jobs required status checks: ruleset `required-checks` on `master` and `develop` (lint, test, coverage, deny, architecture, gitleaks, semgrep, trivy)
@@ -44,14 +60,14 @@
 - [x] State in SQLite with migrations (`fogon-sqlite`) (FOGO-19 PR #6, hardening FOGO-21 PR #7)
 - [x] `fogon sync` (FOGO-22: FOGO-23 PR #8, FOGO-24 PR #9, FOGO-25 PR #10); the hand-made brigade of project fogon taken over on 2026-12-06
 - [x] Multica emulator: a standalone stateful emulator agents run end to end, plus a "Demo" section with real CLI output in every PR (D48): FOGO-31 (PRs #20, #22, #24); serves contract 1.2.1 since FOGO-45 (PR #26). Open: the roles' policies cannot run `examples/demo.sh`, so the human runs it (a `make demo` target is a policy decision)
-- [~] QA role (D53, FOGO-74): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`. Part A1 (`fogon qa run` validation) merged (PR #52); A2 execution next (FOGO-80)
+- [x] QA role (D53, FOGO-74): `ROLE.md`, permissions, a `qa` gate after integration in the workflow, tests on the real target environment (macOS, agent user) and against the emulators; deployed with `fogon sync`. Part A1 (`fogon qa run` validation) merged (PR #52); A2 execution merged (PR #55, interrupted runs swept at start); B merged (PR #57: real terminal, Ctrl-C, git fixtures, `--base` diff, first scenarios), C turned the role on (FOGO-77, PR #58, with the guard rules of FOGO-86, PR #59); live since 2026-12-07: the `qa` agent exists and the workflow is integration → qa → security_review
 - [x] Brigade metrics into the Fogón state: `fogon stats` with time per gate, rejections, PR size, tokens and cost per run by provider and model (FOGO-41, PRs #25 and #26); a run against the real Multica is pending
 - [x] Host runtime (`fogon-host-runtime`), with a scripted provider emulator (D48) and `fogon doctor --host`: FOGO-54 (PRs #31, #32, #33)
-- [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs in a container, D55, ADR 0014): E2 container image and `fogon eval setup` merged (PR #50), E3 `fogon eval run` next (FOGO-73); part F (prose graded by Sonnet 5.5) after E
+- [~] Brigade evals (D48, ADR 0011): parts A-D merged (`fogon eval check`, `grade`, `compare`, `replay`; PRs #34, #35, #36, #38); part E (real runs in a container, D55, ADR 0014): E2 container image and `fogon eval setup` merged (PR #50); E3 core merged; E3b-1 hardening merged (PR #54), E3b-2 provider and workspace in progress (FOGO-83), then E3b-3 `fogon eval run` (FOGO-84); part F (prose graded by Sonnet 5.5) after E
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
 - [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo): FOGO-58, PRs #39, #44, #45, #47, #48, #49. Live since 2026-12-06: delivered through Multica's `mcp_config` (ADR 0010 amended), guard allow-list for `multica` (FOGO-79, PR #51); first 9 proposals approved. Next: FOGO-78 (memory in the prompt, expiry, size cap)
 - [x] `fogon init` and `fogon login`: keychain `login`/`logout` (PR #27), `init` with machine choice (PR #40), agent CLI detection and projects (PR #46). All checked in a real pty
-- [ ] `fogond` local API (HTTP/WebSocket, D47): what the desktop app needs (factory state, issues and runs, gates, stats, memory proposals); today `fogon-daemon` is a stub
+- [~] `fogond` local API (D47, D57-D59): design merged (PR #61: spec, ADR 0015, OpenAPI contract with 35 paths, CoS chat with cards, SSE with replay); 21 sub-issues FOGO-88..FOGO-107, starting with FOGO-88 (the server): what the desktop app needs (factory state, issues and runs, gates, stats, memory proposals); today `fogon-daemon` is a stub
 - [ ] Basic Tauri 2 + React desktop app on top of `fogond`
 - [ ] Distribution without Apple notarization (D56): GitHub releases for macOS (arm64, x64) and Linux, Homebrew tap `fogondev/tap` for the CLI, ad hoc signed `.dmg` for the app with the "Open Anyway" step documented, Tauri updater key
 - [ ] Onboarding documentation, written last against the real install and app, and checked by someone following it from scratch

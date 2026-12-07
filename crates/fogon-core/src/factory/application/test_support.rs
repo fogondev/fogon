@@ -39,6 +39,7 @@ impl BrigadePack for FakePack {
 
     fn workflow_template(&self) -> Result<WorkflowTemplate, PackError> {
         let step = |key: &str, handler: Option<Role>, next: Option<&str>| TemplateStep {
+            status_name: None,
             status_key: key.to_owned(),
             handler,
             instructions: handler

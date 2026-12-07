@@ -234,16 +234,19 @@ pub enum Role {
     DevOps,
     /// CISO.
     Ciso,
+    /// QA (D53).
+    Qa,
 }
 
 impl Role {
     /// Every role of the brigade, in the order the pack lists them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ChiefOfStaff,
         Self::Architect,
         Self::Developer,
         Self::DevOps,
         Self::Ciso,
+        Self::Qa,
     ];
 
     /// Parses the id used in `factory.yaml`.
@@ -255,6 +258,7 @@ impl Role {
             "developer" => Some(Self::Developer),
             "devops" => Some(Self::DevOps),
             "ciso" => Some(Self::Ciso),
+            "qa" => Some(Self::Qa),
             _ => None,
         }
     }
@@ -268,6 +272,7 @@ impl Role {
             Self::Developer => "developer",
             Self::DevOps => "devops",
             Self::Ciso => "ciso",
+            Self::Qa => "qa",
         }
     }
 }
@@ -466,9 +471,17 @@ mod tests {
         for id in ["claude-code", "codex", "gemini"] {
             assert_eq!(Provider::parse(id).map(Provider::id), Some(id));
         }
-        for id in ["chief-of-staff", "architect", "developer", "devops", "ciso"] {
+        for id in [
+            "chief-of-staff",
+            "architect",
+            "developer",
+            "devops",
+            "ciso",
+            "qa",
+        ] {
             assert_eq!(Role::parse(id).map(Role::id), Some(id));
         }
+        assert_eq!(Role::ALL.last(), Some(&Role::Qa));
         assert_eq!(Provider::parse("x"), None);
         assert_eq!(Role::parse("x"), None);
         assert_eq!(Level::parse("high"), Some(Level::High));

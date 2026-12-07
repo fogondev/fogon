@@ -2,6 +2,9 @@
 
 use fogon_core::factory::domain::GRANTABLE_MULTICA;
 
+use std::path::Path;
+
+use super::paths::{Context, check_write};
 use super::policy::Policy;
 use super::{Blocked, Check};
 
@@ -14,9 +17,64 @@ fn is_flag(word: &str, flag: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
 }
 
+/// The destination option of `multica attachment download` (FOGO-74, revision 6, F4). Without it
+/// the CLI writes where the guard cannot see, so the command is refused.
+const DESTINATION: &str = "--output-dir";
+
+/// `attachment download` writes a file, so its destination must lie inside the role's write globs
+/// with no symlink on the way (FOGO-74, revision 6, F4).
+fn check_download(args: &[String], policy: &Policy, ctx: &Context, moved: bool) -> Check {
+    let mut destinations = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == DESTINATION || word == "-o" {
+            destinations.push(words.next().map(String::as_str));
+        } else if let Some(value) = word.strip_prefix(&format!("{DESTINATION}=")) {
+            destinations.push(Some(value));
+        } else if let Some(value) = word.strip_prefix("-o").filter(|_| !word.starts_with("--")) {
+            // `-o=dir` and `-odir`: the shorthand of the option; the CLI keeps the last value.
+            destinations.push(Some(value.strip_prefix('=').unwrap_or(value)));
+        }
+    }
+    if destinations.is_empty() {
+        return Err(Blocked::new(format!(
+            "multica attachment download needs {DESTINATION}"
+        )));
+    }
+    // A short cluster with `o` could hide the shorthand of the destination (security review N4).
+    if args.iter().any(|w| {
+        w.starts_with('-') && !w.starts_with("--") && !w.starts_with("-o") && w.contains('o')
+    }) {
+        return Err(Blocked::new("multica attachment download option cluster"));
+    }
+    for destination in destinations {
+        let dir = destination.filter(|dir| {
+            !dir.is_empty() && !dir.starts_with('~') && !dir.contains(['$', '`', '*', '?', '['])
+        });
+        let dir = dir.ok_or_else(|| Blocked::new("multica attachment download destination"))?;
+        // After a `cd` the relative destination points somewhere the guard did not resolve.
+        if moved && !dir.starts_with('/') {
+            return Err(Blocked::new(
+                "multica attachment download: relative destination after a directory change",
+            ));
+        }
+        check_write(&format!("{}/x", dir.trim_end_matches('/')), policy, ctx)?;
+        let mut walked = ctx.cwd.clone();
+        for part in Path::new(dir).components() {
+            walked.push(part);
+            if std::fs::symlink_metadata(&walked).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(Blocked::new(
+                    "multica attachment download destination has a symlink",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Blocks a `multica` call whose subcommand the role may not run. `args` are the words after
 /// `multica`, after quote removal.
-pub(super) fn check_multica(args: &[String], policy: &Policy) -> Check {
+pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context, moved: bool) -> Check {
     if args
         .iter()
         .any(|word| OVERRIDES.iter().any(|flag| is_flag(word, flag)))
@@ -31,6 +89,15 @@ pub(super) fn check_multica(args: &[String], policy: &Policy) -> Check {
     {
         return Err(Blocked::new(
             "multica: files outside the working directory are not allowed",
+        ));
+    }
+    // The guard cannot confirm that a file read by the CLI lies inside the role's read globs (FOGO-111).
+    if args.first().map(String::as_str) == Some("chat")
+        && args.get(1).map(String::as_str) == Some("wakeup")
+        && args.iter().any(|word| is_flag(word, "--instruction-file"))
+    {
+        return Err(Blocked::new(
+            "multica: --instruction-file is not allowed; pass --instruction",
         ));
     }
     // The path is the leading words up to the first flag; at most three are read.
@@ -57,6 +124,9 @@ pub(super) fn check_multica(args: &[String], policy: &Policy) -> Check {
         return Err(Blocked::new(format!(
             "multica subcommand not allowed for this role: issue pull-requests {write}"
         )));
+    }
+    if allowed && path.starts_with(&["attachment", "download"]) {
+        return check_download(args, policy, ctx, moved);
     }
     if allowed {
         return Ok(());

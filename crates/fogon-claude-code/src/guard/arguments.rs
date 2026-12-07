@@ -28,7 +28,7 @@ pub(super) fn check_arguments(name: &str, args: &[String]) -> Check {
 /// Whether `arg` is the long `option` (`--name`), `--name=value`, a longer option that starts with
 /// it, or an abbreviation of it: git and GNU or BSD `sort` accept any unambiguous prefix, so
 /// `--upload-pa=cmd` and `--compress-prog=cmd` run `cmd` too (security review B1).
-fn names_option(arg: &str, option: &str) -> bool {
+pub(super) fn names_option(arg: &str, option: &str) -> bool {
     let Some(name) = arg.strip_prefix("--") else {
         return false;
     };

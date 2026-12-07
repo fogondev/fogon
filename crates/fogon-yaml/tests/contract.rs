@@ -76,13 +76,20 @@ fn the_documented_example_loads_into_the_expected_factory() {
     let roles: Vec<&str> = factory.agents().iter().map(|a| a.role.id()).collect();
     assert_eq!(
         roles,
-        ["chief-of-staff", "architect", "developer", "devops", "ciso"]
+        [
+            "chief-of-staff",
+            "architect",
+            "developer",
+            "devops",
+            "ciso",
+            "qa"
+        ]
     );
     let project = &factory.projects()[0];
     assert_eq!(project.name.as_str(), "my-project");
     assert_eq!(project.repos.len(), 1);
     assert!(project.repos[0].home);
-    assert_eq!(project.team.len(), 5);
+    assert_eq!(project.team.len(), 6);
     assert_eq!(factory.human().language.as_str(), "en");
     assert!(!format!("{factory:?}").contains(TOKEN));
 }

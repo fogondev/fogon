@@ -1,10 +1,11 @@
 //! Fogón memory MCP server for the agents.
 //!
-//! Driving adapter of the memory context (D9), built on `rmcp`. `fogon-mcp serve` speaks MCP
-//! over stdio for one role and one agent; it never opens a network listener.
+//! Composes Brasa (ADR-001) for Fogón: Brasa's tools over stdio for one role and one agent, its
+//! SQLite database, and the run's Multica issue as the source of taint and evidence (D66). It
+//! never opens a network listener.
 
+mod pack;
 mod serve;
-mod server;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -24,27 +25,51 @@ struct Cli {
 enum Command {
     /// Serve the memory tools over stdio (MCP), for one role and one agent.
     Serve(ServeArgs),
+    /// Print the context pack of the current run, for the hook Claude Code runs before every
+    /// turn (D64). Never fails the turn: a problem is one stderr line and exit 0.
+    Pack(ServeArgs),
 }
 
 /// Identity and locations of one server; they come from the command line, never from tool input.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ServeArgs {
-    /// Role whose memory this server reads (for example `architect`).
+    /// Role whose memory this server serves (for example `architect`): Brasa's profile.
     #[arg(long)]
     pub(crate) role: String,
     /// Name of the agent that started this server.
     #[arg(long)]
     pub(crate) agent: String,
-    /// The memory repo working copy.
+    /// Brasa's database; created (mode 0600) when missing. Its directory must exist.
     #[arg(long)]
-    pub(crate) memory: PathBuf,
-    /// The agent's task checkout; its `.fogon/` is the project memory. Defaults to the current directory.
-    #[arg(long)]
-    pub(crate) project_dir: Option<PathBuf>,
+    pub(crate) db: PathBuf,
+    /// The memory world the brigade shares.
+    #[arg(long, default_value = "default")]
+    pub(crate) space: String,
+    /// A role whose agents can read text from outside the workspace (D67); repeat for each.
+    /// `fogon permissions install` derives them from the installed role packs.
+    #[arg(long = "outside-role")]
+    pub(crate) outside_roles: Vec<String>,
+    /// Tokens a context pack may use; `fogon permissions install` sets it per role.
+    #[arg(long, default_value_t = 6_000, value_parser = clap::value_parser!(u32).range(100..=100_000))]
+    pub(crate) budget: u32,
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // Exit 2 from a `UserPromptSubmit` hook blocks the role's turn: the pack never does.
+        Err(error) if std::env::args().nth(1).as_deref() == Some("pack") => {
+            let first = error.to_string();
+            let line = first.lines().next().unwrap_or("bad flags");
+            let _ = writeln!(
+                std::io::stderr(),
+                "fogon-mcp pack: {line}; no context pack this turn"
+            );
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => error.exit(),
+    };
+    match cli.command {
         Command::Serve(args) => match serve::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(failure) => {
@@ -53,5 +78,6 @@ fn main() -> ExitCode {
                 ExitCode::from(failure.exit_code())
             }
         },
+        Command::Pack(args) => pack::run(&args, &mut std::io::stdin().lock()),
     }
 }

@@ -13,7 +13,8 @@ use serde_json::Value;
 
 const TOKEN: &str = "mul_placeholder_token";
 const SENTINEL: &str = "sentinel_real_token_do_not_leak";
-const ROLES: [(&str, &str); 5] = [
+const ROLES: [(&str, &str); 6] = [
+    ("qa", "0f"),
     ("chief-of-staff", "0a"),
     ("architect", "0b"),
     ("developer", "0c"),
@@ -294,20 +295,20 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
         .lines()
         .filter(|l| l.starts_with("$ fogon "))
         .collect();
-    assert_eq!(commands.len(), 12, "{}", run.stdout);
+    assert_eq!(commands.len(), 13, "{}", run.stdout);
     assert_eq!(commands[0], "$ fogon doctor");
-    assert_eq!(commands[7], "$ fogon sync");
+    assert_eq!(commands[8], "$ fogon sync");
     assert!(
-        commands[8].starts_with("$ fogon sync --apply "),
+        commands[9].starts_with("$ fogon sync --apply "),
         "{commands:?}"
     );
-    assert_eq!(commands[9], "$ fogon sync");
+    assert_eq!(commands[10], "$ fogon sync");
     assert_eq!(
-        commands[10],
+        commands[11],
         "$ fogon stats --since 2026-01-01 --until 2026-02-01"
     );
     assert_eq!(
-        commands[11],
+        commands[12],
         "$ fogon stats --since 2026-01-01 --until 2026-02-01 --json"
     );
     // With nothing to do `fogon sync` prints no fingerprint, so "No changes" is its last line,

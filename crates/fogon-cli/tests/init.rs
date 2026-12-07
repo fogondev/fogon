@@ -161,7 +161,7 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     let steps = [
         "2. Orchestrator and token",
         "Token stored in the test keychain.",
-        "3. factory.yaml",
+        "3. factory.yaml: the default brigade of six roles",
         "5. Usage data",
         "6. Plan",
         "  create   ",
@@ -178,7 +178,12 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("token:"), "{text}");
     assert!(text.contains("telemetry: false"), "{text}");
-    assert_eq!(text.matches("  - name: ").count(), 6, "{text}"); // 1 runtime + 5 agents
+    assert_eq!(text.matches("  - name: ").count(), 7, "{text}"); // 1 runtime + 6 agents
+    // AC21: the sixth agent is the QA, and it is in every project's team (D53).
+    assert!(
+        text.contains("  - name: \"qa\"\n    role: \"qa\"\n"),
+        "{text}"
+    );
     assert_eq!(setup.stored(), [TOKEN]);
     // Written by init, loaded by every other command.
     let again = setup.run(&["doctor"], "", &[]);
@@ -461,7 +466,7 @@ fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
     let positions: Vec<usize> = steps.iter().map(|s| position(&run.stdout, s)).collect();
     assert!(positions.is_sorted(), "{}", run.stdout);
     assert!(
-        run.stdout.contains("5 agents; 1 project)"),
+        run.stdout.contains("6 agents; 1 project)"),
         "{}",
         run.stdout
     );

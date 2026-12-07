@@ -15,8 +15,8 @@ pub use model::{
     Repo, Role, Runtime, RuntimeKind, TokenSource,
 };
 pub use permissions::{
-    GRANTABLE_MULTICA, MulticaCommands, MulticaCommandsError, RolePermissions, StackCommands,
-    StackCommandsError,
+    GRANTABLE_MULTICA, GhCommands, GitScope, MulticaCommands, MulticaCommandsError,
+    RolePermissions, StackCommands, StackCommandsError,
 };
 pub use price::{Billing, Price, PriceError, parse_micro_usd};
 pub use state::{

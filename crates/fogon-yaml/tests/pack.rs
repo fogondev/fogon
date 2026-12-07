@@ -9,13 +9,7 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::{FactoryDraft, Role};
 use fogon_yaml::EmbeddedBrigadePack;
 
-const ROLES: [Role; 5] = [
-    Role::ChiefOfStaff,
-    Role::Architect,
-    Role::Developer,
-    Role::DevOps,
-    Role::Ciso,
-];
+const ROLES: [Role; 6] = Role::ALL;
 
 #[test]
 fn every_role_has_a_document_with_its_id_and_a_description() {
@@ -37,6 +31,62 @@ fn every_role_has_a_document_with_its_id_and_a_description() {
             .description,
         "Turns a feature issue into a spec, an ADR when a decision is needed, and an API contract before any code is written"
     );
+}
+
+/// AC15: the QA role writes only its reports, runs only `fogon qa run` among the `fogon` commands,
+/// has no stack commands and no network.
+#[test]
+fn the_qa_role_has_the_permissions_of_the_spec() {
+    let doc = EmbeddedBrigadePack.role(Role::Qa).unwrap();
+    let permissions = doc.permissions;
+    assert_eq!(permissions.write, [".fogon/reviews/**", ".fogon/tmp/**"]);
+    assert_eq!(
+        permissions.commands,
+        ["multica", "git", "gh", "fogon qa run"]
+    );
+    assert!(!permissions.stack_commands);
+    assert!(!permissions.network);
+    assert_eq!(permissions.deny_write, Vec::<String>::new());
+    assert_eq!(
+        doc.description,
+        "Tests delivered work the way a human QA would, in the real environment, and rejects what does not meet the spec"
+    );
+}
+
+/// Only the QA policy carries the `fogon qa run` entry.
+#[test]
+fn only_the_qa_role_may_run_the_qa_runner() {
+    for role in Role::ALL {
+        let commands = EmbeddedBrigadePack.role(role).unwrap().permissions.commands;
+        assert_eq!(
+            commands.iter().any(|c| c.starts_with("fogon")),
+            role == Role::Qa,
+            "{}",
+            role.id()
+        );
+    }
+}
+
+/// AC20: the front matter transitions of the roles that hand off to and from QA.
+#[test]
+fn the_handoff_transitions_go_through_qa() {
+    let front = |role: Role| {
+        let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
+        let end = text.find("\n---\n").unwrap();
+        text[..end].to_owned()
+    };
+    assert!(front(Role::Qa).contains("approve: { qa: security_review }"));
+    assert!(front(Role::Qa).contains("reject:  { qa: in_dev }"));
+    assert!(front(Role::Qa).contains("receives: [qa]"));
+    assert!(front(Role::DevOps).contains("approve: { integration: qa }"));
+    assert!(front(Role::Ciso).contains("security_review: ready_for_human"));
+    let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
+    assert!(ciso.contains("`.fogon/reviews/<issue-key>-qa.md`"));
+    let chief = EmbeddedBrigadePack
+        .role(Role::ChiefOfStaff)
+        .unwrap()
+        .instructions;
+    assert!(chief.contains("`NOT RUN`") && chief.contains("fogon_rejects_qa"));
 }
 
 #[test]
@@ -72,6 +122,7 @@ fn the_template_is_well_formed() {
             "design_review",
             "in_dev",
             "integration",
+            "qa",
             "security_review",
             "ready_for_human",
             "blocked",
@@ -79,6 +130,30 @@ fn the_template_is_well_formed() {
             "cancelled"
         ]
     );
+    // AC16: integration -> qa -> security_review, QA back to in_dev, shown as `QA`.
+    let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
+    assert_eq!(step("integration").next_status_key.as_deref(), Some("qa"));
+    assert_eq!(step("qa").handler, Some(Role::Qa));
+    assert_eq!(step("qa").status_name.as_deref(), Some("QA"));
+    assert_eq!(
+        step("qa").next_status_key.as_deref(),
+        Some("security_review")
+    );
+    assert_eq!(step("qa").back_status_key.as_deref(), Some("in_dev"));
+    assert!(
+        step("security_review")
+            .instructions
+            .contains("`.fogon/reviews/<issue-key>-qa.md`")
+    );
+    // Every next/back key is a step of the template.
+    for step in &template.steps {
+        for target in [&step.next_status_key, &step.back_status_key]
+            .into_iter()
+            .flatten()
+        {
+            assert!(keys.contains(&target.as_str()), "{target}");
+        }
+    }
     let mut unique = keys.clone();
     unique.sort_unstable();
     unique.dedup();
@@ -92,14 +167,12 @@ fn the_template_is_well_formed() {
             step.status_key
         );
     }
-    // Only the four documented placeholders.
+    // Only documented placeholders. `{memory_repo}` is still replaced but no longer used: memory
+    // is Brasa's tools now (D62), not a repository to check out.
     let mut used = placeholders(&template.preamble);
     used.sort();
     used.dedup();
-    assert_eq!(
-        used,
-        ["human_language", "memory_repo", "project", "project_repo"]
-    );
+    assert_eq!(used, ["human_language", "project", "project_repo"]);
     for step in &template.steps {
         assert!(
             placeholders(&step.instructions).is_empty(),
@@ -153,18 +226,32 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
             kind: None,
             machine: Some("m1".into()),
         }],
-        agents: ["chief-of-staff", "architect", "developer", "devops", "ciso"]
-            .map(agent)
-            .to_vec(),
+        agents: [
+            "chief-of-staff",
+            "architect",
+            "developer",
+            "devops",
+            "ciso",
+            "qa",
+        ]
+        .map(agent)
+        .to_vec(),
         projects: vec![ProjectDraft {
             name: "fogon".into(),
             repos: vec![RepoDraft {
                 url: "https://github.com/fogondev/fogon".into(),
                 home: Some(true),
             }],
-            team: ["chief-of-staff", "architect", "developer", "devops", "ciso"]
-                .map(String::from)
-                .to_vec(),
+            team: [
+                "chief-of-staff",
+                "architect",
+                "developer",
+                "devops",
+                "ciso",
+                "qa",
+            ]
+            .map(String::from)
+            .to_vec(),
         }],
         human: Some(HumanDraft {
             language: Some("es".into()),
@@ -188,7 +275,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         workflow.description,
         "Gates of the Fogón brigade (D31) for project fogon. Managed by fogon sync: edit factory.yaml, not this workflow."
     );
-    let preamble = "Project: fogon. Check out the project repository with `multica repo checkout https://github.com/fogondev/fogon` (add `--ref fogon/<issue-key>` once that branch exists) and your role memory with `multica repo checkout https://github.com/fogondev/brigade-memory` (read only: `roles/<your role>/MEMORY.md`). Read `.fogon/scope.md` of the project repository before anything else: it has the project's stack, rules and definition of done. Write comment files under `.fogon/tmp/` in the run directory. The human reads and writes Spanish: every message addressed to the human has its body in Spanish (D45); everything else stays in English. Follow your role instructions; this step tells you what to do now.";
+    let preamble = "Project: fogon. Fogón clones the project repository https://github.com/fogondev/fogon into the run directory before your turn (D70): work in that clone, never with `multica repo checkout`. Your sandbox keeps its `.git/config` and `.git/hooks` read-only, so never set tracking, remotes or config: to work on an existing branch, `git switch --no-track -c fogon/<issue-key> origin/fogon/<issue-key>`; push with `git push origin <branch>`, never `-u`. Read `.fogon/scope.md` of the project repository before anything else: it has the project's stack, rules and definition of done. Write comment files under `.fogon/tmp/` in the run directory. The human reads and writes Spanish: every message addressed to the human has its body in Spanish (D45); everything else stays in English. Follow your role instructions; this step tells you what to do now.";
 
     let backlog = &workflow.steps[0];
     assert_eq!(

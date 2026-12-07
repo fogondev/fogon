@@ -41,14 +41,32 @@ fn fogon_is_not_an_allowed_command() {
 
 #[test]
 fn the_shipped_pack_passes() {
-    for role in [
-        Role::ChiefOfStaff,
-        Role::Architect,
-        Role::Developer,
-        Role::DevOps,
-        Role::Ciso,
-    ] {
+    for role in Role::ALL {
         EmbeddedBrigadePack.role(role).unwrap();
+    }
+}
+
+/// AC 34: `git_scope` is only `workdir`, and `gh` entries are two words.
+#[test]
+fn git_scope_and_gh_are_validated() {
+    let ok = GOOD.replace(
+        "commands: [git]",
+        "commands: [git]\n  git_scope: workdir\n  gh: [pr view, run list]",
+    );
+    let doc = role_doc(Role::Developer, &ok).unwrap();
+    assert_eq!(doc.permissions.git_scope, Some(GitScope::Workdir));
+    assert_eq!(doc.permissions.gh.unwrap().names(), ["pr view", "run list"]);
+    assert_eq!(
+        role_doc(Role::Developer, GOOD).unwrap().permissions.gh,
+        None
+    );
+    for (line, expected) in [
+        ("git_scope: any", "git_scope: any is not workdir"),
+        ("gh: [pr]", "gh: pr is not two words"),
+        ("gh: [\"pr view x\"]", "gh: pr view x is not two words"),
+    ] {
+        let bad = GOOD.replace("commands: [git]", &format!("commands: [git]\n  {line}"));
+        assert!(error_of(&bad).contains(expected), "{line}");
     }
 }
 

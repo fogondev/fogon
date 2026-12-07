@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::arguments::check_arguments;
+use super::git_scope::Scope;
 use super::multica::check_multica;
 use super::paths::{Context, check_write};
 use super::policy::Policy;
@@ -115,7 +116,7 @@ fn pattern(text: &str) -> Result<Matcher, regex::Error> {
 }
 
 fn build() -> Result<Rules, regex::Error> {
-    let tokens = r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN";
+    let tokens = r"CLAUDE_CODE_OAUTH_TOKEN|MULTICA_TOKEN|_API_TOKEN|GH_TOKEN|GITHUB_TOKEN|BRASA_DB";
     let files = r"claude-oauth-token|github-token|\.netrc|(~|\$HOME|/Users/[^/]+)/(\.multica|\.ssh|\.config/gh|\.claude)(/|(?m:$))";
     let forbidden = vec![
         (pattern(r"\$\(|`")?, "command substitution"),
@@ -417,12 +418,85 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
         .is_some_and(|first| matches!(basename(first), "cd" | "pushd"))
 }
 
+/// The one command entry that names a subcommand (D53): the QA runner.
+const QA_RUN_ENTRY: &str = "fogon qa run";
+
+/// Whether the role's `commands` allow this command. `fogon` passes only through the entry
+/// `fogon qa run`, and only with `qa run` as its first two arguments: `fogon qa`, `fogon qa
+/// <other>` and every other subcommand stay refused.
+fn command_listed(name: &str, args: &[String], policy: &Policy) -> bool {
+    if name == "fogon" {
+        return policy.commands.iter().any(|c| c == QA_RUN_ENTRY)
+            && matches!(args, [qa, run, ..] if qa == "qa" && run == "run");
+    }
+    policy.commands.iter().any(|c| c == name)
+}
+
 /// FOGO-79: the `multica` allow-list and the options that make a tool run another command.
-fn check_command_arguments(name: &str, args: &[String], policy: &Policy) -> Check {
-    if name == "multica" {
-        check_multica(args, policy)?;
+fn check_command_arguments(
+    name: &str,
+    args: &[String],
+    (policy, ctx, moved): (&Policy, &Context, bool),
+    scope: Option<&mut Scope>,
+) -> Check {
+    match (name, scope) {
+        ("multica", _) => check_multica(args, policy, ctx, moved)?,
+        ("git", Some(scope)) => scope.check_git(args)?,
+        ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
+        // The rules every role has (aliases, extensions, `api`) are reported before the list.
+        ("gh", _) => {
+            check_arguments(name, args)?;
+            check_gh_list(args, policy)?;
+        }
+        _ => {}
     }
     check_arguments(name, args)
+}
+
+/// Where the segments that are a `cd` or `pushd` are in the text.
+fn directory_change_ranges(
+    all_words: &[Option<Vec<String>>],
+    scan: &Scan,
+    rules: &Rules,
+) -> Vec<Range<usize>> {
+    all_words
+        .iter()
+        .zip(&scan.segments)
+        .filter(|(words, _)| {
+            words
+                .as_ref()
+                .is_some_and(|w| is_directory_change(w, rules))
+        })
+        .map(|(_, segment)| segment.range.clone())
+        .collect()
+}
+
+/// Whether a `cd` or `pushd` came earlier on the line: it moves where relative paths point,
+/// whatever the separator.
+fn moved_before(directory_changes: &[Range<usize>], segment: &Segment) -> bool {
+    directory_changes
+        .iter()
+        .any(|r| r.start < segment.range.start)
+}
+
+/// FOGO-74: with a `gh` list, only a command whose first two words match an entry passes.
+fn check_gh_list(args: &[String], policy: &Policy) -> Check {
+    let Some(list) = &policy.gh else {
+        return Ok(());
+    };
+    if matches!(args, [only] if only == "--help" || only == "--version") {
+        return Ok(());
+    }
+    let pair = args.get(..2).map(|two| two.join(" "));
+    if pair.is_some_and(|pair| list.contains(&pair)) {
+        Ok(())
+    } else {
+        let shown: String = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+        Err(Blocked::new(format!(
+            "gh subcommand not allowed for this role: {}",
+            shown.chars().take(60).collect::<String>()
+        )))
+    }
 }
 
 /// Blocks a `Bash` command the role may not run.
@@ -471,22 +545,14 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         let (_, operator, target) = redirection(&found, 0, &text, rules);
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
-    let directory_changes: Vec<Range<usize>> = all_words
-        .iter()
-        .zip(&scan.segments)
-        .filter(|(words, _)| {
-            words
-                .as_ref()
-                .is_some_and(|words| is_directory_change(words, rules))
-        })
-        .map(|(_, segment)| segment.range.clone())
-        .collect();
+    let directory_changes = directory_change_ranges(&all_words, &scan, rules);
+    let mut scope = policy.git_scope.map(|_| Scope::new(ctx));
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
         let (assignments, words) = split_assignments(&words, rules);
-        for word in assignments {
-            check_assignment(word, rules)?;
-        }
+        assignments
+            .iter()
+            .try_for_each(|w| check_assignment(w, rules))?;
         let Some(first) = words.first() else { continue };
         let name = basename(first);
         if let Some((_, reason)) = FORBIDDEN_COMMANDS.iter().find(|(c, _)| *c == name) {
@@ -499,12 +565,13 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         if first.contains('/') {
             return Err(Blocked::new(format!("command path not allowed: {first}")));
         }
-        if !SAFE_COMMANDS.contains(&name) && !policy.commands.iter().any(|c| c == name) {
+        if !SAFE_COMMANDS.contains(&name) && !command_listed(name, &words[1..], policy) {
             return Err(Blocked::new(format!(
                 "command not allowed for this role: {name}"
             )));
         }
-        check_command_arguments(name, &words[1..], policy)?;
+        let moved = moved_before(&directory_changes, segment);
+        check_command_arguments(name, &words[1..], (policy, ctx, moved), scope.as_mut())?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }

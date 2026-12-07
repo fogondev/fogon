@@ -25,6 +25,7 @@
     {"key": "design_review", "name": "Design review", "category": "started"},
     {"key": "in_dev", "name": "In dev", "category": "started"},
     {"key": "integration", "name": "Integration", "category": "started"},
+    {"key": "qa", "name": "QA", "category": "started"},
     {"key": "security_review", "name": "Security review", "category": "started"},
     {"key": "ready_for_human", "name": "Ready for human", "category": "started"}
   ],
@@ -44,7 +45,8 @@
     {"id": "00000000-0000-4000-8000-00000000000b", "name": "Hand architect", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
     {"id": "00000000-0000-4000-8000-00000000000c", "name": "Hand developer", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
     {"id": "00000000-0000-4000-8000-00000000000d", "name": "Hand devops", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
-    {"id": "00000000-0000-4000-8000-00000000000e", "name": "Hand ciso", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}}
+    {"id": "00000000-0000-4000-8000-00000000000e", "name": "Hand ciso", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000f", "name": "Hand qa", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}}
   ],
   "workflows": [
     {

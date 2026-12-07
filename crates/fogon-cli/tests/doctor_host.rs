@@ -15,7 +15,14 @@ const DAEMON: &str = "00000000-0000-4000-8000-0000000000d1";
 const FAKE_OAUTH: &str = "fake-token-for-test";
 const EMAIL: &str = "agent@example.invalid";
 const SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runtime>' on the runtime's machine as the agents' user)";
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
+const ROLES: [&str; 6] = [
+    "chief-of-staff",
+    "architect",
+    "developer",
+    "devops",
+    "ciso",
+    "qa",
+];
 
 fn emulator() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable");
@@ -220,9 +227,10 @@ fn roles_that_share_the_environment_token_pass_and_say_so() {
 
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
     let lines = host_lines(&run);
-    assert_eq!(lines.len(), 7, "{lines:?}");
+    assert_eq!(lines.len(), 8, "{lines:?}");
     assert_eq!(lines[0], "ok   host claude-code CLI: 2.1.337 (Claude Code)");
-    for (line, role) in lines[1..6].iter().zip(ROLES) {
+    // AC18: the `qa` role's login is checked like the other five.
+    for (line, role) in lines[1..7].iter().zip(ROLES) {
         assert_eq!(
             *line,
             format!(
@@ -230,14 +238,14 @@ fn roles_that_share_the_environment_token_pass_and_say_so() {
             )
         );
     }
-    assert!(lines[6].starts_with(
-        "ok   host logins (claude-code): all 5 roles log in with the same credential"
+    assert!(lines[7].starts_with(
+        "ok   host logins (claude-code): all 6 roles log in with the same credential"
     ));
     assert!(!run.stdout.contains(SKIPPED));
 
     // AC 20: one --version, then per role probe 1 (token inherited) and probe 2 (cleared).
     let log = world.invocations();
-    assert_eq!(log.len(), 11, "{log:?}");
+    assert_eq!(log.len(), 13, "{log:?}");
     assert_eq!(log[0]["args"], json!(["--version"]));
     for (i, role) in ROLES.iter().enumerate() {
         let dir = world
@@ -261,7 +269,7 @@ fn without_the_token_every_role_is_not_logged_in() {
 
     assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
     let lines = host_lines(&run);
-    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert_eq!(lines.len(), 7, "{lines:?}");
     for (line, role) in lines[1..].iter().zip(ROLES) {
         assert_eq!(
             *line,
@@ -270,7 +278,7 @@ fn without_the_token_every_role_is_not_logged_in() {
     }
     assert!(!run.stdout.contains("host logins"));
     // No second probe for a role that is not logged in.
-    assert_eq!(world.invocations().len(), 1 + 5);
+    assert_eq!(world.invocations().len(), 1 + 6);
 }
 
 #[test]
@@ -384,7 +392,7 @@ fn host_checks_still_run_when_the_orchestrator_is_down() {
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL orchestrator connection"));
     assert!(!run.stdout.contains("runtime local"));
-    assert_eq!(host_lines(&run).len(), 7);
+    assert_eq!(host_lines(&run).len(), 8);
 }
 
 const ORCHESTRATOR_VARIABLES: [&str; 3] = ["MULTICA_URL", "MULTICA_API_TOKEN", "MULTICA_WORKSPACE"];
@@ -432,7 +440,7 @@ fn without_the_orchestrator_variables_the_host_checks_run_and_nothing_is_sent() 
     assert!(run.stdout.contains(
         "skip orchestrator connection: MULTICA_URL, MULTICA_API_TOKEN, MULTICA_WORKSPACE are not set (not needed for the host checks)"
     ), "{}", run.stdout);
-    assert_eq!(host_lines(&run).len(), 7, "{}", run.stdout);
+    assert_eq!(host_lines(&run).len(), 8, "{}", run.stdout);
     assert!(
         !run.stdout.lines().any(|l| l.starts_with("orchestrator:")),
         "{}",
@@ -479,7 +487,7 @@ fn without_a_token_line_and_an_empty_keychain_the_orchestrator_is_skipped() {
     );
     assert!(world.keychain_calls().contains("get"));
     assert_eq!(world.requests().len(), requests, "no request was sent");
-    assert_eq!(host_lines(&run).len(), 7);
+    assert_eq!(host_lines(&run).len(), 8);
 
     // The keychain that cannot be read is told apart.
     let run = world.host_without(
