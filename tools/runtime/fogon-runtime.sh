@@ -37,31 +37,57 @@ if [ -x "$SCCACHE_BIN" ]; then
   export SCCACHE_SERVER_UDS="$HOME/.fogon/run/sccache.sock"
   mkdir -p -m 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
   chmod 700 "$SCCACHE_DIR" "$HOME/.fogon/run"
-  # D68 (CISO H1 on FOGO-116): the server runs rustc, and with it every proc macro and linker of
-  # the code the roles build, outside their Claude Code sandbox. So the server gets its own: no
-  # reads or writes in ~/.fogon (but its cache and socket), ~/.multica, ~/.ssh, ~/.config/gh or a
-  # run's task-env.json, and no network. Seatbelt matches real paths, hence `pwd -P`.
+  # D68 (CISO H1, H1b and H6 on FOGO-116): the server runs rustc, and with it every proc macro and
+  # linker of the code the roles build, outside their Claude Code sandbox. So it gets its own,
+  # deny-by-default for writes and network: it writes only its cache and socket, the workspaces
+  # and its temp dir; it reads nothing the roles cannot (no ~/.fogon but its cache and socket,
+  # ~/.multica, ~/.ssh, ~/.config/gh, ~/.claude, keychains, a run's task-env.json); it talks only
+  # on its own socket. Seatbelt matches real paths, hence `pwd -P`; the last matching rule wins.
   REAL_HOME=$(cd "$HOME" && pwd -P)
+  REAL_TMP=$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
+  REAL_WORKSPACES=$(cd "$WORKSPACES" && pwd -P)
   SCCACHE_PROFILE="$HOME/.fogon/run/sccache.sb"
   cat > "$SCCACHE_PROFILE" <<PROFILE
 (version 1)
 (allow default)
-(deny file-read* file-write*
+(deny file-read*
   (subpath "$REAL_HOME/.fogon")
   (subpath "$REAL_HOME/.multica")
   (subpath "$REAL_HOME/.ssh")
   (subpath "$REAL_HOME/.config/gh")
-  (regex #"/multica-claude-warm-[^/]+/task-env\\.json\$"))
+  (subpath "$REAL_HOME/.claude")
+  (subpath "$REAL_HOME/Library/Keychains"))
+(deny file-write*)
 (allow file-read* file-write*
   (subpath "$REAL_HOME/.fogon/cache/sccache")
   (subpath "$REAL_HOME/.fogon/run"))
-(deny network-outbound (remote ip))
+(allow file-write*
+  (subpath "$REAL_WORKSPACES")
+  (subpath "$REAL_TMP")
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/dtracehelper")
+  (subpath "/dev/fd"))
+(deny file-read* file-write* (regex #"/multica-claude-warm-[^/]+/task-env\\.json\$"))
+(deny network*)
+(allow network-bind network-inbound
+  (local unix-socket (path-literal "$REAL_HOME/.fogon/run/sccache.sock")))
+(allow network-outbound
+  (remote unix-socket (path-literal "$REAL_HOME/.fogon/run/sccache.sock")))
+(deny mach-lookup
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.securityd"))
 PROFILE
   chmod 600 "$SCCACHE_PROFILE"
-  # A failure must not stop the runtime: without the server, each build's client compiles inside
-  # its own role's sandbox.
-  /usr/bin/sandbox-exec -f "$SCCACHE_PROFILE" "$SCCACHE_BIN" --start-server \
-    || echo "fogon-runtime: sandboxed sccache --start-server failed; continuing" >&2
-  [ -S "$SCCACHE_SERVER_UDS" ] || echo "fogon-runtime: sccache socket missing (UDS unsupported?); server may use TCP" >&2
+  # The server runs in the foreground of its own background job: `--start-server` daemonizes through a
+  # step the profile refuses. A failure must not stop the runtime: without the server, each build's
+  # client starts one inside its own role's sandbox.
+  SCCACHE_START_SERVER=1 SCCACHE_NO_DAEMON=1 /usr/bin/sandbox-exec -f "$SCCACHE_PROFILE" "$SCCACHE_BIN" \
+    >/dev/null 2>&1 &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -S "$SCCACHE_SERVER_UDS" ] && break
+    sleep 0.5
+  done
+  [ -S "$SCCACHE_SERVER_UDS" ] || echo "fogon-runtime: sandboxed sccache server did not start; continuing" >&2
 fi
 exec multica --profile fogon daemon start --foreground
