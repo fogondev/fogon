@@ -51,7 +51,7 @@
 - [x] Role permissions from Rust (`fogon-claude-code`, replaces `tools/roles/`): FOGO-26; guard (PR #11), install and check (PR #12) and attribution (PR #13, D49) merged; Rust guard rolled out to the brigade on 2026-12-06; FOGO-33 is the rollout test run; `tools/roles/` retired (FOGO-29)
 - [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo): FOGO-58, PRs #39, #44, #45, #47, #48, #49. Live since 2026-12-06: delivered through Multica's `mcp_config` (ADR 0010 amended), guard allow-list for `multica` (FOGO-79, PR #51); first 9 proposals approved. Next: FOGO-78 (memory in the prompt, expiry, size cap)
 - [x] `fogon init` and `fogon login`: keychain `login`/`logout` (PR #27), `init` with machine choice (PR #40), agent CLI detection and projects (PR #46). All checked in a real pty
-- [~] `fogond` local API (HTTP/WebSocket, D47; FOGO-85 spec in progress): what the desktop app needs (factory state, issues and runs, gates, stats, memory proposals); today `fogon-daemon` is a stub
+- [~] `fogond` local API (D47, D57-D59): design merged (PR #61: spec, ADR 0015, OpenAPI contract with 35 paths, CoS chat with cards, SSE with replay); 21 sub-issues FOGO-88..FOGO-107, starting with FOGO-88 (the server): what the desktop app needs (factory state, issues and runs, gates, stats, memory proposals); today `fogon-daemon` is a stub
 - [ ] Basic Tauri 2 + React desktop app on top of `fogond`
 - [ ] Distribution without Apple notarization (D56): GitHub releases for macOS (arm64, x64) and Linux, Homebrew tap `fogondev/tap` for the CLI, ad hoc signed `.dmg` for the app with the "Open Anyway" step documented, Tauri updater key
 - [ ] Onboarding documentation, written last against the real install and app, and checked by someone following it from scratch
