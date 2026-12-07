@@ -117,6 +117,9 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
         .env_clear()
         .env("PATH", PATH)
         .env("HOME", &scratch.home)
+        // macOS's /usr/bin/git is an xcrun shim that writes a cache to TMPDIR; without it, it falls
+        // back to the user's /var/folders directory, which the agent sandbox does not let it write.
+        .env("TMPDIR", &scratch.home)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -125,9 +128,29 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
         .output()
         .map_err(|e| format!("{GIT}: {}", e.kind()))?;
     if !output.status.success() {
-        return Err(format!("git {} failed", args.first().unwrap_or(&"")));
+        return Err(format!(
+            // CISO N1: quoted, so the reader sees it as data and not as the runner's own words.
+            "git {} failed: git said: \"{}\"",
+            args.first().unwrap_or(&""),
+            first_line(&output.stderr)
+        ));
     }
     String::from_utf8(output.stdout).map_err(|_| "git printed text that is not UTF-8".to_owned())
+}
+
+/// The first non-empty line of git's stderr, printable ASCII only and at most 200 characters, so a
+/// failure says why (a refused proxy, an unwritable directory) without passing control bytes on.
+fn first_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("no message");
+    line.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(200)
+        .collect()
 }
 
 /// The runner's [`Source`]: project URLs from a lookup (the machine's `factory.yaml`), everything
@@ -281,6 +304,16 @@ mod tests {
 
     fn pair(key: &str, value: &str) -> (String, String) {
         (key.to_owned(), value.to_owned())
+    }
+
+    #[test]
+    fn a_git_failure_keeps_the_first_printable_line_of_stderr() {
+        assert_eq!(
+            super::first_line(b"\n  fatal: unable to access 'x': \x1b[31mproxy\n second\n"),
+            "fatal: unable to access 'x': [31mproxy"
+        );
+        assert_eq!(super::first_line(b""), "no message");
+        assert_eq!(super::first_line(&[b'a'; 300]).len(), 200);
     }
 
     #[test]
