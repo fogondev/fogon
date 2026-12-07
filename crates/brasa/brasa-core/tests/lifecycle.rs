@@ -1346,3 +1346,19 @@ async fn a_pack_query_has_the_recall_limit() {
         Err(BrasaError::Invalid(_))
     ));
 }
+
+#[tokio::test]
+async fn concurrent_closes_of_one_agent_keep_one() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let one = || {
+        close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        )
+    };
+    let (a, b) = tokio::join!(f.brasa.close_task(one()), f.brasa.close_task(one()));
+    let closed = [&a, &b].iter().filter(|r| r.is_ok()).count();
+    assert_eq!(closed, 1, "{a:?} {b:?}");
+}

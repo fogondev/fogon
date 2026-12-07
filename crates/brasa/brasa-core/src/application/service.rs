@@ -241,8 +241,18 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
     /// A storage error or [`BrasaError::Evidence`]. Lessons that are refused are reported in
     /// [`CloseReport::lessons`], not as errors.
     pub async fn close_task(&self, close: CloseTask) -> Result<CloseReport, BrasaError> {
-        // One close per agent and task: otherwise repeated closes would bypass the lesson cap.
-        if self.closed(&close.space, &close.task, &close.agent).await? {
+        // One close per agent and task, claimed before anything else: otherwise repeated or
+        // concurrent closes would bypass the lesson cap.
+        let claim = NewEvent {
+            space: close.space.clone(),
+            kind: EventKind::Closed,
+            entry: None,
+            task: Some(close.task.clone()),
+            actor: close.agent.to_string(),
+            detail: format!("{} lessons", close.lessons.len()),
+            at: self.clock.now(),
+        };
+        if self.store.record_once(claim).await?.is_none() {
             return Err(BrasaError::Invalid(format!(
                 "{} already closed its part of {}",
                 close.agent, close.task
@@ -306,16 +316,6 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
                 .reinforce(&close.space, &close.profile, &close.task, now)
                 .await?;
         }
-        let detail = format!("{} lessons", close.lessons.len());
-        self.log(
-            &close.space,
-            EventKind::Closed,
-            None,
-            Some(&close.task),
-            close.agent.as_str(),
-            detail,
-        )
-        .await?;
         Ok(report)
     }
 
