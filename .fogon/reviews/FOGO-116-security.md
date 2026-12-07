@@ -415,3 +415,39 @@ Evidence for whichever is chosen: a container (or a sandboxed build, for the ski
 
 - P2, P3, H2 (container network and the Docker roles' taint, FOGO-121) and K3: before `Mode::Autonomous`.
 - H4 (FOGO-122) and P4.
+
+### Runtime fix after rollout (PR #84)
+
+- Pull request: fogondev/fogon#84, head `9c412fb`. `security` run 47855451345: gitleaks pass, semgrep pass, trivy pass. Result: **approved; M1 closed.**
+- `fogon-runtime.sh` stops any earlier sccache server and removes its socket before starting the sandboxed one. A role's client cannot take the socket: `~/.fogon/run` is not writable from any sandbox.
+- M1 verified on the agent's VM: a write to the share fails ("Read-only file system"), a `--privileged` remount with write access fails ("Operation not permitted"), and `-v $HOME:/h` shows only `multica_workspaces_fogon`.
+- **N1 (rollout regression).** Multica's worktrees keep their git data in the daemon's bare repository, outside the workdir, so no role could fetch, commit or push. Allowing writes to the bare repository would have reopened G1, because the daemon runs git there unsandboxed.
+- **N2.** D66 still said C1 and P5 were open.
+
+### D70, own clone per run (PR #85)
+
+- **First round** (`88fd610`; `security` run 47858046024: gitleaks, semgrep and trivy pass). `repo checkout` stopped being grantable for every role.
+  - **P1:** a `git clone` from inside the role's sandbox fails, because the sandbox keeps `.git/hooks` and `.git/config` read-only. That protection must stay.
+- **Second round** (`37849a2`; `security` run 47861077922: gitleaks, semgrep and trivy pass). `fogon prepare-run`, a `UserPromptSubmit` hook in the admin-written settings, clones outside the sandbox with an empty template. URLs are restricted to plain `https://` characters and quoted. Roles never write `.git/config` (`switch --no-track -c`, `push origin <branch>` without `-u`).
+  - **Q1:** the clone base was the event's `cwd`, which the role moves with `cd`; a check-then-clone race was also possible.
+  - **Q2:** existing run directories kept the old worktree, so the hook skipped them.
+- **Third round** (`d96b164`; `security` run 47862028221: gitleaks, semgrep and trivy pass). The base is a canonical `CLAUDE_PROJECT_DIR`. Git writes only in a private 0700 staging directory under `~/.fogon/run`, and one `rename(2)` puts the clone in place without following links. **Q1 closed.**
+  - **Q3 (non-blocking):** a clone killed by the 300 s timeout leaves its staging copy on disk.
+
+### Live evidence after the D70 rollout: N1, P1 and Q2 closed
+
+#85 merged as `7534ba5`. Andrew installed `fogon`, applied `fogon sync` and `fogon permissions install`, moved the old checkouts aside and pruned the worktrees (P2, Q2).
+
+- **Developer**, FOGO-123, run `01a2516c`:
+  - the hook cloned fogon and fogon.dev, and the run used no `repo checkout`;
+  - `git switch --no-track -c`, `commit` and `push origin fogon/FOGO-123` worked inside the sandbox;
+  - draft PR fogondev/fogon#86 (`84c4d56`, one file, `docs/PROGRESS.md`).
+- **CISO, this run:**
+  - the hook cloned both repositories into the run directory, and the clone has no `.git/hooks` directory;
+  - `git fetch`, `git switch --no-track -c review-116 origin/review-116`, and this commit and push, all inside the sandbox.
+- **Not shown from a role:** a direct write to `.git/config` or `.git/hooks`. In this role the guard refuses it before the sandbox sees it ("writing git internals", "changing git configuration"), so this layer was not exercised directly. The sandbox's refusal was seen in round one: the clone failed writing `.git/hooks` with "Operation not permitted".
+
+Open, unchanged:
+- P2, P3, H2 (FOGO-121) and K3: before `Mode::Autonomous`.
+- H4 (FOGO-122) and P4.
+- Q3 (hygiene).
