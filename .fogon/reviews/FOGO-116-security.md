@@ -219,3 +219,40 @@ Also fix the D66 wording: "el guard no deja que ningún rol lo escriba" holds on
 - E1 and the profile-equals-role assumption of E3: step 2e composition.
 - P2 and P3: before `Mode::Autonomous`.
 - P4: open.
+
+## Step 2e part 3: OS sandbox for every role, D68 (PR #77)
+
+- Pull request: fogondev/fogon#77, head `92432f7` (`brasa/step-2e-sandbox` into `develop`).
+- Scanners (`security`, run 47784382333): gitleaks pass, semgrep pass, trivy pass. Every other check (run 47784382510) passes.
+- Result: **rejected as the fix for G1**. 1 blocking finding (H1), 3 non-blocking. The diff only tightens what exists, so merging it does no harm. But G1 (C1 and P5) stays open until H1 is fixed. Rejection counter `fogon_rejects_security_review`: 1. The issue status and assignee are unchanged, as the human asked.
+
+### What was checked
+
+- `sandbox` in every role's `settings.json`:
+  - It is `enabled` with `failIfUnavailable`, and `allowUnsandboxedCommands: false`, so there is no retry outside the sandbox.
+  - Writes are allowed only to the workdir, the run's `TMPDIR` and the toolchain download caches.
+  - `denyRead` covers `~/.fogon/brasa`, `~/.multica` and `~/.ssh`.
+  - The network is a strict allowlist.
+  - A test pins the block for every role.
+- `task-env.json` sits in the parent of the run's `TMPDIR`, which is not writable, so P5 holds for code run in the sandbox.
+- colima now shares only `~/multica_workspaces_fogon`, so a container can no longer mount `~/.fogon/brasa`.
+
+### Blocking
+
+**H1. The sccache server compiles outside the sandbox, so code from the workspace still runs unsandboxed (`tools/runtime/fogon-runtime.sh`, sccache block; `allowUnixSockets` `~/.fogon/run/sccache.sock`).** With `RUSTC_WRAPPER=sccache`, the client in the sandbox only forwards each `rustc` command (executable, arguments, environment, working directory) to the server, and **the server runs `rustc`**. The server was started by the runtime, outside the Claude Code sandbox, as the agent user. A proc macro defined in the workspace is loaded and executed inside that `rustc`, and any Developer can write one in a test crate or in a PR that QA then builds. A `-C linker=` or plugin argument does the same. That code can read and write `~/.fogon/brasa/memory.db`, `~/.multica` and `~/.ssh`. This is exactly the G1 path, now through the socket the sandbox allows.
+- Location: `tools/runtime/fogon-runtime.sh` (`RUSTC_WRAPPER`, sccache server start), `crates/fogon-claude-code/src/install/render.rs` (`allow_unix_sockets`).
+- Impact: D63 can be bypassed by writing `memory.db` directly, and N-A by rewriting `task-env.json`, from any role that runs `cargo` while sccache is installed (ADR-0012 option A, chosen on 2026-12-06).
+- Expected fix (choose one):
+  1. Run the sccache server inside an equivalent OS sandbox (`sandbox-exec` with the same read and write denies: `~/.fogon/brasa`, `~/.multica`, `~/.ssh`, the warm directories under `$TMPDIR`), with writes only to its cache directory.
+  2. Run it as a separate OS user that cannot read or write those paths.
+  3. Do not export `RUSTC_WRAPPER` and do not allow the socket for the roles until (1) or (2) exists.
+
+  Add evidence: a proc macro that tries to read `~/.fogon/brasa` during a sandboxed `cargo build` fails.
+
+### Non-blocking
+
+- **H2. The Docker socket is unrestricted network access and write access to every run's workspace.** A container started through `~/.colima/default/docker.sock` is outside `strictAllowlist`. It can also write `~/multica_workspaces_fogon`, which holds every run's checkout: other agents' branches, the CISO's checkout before it commits a review. So every role with the socket effectively has network access, and under D67 its runs (and its agents' comments) should count as reading outside text. Allow the socket only to the roles that need containers, and include those roles in `reading_outside` (E1).
+- **H3. `multica` runs unsandboxed and reads any path it is given.** `--attachment`, `--content-file` and `--description-file` are not checked by the guard; only `attachment download` is. A sandboxed build can create `./x -> ~/.fogon/brasa/memory.db` (creating a symlink in the workdir is allowed). `multica issue comment add <id> --attachment ./x` then posts the database into an issue, readable by the agent afterwards. Apply the `attachment download` rules to these read options (a regular file inside the workdir, no symlink). Also verify two things about `excludedCommands: ["multica *"]`:
+  - a compound command (`multica version && cat ~/.fogon/brasa/memory.db`) must not run whole outside the sandbox;
+  - agents invoke `"$MULTICA_CLI_PATH" ...` (the runtime brief), which may not match `multica *`. Then the CLI would run inside the sandbox, where `~/.multica` is unreadable and the server is not on the allowlist, and every agent would fail to comment. Test both before the rollout.
+- **H4. Shared, writable download caches allow cross-run poisoning.** `~/.cargo/registry` (including the extracted `src/`, which cargo does not re-verify), `~/.cargo/git` and `~/.npm` are writable by every role's builds. One run can plant code that later runs of other roles compile. Prefer a per-run `CARGO_HOME`, with the shared cache populated by a trusted step outside the sandbox, or allow only the verified `.crate` archives (`registry/cache`) and let each run extract them.
