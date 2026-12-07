@@ -256,3 +256,34 @@ Also fix the D66 wording: "el guard no deja que ningún rol lo escriba" holds on
   - a compound command (`multica version && cat ~/.fogon/brasa/memory.db`) must not run whole outside the sandbox;
   - agents invoke `"$MULTICA_CLI_PATH" ...` (the runtime brief), which may not match `multica *`. Then the CLI would run inside the sandbox, where `~/.multica` is unreadable and the server is not on the allowlist, and every agent would fail to comment. Test both before the rollout.
 - **H4. Shared, writable download caches allow cross-run poisoning.** `~/.cargo/registry` (including the extracted `src/`, which cargo does not re-verify), `~/.cargo/git` and `~/.npm` are writable by every role's builds. One run can plant code that later runs of other roles compile. Prefer a per-run `CARGO_HOME`, with the shared cache populated by a trusted step outside the sandbox, or allow only the verified `.crate` archives (`registry/cache`) and let each run extract them.
+
+### #77 round 2, head `4cd62db` (H1–H3)
+
+- Scanners (`security`, run 47786098863): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47786098875): all pass except `deny`. It fails on **RUSTSEC-2026-0649** (`serde_json` 1.0.154: deserializing a `RawValue` from a map skips JSON validation; fixed in 1.0.157). This is a new advisory against the whole workspace, not something #77 introduces. But `fogon-multica` uses `serde_json::value::RawValue` (`sync.rs`), so run `cargo update -p serde_json` on `develop`. Non-blocking for #77 (H5).
+- Result: **rejected as the fix for G1** (round 2). 1 blocking finding (H1b). Rejection counter: 2.
+
+#### Fixed
+
+- **H3 fixed.** There are no excluded commands. `multica` runs inside the sandbox, with its run's token from the environment, `~/.multica` unreadable, and the orchestrator host (from the factory) added to the allowlist. `--attachment` and `--content-file` are now read under the role's `denyRead`. The `"$MULTICA_CLI_PATH"` mismatch is confirmed and recorded in D68.
+- **H2, socket part, fixed.** The Docker socket is given only to roles whose `commands` include `docker`.
+- **H1, partly fixed.** The sccache server now starts under `sandbox-exec`. It is denied `~/.fogon` (except its cache and `run/`), `~/.multica`, `~/.ssh`, `~/.config/gh` and every `task-env.json`, and it has no remote IP. The PR shows local evidence that a proc macro cannot touch the database or `task-env.json`.
+
+#### Blocking
+
+**H1b. The sccache server's sandbox is a deny-list: proc macros can still write the rest of the home directory, and so reach code that runs unsandboxed (`tools/runtime/fogon-runtime.sh`, the generated `sccache.sb`).** The profile starts with `(allow default)` and denies only five paths. A proc macro running in the server (from a Developer's crate, or a PR that QA builds) can therefore still:
+- write files that later run **outside any sandbox** as the agent user: `~/.zprofile` or `~/.zshrc` (sourced by login shells), `~/Library/LaunchAgents/*.plist` (run by launchd), the user-owned Claude Code install (for example `~/.local/bin/claude` and its files), `~/.cargo/bin` and `~/.rustup` toolchains. The next session then runs that code without a sandbox and can read and write `memory.db` and `task-env.json`. G1 holds again, with one step of delay.
+- reach the Docker socket (`~/.colima/default/docker.sock` is a Unix socket, not a remote IP). A container then has network access and every checkout, which also undoes the H2 socket split.
+- reach other local services, such as the `ssh-agent` socket.
+
+Expected fix: make the server's profile an allow-list for writes and the network.
+- Use `(deny file-write*)` as the default, and allow only `~/.fogon/cache/sccache`, the server's socket, `~/multica_workspaces_fogon` (rustc writes outputs to each run's `target/`) and the temporary directories rustc needs (`/private/var/folders/...`, `/private/tmp`, `/dev/null`).
+- Deny every `network-outbound` except binding and accepting on its own socket.
+- Evidence: a proc macro compiled through the server fails to write `~/.zprofile` and `~/Library/LaunchAgents`, and fails to connect to `docker.sock`.
+
+#### Non-blocking (round 2)
+
+- **H6. What the sccache server can read is wider than what the roles can.** The server can still read everything except the five denied paths, including every role's `CLAUDE_CONFIG_DIR` and, through `(allow default)` Mach lookups, the login keychain (`security find-generic-password`). With no network, a proc macro could only smuggle that data out inside compiled output (the cache, or the run's `target/`), which the sandboxed role then reads and pushes to `github.com`. Align the server's read denies with the roles' (`denyRead`, plus the role config dirs), and deny `mach-lookup` to `com.apple.SecurityServer` and `securityd`.
+- **H7. A shared cache the server writes is a cross-run channel (it extends H4).** A proc macro running in the server can write any entry into `~/.fogon/cache/sccache`, and other roles' builds then receive it. That is acceptable inside sandboxes, but no binary that runs **outside** a sandbox may be built with `RUSTC_WRAPPER` from this cache: not the guard, not the MCP servers (including Brasa's), not `fogon`. Build those as the admin or with `RUSTC_WRAPPER` unset, and state this in D68.
+- **H5.** `cargo update -p serde_json` (RUSTSEC-2026-0649), as above.
+- Still open, as the PR says: the network of Docker containers (the rest of H2) and H4.
