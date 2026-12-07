@@ -1,4 +1,4 @@
-# Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 2, ADR 0015).
+# Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 3, ADR 0015).
 #
 # Status: draft until ADR 0015 is accepted.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
@@ -36,6 +36,7 @@ tags:
   - name: pass
   - name: memory
   - name: writes
+  - name: chat
   - name: events
 
 paths:
@@ -484,6 +485,97 @@ paths:
                   status: { type: string, const: todo }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/chat/{project}:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+    get:
+      tags: [chat]
+      operationId: getChat
+      x-fogon-part: CH1
+      summary: The project's Chief of Staff desk (null before it exists) and whether the CoS is working on it.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatDesk" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/chat/{project}/desk:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+    post:
+      tags: [chat, writes]
+      operationId: createDesk
+      x-fogon-part: CH1
+      summary: >-
+        Creates the project's desk issue once (assigned to its Chief of Staff, metadata `fogon_kind=desk`); a repeated
+        call returns the existing desk.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, maxProperties: 0 }
+      responses:
+        "200":
+          description: The desk.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatDesk" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/chat/{project}/messages:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+    get:
+      tags: [chat]
+      operationId: listChatMessages
+      x-fogon-part: CH1
+      summary: The thread, oldest first. `409 desk_missing` before the desk exists.
+      parameters:
+        - { name: cursor, in: query, description: "Opaque, from `next_cursor`.", schema: { type: string, maxLength: 256 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, next_cursor]
+                properties:
+                  messages: { type: array, items: { $ref: "#/components/schemas/ChatMessage" } }
+                  next_cursor: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [chat, writes]
+      operationId: sendChatMessage
+      x-fogon-part: CH2
+      summary: >-
+        Posts one comment by the human on the desk, with a header fogond writes (`fogon: note`, `from: human`,
+        `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                text: { type: string, maxLength: 8000 }
+                in_reply_to: { type: string, pattern: "^[a-z0-9-]{1,40}$", description: A card id. }
+                choice: { type: string, pattern: "^[a-z0-9-]{1,40}$", description: "An option id, or `start`/`change` for a plan." }
+      responses:
+        "201":
+          description: Posted (or the stored answer of a repeated `Idempotency-Key`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatMessage" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/memory/proposals:
     get:
       tags: [memory]
@@ -601,6 +693,12 @@ components:
         human's local session; every write requires it.
 
   parameters:
+    Project:
+      name: project
+      in: path
+      required: true
+      description: A project name of `factory.yaml`.
+      schema: { type: string, minLength: 1, maxLength: 64 }
     Agent:
       name: agent
       in: path
@@ -632,9 +730,10 @@ components:
     Error:
       description: |
         Any error. Status and `code`: 400 `invalid_query`, `invalid_period`, `invalid_role`, `invalid_reason`,
-        `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`;
-        401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`, `origin_not_allowed`;
-        404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`; 413 `payload_too_large`;
+        `invalid_comment`, `invalid_title`, `invalid_path`, `invalid_name`, `invalid_token`, `invalid_body`,
+        `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
+        `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`,
+        `desk_missing`; 413 `payload_too_large`;
         415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 500 `internal`.
       content:
         application/json:
@@ -1105,6 +1204,112 @@ components:
         label: { type: string, x-fogon-untrusted: true }
         commit: { type: string }
 
+    ChatDesk:
+      type: object
+      required: [project, desk, cos_agent, cos_state]
+      properties:
+        project: { type: string }
+        desk:
+          description: The desk issue key; null before it is created.
+          type: [string, "null"]
+        cos_agent: { type: [string, "null"], description: "The project's Chief of Staff agent name; null if none." }
+        cos_state: { type: string, enum: [thinking, idle] }
+
+    ChatMessage:
+      type: object
+      required: [id, at, author, text, card, card_error, in_reply_to, answer]
+      properties:
+        id: { type: string, description: The comment id; `fogond-<n>` for fogond notices. }
+        at: { $ref: "#/components/schemas/Timestamp" }
+        author:
+          type: string
+          enum: [human, chief_of_staff, fogond, other]
+          description: >-
+            `chief_of_staff` only for comments by the project's CoS agent id, whatever the comment's header says.
+        text:
+          type: string
+          maxLength: 8000
+          description: The body without the header, escaped and cut.
+          x-fogon-untrusted: true
+        card:
+          oneOf: [{ $ref: "#/components/schemas/Card" }, { type: "null" }]
+        card_error:
+          description: Why the comment's card was not valid (then the app shows `text` only).
+          type: [string, "null"]
+        in_reply_to: { type: [string, "null"], description: The card id a human message answers. }
+        answer:
+          description: For a card, the human's answer once given.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [choice, text]
+              properties:
+                choice: { type: [string, "null"] }
+                text: { type: [string, "null"], x-fogon-untrusted: true }
+
+    CardOption:
+      type: object
+      additionalProperties: false
+      required: [id, label]
+      properties:
+        id: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
+        label: { type: string, minLength: 1, maxLength: 80, x-fogon-untrusted: true }
+        detail: { type: string, maxLength: 300, x-fogon-untrusted: true }
+
+    Card:
+      description: >-
+        A structured card. `question`, `plan` and `relayed_question` are parsed from the `card` key of a Chief of
+        Staff comment's D16 header and are agent-written (untrusted); `order_up` is generated by fogond. Every
+        string is escaped and within its limit.
+      oneOf:
+        - title: question
+          type: object
+          additionalProperties: false
+          required: [type, id, prompt, options, free_text]
+          properties:
+            type: { const: question }
+            id: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
+            prompt: { type: string, minLength: 1, maxLength: 2000, x-fogon-untrusted: true }
+            options: { type: array, minItems: 2, maxItems: 6, items: { $ref: "#/components/schemas/CardOption" } }
+            free_text: { type: boolean }
+        - title: plan
+          type: object
+          additionalProperties: false
+          required: [type, id, title, steps, issues]
+          properties:
+            type: { const: plan }
+            id: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
+            title: { type: string, minLength: 1, maxLength: 200, x-fogon-untrusted: true }
+            steps:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items: { type: string, minLength: 1, maxLength: 300, x-fogon-untrusted: true }
+            issues:
+              type: array
+              maxItems: 20
+              items: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
+        - title: relayed_question
+          type: object
+          additionalProperties: false
+          required: [type, id, from_role, issue, prompt, options, free_text]
+          properties:
+            type: { const: relayed_question }
+            id: { type: string, pattern: "^[a-z0-9-]{1,40}$" }
+            from_role: { $ref: "#/components/schemas/Role" }
+            issue: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
+            prompt: { type: string, minLength: 1, maxLength: 2000, x-fogon-untrusted: true }
+            options: { type: array, maxItems: 6, items: { $ref: "#/components/schemas/CardOption" } }
+            free_text: { type: boolean }
+        - title: order_up
+          type: object
+          additionalProperties: false
+          required: [type, issue, pr_count]
+          properties:
+            type: { const: order_up }
+            issue: { $ref: "#/components/schemas/IssueRef" }
+            pr_count: { type: integer, minimum: 0 }
+
     EventId:
       type: string
       pattern: "^[0-9a-f]{8}-[0-9]{1,19}$"
@@ -1120,7 +1325,7 @@ components:
           type: string
           enum: [hello, resync, issue.added, issue.status_changed, run.started, run.finished, station.changed,
                  station.action, kitchen.changed, pr.shipped, pass.changed, memory.decided, ticket.fired,
-                 issue.sent_back, collector.failed, collector.recovered]
+                 issue.sent_back, chat.message, chat.cos_state, collector.failed, collector.recovered]
         data:
           oneOf:
             - title: hello
@@ -1191,6 +1396,18 @@ components:
               required: [issue]
               properties:
                 issue: { $ref: "#/components/schemas/IssueRef" }
+            - title: chat.message
+              type: object
+              required: [project, message]
+              properties:
+                project: { type: string }
+                message: { $ref: "#/components/schemas/ChatMessage" }
+            - title: chat.cos_state
+              type: object
+              required: [project, cos_state]
+              properties:
+                project: { type: string }
+                cos_state: { type: string, enum: [thinking, idle] }
             - title: collector.failed
               type: object
               required: [message]

@@ -2,7 +2,8 @@
 
 Status: proposed
 Date: 2026-12-06 (revision 2: Andrew's app concept adds screens, human writes including merge, GitHub reads and
-writes, and a resumable stream; Decisions 2 and 4 revised, Decisions 5 and 6 added)
+writes, and a resumable stream; Decisions 2 and 4 revised, Decisions 5 and 6 added. Revision 3, 2026-12-07: D57
+puts the chat with the Chief of Staff in v1, Decision 7 added; Decision 6 decided by Andrew)
 Issue: FOGO-85 (spec: `.fogon/specs/FOGO-85.md`, contract: `.fogon/contracts/fogond.yaml`)
 Deciders: the human (D39: a new framework and new production dependencies). The Architect recommends; the Chief of
 Staff presents the options.
@@ -25,9 +26,10 @@ The app concept (FOGO-85, 2026-12-06) makes the event stream the core of the API
 a board, a live view of each agent's actions, a brigade view, a per-issue "pass" with PRs, CI status and gate
 verdicts, and four human writes: memory approve/reject, send back, fire a ticket and merge.
 
-This ADR has six decisions. Decisions 1 and 2 add production dependencies (D39). Decision 3 applies D47 and records
+This ADR has seven decisions. Decisions 1 and 2 add production dependencies (D39). Decision 3 applies D47 and records
 the details. Decision 4 is which human writes v1 has. Decision 5 is how Fogón reaches GitHub (an external service
-Fogón has not talked to directly before). Decision 6 changes what Fogón keeps from Multica (issue titles).
+Fogón has not talked to directly before). Decision 6 changes what Fogón keeps from Multica (issue titles; decided).
+Decision 7 is how the chat with the Chief of Staff (D57) reaches the orchestrator.
 
 The dependency trees below were resolved in a scratch copy of `develop` at `4a39e15` with `cargo add` (no build, no
 code of the candidates run), then `cargo tree -e normal` and `cargo deny check licenses` against the project's
@@ -238,17 +240,57 @@ titles are ignored), so the app could show only keys like `FOGO-85`.
 
 - Nothing new stored; the board is hard to read.
 
+### Decided
+
+Option A, by Andrew (FOGO-85, 2026-12-07: "the rail and the pass show them"). The CISO reviews the change in C2.
+
+## Decision 7: how the chat with the Chief of Staff travels (D57)
+
+D57 makes the chat the app's primary view from v1. The human talks only to the Chief of Staff (D15). The CoS answers
+with text and structured cards. Everything goes through the orchestrator adapter (D42).
+
+What is known about Multica's native chat comes only from the platform docs the brigade has: one conversation per
+agent, one agent turn per human message, a branch per conversation, chat wakeups. Its REST API, whether a turn keeps
+the provider session, whether messages during a turn are coalesced, and its tokens per message could not be checked
+(the Architect may not run `multica chat`; the run has no network). Sub-issue X0 checks them.
+
+### Option A (recommended): a per-project desk issue and its comments
+
+- One issue per project, assigned to its Chief of Staff, marked `fogon_kind=desk` and hidden from the board. The
+  human's message is a comment by the human; Multica wakes the assignee on a comment, as it wakes every brigade role
+  today. The CoS answers with comments whose D16 header may carry a `card`.
+- Cost: one Chief of Staff run per message (fewer if Multica coalesces comments during a run), counted by
+  `fogon stats` like any run.
+- Pros: every mechanism (wake on comment, authorship, threading) is already proven by the brigade; the adapter needs
+  comments anyway (send back); the emulator needs one more read (list comments) and a scripted CoS.
+- Cons: a long thread costs the CoS more to read (bounded by its `--since` reads); a desk issue is an issue that is
+  not a ticket, filtered by metadata everywhere.
+- New production dependencies: none.
+
+### Option B: Multica's native chat
+
+- Pros: the conversation may keep the provider session (cheaper per message, if X0 confirms); Multica's own UI shows
+  it.
+- Cons: unverified API; nothing in Fogón's contract or emulator; the CoS role works on issues today; the emulator
+  needs a chat model built from scratch. Becomes the better choice only if X0 shows a large saving per message.
+
+### Option C: fogond talks to a model itself
+
+- Rejected: it bypasses the orchestrator (D27, D42) and the CoS's memory, tools and guard.
+
 ### Recommendation
 
-Option A.
+Option A now, behind a `ChatPort` in `fogon-core`, so that switching to B after X0 changes the adapter, not the API.
+Either option needs the Chief of Staff role to know the desk and the cards. That change is to `roles/` and the
+workflow template, which D46 reserves to Andrew and his assistant (sub-issue X1).
 
 ## Decision
 
-Pending the human's choice. The Architect recommends 1A, 2A, 3A, 4A, 5A and 6A.
+Pending the human's choice. The Architect recommends 1A, 2A, 3A, 4A, 5A and 7A; 6A is decided.
 
 ## Consequences
 
-If 1A to 6A are accepted:
+If 1A to 5A and 7A are accepted:
 
 - `fogon-daemon` gets these direct production dependencies, exact versions and features:
   - `axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }` (new)
@@ -271,5 +313,7 @@ If 1A to 6A are accepted:
   design.
 - Server mode (binding beyond loopback, TLS, remote clients, the concept's "existing `fogond`" onboarding choice)
   needs a new ADR; nothing in v1 prepares it beyond the allow-lists being configurable.
-- Chat with the Chief of Staff, live approval cards and editing the brigade are not decided here (spec, "Needs a
-  decision").
+- The chat adds the comment list, issue metadata and assignment to `fogon-multica`, a `chat_desks` table to the
+  state, and a scripted Chief of Staff to the emulator. X0 (verify Multica chat and comment wake-ups) and X1 (the CoS
+  role learns the desk, D46) are the human's.
+- Live approval cards and editing the brigade are not decided here (spec, "Needs a decision").

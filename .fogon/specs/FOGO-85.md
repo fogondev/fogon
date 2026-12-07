@@ -1,8 +1,9 @@
 # FOGO-85: `fogond` local API v1 for the desktop app
 
-Revision 2 (2026-12-06): rewritten for Andrew's app concept (screens 1 to 8, comment of 2026-12-06 22:34 on
-FOGO-85) and the scope note before it. Depends on ADR 0015 (`Status: proposed`); this spec assumes its
-recommendations (1A, 2A, 3A, 4A, 5A, 6A) and is updated when the human decides. Contract:
+Revision 3 (2026-12-07): D57 makes the chat with the Chief of Staff the core of the app from v1 (section "Chat with
+the Chief of Staff"); issue titles and gate verdicts are confirmed in scope. Revision 2 (2026-12-06) rewrote the spec
+for Andrew's app concept (screens 1 to 8). Depends on ADR 0015 (`Status: proposed`); this spec assumes its
+recommendations (1A, 2A, 3A, 4A, 5A, 7A; 6A is decided) and is updated when the human decides. Contract:
 `.fogon/contracts/fogond.yaml` (OpenAPI 3.1, `1.0.0`, draft).
 
 ## Problem
@@ -14,11 +15,13 @@ animates from a stream of changes, so the stream is the core of the API.
 
 ## Scope
 
-v1 = the screen-independent core + read models for screens 1 to 8 + the human writes, each write its own sub-issue
-with its own CISO review.
+v1 = the screen-independent core + the chat with the Chief of Staff + read models for screens 1 to 8 + the human
+writes, each write its own sub-issue with its own CISO review.
 
 - **Core:** process, binding and authentication, error model, versioning, the ordered and resumable event stream,
   the collector that feeds it, and the kitchen state (mascot).
+- **Chat with the Chief of Staff (D57):** the app's primary view. One thread per project, text plus structured cards
+  (questions with options, a proposed plan with Start / Change, questions relayed from another role, "Order up").
 - **Read models:** setup checks (1), service board (3), the line (4), activity and stats (5), brigade (6, read-only),
   the pass (7), kitchen state (8).
 - **Human writes:** memory approve and reject, send back, fire a ticket, merge; and, for onboarding, connect the
@@ -26,8 +29,8 @@ with its own CISO review.
 
 ## Non-goals (v1)
 
-- **The three items under "Needs a decision"** at the end: chat with the Chief of Staff, live approval cards, editing
-  the brigade.
+- **The two items under "Needs a decision"** at the end: live approval cards, editing the brigade.
+- **Talking to any role but the Chief of Staff** (D15). The chat shows only the CoS and fogond's own notices.
 - **A remote kitchen** (onboarding step 2, "an existing `fogond`, for example the Mac mini"). The app only ever needs
   a URL and a token, but serving them beyond loopback is D26's server mode: TLS, pairing a device, binding beyond
   `127.0.0.1`. It needs its own ADR. v1 onboarding offers "this computer" only.
@@ -141,7 +144,8 @@ Every human write:
 - **Keep-alive:** a `: keep-alive` comment every 15 seconds.
 - **Event types** (payloads in the contract): `hello`, `resync`, `issue.added`, `issue.status_changed`,
   `run.started`, `run.finished`, `station.changed`, `station.action`, `kitchen.changed`, `pr.shipped`,
-  `pass.changed`, `memory.decided`, `ticket.fired`, `issue.sent_back`, `collector.failed`, `collector.recovered`.
+  `pass.changed`, `memory.decided`, `ticket.fired`, `issue.sent_back`, `chat.message`, `chat.cos_state`,
+  `collector.failed`, `collector.recovered`.
 
 ### Collector
 
@@ -176,6 +180,99 @@ oldest first) so a busy workspace cannot flood Multica.
 3. `waiting_on_you`: the issue of the agent's latest run is now in `ready_for_human` or `blocked`.
 4. `handed_off`: the agent's latest run finished less than 10 minutes ago.
 5. `idle`: otherwise.
+
+## Chat with the Chief of Staff (D57)
+
+### Transport (ADR 0015, Decision 7)
+
+**What is known about Multica's chat.** From the Multica platform docs available to the brigade (the
+`multica-platform` skill and the runtime brief): a Multica chat is a conversation with one agent; every human
+message starts one agent turn (a task), the turns of one conversation share a branch
+(`agent/<agent>/chat-<session>`), and chats have wakeups (`multica chat wakeup create`). Fogón's Multica contract
+(`multica.yaml` 1.2.1) and the emulator have nothing for chat. **Not verifiable from this run:** its REST paths and
+payloads, whether a chat turn keeps the provider session or reloads the whole conversation, whether messages sent
+during a turn are coalesced into the next one, and the tokens per message. The Architect's permissions exclude
+`multica chat` and the run has no network. Sub-issue X0 verifies them.
+
+**Recommended (7A): a per-project "desk" thread, backed by a Multica issue and its comments.**
+
+- Each project of `factory.yaml` has one **desk issue**: title `Chief of Staff desk`, assigned to the project's Chief
+  of Staff agent, metadata `fogon_kind=desk`, kept out of the workflow board (the service, activity and kitchen
+  state skip issues with `fogon_kind=desk`). `fogond` creates it on the first chat use of a project, after the
+  human confirms (`POST /v1/chat/{project}/desk`), and remembers its id in the state.
+- A human message is a comment by the human (the human's Multica token) on the desk issue. Multica starts the
+  assignee's run when a comment arrives on an agent-assigned issue: this is exactly how every brigade role is woken
+  today, so the wake path is proven. **Cost: one Chief of Staff run per human message** (or fewer, if Multica
+  coalesces comments that arrive during a run; X0 measures it). The run's tokens appear in `fogon stats` under the
+  desk issue like any other run.
+- The Chief of Staff answers with comments on the desk issue. Its replies use the D16 header (`fogon: note`,
+  `to: [human]`) and, for a card, a `card` key (schema below). Other issues stay where the work is: when the CoS
+  fires work it creates or updates the real issues, as today.
+- Reads use the comment list operation (new to `fogon-multica`); the collector polls the desk issues of every
+  project each cycle (one request per desk), and `chat.message` events carry new messages.
+- Pros: the wake path, comment authorship and threading are already exercised by the whole brigade; the adapter
+  needs "add a comment" anyway (send back); the emulator needs comments either way; everything stays behind
+  `fogon-multica` (D42).
+- Cons: a long thread grows the CoS's reading cost (the role reads with `--since` and bounded tails); the desk is an
+  issue that is not a ticket (filtered out everywhere by `fogon_kind`).
+
+**Alternative (7B): Multica's native chat.** Adopt it if X0 shows it keeps the provider session across turns (cheaper
+per message) and has a stable REST API. The `ChatPort` in `fogon-core` hides the choice: switching is a new adapter
+method set and a migration of where the thread lives, not an API change for the app.
+
+**Dependency outside the brigade (D46).** The Chief of Staff must know the desk: read the human's message, answer
+there, use cards, relay other roles' questions there instead of on their issues, and never treat the desk as a
+ticket. That is a change to `roles/chief-of-staff/` and the workflow template, which only Andrew and his assistant
+make. Sub-issue X1 (assigned to the human) carries it. The chat parts can merge before it (the emulator scripts the
+CoS), but the chat is not usable with the real brigade until X1 lands.
+
+### Messages and cards
+
+`GET /v1/chat/{project}/messages` returns the thread oldest first, paged with a cursor. Each message is:
+`{id, at, author: "human" | "chief_of_staff" | "fogond", text, card | null, card_error | null, in_reply_to | null}`.
+
+- `chief_of_staff`: a comment on the desk by the project's CoS agent. `text` is its body without the header,
+  escaped (hidden and format characters as `<U+XXXX>`) and cut at 8,000 characters.
+- `human`: a comment on the desk by the token's Multica user.
+- `fogond`: a notice fogond generates itself, never stored in Multica: today only `order_up` (below). It is not a
+  role talking to the human, so D15 holds.
+- Any other author's comment on the desk is shown as `author: "other"` with no card, never as the CoS.
+
+**Card schema** (in the CoS comment's YAML header, key `card`; `fogon-core` parses and validates it):
+
+| `type` | Fields | Human answers with |
+| --- | --- | --- |
+| `question` | `id`, `prompt` (≤ 2,000), `options` (2 to 6 × `{id, label ≤ 80, detail ≤ 300?}`), `free_text` (bool) | `choice` (an option id) and/or `text` when `free_text` |
+| `plan` | `id`, `title` (≤ 200), `steps` (1 to 20 × ≤ 300), `issues` (0 to 20 issue keys) | `choice`: `start` or `change` (+ `text`, required for `change`) |
+| `relayed_question` | `id`, `from_role` (a role id), `issue` (an issue key), `prompt` (≤ 2,000), `options` (0 to 6, as above), `free_text` (bool) | as `question`; the CoS carries the answer to the issue |
+| `order_up` | `issue`, `title`, `pr_count`: **generated by fogond** when an issue enters `ready_for_human`, never parsed from a comment | nothing (a link to the pass) |
+
+- `id`: `[a-z0-9-]{1,40}`, unique in the thread; a repeated id makes the later card invalid.
+- Every string in a card is agent-written and untrusted: escaped, cut to its limit, returned as JSON text only.
+- An invalid card (unknown type, missing field, over a limit, a role or issue key that does not parse) is not
+  shown as a card: the message keeps its `text` and has `card_error` with one line; the app shows text only.
+- A card is **answered** when a later human message has `in_reply_to` = its id; answered cards come with
+  `answer: {choice, text}`. Answering twice is `409 conflict`.
+
+**Sending.** `POST /v1/chat/{project}/messages` `{text?, in_reply_to?, choice?}` + `Idempotency-Key` posts one human
+comment on the desk:
+
+```yaml
+fogon: note
+from: human
+to: [chief-of-staff]
+reply_to: <card id>      # only when answering a card
+choice: <option id>      # only when answering a card with options
+```
+
+followed by the text. `text` 0 to 8,000 characters (at least one of `text`, `choice`); `choice` must be an option of
+the card (`start`/`change` for a plan) → else `400 invalid_choice`. The header is written by fogond, never taken
+from the request; text that itself starts with `fogon:` or a fenced YAML block is posted after the header and stays
+text (the CoS role treats only the first header as the message's header).
+
+**CoS activity.** `GET /v1/chat/{project}` returns the desk (issue key, or `null` before it exists) and
+`cos_state`: `thinking` while the CoS has an in-flight run on the desk, `idle` otherwise; `chat.cos_state` events
+announce changes, so the app can show "the Chief of Staff is typing".
 
 ## Read models (screens)
 
@@ -282,7 +379,7 @@ output. It builds each line from a fixed template and a few allow-listed fields:
 - `memory`: pending memory proposals whose `task` is this issue (`<project>/<KEY>`).
 - `pass.changed` is emitted when the PR states or CI statuses of an issue in `ready_for_human` change.
 
-### Issue titles (ADR 0015, 6A)
+### Issue titles (ADR 0015, Decision 6: decided by Andrew, 2026-12-07)
 
 The service, pass and activity views show the issue title. `fogon-multica` starts reading `title` and `created_at`
 from `listIssues`; C2 adds both to `IssueSummary` in `multica.yaml` (minor bump; the description that says titles
@@ -302,6 +399,7 @@ Each is its own sub-issue and its own CISO review.
 | Fire a ticket | `POST /v1/projects/{project}/tickets` `{title, description}` + `Idempotency-Key` | creates an issue in the project with status `todo` (which hands it to the Chief of Staff), authored by the human | `ticket.fired` |
 | Merge | `POST /v1/issues/{key}/merge` `{expected_status, prs: [{url, head_sha}]}` | for every linked PR, in order: `gh pr merge <url> --merge --match-head-commit <sha>` (never `--admin`; GitHub's rules decide); stops at the first failure and reports each PR; when all merged, moves the issue to `done` | `pr.shipped`, `issue.status_changed` |
 | Connect the orchestrator | `POST /v1/setup/orchestrator` `{url, workspace, token}` | the `fogon login` use case: checks the token with Multica, stores it in the keychain, writes the `orchestrator` section through `fogon init`'s writer | `kitchen.changed` |
+| Talk to the Chief of Staff (CH2) | `POST /v1/chat/{project}/messages` `{text?, in_reply_to?, choice?}` + `Idempotency-Key`; `POST /v1/chat/{project}/desk` (CH1) | one human comment on the desk with fogond's header; creates the desk once | `chat.message` |
 | Bring a project | `POST /v1/setup/projects` `{path, name}` | `fogon init project` on the folder (creates only what is missing), then adds the project to `factory.yaml` through `fogon init`'s writer | `kitchen.changed` |
 
 Write details:
@@ -328,6 +426,10 @@ Write details:
 | Change an issue's status | send back, merge | **missing** | **missing** |
 | Create an issue | fire a ticket | **missing** | **missing** |
 | The project's workflow (statuses and return statuses) | send back | `listWorkflows` yes | yes |
+| List an issue's comments (with author and time) | chat | **missing** | **missing** |
+| Set an issue's metadata (`fogon_kind=desk`) and assign it | chat desk | **missing** | **missing** |
+| A Chief of Staff that answers on the desk | chat tests | n/a | **missing**: the emulator answers a human comment on a desk issue with the next scripted comment of its seed (text or card) and records a run (`queued` → `running` → `completed`) for it |
+| Multica native chat (7B only) | — | **missing** | **missing**; not needed with 7A |
 
 `gh` operations, all run as the human through `fogon-github`; the stand-in in `fogon-agent-cli-emulator` has `pr
 view` and `pr list`, and needs **`pr view --json` with `statusCheckRollup`, `reviewDecision`, `headRefOid`,
@@ -340,6 +442,9 @@ uses each one confirms the path and payload against the Multica server version i
 ## Data model
 
 - `metric_issues`: new nullable `title` and `created_at` columns (one migration).
+- `chat_desks`: `(scope, project, remote_issue_id, created_at)`, one row per project (one migration, in CH1).
+  Desk comments are not stored: the thread is read from Multica (with an in-memory cache of the last 200 messages per
+  project for events).
 - New `MetricsStore` reads: the board (issues of a project with their latest runs), runs with filters and a cursor,
   and status changes since a time (today's service). A busy timeout of 5 seconds on the state's connections, so the
   CLI and the daemon can use it together.
@@ -353,7 +458,9 @@ uses each one confirms the path and payload against the Multica server version i
   messages); `gh` output (JSON of PRs, review file contents).
 - **Boundaries:** (1) other local users and processes vs. the daemon: the `0600` connection file and token;
   (2) browser pages vs. the daemon: `Host`, `Origin`, CORS, JSON content type; (3) agent-written text vs. the
-  human's screen: escaping, the summarizer's allow-lists and scrub, titles cut and escaped; (4) Multica and GitHub
+  human's screen: escaping, the summarizer's allow-lists and scrub, titles cut and escaped, chat cards validated
+  against their schema and shown as text when invalid, the CoS identified by agent id and never by the comment's
+  own header; (4) Multica and GitHub
   vs. Fogón: parse only listed fields; (5) the human's writes vs. the brigade's work: expected state, idempotency,
   no `--admin` merge.
 - **Secrets:** the API token (memory and the `0600` file only); the Multica token (keychain, held by
@@ -412,6 +519,8 @@ and temporary directories.
   fetched.
 - AC20. Titles: an issue whose title holds U+202E, U+200B and 300 characters comes back escaped and cut to 200;
   issues collected before the migration show `title: null` until fetched again.
+- AC20b. An issue with metadata `fogon_kind=desk` appears in no service list, no burner, no activity row and no
+  kitchen-state count (once C2 can read metadata; until CH1 lands no desk exists).
 
 **C3 — event stream and kitchen state**
 
@@ -482,6 +591,36 @@ and temporary directories.
 - AC40. `POST /v1/setup/projects/inspect` reports `.fogon/` contents, `origin`, linked repos and station count for a
   temporary git repo; a relative path, a path outside `$HOME`, a symlink at any level or a missing folder is `400
   invalid_path`; no file content is read but `.git/config`.
+
+**CH1 — chat thread (read) and cards**
+
+- AC51. (Core) The card parser accepts a valid card of each type and returns `card_error` (one line) for: an unknown
+  type, a missing field, each limit exceeded by one character or item, an option id that repeats, a card id that
+  repeats in the thread, a `from_role` that is not a role, an `issue` that is not an issue key; an invalid card's
+  message keeps its text.
+- AC52. `POST /v1/chat/{project}/desk` creates one desk issue (assigned to the project's Chief of Staff agent,
+  metadata `fogon_kind=desk`) in the emulator and stores it; a second call returns the same desk; `GET
+  /v1/chat/{project}` returns it and `cos_state`. Before it exists, `GET .../messages` is `409 desk_missing`.
+- AC53. `GET /v1/chat/{project}/messages` returns the desk's comments oldest first with `author` (`chief_of_staff`
+  only for comments by the project's CoS agent id, whatever their header says; `human` for the token's user; `other`
+  otherwise), text without the header, escaped and cut at 8,000, and the parsed card; cursor paging returns every
+  message once.
+- AC54. A CoS comment that arrives on the desk emits `chat.message` within two poll intervals; a CoS run on the desk
+  emits `chat.cos_state` `thinking` then `idle`; when an issue enters `ready_for_human`, an `order_up` message from
+  `fogond` is emitted once, with its title and PR count.
+- AC55. A card is shown answered (with `answer`) when a later human message replies to its id.
+
+**CH2 — sending to the Chief of Staff**
+
+- AC56. `POST /v1/chat/{project}/messages` posts one comment authored by the token's user on the desk with the header
+  of the spec (only the keys that apply) followed by the text; the emulator's scripted CoS answers it, and the answer
+  comes back through `GET .../messages` and `chat.message`.
+- AC57. Answering a card with a valid `choice` sets `reply_to` and `choice`; an unknown choice is `400
+  invalid_choice`; `change` on a plan without text is `400 invalid_comment`; answering an already answered card is
+  `409 conflict`; a `text` that starts with `fogon:` or a fenced YAML block is posted after fogond's header and the
+  emulator records it as body text.
+- AC58. The same `Idempotency-Key` twice posts one comment; neither `text` nor `choice` is `400 invalid_body`;
+  `text` over 8,000 is `400 invalid_comment`.
 
 **W1 — memory**
 
@@ -588,21 +727,16 @@ independent.
 | 5 | W4 | Merge | AC47–AC48 | about 200: `fogon-github` merge 50, endpoint, checks and per-PR report 150 |
 | 5 | W5 | Connect the orchestrator | AC49 | about 150: endpoint over the login use case and `fogon init`'s writer |
 | 5 | W6 | Bring a project | AC50 | about 150: endpoint over `fogon init project` and the factory writer |
+| 0 | X0 (human's assistant) | Verify Multica chat and comment wake-ups on the real server: REST paths of chat, whether a chat turn keeps the provider session, coalescing of messages during a turn, tokens per message for a desk comment vs. a chat message (5 messages each, read with `fogon stats`); record in `docs/phase0/` | the report answers each question with evidence | no production code |
+| 0 | X1 (human, D46) | The Chief of Staff role and workflow know the desk: answer there, cards in the header, relay other roles' questions as `relayed_question`, never treat the desk as a ticket | an eval case (D48) where the CoS answers a desk message with a valid `question` card | role files, not production code |
+| 4 | CH1 | Chat thread (read), desk, cards, CoS state, order up | AC51–AC55 | about 450: core card schema and parser 150, `ChatPort` and desk use cases 60, `fogon-multica` list comments, create desk, metadata 90, `fogon-sqlite` `chat_desks` 40, collector desk polling and events 50, three endpoints 60. Above the 400 target, under 800; the parser and the thread that shows it are one behavior. First of stage 4 (D57: the app's primary view) |
+| 5 | CH2 | Sending to the Chief of Staff | AC56–AC58 | about 200: core message header builder and answer validation 80, endpoint with the shared write rules 90, `fogon-multica` comment authorship check 30 (the emulator's scripted CoS is not counted) |
 
 Each write (W1 to W6) has its own CISO design check on its sub-issue before code, as asked.
 
 ## Needs a decision (Andrew) — not split, no sub-issues
 
-### Chat with the Chief of Staff
-
-- Multica has chat (`multica chat`, and chat wakeups). Fogón's contract (`multica.yaml` 1.2.1) and the emulator have
-  nothing for it, and this run could not check its API or its cost: the Architect's permissions do not include
-  `multica chat`, and the run has no network. To verify, as Phase 0 did: whether a chat message to an agent starts an
-  agent run, whether that run keeps the conversation's context or reloads it, and its tokens per message.
-- Expected cost if each message starts a run (to confirm): one Chief of Staff turn per human message, measured like
-  any run by `fogon stats` (tokens of a full context load each time, unless Multica keeps the session).
-- API shape if chosen: `POST /v1/chat/messages`, `GET /v1/chat/messages?cursor=`, `chat.message` events; the CoS's
-  replies are untrusted text. Needs the chat endpoints in the emulator (D48).
+The chat with the Chief of Staff moved into v1 (D57); see "Chat with the Chief of Staff".
 
 ### Live approval cards
 
