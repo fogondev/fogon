@@ -13,3 +13,10 @@ Branch `fogon/FOGO-89` at cbe48c2, PR #65.
 - The developer loosened the bounds of that test and its twin (93048f3). CI run 47740633007: architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy all pass.
 - 93048f3 also changes code after the CISO review (S1 `/bin/date`, S2 U+2028/2029, S3 fixed 500 body); the security gate should see it.
 - Result: approved.
+
+## Re-run at ba54b35 (develop merged into the branch)
+
+- CI run 47913914091 / 47913913947: architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy all pass.
+- No compose environment in this project; CI is the integration run.
+- Open item, not a CI failure: the merge took `develop`'s `multica.yaml` 1.3.0 and emulator 1.2.0 unchanged, so the `title` / `created_at` contract change is not on the branch (the code already follows it). The Architect must re-apply it as multica 1.4.0 and emulator 1.3.0 (original text in 84a95dd) before merge.
+- Result: approved.
