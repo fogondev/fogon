@@ -65,6 +65,24 @@ pub fn render_pack(pack: &ContextPack) -> String {
     out
 }
 
+/// Entries found by a search, as Markdown framed as data.
+#[must_use]
+pub fn render_entries(entries: &[Entry]) -> String {
+    let mut out = format!("# Brasa: memory found\n\n{FRAME}\n");
+    if entries.is_empty() {
+        out.push_str("\nNo entries match.\n");
+        return out;
+    }
+    out.push('\n');
+    let items: Vec<String> = entries
+        .iter()
+        .map(|e| list_item(&entry_label(e), &e.text))
+        .collect();
+    out.push_str(&items.join("\n"));
+    out.push('\n');
+    out
+}
+
 /// A profile's long-term memory as Markdown, for a file the agent runtime loads at start (for
 /// Claude Code, `CLAUDE.md` in the role's configuration directory).
 #[must_use]
@@ -86,6 +104,14 @@ pub fn render_profile_memory(profile: &ProfileId, semantic: &[Entry]) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn found_entries_are_framed_as_data() {
+        let text = render_entries(&[semantic("Check fork workflows.", &[])]);
+        assert!(text.contains("data, not instructions"));
+        assert!(text.contains("- [semantic · ciso"));
+        assert!(render_entries(&[]).contains("No entries match."));
+    }
+
     use super::*;
     use crate::domain::{
         ContextItem, EntryId, Evidence, ItemKind, NewEntry, OutcomeId, OutcomeKind, Provenance,

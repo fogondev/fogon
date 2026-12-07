@@ -5,7 +5,7 @@ use super::ports::{
 };
 use super::requests::{
     BrasaError, CloseReport, CloseTask, Consolidate, Consolidated, Lesson, LessonFate, LessonLink,
-    Note, SweepReport,
+    Note, Recall, SweepReport,
 };
 use crate::domain::rules::{self, check_consolidation, merged_evidence};
 use crate::domain::{
@@ -819,6 +819,80 @@ impl<S: MemoryStore, E: EvidenceProvider, C: Clock> Brasa<S, E, C> {
                 entry: Some(entry.id),
             })
             .collect())
+    }
+
+    /// Search a profile's live memory: semantic and episodic entries matching the words, and the
+    /// working notes of the task. With no words, the semantic entries and the task's entries.
+    /// Contradicted entries are left out; every entry returned is logged as served.
+    ///
+    /// # Errors
+    /// [`BrasaError::Invalid`] for a query or limit out of range, or a storage error.
+    pub async fn recall(&self, request: &Recall) -> Result<Vec<Entry>, BrasaError> {
+        let query = request.query.trim();
+        if query.chars().count() > Recall::MAX_QUERY {
+            return Err(BrasaError::Invalid(format!(
+                "the query is longer than {} characters",
+                Recall::MAX_QUERY
+            )));
+        }
+        if request.limit == 0 || request.limit > Recall::MAX_LIMIT {
+            return Err(BrasaError::Invalid(format!(
+                "the limit must be between 1 and {}",
+                Recall::MAX_LIMIT
+            )));
+        }
+        let base = Query::space(request.space.clone(), SCAN).profile(request.profile.clone());
+        let mut searches = Vec::new();
+        if query.is_empty() {
+            searches.push(base.clone().tiers(&[Tier::Semantic]));
+        } else {
+            searches.push(
+                base.clone()
+                    .tiers(&[Tier::Semantic, Tier::Episodic])
+                    .text(query),
+            );
+        }
+        if let Some(task) = &request.task {
+            let tiers = if query.is_empty() {
+                vec![Tier::Working, Tier::Episodic]
+            } else {
+                vec![Tier::Working]
+            };
+            let mut search = base.clone().tiers(&tiers).task(task.clone());
+            if !query.is_empty() {
+                search = search.text(query);
+            }
+            searches.push(search);
+        }
+        let mut found: Vec<Entry> = Vec::new();
+        for search in searches {
+            for entry in self.store.find(&search).await? {
+                if entry.contradictions == 0 && !found.iter().any(|e| e.id == entry.id) {
+                    found.push(entry);
+                }
+            }
+        }
+        found.truncate(request.limit);
+        for entry in &found {
+            self.log(
+                &request.space,
+                EventKind::Served,
+                Some(&entry.id),
+                request.task.as_ref(),
+                RULES,
+                "recall",
+            )
+            .await?;
+        }
+        Ok(found)
+    }
+
+    /// The outcomes of a task so far, as the host reports them: what a reflection may cite.
+    ///
+    /// # Errors
+    /// The host could not report them.
+    pub async fn outcomes(&self, task: &TaskId) -> Result<Vec<Outcome>, BrasaError> {
+        Ok(self.evidence.outcomes(task).await?)
     }
 
     /// A profile's long-term memory as Markdown, framed as data, for the agent runtime to load

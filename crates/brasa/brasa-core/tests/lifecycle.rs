@@ -19,7 +19,7 @@ use brasa_core::application::ports::{
 };
 use brasa_core::application::{
     BrasaError, CloseTask, Consolidate, Consolidated, InMemoryStore, Lesson, LessonFate,
-    LessonLink, Note,
+    LessonLink, Note, Recall,
 };
 use brasa_core::domain::{
     AgentId, ArchiveReason, ContextItem, ContextRequest, EntryId, ItemKind, Mode, Outcome,
@@ -1114,4 +1114,108 @@ async fn a_pinned_entry_is_not_hidden_by_a_contradiction() {
             .entries()
             .contains(&id)
     );
+}
+
+fn recall(task: Option<&str>, query: &str, limit: usize) -> Recall {
+    Recall {
+        space: space(),
+        profile: ciso(),
+        task: task.map(|t| TaskId::new(t).unwrap()),
+        query: query.into(),
+        limit,
+    }
+}
+
+#[tokio::test]
+async fn recall_finds_live_memory_of_the_profile_and_the_task() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let report = f
+        .brasa
+        .close_task(close(
+            "t1",
+            vec![lesson(LESSON, &["t1-ci"], LessonLink::New)],
+            false,
+        ))
+        .await
+        .unwrap();
+    let lesson_id = kept(&report.lessons[0]);
+    let note_id = f
+        .brasa
+        .note(note(
+            "t2",
+            "The fork workflow lives in ci.yml, job build.",
+            false,
+        ))
+        .await
+        .unwrap();
+
+    let by_words = f
+        .brasa
+        .recall(&recall(None, "repository tokens", 5))
+        .await
+        .unwrap();
+    assert_eq!(
+        by_words.iter().map(|e| &e.id).collect::<Vec<_>>(),
+        vec![&lesson_id]
+    );
+    let notes = f
+        .brasa
+        .recall(&recall(Some("t2"), "fork workflow", 5))
+        .await
+        .unwrap();
+    assert!(notes.iter().any(|e| e.id == note_id), "{notes:?}");
+    let other_task = f
+        .brasa
+        .recall(&recall(Some("t3"), "fork workflow", 5))
+        .await
+        .unwrap();
+    assert!(
+        other_task.iter().all(|e| e.id != note_id),
+        "working notes stay with their task"
+    );
+    let served = f
+        .brasa
+        .store()
+        .events(&brasa_core::application::ports::EventQuery {
+            space: space(),
+            entry: Some(lesson_id.clone()),
+            task: None,
+            kinds: vec![brasa_core::domain::EventKind::Served],
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    let returned = [&by_words, &notes, &other_task]
+        .iter()
+        .filter(|found| found.iter().any(|e| e.id == lesson_id))
+        .count();
+    assert_eq!(
+        served.len(),
+        returned,
+        "every recall that returns it is logged"
+    );
+}
+
+#[tokio::test]
+async fn recall_refuses_out_of_range_requests() {
+    let f = fixture(Policy::default());
+    for bad in [
+        recall(None, "x", 0),
+        recall(None, "x", 21),
+        recall(None, &"x".repeat(501), 5),
+    ] {
+        assert!(
+            matches!(f.brasa.recall(&bad).await, Err(BrasaError::Invalid(_))),
+            "{bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn outcomes_are_the_hosts() {
+    let f = fixture(Policy::default());
+    f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
+    let outcomes = f.brasa.outcomes(&TaskId::new("t1").unwrap()).await.unwrap();
+    assert_eq!(outcomes.len(), 1);
 }

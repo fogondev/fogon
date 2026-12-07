@@ -23,7 +23,7 @@ pub use hidden::{first_hidden, is_hidden};
 pub use ids::{AgentId, EntryId, IdError, OutcomeId, ProfileId, SpaceId, TaskId};
 pub use outcome::{Outcome, OutcomeKind};
 pub use policy::{Mode, Policy};
-pub use render::{entry_label, render_pack, render_profile_memory};
+pub use render::{entry_label, render_entries, render_pack, render_profile_memory};
 pub use tier::Tier;
 pub use time::Timestamp;
 pub use validate::{Rejection, TextLimits, validate_text};

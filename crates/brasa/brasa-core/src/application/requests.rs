@@ -133,6 +133,28 @@ pub enum Consolidated {
     Recorded,
 }
 
+/// An agent searching its profile's memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recall {
+    /// The memory world.
+    pub space: SpaceId,
+    /// The agent's profile.
+    pub profile: ProfileId,
+    /// The task, whose working notes are searched too.
+    pub task: Option<TaskId>,
+    /// Plain words; empty for the profile's long-term memory and the task's entries.
+    pub query: String,
+    /// The most entries to return, at most [`Recall::MAX_LIMIT`].
+    pub limit: usize,
+}
+
+impl Recall {
+    /// The largest `limit`.
+    pub const MAX_LIMIT: usize = 20;
+    /// The longest `query`, in characters.
+    pub const MAX_QUERY: usize = 500;
+}
+
 /// What a sweep did.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SweepReport {
