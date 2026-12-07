@@ -451,3 +451,26 @@ Open, unchanged:
 - P2, P3, H2 (FOGO-121) and K3: before `Mode::Autonomous`.
 - H4 (FOGO-122) and P4.
 - Q3 (hygiene).
+
+### Context pack before every turn (PR #87, Brasa step 3, D64)
+
+- Pull request: fogondev/fogon#87, head `c060256`.
+- Scanners (`security`, run 47875693687): gitleaks pass, semgrep pass, trivy pass.
+- Other checks (run 47875693744): architecture, deny and lint pass. test and coverage were still pending when I read them.
+- Result: **approved**, no blocking finding.
+
+#### What was checked
+
+- **Inputs.** The hook's identity, database, budget and outside roles all come from flags that `permissions install` writes into the admin-owned `settings.json`; paths needing quoting are refused, as for `mcp.json`. The hook event on stdin is read and discarded. The task comes from the run (D66), never from the role.
+- **Output.** stdout carries only `render_pack` for the role's own profile and the run's issue, framed as data. It is the same text the `context_pack` tool already returned to the role, so nothing new crosses the sandbox: the database stays unreadable to the role, which sees only its own pack. Errors go to stderr as one line without secrets; the token is never printed.
+- **Never blocks a turn.** Flag errors, a bad role, a budget out of range (100 to 100000), no run and an unreadable database all exit 0 with nothing on stdout (tests). `serve` still fails closed on bad flags (exit 2).
+- **Writes.** Only the `served` events the tool already logs, made by admin-installed code. The 60 s timeout is bounded.
+
+#### R1 (non-blocking, pre-existing, verify): can a role rewrite the run's `task-env.json`?
+
+- **Where it lives.** D66 places the file at `$TMPDIR/multica-claude-warm-<id>/task-env.json`, and the role's sandbox allows writes to its `TMPDIR`. If that is the same directory, code a role runs can rewrite `MULTICA_TASK_ID` before a turn. The pack, the server and `GateEvidence` would then serve and judge another issue, and the taint would be computed for that issue too.
+- **Impact.** "The agent never declares the task nor the taint" (D66) would no longer hold. A role could pick an untainted issue, or cite another issue's outcomes in `reflect`.
+- **Not new in #87.** The server already re-reads the file on every call; this PR only adds one more reader. I could not check it from my run, because the guard refuses reading that path.
+- **Expected.**
+  1. From a Developer run, show whether `$TMPDIR/multica-claude-warm-*/task-env.json` exists under the sandbox's writable `TMPDIR` and whether appending to it fails.
+  2. If it does not fail, deny writes to `multica-claude-warm-*` in the generated sandbox (and reads, if the token should not be visible), or have Fogón cross-check `MULTICA_TASK_ID` against Multica (the run's agent must be the installed agent).
