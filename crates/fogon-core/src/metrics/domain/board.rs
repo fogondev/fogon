@@ -6,7 +6,7 @@ use std::fmt;
 
 use super::{Gate, IssueKey, IssueTimeline, RunStatus, StatusKey, rejections};
 use crate::factory::domain::{AgentState, ProjectState, RemoteId, Role, Timestamp};
-use crate::memory::domain::escape_hidden;
+use crate::shared::domain::is_cf;
 
 /// The longest title kept, in characters.
 const MAX_TITLE: usize = 200;
@@ -23,20 +23,15 @@ impl IssueTitle {
     /// Escapes and cuts `raw`.
     #[must_use]
     pub fn new(raw: &str) -> Self {
-        let (escaped, _) = escape_hidden(raw);
-        Self(
-            escaped
-                .chars()
-                .map(|c| {
-                    if matches!(c, '\n' | '\t' | '\u{2028}' | '\u{2029}') {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .take(MAX_TITLE)
-                .collect(),
-        )
+        let escaped: String = raw
+            .chars()
+            .map(|c| match c {
+                '\n' | '\t' | '\u{2028}' | '\u{2029}' => " ".to_owned(),
+                c if c.is_control() || is_cf(c) => format!("<U+{:04X}>", u32::from(c)),
+                c => c.to_string(),
+            })
+            .collect();
+        Self(escaped.chars().take(MAX_TITLE).collect())
     }
 
     /// The title.

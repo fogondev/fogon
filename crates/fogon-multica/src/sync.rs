@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
-use crate::{Failure, MAX_BODY_BYTES, MAX_LIST_BYTES, MulticaOrchestrator, WORKSPACE_HEADER};
+use crate::{Failure, MAX_BODY_BYTES, MAX_LIST_BYTES, MulticaOrchestrator};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
@@ -217,7 +217,7 @@ fn fill(template: &str, ids: &[&RemoteId]) -> Result<String> {
     Ok(path)
 }
 
-fn encode(value: &Value) -> Result<Vec<u8>> {
+pub(crate) fn encode(value: &Value) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| unexpected("a request body could not be written"))
 }
 
@@ -290,7 +290,10 @@ impl MulticaOrchestrator {
             .client
             .request(method, format!("{}{path}", self.base_url))
             .header(AUTHORIZATION, self.authorization.clone())
-            .header(WORKSPACE_HEADER, self.workspace_header.clone());
+            .header(
+                self.workspace_header_name.clone(),
+                self.workspace_header.clone(),
+            );
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
         }

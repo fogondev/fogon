@@ -1,17 +1,19 @@
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::check::{RunRequest, check_request};
+use super::check::{MAX_SCENARIO_BYTES, RunRequest, check_request};
 use super::exec_ports::{
-    Builder, BuiltBinaries, Emulator, EvidenceStore, InputLine, ProcessRunner, Sandbox, StepSpec,
-    Workspace,
+    Builder, BuiltBinaries, CloneState, Emulator, EvidenceStore, InputLine, ProcessRunner, Sandbox,
+    Source, SourceClone, StepSpec, Workspace,
 };
 use super::ports::{QaFilesystem, ScenarioParser};
+use super::provision::{provision, unchanged};
 use crate::qa::domain::{
-    ExitKind, Input, Normalizer, PlaceholderValues, Refusal, Scenario, ScenarioSummary, Step,
-    StepOutcome, StepRecord, StepStatus, ValidatedScenario, classify, evidence_text, render, slug,
-    unified_diff,
+    BASE_BRANCH, ExitKind, Input, Normalizer, PlaceholderValues, Refusal, Scenario,
+    ScenarioSummary, Step, StepOutcome, StepRecord, StepStatus, ValidatedScenario, classify,
+    evidence_text, is_canonical_url, render, slug, unified_diff,
 };
 use crate::shared::domain::quote;
 
@@ -41,7 +43,32 @@ pub struct RunDeps<'a> {
     pub runner: &'a dyn ProcessRunner,
     /// Evidence files.
     pub store: &'a dyn EvidenceStore,
+    /// The repository the code to build comes from.
+    pub source: &'a dyn Source,
 }
+
+/// An evidence store that remembers what it wrote, for the bundle at the end of the run.
+struct Recording<'a> {
+    inner: &'a dyn EvidenceStore,
+    written: RefCell<Vec<(PathBuf, String)>>,
+}
+
+impl EvidenceStore for Recording<'_> {
+    fn exists(&self, dir: &Path) -> bool {
+        self.inner.exists(dir)
+    }
+
+    fn write(&self, dir: &Path, file: &str, text: &str) -> Result<(), String> {
+        self.inner.write(dir, file, text)?;
+        self.written
+            .borrow_mut()
+            .push((dir.join(file), text.to_owned()));
+        Ok(())
+    }
+}
+
+/// The bundle is cut here.
+const BUNDLE_CAP: usize = 2 * 1024 * 1024;
 
 /// What `fogon qa run` prints and exits with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,10 +91,29 @@ impl RunOutcome {
     }
 }
 
-struct Checkout {
+/// A checkout of QA's (`--repo`, `--base`): where scenarios, seeds and scripts are read from.
+struct Target {
     label: &'static str,
     path: PathBuf,
     commit: String,
+}
+
+/// A [`Target`] with the runner's own clone, the only thing that is ever built.
+struct Checkout {
+    label: &'static str,
+    /// QA's checkout: data only.
+    path: PathBuf,
+    commit: String,
+    url: String,
+    branch: String,
+    clone: Box<dyn SourceClone>,
+    before: CloneState,
+}
+
+impl Checkout {
+    fn source(&self) -> (String, String, String) {
+        (self.url.clone(), self.branch.clone(), self.commit.clone())
+    }
 }
 
 /// Runs a request: first cleans up what earlier, interrupted runs left behind, then checks the
@@ -95,16 +141,92 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
         Ok(scenarios) => scenarios,
         Err(refusal) => return RunOutcome::refused(&refusal),
     };
-    let (checkouts, out) = match preflight(request, &scenarios, deps) {
+    let (targets, out) = match preflight(request, &scenarios, deps) {
         Ok(ready) => ready,
         Err(refusal) => return RunOutcome::refused(&refusal),
     };
-    let builds = match build_all(&checkouts, &out, deps) {
+    let checkouts = match provision_all(targets, request, deps) {
+        Ok(checkouts) => checkouts,
+        Err(refusal) => return RunOutcome::refused(&refusal),
+    };
+    let recording = Recording {
+        inner: deps.store,
+        written: RefCell::new(Vec::new()),
+    };
+    let deps = &RunDeps {
+        store: &recording,
+        ..*deps
+    };
+    let mut outcome = execute(&checkouts, &scenarios, &out, caller_home, deps);
+    // A refusal (exit 2) writes nothing.
+    if outcome.code != 2
+        && let Err(reason) = write_bundle(request, &checkouts, &out, &recording, deps)
+    {
+        outcome.code = outcome.code.max(1);
+        outcome
+            .stdout
+            .push(format!("ERROR evidence bundle: {reason}"));
+    }
+    outcome
+}
+
+/// The runner's own clone of each target, proven to hold the commit (behavior 11).
+fn provision_all(
+    targets: Vec<Target>,
+    request: &RunRequest,
+    deps: &RunDeps<'_>,
+) -> Result<Vec<Checkout>, Refusal> {
+    let url = deps
+        .source
+        .home_url(&request.project)
+        .map_err(|reason| Refusal::new(format!("--project: {reason}")))?;
+    if !is_canonical_url(&url) {
+        return Err(Refusal::new(format!(
+            "--project {}: its home repository must be https://github.com/<owner>/<name>",
+            quote(&request.project)
+        )));
+    }
+    let mut checkouts = Vec::new();
+    for target in targets {
+        let (flag, branch) = if target.label == "head" {
+            ("--commit", request.branch.as_str())
+        } else {
+            ("--base-commit", BASE_BRANCH)
+        };
+        let made = provision(deps.source, &url, branch, flag, &target.commit)?;
+        if !deps.workspace.has_test_credential_store(made.clone.path()) {
+            return Err(Refusal::new(format!(
+                "{flag}: the commit has no test-credential-store feature in fogon-cli"
+            )));
+        }
+        checkouts.push(Checkout {
+            label: target.label,
+            path: target.path,
+            commit: target.commit,
+            url: url.clone(),
+            branch: branch.to_owned(),
+            clone: made.clone,
+            before: made.before,
+        });
+    }
+    Ok(checkouts)
+}
+
+/// Builds each clone and runs every scenario on each.
+fn execute(
+    checkouts: &[Checkout],
+    scenarios: &[ValidatedScenario],
+    out: &Path,
+    caller_home: &str,
+    deps: &RunDeps<'_>,
+) -> RunOutcome {
+    let out = out.to_path_buf();
+    let builds = match build_all(checkouts, &out, caller_home, deps) {
         Ok(builds) => builds,
         Err(failed) => return failed,
     };
     for built in &builds {
-        for scenario in &scenarios {
+        for scenario in scenarios {
             if let Err(refusal) = check_programs(scenario.scenario(), built) {
                 return RunOutcome::refused(&refusal);
             }
@@ -116,8 +238,9 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
         stderr: None,
     };
     let mut keep_out: Vec<PathBuf> = checkouts.iter().map(|c| c.path.clone()).collect();
+    keep_out.extend(checkouts.iter().map(|c| c.clone.path().to_path_buf()));
     keep_out.push(out.clone());
-    for scenario in &scenarios {
+    for scenario in scenarios {
         // The step files of each checkout, head first; `None` when the scenario could not run.
         let mut written: Vec<Option<Vec<(String, String)>>> = Vec::new();
         for (checkout, built) in checkouts.iter().zip(&builds) {
@@ -166,32 +289,65 @@ fn run_checked(request: &RunRequest, caller_home: &str, deps: &RunDeps<'_>) -> R
 fn build_all(
     checkouts: &[Checkout],
     out: &Path,
+    caller_home: &str,
     deps: &RunDeps<'_>,
 ) -> Result<Vec<BuiltBinaries>, RunOutcome> {
     let mut builds = Vec::new();
     for checkout in checkouts {
-        match deps.builder.build(&checkout.path) {
-            Ok(built) => builds.push(built),
-            Err(failure) => {
-                let file = if checkout.label == "head" {
-                    "build.log"
-                } else {
-                    "build-base.log"
-                };
-                let _ = deps.store.write(out, file, &failure.0);
-                return Err(RunOutcome {
-                    code: 3,
-                    stdout: Vec::new(),
-                    stderr: Some(format!(
-                        "qa: the build of the {} failed; see {}",
-                        checkout.label,
-                        out.join(file).display()
-                    )),
-                });
-            }
+        let result = deps.builder.build(checkout.clone.path());
+        let after = checkout.clone.state(&checkout.commit);
+        let file = if checkout.label == "head" {
+            "build.log"
+        } else {
+            "build-base.log"
+        };
+        // A build that changed the clone ends the run, whether it succeeded or not (exit 4).
+        let tampered = !after.is_ok_and(|after| unchanged(&checkout.before, &after));
+        let log = match &result {
+            Ok(_) => "the build succeeded\n",
+            Err(failure) => failure.0.as_str(),
+        };
+        if tampered || result.is_err() {
+            let log = normalize_log(log, checkout, caller_home, deps);
+            let _ = deps.store.write(out, file, &log);
         }
+        let (code, line) = if tampered {
+            (4, "the clone changed during the build".to_owned())
+        } else if result.is_err() {
+            (
+                3,
+                format!(
+                    "the build of the {} failed; see {}",
+                    checkout.label,
+                    out.join(file).display()
+                ),
+            )
+        } else {
+            builds.extend(result.ok());
+            continue;
+        };
+        return Err(RunOutcome {
+            code,
+            stdout: Vec::new(),
+            stderr: Some(format!("qa: {line}")),
+        });
     }
     Ok(builds)
+}
+
+/// The build log without a machine path: the clone as `{repo}`, the places the build's
+/// environment names, and the home as `~`.
+fn normalize_log(log: &str, checkout: &Checkout, caller_home: &str, deps: &RunDeps<'_>) -> String {
+    let mut replacements = vec![
+        (
+            checkout.clone.path().display().to_string(),
+            "{repo}".to_owned(),
+        ),
+        (checkout.path.display().to_string(), "{repo}".to_owned()),
+    ];
+    replacements.extend(deps.builder.log_paths());
+    replacements.push((caller_home.to_owned(), "~".to_owned()));
+    Normalizer { replacements }.apply(log)
 }
 
 /// Every precondition that needs no build: the commits, the checkouts' state, `--out`.
@@ -199,7 +355,7 @@ fn preflight(
     request: &RunRequest,
     scenarios: &[ValidatedScenario],
     deps: &RunDeps<'_>,
-) -> Result<(Vec<Checkout>, PathBuf), Refusal> {
+) -> Result<(Vec<Target>, PathBuf), Refusal> {
     let mut named = vec![("--repo", "head", &request.repo, &request.commit)];
     if let Some((path, commit)) = &request.base {
         named.push(("--base", "base", path, commit));
@@ -218,13 +374,8 @@ fn preflight(
         if dirty.iter().any(|line| !is_qa_path(line)) {
             return Err(refuse("the checkout has uncommitted changes"));
         }
-        if !deps.workspace.has_test_credential_store(path) {
-            return Err(refuse(
-                "the checkout has no test-credential-store feature in fogon-cli",
-            ));
-        }
         let path = deps.fs.canonicalize(path).map_err(|r| refuse(&r))?;
-        checkouts.push(Checkout {
+        checkouts.push(Target {
             label,
             path,
             commit: commit.to_ascii_lowercase(),
@@ -249,10 +400,72 @@ fn preflight(
     Ok((checkouts, out))
 }
 
-/// A `git status --porcelain` line for a path where QA works.
+/// A `git status --porcelain=v1 -z --no-renames` entry (`XY path`) for a path where QA works.
 fn is_qa_path(line: &str) -> bool {
-    let path = line.get(3..).unwrap_or("").trim_matches('"');
+    let path = line.get(3..).unwrap_or("");
     path.starts_with(".fogon/reviews/") || path.starts_with(".fogon/tmp/")
+}
+
+/// Writes `<out>/<name>.evidence.md`: the source, each scenario file of the run and each file
+/// the run wrote under `--out`, in path order, each in a fence longer than any backtick run in it.
+fn write_bundle(
+    request: &RunRequest,
+    checkouts: &[Checkout],
+    out: &Path,
+    recording: &Recording<'_>,
+    deps: &RunDeps<'_>,
+) -> Result<(), String> {
+    let name = out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("--out has no name")?;
+    let mut text = String::from("# QA evidence\n\n");
+    for checkout in checkouts {
+        let (url, branch, commit) = checkout.source();
+        let _ = writeln!(text, "- {}: {url} {branch} {commit}", checkout.label);
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for file in &request.scenarios {
+        let body = deps
+            .fs
+            .canonicalize(file)
+            .and_then(|real| deps.fs.read_scenario(&real, MAX_SCENARIO_BYTES))
+            .unwrap_or_else(|reason| format!("(unreadable: {reason})"));
+        files.push((file.display().to_string(), body));
+    }
+    let mut written: Vec<(String, String)> = recording
+        .written
+        .borrow()
+        .iter()
+        .filter_map(|(path, body)| {
+            let rel = path.strip_prefix(out).ok()?;
+            Some((rel.display().to_string(), body.clone()))
+        })
+        .collect();
+    written.sort();
+    files.extend(written);
+    for (path, body) in files {
+        let longest = body
+            .split(|c| c != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or_default();
+        let fence = "`".repeat((longest + 1).max(3));
+        let _ = write!(text, "\n### {path}\n\n{fence}\n{body}");
+        if !body.ends_with('\n') {
+            text.push('\n');
+        }
+        let _ = writeln!(text, "{fence}");
+    }
+    if text.len() > BUNDLE_CAP {
+        let mut cut = BUNDLE_CAP;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("\n[truncated]\n");
+    }
+    deps.store.write(out, &format!("{name}.evidence.md"), &text)
 }
 
 fn evidence_dir(out: &Path, scenario: &str, label: &str) -> PathBuf {
@@ -362,6 +575,10 @@ fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
         replacements: vec![
             (values.multica_token.clone(), "{multica.token}".to_owned()),
             (tmp.clone(), "{tmp}".to_owned()),
+            (
+                checkout.clone.path().display().to_string(),
+                "{repo}".to_owned(),
+            ),
             (checkout.path.display().to_string(), "{repo}".to_owned()),
             (ctx.caller_home.to_owned(), "~".to_owned()),
         ],
@@ -420,6 +637,7 @@ fn run_scenario(
         checkout: checkout.label.to_owned(),
         commit: checkout.commit.clone(),
         steps: records,
+        source: checkout.source(),
     };
     ctx.deps
         .store
@@ -579,11 +797,15 @@ fn summary_json(summary: &ScenarioSummary) -> String {
             )
         })
         .collect();
+    let (url, branch, commit) = &summary.source;
     format!(
-        "{{\n  \"scenario\": {},\n  \"checkout\": {},\n  \"commit\": {},\n  \"steps\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"scenario\": {},\n  \"checkout\": {},\n  \"commit\": {},\n  \"source\": {{\"url\": {}, \"branch\": {}, \"commit\": {}}},\n  \"steps\": [\n{}\n  ]\n}}\n",
         json_string(&summary.scenario),
         json_string(&summary.checkout),
         json_string(&summary.commit),
+        json_string(url),
+        json_string(branch),
+        json_string(commit),
         steps.join(",\n")
     )
 }

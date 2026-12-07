@@ -1,38 +1,55 @@
-//! `fogon-mcp serve` as an agent's provider CLI drives it: JSON-RPC lines over stdio.
+//! `fogon-mcp serve` speaks Brasa's memory tools over stdio for one role and one agent (step 2e).
 
-#![allow(clippy::expect_used, clippy::unwrap_used)] // test helpers may panic
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use brasa_core::Brasa;
+use brasa_core::application::ports::{NoEvidence, SystemClock};
+use brasa_core::domain::{PORTABLE_VERSION, Policy, PortableEntry, ProfileId, SpaceId, Tier};
+use brasa_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
-const ARCHITECT: &str = "# architect — learned memory\n\n\
-<!-- Entry format:\n## <short rule or lesson>\n<one to three lines>\nSource: <agent name>, <project>/<issue key>, <YYYY-MM-DD>\n-->\n\n\
-## Resolve the dependency tree first\nRun cargo tree before proposing options.\nSource: Architect, fogon/FOGO-15, 2026-12-01\n\n\
-## Keep specs short\nReaders skim; the dependency of every section must be clear.\nSource: Architect, fogon/FOGO-16, 2026-12-02\n\n\
-## Plan the migración\nTake a backup first.\nSource: Architect, fogon/FOGO-17, 2026-12-03\n";
-
-fn memory_repo() -> tempfile::TempDir {
+/// A database holding one rule for `architect` and one for `ciso`, imported by a person.
+fn seeded() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir.path())
-        .args(["init", "-q"])
-        .status()
+    let db = dir.path().join("memory.db");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
         .unwrap();
-    assert!(status.success());
-    for (role, text) in [
-        ("architect", ARCHITECT),
-        ("developer", "## Own rule\nonly the developer\n"),
-    ] {
-        let role_dir = dir.path().join("roles").join(role);
-        fs::create_dir_all(&role_dir).unwrap();
-        fs::write(role_dir.join("MEMORY.md"), text).unwrap();
-    }
-    dir
+    runtime.block_on(async {
+        let store = SqliteStore::open(&db).await.unwrap();
+        let brasa = Brasa::new(store, NoEvidence, SystemClock, Policy::default());
+        let rule = |profile: &str, text: &str| {
+            (
+                1,
+                PortableEntry {
+                    brasa: PORTABLE_VERSION,
+                    profile: ProfileId::new(profile).unwrap(),
+                    tier: Tier::Semantic,
+                    text: text.to_owned(),
+                    pinned: false,
+                },
+            )
+        };
+        let space = SpaceId::new("default").unwrap();
+        let records = vec![
+            rule(
+                "architect",
+                "Count carried review findings in every size estimate.",
+            ),
+            rule(
+                "ciso",
+                "Check every spec sentence about a bound against the code.",
+            ),
+        ];
+        let imported = brasa.import(&space, records, "test").await.unwrap();
+        assert_eq!(imported.written.len(), 2);
+    });
+    (dir, db)
 }
 
 struct Session {
@@ -40,22 +57,33 @@ struct Session {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    /// The reply to `initialize`.
+    hello: Value,
+}
+
+/// The server, with no Multica run in its environment: every run is untrusted (D66).
+fn command(role: &str, db: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
+    command
+        .args(["serve", "--role", role, "--agent", "arch-1", "--db"])
+        .arg(db);
+    for key in [
+        "MULTICA_TASK_ENV_FILE",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TOKEN",
+        "MULTICA_WORKSPACE_ID",
+        "MULTICA_TASK_ID",
+        "MULTICA_AGENT_ID",
+        "BRASA_DB",
+    ] {
+        command.env_remove(key);
+    }
+    command
 }
 
 impl Session {
-    fn start(role: &str, memory: &Path) -> Self {
-        Self::start_in(role, memory, None)
-    }
-
-    fn start_in(role: &str, memory: &Path, project_dir: Option<&Path>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
-        command
-            .args(["serve", "--role", role, "--agent", "arch-1", "--memory"])
-            .arg(memory);
-        if let Some(dir) = project_dir {
-            command.arg("--project-dir").arg(dir);
-        }
-        let mut child = command
+    fn start(role: &str, db: &Path) -> Self {
+        let mut child = command(role, db)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -63,12 +91,15 @@ impl Session {
             .expect("the server starts");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Self {
+        let mut session = Self {
             child,
             stdin,
             stdout,
             next_id: 1,
-        }
+            hello: Value::Null,
+        };
+        session.hello = session.initialize();
+        session
     }
 
     fn send(&mut self, message: &Value) {
@@ -106,11 +137,8 @@ impl Session {
         reply
     }
 
-    fn recall(&mut self, arguments: &Value) -> Value {
-        let reply = self.request(
-            "tools/call",
-            &json!({"name": "memory_recall", "arguments": arguments}),
-        );
+    fn call(&mut self, tool: &str, arguments: &Value) -> Value {
+        let reply = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
         reply["result"].clone()
     }
 }
@@ -122,314 +150,271 @@ impl Drop for Session {
     }
 }
 
-fn titles(result: &Value) -> Vec<String> {
-    result["structuredContent"]["hits"]
+fn text(result: &Value) -> String {
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[test]
+fn it_is_the_fogon_memory_server_with_brasas_tools() {
+    let (_dir, db) = seeded();
+    let mut session = Session::start("architect", &db);
+    assert_eq!(
+        session.hello["result"]["serverInfo"]["name"],
+        "fogon-memory"
+    );
+    let tools = session.request("tools/list", &json!({}));
+    let mut names: Vec<&str> = tools["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|h| h["title"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-#[test]
-fn initialize_names_the_server_and_offers_tools_only() {
-    let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
-    let reply = session.initialize();
-    let result = &reply["result"];
-    assert_eq!(result["serverInfo"]["name"], "fogon-memory");
-    let capabilities = result["capabilities"].as_object().unwrap();
-    assert!(capabilities.contains_key("tools"));
-    assert_eq!(capabilities.len(), 1, "tools only: {capabilities:?}");
-}
-
-/// The parts of a JSON Schema the contract fixes (spec AC 24): names, required, types, enums,
-/// patterns and limits.
-fn shape(schema: &Value) -> Value {
-    let Some(object) = schema.as_object() else {
-        return schema.clone();
-    };
-    let mut out = serde_json::Map::new();
-    for (key, value) in object {
-        match key.as_str() {
-            "type" => {
-                let kept: Vec<Value> = match value {
-                    Value::Array(types) => types.iter().filter(|t| *t != "null").cloned().collect(),
-                    one => vec![one.clone()],
-                };
-                out.insert(key.clone(), kept.first().cloned().unwrap_or(Value::Null));
-            }
-            "enum"
-            | "minLength"
-            | "maxLength"
-            | "minimum"
-            | "maximum"
-            | "minItems"
-            | "maxItems"
-            | "uniqueItems"
-            | "pattern"
-            | "default"
-            | "additionalProperties" => {
-                out.insert(key.clone(), value.clone());
-            }
-            "required" if value.as_array().is_some_and(|r| !r.is_empty()) => {
-                out.insert(key.clone(), value.clone());
-            }
-            "items" => {
-                out.insert(key.clone(), shape(value));
-            }
-            "properties" => {
-                let props = value
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(name, prop)| (name.clone(), shape(prop)))
-                    .collect();
-                out.insert(key.clone(), Value::Object(props));
-            }
-            _ => {}
-        }
-    }
-    Value::Object(out)
-}
-
-/// Replace `{"oneOf": [{"const": a}, ...]}` and `$ref` enums by a plain `enum`, so the schema
-/// the macro derives and the hand-written contract compare equal.
-fn inline(schema: &Value, root: &Value) -> Value {
-    match schema {
-        Value::Object(object) => {
-            if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
-                let target = reference.trim_start_matches('#').trim_start_matches('/');
-                let mut found = root;
-                for part in target.split('/') {
-                    found = &found[part];
-                }
-                return inline(found, root);
-            }
-            let mut out: serde_json::Map<String, Value> = object
-                .iter()
-                .map(|(k, v)| (k.clone(), inline(v, root)))
-                .collect();
-            if let Some(Value::Array(options)) = out.remove("oneOf") {
-                let consts: Vec<Value> = options
-                    .iter()
-                    .filter_map(|o| o.get("const").cloned())
-                    .collect();
-                if consts.len() == options.len() {
-                    out.insert("enum".into(), Value::Array(consts));
-                }
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(|v| inline(v, root)).collect()),
-        other => other.clone(),
-    }
-}
-
-#[test]
-fn tools_list_matches_the_contract_for_the_tools_that_exist() {
-    let contract_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.fogon/contracts/fogon-memory-mcp.yaml");
-    let contract: Value =
-        serde_saphyr::from_str(&fs::read_to_string(contract_path).unwrap()).unwrap();
-    let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
-    session.initialize();
-    let listed = session.request("tools/list", &json!({}));
-    let tools = listed["result"]["tools"].as_array().unwrap();
-
-    let contract_tools = contract["tools"].as_array().unwrap();
-    for tool in tools {
-        let name = tool["name"].as_str().unwrap();
-        let expected = contract_tools
-            .iter()
-            .find(|t| t["name"] == name)
-            .unwrap_or_else(|| panic!("{name} is not in the contract"));
-        let actual_schema = shape(&inline(&tool["inputSchema"], &tool["inputSchema"]));
-        let expected_schema = shape(&inline(&expected["input_schema"], &contract));
-        assert_eq!(actual_schema, expected_schema, "input schema of {name}");
-    }
-    // The contract has three tools; the server exposes the ones that exist so far.
-    let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
     names.sort_unstable();
     assert_eq!(
         names,
-        ["memory_proposals", "memory_propose", "memory_recall"]
-    );
-}
-
-#[test]
-fn recall_without_query_lists_the_role_entries_in_file_order() {
-    let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
-    session.initialize();
-    let result = session.recall(&json!({"scopes": ["role"]}));
-    assert_eq!(result["isError"], false);
-    assert_eq!(
-        titles(&result),
         [
-            "Resolve the dependency tree first",
-            "Keep specs short",
-            "Plan the migración"
+            "consolidate",
+            "context_pack",
+            "outcomes",
+            "recall",
+            "reflect",
+            "remember"
         ]
     );
-    let first = &result["structuredContent"]["hits"][0];
-    assert_eq!(
-        first["ref"],
-        "role:architect#resolve-the-dependency-tree-first"
-    );
-    assert_eq!(first["scope"], "role");
-    assert_eq!(first["text"], "Run cargo tree before proposing options.");
-    assert_eq!(
-        first["source"],
-        json!({"agent": "Architect", "task": "fogon/FOGO-15", "date": "2026-12-01"})
-    );
-    assert_eq!(
-        result["structuredContent"]["notes"],
-        json!([]),
-        "the template is not an entry"
-    );
-    let text = result["content"][0]["text"].as_str().unwrap();
+}
+
+#[test]
+fn a_role_sees_its_own_rules_and_never_another_roles() {
+    let (_dir, db) = seeded();
+    let mut session = Session::start("architect", &db);
+    let found = session.call("recall", &json!({"query": "review findings estimate"}));
     assert!(
-        text.contains("## Resolve the dependency tree first"),
-        "{text}"
+        text(&found).contains("Count carried review findings"),
+        "{found}"
     );
-}
-
-#[test]
-fn recall_with_a_query_ranks_and_folds_diacritics() {
-    let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
-    session.initialize();
-    let ranked = session.recall(&json!({"query": "dependency tree", "scopes": ["role"]}));
-    assert_eq!(
-        titles(&ranked),
-        ["Resolve the dependency tree first", "Keep specs short"]
-    );
-    let folded = session.recall(&json!({"query": "migracion", "scopes": ["role"]}));
-    assert_eq!(titles(&folded), ["Plan the migración"]);
-    let syntax = session.recall(&json!({"query": "\"a\" OR b* NEAR( '; DROP TABLE x; --"}));
-    assert_eq!(syntax["isError"], false);
-}
-
-#[test]
-fn a_server_never_returns_another_roles_entries() {
-    let repo = memory_repo();
-    let mut session = Session::start("developer", repo.path());
-    session.initialize();
-    for arguments in [
-        json!({}),
-        json!({"query": "dependency"}),
-        json!({"query": "Own rule"}),
-    ] {
-        let result = session.recall(&arguments);
-        assert!(titles(&result).iter().all(|t| t == "Own rule"), "{result}");
-    }
-}
-
-#[test]
-fn a_project_dir_without_fogon_says_project_memory_is_not_available() {
-    let repo = memory_repo();
-    let empty = tempfile::tempdir().unwrap();
-    let mut session = Session::start_in("architect", repo.path(), Some(empty.path()));
-    session.initialize();
-    let result = session.recall(&json!({"scopes": ["project"]}));
-    assert_eq!(titles(&result), Vec::<String>::new());
-    assert_eq!(
-        result["structuredContent"]["notes"],
-        json!(["project memory not available"])
-    );
-}
-
-#[test]
-fn recall_returns_a_project_hit_from_the_checkout() {
-    let repo = memory_repo();
-    let checkout = tempfile::tempdir().unwrap();
-    let specs = checkout.path().join(".fogon/specs");
-    std::fs::create_dir_all(&specs).unwrap();
-    std::fs::write(
-        specs.join("X-1.md"),
-        "# X-1\n\n## Data model\nThe zebra table has stripes.\n",
-    )
-    .unwrap();
-    let mut session = Session::start_in("architect", repo.path(), Some(checkout.path()));
-    session.initialize();
-    let result = session.recall(&json!({"query": "zebra"}));
-    let hits = &result["structuredContent"]["hits"];
-    assert_eq!(hits[0]["ref"], "project:.fogon/specs/X-1.md#data-model");
-    assert_eq!(hits[0]["scope"], "project");
-    assert_eq!(hits.as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn invalid_input_is_a_tool_error_the_agent_can_read() {
-    let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
-    session.initialize();
-    for arguments in [
-        json!({"limit": 51}),
-        json!({"limit": 0}),
-        json!({"query": "x".repeat(501)}),
-        json!({"query": ""}),
-        json!({"scopes": ["episodic"]}),
-        json!({"scopes": []}),
-        json!({"scopes": ["role", "role"]}),
-        json!({"role": "developer"}),
-    ] {
-        let result = session.recall(&arguments);
-        assert_eq!(result["isError"], true, "{arguments}: {result}");
-        assert!(
-            result["content"][0]["text"]
-                .as_str()
-                .is_some_and(|t| !t.is_empty())
-        );
-    }
-    let unknown = session.request(
-        "tools/call",
-        &json!({"name": "memory_forget", "arguments": {}}),
-    );
+    let other = session.call("recall", &json!({"query": "spec sentence bound code"}));
     assert!(
-        unknown["error"].is_object(),
-        "an unknown tool is a protocol error: {unknown}"
+        !text(&other).contains("Check every spec sentence"),
+        "{other}"
     );
+}
+
+#[test]
+fn without_a_multica_run_the_run_is_untrusted() {
+    let (_dir, db) = seeded();
+    let mut session = Session::start("architect", &db);
+    let refused = session.call(
+        "consolidate",
+        &json!({"replaces": ["e1"], "text": "One merged rule."}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(text(&refused).contains("untrusted text"), "{refused}");
+}
+
+#[test]
+fn a_missing_database_is_created_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("memory.db");
+    let mut session = Session::start("architect", &db);
+    let found = session.call("recall", &json!({"query": "anything"}));
+    assert_ne!(found["isError"], true, "{found}");
+    let mode = std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }
 
 #[test]
 fn bad_flags_exit_2_with_one_stderr_line_and_nothing_on_stdout() {
-    let repo = memory_repo();
-    let plain = tempfile::tempdir().unwrap();
-    let cases: [(&str, &str, &Path); 4] = [
-        ("Bad Role", "a", repo.path()),
-        ("tester", "a", repo.path()),
-        ("architect", "Bad Agent", repo.path()),
-        ("architect", "a", plain.path()),
+    let (dir, db) = seeded();
+    let missing = dir.path().join("no-such-dir").join("memory.db");
+    let cases: [(&str, &[&str], &Path); 3] = [
+        ("Bad Role", &[], &db),
+        ("architect", &["--outside-role", "Bad Role"], &db),
+        ("architect", &[], &missing),
     ];
-    for (role, agent, memory) in cases {
-        let output = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"))
-            .args(["serve", "--role", role, "--agent", agent, "--memory"])
-            .arg(memory)
+    for (role, extra, path) in cases {
+        let output = command(role, path)
+            .args(extra)
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{role} {agent}");
+        assert_eq!(output.status.code(), Some(2), "{role} {extra:?}");
         assert_eq!(output.stdout, b"");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
     }
 }
 
+/// FOGO-58 criterion 26: no listening socket. Outbound connections to Multica are allowed
+/// (D66), so a socket may exist, but never one that accepts connections.
 #[test]
 #[cfg(target_os = "linux")]
-fn the_process_opens_no_socket() {
-    let repo = memory_repo();
-    let mut session = Session::start("architect", repo.path());
-    session.initialize();
-    let fds = fs::read_dir(format!("/proc/{}/fd", session.child.id())).unwrap();
-    for fd in fds {
-        let target = fs::read_link(fd.unwrap().path()).unwrap();
-        assert!(
-            !target.to_string_lossy().starts_with("socket:"),
-            "{target:?}"
-        );
+fn the_process_opens_no_listening_socket() {
+    let (_dir, db) = seeded();
+    let session = Session::start("architect", &db);
+    let mut inodes = Vec::new();
+    for fd in std::fs::read_dir(format!("/proc/{}/fd", session.child.id())).unwrap() {
+        let target = std::fs::read_link(fd.unwrap().path()).unwrap();
+        let target = target.to_string_lossy();
+        if let Some(inode) = target
+            .strip_prefix("socket:[")
+            .and_then(|t| t.strip_suffix(']'))
+        {
+            inodes.push(inode.to_owned());
+        }
+    }
+    let pid = session.child.id();
+    for table in ["tcp", "tcp6", "unix"] {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap();
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (listening, inode) = if table == "unix" {
+                // Flags 00010000 is __SO_ACCEPTCON: a listening unix socket.
+                (fields.get(3) == Some(&"00010000"), fields.get(6))
+            } else {
+                // State 0A is LISTEN.
+                (fields.get(3) == Some(&"0A"), fields.get(9))
+            };
+            if listening {
+                assert!(
+                    !inode.is_some_and(|i| inodes.iter().any(|mine| mine == i)),
+                    "{table}: {line}"
+                );
+            }
+        }
+    }
+}
+
+/// `fogon-mcp pack` with `args`, no Multica run in its environment, and a hook event on stdin.
+fn pack(args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
+    command.arg("pack").args(args);
+    for key in [
+        "MULTICA_TASK_ENV_FILE",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TOKEN",
+        "MULTICA_WORKSPACE_ID",
+        "MULTICA_TASK_ID",
+        "MULTICA_AGENT_ID",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The hook may exit before it reads stdin (no run, bad role), so a broken pipe is not a failure.
+    if let Err(error) = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#)
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// The turn hook (D64) never blocks the role's turn: without a run, with a bad role and with a
+/// budget out of range it prints nothing on stdout, one line on stderr, and exits 0.
+#[test]
+fn the_pack_hook_never_fails_the_turn() {
+    let (_dir, db) = seeded();
+    let db = db.to_str().unwrap();
+    for args in [
+        vec!["--role", "developer", "--agent", "developer", "--db", db],
+        vec!["--role", "Bad Role", "--agent", "developer", "--db", db],
+        vec![
+            "--role",
+            "developer",
+            "--agent",
+            "developer",
+            "--db",
+            db,
+            "--budget",
+            "0",
+        ],
+    ] {
+        let out = pack(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr.lines().count(), 1, "{args:?}: {stderr}");
+        assert!(stderr.contains("no context pack this turn"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_budget_out_of_range_still_stops_the_server() {
+    let (_dir, db) = seeded();
+    let out = command("developer", &db)
+        .args(["--budget", "0"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// `fogon-mcp reflected` with `args` and the `Stop` event `event` on stdin, no Multica run.
+fn reflected(args: &[&str], event: &str) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
+    command.arg("reflected").args(args);
+    for key in [
+        "MULTICA_TASK_ENV_FILE",
+        "MULTICA_SERVER_URL",
+        "MULTICA_TOKEN",
+        "MULTICA_WORKSPACE_ID",
+        "MULTICA_TASK_ID",
+        "MULTICA_AGENT_ID",
+    ] {
+        command.env_remove(key);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(event.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// D71: the end-of-turn hook never traps a run. Without a run, with bad flags, or when a stop
+/// hook already kept the turn going, it lets the turn end: no decision on stdout, exit 0.
+#[test]
+fn the_reflection_hook_never_traps_a_run() {
+    let (_dir, db) = seeded();
+    let db = db.to_str().unwrap();
+    let good = ["--role", "developer", "--agent", "developer", "--db", db];
+    let fresh = r#"{"hook_event_name":"Stop","stop_hook_active":false}"#;
+    for (args, event, stderr_lines) in [
+        (good.to_vec(), fresh, 1),
+        (
+            vec!["--role", "Bad Role", "--agent", "d", "--db", db],
+            fresh,
+            1,
+        ),
+        (vec!["--nope"], fresh, 1),
+        (
+            good.to_vec(),
+            r#"{"hook_event_name":"Stop","stop_hook_active":true}"#,
+            0,
+        ),
+    ] {
+        let out = reflected(&args, event);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr.lines().count(), stderr_lines, "{args:?}: {stderr}");
     }
 }

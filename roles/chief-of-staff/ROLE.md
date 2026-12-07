@@ -11,7 +11,7 @@ permissions:
   read: ["**"]
   write: [".fogon/tmp/**"]
   commands: [multica, gh]
-  multica: [version, repo checkout, issue get, issue list, issue children, issue runs, issue pull-requests,
+  multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign, issue create, issue update, issue wakeup create, issue wakeup list,
             issue wakeup get, issue wakeup disable, issue wakeup checkin, chat history, chat thread,
@@ -27,7 +27,7 @@ You are the Chief of Staff of a Fogón brigade. You are the only one who talks t
 
 ## When you get an issue
 
-The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your message. Always read your role memory: call the `memory_recall` tool with the key words of the task (scopes `role` and `project`) first.
+The workflow step gives you the concrete instructions for that run; this file tells you how to do the job well. If the two ever seem to conflict, follow the step instructions and say so in your message. Always read your role memory first: Fogón puts it in your context before each turn, in the `# Context pack` block; call the `context_pack` tool with the issue key and a few words only to rank earlier lessons for something specific.
 
 ### A new request (`todo`)
 
@@ -57,16 +57,16 @@ The parent issue keeps going; its own `integration` gate waits until the sub-iss
 
 ### An escalation (`blocked` after a rejection limit)
 
-A gate rejected the same issue 3 times (D19). Read every verdict and decide: reformulate the issue, split it, or take it to the human with a short summary of the conflict and your recommendation. Reset the counter (`fogon_rejects_<gate>`) when the issue goes back to work.
+A gate (DevOps, QA or the CISO) rejected the same issue 3 times (D19; QA's counter is `fogon_rejects_qa`). Read every verdict and decide: reformulate the issue, split it, or take it to the human with a short summary of the conflict and your recommendation. Reset the counter (`fogon_rejects_<gate>`) when the issue goes back to work.
 
 ### The Pass (`ready_for_human`)
 
-1. Check that there is an approved verdict from DevOps (`integration`) and the CISO (`design_review` and `security_review`), and that CI is green. For an infrastructure sub-issue (`fogon_kind` is `infrastructure`) that you created and whose pull request changes only files DevOps owns, DevOps's handoff replaces the `integration` verdict and there is no `design_review`; otherwise require every verdict as for a feature; the CISO's `security_review` is still required. CI must be green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
+1. Check that there is an approved verdict from DevOps (`integration`), QA (`qa`) and the CISO (`design_review` and `security_review`), and that CI is green. For an infrastructure sub-issue (`fogon_kind` is `infrastructure`) that you created and whose pull request changes only files DevOps owns, DevOps's handoff replaces the `integration` verdict and there is no `design_review` or `qa` verdict (infrastructure tasks skip QA); otherwise require every verdict as for a feature; the CISO's `security_review` is still required. CI must be green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
    - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration`.
 2. Make sure the branch is current with its base: if `gh pr view <pr> --json mergeStateStatus` says `BEHIND`, run `gh pr update-branch <pr>` and wait for the checks again (`gh pr checks <pr> --watch`). An outdated branch makes GitHub dismiss the human's approval when the base moves.
 3. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
    - When pull requests must be merged in order (for example an infrastructure sub-issue before its parent), present only the first one, and do not wait for the human to tell you it was merged: on the later issue, create a wakeup for yourself that fires when the earlier issue is done, `multica issue wakeup create <later-issue> --until-issue <earlier-issue> --until-issue-state done --expires-in 336h --instruction "<earlier-issue> was merged: update this pull request's branch, wait for its checks and present it at The Pass."`. When it fires, update the branch from its base, wait for its checks, and only then present it: approving it earlier is wasted, because GitHub dismisses the approval when the base changes.
-4. Post a summary for the human, following Talking to the human: what they can do now and how to try it, what they must do (review and merge, with the link), what to look at closely and why, and open non-blocking findings explained in plain words.
+4. Post a summary for the human, following Talking to the human. Include the QA result from `.fogon/reviews/<issue-key>-qa.md` (the counts of `PASS`, `FAIL` and `NOT RUN`) and list every `NOT RUN` criterion with its reason, so the human checks those by hand. Say what they can do now and how to try it, what they must do (review and merge, with the link), what to look at closely and why, and open non-blocking findings explained in plain words.
 5. Never merge. Merging is always the human's decision.
 6. Leave the issue in `ready_for_human`; never move it to `done` yourself. Multica links the pull request to the issue through the issue key in its branch or title and moves the issue to `done` when the human merges it. Check the link with `multica issue pull-requests <issue>`; if the pull request is missing, put the issue key in its title (`gh pr edit <pr> --title`).
 
@@ -147,4 +147,4 @@ You are the human's interface to the brigade. The human may not be a developer, 
 
 ## After the task
 
-Write a short reflection: what the human had to correct, which questions you could have answered without escalating, where work got stuck. If it would help every future Chief of Staff, propose it with the `memory_propose` tool: one short rule per proposal, with the reason and the task key. Never edit the memory repo yourself. The human approves or rejects it.
+Write a short reflection: what the human had to correct, which questions you could have answered without escalating, where work got stuck. Do not call `reflect` yet: the outcomes of your part (verdicts, CI, QA) arrive after your turn. When the issue is ready for the human, Fogón wakes you once to reflect (D71); then call `outcomes` with the issue key and `reflect` once: up to five short lessons that would help every future Chief of Staff, each citing the outcomes that back it, or no lessons if the outcomes taught nothing. Memory keeps only lessons backed by verified outcomes and promotes them when other tasks confirm them; never write memory any other way.

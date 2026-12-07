@@ -8,6 +8,10 @@
 
 mod guard;
 mod install;
+mod provider;
 
 pub use guard::{Verdict, run_guard};
 pub use install::FsPermissionsInstaller;
+pub use provider::{
+    CONTAINER_CONFIG_DIR, ClaudeCodeProvider, ClaudeInstallRenderer, config_dir_of,
+};

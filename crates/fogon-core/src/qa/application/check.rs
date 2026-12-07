@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::ports::{PathKind, QaFilesystem, ScenarioParser};
-use crate::qa::domain::{Refusal, ValidatedScenario, validate};
+use crate::qa::domain::{Refusal, ValidatedScenario, is_evidence_name, is_issue_branch, validate};
 use crate::shared::domain::quote;
 
 /// Largest scenario file accepted, in bytes.
-const MAX_SCENARIO_BYTES: usize = 64 * 1024;
+pub(super) const MAX_SCENARIO_BYTES: usize = 64 * 1024;
 
 /// The arguments of `fogon qa run`.
 #[derive(Debug, Clone)]
@@ -21,6 +21,10 @@ pub struct RunRequest {
     pub out: PathBuf,
     /// A second checkout to compare against, with its commit.
     pub base: Option<(PathBuf, String)>,
+    /// The project of the machine's `~/.fogon/factory.yaml` whose repository is built.
+    pub project: String,
+    /// The branch `commit` must be on: `fogon/<KEY>`.
+    pub branch: String,
 }
 
 /// Checks everything about a request that needs no build and creates nothing: the commits'
@@ -34,6 +38,17 @@ pub fn check_request(
     fs: &dyn QaFilesystem,
     parser: &dyn ScenarioParser,
 ) -> Result<Vec<ValidatedScenario>, Refusal> {
+    if !is_issue_branch(&request.branch) {
+        return Err(Refusal::new(
+            "--branch must be the branch of an issue: fogon/<KEY>-<number>",
+        ));
+    }
+    let name = request.out.file_name().and_then(|n| n.to_str());
+    if !name.is_some_and(is_evidence_name) {
+        return Err(Refusal::new(
+            "--out: the last component must be lowercase letters, digits and dashes",
+        ));
+    }
     for commit in std::iter::once(&request.commit).chain(request.base.iter().map(|(_, c)| c)) {
         if !(7..=40).contains(&commit.len()) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Refusal::new("a commit must be 7 to 40 hexadecimal digits"));

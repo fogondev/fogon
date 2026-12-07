@@ -121,6 +121,13 @@ pub trait Builder {
     /// # Errors
     /// [`BuildFailure`] with the log.
     fn build(&self, repo: &Path) -> Result<BuiltBinaries, BuildFailure>;
+
+    /// `(path, replacement)` pairs for the build log: the places the build's environment names
+    /// (`CARGO_HOME` as `{cargo_home}`, `RUSTUP_HOME` as `{rustup_home}`, the system temporary
+    /// directory as `{tmp}`), so the log shows no machine path.
+    fn log_paths(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// One step to run: a built program, no shell, an exact environment.
@@ -192,4 +199,69 @@ pub trait EvidenceStore {
     /// # Errors
     /// A one-line reason, also when the file exists.
     fn write(&self, dir: &Path, file: &str, text: &str) -> Result<(), String>;
+}
+
+/// Where the code the runner builds comes from: the project's repository, fetched by the runner
+/// itself into a clone only it can write (behavior 11). QA's own checkouts are never built.
+pub trait Source {
+    /// The home repository URL of `project`, from the machine's `~/.fogon/factory.yaml`.
+    ///
+    /// # Errors
+    /// A one-line reason: no such file or project.
+    fn home_url(&self, project: &str) -> Result<String, String>;
+
+    /// The commit `refs/heads/<branch>` points to on the remote right now. Every later step uses
+    /// this SHA, never the ref.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn tip(&self, url: &str, branch: &str) -> Result<String, String>;
+
+    /// A new private clone of `url` holding the commit `sha` and what it reaches. Dropping it
+    /// removes its directory.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn fetch(&self, url: &str, sha: &str) -> Result<Box<dyn SourceClone>, String>;
+}
+
+/// What a clone looks like, for the check before and after the build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneState {
+    /// The commit `HEAD` is at.
+    pub head: String,
+    /// The tree object of the commit the clone was made for.
+    pub tree: String,
+    /// The paths `git status` lists, ignored ones included.
+    pub status: Vec<String>,
+}
+
+/// A clone made by [`Source::fetch`].
+pub trait SourceClone {
+    /// Its directory, in the system temporary directory.
+    fn path(&self) -> &Path;
+
+    /// Whether `commit` is `tip` or an ancestor of it.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn contains(&self, commit: &str, tip: &str) -> Result<bool, String>;
+
+    /// The files under `.fogon/` in the tree of `commit`.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn fogon_files(&self, commit: &str) -> Result<Vec<String>, String>;
+
+    /// Checks `commit` out, detached.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn checkout(&self, commit: &str) -> Result<(), String>;
+
+    /// The state of the clone, with the tree of `commit`.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    fn state(&self, commit: &str) -> Result<CloneState, String>;
 }

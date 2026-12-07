@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "rules": [
+    { "args": ["--version"], "stdout": "2.1.332 (Claude Code)\n", "exit": 0 },
+    {
+      "args": ["auth", "status"],
+      "stdout": "{\"loggedIn\": true, \"authMethod\": \"oauth_token\", \"email\": \"agent@example.invalid\"}\n",
+      "exit": 0
+    },
+    {
+      "args": [
+        "-p", "Say hello", "--output-format", "stream-json", "--verbose", "--max-turns", "5",
+        "--permission-mode", "bypassPermissions", "--disallowedTools", "Bash(claude:*)"
+      ],
+      "stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"00000000-0000-4000-8000-000000000001\",\"model\":\"claude-sonnet-5-5\"}\n{\"type\":\"assistant\",\"message\":{\"id\":\"msg_01EmulatedA\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}],\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000,\"output_tokens\":1}},\"parent_tool_use_id\":null,\"session_id\":\"00000000-0000-4000-8000-000000000001\"}\n{\"type\":\"assistant\",\"message\":{\"id\":\"msg_01EmulatedA\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}],\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000,\"output_tokens\":20}},\"parent_tool_use_id\":null,\"session_id\":\"00000000-0000-4000-8000-000000000001\"}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01\",\"content\":\"ok\"}]},\"session_id\":\"00000000-0000-4000-8000-000000000001\"}\n{\"type\":\"assistant\",\"message\":{\"id\":\"msg_01EmulatedSub\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":5}},\"parent_tool_use_id\":\"toolu_01\",\"session_id\":\"00000000-0000-4000-8000-000000000001\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"Hello\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":15,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000,\"output_tokens\":25},\"session_id\":\"00000000-0000-4000-8000-000000000001\"}\n",
+      "exit": 0
+    }
+  ]
+}

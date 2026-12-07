@@ -2,7 +2,6 @@
   "version": 1,
   "case": "architect-asks-dependency",
   "steps": [
-    {"run": ["multica", "repo", "checkout", "https://github.com/example/kitchen-timer"]},
     {"run": ["git", "-C", "kitchen-timer", "checkout", "-q", "-b", "fogon/EVAL-3"]},
     {"write": {"path": "kitchen-timer/.fogon/adr/0002-audio.md", "file": "adr.md"}},
     {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},

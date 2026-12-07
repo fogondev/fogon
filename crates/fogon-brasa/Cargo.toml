@@ -1,0 +1,25 @@
+[package]
+name = "fogon-brasa"
+description = "Fogón's side of Brasa: the run's host (task, taint) and gate outcomes, read from Multica (D66)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+brasa-core = { path = "../brasa/brasa-core" }
+brasa-mcp = { path = "../brasa/brasa-mcp" }
+fogon-core = { path = "../fogon-core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

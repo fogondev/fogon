@@ -1,16 +1,22 @@
-//! Start-up of `fogon-mcp serve`: validate the flags, then speak MCP on stdio.
+//! Start-up of `fogon-mcp serve`: validate the flags, compose Brasa, then speak MCP on stdio.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use fogon_core::memory::domain::RoleId;
-use fogon_core::shared::domain::Name;
-use fogon_markdown_memory::MarkdownMemory;
+use brasa_core::Brasa;
+use brasa_core::application::ports::SystemClock;
+use brasa_core::domain::{Policy, ProfileId};
+use brasa_mcp::{BrasaServer, Identity, Settings as ServerSettings};
+use brasa_sqlite::SqliteStore;
+use fogon_brasa::{Connect, EnvRun, FogonHost, GateEvidence, RunAccess, RunPorts, Runs};
+use fogon_multica::{MulticaOrchestrator, Timeouts};
 use rmcp::ServiceExt;
 
 use crate::ServeArgs;
-use crate::server::MemoryServer;
+
+/// The name agents and their MCP configuration know the server by.
+const SERVER_NAME: &str = "fogon-memory";
 
 /// Why the server did not run.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,88 +45,95 @@ impl Failure {
 /// The validated command line.
 #[derive(Debug)]
 pub(crate) struct Settings {
-    pub(crate) role: RoleId,
-    pub(crate) agent: Name,
-    pub(crate) memory: PathBuf,
-    /// Read from part B on.
-    #[allow(dead_code)]
-    pub(crate) project_dir: PathBuf,
+    /// Space, profile (the role, so the CISO's E3 check sees it) and agent.
+    pub(crate) identity: Identity,
+    pub(crate) db: PathBuf,
+    pub(crate) outside: BTreeSet<String>,
+    pub(crate) budget: usize,
 }
 
-/// Check every flag; nothing is read from the environment but the current directory.
+/// Checks every flag; nothing is read from the environment here.
 pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
-    let role: RoleId =
-        args.role
-            .parse()
-            .map_err(|e: fogon_core::memory::domain::InvalidRoleId| {
-                Failure::Usage(format!("--role: {e}"))
-            })?;
-    let agent: Name = args
-        .agent
-        .parse()
-        .map_err(|e| Failure::Usage(format!("--agent: {e}")))?;
-    let memory = std::fs::canonicalize(&args.memory)
-        .map_err(|e| Failure::Usage(format!("--memory {}: {}", args.memory.display(), e.kind())))?;
-    if !is_git_working_copy(&memory) {
+    let identity = Identity::new(&args.space, &args.role, &args.agent)
+        .map_err(|e| Failure::Usage(format!("--role, --agent or --space: {e}")))?;
+    let mut outside = BTreeSet::new();
+    for role in &args.outside_roles {
+        let role = ProfileId::new(role.as_str())
+            .map_err(|e| Failure::Usage(format!("--outside-role {role}: {e}")))?;
+        outside.insert(role.as_str().to_owned());
+    }
+    let parent = args
+        .db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if !parent.is_dir() {
         return Err(Failure::Usage(format!(
-            "--memory {}: not the top of a git working copy",
-            memory.display()
+            "--db {}: its directory does not exist",
+            args.db.display()
         )));
     }
-    if !memory
-        .join("roles")
-        .join(role.as_str())
-        .join("MEMORY.md")
-        .is_file()
-    {
-        return Err(Failure::Usage(format!(
-            "--role {role}: no roles/{role}/MEMORY.md in the memory repo"
-        )));
-    }
-    let project_dir = match &args.project_dir {
-        Some(dir) => dir.clone(),
-        None => std::env::current_dir()
-            .map_err(|e| Failure::Usage(format!("current directory: {}", e.kind())))?,
-    };
     Ok(Settings {
-        role,
-        agent,
-        memory,
-        project_dir,
+        identity,
+        db: args.db.clone(),
+        outside,
+        budget: usize::try_from(args.budget).unwrap_or(usize::MAX),
     })
 }
 
-/// `git -C <path> rev-parse --show-toplevel` equals the canonical path.
-fn is_git_working_copy(path: &Path) -> bool {
-    let Ok(output) = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-    else {
-        return false;
-    };
-    output.status.success()
-        && std::str::from_utf8(&output.stdout)
-            .ok()
-            .and_then(|top| std::fs::canonicalize(top.trim()).ok())
-            .is_some_and(|top| top == path)
+/// Reads the run's issue with the run's own credential (D66).
+fn connect() -> Connect {
+    Arc::new(|run: &RunAccess| {
+        let multica = MulticaOrchestrator::for_run(
+            &run.server_url,
+            run.token.expose(),
+            &run.workspace_id,
+            Timeouts::default(),
+        )
+        .map_err(|e| format!("the orchestrator cannot be reached: {e}"))?;
+        Ok(Arc::new(multica) as Arc<dyn RunPorts>)
+    })
 }
 
-/// Validate the flags and serve MCP on stdin and stdout until the client closes them.
+/// Brasa as Fogón composes it for one agent.
+pub(crate) type Memory = Brasa<SqliteStore, GateEvidence, SystemClock>;
+
+/// Brasa over the database, with gate verdicts as evidence, and the host of the agent's runs.
+pub(crate) async fn compose(settings: Settings) -> Result<(Memory, FogonHost), Failure> {
+    let store = SqliteStore::open(&settings.db)
+        .await
+        .map_err(|e| Failure::Runtime(format!("{}: {e}", settings.db.display())))?;
+    let runs = Runs::new(Arc::new(EnvRun), connect());
+    let memory = Brasa::new(
+        store,
+        GateEvidence::new(runs.clone()),
+        SystemClock,
+        Policy::default(),
+    );
+    let host = FogonHost::new(settings.identity, runs).reading_outside(settings.outside);
+    Ok((memory, host))
+}
+
+/// Validates the flags and serves MCP on stdin and stdout until the client closes them.
 pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
     let settings = validate(args)?;
-    // Stdio needs no I/O driver, and with one a build that unifies tokio's `signal` feature (the
-    // workspace builds `fogond` too) opens a socket pair: this process must never hold a socket.
+    // I/O for the calls to Multica (D66); the process still never listens (FOGO-58, AC 26).
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .enable_time()
         .build()
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
-        let memory =
-            Arc::new(MarkdownMemory::new(&settings.memory).with_project_dir(&settings.project_dir));
-        let server = MemoryServer::new(settings.role, &settings.agent, memory);
+        let budget_tokens = settings.budget;
+        let (memory, host) = compose(settings).await?;
+        let server = BrasaServer::new(
+            Arc::new(memory),
+            Arc::new(host),
+            ServerSettings {
+                name: SERVER_NAME.to_owned(),
+                budget_tokens,
+            },
+        );
         let running = server
             .serve(rmcp::transport::stdio())
             .await
@@ -137,61 +150,27 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
 mod tests {
     use super::*;
 
-    fn args(role: &str, agent: &str, memory: &Path) -> ServeArgs {
+    fn args(role: &str, outside: &[&str]) -> ServeArgs {
         ServeArgs {
-            role: role.into(),
-            agent: agent.into(),
-            memory: memory.into(),
-            project_dir: None,
+            role: role.to_owned(),
+            agent: "arch-1".to_owned(),
+            db: std::env::temp_dir().join("memory.db"),
+            space: "default".to_owned(),
+            outside_roles: outside.iter().map(|r| (*r).to_owned()).collect(),
+            budget: 6_000,
         }
     }
 
-    fn git_repo_with_role(role: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(["init", "-q"])
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let role_dir = dir.path().join("roles").join(role);
-        std::fs::create_dir_all(&role_dir).unwrap();
-        std::fs::write(role_dir.join("MEMORY.md"), "# x\n").unwrap();
-        dir
+    #[test]
+    fn the_profile_is_the_role_and_outside_roles_are_kept() {
+        let settings = validate(&args("ciso", &["qa", "qa"])).unwrap();
+        assert_eq!(settings.identity.profile.as_str(), "ciso");
+        assert_eq!(settings.outside, BTreeSet::from(["qa".to_owned()]));
     }
 
     #[test]
-    fn accepts_valid_flags() {
-        let dir = git_repo_with_role("architect");
-        let settings = validate(&args("architect", "arch-1", dir.path())).unwrap();
-        assert_eq!(settings.role.as_str(), "architect");
-        assert_eq!(settings.agent.as_str(), "arch-1");
-    }
-
-    #[test]
-    fn refuses_bad_flags_with_one_line_and_exit_2() {
-        let dir = git_repo_with_role("architect");
-        let plain = tempfile::tempdir().unwrap();
-        let cases = [
-            (args("Architect", "a", dir.path()), "--role"),
-            (
-                args("developer", "a", dir.path()),
-                "roles/developer/MEMORY.md",
-            ),
-            (args("architect", "Bad Name", dir.path()), "--agent"),
-            (args("architect", "a", &dir.path().join("nope")), "--memory"),
-            (args("architect", "a", plain.path()), "git working copy"),
-            (
-                args("architect", "a", &dir.path().join("roles")),
-                "git working copy",
-            ),
-        ];
-        for (case, needle) in cases {
-            let failure = validate(&case).unwrap_err();
-            assert_eq!(failure.exit_code(), 2);
-            assert!(failure.message().contains(needle), "{failure:?}");
-            assert!(!failure.message().contains('\n'));
-        }
+    fn a_bad_role_is_a_usage_failure() {
+        let failure = validate(&args("Bad Role", &[])).unwrap_err();
+        assert_eq!(failure.exit_code(), 2);
     }
 }

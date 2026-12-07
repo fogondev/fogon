@@ -248,6 +248,18 @@ pub(super) fn check_write(path: &str, policy: &Policy, ctx: &Context) -> Check {
     if rel.split('/').any(|part| part.eq_ignore_ascii_case(".git")) {
         return Err(Blocked::new("writing git internals"));
     }
+    // W2 (CISO J1 on FOGO-116): Claude Code's project settings and MCP servers. Their hooks,
+    // servers, status line and helpers run outside the OS sandbox in the next session.
+    let parts: Vec<&str> = rel.split('/').collect();
+    let settings = parts
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case(".claude"))
+        || parts
+            .last()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".mcp.json"));
+    if settings {
+        return Err(Blocked::new("writing Claude Code settings"));
+    }
     let mut candidates = vec![rel.clone()];
     candidates.extend(repo_relative(&rel, ctx));
     if !candidates.iter().any(|c| matches(c, &policy.write)) {

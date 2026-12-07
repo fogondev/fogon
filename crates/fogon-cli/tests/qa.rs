@@ -40,6 +40,7 @@ impl Run {
             .env_clear()
             .args(["qa", "run"])
             .args(args)
+            .args(["--project", "fogon", "--branch", "fogon/FOGO-1"])
             .output()
             .unwrap_or_else(|e| unreachable!("{e}"))
     }
@@ -300,6 +301,7 @@ fn every_committed_scenario_is_valid() {
     let out_dir = format!("{name}/.fogon/tmp/qa-test");
     let mut args: Vec<&str> = files.iter().map(String::as_str).collect();
     args.extend(["--repo", &name, "--commit", SHA, "--out", &out_dir]);
+    args.extend(["--project", "fogon", "--branch", "fogon/FOGO-1"]);
     let out = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .current_dir(parent)
         .env_clear()

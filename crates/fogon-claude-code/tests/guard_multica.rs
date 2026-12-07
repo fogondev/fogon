@@ -44,7 +44,6 @@ fn every_listed_path_is_allowed_for_its_role() {
 fn the_real_headers_match_the_spec() {
     let common = [
         "version",
-        "repo checkout",
         "issue get",
         "issue list",
         "issue children",
@@ -61,7 +60,7 @@ fn the_real_headers_match_the_spec() {
     for role in ROLES {
         let mut expected: Vec<&str> = common.to_vec();
         if matches!(role.id(), "ciso" | "developer") {
-            expected.insert(2, "attachment download");
+            expected.insert(1, "attachment download");
         }
         match role.id() {
             "chief-of-staff" => expected.extend([
@@ -86,6 +85,19 @@ fn the_real_headers_match_the_spec() {
             _ => {}
         }
         assert_eq!(listed(role), expected, "{}", role.id());
+    }
+}
+
+#[test]
+fn repo_checkout_is_refused_for_every_role() {
+    // D70: its worktrees keep their git data where the daemon runs git outside the sandbox.
+    let h = Harness::new();
+    for role in ROLES {
+        h.bash_blocked(
+            role.id(),
+            "multica repo checkout https://github.com/fogondev/fogon",
+            &format!("{NOT_ALLOWED}repo checkout"),
+        );
     }
 }
 

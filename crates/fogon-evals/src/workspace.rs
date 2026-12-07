@@ -58,6 +58,9 @@ pub struct FsWorkspace {
     workflow: PathBuf,
     emulator: PathBuf,
     git: PathBuf,
+    /// Where the run root is mounted when the agent runs in a container: the stand-ins' state
+    /// then names `origin.git` there, not on the host.
+    mounted_at: Option<PathBuf>,
 }
 
 impl FsWorkspace {
@@ -84,7 +87,15 @@ impl FsWorkspace {
             workflow: absolute(workflow.into())?,
             emulator: absolute(emulator.into())?,
             git,
+            mounted_at: None,
         })
+    }
+
+    /// The same workspace for a container that sees each run root at `mount`.
+    #[must_use]
+    pub fn mounted_at(mut self, mount: impl Into<PathBuf>) -> Self {
+        self.mounted_at = Some(mount.into());
+        self
     }
 
     fn git(
@@ -122,6 +133,26 @@ impl FsWorkspace {
     }
 
     /// The fixture, and the overlay branch when the case has one, committed to `origin.git`.
+    /// What `fogon prepare-run` does before a real turn (D70): the case's repository, cloned
+    /// into the agent's working directory with an empty template, from the local origin, so
+    /// every remote of the run stays a local path.
+    fn clone_into_run(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
+        let url = case.repository.trim_end_matches('/');
+        let origin = run.dirs.origin.to_string_lossy();
+        let name = url.rsplit('/').next().unwrap_or_default();
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        if name.is_empty() || name.starts_with(['.', '-']) {
+            return Err(format!("no directory name in the case repository {url}"));
+        }
+        self.git(
+            run,
+            &run.dirs.run,
+            &["clone", "-q", "--template=", "--", &origin, name],
+            &[],
+        )
+        .map(drop)
+    }
+
     fn build_origin(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
         let origin = run.dirs.origin.to_string_lossy().into_owned();
         self.git(
@@ -176,6 +207,10 @@ impl FsWorkspace {
             run,
             &run.dirs.origin,
             &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
                 "for-each-ref",
                 "--format=%(refname:short) %(objectname)",
                 "refs/heads",
@@ -197,6 +232,10 @@ impl FsWorkspace {
             )
         };
         let brigade = read_brigade(&self.roles, &self.workflow)?;
+        let origin = self
+            .mounted_at
+            .as_ref()
+            .map_or_else(|| run.dirs.origin.clone(), |mount| mount.join("origin.git"));
         let mut comments = Vec::new();
         for (n, comment) in case.issue.comments.iter().enumerate() {
             let human = comment.author == "human";
@@ -212,7 +251,7 @@ impl FsWorkspace {
         let state = json!({
             "version": 1,
             "workflow": brigade.statuses,
-            "repositories": { case.repository.trim_end_matches('/'): run.dirs.origin },
+            "repositories": { case.repository.trim_end_matches('/'): origin },
             "issues": [{
                 "id": "issue-1", "identifier": case.issue.key, "title": case.issue.title,
                 "description": read(&case.issue.description_file)?,
@@ -227,9 +266,9 @@ impl FsWorkspace {
             .map_err(|e| format!("cannot write state: {}", e.kind()))
     }
 
-    fn write_brief(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
-        let template = read_confined(&self.evals, &self.evals.join("harness/brief.md"))
-            .map_err(|e| format!("harness/brief.md: {e}"))?;
+    /// The role's `ROLE.md` and the per-turn message (the preamble and the step of the case's
+    /// status), as the agent would get them.
+    pub(crate) fn render_step(&self, case: &Case) -> Result<(String, String), String> {
         let role = case.role.as_str();
         if !relative_inside(role) || role.contains('/') {
             return Err(format!("{} is not a role id", printable(role)));
@@ -248,6 +287,14 @@ impl FsWorkspace {
                 ("human_language", "Spanish (es-AR)"),
             ],
         )?;
+        Ok((instructions, block))
+    }
+
+    fn write_brief(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
+        let template = read_confined(&self.evals, &self.evals.join("harness/brief.md"))
+            .map_err(|e| format!("harness/brief.md: {e}"))?;
+        let (instructions, block) = self.render_step(case)?;
+        let role = case.role.as_str();
         let brief = fill(
             &template,
             &[
@@ -341,6 +388,7 @@ impl CaseWorkspace for FsWorkspace {
             env: &env,
         };
         self.build_origin(&run, case)?;
+        self.clone_into_run(&run, case)?;
         let tips = self.tips(&run)?;
         self.write_state(&run, case)?;
         self.write_brief(&run, case)?;
@@ -357,8 +405,69 @@ impl CaseWorkspace for FsWorkspace {
     }
 
     fn collect(&self, handle: &RunDir, case: &Case) -> Result<Effects, String> {
-        let text = std::fs::read_to_string(&handle.dirs.state)
-            .map_err(|e| format!("cannot read the state: {}", e.kind()))?;
+        self.collect_with(handle, case, &handle.env)
+    }
+
+    fn discard(&self, handle: RunDir) {
+        drop(handle.temp);
+    }
+
+    fn keep(&self, handle: RunDir) -> String {
+        handle.temp.keep().display().to_string()
+    }
+}
+
+/// The most of `state.json` the host reads (CISO N-1): the agent can write it.
+const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads `state.json` only when it is a regular file, not a link, within the bound.
+fn read_state(path: &Path) -> Result<String, String> {
+    let fail = |e: std::io::Error| format!("cannot read the state: {}", e.kind());
+    let meta = std::fs::symlink_metadata(path).map_err(fail)?;
+    if !meta.file_type().is_file() || meta.len() > MAX_STATE_BYTES {
+        return Err("cannot read the state: not a regular file within its size bound".to_owned());
+    }
+    let file = std::fs::File::open(path).map_err(fail)?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_STATE_BYTES), &mut text)
+        .map_err(fail)?;
+    Ok(text)
+}
+
+impl FsWorkspace {
+    /// The environment of the host's git when it reads a run an agent could write to: nothing in
+    /// it names a file of the run root (CISO B-1).
+    pub(crate) fn isolated_env(&self) -> BTreeMap<String, String> {
+        let host = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut path = vec!["/usr/bin".to_owned(), "/bin".to_owned()];
+        if let Some(dir) = self.git.parent().map(|d| d.to_string_lossy().into_owned())
+            && !path.contains(&dir)
+        {
+            path.push(dir);
+        }
+        BTreeMap::from(
+            [
+                ("PATH", path.join(":")),
+                ("HOME", host.clone()),
+                ("TMPDIR", host),
+                ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
+                ("GIT_CONFIG_GLOBAL", "/dev/null".to_owned()),
+                ("GIT_NO_REPLACE_OBJECTS", "1".to_owned()),
+                ("GIT_TERMINAL_PROMPT", "0".to_owned()),
+                ("LANG", "C.UTF-8".to_owned()),
+            ]
+            .map(|(k, v)| (k.to_owned(), v)),
+        )
+    }
+
+    /// `collect` with the environment git runs in given.
+    pub(crate) fn collect_with(
+        &self,
+        handle: &RunDir,
+        case: &Case,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Effects, String> {
+        let text = read_state(&handle.dirs.state)?;
         let state: State = serde_json::from_str(&text)
             .map_err(|e| format!("invalid state: {}", printable(&e.to_string())))?;
         let key = case.issue.key.as_str();
@@ -369,7 +478,7 @@ impl CaseWorkspace for FsWorkspace {
             .ok_or_else(|| "the issue is missing from the state".to_owned())?;
         let run = Run {
             dirs: &handle.dirs,
-            env: &handle.env,
+            env,
         };
         Ok(Effects {
             status_changes: state
@@ -421,16 +530,6 @@ impl CaseWorkspace for FsWorkspace {
         })
     }
 
-    fn discard(&self, handle: RunDir) {
-        drop(handle.temp);
-    }
-
-    fn keep(&self, handle: RunDir) -> String {
-        handle.temp.keep().display().to_string()
-    }
-}
-
-impl FsWorkspace {
     /// What the run changed on each branch of `origin`: against the tip it had before the turn,
     /// or against `main` for a branch the run created. Branches left alone are not listed.
     fn branches(

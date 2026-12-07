@@ -34,6 +34,10 @@ agents:
     role: ciso
     provider: claude-code
     runtime: local
+  - name: qa
+    role: qa
+    provider: claude-code
+    runtime: local
 projects:
   - name: fogon
     repos:
@@ -46,5 +50,6 @@ projects:
       - developer
       - devops
       - ciso
+      - qa
 human:
   language: es

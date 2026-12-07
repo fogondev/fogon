@@ -17,8 +17,25 @@ const PROJECT_ID: &str = "00000000-0000-4000-8000-00000000001e";
 const ISSUES_QUERY: &str = "/api/issues?workspace_id=00000000-0000-4000-8000-000000000001&project_id=00000000-0000-4000-8000-00000000001e&limit=100&offset=0";
 
 /// Every operation of the contract with a valid path, for the authentication tests.
-const ENDPOINTS: [(&str, &str); 25] = [
+const ENDPOINTS: [(&str, &str); 30] = [
     ("GET", "/api/workspaces"),
+    (
+        "GET",
+        "/api/agents/00000000-0000-4000-8000-00000000000e/tasks?limit=20",
+    ),
+    ("GET", "/api/issues/00000000-0000-4000-8000-000000000102"),
+    (
+        "GET",
+        "/api/issues/00000000-0000-4000-8000-000000000102/comments?fold=false",
+    ),
+    (
+        "GET",
+        "/api/issues/00000000-0000-4000-8000-000000000102/wakeups",
+    ),
+    (
+        "POST",
+        "/api/issues/00000000-0000-4000-8000-000000000102/wakeups",
+    ),
     ("GET", ISSUES_QUERY),
     (
         "GET",
@@ -167,10 +184,10 @@ fn the_read_operations_serve_the_seed() {
     let emulator = start();
     let addr = emulator.local_addr();
     let statuses = get(addr, "/api/issue-statuses").body;
-    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 11);
+    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 12);
     assert_eq!(get(addr, "/api/runtimes").body[0]["name"], "Claude (m1)");
     let agents = get(addr, "/api/agents").body;
-    assert_eq!(agents.as_array().unwrap().len(), 5);
+    assert_eq!(agents.as_array().unwrap().len(), 6);
     assert_eq!(
         agents[1]["model"], "opus",
         "fields the contract does not list are kept"
@@ -203,7 +220,7 @@ fn archived_agents_and_projects_are_not_listed() {
     text["projects"][0]["archived_at"] = json!("2026-01-01T00:00:00Z");
     let emulator = Emulator::start(Seed::from_json(&text.to_string()).unwrap()).unwrap();
     let addr = emulator.local_addr();
-    assert_eq!(get(addr, "/api/agents").body.as_array().unwrap().len(), 4);
+    assert_eq!(get(addr, "/api/agents").body.as_array().unwrap().len(), 5);
     assert_eq!(get(addr, "/api/projects").body["projects"], json!([]));
     // An archived project keeps its binding and its resources.
     let flows = get(addr, "/api/issue-workflows").body;

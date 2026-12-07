@@ -162,7 +162,9 @@ impl Scope {
         }
         let before_terminator = rest.iter().take_while(|arg| *arg != "--");
         for arg in before_terminator.clone() {
-            if arg.starts_with("-o") && !arg.starts_with("--")
+            // `-o`, `-oFILE` and `-o` inside a bundle of short options (`-po`, `-ao`): git
+            // reads all of them as the file output of `diff` and `log`.
+            if arg.starts_with('-') && !arg.starts_with("--") && arg.contains('o')
                 || FILE_OUTPUTS.iter().any(|o| names_option(arg, o))
             {
                 return refuse(format!("git option writes a file: {arg}"));

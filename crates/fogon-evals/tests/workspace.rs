@@ -183,6 +183,20 @@ fn materialize_builds_the_run_directory_from_the_case() {
         "Fogon Eval eval@fogon.invalid 2026-01-01T00:00:00Z\n"
     );
     assert!(git(&["ls-tree", "-r", "--name-only", "fogon/EVAL-1"]).contains("spec.md"));
+
+    // D70: the run directory holds a clone, as the hook leaves it, whose remote is origin.
+    let clone = dirs.run.join("f");
+    assert!(clone.join(".fogon/scope.md").exists());
+    let out = std::process::Command::new("git")
+        .args(["config", "remote.origin.url"])
+        .current_dir(&clone)
+        .env("GIT_CONFIG_GLOBAL", &dirs.gitconfig)
+        .output()
+        .unwrap();
+    assert_eq!(
+        Path::new(String::from_utf8_lossy(&out.stdout).trim()),
+        dirs.origin
+    );
 }
 
 #[test]

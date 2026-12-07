@@ -14,7 +14,7 @@ mod setup;
 mod setup_tests;
 
 pub use check::{CheckReport, check_suite, compare_records, grade_record};
-pub use ports::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
+pub use ports::{CaseFile, CaseParser, InstallRenderer, RecordFile, SuiteError, SuiteSource};
 pub use real::{
     AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
     RealRunReport, RealWorkspace, RunSide, StopTiming, run_real,

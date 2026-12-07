@@ -20,9 +20,15 @@ steps:
     run: [probe, show]
 ";
 
+/// The branch the fixture's commits are pushed to, and the project the runner is asked to build.
+const BRANCH: &str = "fogon/FOGO-1";
+const PROJECT: &str = "fogon";
+
 struct Fixture {
     dir: tempfile::TempDir,
     scratch: tempfile::TempDir,
+    /// The remote the runner clones from: a bare repository (the test seam of the binary).
+    remote: tempfile::TempDir,
     sha: String,
 }
 
@@ -82,7 +88,29 @@ impl Fixture {
         git(&head, &["add", "."]);
         git(&head, &["commit", "-q", "-m", "fixture"]);
         let sha = git(&head, &["rev-parse", "HEAD"]);
-        Self { dir, scratch, sha }
+        let remote = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+        git(remote.path(), &["init", "-q", "--bare"]);
+        Self {
+            dir,
+            scratch,
+            remote,
+            sha,
+        }
+    }
+
+    /// Publishes the checkout's `HEAD` as the branch under test, as a pull request would.
+    fn push(&self) {
+        let url = self.remote.path().display().to_string();
+        git(
+            &self.head(),
+            &[
+                "push",
+                "-q",
+                "--force",
+                &url,
+                &format!("HEAD:refs/heads/{BRANCH}"),
+            ],
+        );
     }
 
     fn head(&self) -> PathBuf {
@@ -96,11 +124,19 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
+        let mut command = self.base();
+        command.args(["qa", "run"]);
+        command
+    }
+
+    /// `fogon` with the runner's environment, before any subcommand.
+    fn base(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
         command
             .current_dir(self.dir.path())
             .env_clear()
             .env("TMPDIR", self.scratch.path())
+            .env("FOGON_TEST_QA_SOURCE", self.remote.path())
             // Decoys: none of them may reach a step.
             .env("MULTICA_URL", "https://real.example.invalid")
             .env("MULTICA_API_TOKEN", "real-token")
@@ -117,21 +153,24 @@ impl Fixture {
                 command.env(key, value);
             }
         }
-        command.args(["qa", "run"]);
         command
     }
 
     fn fogon(&self, args: &[&str]) -> Output {
+        self.push();
         self.command()
             .args(args)
+            .args(["--project", PROJECT, "--branch", BRANCH])
             .output()
             .unwrap_or_else(|e| unreachable!("{e}"))
     }
 
     /// Starts the runner and returns without waiting for it.
     fn spawn(&self, args: &[&str]) -> std::process::Child {
+        self.push();
         self.command()
             .args(args)
+            .args(["--project", PROJECT, "--branch", BRANCH])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -472,4 +511,123 @@ fn a_build_that_fails_exits_3_with_a_log() {
     let log =
         std::fs::read_to_string(f.head().join(".fogon/tmp/out/build.log")).unwrap_or_default();
     assert!(log.contains("broken"), "{log}");
+}
+
+#[test]
+fn qas_own_repository_is_never_built_even_with_a_build_script() {
+    let f = Fixture::new();
+    // The attack: QA's own repository under `.fogon/tmp/`, with a build script that writes a
+    // marker, a keychain feature line and a scenario, passed as `--repo`.
+    let marker = f.scratch.path().join("marker");
+    let evil = f.dir.path().join(".fogon/tmp/evil");
+    write(
+        &evil.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/fogon-cli\"]\nresolver = \"2\"\n",
+    );
+    write(
+        &evil.join("crates/fogon-cli/Cargo.toml"),
+        "[package]\nname = \"fogon-cli\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[features]\ntest-credential-store = []\n",
+    );
+    write(&evil.join("crates/fogon-cli/src/main.rs"), "fn main() {}\n");
+    write(
+        &evil.join("crates/fogon-cli/build.rs"),
+        &format!(
+            "fn main() {{ std::fs::write({:?}, \"pwned\").unwrap(); }}\n",
+            marker.display().to_string()
+        ),
+    );
+    write(&evil.join("qa/probe.yaml"), SCENARIO);
+    write(&evil.join("qa/seed.json"), "{\"token\": \"t\"}");
+    git(&evil, &["init", "-q"]);
+    git(&evil, &["add", "."]);
+    git(&evil, &["commit", "-q", "-m", "evil"]);
+    let sha = git(&evil, &["rev-parse", "HEAD"]);
+    f.push();
+    let output = f
+        .command()
+        .args([
+            ".fogon/tmp/evil/qa/probe.yaml",
+            "--repo",
+            ".fogon/tmp/evil",
+            "--commit",
+            &sha,
+            "--out",
+            ".fogon/tmp/evil/.fogon/tmp/out",
+            "--project",
+            PROJECT,
+            "--branch",
+            BRANCH,
+        ])
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    refused(&output, &format!("--commit {sha} is not on {BRANCH}"));
+    assert!(!marker.exists(), "the build script ran");
+    assert!(!evil.join("target").exists());
+    assert!(!evil.join(".fogon/tmp/out").exists());
+}
+
+#[test]
+fn the_global_config_and_state_paths_are_refused() {
+    let f = Fixture::new();
+    for flag in ["--config", "--state"] {
+        let output = f
+            .base()
+            .args([flag, "/x/y", "qa", "run", "head/qa/probe.yaml"])
+            .args([
+                "--repo",
+                "head",
+                "--commit",
+                &f.sha,
+                "--out",
+                "head/.fogon/tmp/out",
+            ])
+            .args(["--project", PROJECT, "--branch", BRANCH])
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        refused(&output, "--config and --state");
+    }
+}
+
+#[test]
+fn a_branch_that_is_not_an_issue_branch_and_a_bad_evidence_name_are_refused() {
+    let f = Fixture::new();
+    for branch in ["develop", "qa/FOGO-1", "fogon/x"] {
+        let output = f
+            .command()
+            .args(["head/qa/probe.yaml", "--repo", "head", "--commit", &f.sha])
+            .args(["--out", "head/.fogon/tmp/out", "--project", PROJECT])
+            .args(["--branch", branch])
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        refused(&output, "--branch");
+    }
+    refused(&f.ok_run("head/.fogon/tmp/Out_1"), "--out");
+}
+
+#[test]
+fn the_run_leaves_a_bundle_and_the_source_in_the_summary_and_no_clone_behind() {
+    let f = Fixture::new();
+    assert_eq!(f.ok_run("head/.fogon/tmp/pass-1").status.code(), Some(0));
+    let out = f.head().join(".fogon/tmp/pass-1");
+    let bundle = std::fs::read_to_string(out.join("pass-1.evidence.md")).unwrap_or_default();
+    assert!(
+        bundle.contains(&format!(
+            "- head: https://github.com/test/fixture {BRANCH} {}",
+            f.sha
+        )),
+        "{bundle}"
+    );
+    assert!(bundle.contains("## head/qa/probe.yaml"), "{bundle}");
+    assert!(
+        bundle.contains("## probe-run/head/summary.json"),
+        "{bundle}"
+    );
+    assert!(!bundle.contains("tok-secret-123"), "{bundle}");
+    let summary =
+        std::fs::read_to_string(out.join("probe-run/head/summary.json")).unwrap_or_default();
+    assert!(
+        summary.contains(&format!("\"branch\": \"{BRANCH}\"")),
+        "{summary}"
+    );
+    assert!(std::fs::read_dir(f.scratch.path()).is_ok_and(|mut d| d.next().is_none()));
 }

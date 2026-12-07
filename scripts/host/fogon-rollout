@@ -1,0 +1,75 @@
+#!/bin/sh
+# Installs the Fogón binaries built in this checkout onto the pilot host and refreshes the agents'
+# Claude Code settings (hooks, sandbox) for the `fogon` user. Runs as root, takes no arguments.
+#
+# One-time setup on the host: sudo sh scripts/host/setup-rollout.sh
+#
+# The installed copy is root-owned, so editing the one in the repository changes nothing until it is
+# installed again. Everything it takes from the checkout is read with the rights of the user who ran
+# sudo, never root's (CISO U1): a link to a file that user cannot read gives nothing. The `.env` is
+# never run: only the allow-listed `KEY=value` lines are passed, as literal values, to the install.
+# The binaries run as the `fogon` user, never as root.
+set -eu
+
+REPO=/Users/andrewortiz/developments/fogon.dev/fogon
+STACK=node,npm,npx,cargo
+# The variables `factory.yaml` interpolates; nothing else of the `.env` reaches the install.
+ALLOWED="MULTICA_URL MULTICA_API_TOKEN MULTICA_WORKSPACE"
+
+# Prints the allow-listed `KEY=value` lines of the dotenv text on stdin, values literal: an optional
+# `export `, one pair of surrounding quotes removed, nothing expanded or run.
+env_pairs() {
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line#export }
+        key=${line%%=*}
+        [ "$key" != "$line" ] || continue
+        value=${line#*=}
+        case " $ALLOWED " in *" $key "*) ;; *) continue ;; esac
+        case $value in
+            \"*\") value=${value#\"}; value=${value%\"} ;;
+            \'*\') value=${value#\'}; value=${value%\'} ;;
+        esac
+        printf '%s=%s\n' "$key" "$value"
+    done
+}
+
+main() {
+    if [ "$(id -u)" -ne 0 ] || [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = root ]; then
+        echo "fogon-rollout: run it with sudo from the user who owns the checkout" >&2
+        exit 1
+    fi
+    # Never under the caller's TMPDIR, which they could swap (CISO W1).
+    work=$(mktemp -d /private/tmp/fogon-rollout.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    # Read with the invoking user's rights into root's private directory.
+    as_user() { sudo -u "$SUDO_USER" /bin/cat -- "$1"; }
+    for bin in fogon fogon-mcp; do
+        if ! as_user "$REPO/target/release/$bin" > "$work/$bin"; then
+            echo "fogon-rollout: cannot read target/release/$bin; build it first" >&2
+            exit 1
+        fi
+    done
+    if ! as_user "$REPO/.env" > "$work/dotenv"; then
+        echo "fogon-rollout: cannot read the checkout's .env" >&2
+        exit 1
+    fi
+    env_pairs < "$work/dotenv" > "$work/env"
+    rm -f "$work/dotenv"
+    for bin in fogon fogon-mcp; do
+        install -o root -g wheel -m 755 "$work/$bin" "/usr/local/bin/$bin"
+        echo "installed /usr/local/bin/$bin $(shasum -a 256 "/usr/local/bin/$bin" | cut -c1-12)"
+    done
+    home=$(dscl . -read /Users/fogon NFSHomeDirectory | awk '{print $2}')
+    set --
+    while IFS= read -r pair; do
+        set -- "$@" "$pair"
+    done < "$work/env"
+    cd /
+    sudo -u fogon env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@" \
+        /usr/local/bin/fogon permissions install --stack-commands "$STACK"
+    sudo -u fogon env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@" \
+        /usr/local/bin/fogon permissions check
+}
+
+# `sudo` clears the environment, so only a test that sources this file as a library sets this.
+[ "${FOGON_ROLLOUT_LIBRARY:-}" = 1 ] || main

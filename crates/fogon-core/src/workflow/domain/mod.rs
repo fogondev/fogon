@@ -1,5 +1,7 @@
 //! Workflow domain.
 
 mod message_kind;
+mod thread;
 
 pub use message_kind::{MessageKind, UnknownMessageKind};
+pub use thread::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};

@@ -193,17 +193,22 @@ fn kitchen(factory: &Factory) -> Value {
     })
 }
 
-/// Waits for `SIGINT` or `SIGTERM`.
-async fn stop_signal() {
-    let (Ok(mut term), Ok(mut int)) = (
+/// Waits for `SIGINT` or `SIGTERM`. The handlers are installed when this is called, not when the
+/// future is first polled: the daemon calls it before it publishes the connection file, so a client
+/// that signals as soon as the file exists never meets the default action (killed by the signal).
+fn stop_signal() -> impl std::future::Future<Output = ()> {
+    let handlers = (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
-    ) else {
-        return std::future::pending().await;
-    };
-    tokio::select! {
-        _ = term.recv() => {},
-        _ = int.recv() => {},
+    );
+    async move {
+        let (Ok(mut term), Ok(mut int)) = handlers else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = int.recv() => {},
+        }
     }
 }
 
@@ -242,6 +247,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map_err(|error| format!("cannot listen on 127.0.0.1:{port}: {error}"))?;
     let bound = listener.local_addr().map_err(|error| error.to_string())?;
     let connection = Connection::new(bound.port())?;
+    let stop = stop_signal();
     let file = connection.publish(&home).await?;
 
     let app = Arc::new(App {
@@ -267,7 +273,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         tokio::spawn(engine.collect_forever(Duration::from_secs(u64::from(poll_interval))))
     });
     let served = axum::serve(listener, router(app))
-        .with_graceful_shutdown(stop_signal())
+        .with_graceful_shutdown(stop)
         .await;
     if let Some(collector) = collector {
         collector.abort();

@@ -124,6 +124,10 @@ fn ac31_file_output_options_are_refused_with_an_allowed_subcommand() {
         format!("git log --outp={t}/a"),
         format!("git diff --output {t}/a"),
         format!("git show -o {t}/a"),
+        // Design review N9: `-o` glued to its value, and inside a bundle of short options.
+        "git log -oT/a".to_owned(),
+        format!("git log -po{t}/a"),
+        format!("git diff -ao {t}/a"),
         format!("git diff --output-directory={t}"),
         format!("git checkout --prefix={t}/"),
         format!("git fetch --separate-git-dir={t}"),
