@@ -3,7 +3,14 @@
 # Starts the agent user's own Docker engine (Colima), then the Multica daemon in the foreground.
 # Installed to ~/.fogon/bin/fogon-runtime.sh of the agent user by tools/runtime/install.sh.
 set -eu
-colima status >/dev/null 2>&1 || colima start --cpu 2 --memory 4 --disk 40 --vm-type vz --mount-type virtiofs
+# D68: the VM shares only Multica's workspaces with containers. By default colima shares the whole home,
+# writable, so a `docker run -v ~/.fogon/brasa:/x` from a build would step around the Claude Code sandbox.
+# colima keeps the mounts of a VM that already exists: after changing them, run `colima stop` once as the
+# agent user and restart the runtime.
+WORKSPACES="$HOME/multica_workspaces_fogon"
+mkdir -p "$WORKSPACES"
+colima status >/dev/null 2>&1 || colima start --cpu 2 --memory 4 --disk 40 --vm-type vz --mount-type virtiofs \
+  --mount "$WORKSPACES:w"
 # Run directories are never reused, so each run's Rust target/ (about 5 GB) is dead weight once the run
 # ends. Multica's GC treats target/ as regenerable only when it is listed here; the list replaces the
 # default (node_modules,.next,.turbo), so the defaults are repeated.
@@ -14,8 +21,8 @@ export MULTICA_GC_INTERVAL=30m
 # recompiles all dependencies. sccache caches compiled crates by content hash, shared by all runs, without
 # sharing target/. Only enabled when the admin-installed binary exists; otherwise the runtime starts as before.
 # The absolute path is deliberate: the binary is admin-owned, so a run cannot replace it.
-# If a Claude Code OS sandbox is ever enabled for roles, add ~/.fogon/cache/sccache and ~/.fogon/run to its
-# writable paths.
+# The Claude Code sandbox of the roles (D68) lets builds reach the server's socket in ~/.fogon/run; only the
+# server, outside the sandbox, writes the cache.
 SCCACHE_BIN=/opt/homebrew/bin/sccache
 if [ -x "$SCCACHE_BIN" ]; then
   export RUSTC_WRAPPER="$SCCACHE_BIN"

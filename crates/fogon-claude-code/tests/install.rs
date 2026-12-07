@@ -663,3 +663,51 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
         );
     }
 }
+
+/// D68 (CISO G1 on FOGO-116): every role's Bash runs in Claude Code's OS sandbox, so the code
+/// a role runs (`make test`, a pull request's build) cannot reach Brasa's database or Multica's
+/// task file, and cannot step out of the sandbox.
+#[test]
+fn every_role_runs_bash_in_the_os_sandbox() {
+    let Some(setup) = setup() else { return };
+    install(&setup.options()).unwrap();
+    for role in ROLES {
+        let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
+        let sandbox = &settings["sandbox"];
+        assert_eq!(sandbox["enabled"], true, "{role}");
+        assert_eq!(sandbox["failIfUnavailable"], true, "{role}");
+        assert_eq!(sandbox["allowUnsandboxedCommands"], false, "{role}");
+        assert_eq!(
+            sandbox["excludedCommands"],
+            serde_json::json!(["multica *"])
+        );
+        let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
+        for path in ["~/.fogon/brasa", "~/.multica", "~/.ssh"] {
+            assert!(deny_read.contains(&Value::from(path)), "{role}: {path}");
+        }
+        let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
+        assert!(
+            !write
+                .iter()
+                .any(|p| p.as_str().unwrap().starts_with("~/.fogon"))
+        );
+        let network = &sandbox["network"];
+        assert_eq!(network["strictAllowlist"], true, "{role}");
+        assert!(
+            network["allowedDomains"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("github.com"))
+        );
+        assert!(
+            network["allowMachLookup"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("com.apple.trustd.agent"))
+        );
+        assert_eq!(
+            network["allowUnixSockets"],
+            serde_json::json!(["~/.colima/default/docker.sock", "~/.fogon/run/sccache.sock"])
+        );
+    }
+}

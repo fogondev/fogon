@@ -56,6 +56,7 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
 struct Settings {
     permissions: Permissions,
     hooks: Hooks,
+    sandbox: Sandbox,
     env: BTreeMap<&'static str, &'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attribution: Option<Attribution>,
@@ -90,6 +91,71 @@ const FOGON_ATTRIBUTION: Attribution = Attribution {
     pr: "Built with [Fogón](https://fogon.dev) · 🤖 Generated with [Claude Code](https://claude.com/claude-code)",
 };
 
+/// D68 (CISO G1 on FOGO-116): Claude Code's OS sandbox around every Bash command and the
+/// processes it starts. The guard sees tool calls; the sandbox confines the code a role runs
+/// (`make test`, a pull request's build), which shares the OS user that owns Brasa's database
+/// and Multica's task file. MCP servers and hooks run outside it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Sandbox {
+    enabled: bool,
+    /// Never start a role without it.
+    fail_if_unavailable: bool,
+    /// A blocked command is never retried outside the sandbox.
+    allow_unsandboxed_commands: bool,
+    /// `multica` needs the self-hosted server and `~/.multica`; the guard checks its subcommands.
+    excluded_commands: [&'static str; 1],
+    filesystem: SandboxFilesystem,
+    network: SandboxNetwork,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SandboxFilesystem {
+    /// Writable beyond the working directory and the run's own `TMPDIR`: the shared download
+    /// caches of the toolchains. Never `~/.cargo/bin` or anything under `~/.fogon`.
+    allow_write: [&'static str; 3],
+    deny_read: [&'static str; 3],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SandboxNetwork {
+    allowed_domains: [&'static str; 8],
+    /// Unlisted hosts fail even in `bypassPermissions`.
+    strict_allowlist: bool,
+    /// macOS certificate checks: without them Go tools such as `gh` fail TLS.
+    allow_mach_lookup: [&'static str; 2],
+    /// The agent user's Docker engine (colima, sharing only the workspaces, D68) and sccache.
+    allow_unix_sockets: [&'static str; 2],
+}
+
+const SANDBOX: Sandbox = Sandbox {
+    enabled: true,
+    fail_if_unavailable: true,
+    allow_unsandboxed_commands: false,
+    excluded_commands: ["multica *"],
+    filesystem: SandboxFilesystem {
+        allow_write: ["~/.cargo/registry", "~/.cargo/git", "~/.npm"],
+        deny_read: ["~/.fogon/brasa", "~/.multica", "~/.ssh"],
+    },
+    network: SandboxNetwork {
+        allowed_domains: [
+            "github.com",
+            "api.github.com",
+            "codeload.github.com",
+            "objects.githubusercontent.com",
+            "index.crates.io",
+            "static.crates.io",
+            "crates.io",
+            "registry.npmjs.org",
+        ],
+        strict_allowlist: true,
+        allow_mach_lookup: ["com.apple.trustd.agent", "com.apple.trustd"],
+        allow_unix_sockets: ["~/.colima/default/docker.sock", "~/.fogon/run/sccache.sock"],
+    },
+};
+
 #[derive(Serialize)]
 struct Permissions {
     deny: Vec<String>,
@@ -119,7 +185,7 @@ pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
     format!("{guard} guard --policy {dir}/roles/{role}/policy.json")
 }
 
-/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules and the guard hook.
+/// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard hook and the sandbox.
 pub(super) fn settings_json(
     policy: &RolePolicy,
     guard: &str,
@@ -153,6 +219,7 @@ pub(super) fn settings_json(
                 }],
             }],
         },
+        sandbox: SANDBOX,
         env: GIT_ENV.into_iter().collect(),
         attribution: attribution.then_some(FOGON_ATTRIBUTION),
     })
