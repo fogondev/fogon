@@ -25,6 +25,8 @@ const ISSUE: &str = "/api/issues/{id}";
 const COMMENTS: &str = "/api/issues/{id}/comments";
 /// Response header of the comment list when the server left comments out.
 const TRUNCATED_HEADER: &str = "x-comments-truncated";
+/// Response header of a page cursor: more comments exist than were returned.
+const NEXT_PAGE_HEADER: &str = "x-multica-next-before";
 /// How many recent runs of the agent are searched for the current one.
 const RECENT_RUNS: usize = 20;
 
@@ -133,11 +135,16 @@ impl IssueThreads for MulticaOrchestrator {
 
     async fn thread(&self, issue: &RemoteId) -> Result<IssueThread> {
         let row = self.issue_row(issue.as_str()).await?;
-        let path = COMMENTS.replace("{id}", uuid_text(issue.as_str())?);
+        // Every comment, unfolded: a folded resolved thread would hide who wrote its replies.
+        let path = format!(
+            "{}?fold=false",
+            COMMENTS.replace("{id}", uuid_text(issue.as_str())?)
+        );
         let sent = self.call(Method::GET, COMMENTS, &path, None).await?;
         let truncated = sent
             .header(TRUNCATED_HEADER)
-            .is_some_and(|value| !value.trim().is_empty() && value.trim() != "false");
+            .is_some_and(|value| !value.trim().is_empty() && value.trim() != "false")
+            || sent.header(NEXT_PAGE_HEADER).is_some();
         let rows: Vec<CommentRow> = self.read(sent, MAX_LIST_BYTES).await?;
         let mut comments = Vec::with_capacity(rows.len());
         for c in rows {

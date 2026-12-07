@@ -37,7 +37,7 @@ fn issue_json() -> String {
 fn multica(request: &support::Recorded) -> Reply {
     let tasks = format!("/api/agents/{AGENT}/tasks?limit=20");
     let issue = format!("/api/issues/{ISSUE}");
-    let comments = format!("/api/issues/{ISSUE}/comments");
+    let comments = format!("/api/issues/{ISSUE}/comments?fold=false");
     if request.path == tasks {
         return Reply::json(
             200,
@@ -121,7 +121,7 @@ async fn the_thread_has_its_authors_oldest_first() {
 #[tokio::test]
 async fn a_cut_comment_list_is_reported() {
     let server = Server::start(|request| {
-        if request.path.ends_with("/comments") {
+        if request.path.contains("/comments") {
             return Reply::json(200, "[]").with_header("X-Comments-Truncated", "true");
         }
         multica(request)
@@ -145,4 +145,25 @@ async fn a_refused_token_is_unauthorized() {
         matches!(result, Err(OrchestratorError::Unauthorized)),
         "{result:?}"
     );
+}
+
+#[tokio::test]
+async fn a_page_cursor_means_the_list_is_cut() {
+    let server = Server::start(|request| {
+        if request.path.contains("/comments") {
+            return Reply::json(200, "[]")
+                .with_header("X-Multica-Next-Before", "2026-12-07T06:00:00Z")
+                .with_header("X-Multica-Next-Before-Id", ISSUE);
+        }
+        multica(request)
+    });
+    let thread = adapter(&server.url).thread(&id(ISSUE)).await.unwrap();
+    assert!(thread.truncated);
+    let asked: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.contains("/comments"))
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(asked, [format!("/api/issues/{ISSUE}/comments?fold=false")]);
 }
