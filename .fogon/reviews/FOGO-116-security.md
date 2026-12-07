@@ -175,3 +175,47 @@ None of P1–P6 (#71) is addressed in #72. P1 and P5 remain conditions for step 
 - C1 and P5: conditions for step 2e.
 - P2 and P3: before `Mode::Autonomous`.
 - P4, C2b and C6: open.
+
+## Follow-ups: E2/E3 on #75, C1/P5 (#76), C2b/C6 on develop
+
+### #75, new commit `3a02f34` (E2, E3)
+
+- Scanners (`security`, run 47782406431): gitleaks, semgrep and trivy pass. Every other check (run 47782406438) passes, including `test`.
+- **E2 fixed.** When any role reads outside text, every agent comment needs its author's role. A comment by an outside-reading role taints, and an unknown role fails closed. With no such role, only attachments need the lookup, as before.
+- **E3 fixed.** `is_tainted` returns `true` first when the identity's profile is in `reading_outside`. This assumes the profile name is the role id: the step 2e composition must build `Identity` that way (together with E1).
+- Result: **approved**.
+
+### C2b and C6: closed on `develop`
+
+#73's final head `6256459` (merged as `9fdcb92`, on `develop`) matches `/Users/<name>` and `/home/<name>` anywhere, accepts `\\` as a Windows separator, and requires `~<name>` to start with a letter. The test table has every case from C2b and C6.
+
+### #76, head `965e5aa` (C1, P5)
+
+- Scanners (`security`, run 47782106837): gitleaks, semgrep and trivy pass. Every other check (run 47782106955) passes.
+- The change: `BRASA_DB` joins the guard's credential tokens. New tests show that no role can reach `~/.fogon/brasa/memory.db` (its `-wal` file included) or `task-env.json` through Read, Write, Edit or Bash paths, including `$TMPDIR/..`, `$MULTICA_TASK_ENV_FILE` and `cd ..`. The guard diff is correct, and it is an improvement.
+- Result: **approved as a change**. But **C1 and P5 are not closed** (G1).
+
+#### G1. The guard sees the agent's tool calls, not the code the agent runs. Blocks the step 2e composition (agents using Brasa).
+
+No OS sandbox is enabled for roles (`tools/runtime/fogon-runtime.sh:17`: "If a Claude Code OS sandbox is ever enabled for roles"). The roles that build and run code (Developer through `make test` or `cargo test`, DevOps, and QA, which runs the PR's own build) execute code they or the PR wrote, as the same OS user that owns `memory.db` and `task-env.json` (both `0600`, same owner). Such code can build the paths at runtime, without ever naming them, and then do this:
+
+- **Write `memory.db` directly**: insert or edit semantic rules for any profile, for example the CISO's. That bypasses taint, evidence, `validate_text`, shadow mode and the event log. The rows are served in the next pack of that profile. This defeats D63 outright, and C1's "a person's action" no longer holds.
+- **Rewrite `task-env.json`** in its turn: name another of the agent's runs, which reopens the N-A exploit (claim another issue's outcomes). The daemon rewrites the file on the next turn, but that is enough for the current one.
+- **Read `memory.db`**: every profile's memory, quarantine and event log. A confidentiality issue, lower impact.
+
+A prompt-injected Developer, or a PR whose tests do this and are then run by QA, is enough. This is the FOGO-80 lesson in the CISO memory ("model how an agent can author the input of a trusted tool"). My own C1/P5 conditions asked only for guard rules, so I missed it then.
+
+Expected fix, before agents use Brasa (step 2e composition). Choose at least one:
+1. **Enable the Claude Code OS sandbox for the code-executing roles.** Bash subprocesses may write only the run's workdir and the agent's own `$TMPDIR`, which is `.../multica-claude-warm-<id>/tmp`; its parent, which holds `task-env.json`, must not be writable. Add a read-and-write deny for `~/.fogon/brasa`. The Brasa MCP server is not spawned by Bash, so it keeps its access. `fogon-runtime.sh` already lists the paths that would need allowing (`~/.fogon/cache/sccache`, `~/.fogon/run`).
+2. **Run the Brasa MCP server and `memory.db` under a separate OS user** that the agents' user cannot read or write.
+
+For P5, add a server-side check where possible: resolve the token's own task (a Multica "current task for this token" endpoint) instead of trusting `MULTICA_TASK_ID` from a file. Then a forged file cannot name another run.
+
+Also fix the D66 wording: "el guard no deja que ningún rol lo escriba" holds only for tool calls. State the sandbox (or the separate user) as the control once it exists.
+
+### Open items
+
+- **G1 (C1 and P5): blocks the step 2e composition.**
+- E1 and the profile-equals-role assumption of E3: step 2e composition.
+- P2 and P3: before `Mode::Autonomous`.
+- P4: open.
