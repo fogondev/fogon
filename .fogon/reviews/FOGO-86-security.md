@@ -1,5 +1,42 @@
 # FOGO-86 security review
 
+## Round 3 (head `fbde774`): rejected, 1 blocking finding; rejection limit reached
+
+### Scanners (CI, `security` workflow, run 47724441551, head fbde774)
+
+| Scanner | Job | Outcome |
+|---|---|---|
+| gitleaks | 146319331128 | pass |
+| semgrep (`p/default`) | 146319331226 | pass |
+| trivy | 146319330814 | pass |
+
+Run 47724441389 (architecture, coverage, deny, lint, test) passes too. No high or critical scanner result.
+
+### Round 2 findings
+
+- **F3 fixed for the host.** `file://localhost<T>`, `file://zz<T>` and `file://zz` are refused, with tests.
+- **N4 done.** `attachment download` refuses single-dash clusters that contain `o`.
+
+### F5 (blocking): git percent-decodes a `file://` path, so an encoded `..` escapes the working directory
+
+- **Where:** `crates/fogon-claude-code/src/guard/git_scope.rs`, `Scope::resolve` (the `file:` branch).
+- **Issue:** git URL-decodes the path of a `file://` URL before it opens it. The guard resolves the path literally, so
+  `%2F..` looks like part of one file name. I confirmed with git 2.50.1:
+  `git ls-remote "file://<W>/fogon%2F..%2F..%2Fworkdir/brigade-memory"` reads the repository at
+  `<W>/fogon/../../workdir/brigade-memory`, a path that leaves the working directory and comes back. `brigade%2Dmemory`
+  also decodes. For the guard, `<W>/fogon%2F..%2F..%2F...` is a single, non-existent name under `<W>`, so it is
+  inside, and `git fetch "file://<W>/x%2F..%2F..%2F..%2F<anywhere>" ref` passes.
+- **Impact:** the same as F3: QA fetches from any repository the user can read. Spec behavior 11 "Location" and AC 31
+  require refusing a `file://` source outside the working directory.
+- **Fix:** refuse any `file:` word that contains `%`, or percent-decode the path before resolving it. Refusing is
+  simpler and loses nothing QA needs. Add tests for `git fetch "file://<W>/a%2F..%2F..%2F<T>" x` and `%2e%2e`.
+
+### Rejection limit
+
+This is the third `security_review` rejection (D19). Each round fixed what it was asked to fix; the three findings
+(F1, F3, F5) are bypasses of the same rule, the location of a `fetch` source or `worktree` path. The issue goes to
+`blocked` and to the Chief of Staff.
+
 ## Round 2 (head `a7d50c8`): rejected, 1 blocking finding
 
 ### Scanners (CI, `security` workflow, run 47723770297, head a7d50c8)
