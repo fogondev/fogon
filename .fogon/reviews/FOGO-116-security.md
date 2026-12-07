@@ -48,3 +48,27 @@ None.
 - N2 and N10, Fogón side: FOGO-116 part 2 (see N-A).
 - N4 (host items and pointers): FOGO-117.
 - N8 and N9: step 6 documentation.
+
+## Round 2: recheck of the fixes in `38d61ae`
+
+- Head: `38d61ae` (one commit since `a56bfc7`, touching `service.rs`, `event.rs`, `server.rs` and `tests/lifecycle.rs`).
+- Scanners (`security`, run 47771111969): gitleaks pass, semgrep pass, trivy pass. Every other check (run 47771112120) passes too.
+- Result: **approved**. 0 blocking findings.
+
+### Fixes
+
+- **N-B fixed, with one residual (N-B2).** `close_task` and `note` refuse once a `closed` event exists for the agent and task. The actor comes from the host's identity, not from tool input.
+- **N-F fixed.** `close_task` archives only the notes whose provenance agent is the caller.
+- **N-E fixed.** `keep_lesson` drops a link unless the entry has a `served` event in the same task. That event comes from `context_pack`, or from `recall` with the task. The agent can still make an entry served by recalling it, but it now has to fetch the entry in this task first.
+- **N-C fixed for the `context_pack` query** (500 characters, like `recall`). The list lengths are bounded by core caps or by the existing checks. Nothing more is needed.
+
+### Non-blocking (round 2)
+
+- **N-B2. The "already closed" check and the `closed` event are not atomic (`service.rs`, `close_task`).** `closed()` is checked at the start, and `Closed` is logged only after the lessons, the archiving and the reinforcement. Two `reflect` calls running at the same time for the same agent and task both pass the check. MCP clients can send tool calls in parallel, and the server handles each request in its own task. The cap becomes 5 × the number of parallel calls, instead of unbounded. Fix: claim the close first. Either log `Closed` before the lessons (an error then leaves the task closed with no lessons, which is acceptable), or make the claim unique in the store (for example a unique index on space, task, agent for `closed` events in `brasa-sqlite`). Add a test with two concurrent closes.
+- **N-D accepted as designed.** Reinforcement on use follows ADR-001. It only extends the life of episodic entries and never promotes them. A per-task cap in part 2 is welcome but not required.
+
+### Open items
+
+- N-A (Fogón `Host`, D66: task and token read from `MULTICA_TASK_ENV_FILE` on every call, failing closed): I will check it at part 2, including a claim of another task and a missing or unreadable env file.
+- N-B2: before or with part 2.
+- Carried over: N1, N4, N8 and N9 (see above).
