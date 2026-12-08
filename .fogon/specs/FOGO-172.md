@@ -1,8 +1,10 @@
 # FOGO-172: Workflow transitions in code (guard transition rule, then routing in `fogond`)
 
-Status: revision 2, after the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3 blocking; N1 to
-N5). ADR 0019 accepted (Andrew, 2026-12-08: options 1A, 2A, the D73 change, 4A). Parts: FOGO-173 (stage 1), FOGO-174,
-FOGO-178 and FOGO-179 (stage 2), FOGO-177 (stage 3). "How the review was addressed" is at the end.
+Status: revision 3. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
+blocking; N1 to N5) and was approved in design review 2 with notes N6 to N9. Revision 3 splits the guard rule for size
+(the Developer estimated the old FOGO-173 at about 1,080 lines) and places N6 to N9. ADR 0019 accepted (Andrew,
+2026-12-08: options 1A, 2A, the D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174,
+FOGO-178 and FOGO-179 (stage 3); FOGO-177 (stage 4). "How the review was addressed" is at the end.
 
 ## Problem
 
@@ -31,16 +33,26 @@ write those keys (FOGO-179), as defence in depth.
 
 ## Scope
 
-- FOGO-173 (stage 1): the guard refuses a status move a role may not make now: every status-changing form of the
-  `multica` CLI (the sweep below), the project's workflow table, and the issue's live state read with the run's token
-  (status, comments, status history).
-- FOGO-178 (stage 2): the rule is turned on for the brigade: `fogon permissions install` renders the `workflow` block
+The guard refuses a status move a role may not make now: every status-changing form of the `multica` CLI (the sweep
+below), the project's workflow table, and the issue's live state read with the run's token (status, comments, status
+history). It is built in three parts:
+
+- FOGO-173 (stage 1): the rule for `issue status`: the policy's `workflow` block, the reader, the facts, the strict
+  parser and identifier check, and `check_move` M0 to M6 (M3 without the limit, M5 without the D19 resume).
+- FOGO-180 (stage 2): the D19 limit (the rejection count with its reset point in M3, the D19 resume in M5) and M7,
+  the `ready_for_human` head check.
+- FOGO-181 (stage 2): the other status-changing forms (`issue update`, `issue create`, `--pr-auto-complete`,
+  `--project`), the environment check and the catalog-classification test.
+
+Then:
+
+- FOGO-178 (stage 3): the rule is turned on for the brigade: `fogon permissions install` renders the `workflow` block
   into every role's policy, the workflow template gains `back_by_kind`, and the role texts change.
-- FOGO-179 (stage 2): the guard restricts `issue metadata set` of the `fogon_*` workflow keys.
-- FOGO-174 (stage 2): after a run ends, `fogond` checks the moves made during the run against the status history,
+- FOGO-179 (stage 3): the guard restricts `issue metadata set` of the `fogon_*` workflow keys.
+- FOGO-174 (stage 3): after a run ends, `fogond` checks the moves made during the run against the status history,
   applies the outcome the agent posted but did not apply (approved or rejected verdict, forward handoff), keeps the D19
   counter and blocks at the limit for the Chief of Staff.
-- FOGO-177 (stage 3): `fogond` wakes the Chief of Staff for the judgment cases (question not applied, `blocked`
+- FOGO-177 (stage 4): `fogond` wakes the Chief of Staff for the judgment cases (question not applied, `blocked`
   without the Chief of Staff, no outcome, a move the rule refuses), the `routing` switch, and the role and
   decision-table updates that retire D73's `ended` wakeup.
 
@@ -108,12 +120,23 @@ handler is `devops`) is `max(from_verdicts, from_metadata)`:
   activity `G -> blocked` (the issue was blocked at gate `G` and later moved out of `blocked`). Only the Chief of Staff
   (M5) or the human can make that move, so the handler being limited cannot reset its own count; a verdict with
   `transition: G -> blocked` and no actual block resets nothing. With no reset point, every such verdict counts.
+  N6 (design review 2): code a role runs holds `MULTICA_TOKEN` and could make the move out of `blocked` past the
+  guard. So when the history gives `actor_type`/`actor_id` (contract 1.9.0, required by N9), the move out of
+  `blocked` is a reset point only when its actor is a member or the Chief of Staff's agent; a move by any other agent
+  resets nothing (and routing reports it as an `illegal_move`, FOGO-174).
 - `from_metadata`: `fogon_rejects_<G>` (missing is 0; not a decimal integer from 0 to 1000 counts as `limit`).
 
 The `ci-gate` keeps FOGO-143's count (`rejections_in`, anchored on its own `integration -> blocked` verdict): it is
 mechanical and its model never runs. The generalised function takes the reset point as an input, so both share it.
 
-## FOGO-173: the guard's transition rule
+## FOGO-173, FOGO-180, FOGO-181: the guard's transition rule
+
+This section is one rule built in three parts (see "Parts and size"). FOGO-173 builds everything below for `issue
+status` except the D19 limit and M7; FOGO-180 adds "The rejection count" to M3 and M5 and adds M7; FOGO-181 adds the
+other rows of the sweep, the environment check and the catalog-classification test. Until FOGO-180 lands, a send-back
+is not limited and every move to `ready_for_human` is refused ("ready_for_human check not available"); until FOGO-181
+lands, the other status-changing forms are decided as today. Both gaps are harmless: no installed policy has a
+`workflow` block before FOGO-178, which starts only after all three parts are merged.
 
 ### The sweep of `multica` forms (F3)
 
@@ -147,15 +170,20 @@ Parsing rules for the checked forms:
   `--allow-duplicate`, `-h`/`--help`). Both `--flag value` and `--flag=value`. The positionals are what remains, in
   order, wherever the flags sit. An unknown flag, a flag given twice, a missing value, a short cluster, or a positional
   count other than the subcommand's: refused ("status move not understood"). The CLI accepts no short form of `--status`
-  and no flag abbreviation (cobra); a word that looks like one is an unknown flag, so refused.
+  and no flag abbreviation (cobra); a word that looks like one is an unknown flag, so refused. N8 (design review 2):
+  tests pin `-s in_dev`, `--stat=in_dev` and `--sta in_dev` as refused (AC5f). FOGO-173 builds the parser with the
+  `issue status` table; FOGO-181 adds the `issue update` and `issue create` tables.
 - The issue word must be a key (`^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,8}$`) or a full UUID (lowercase or uppercase); any
   other form the CLI might resolve (a bare number, a UUID prefix, a lowercase key) is refused. After `getIssue`, the
   returned `identifier` (for a key) or `id` (for a UUID, compared lowercase) must equal the word; else refused. The guard
   therefore reads the issue the CLI moves.
-- Environment: a Bash call that contains a checked `multica` form and also any assignment, `export`, `env`, `set -a`,
-  `declare -x` or `unset` of a `MULTICA_*` name anywhere in it is refused ("multica environment override"). Server,
-  profile and workspace flags stay refused as today (`OVERRIDES`). The Bash tool does not keep variables between calls,
-  so a variable set in an earlier call does not reach this one.
+- Environment (FOGO-181; N7 of design review 2): a Bash call that contains a checked `multica` form and also any
+  variable assignment (`NAME=value`, before a command or alone), `export`, `env`, `set -a`, `declare -x`, `typeset -x`
+  or `unset` of any name, anywhere in it, is refused ("environment change with a status move"). Not only `MULTICA_*`:
+  `HOME`, `XDG_CONFIG_HOME` and any variable the CLI or a library it uses might read could point it at a profile an
+  agent wrote. A status move never needs an environment change. Server, profile and workspace flags stay refused as
+  today (`OVERRIDES`). The Bash tool does not keep variables between calls, so a variable set in an earlier call does
+  not reach this one.
 - Every way the existing Bash parser recognises a `multica` call (`multica`, `"$MULTICA_CLI_PATH"`, after `cd` or
   `&&`) gets the check; forms it cannot classify are already refused (`command`, `exec`, `xargs`, `sh -c`, inline
   interpreters); AC5d pins that.
@@ -172,6 +200,10 @@ For a checked form, and only then:
 3. With the run's token: `getIssue(<word>)` (status, identifier, project, creator, created_at, metadata),
    `listIssueComments(<id>)` and `getIssueTimeline(<id>)`. A truncated or paged comment thread, or a timeline cut on
    activities: refused ("issue history incomplete").
+
+N9 (design review 2): the design rests on the run's token reading the timeline with `actor_type`/`actor_id`. If the
+Developer's `x-fogon-verify` check finds either missing, FOGO-173 stops and returns to the Architect; there is no
+fallback to metadata or to a message's `transition`.
 
 The whole decision, reads included, stays within the guard's existing 5-second limit; past it the call is blocked as
 today ("the guard could not decide in time"). A Multica error is a refusal with a one-line reason and no token, body or
@@ -195,7 +227,8 @@ pure. `actor` is the policy's role. Moves:
   - plus M7 when `target` is `ready_for_human`.
 - M3. **Send-back.** `actor == handler(S)`, `gate(S)`, `target == back(S, K)`: the newest message by the actor in `S`
   is `fogon: verdict`, `gate: S`, `result: rejected`, `transition: S -> target`; and `count(S)` (this verdict included)
-  is below `limit`. At the limit: refused, "rejection limit reached (D19, <n> of <limit>): move to blocked".
+  is below `limit`. At the limit: refused, "rejection limit reached (D19, <n> of <limit>): move to blocked". (The
+  verdict check is FOGO-173; the count and the limit are FOGO-180.)
 - M4. **To blocked.** Any role, `S` not in `{blocked, done, cancelled, backlog}`, `target == blocked`. No metadata is
   required: the history records where the issue entered `blocked` from. (Roles still save `fogon_resume_status` for
   D36's readers; FOGO-179 restricts its value.)
@@ -203,7 +236,7 @@ pure. `actor` is the policy's role. Moves:
   `blocked_from`; `back(blocked_from, K)` when the newest message in `blocked_from` by `handler(blocked_from)` before
   the block is a rejected verdict (the D19 limit, which resumes at the send-back status); or `spec_ready` (a split or
   re-spec, always an earlier step). `fogon_resume_status` is not read. M7 applies when the target is
-  `ready_for_human`.
+  `ready_for_human`. (The `back(blocked_from, K)` target is FOGO-180, with the count; the rest is FOGO-173.)
 - M6. **Chief of Staff's own moves.** `S == backlog` to `todo`, `spec_ready`, `infra` (only when `K` is
   `infrastructure`) or `test_suite` (only when `K` is `test_suite`); `S == ready_for_human` to `back(ready_for_human,
   K)` (The Pass, a failed check; no verdict required); any `S` other than `done` to `cancelled`.
@@ -212,7 +245,7 @@ pure. `actor` is the policy's role. Moves:
   equals the handed-off head `H`: the `head:` of the newest approved `integration` verdict by the project's integration
   handler (`ci-gate` or `devops`); when `K` is `infrastructure`, the `head:` of the newest `handoff` with `transition:
   infra -> security_review` by DevOps. `H` missing, or a verdict without `head:`: refused. The guard reads no GitHub:
-  The Pass still checks `H` against the pull request's live head.
+  The Pass still checks `H` against the pull request's live head. (FOGO-180.)
 - Anything else: refused, "<role> may not move <KEY> from <S> to <target>".
 
 The rule reads the state before the Bash command runs. A command that posts a verdict and moves the issue in one call
@@ -406,8 +439,12 @@ with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `lim
 
 ## Acceptance criteria
 
-FOGO-173, through `fogon guard`'s public interface (`run_guard` with a fake issue reader, and the binary against the
-Multica emulator):
+The guard rule, through `fogon guard`'s public interface (`run_guard` with a fake issue reader, and the binary against
+the Multica emulator). Part owning each AC:
+
+- FOGO-173: AC1, AC2, AC4, AC5 (the `issue status` rows), AC5d, AC6, AC7, AC10, AC12, AC13, AC14.
+- FOGO-180: AC8, AC9, AC9b.
+- FOGO-181: AC3, AC5 (the `issue update` rows), AC5b, AC5c, AC5e, AC5f, AC11.
 
 - AC1. A policy without `workflow`: `issue status X anything` is decided as today (existing guard parity tests pass
   unchanged).
@@ -425,8 +462,12 @@ Multica emulator):
   fogo-172 in_dev`, `issue status 01a256f8 in_dev` (UUID prefix), `issue status KEY in_dev -x`.
 - AC5b. `issue update KEY --duplicate-of OTHER` is checked as target `cancelled`: refused for the Developer, allowed for
   the Chief of Staff.
-- AC5c. `MULTICA_WORKSPACE_ID=x multica issue status KEY in_dev`, `export MULTICA_TOKEN=x; multica issue status ...`
-  and `env MULTICA_SERVER_URL=x multica issue status ...`: refused ("multica environment override").
+- AC5c. `MULTICA_WORKSPACE_ID=x multica issue status KEY in_dev`, `export MULTICA_TOKEN=x; multica issue status ...`,
+  `env MULTICA_SERVER_URL=x multica issue status ...`, `HOME=/x multica issue status ...`, `XDG_CONFIG_HOME=/x multica
+  issue update KEY --status in_dev` and `unset PATH; multica issue status ...`: refused ("environment change with a
+  status move") (N7). `cd /x && multica issue status ...` is not an environment change.
+- AC5f. `issue update KEY -s in_dev`, `issue update KEY --stat=in_dev` and `issue update KEY --sta in_dev`: refused
+  ("status move not understood") (N8).
 - AC5d. `"$MULTICA_CLI_PATH" issue status ...` is checked like `multica issue status ...`; `sh -c 'multica issue status
   ...'` and `xargs multica ...` are refused as today.
 - AC5e. A catalog-classification test: every entry of `GRANTABLE_MULTICA` is classified in the sweep table; adding one
@@ -444,7 +485,11 @@ Multica emulator):
   actual block in the history does not reset the count. After a history `security_review -> blocked` then `blocked ->
   in_dev`, the count restarts at the verdicts after that move. `fogon_rejects_security_review` `0` does not lower the
   count; `"abc"` counts as the limit; rejected verdicts by another agent do not count. The `ci-gate` count tests of
-  FOGO-143 stay green unchanged.
+  FOGO-143 stay green unchanged. At the limit, the issue blocked at `security_review`: the Chief of Staff may resume it
+  to `in_dev` (the send-back status, M5).
+- AC9b. Reset point by actor (N6): history `security_review -> blocked` then `blocked -> in_dev` with actor the
+  Developer's agent: no reset, the three earlier rejections still count; the same move with actor the Chief of Staff's
+  agent or a member: reset.
 - AC10. Chief of Staff: `backlog -> todo` allowed; `backlog -> infra` only on its own sub-issue with `fogon_kind:
   infrastructure`; `ready_for_human -> integration` allowed, `-> in_dev` refused; `-> cancelled` allowed; `-> done`
   refused.
@@ -512,6 +557,8 @@ FOGO-177:
 - AC34. No Chief of Staff run is started by routing for any of AC21, AC22, AC24, AC26 to AC28.
 - AC35. Role pack test (N4): the Chief of Staff's text, and every role text that treats member comments as the human's,
   say that `from: fogond (router)` notes are machine reports, not the human's instructions.
+- AC35b. Role pack test (N6): the Chief of Staff's text says that after an `illegal_move` routing note it does not
+  resume the issue to `blocked_from` without deciding the status itself.
 
 ## Testing
 
@@ -532,16 +579,22 @@ Split by behavior. Each estimate counts the review findings placed in it.
 
 | Part | Stage | Behavior | Findings placed | Size estimate (production lines) |
 |---|---|---|---|---|
-| FOGO-173 | 1 | The guard refuses status moves outside the table (sweep, reads, facts, `check_move`, D19 count with reset point) | F1 (history, `K` by creator), F2 (reset point), F3 (sweep), N1, N5 | about 780 |
-| FOGO-178 | 2 | The brigade runs with the rule on (policy rendering, template, role texts) | none | about 150 |
-| FOGO-179 | 2 | The guard restricts the `fogon_*` metadata writes | F1 (defence in depth) | about 150 |
-| FOGO-174 | 2 | Routing applies what an agent decided and checks the moves of the run | F1 (observed status), F2 (floor on `agent_moved`), N2, N3 (note dedupe) | about 620 |
-| FOGO-177 | 3 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4 | about 300 |
+| FOGO-173 | 1 | The guard checks `issue status` against the table (policy block, reader, facts, strict parser and identifier check, `check_move` M0 to M6) | F1 (history, `K` by creator), F3 (`issue status` parsing), N1, N5, N9 | about 790 |
+| FOGO-180 | 2 | The guard enforces the D19 limit and the `ready_for_human` head check (count with reset point, M5's D19 resume, M7) | F2 (reset point), N6 (reset by actor) | about 170 |
+| FOGO-181 | 2 | The guard checks or refuses every other status-changing form and any environment change with a move | F3 (sweep rows, catalog test), N7, N8 | about 260 |
+| FOGO-178 | 3 | The brigade runs with the rule on (policy rendering, template, role texts) | none | about 150 |
+| FOGO-179 | 3 | The guard restricts the `fogon_*` metadata writes | F1 (defence in depth) | about 150 |
+| FOGO-174 | 3 | Routing applies what an agent decided and checks the moves of the run | F1 (observed status), F2 (floor on `agent_moved`), N2, N3 (note dedupe) | about 620 |
+| FOGO-177 | 4 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text) | about 300 |
 
-FOGO-173 is the largest: the sweep table and the history-based facts came from the review and cannot move to another
-part without leaving the rule bypassable or unchecked. It stays under the 800 guideline. FOGO-178 and FOGO-179 depend
-only on FOGO-173 (FOGO-179 reuses its parsing and reader), and FOGO-174 only on `check_move`, so the three run in
-parallel in stage 2.
+Revision 3 split the guard rule: the Developer estimated the old FOGO-173 at about 1,080 lines (table and facts 180,
+`check_move` 200, count 70, sweep parser 280, policy block 80, reader and adapter 150, wiring 120). FOGO-173 keeps the
+first behavior that works end to end (an `issue status` move checked against the table with live reads): about 180
+table and facts, 160 `check_move` M0 to M6, 80 policy block, 150 reader and adapter, 120 wiring, 100 `issue status`
+parser and identifier check. FOGO-180 and FOGO-181 are each one further behavior on top of it and run in parallel. The
+rule stays off in every installed policy until FOGO-178, so the interim gaps described under "the guard's transition
+rule" are never live. FOGO-174 needs FOGO-180 (the count); FOGO-179 needs FOGO-181 (parser and environment check);
+FOGO-178 needs all three guard parts. The three stage-3 parts run in parallel.
 
 ## New production dependencies
 
@@ -570,3 +623,14 @@ human's token; `setIssueMetadata` keys extended to `fogon_rejects_design_review`
 - N1: messages count only after `entered(S)` (AC2, AC8). N2: allow-list excludes `done`, `cancelled`, `backlog`,
   `todo` (AC29). N3: notes by the human's member id only (AC23, AC31). N4: role texts (AC35). N5: noted in "What the
   guard reads" and "Security".
+
+## Notes of design review 2 (placed in revision 3)
+
+- N6: a reset point counts only when the move out of `blocked` was made by a member or the Chief of Staff's agent
+  ("The rejection count"; FOGO-180, AC9b); the Chief of Staff's role text does not resume to `blocked_from` after an
+  `illegal_move` note (FOGO-177, AC35b).
+- N7: any environment change in a Bash call with a checked form is refused, not only `MULTICA_*` (sweep "Environment";
+  FOGO-181, AC5c).
+- N8: `-s`, `--stat=` and `--sta` pinned by tests (FOGO-181, AC5f).
+- N9: if the run token cannot read the timeline with actors, FOGO-173 stops and returns to the Architect, no fallback
+  ("What the guard reads"; FOGO-173 "Before coding").

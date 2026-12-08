@@ -3,7 +3,7 @@
 Status: accepted (2026-12-08, by the human: Andrew answered "Todo A" in FOGO-172, so 1A, 2A, the D73 change and 4A,
 the recommendations below. Proposed the same day by the Architect)
 Date: 2026-12-08
-Issue: FOGO-172 (spec: `.fogon/specs/FOGO-172.md`), parts FOGO-173 and FOGO-174
+Issue: FOGO-172 (spec: `.fogon/specs/FOGO-172.md`), parts FOGO-173 (built with FOGO-180 and FOGO-181 after a size split) and FOGO-174
 
 ## Context
 

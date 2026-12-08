@@ -111,9 +111,11 @@ info:
     the key form of `getIssue` and `getIssueTimeline`, the timeline's actor fields and that the run's token may read
     the timeline, the server's default status for `issue create` without `--status`, that no `issue wakeup create`
     flag sets a status, and that `addIssueComment` with a `mat_` token records `author_type: agent` and the run's
-    agent id (the authorship every verdict rule rests on). The Developer of FOGO-173 confirms them against the server source
-    (`e1fe10d66`, `server/internal/handler/issue*.go`, `comment*.go`) or with `multica --debug` before coding, and
-    corrects this file in the same PR (a patch version) if one differs.
+    agent id (the authorship every verdict rule rests on). The Developer of FOGO-173 confirms the key forms, the
+    timeline's actor fields and run-token access, and the comment author; the Developer of FOGO-181 confirms the
+    `issue create` default and the wakeup flags. Each confirms against the server source (`e1fe10d66`,
+    `server/internal/handler/issue*.go`, `comment*.go`) or with `multica --debug` before coding, and corrects this file
+    in the same PR (a patch version) if one differs. The guard rule is built in FOGO-173, FOGO-180 and FOGO-181.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
