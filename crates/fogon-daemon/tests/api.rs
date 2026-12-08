@@ -1978,7 +1978,8 @@ fn ac34f_a_missing_or_unreadable_memory_is_reported_and_creates_nothing() {
     );
     assert!(!brigade.memory().exists());
     assert_eq!(fs::read_dir(brigade.memory_dir.path()).unwrap().count(), 0);
-    drop(daemon);
+    // A clean stop removes the connection file; a kill would leave the dead daemon's port behind.
+    assert!(daemon.terminate().status.success());
 
     // An unknown migration: the schema version (bytes 60 to 63 of the header) is not this build's.
     seed_memory(&brigade.memory());
@@ -1990,7 +1991,7 @@ fn ac34f_a_missing_or_unreadable_memory_is_reported_and_creates_nothing() {
     assert_eq!(reply.status, 200);
     assert_eq!(reply.json()["memory_status"], "unreadable");
     assert_eq!(reply.json()["memory"], serde_json::json!([]));
-    drop(daemon);
+    assert!(daemon.terminate().status.success());
 
     // A file nobody may read.
     fs::set_permissions(brigade.memory(), fs::Permissions::from_mode(0o000)).unwrap();
@@ -2011,7 +2012,7 @@ fn ac34g_an_unknown_agent_is_not_found_and_two_agents_of_one_role_are_refused() 
     let daemon = brigade.start();
     let reply = daemon.get("/v1/brigade/nobody", &[]);
     assert_eq!((reply.status, reply.code().as_str()), (404, "not_found"));
-    drop(daemon);
+    assert!(daemon.terminate().status.success());
 
     let two = brigade_factory().replace(
         "  - name: developer\n",
