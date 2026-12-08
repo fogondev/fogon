@@ -1909,8 +1909,9 @@ components:
         state:
           type: string
           description: |
-            Multica's snapshot: `open`, `merged`, `closed` (or `draft`, read as `open`). Used only for `pr.shipped`
-            (a PR `merged` when its issue reached `done`) and `pr_count`; the pass shows GitHub's state.
+            Multica's snapshot: `open`, `merged`, `closed` (or `draft`, read as `open`). Used only to pick the PRs
+            `pr.shipped` asks GitHub about and to refresh a closed PR when it changes; nothing is shown, counted or
+            shipped on this value alone (GitHub confirms state and that the PR is not from a fork; spec FOGO-94).
       additionalProperties: true
     TaskMessage:
       type: object

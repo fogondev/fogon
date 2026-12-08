@@ -14,7 +14,7 @@
 # nothing is served yet: `listChatMessages` `limit` at most 100 (Multica's bound), the N3 guard's `409 not_allowed`
 # on the CH1 chat routes, and `Health.chat`.
 # C7 (FOGO-94) makes it 1.3.0: `Pass` loses `memory` (D63: memory is Brasa, with no pending proposals for the human)
-# and gains `github_reason` and `prs_ignored`; `checks` come from the gates' verdict comments, with `station` and `at`,
+# and gains `github_reason`, `prs_ignored` and `checks_truncated`; no fork PRs (CISO F1); `checks` come from the gates' verdict comments, with `station` and `at`,
 # and the gate pattern allows `_`. Changed in place: no daemon served `getPass` yet. If `develop` holds 1.3.0 when C7
 # merges, C7 takes the next free minor.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
@@ -1468,7 +1468,8 @@ components:
     PullRequest:
       type: object
       description: >-
-        One linked PR of one of the project's repositories, as GitHub shows it now (spec FOGO-94). `url` is built by
+        One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's
+        `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by
         the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is
         `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest
         review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later).
@@ -1486,7 +1487,7 @@ components:
 
     Pass:
       type: object
-      required: [issue, github, github_reason, prs, prs_ignored, checks]
+      required: [issue, github, github_reason, prs, prs_ignored, checks_truncated, checks]
       properties:
         issue: { $ref: "#/components/schemas/IssueRef" }
         github: { type: string, enum: [available, unavailable] }
@@ -1508,7 +1509,13 @@ components:
           minimum: 0
           description: >-
             Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or
-            number, a repository that is not one of the project's in `factory.yaml`, or beyond the first 20.
+            number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a
+            fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20.
+        checks_truncated:
+          type: boolean
+          description: >-
+            Multica returned the issue's comments truncated. Then a newer verdict may be missing, so every entry of
+            `checks` has `verdict: unknown` (CISO N1 on FOGO-94).
         checks:
           type: array
           description: >-
@@ -1879,14 +1886,19 @@ components:
               allOf: [{ $ref: "#/components/schemas/KitchenState" }]
             - title: pr.shipped
               description: >-
-                Once per issue per daemon run (C7, spec FOGO-94): the collector saw the issue move to `done` and
-                Multica lists at least one linked PR of the project's repositories as `merged`. `prs` are those PRs'
-                URLs, built as in `PullRequest.url`. W4's merge emits it through the same de-duplication.
+                Once per issue per daemon run (C7, spec FOGO-94): the collector saw the issue move to `done` and at
+                least one linked PR of the project's repositories is `merged` on GitHub and not from a fork (GitHub's
+                `head.repo` equals `base.repo` and the linked repository; Multica's list alone never ships a PR).
+                `prs` are those PRs' URLs, built as in `PullRequest.url`. W4's merge emits it through the same
+                de-duplication.
               type: object
               required: [issue, prs]
               properties:
                 issue: { $ref: "#/components/schemas/IssueRef" }
-                prs: { type: array, minItems: 1, items: { type: string } }
+                prs:
+                  type: array
+                  minItems: 1
+                  items: { type: string, pattern: "^https://github\\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,15}$" }
             - title: pass.changed
               description: >-
                 An issue in `ready_for_human` whose linked PRs changed since the collector last refreshed them: the set

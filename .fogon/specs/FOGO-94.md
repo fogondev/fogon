@@ -7,6 +7,11 @@ does not repeat them. It records how C7 fits what is on `develop` (C1 to C5, CH1
 and it settles what the parent spec left open or what changed since it was written. Where this file and FOGO-85
 differ, this file is the newer one; FOGO-85 is updated in the same PR.
 
+Revision 2 (2026-12-08): the CISO's design review pass 1 (`.fogon/reviews/FOGO-94-design.md`). F1: a linked PR is
+shown, counted and shipped only when GitHub confirms its head and base are the linked repository (no forks). N1: a
+truncated thread makes every verdict `unknown` and sets `checks_truncated`. N2: roles come from Fogón's factory state.
+N3: a verdict counts only with `task` equal to the issue key; `MessageHeader` gains `head`. N4: the GitHub part of one
+request stops at the first failed read and has a 30 s deadline. N5: `pr.shipped.prs` items carry the URL pattern.
 Revision 1 (2026-12-08).
 
 ## Problem
@@ -115,11 +120,17 @@ optional `head`), and Multica records who posted it. C7 reads those:
 
 - **Source:** the issue's comments through `IssueThreads::thread` (the human's token, unfolded). No new Multica
   operation and no GitHub call.
-- **Counted:** a comment whose header passes `MessageHeader::parse` with `kind: verdict`, whose `gate` is the
+- **Counted:** a comment whose header passes `MessageHeader::parse` with `kind: verdict`, **whose `task` equals the
+  issue's key** (a verdict copied from another issue does not count; CISO N3), whose `gate` is the
   `status_key` of a gate step of the brigade's workflow template (a step with a `back_status_key`: today
   `design_review`, `integration`, `qa`, `security_review`), **and whose author is an agent** (`AuthorKind::Agent`)
   **whose remote id is an agent of the factory with the role that handles that step** (`TemplateStep.handler`: CISO for
   `design_review` and `security_review`, DevOps for `integration`, QA for `qa`).
+- **Where the role comes from (CISO N2):** Fogón's own factory state, the agents of `factory.yaml` with their `role`
+  and the `remote_id` that `fogon sync` stored. Never `IssueThreads::agent_role`, which reads the agent's instructions
+  in Multica, where they can be edited.
+- **`head` (CISO N3):** `MessageHeader` gains an optional `head` field (about 5 lines in `evals::domain::header`); the
+  pass keeps it only when it is 7 to 40 lowercase hex characters.
 - **Entry per gate:** `verdict` is the newest counted comment's `result` (`approved` or `rejected`, anything else
   `unknown`); `pass` is the number of counted comments for that gate; `head` is the newest one's `head` value when it is
   7 to 40 lowercase hex characters, else `null`; `station` is that author's factory name; `at` its time. Entries are in
@@ -134,8 +145,9 @@ optional `head`), and Multica records who posted it. C7 reads those:
   can post a verdict for its own gate at any time, not only while the issue is at that step (a CISO's
   `security_review` verdict during design would count); (c) unlike CH1's chat, where an agent's token resolved to the
   runtime owner (FOGO-96), issue comments keep the agent as author; if Multica ever changes that, verdicts by agents
-  stop counting and the pass shows no checks (fails closed, never shows a forged one); (d) a thread Multica truncates
-  is read as returned.
+  stop counting and the pass shows no checks (fails closed, never shows a forged one); (d) when Multica truncates the
+  thread (`IssueThread.truncated`), a newer rejection may be missing, so every entry's `verdict` is `unknown` and
+  `Pass.checks_truncated` is `true` (CISO N1); `pass`, `station` and `at` still describe what was read.
 - The comment body after the header is never returned. Only the fields above leave the daemon.
 
 The trade-off: the pass shows the gates' decisions as Multica recorded them, not the review documents. The documents
@@ -158,6 +170,13 @@ repository. The pass (and later W4's merge) acts only on the project's own code:
 - A row counts only when `provider` is `github`, `repo_owner` and `repo_name` match `[A-Za-z0-9._-]{1,100}` (and are not
   `.` or `..`), `number` is 1 to 2^53 − 1, and `owner/name` is one of the project's repositories in `factory.yaml` (the
   home repo and the other repos, parsed with the shared `repo_url` rules; compared case-insensitively, as GitHub does).
+- **No forks (CISO F1).** A PR from a fork against the project's repository passes the checks above (Multica links it
+  by its title). GitHub decides: a PR is shown only when its `pull` read gives `head.repo.full_name` equal to
+  `base.repo.full_name`, and both equal the linked `owner/name` (case-insensitive), the rule the CI gate already
+  applies (`decide.rs`, `head_repo == base_repo`). A null `head.repo` (deleted fork) fails it. A PR that fails it is
+  counted in `prs_ignored`, never shown, never counted in `pr_count` and never shipped. Since only GitHub knows the
+  head repository, a linked PR is **confirmed** only once its GitHub facts are read; Multica's list alone never shows,
+  counts or ships a PR.
 - At most 20 rows are shown, ordered by `repo` then `number`; the rest and every dropped row are counted in
   `prs_ignored`.
 - `url` is built as `https://github.com/<owner>/<name>/pull/<number>`; Multica's `html_url` and GitHub's are never read
@@ -193,7 +212,11 @@ The pass and the refresh ask GitHub only through `gh`, run as the human, at the 
   shared by the collector and the endpoint);
 - any `Forge` read of the request fails → `github_failed`, and the daemon writes one line to stderr naming the
   operation and the PR (`owner/name#number`), never `gh` output. One failed read makes the whole `prs` list empty (no
-  partial list that looks complete).
+  partial list that looks complete), and **the request stops at that first failed read** (CISO N4): no further `gh`
+  call is made for it.
+- **Deadline (CISO N4):** the GitHub part of one pass request (every PR's reads together) has an overall deadline of
+  30 s; past it the running `gh` is killed with its group and the answer is `github_failed`. So one request holds its
+  slot for at most about 30 s of GitHub time, not 20 PRs × 5 calls × 10 s.
 - In every case `checks` is still served (it needs only Multica) and the response is `200`. `GET /v1/setup/check`
   already reports the `gh` facts (C8), which is "says why" of AC38.
 
@@ -203,7 +226,8 @@ After the cycle's diff events and the line's tracker, in each successful cycle t
 
 1. **Multica:** for the first 20 issues of the board's `pass` list (the `ready_for_human` issues, oldest first; the
    FOGO-85 cap of 20 `ready_for_human` issues per cycle, which C7 is the first to apply), read their linked PRs. The
-   filtered list gives the service's `pass[].pr_count` (served from daemon memory; `0` until read).
+   service's `pass[].pr_count` is the number of **confirmed** PRs (Decision 5: GitHub facts read and same repository),
+   served from daemon memory; `0` until they are read.
 2. **GitHub budget:** at most **10 PR refreshes per rolling 60 seconds**, each PR at most once per 60 s, least recently
    refreshed first; a refresh is `pull`, `check_runs` of its head and `reviews` (3 to 5 `gh` calls). So the daemon
    makes at most about 50 `gh` calls a minute (3,000 an hour against GitHub's 5,000 for the human), however many issues
@@ -225,8 +249,14 @@ interval cannot raise it.
 - When the cycle's diff has `issue.status_changed` with `to: done`, the issue joins a pending set. Its linked PRs are
   read from Multica in the same cycle, sharing the 20-reads cap of step 1 of Decision 9 (pending issues first; the
   rest wait for the next cycle).
-- If at least one shown PR (Decision 5) has Multica `state: merged`, append `pr.shipped {issue, prs: [urls of those
-  PRs]}` and remember the issue key in a shipped set. An issue already in the set never emits again in this daemon run.
+- Multica's list does not say where a PR's head lives, so the fork check (CISO F1) uses GitHub: for each PR that
+  passes Decision 5's Multica checks and has Multica `state: merged`, the collector takes its cached GitHub facts
+  (kept while the issue was in `ready_for_human`) or, when it has none, reads `pull` once, counted in the GitHub budget
+  (a pending issue waits for the next window when the budget is spent). Only PRs whose `head.repo` equals `base.repo`
+  and the linked repository, and whose GitHub state is `merged`, count. When `gh` is unavailable, the issue stays
+  pending (at most 10 minutes, then dropped without an event): a PR is never shipped on Multica's word alone.
+- If at least one PR counts, append `pr.shipped {issue, prs: [urls of those PRs]}` and remember the issue key in a
+  shipped set. An issue already in the set never emits again in this daemon run.
   No merged PR: nothing, and the issue leaves the pending set.
 - The shipped set holds at most 4,096 keys (oldest evicted). W4 inserts into the same set before it emits, so a merge
   from the app and the collector's later sight of `done` give one event.
@@ -264,6 +294,7 @@ the per-call timeout is 10 s (`with_timeout`); the CI gate keeps its 60 s.
      "head_sha": "8230cb1e2f0d4c1b9a7e6d5c4b3a2918f7e6d5c4", "review_decision": null, "ci": "passing"}
   ],
   "prs_ignored": 0,
+  "checks_truncated": false,
   "checks": [
     {"gate": "design_review", "verdict": "approved", "pass": 1, "head": null, "station": "ciso", "at": "2026-12-08T18:00:00Z"},
     {"gate": "integration", "verdict": "approved", "pass": 2, "head": "8230cb1", "station": "devops", "at": "2026-12-09T10:00:00Z"}
@@ -283,10 +314,12 @@ refresh time; the GitHub budget window; the `gh` availability with its time; the
   comments (author kind and id, body, time); GitHub's pull (`state`, `merged`, `head.sha`, `title`, plus what the gate
   already reads), check runs, reviews (`id`, `user.id`, `state`); the exit code of `gh auth status`.
 - **Boundaries:**
-  1. Multica's link data vs. what the daemon acts on: only the project's repositories; URL rebuilt from validated
+  1. Multica's link data vs. what the daemon acts on: only the project's repositories, and only PRs GitHub confirms
+     are not from a fork (head and base repository equal the linked one; CISO F1); URL rebuilt from validated
      parts; owner, name, number validated before `gh` runs (FOGO-144's checks); at most 20.
   2. Agent-written comments vs. "what each station checked": counted only from factory agents with the gate's
-     handler role, by Multica's author id, never by the header's `from:` (Decision 3 and its limits).
+     handler role in Fogón's factory state (never Multica's agent instructions; N2), by Multica's author id, never by
+     the header's `from:`, and only with `task` equal to the issue key (N3); a truncated thread gives no verdict (N1).
   3. GitHub text vs. the human's screen: PR `title` escaped (`<U+XXXX>`) and cut to 200; check-run and review text is
      never read; check-run names and conclusions are reduced to the four `ci` values.
   4. Upstream load: the GitHub budget (Decision 9), the 20-issue cap, two endpoint slots, a 10 s `gh` deadline.
@@ -312,9 +345,12 @@ stand-in (a `PATH` whose `gh` is the stand-in) on a temporary `HOME`.
   `approved`; A `APPROVED` then B `CHANGES_REQUESTED` → `changes_requested`; A `CHANGES_REQUESTED` then A `APPROVED`
   → `approved`; A `APPROVED` then A `DISMISSED` → `null`; a review with `user: null` is skipped.
 - **AC35c.** (Daemon) Linked-PR filter: with Multica rows for a `gitlab` provider, a repository outside the project, an
-  owner `../x`, and 22 PRs of the home repo whose `html_url` points to `https://evil.example/...`, the pass shows 20
-  PRs, `prs_ignored` is 5, every `url` starts with `https://github.com/<owner>/<repo>/pull/`, and neither
-  `evil.example` nor the foreign repository appears in the response or in the stand-in's recorded calls.
+  owner `../x`, a PR of the home repo whose stand-in `head.repo` is a fork (`attacker/<repo>`), one whose `head.repo`
+  is null, and 22 PRs of the home repo whose `html_url` points to `https://evil.example/...`, the pass shows 20 PRs,
+  `prs_ignored` is 7, every `url` starts with `https://github.com/<owner>/<repo>/pull/`, and neither `evil.example`
+  nor the foreign repository appears in the response or in the stand-in's recorded calls. (CISO F1) For an issue
+  whose only linked PR is the fork's, `GET /v1/service` shows `pr_count: 0` after a cycle, and moving the issue to
+  `done` with that PR seeded `merged` in both emulators emits no `pr.shipped`.
 - **AC35d.** (Daemon) `pass.changed`: after the first refresh of a `ready_for_human` issue (no event), changing a PR's
   check run in the stand-in's state from `in_progress` to `failure` emits exactly one `pass.changed {issue}` within two
   poll intervals once the 60 s refresh window has passed (the test shortens the window and the budget through the
@@ -334,8 +370,11 @@ stand-in (a `PATH` whose `gh` is the stand-in) on a temporary `HOME`.
   agent give three entries in workflow order with `pass` 1, 2 and 1, the newest `verdict`, `head` `8230cb1` for
   integration, `station` and `at`. Not counted: a `security_review` verdict by the Developer agent, one by a member,
   one by an agent outside the factory, a CISO verdict with `gate: integration`, a verdict with `gate: in_dev`, a header
-  the strict reader refuses. A `result: blocked` gives `verdict: unknown`. No comment text other than these fields is
-  in the response. The daemon test gets the same entries from the emulator's seeded comments.
+  the strict reader refuses, (N3) a CISO `approved` verdict whose `task` is another issue's key, and (N2) a verdict by
+  an agent whose Multica instructions name the role `ciso` but whose role in the factory state is `developer`. A
+  `result: blocked` gives `verdict: unknown`; a `head: XYZ` gives `head: null`. (N1) The same thread marked truncated
+  gives `checks_truncated: true` and every `verdict: unknown`. No comment text other than these fields is in the
+  response. The daemon test gets the same entries from the emulator's seeded comments.
 - **AC37.** Withdrawn by D63 (Decision 4). The contract's `Pass` has no `memory` member.
 - **AC38.** (Daemon) With no `gh` in `PATH`: `github: unavailable`, `github_reason: gh_missing`, `prs: []`, `checks`
   still filled, status `200`. With a stand-in whose `auth status` exits 1: `gh_signed_out`. With a stand-in that fails
@@ -348,7 +387,9 @@ stand-in (a `PATH` whose `gh` is the stand-in) on a temporary `HOME`.
   with only a foreign-repository PR, emits nothing; the baseline cycle emits nothing.
 - **AC38c.** (Daemon) No blocking: while two pass requests wait on a stand-in `gh` that sleeps 5 s, a third pass
   request answers `502 orchestrator_unavailable` after the slot wait (scaled), and `GET /v1/health` answers within
-  1 s.
+  1 s. (CISO N4) With five linked PRs and a stand-in whose first `pulls/{n}` call fails, the stand-in records no
+  other call for that request; with a stand-in where every call takes 4 s, the request answers `github_failed` after
+  the 30 s GitHub deadline (scaled in the test), and no `gh` process of it is alive afterwards.
 - **AC38d.** (Contract) `fogond.yaml`'s `Pass` and `PullRequest` validate the daemon's responses in AC35 and AC38
   (the existing contract test, extended), and `info.version` equals the daemon's `CONTRACT_VERSION`.
 
@@ -376,18 +417,22 @@ Production lines only (tests, contracts, emulators and stand-ins not counted):
 | `fogon-multica`: linked PRs read with row checks | 50 |
 | `fogon-host-runtime`: `CliProbe::gh_path` | 5 |
 | `fogon-daemon`: availability with the 60 s cache 35, pass endpoint with slots and blocking calls 100, collector refresh with the budget, `pr_count` and `pass.changed` 90, `pr.shipped` with pending and shipped sets 40 | 265 |
-| **Total** | **about 590** |
+| CISO design pass 1: fork check in the core filter (F1) 15, `pr.shipped` confirmation through GitHub with the pending timeout (F1) 25, truncated thread (N1) 5, `MessageHeader.head` and the `task` check (N3) 10, stop at the first failure and the 30 s deadline (N4) 15 | 70 |
+| **Total** | **about 660** |
 
 FOGO-85 estimated 480. The difference: the verdict source moved from a file parser (50) to the authenticated
 selection (60) and the GitHub `contents` read is gone (−40), but the linked-PR filter (35), the review decision (30),
-the GitHub budget and availability cache (about 45) and the process group (20) were not in the first estimate. Above
+the GitHub budget and availability cache (about 45), the process group (20) and the design review's findings (70) were
+not in the first estimate. Above
 the 400 target, under the 800 guideline. Kept as one part: the PR facts, the view that shows them and the events about
 them are one behavior; `checks` alone (about 70 lines) is too small to stand as its own PR and shares the endpoint.
 
 ## Notes for later parts
 
 - **W4 (merge, FOGO-105):** compares the request's `prs` with the shown PRs of Decision 5 (same filter, same 20 cap),
-  merges through a new `Forge` write, and inserts into the shipped set before emitting `pr.shipped`.
+  re-reads each PR's `pull` right before merging and refuses (`409 conflict`) one whose `head.repo` is not its
+  `base.repo` and the linked repository (CISO F1: a fork is never merged from the pass), merges through a new `Forge`
+  write, and inserts into the shipped set before emitting `pr.shipped`.
 - **G2 (REST backend, FOGO-101):** implements `Forge` (including `reviews`) over `reqwest` on the same `github.yaml`
   paths; availability then also depends on `github_method` (G1).
 - **W1 (memory review, FOGO-102):** D63 removed human approval of memory; the Chief of Staff should confirm with the
