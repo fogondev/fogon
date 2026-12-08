@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use super::criteria::CriteriaReport;
 use super::decide::{Rejection, clean_name};
 use crate::evals::domain::MessageHeader;
 use crate::factory::domain::{RemoteId, Timestamp};
@@ -138,6 +139,9 @@ pub struct VerdictFacts<'a> {
     pub ignored: &'a [String],
     /// Whether the handoff came from a QA automation task.
     pub from_test_suite: bool,
+    /// The criteria mapping judged against the logs (part A3); `None` when it was not judged
+    /// (a red check, or a mapping that is missing or invalid).
+    pub criteria: Option<&'a CriteriaReport>,
 }
 
 /// The verdict comment: the D16 header, then the details.
@@ -163,6 +167,13 @@ pub fn verdict_comment(facts: &VerdictFacts<'_>) -> String {
         "```yaml\nfogon: verdict\nfrom: CI gate (ci-gate)\nto: [{to}]\ntask: {}\ngate: integration\nresult: {result}\ntransition: {transition}\n",
         facts.key
     );
+    if let Some(report) = facts.criteria {
+        let _ = writeln!(
+            text,
+            "criteria: {{passed: {}, not_run: {}}}",
+            report.passed, report.not_run
+        );
+    }
     if let Some(head) = facts.head {
         let _ = writeln!(text, "head: {head}");
     }
@@ -247,6 +258,15 @@ fn summary(facts: &VerdictFacts<'_>) -> String {
     }
     for line in facts.ignored.iter().chain(&facts.rejection.ignored) {
         let _ = writeln!(out, "{line}.");
+    }
+    if let Some(report) = facts.criteria {
+        let _ = write!(
+            out,
+            "\nAcceptance criteria and the tests that cover them, read from the logs of the required checks. \
+             The logs are written by the pull request's own code: this catches mistakes, it does not prove \
+             a test is real, so the security review reads the mapped tests.\n\n{}",
+            report.table()
+        );
     }
     out
 }

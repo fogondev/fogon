@@ -95,7 +95,7 @@ impl World {
         let multica = Emulator::start(seed).unwrap();
         let handoff = json!({"id": "c-handoff", "issue_id": ISSUE, "author_type": "agent",
             "author_id": CHIEF, "created_at": "2025-12-01T00:00:00Z", "attachments": [],
-            "content": format!("```yaml\nfogon: handoff\ntask: FOGO-2\ntransition: in_dev -> integration\nhead: {HEAD}\npr: 7\n```\nDone")});
+            "content": format!("```yaml\nfogon: handoff\ntask: FOGO-2\ntransition: in_dev -> integration\nhead: {HEAD}\npr: 7\ncriteria:\n  - ac: AC1\n    not_run: \"the human confirms it\"\n```\nDone")});
         let mut comments = vec![handoff];
         for n in 0..prior {
             comments.push(verdict(

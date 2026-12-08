@@ -94,6 +94,7 @@ fn a_rejected_verdict_has_a_header_the_next_evaluation_can_read() {
         rejection: &rejection,
         ignored: &[],
         from_test_suite: false,
+        criteria: None,
     };
     let text = verdict_comment(&facts);
     let header = MessageHeader::parse(&text).unwrap();
@@ -106,6 +107,7 @@ fn a_rejected_verdict_has_a_header_the_next_evaluation_can_read() {
     assert!(text.contains("Still pending: `lint`"));
     let suite = verdict_comment(&VerdictFacts {
         from_test_suite: true,
+        criteria: None,
         outcome: Outcome::Rejected {
             rejections: 1,
             back: "test_suite",
@@ -128,6 +130,7 @@ fn an_approved_verdict_goes_to_the_ciso_and_has_no_counter() {
         rejection: &none,
         ignored: &["check x from y was ignored: not the required source".to_owned()],
         from_test_suite: false,
+        criteria: None,
     });
     assert!(text.contains("to: [ciso]") && text.contains("integration -> security_review"));
     assert!(!text.contains("rejections:"));
@@ -152,6 +155,7 @@ fn yaml_values_are_quoted_and_the_comment_is_capped() {
         rejection: &huge,
         ignored: &[],
         from_test_suite: false,
+        criteria: None,
     });
     assert!(text.len() <= MAX_COMMENT_BYTES);
     assert!(error_note("FOGO-1", "boom `x`").contains("boom x"));

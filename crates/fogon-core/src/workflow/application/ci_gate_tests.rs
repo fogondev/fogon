@@ -135,11 +135,19 @@ fn comment(agent: &str, body: &str, at: i64) -> ThreadComment {
     }
 }
 
+/// A handoff whose only criterion needs no test, so the logs are not read.
 fn handoff(head: &str) -> ThreadComment {
+    handoff_with(
+        head,
+        "criteria:\n  - ac: AC1\n    not_run: \"the human confirms it\"\n",
+    )
+}
+
+fn handoff_with(head: &str, extra: &str) -> ThreadComment {
     comment(
         "dev",
         &format!(
-            "```yaml\nfogon: handoff\ntask: FOGO-1\ntransition: in_dev -> integration\nhead: {head}\npr: 7\n```\n"
+            "```yaml\nfogon: handoff\ntask: FOGO-1\ntransition: in_dev -> integration\nhead: {head}\npr: 7\n{extra}```\n"
         ),
         10,
     )
@@ -651,4 +659,90 @@ async fn only_five_failing_checks_in_name_order_get_an_excerpt() {
     let text = &issues.writes()[1];
     assert_eq!(text.matches("Output of the failing check").count(), 5);
     assert!(text.len() < 64 * 1024);
+}
+
+const MAPPED: &str = "criteria:\n  - ac: AC1\n    test: \"fogon-core a::b\"\n  - ac: AC2\n    not_run: \"live check\"\n";
+
+fn green_job(id: u64) -> Vec<Option<Vec<CheckRun>>> {
+    let mut passed = failed_job("test", id);
+    passed.conclusion = Some("success".into());
+    vec![Some(vec![passed])]
+}
+
+const NEXTEST: &str = "2026-12-08T10:00:00.0000000Z     Starting 1 test across 1 binary\n\
+2026-12-08T10:00:01.0000000Z         PASS [   0.003s] ( 1/1) fogon-core a::b\n\
+2026-12-08T10:00:02.0000000Z     Summary [   0.100s] 1 test run: 1 passed, 0 skipped\n";
+
+#[tokio::test]
+async fn ac34_a_mapped_test_that_passed_in_the_required_log_approves_with_the_table() {
+    let forge = FakeForge::new(green_job(42)).with_log(Some(NEXTEST));
+    let issues = FakeIssues::new(vec![handoff_with(HEAD, MAPPED)]);
+    assert_eq!(evaluate(&forge, &issues, true).await, GateOutcome::Approved);
+    let text = &issues.writes()[0];
+    assert!(text.contains("criteria: {passed: 1, not_run: 1}"), "{text}");
+    assert!(
+        text.contains("| AC1 | `fogon-core a::b` | PASS (CI) |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| AC2 | NOT RUN: `live check` | NOT RUN |"),
+        "{text}"
+    );
+    assert_eq!(forge.logs_asked.lock().unwrap().as_slice(), [42]);
+}
+
+#[tokio::test]
+async fn ac35_a_missing_or_invalid_mapping_rejects_without_reading_logs() {
+    for extra in ["", "criteria:\n  - ac: AC1\n    test: \"nope\"\n"] {
+        let forge = FakeForge::new(green_job(42)).with_log(Some(NEXTEST));
+        let issues = FakeIssues::new(vec![handoff_with(HEAD, extra)]);
+        let outcome = evaluate(&forge, &issues, true).await;
+        assert!(matches!(outcome, GateOutcome::Rejected { .. }), "{extra}");
+        let text = &issues.writes()[1];
+        assert!(
+            text.contains("the handoff has no valid criteria mapping"),
+            "{text}"
+        );
+        assert!(!text.contains("criteria: {passed"), "{text}");
+        assert!(forge.logs_asked.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn ac36_a_test_that_did_not_run_failed_or_has_an_unreadable_log_rejects() {
+    let failed = format!("{NEXTEST}FAIL [   0.003s] fogon-core a::b\n");
+    let cases = [
+        (
+            Ok(Some(NEXTEST.replace("a::b", "a::c"))),
+            "did not run in the required checks",
+        ),
+        (Ok(Some(failed)), "failed"),
+        (Ok(None), "could not be verified"),
+        (Err(ForgeError), "could not be verified"),
+    ];
+    for (log, expected) in cases {
+        let mut forge = FakeForge::new(green_job(42));
+        forge.log = log;
+        let issues = FakeIssues::new(vec![handoff_with(HEAD, MAPPED)]);
+        let outcome = evaluate(&forge, &issues, true).await;
+        assert!(matches!(outcome, GateOutcome::Rejected { .. }));
+        let text = &issues.writes()[1];
+        assert!(
+            text.contains(&format!("AC1: test fogon-core a::b {expected}"))
+                || text.contains(expected),
+            "{text}"
+        );
+        assert!(
+            text.contains("| AC1 |") && text.contains("criteria: {passed: 0, not_run: 1}"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_red_check_is_rejected_before_the_mapping_is_judged() {
+    let forge = FakeForge::new(failing()).with_log(Some(NEXTEST));
+    let issues = FakeIssues::new(vec![handoff_with(HEAD, MAPPED)]);
+    evaluate(&forge, &issues, true).await;
+    assert!(!issues.writes()[1].contains("criteria: {passed"));
 }
