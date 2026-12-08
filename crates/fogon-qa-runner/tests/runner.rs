@@ -10,7 +10,9 @@ use fogon_core::qa::application::{
     Builder, EvidenceStore, InputLine, ProcessRunner, StepSpec, Workspace,
 };
 use fogon_core::qa::domain::{EVIDENCE_CAP, ExitKind};
-use fogon_qa_runner::{CargoBuilder, StdEvidenceStore, StdProcessRunner, StdWorkspace};
+use fogon_qa_runner::{
+    CargoBuilder, SocketProcessRunner, StdEvidenceStore, StdProcessRunner, StdWorkspace,
+};
 
 /// For the git and path checks, which do not depend on where temporary directories go.
 fn git_ws() -> StdWorkspace {
@@ -144,6 +146,113 @@ fn an_emulator_on_another_address_stops_the_scenario() {
     let pid = std::fs::read_to_string(dir.path().join("emu.pid")).unwrap_or_default();
     std::thread::sleep(Duration::from_millis(300));
     assert!(!alive(pid.trim()), "the refused emulator was left running");
+}
+
+/// A temporary directory closed to group and others, as `~/.fogon/run/qa-sockets` is.
+fn private_tmp() -> tempfile::TempDir {
+    let dir = tmp();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+        .unwrap_or_default();
+    dir
+}
+
+/// An emulator that reports `line_for(<its --socket argument>)` and sleeps.
+fn socket_script(dir: &Path, report: &str) -> PathBuf {
+    let script = dir.join("emu-socket.sh");
+    let pidfile = dir.join("emu.pid");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho $$ > {}\necho \"{report}\"\nexec sleep 300\n",
+            pidfile.display()
+        ),
+    )
+    .unwrap_or_default();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap_or_default();
+    script
+}
+
+#[test]
+fn a_socket_emulator_gets_its_own_directory_and_both_go_when_it_is_dropped() {
+    let dir = tmp();
+    let seed = dir.path().join("seed.json");
+    std::fs::write(&seed, "{\"token\": \"tok\"}").unwrap_or_default();
+    let root = private_tmp();
+    // `$4` is the path after `--seed <seed> --socket`.
+    let script = socket_script(dir.path(), "listening on unix:$4");
+    let runner = SocketProcessRunner::new(root.path().to_path_buf());
+    let emulator = runner
+        .start_multica(&script, &seed, dir.path())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let socket = emulator.socket().unwrap_or(Path::new("")).to_path_buf();
+    assert_eq!(emulator.url(), "http://localhost");
+    assert_eq!(
+        socket.file_name().and_then(|n| n.to_str()),
+        Some("multica.sock")
+    );
+    let run = socket.parent().unwrap_or(&socket).to_path_buf();
+    assert_eq!(run.parent(), Some(root.path()));
+    assert_eq!(run.file_name().map_or(0, std::ffi::OsStr::len), 16);
+    assert!(run.is_dir());
+    let recorded = std::fs::read_to_string(dir.path().join("emulator.pid")).unwrap_or_default();
+    assert!(
+        recorded.contains(&format!("--socket {}", socket.display())),
+        "{recorded}"
+    );
+    let pid = std::fs::read_to_string(dir.path().join("emu.pid")).unwrap_or_default();
+    assert!(alive(pid.trim()));
+    drop(emulator);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!alive(pid.trim()), "the emulator survived its scenario");
+    assert!(!run.exists(), "the socket directory was left behind");
+}
+
+#[test]
+fn an_emulator_that_reports_another_socket_or_a_tcp_line_is_refused_and_cleaned_up() {
+    for report in [
+        "listening on unix:/tmp/other.sock",
+        "listening on http://127.0.0.1:4242",
+        "listening on unix:$4 ",
+    ] {
+        let dir = tmp();
+        let seed = dir.path().join("seed.json");
+        std::fs::write(&seed, "{\"token\": \"tok\"}").unwrap_or_default();
+        let root = private_tmp();
+        let script = socket_script(dir.path(), report);
+        let refused = SocketProcessRunner::new(root.path().to_path_buf())
+            .start_multica(&script, &seed, dir.path())
+            .err();
+        assert!(
+            refused
+                .unwrap_or_default()
+                .contains("did not report its socket"),
+            "{report}"
+        );
+        let pid = std::fs::read_to_string(dir.path().join("emu.pid")).unwrap_or_default();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!alive(pid.trim()), "{report}: left running");
+        assert_eq!(
+            std::fs::read_dir(root.path()).map_or(1, Iterator::count),
+            0,
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn a_socket_root_that_is_open_to_others_is_refused() {
+    let dir = tmp();
+    let seed = dir.path().join("seed.json");
+    std::fs::write(&seed, "{\"token\": \"tok\"}").unwrap_or_default();
+    let root = tmp();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755))
+        .unwrap_or_default();
+    let script = socket_script(dir.path(), "listening on unix:$4");
+    let refused = SocketProcessRunner::new(root.path().to_path_buf())
+        .start_multica(&script, &seed, dir.path())
+        .err();
+    assert!(refused.unwrap_or_default().contains("mode 0700"));
+    assert!(!dir.path().join("emu.pid").exists(), "nothing was started");
 }
 
 fn git(dir: &Path, args: &[&str]) {

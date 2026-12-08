@@ -53,7 +53,7 @@ pub(crate) fn exchange(addr: SocketAddr, raw: &[u8]) -> Option<Answer> {
     read_answer(&mut stream)
 }
 
-pub(crate) fn read_answer(stream: &mut TcpStream) -> Option<Answer> {
+pub(crate) fn read_answer(stream: &mut impl Read) -> Option<Answer> {
     let mut data = Vec::new();
     let _ = stream.read_to_end(&mut data);
     let text = String::from_utf8_lossy(&data).into_owned();
