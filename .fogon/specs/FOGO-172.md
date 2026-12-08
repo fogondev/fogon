@@ -1,7 +1,7 @@
 # FOGO-172: Workflow transitions in code (guard transition rule, then routing in `fogond`)
 
-Status: draft, waiting for ADR 0019 (proposed). Parts: FOGO-173 (stage 1), FOGO-174 (stage 2), part 3 (stage 3, to be
-created when the ADR is accepted).
+Status: ready for design review. ADR 0019 accepted (Andrew, 2026-12-08: options 1A, 2A, the D73 change, 4A). Parts:
+FOGO-173 (stage 1), FOGO-174 (stage 2), FOGO-177 (part 3, stage 3).
 
 ## Problem
 
@@ -18,7 +18,7 @@ mechanism; this spec is the behavior.
   the issue's live state read with the run's token.
 - Part 2 (FOGO-174): after a run ends, `fogond` applies the outcome the agent posted but did not apply (approved or
   rejected verdict, forward handoff), keeps the D19 counter and blocks at the limit for the Chief of Staff.
-- Part 3 (new sibling, stage 3): `fogond` wakes the Chief of Staff for the judgment cases (question not applied,
+- Part 3 (FOGO-177, stage 3): `fogond` wakes the Chief of Staff for the judgment cases (question not applied,
   `blocked` without the Chief of Staff, no outcome, a move the rule refuses), the `routing` switch, and the role and
   decision-table updates that retire D73's `ended` wakeup.
 
@@ -202,8 +202,7 @@ Inputs: the table, the run (agent role `R`, `started_at` or `created_at`, `compl
 - `M` absent, a `question`, or R2's `check_move` refused: part 3 (`judgment`); part 2 records `judgment` and writes
   nothing, so the board shows the issue where the agent left it, as today.
 
-ADR 0019 point 4 asks the human whether R2 applies a forward handoff (recommended) or sends it to the Chief of Staff;
-the spec follows the answer.
+R2 applies a forward handoff like an approved verdict (ADR 0019 point 4, accepted).
 
 ### Writes and idempotence
 
@@ -227,7 +226,7 @@ with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `lim
 `superseded`, `cancelled`, `unknown_agent`, `self_routed`, `chief_of_staff_run`, `illegal_move`, `judgment`
 (part 2), `woke_chief_of_staff` (part 3).
 
-## Part 3: waking the Chief of Staff (stage 3)
+## Part 3: waking the Chief of Staff (FOGO-177, stage 3)
 
 - `judgment` and `illegal_move` runs, and R1 `blocked` without the Chief of Staff, are woken: post the note (one fixed
   reason: "asked a question", "ended with no outcome (run <status>)", "move X -> Y by R refused: <rule>", "blocked
@@ -379,7 +378,7 @@ Part 3 (stage 3):
   not count.
 - FOGO-174 (stage 2, after FOGO-173 merges): the routing decision for structured outcomes, state tables, the
   collector hook, the active-run guard, the writes and their allow-list. Size estimate: about 550 lines.
-- Part 3 (stage 3, after FOGO-174 merges): Chief of Staff wake-ups, the switch, role and decision updates. Size
+- FOGO-177 (part 3, stage 3, after FOGO-174 merges): Chief of Staff wake-ups, the switch, role and decision updates. Size
   estimate: about 300 lines.
 
 Split by behavior: part 2 routes what an agent decided; part 3 escalates what nobody decided. No carried review

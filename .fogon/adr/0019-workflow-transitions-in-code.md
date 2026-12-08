@@ -1,7 +1,7 @@
 # ADR 0019: Workflow transitions in code: the guard's transition rule and routing in `fogond`
 
-Status: proposed (2026-12-08, by the Architect; it changes D73 and gives `fogond` unattended writes to Multica, so
-the human decides: see "What the human decides")
+Status: accepted (2026-12-08, by the human: Andrew answered "Todo A" in FOGO-172, so 1A, 2A, the D73 change and 4A,
+the recommendations below. Proposed the same day by the Architect)
 Date: 2026-12-08
 Issue: FOGO-172 (spec: `.fogon/specs/FOGO-172.md`), parts FOGO-173 and FOGO-174
 
@@ -75,7 +75,7 @@ The guard denies status writes through `multica` and allows a new CLI command th
 Multica reads on a status move, never on any other tool call) is small. This decision adds no dependency, framework or
 service; the human approves it here only because Decision 2 depends on it.
 
-## Decision 2 (part 2, FOGO-174 and its follow-up part 3): who routes the issue after a run ends
+## Decision 2 (part 2, FOGO-174 and part 3, FOGO-177): who routes the issue after a run ends
 
 ### A. `fogond`'s collector, with the human's Multica token (recommended; it is what the issue asks)
 
@@ -131,7 +131,19 @@ allow-list.
    the agent did not apply: routing applies it (recommended: it is structurally the same as an approved verdict) or
    wakes the Chief of Staff (the literal reading of FOGO-174).
 
-## Consequences (if accepted as recommended)
+## Decision
+
+Accepted by the human on 2026-12-08:
+
+1. Decision 1, option A: the guard reads the issue live with the run's token, for status moves only, and applies the
+   workflow table through `check_move` in `fogon-core`.
+2. Decision 2, option A: `fogond`'s collector routes after each run with the human's Multica token, limited to the
+   write allow-list of the spec.
+3. D73 changes: no `ended` wakeup after every run; routing wakes the Chief of Staff only for the judgment cases
+   listed above. A new decision row records it.
+4. A forward handoff the agent posted but did not apply is applied by routing, like an approved verdict.
+
+## Consequences
 
 - A new decision row replaces the trigger of D73 (the Chief of Staff applies it to `docs/DESIGN.md`, human's
   approval). D19, D31 and D36 are unchanged: the counter stays in metadata (`fogon_rejects_<gate>`), and it becomes
