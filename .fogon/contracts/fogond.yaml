@@ -1327,8 +1327,8 @@ components:
         from the embedded pack and `factory.yaml` (including its optional `stack_commands`), never read from the
         agents' home. The agents' machine paths are shown as fixed placeholders: `<agents-home>/.fogon` (install
         dir), `<fogon>` (guard), `<fogon-mcp>` (memory server) and `<agents-home>/.fogon/brasa/memory.db`. A role
-        with two or more agents is `409 refused` (install would refuse it); an agent not in `factory.yaml` is
-        `404 not_found`.
+        with two or more agents makes every agent's detail `409 refused` (install refuses the whole factory); an
+        agent not in `factory.yaml` is `404 not_found`.
       allOf:
         - $ref: "#/components/schemas/Station"
         - type: object

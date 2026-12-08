@@ -156,7 +156,10 @@ empty). Without a factory: `409 setup_required`, like the other factory routes. 
   removed (today: the pinned `GIT_CONFIG_*` values). Everything else as rendered, placeholders included.
 
 Errors: an `agent` not in `factory.yaml` → `404 not_found` ("no such agent"); no factory → `409 setup_required`; a
-role with two or more agents (install would refuse, `role_agents`) → `409 refused` with install's one-line message.
+factory where any role has two or more agents (install would refuse, `role_agents`) → `409 refused` with install's
+one-line message, for the detail of **every** agent, not only those of that role. `fogon permissions install`
+refuses the whole factory and writes nothing, so no station has generated settings to show; rendering the other
+roles would show a configuration that cannot be installed (FOGO-93 revision 2, chosen over a per-role refusal).
 The detail reads only the factory loaded at start, the embedded pack and the memory file.
 
 ## Data model
@@ -206,8 +209,9 @@ AC33 and AC34 of FOGO-85, made precise. Server criteria QA cannot run live are `
 - AC34f. (Daemon) `--memory` pointing to a missing file: `memory: []`, `memory_status: missing`, and no file is
   created. A file with mode `000`, or a database with an extra unknown migration row: `memory_status: unreadable`,
   `200`.
-- AC34g. (Daemon) An unknown agent is `404 not_found`; a factory where two agents share a role gives `409 refused`
-  for the detail and still `200` for the list.
+- AC34g. (Daemon) An unknown agent is `404 not_found`; in a factory where two agents share a role, the detail of
+  each of those agents **and** of an agent of another role is `409 refused` with install's message (naming the
+  role and its agents), and the list is still `200`.
 - AC34h. (CLI) `fogon permissions install` without `--stack-commands` writes the factory's `stack_commands` into the
   roles that ask for them; with the flag, the flag's list; an invalid `stack_commands` entry in `factory.yaml` exits 1
   with one `error:` line and writes nothing.
