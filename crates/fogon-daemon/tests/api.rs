@@ -1020,8 +1020,27 @@ fn board_home(emulator: &Emulator) -> Home {
     home
 }
 
+/// `value` without the fields that follow the clock (`collected_at`, `on_burner_seconds`,
+/// `waiting_seconds`), at any depth.
+fn without_clock(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| {
+                    !["collected_at", "on_burner_seconds", "waiting_seconds"]
+                        .contains(&key.as_str())
+                })
+                .map(|(key, value)| (key.clone(), without_clock(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_clock).collect()),
+        other => other.clone(),
+    }
+}
+
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    // Generous: CI runs these tests in parallel and under coverage instrumentation.
+    let deadline = Instant::now() + Duration::from_secs(90);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(100));
@@ -1084,7 +1103,11 @@ fn ac16_ac20_the_service_board_matches_the_seeded_timeline() {
     );
 
     // A project filter, an unknown project, and a request without the token.
-    assert_eq!(daemon.get("/v1/service?project=demo", &[]).json(), board);
+    // The two reads can straddle a second or a collection: only the clock-derived fields may differ.
+    assert_eq!(
+        without_clock(&daemon.get("/v1/service?project=demo", &[]).json()),
+        without_clock(&board)
+    );
     let unknown = daemon.get("/v1/service?project=nope", &[]);
     assert_eq!(
         (unknown.status, unknown.code().as_str()),
@@ -1631,7 +1654,9 @@ fn ac25b_sigterm_ends_open_streams_and_the_daemon_exits_in_time() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(started.elapsed() < Duration::from_secs(5), "setup={setup}");
         assert!(!home.connection_file().exists());
-        assert!(sse.next(Duration::from_secs(3)).is_none());
+        // Blocks written before the signal may still be in the socket; what matters is that the
+        // stream then ends.
+        sse.settle(Duration::from_secs(3));
         assert!(sse.eof, "the stream ended (setup={setup})");
     }
 }
@@ -2619,4 +2644,432 @@ fn ac53_a_session_held_with_another_agent_has_no_chief_of_staff_author() {
         .map(|m| m["author"].as_str().unwrap())
         .collect();
     assert_eq!(authors, ["human", "other", "human", "other"]);
+}
+
+// ---- Part C4: activity, stats and the bounded board read ----
+
+use fogon_core::shared::domain::parse_rfc3339;
+
+const KEYS_OF_A_RUN: [&str; 8] = [
+    "id",
+    "agent",
+    "role",
+    "status",
+    "in_flight",
+    "created_at",
+    "started_at",
+    "completed_at",
+];
+
+/// A task run as the orchestrator reports it; absent times and agent are left out.
+fn task_run(
+    n: u32,
+    issue: u32,
+    agent: Option<u32>,
+    status: &str,
+    times: (i64, Option<i64>, Option<i64>),
+) -> Value {
+    let mut run = json!({"id": uid(0x200 + n), "issue_id": uid(0x100 + issue), "status": status,
+        "created_at": at(times.0)});
+    if let Some(agent) = agent {
+        run["agent_id"] = json!(uid(agent));
+    }
+    if let Some(started) = times.1 {
+        run["started_at"] = json!(at(started));
+    }
+    if let Some(completed) = times.2 {
+        run["completed_at"] = json!(at(completed));
+    }
+    run
+}
+
+/// The board seed with five runs in the past (the sixth, FOGO-3's, is running now). Newest first
+/// by creation: 0x203, 0x206, 0x204, 0x205, 0x214.
+fn activity_seed(now: i64) -> Value {
+    let mut seed = board_seed(now);
+    let runs = seed["task_runs"].as_object_mut().unwrap();
+    let mut put = |issue: u32, run: Value| {
+        let key = uid(0x100 + issue);
+        runs.entry(key)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .push(run);
+    };
+    let (h, m) = (HOUR, MINUTE);
+    put(
+        4,
+        task_run(
+            0x14,
+            4,
+            Some(0xc),
+            "completed",
+            (
+                now - 5 * h,
+                Some(now - 5 * h + m),
+                Some(now - 5 * h + 10 * m),
+            ),
+        ),
+    );
+    put(
+        4,
+        task_run(
+            4,
+            4,
+            Some(0xc),
+            "completed",
+            (
+                now - 3 * h,
+                Some(now - 3 * h + m),
+                Some(now - 3 * h + 10 * m),
+            ),
+        ),
+    );
+    put(
+        5,
+        task_run(
+            5,
+            5,
+            Some(0xa),
+            "failed",
+            (
+                now - 4 * h,
+                Some(now - 4 * h + 10 * SECOND),
+                Some(now - 4 * h + 20 * SECOND),
+            ),
+        ),
+    );
+    put(
+        6,
+        task_run(
+            6,
+            6,
+            None,
+            "completed",
+            (now - h, Some(now - h), Some(now - h + 30 * SECOND)),
+        ),
+    );
+    seed
+}
+
+fn activity_daemon(now: i64) -> (Emulator, Home, Daemon) {
+    let emulator =
+        Emulator::start(Seed::from_json(&activity_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    (emulator, home, daemon)
+}
+
+fn run_ids(body: &Value) -> Vec<String> {
+    body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn check_activity_run(run: &Value) {
+    for key in KEYS_OF_A_RUN {
+        assert!(run.get(key).is_some(), "no {key} in {run}");
+    }
+    for key in ["input", "output", "cache_read", "cache_write", "total"] {
+        assert!(run["tokens"].get(key).is_some(), "no tokens.{key} in {run}");
+    }
+    for key in ["key", "title", "project", "status"] {
+        assert!(run["issue"].get(key).is_some(), "no issue.{key} in {run}");
+    }
+    assert!(run["description"].is_string());
+    assert!(
+        ["waiting_on_you", "running", "failed", "completed"]
+            .contains(&run["activity_status"].as_str().unwrap())
+    );
+    assert!(run["duration_seconds"].is_null() || run["duration_seconds"].is_u64());
+}
+
+#[test]
+fn ac27_activity_lists_the_runs_newest_first_with_filters_and_paging() {
+    let now = now_millis();
+    let (_emulator, _home, daemon) = activity_daemon(now);
+    let all = daemon.get("/v1/activity", &[]);
+    assert_eq!(all.status, 200, "{}", all.body);
+    let body = all.json();
+    let expected = [0x203, 0x206, 0x204, 0x205, 0x214].map(uid);
+    assert_eq!(run_ids(&body), expected);
+    assert_eq!(body["next_cursor"], Value::Null);
+    body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .for_each(check_activity_run);
+    let runs = body["runs"].as_array().unwrap();
+    assert_eq!(runs[0]["description"], "developer on FOGO-3");
+    assert_eq!(runs[0]["activity_status"], "running");
+    assert_eq!(runs[1]["description"], "unmapped on FOGO-6");
+    assert_eq!(runs[1]["agent"], Value::Null);
+    assert_eq!(runs[1]["activity_status"], "completed");
+    assert_eq!(runs[2]["activity_status"], "waiting_on_you");
+    assert_eq!(runs[2]["duration_seconds"], 540);
+    assert_eq!(runs[2]["issue"]["project"], "demo");
+    assert_eq!(runs[3]["description"], "chief-of-staff on FOGO-5");
+    assert_eq!(runs[3]["activity_status"], "waiting_on_you");
+    // The earlier run of the issue at the pass is not the one that handed it over.
+    assert_eq!(runs[4]["activity_status"], "completed");
+
+    let ids = |path: &str| {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        run_ids(&reply.json())
+    };
+    assert_eq!(
+        ids("/v1/activity?agent=developer"),
+        [uid(0x203), uid(0x204), uid(0x214)]
+    );
+    assert_eq!(ids("/v1/activity?issue=FOGO-5"), [uid(0x205)]);
+    assert_eq!(
+        ids("/v1/activity?status=waiting_on_you"),
+        [uid(0x204), uid(0x205)]
+    );
+    assert_eq!(ids("/v1/activity?status=failed"), Vec::<String>::new());
+    let (since, until) = (at(now - 4 * HOUR - MINUTE), at(now - 2 * HOUR));
+    assert_eq!(
+        ids(&format!("/v1/activity?since={since}&until={until}")),
+        [uid(0x204), uid(0x205)]
+    );
+    // A valid agent name or issue key the factory does not have: an empty page, not an error.
+    for path in ["/v1/activity?agent=nobody", "/v1/activity?issue=FOGO-999"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.json(), json!({"runs": [], "next_cursor": null}));
+    }
+
+    // Walking by two reads every run once.
+    let mut walked = Vec::new();
+    let mut path = "/v1/activity?limit=2".to_owned();
+    loop {
+        let page = daemon.get(&path, &[]).json();
+        walked.extend(run_ids(&page));
+        match page["next_cursor"].as_str() {
+            Some(cursor) => path = format!("/v1/activity?limit=2&cursor={cursor}"),
+            None => break,
+        }
+    }
+    assert_eq!(walked, expected);
+    assert!(!all.body.contains(SECRET) && !all.body.contains(&daemon.token));
+}
+
+#[test]
+fn ac27d_a_bad_parameter_is_a_400_that_never_echoes_it() {
+    let now = now_millis();
+    let (_emulator, _home, daemon) = activity_daemon(now);
+    let uuid = "01a253e9-f3b4-7042-a50c-6c74af0994f7";
+    let long = "a".repeat(300);
+    let bad = [
+        "limit=0".to_owned(),
+        "limit=201".to_owned(),
+        "limit=-1".to_owned(),
+        "limit=x".to_owned(),
+        "status=cooking".to_owned(),
+        "issue=fogo-1".to_owned(),
+        "agent=Not%20a%20name".to_owned(),
+        "since=2026-12-01".to_owned(),
+        "since=2026-12-02T00:00:00Z&until=2026-12-01T00:00:00Z".to_owned(),
+        // A `+` is a space once decoded: the offset must be sent as %2B.
+        "since=2026-12-01T00:00:00+03:00".to_owned(),
+        "cursor=abc".to_owned(),
+        "cursor=v1.1.x".to_owned(),
+        format!("cursor=v2.1.{uuid}"),
+        format!("cursor={long}"),
+    ];
+    for query in bad {
+        let reply = daemon.get(&format!("/v1/activity?{query}"), &[]);
+        assert_eq!(reply.status, 400, "{query}: {}", reply.body);
+        assert_eq!(reply.code(), "invalid_query", "{query}");
+        let value = query.split_once('=').unwrap().1;
+        assert!(
+            !reply.body.contains(value) || value.len() < 4,
+            "{query}: {}",
+            reply.body
+        );
+    }
+    for query in [
+        format!("cursor=v1.1.{uuid}"),
+        "since=2026-12-01T00:00:00%2B03:00".to_owned(),
+        "unknown=1&limit=1&limit=x".to_owned(),
+    ] {
+        let reply = daemon.get(&format!("/v1/activity?{query}"), &[]);
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+    }
+    // A well-formed cursor that matches no row is a position: every run older than it.
+    let far = daemon.get(&format!("/v1/activity?cursor=v1.9999999999999.{uuid}"), &[]);
+    assert_eq!(run_ids(&far.json()).len(), 5);
+    let none = daemon.get(&format!("/v1/activity?cursor=v1.0.{uuid}"), &[]);
+    assert_eq!(none.json(), json!({"runs": [], "next_cursor": null}));
+}
+
+/// The `fogon` binary of `fogon-cli`, built next to `fogond` by a workspace test run.
+fn fogon_binary() -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_fogond")).with_file_name("fogon");
+    assert!(
+        path.exists(),
+        "run `cargo build -p fogon-cli` first: {} is missing",
+        path.display()
+    );
+    path
+}
+
+#[test]
+fn ac28_stats_equals_the_cli_document_but_for_the_collection() {
+    let now = now_millis();
+    let (_emulator, home, daemon) = activity_daemon(now);
+    let (since, until) = (at(now - 10 * HOUR), at(now - 30 * MINUTE));
+    let reply = daemon.get(&format!("/v1/stats?since={since}&until={until}"), &[]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let mut served = reply.json();
+    assert_eq!(served["schema"], "fogon.stats/v1");
+    assert_eq!(served["collection"]["skipped"], false);
+    assert!(served["total"]["runs"].as_u64().unwrap() >= 4);
+
+    let output = Command::new(fogon_binary())
+        .args([
+            "stats",
+            "--no-collect",
+            "--json",
+            "--since",
+            &since,
+            "--until",
+            &until,
+        ])
+        .arg("--config")
+        .arg(home.factory())
+        .arg("--state")
+        .arg(home.dir.path().join(".fogon/state.db"))
+        .env("HOME", home.dir.path())
+        .env("TZ", "UTC")
+        .env("FOGON_TEST_CREDENTIAL_STORE", home.keychain.path())
+        .env_remove("MULTICA_API_TOKEN")
+        .env_remove("FOGON_STATE_PATH")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed["collection"]["skipped"], true);
+    served.as_object_mut().unwrap().remove("collection");
+    printed.as_object_mut().unwrap().remove("collection");
+    assert_eq!(served, printed);
+    assert!(!reply.body.contains(SECRET) && !reply.body.contains(&daemon.token));
+
+    // Without parameters: the last seven days, ending now.
+    let default = daemon.get("/v1/stats", &[]).json();
+    let (from, to) = (
+        parse_rfc3339(default["period"]["since"].as_str().unwrap()).unwrap(),
+        parse_rfc3339(default["period"]["until"].as_str().unwrap()).unwrap(),
+    );
+    assert_eq!(to - from, 7 * 24 * HOUR);
+    assert!((now_millis() - to).abs() < MINUTE);
+    for query in [
+        "since=7d",
+        "since=2026-12-01",
+        "since=x",
+        "until=",
+        "since=1969-12-31T23:59:59Z",
+        &format!("since={since}&until={since}"),
+    ] {
+        let reply = daemon.get(&format!("/v1/stats?{query}"), &[]);
+        assert_eq!(reply.status, 400, "{query}");
+        assert_eq!(reply.code(), "invalid_period", "{query}");
+    }
+}
+
+#[test]
+fn the_routes_of_part_c4_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [("GET", "/v1/activity"), ("GET", "/v1/stats")]
+        .map(|(m, p)| (m.to_owned(), p.to_owned()))
+        .into_iter()
+        .collect();
+    assert_eq!(contract_operations("C4"), expected);
+    // Setup mode: both ask for the setup.
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for (_, path) in &expected {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required"),
+            "{path}"
+        );
+    }
+    assert_eq!(daemon.get("/v1/not-in-the-contract", &[]).status, 404);
+}
+
+/// `AC28d`: 2,000 closed issues older than a day stay out of the cycle's snapshot, so the events
+/// are not flooded, and one of them that is reopened comes back as `issue.added`.
+#[test]
+fn ac28d_closed_history_stays_out_of_the_events_and_a_reopened_issue_comes_back_added() {
+    let now = now_millis();
+    let mut world = board_seed(now);
+    let old = now - 3 * 24 * HOUR;
+    let issues = world["issues"].as_array_mut().unwrap();
+    for n in 1000..3000 {
+        issues.push(issue(n, "done", old - HOUR, "Closed long ago", old));
+    }
+    let emulator = Emulator::start(Seed::from_json(&world.to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    // 2,000 issues are many requests, and CI may run this under coverage instrumentation.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while collector(&daemon)["last_success_at"].is_null() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the first collection"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    assert!(sse.next(QUIET).is_none(), "the baseline emitted events");
+
+    let later = at(now + MINUTE);
+    emulator.with_state(|state| {
+        for issue in state["issues"].as_array_mut().unwrap() {
+            if issue["identifier"] == "FOGO-1500" {
+                issue["status"] = json!("in_dev");
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
+            }
+        }
+    });
+    let mut seen: Vec<Block> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(150);
+    while !seen
+        .iter()
+        .any(|b| b.event.as_deref() == Some("issue.added"))
+    {
+        assert!(Instant::now() < deadline, "events so far: {seen:?}");
+        seen.extend(sse.event(Duration::from_secs(1)));
+    }
+    seen.extend(sse.settle(QUIET));
+    let added: Vec<Value> = seen
+        .iter()
+        .filter(|b| b.event.as_deref() == Some("issue.added"))
+        .map(Block::json)
+        .collect();
+    assert_eq!(added.len(), 1, "{seen:?}");
+    assert_eq!(added[0]["issue"]["key"], "FOGO-1500");
+    assert_eq!(added[0]["issue"]["status"], "in_dev");
+    assert!(
+        !seen
+            .iter()
+            .any(|b| b.event.as_deref() == Some("issue.status_changed")
+                && b.json()["issue"]["key"] == "FOGO-1500"),
+        "{seen:?}"
+    );
+    // The board is the same one as before the history was added.
+    let board = daemon.get("/v1/service", &[]);
+    assert_eq!(board.status, 200);
+    assert_eq!(board.json()["rail"].as_array().unwrap().len(), 2);
 }

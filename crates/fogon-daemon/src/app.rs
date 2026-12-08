@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::body::{Body, to_bytes};
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -30,6 +31,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::chat::{Chat, ChatFailure};
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
+use crate::query::{self, Pairs};
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
@@ -84,6 +86,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
         .route("/v1/events", get(events))
+        .route("/v1/activity", get(activity))
+        .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
         .route("/v1/chat/{project}/session", post(chat_create))
         .route("/v1/chat/{project}/messages", get(chat_messages))
@@ -152,6 +156,62 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
             "internal",
             "the state could not be read",
         ),
+    }
+}
+
+/// The query string as decoded pairs. A string the extractor cannot read is as invalid as any
+/// other bad value, and answers in the contract's error shape, not the extractor's plain text.
+type Params = Result<Query<Pairs>, QueryRejection>;
+
+fn setup_required() -> Response {
+    failure(
+        StatusCode::CONFLICT,
+        "setup_required",
+        "there is no factory.yaml yet: finish the setup first",
+    )
+}
+
+fn unreadable() -> Response {
+    failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "the state could not be read",
+    )
+}
+
+/// `GET /v1/activity`: one page of the stored runs, newest first.
+async fn activity(State(app): State<Arc<App>>, params: Params) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let filter = match params {
+        Ok(Query(pairs)) => query::activity(&pairs),
+        Err(_) => Err("the query is not valid"),
+    };
+    match filter {
+        Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+        Ok(filter) => match engine.activity(&filter).await {
+            Ok(body) => Json(body).into_response(),
+            Err(_) => unreadable(),
+        },
+    }
+}
+
+/// `GET /v1/stats`: the `fogon.stats/v1` document of a period.
+async fn stats(State(app): State<Arc<App>>, params: Params) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let period = match params {
+        Ok(Query(pairs)) => query::period(&pairs, Engine::now()),
+        Err(_) => Err("the period is not valid"),
+    };
+    match period {
+        Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_period", message),
+        Ok((since, until)) => match engine.stats(since, until).await {
+            Ok(document) => Json(document).into_response(),
+            Err(_) => unreadable(),
+        },
     }
 }
 
@@ -441,6 +501,29 @@ async fn chat_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_query_is_decoded_once_into_ordered_pairs() {
+        let uri: axum::http::Uri =
+            "/v1/activity?limit=1&limit=2&since=2026-12-01T00:00:00%2B03:00&a=%41+b"
+                .parse()
+                .unwrap();
+        let Query(pairs) = Query::<Pairs>::try_from_uri(&uri).unwrap();
+        let get = |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("limit"), Some("1"));
+        assert_eq!(pairs.iter().filter(|(k, _)| k == "limit").count(), 2);
+        // `%2B` is a plus sign; a bare `+` is a space; `%41` is decoded once.
+        assert_eq!(get("since"), Some("2026-12-01T00:00:00+03:00"));
+        assert_eq!(get("a"), Some("A b"));
+        let double: axum::http::Uri = "/v1/activity?issue=%2546OGO-1".parse().unwrap();
+        let Query(pairs) = Query::<Pairs>::try_from_uri(&double).unwrap();
+        assert_eq!(pairs[0].1, "%46OGO-1");
+    }
 
     #[test]
     fn compares_tokens_of_any_length() {

@@ -544,8 +544,8 @@ output. It builds each line from a fixed template and a few allow-listed fields:
 
 - `GET /v1/activity?agent=&issue=&status=&since=&until=&cursor=&limit=`: every stored run, newest first, with time,
   station (agent and role), issue, `description` (`<role> on <issue key>`: Multica runs carry no description Fogón
-  reads), status (`waiting_on_you` when the run is final and its issue is in `ready_for_human` or `blocked`,
-  `running` when in flight, else `failed` or `completed`), duration and tokens. `status` filters on those four
+  reads), status (`running` when in flight; `waiting_on_you` when the run is the latest of its issue and the issue
+  is in `ready_for_human` or `blocked`; else `completed`, or `failed` for `failed` and `cancelled`: FOGO-91), duration and tokens. `status` filters on those four
   values; `limit` 1 to 200 (default 50); `cursor` is opaque.
 - `GET /v1/stats?since=&until=`: the `fogon.stats/v1` document (`fogon stats --json`), RFC 3339 only, default the
   last 7 days; `collection` is the last collector cycle. The document type moves from `fogon-cli/src/stats.rs` into
@@ -785,7 +785,9 @@ and temporary directories.
   `agent`, `issue`, `status`, `since`, `until` filter; `limit` and `cursor` page without gaps or repeats while new
   runs arrive; `limit=0`, `201` or a bad cursor is `400 invalid_query`.
 - AC28. `GET /v1/stats` equals `fogon stats --no-collect --json` for the same period and state except `collection`;
-  a bad period is `400 invalid_period`. `fogon stats --json` prints the same bytes as before the move.
+  a bad period is `400 invalid_period`. `fogon stats --json` prints the same bytes as before the move. (C4's details,
+  AC27b to AC27d, AC28b to AC28e, and the bounded board read that carries FOGO-90's N4:
+  `.fogon/specs/FOGO-91.md`.)
 
 **C5 — the line**
 
@@ -1075,7 +1077,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 440: options and start 70, connection file with `exe` 80, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
 | 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 410: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 70 (AC20b withdrawn by D60) |
 | 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 (details and AC21b, AC21c, AC25b, AC25c, AC26b in `.fogon/specs/FOGO-90.md`) | about 490: core run fields, snapshot, diff and kitchen state 150, `fogon-sqlite` run id, role and saturating tokens 35, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, streams end on stop with a 5 s backstop 25 (FOGO-90 F1), stream cap 20 (N2), collector events 40, kitchen state endpoint 20. Contract to 1.1.0. `pr.shipped` moved to C7 |
-| 4 | C4 | Activity and stats | AC27–AC28 | about 330: `fogon-sqlite` paging query 90, core activity status 40, activity endpoint 70, stats document moved to core 90, stats endpoint 40. Note from FOGO-90's design review (N4): the collector's board read and C3's snapshot hold every issue and run of the scope; bound them with this part's paging work |
+| 4 | C4 | Activity and stats, bounded board read | AC27–AC28 (details and AC27b–AC27d, AC28b–AC28e in `.fogon/specs/FOGO-91.md`) | about 640: core activity row, status, cursor and use case 130, `fogon-sqlite` keyset read 120, migration 6 indexes 25, activity endpoint 90, stats document moved to core with sorted keys 110, stats endpoint 70, bounded board read carrying FOGO-90's N4 95 |
 | 4 | C5 | The line | AC29–AC32 | about 420: core summarizer and path rule (with work-directory containment) 150 (`scrub` and the escapes are built by CH1, FOGO-96, and reused here; AC30 stays C5's), `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
 | 4 | C7 | The pass | AC35–AC38, AC38b | about 480: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `pr.shipped` on `done` with de-duplication 30 (moved from C3), `gh` stand-in additions (not counted) |

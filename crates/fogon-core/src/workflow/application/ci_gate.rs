@@ -1,0 +1,469 @@
+//! The CI gate of the `integration` step (D76): waits for the required checks of the handed-off
+//! head, judges the pull request and writes the verdict, with no LLM.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use crate::factory::application::OrchestratorError;
+use crate::factory::domain::RemoteId;
+use crate::workflow::domain::ci_gate::{
+    Case, CheckRun, Decision, Handoff, Limits, Observation, Outcome, Pull, REJECT_LIMIT, Rejection,
+    RejectsMetadata, RequiredCheck, VerdictFacts, decide, error_note, newest_handoff, next_count,
+    no_handoff, rejections_in, verdict_comment,
+};
+use crate::workflow::domain::{IssueRef, IssueThread};
+
+/// Why a read of GitHub gave no answer. Never carries GitHub's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("GitHub could not be read")]
+pub struct ForgeError;
+
+/// GitHub's reads of the gate (`.fogon/contracts/github.yaml`). `repo` is `owner/repo`.
+#[async_trait]
+pub trait Forge: Send + Sync {
+    /// The pull request, or `None` when it does not exist.
+    async fn pull(&self, repo: &str, number: u64) -> Result<Option<Pull>, ForgeError>;
+    /// The required checks of the rules that apply to `branch`.
+    async fn required_checks(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Vec<RequiredCheck>, ForgeError>;
+    /// Every check run of a commit.
+    async fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, ForgeError>;
+}
+
+/// An issue as the gate reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateIssue {
+    /// The orchestrator's ID.
+    pub id: RemoteId,
+    /// The key, for example `FOGO-144`.
+    pub key: String,
+    /// Its status key.
+    pub status: String,
+    /// Its project.
+    pub project_id: Option<String>,
+    /// `fogon_rejects_integration`.
+    pub rejects: RejectsMetadata,
+}
+
+/// The run's reads and writes in Multica (contract `multica.yaml` 1.5.0), with the run's token.
+#[async_trait]
+pub trait GateIssues: Send + Sync {
+    /// The issue the run works on.
+    async fn run_issue(
+        &self,
+        agent: &RemoteId,
+        run: &RemoteId,
+    ) -> Result<IssueRef, OrchestratorError>;
+    /// The issue, with its metadata.
+    async fn issue(&self, id: &RemoteId) -> Result<GateIssue, OrchestratorError>;
+    /// Its comments, oldest first.
+    async fn thread(&self, id: &RemoteId) -> Result<IssueThread, OrchestratorError>;
+    /// Posts a top-level comment.
+    async fn post_comment(&self, id: &RemoteId, text: &str) -> Result<(), OrchestratorError>;
+    /// Moves the issue to a status.
+    async fn set_status(&self, id: &RemoteId, status: &str) -> Result<(), OrchestratorError>;
+    /// Sets `fogon_rejects_integration` or `fogon_resume_status`.
+    async fn set_metadata(
+        &self,
+        id: &RemoteId,
+        key: &str,
+        value: &str,
+    ) -> Result<(), OrchestratorError>;
+    /// Assigns the issue to an agent.
+    async fn assign_agent(&self, id: &RemoteId, agent: &RemoteId) -> Result<(), OrchestratorError>;
+}
+
+/// Time, so a test does not wait.
+#[async_trait]
+pub trait Clock: Send + Sync {
+    /// Time since the evaluation began.
+    fn elapsed(&self) -> Duration;
+    /// Waits.
+    async fn sleep(&self, wait: Duration);
+}
+
+/// One evaluation at a time per issue.
+pub trait GateLock: Send + Sync {
+    /// Takes the issue's lock without waiting: `Ok(None)` when another evaluation holds it. The
+    /// lock is held while the returned guard lives.
+    ///
+    /// # Errors
+    /// A reason when the lock cannot be taken at all.
+    fn try_lock(&self, issue: &RemoteId) -> Result<Option<Box<dyn Send>>, String>;
+}
+
+/// What the gate talks to.
+pub struct CiGatePorts<'a> {
+    /// GitHub.
+    pub forge: &'a dyn Forge,
+    /// Multica.
+    pub issues: &'a dyn GateIssues,
+    /// Time.
+    pub clock: &'a dyn Clock,
+    /// The per-issue lock.
+    pub lock: &'a dyn GateLock,
+    /// One diagnostic line (stderr). Never given a token or a body.
+    pub log: &'a (dyn Fn(&str) + Send + Sync),
+}
+
+/// A project the gate is set up for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedProject {
+    /// Its Multica project ID.
+    pub project_id: String,
+    /// `owner/repo` of its home repository.
+    pub repo: String,
+    /// The branch pull requests must target.
+    pub base: String,
+}
+
+/// The gate's settings, from the hook's arguments.
+#[derive(Debug, Clone)]
+pub struct CiGateConfig {
+    /// The projects with a CI gate.
+    pub projects: Vec<PinnedProject>,
+    /// The Chief of Staff's agent, who gets the issue at the limit and on a gate error.
+    pub chief_of_staff: RemoteId,
+    /// The waits.
+    pub limits: Limits,
+}
+
+/// How an evaluation ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateOutcome {
+    /// The issue was not in `integration`: nothing was written.
+    NotInIntegration,
+    /// Another evaluation holds the issue's lock: nothing was written.
+    Busy,
+    /// The issue moved during the evaluation: nothing was written.
+    Moved,
+    /// Approved and moved to `security_review`.
+    Approved,
+    /// Rejected and moved back; `blocked` at the D19 limit.
+    Rejected {
+        /// The counter after this rejection.
+        rejections: u32,
+        /// Whether the limit was reached.
+        blocked: bool,
+    },
+    /// The gate could not decide; the Chief of Staff has the issue.
+    GateError(String),
+    /// A write to Multica failed; the issue stays where the last write left it.
+    WriteFailed(String),
+}
+
+impl GateOutcome {
+    /// One line for the hook's block reason.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        match self {
+            Self::NotInIntegration => "issue is not in integration".to_owned(),
+            Self::Busy => "another evaluation of this issue is running".to_owned(),
+            Self::Moved => "issue moved during the evaluation".to_owned(),
+            Self::Approved => "approved, moved to security_review".to_owned(),
+            Self::Rejected {
+                rejections,
+                blocked: false,
+            } => format!("rejected ({rejections} of {REJECT_LIMIT}), moved back"),
+            Self::Rejected { blocked: true, .. } => {
+                "rejected, limit reached, blocked for the Chief of Staff".to_owned()
+            }
+            Self::GateError(reason) => format!("could not decide: {reason}"),
+            Self::WriteFailed(reason) => format!("could not write the result: {reason}"),
+        }
+    }
+}
+
+/// Evaluates the issue the run `task` of `agent` works on, once.
+pub async fn run_integration_gate(
+    ports: &CiGatePorts<'_>,
+    config: &CiGateConfig,
+    agent: &RemoteId,
+    task: &RemoteId,
+) -> GateOutcome {
+    let Ok(found) = ports.issues.run_issue(agent, task).await else {
+        (ports.log)("the run's issue cannot be read");
+        return GateOutcome::GateError("the run's issue cannot be read".to_owned());
+    };
+    let Ok(issue) = ports.issues.issue(&found.id).await else {
+        let reason = "the issue cannot be read";
+        return fail(ports, config, &found.id, &found.key, reason).await;
+    };
+    if issue.status != "integration" {
+        return GateOutcome::NotInIntegration;
+    }
+    let _guard = match ports.lock.try_lock(&issue.id) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return GateOutcome::Busy,
+        Err(reason) => {
+            (ports.log)(&reason);
+            return GateOutcome::GateError("the lock cannot be taken".to_owned());
+        }
+    };
+    evaluate(ports, config, agent, &issue).await
+}
+
+async fn evaluate(
+    ports: &CiGatePorts<'_>,
+    config: &CiGateConfig,
+    agent: &RemoteId,
+    issue: &GateIssue,
+) -> GateOutcome {
+    let stop = |reason: &'static str| fail(ports, config, &issue.id, &issue.key, reason);
+    let project = config
+        .projects
+        .iter()
+        .find(|p| issue.project_id.as_deref() == Some(p.project_id.as_str()));
+    let Some(project) = project else {
+        return stop("project not set up for the CI gate").await;
+    };
+    let thread = match ports.issues.thread(&issue.id).await {
+        Ok(thread) if !thread.truncated => thread,
+        Ok(_) => return stop("the comment list is incomplete").await,
+        Err(_) => return stop("the comments cannot be read").await,
+    };
+    let from_verdicts = rejections_in(&thread.comments, agent);
+    let handoff = newest_handoff(&thread.comments, &issue.key);
+    let judged = handoff
+        .as_ref()
+        .and_then(|h| Some((h.head.as_deref()?, h.pr?)));
+    let decision = match judged {
+        None => Decision::Rejected(no_handoff()),
+        Some((head, pr)) => {
+            let case = Case {
+                key: &issue.key,
+                repo: &project.repo,
+                base: &project.base,
+                pr,
+                head,
+            };
+            match poll(ports, config, &case).await {
+                Ok(decision) => decision,
+                Err(reason) => return fail(ports, config, &issue.id, &issue.key, &reason).await,
+            }
+        }
+    };
+    let facts = Judged {
+        issue,
+        handoff: handoff.as_ref(),
+        commit: judged,
+        from_verdicts,
+    };
+    finish(ports, config, &facts, &decision).await
+}
+
+/// Reads GitHub until the gate can decide.
+async fn poll(
+    ports: &CiGatePorts<'_>,
+    config: &CiGateConfig,
+    case: &Case<'_>,
+) -> Result<Decision, String> {
+    let limits = &config.limits;
+    let mut required: Option<Vec<RequiredCheck>> = None;
+    loop {
+        match read(ports, case, &mut required).await {
+            Ok(None) => return Ok(Decision::Rejected(missing_pull(case.pr))),
+            Ok(Some((pull, runs))) => {
+                let required = required.as_deref().unwrap_or_default();
+                if required.is_empty() {
+                    return Err(format!("no required checks configured on {}", case.base));
+                }
+                let seen = Observation {
+                    case,
+                    pull: &pull,
+                    required,
+                    runs: &runs,
+                };
+                match decide(&seen, ports.clock.elapsed(), limits) {
+                    Decision::Wait => {}
+                    decision => return Ok(decision),
+                }
+            }
+            Err(ForgeError) => {
+                (ports.log)("GitHub could not be read; trying again");
+                if ports.clock.elapsed() >= limits.max_wait {
+                    return Err("GitHub could not be read within the wait".to_owned());
+                }
+            }
+        }
+        ports.clock.sleep(limits.poll).await;
+    }
+}
+
+async fn read(
+    ports: &CiGatePorts<'_>,
+    case: &Case<'_>,
+    required: &mut Option<Vec<RequiredCheck>>,
+) -> Result<Option<(Pull, Vec<CheckRun>)>, ForgeError> {
+    let Some(pull) = ports.forge.pull(case.repo, case.pr).await? else {
+        return Ok(None);
+    };
+    if required.is_none() {
+        *required = Some(ports.forge.required_checks(case.repo, case.base).await?);
+    }
+    let runs = ports.forge.check_runs(case.repo, case.head).await?;
+    Ok(Some((pull, runs)))
+}
+
+fn missing_pull(number: u64) -> Rejection {
+    let mut rejection = no_handoff();
+    rejection.findings[0].issue = format!("pull request #{number} does not exist");
+    "open the pull request and hand off again".clone_into(&mut rejection.findings[0].fix);
+    rejection
+}
+
+struct Judged<'a> {
+    issue: &'a GateIssue,
+    handoff: Option<&'a Handoff>,
+    /// The handed-off commit and pull request, when the handoff had both.
+    commit: Option<(&'a str, u64)>,
+    from_verdicts: u32,
+}
+
+/// Writes the result. Before any write the issue is read again: if it left `integration`,
+/// someone else moved it and nothing is written.
+async fn finish(
+    ports: &CiGatePorts<'_>,
+    config: &CiGateConfig,
+    facts: &Judged<'_>,
+    decision: &Decision,
+) -> GateOutcome {
+    let issue = facts.issue;
+    let fresh = match ports.issues.issue(&issue.id).await {
+        Ok(fresh) if fresh.status == "integration" => fresh,
+        Ok(_) => return GateOutcome::Moved,
+        Err(_) => return write_failed(ports, "the issue cannot be read"),
+    };
+    let from_test_suite = facts.handoff.is_some_and(Handoff::from_test_suite);
+    let none = Rejection::default();
+    let (head, pr) = facts
+        .commit
+        .map_or((None, None), |(h, p)| (Some(h), Some(p)));
+    let handoff_at = facts.handoff.map(|h| h.at);
+    let build = |outcome: Outcome<'_>, rejection: &Rejection, ignored: &[String]| {
+        verdict_comment(&VerdictFacts {
+            key: &issue.key,
+            head,
+            pr,
+            handoff_at,
+            outcome,
+            rejection,
+            ignored,
+            from_test_suite,
+        })
+    };
+    match decision {
+        Decision::Wait => write_failed(ports, "the gate ended without a decision"),
+        Decision::Approved { ignored } => {
+            let text = build(Outcome::Approved, &none, ignored);
+            if let Err(e) = ports.issues.post_comment(&issue.id, &text).await {
+                return write_failed(ports, &e.to_string());
+            }
+            if twice(|| ports.issues.set_status(&issue.id, "security_review"))
+                .await
+                .is_err()
+            {
+                return write_failed(ports, "the status could not be changed");
+            }
+            GateOutcome::Approved
+        }
+        Decision::Rejected(rejection) => {
+            let rejections = next_count(facts.from_verdicts, &fresh.rejects);
+            let blocked = rejections >= REJECT_LIMIT;
+            let back = if from_test_suite {
+                "test_suite"
+            } else {
+                "in_dev"
+            };
+            let counter = rejections.to_string();
+            let key = "fogon_rejects_integration";
+            if twice(|| ports.issues.set_metadata(&issue.id, key, &counter))
+                .await
+                .is_err()
+            {
+                return write_failed(ports, "the counter could not be saved");
+            }
+            let outcome = Outcome::Rejected {
+                rejections,
+                back,
+                blocked,
+            };
+            let text = build(outcome, rejection, &[]);
+            if let Err(e) = ports.issues.post_comment(&issue.id, &text).await {
+                return write_failed(ports, &e.to_string());
+            }
+            let moved = if blocked {
+                hand_to_chief(ports, config, &issue.id, "in_dev").await
+            } else {
+                twice(|| ports.issues.set_status(&issue.id, back)).await
+            };
+            if moved.is_err() {
+                return write_failed(ports, "the status could not be changed");
+            }
+            GateOutcome::Rejected {
+                rejections,
+                blocked,
+            }
+        }
+    }
+}
+
+/// Saves where the issue goes back to, blocks it and assigns it to the Chief of Staff.
+async fn hand_to_chief(
+    ports: &CiGatePorts<'_>,
+    config: &CiGateConfig,
+    issue: &RemoteId,
+    resume: &str,
+) -> Result<(), OrchestratorError> {
+    twice(|| {
+        ports
+            .issues
+            .set_metadata(issue, "fogon_resume_status", resume)
+    })
+    .await?;
+    twice(|| ports.issues.set_status(issue, "blocked")).await?;
+    twice(|| ports.issues.assign_agent(issue, &config.chief_of_staff)).await
+}
+
+/// The gate could not decide: a note, then the issue goes to the Chief of Staff. The counter is
+/// untouched and nothing is approved.
+async fn fail(
+    ports: &CiGatePorts<'_>,
+    config: &CiGateConfig,
+    issue: &RemoteId,
+    key: &str,
+    reason: &str,
+) -> GateOutcome {
+    (ports.log)(&format!("gate error: {reason}"));
+    let note = error_note(key, reason);
+    let done = async {
+        ports.issues.post_comment(issue, &note).await?;
+        hand_to_chief(ports, config, issue, "integration").await
+    }
+    .await;
+    if done.is_err() {
+        (ports.log)("the gate error could not be written to Multica");
+    }
+    GateOutcome::GateError(reason.to_owned())
+}
+
+fn write_failed(ports: &CiGatePorts<'_>, reason: &str) -> GateOutcome {
+    (ports.log)(&format!("write failed: {reason}"));
+    GateOutcome::WriteFailed(reason.to_owned())
+}
+
+/// A write that is safe to repeat, tried once more when it fails.
+async fn twice<F, Fut>(write: F) -> Result<(), OrchestratorError>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<(), OrchestratorError>>,
+{
+    match write().await {
+        Ok(()) => Ok(()),
+        Err(_) => write().await,
+    }
+}

@@ -1,4 +1,4 @@
-//! The chat calls of the Multica REST API (`multica.yaml` 1.5.1), as the [`ChatPort`].
+//! The chat calls of the Multica REST API (`multica.yaml` 1.6.1), as the [`ChatPort`].
 //!
 //! The answers are read capped and only the fields fogond uses are kept. An error never carries
 //! text from Multica: a failure is its kind (and the status in the callers' own terms) only.

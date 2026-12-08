@@ -499,16 +499,40 @@ paths:
       operationId: listActivity
       x-fogon-part: C4
       summary: Every stored run, newest first (screen 5).
+      description: |
+        Every stored run of an issue of a `factory.yaml` project, ordered by `created_at` descending, then by a
+        stable tie-breaker (spec FOGO-91, "1. Activity"). Filters combine with AND. Any parameter that is not valid
+        is `400 invalid_query` (never echoed); unknown parameters are ignored. Paging is by keyset: walking from the
+        first page to `next_cursor: null` returns every run stored before the first page that matches the filters
+        exactly once and in order, even while new runs arrive (they appear on a new first page).
       parameters:
-        - { name: agent, in: query, schema: { type: string, maxLength: 64 } }
-        - { name: issue, in: query, schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" } }
+        - name: agent
+          in: query
+          description: A `factory.yaml` agent name. A valid name that is not an agent of the factory gives an empty page.
+          schema: { type: string, maxLength: 64 }
+        - name: issue
+          in: query
+          description: An issue key. An unknown key gives an empty page.
+          schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
         - name: status
           in: query
+          description: Filters on `activity_status`.
           schema: { type: string, enum: [waiting_on_you, running, failed, completed] }
-        - { name: since, in: query, schema: { type: string, format: date-time } }
-        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - name: since
+          in: query
+          description: RFC 3339. Runs whose `created_at` is at or after it.
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: RFC 3339, excluded. Runs whose `created_at` is before it; must be after `since`.
+          schema: { type: string, format: date-time }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-        - { name: cursor, in: query, description: "Opaque, from `next_cursor`.", schema: { type: string, maxLength: 256 } }
+        - name: cursor
+          in: query
+          description: >-
+            Opaque, from `next_cursor`. A malformed value is `400 invalid_query`; a well-formed one is a position,
+            valid even if its run is gone.
+          schema: { type: string, maxLength: 256 }
       responses:
         "200":
           description: OK.
@@ -528,9 +552,14 @@ paths:
       operationId: getStats
       x-fogon-part: C4
       summary: The `fogon.stats/v1` document for a period, from the state.
+      description: |
+        The document `fogon stats --no-collect --json` prints for the same period and state, except `collection`.
+        `since` and `until` are RFC 3339 only (not the CLI's dates or `7d`); a bad value, `since` before 1970 or
+        `since` not before `until` is `400 invalid_period`. The period counts runs by `started_at`, else
+        `created_at`, as the CLI does (activity filters on `created_at`).
       parameters:
-        - { name: since, in: query, description: Default now minus 7 days., schema: { type: string, format: date-time } }
-        - { name: until, in: query, description: Excluded; default now., schema: { type: string, format: date-time } }
+        - { name: since, in: query, description: RFC 3339. Default now minus 7 days., schema: { type: string, format: date-time } }
+        - { name: until, in: query, description: "RFC 3339, excluded. Default now.", schema: { type: string, format: date-time } }
       responses:
         "200":
           description: OK.
@@ -1311,15 +1340,28 @@ components:
           required: [issue, description, activity_status, duration_seconds]
           properties:
             issue: { $ref: "#/components/schemas/IssueRef" }
-            description: { type: string, description: "`<role> on <issue key>`." }
-            activity_status: { type: string, enum: [waiting_on_you, running, failed, completed] }
-            duration_seconds: { type: [integer, "null"], minimum: 0 }
+            description: { type: string, description: "`<role> on <issue key>`; the role is `unmapped` when unknown." }
+            activity_status:
+              type: string
+              enum: [waiting_on_you, running, failed, completed]
+              description: |
+                First match wins: `running` while the run is in flight (any status but `completed`, `failed`,
+                `cancelled`); `waiting_on_you` for the latest run of an issue that is in `ready_for_human` or
+                `blocked`; `completed` for a completed run; `failed` otherwise (`failed` and `cancelled`; the run's
+                own `status` keeps the exact value). Computed when the page is read.
+            duration_seconds:
+              type: [integer, "null"]
+              minimum: 0
+              description: >-
+                `completed_at - started_at` for a final run, now minus `started_at` in flight; null when a needed
+                time is missing or the result would be negative.
 
     StatsDocument:
       type: object
       description: |
         Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v1`); its fields are defined by that
-        command. `collection` describes the daemon's last collector cycle (`skipped: true` before the first).
+        command (one definition in `fogon-core` since FOGO-91). `collection` describes the daemon's last successful
+        collector cycle (`skipped: true` before the first); a failed cycle does not replace it.
       required: [schema, period, collection, total, by_role, by_model, by_issue, by_stage, human_wait,
                  unpriced_models, subscription_providers, incomplete_timelines]
       properties:
@@ -1735,6 +1777,10 @@ components:
               type: object
               additionalProperties: false
             - title: issue.added
+              description: >-
+                An issue the previous cycle did not hold: a new issue, or (FOGO-91, the collector reads only the last
+                24 hours plus live work) a closed issue that came back after it left that window. Treat it as an
+                upsert by `issue.key`.
               type: object
               required: [issue]
               properties:

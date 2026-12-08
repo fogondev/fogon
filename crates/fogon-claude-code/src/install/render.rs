@@ -112,7 +112,7 @@ struct Sandbox {
 struct SandboxFilesystem {
     /// Writable beyond the working directory and the run's own `TMPDIR`: the shared download
     /// caches of the toolchains. Never `~/.cargo/bin` or anything under `~/.fogon`.
-    allow_write: [&'static str; 3],
+    allow_write: Vec<&'static str>,
     /// `multica` reads its run's token and server from the environment, not `~/.multica`.
     deny_read: [&'static str; 5],
 }
@@ -145,6 +145,11 @@ const ALLOWED_DOMAINS: [&str; 9] = [
 const SCCACHE_SOCKET: &str = "~/.fogon/run/sccache.sock";
 /// The agent user's Docker engine (colima, sharing only the workspaces).
 const DOCKER_SOCKET: &str = "~/.colima/default/docker.sock";
+/// The role that runs pull-request code and starts the emulators.
+pub(super) const QA_ROLE: &str = "qa";
+/// Where QA's emulators listen (FOGO-140, ADR 0016, D74): the only place QA's sandbox may bind or
+/// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
+const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
 
 /// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
 /// namespaces, which that container forbids on purpose, and the container itself is the boundary.
@@ -157,12 +162,17 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: boo
     if policy.commands.iter().any(|command| command == "docker") {
         allow_unix_sockets.push(DOCKER_SOCKET);
     }
+    let mut allow_write = vec!["~/.cargo/registry", "~/.cargo/git", "~/.npm"];
+    if policy.role == QA_ROLE {
+        allow_unix_sockets.push(QA_SOCKETS);
+        allow_write.push(QA_SOCKETS);
+    }
     Sandbox {
         enabled: os_sandbox,
         fail_if_unavailable: os_sandbox,
         allow_unsandboxed_commands: false,
         filesystem: SandboxFilesystem {
-            allow_write: ["~/.cargo/registry", "~/.cargo/git", "~/.npm"],
+            allow_write,
             // CISO B2 (FOGO-138) and N3 (FOGO-139): fogond's bearer token, and the directory
             // where it is staged, stay out of every role's reach.
             deny_read: [

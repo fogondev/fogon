@@ -24,7 +24,7 @@ Multica's runtime, so it reaches the human's screen only escaped, cut and, for r
     merge, `order_up` notices).
 - `fogon-yaml`: reads the D16 header block of a message into the core's raw header (the card fields as written),
   with a tight budget. Core validates it.
-- `fogon-multica`: the chat reads and the session create (`ChatPort`), with `multica.yaml` 1.5.0.
+- `fogon-multica`: the chat reads and the session create (`ChatPort`), with `multica.yaml` 1.6.0.
 - `fogon-sqlite`: the `chat_sessions` table (one migration).
 - `fogon-daemon`: the chat poller, the in-memory chat state per project, the three endpoints, the `chat.message`,
   `chat.cos_state` and `chat.quick_actions` events, and the `order_up` notice.
@@ -77,7 +77,7 @@ current_user() -> RemoteId                           // the N3 guard
 agent_runtime_owners() -> Vec<(RemoteId, Option<RemoteId>)>   // every workspace agent and its runtime's owner
 ```
 
-- Shapes: `multica.yaml` 1.5.1, checked against Multica's source at `e1fe10d66` by Andrew's assistant (FOGO-96,
+- Shapes: `multica.yaml` 1.6.1, checked against Multica's source at `e1fe10d66` by Andrew's assistant (FOGO-96,
   2026-12-08), except `current_user` and the runtime owner (below, "The N3 guard").
 - `messages_page`: the first page without a cursor; each older one with `before_created_at` and `before_id` from the
   previous page's `next_cursor`, sent back exactly as received. `limit` 1 to 100. Multica returns the messages of a
@@ -131,7 +131,7 @@ under its own Multica account (D32). fogond does not rely on that silently:
   The second is inherent: fogond cannot tell those posts apart. The guard is what keeps the setup that allows them
   from running unnoticed.
 - `current_user()` and the runtime `owner_id` are the two reads the human's source check did not cover. They are in
-  `multica.yaml` 1.5.1 with `x-fogon-verify` and asked on the issue; the Developer does not code them until answered.
+  `multica.yaml` 1.6.1 with `x-fogon-verify` and asked on the issue; the Developer does not code them until answered.
 
 ### Session (`POST /v1/chat/{project}/session`, `GET /v1/chat/{project}`)
 
@@ -470,11 +470,11 @@ AC51 to AC55 and AC53b of FOGO-85, made precise for this part (AC51's "card id r
   invalid_query` for a bad cursor, the `502` of `createChatSession`, and clearer text on `ChatSession`, `in_reply_to`
   and card ids. Revision 2 adds, still within 1.2.0 (nothing served yet): `limit` maximum 100, `409 not_allowed`
   for the N3 guard on the three CH1 routes, and `health.chat.refused`. The header comment records it.
-- `multica.yaml` 1.4.0 → 1.5.0 → **1.5.1**: the chat operations corrected against Multica's source (eight items,
-  see its 1.5.1 note), `ChatSubmission`, and the guard's two reads (`getCurrentUser`, `Runtime.owner_id`), the only
+- `multica.yaml` 1.4.0 → 1.6.0 → **1.6.1** (numbered 1.5.0 and 1.5.1 on this branch; renumbered after FOGO-143 took 1.5.0): the chat operations corrected against Multica's source (eight items,
+  see its 1.6.1 note), `ChatSubmission`, and the guard's two reads (`getCurrentUser`, `Runtime.owner_id`), the only
   items left with `x-fogon-verify`.
 - `multica-emulator.yaml` 1.3.0 → **1.4.0**: the seed's `chat_sessions` and `chat_scripts`, `current_user_id` and
-  runtime owners, and `POST /_emulator/chat/sessions/{id}/finish`; revision 2 aligns it with `multica.yaml` 1.5.1.
+  runtime owners, and `POST /_emulator/chat/sessions/{id}/finish`; revision 2 aligns it with `multica.yaml` 1.6.1.
 
 ## The emulator (D48; a dev tool, not counted in the size)
 
@@ -482,7 +482,7 @@ AC51 to AC55 and AC53b of FOGO-85, made precise for this part (AC51's "card id r
   quick_actions, failure_reason, created_at}]}]` and `chat_scripts: {<agent_id>: [step]}`, a step being
   `{content, quick_actions?, quick_actions_after?, failure_reason?}`; chips are `{label, prompt}` as Multica sends
   them. `current_user_id` (the token's user, creator of new sessions) and `owner_id` on runtimes, for the guard.
-- The chat operations behave as `multica.yaml` 1.5.1 says: create requires only `agent_id` and answers 400 for an
+- The chat operations behave as `multica.yaml` 1.6.1 says: create requires only `agent_id` and answers 400 for an
   archived agent; the list hides non-`active` sessions unless `status=all`; send needs a UUID `submission_id`
   (same payload again: the stored acceptance; another payload: 409) and answers a `ChatSubmission`; the page takes
   `before_created_at` + `before_id` (one alone: 400), `limit` 1 to 100, answers `{messages, limit, has_more,
@@ -528,7 +528,7 @@ gets its messages, and the guard is the condition for showing any of it.
 
 | Item | Where in this spec |
 | --- | --- |
-| Source 1: create needs only `agent_id`; errors 400/403/404 | "`ChatPort`" errors, "Session"; AC52; `multica.yaml` 1.5.1 |
+| Source 1: create needs only `agent_id`; errors 400/403/404 | "`ChatPort`" errors, "Session"; AC52; `multica.yaml` 1.6.1 |
 | Source 2: `status` instead of `archived_at` | "`ChatPort`", "Session"; emulator seed |
 | Source 3: list hides archived without `status=all` | "`ChatPort`", "Session"; AC52 |
 | Source 4: send answers an acceptance; UUID `submission_id`; 409 on conflict | "`ChatPort`" (CH2 note); `ChatSubmission` |

@@ -1,5 +1,5 @@
 //! Contract tests of `ChatPort` against a simulated Multica that follows
-//! `.fogon/contracts/multica.yaml` 1.5.1 (the chat routes). Never a real Multica.
+//! `.fogon/contracts/multica.yaml` 1.6.1 (the chat routes). Never a real Multica.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 

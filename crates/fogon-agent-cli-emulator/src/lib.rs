@@ -8,13 +8,14 @@
 mod args;
 mod confine;
 mod gh;
+mod gh_api;
 mod multica;
 mod state;
 
 use std::io::Write;
 use std::path::Path;
 
-pub use state::{Call, Comment, Issue, Pr, State, StatusChange};
+pub use state::{ApiEntry, Call, Comment, Issue, Pr, State, StatusChange};
 
 /// Why a call did not succeed.
 #[derive(Debug, thiserror::Error)]

@@ -1,4 +1,4 @@
-//! The chat operations of `multica.yaml` 1.5.1 and the scripted Chief of Staff (emulator 1.4.0).
+//! The chat operations of `multica.yaml` 1.6.1 and the scripted Chief of Staff (emulator 1.4.0).
 
 use std::collections::HashMap;
 

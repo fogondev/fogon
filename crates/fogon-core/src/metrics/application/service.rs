@@ -2,7 +2,7 @@ use super::collect::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
 use crate::factory::domain::{StateScope, Timestamp};
-use crate::metrics::domain::{Board, BoardInput, Gate, Snapshot, build_board};
+use crate::metrics::domain::{BOARD_WINDOW_MILLIS, Board, BoardInput, Gate, Snapshot, build_board};
 use crate::shared::domain::Name;
 
 /// What [`service_board`] reads besides the ports.
@@ -19,6 +19,11 @@ pub struct BoardContext<'a> {
     pub now: Timestamp,
     /// The local day, `[start, end)`.
     pub day: (Timestamp, Timestamp),
+}
+
+/// Where the board read starts: a day before `now` (live work is read whatever its age).
+fn window_start(now: Timestamp) -> Timestamp {
+    Timestamp(now.0.saturating_sub(BOARD_WINDOW_MILLIS))
 }
 
 /// The board as last collected: the rail, the burners, the pass and today's service. With
@@ -43,8 +48,9 @@ pub async fn service_board(
         ),
     };
     let agents = ctx.state.agents(ctx.scope).await?;
-    let issues = ctx.store.board(ctx.scope).await?;
-    let timelines = ctx.store.timelines(ctx.scope).await?;
+    let window = window_start(ctx.now);
+    let issues = ctx.store.board(ctx.scope, window).await?;
+    let timelines = ctx.store.board_timelines(ctx.scope, window).await?;
     Ok(build_board(&BoardInput {
         projects: &projects,
         agents: &agents,
@@ -65,8 +71,9 @@ pub async fn service_board(
 pub async fn service_snapshot(ctx: &BoardContext<'_>) -> Result<Snapshot, MetricsError> {
     let projects = ctx.state.projects(ctx.scope).await?;
     let agents = ctx.state.agents(ctx.scope).await?;
-    let issues = ctx.store.board(ctx.scope).await?;
-    let timelines = ctx.store.timelines(ctx.scope).await?;
+    let window = window_start(ctx.now);
+    let issues = ctx.store.board(ctx.scope, window).await?;
+    let timelines = ctx.store.board_timelines(ctx.scope, window).await?;
     let input = BoardInput {
         projects: &projects,
         agents: &agents,
