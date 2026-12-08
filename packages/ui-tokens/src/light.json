@@ -1,0 +1,41 @@
+{
+  "color": {
+    "surface": {
+      "background": "#FAF7F4",
+      "sidebar": "#F2EDE8",
+      "card": "#FFFFFF",
+      "raised": "#F6F1EC",
+      "border": "#E2D9D1",
+      "char": "#EDE6DF"
+    },
+    "ink": {
+      "foreground": "#1E1712",
+      "muted": "#54483F",
+      "faint": "#6B5E54",
+      "quiet": "#A39588"
+    },
+    "fire": {
+      "ember": "#D9480F",
+      "flame": "#C2570C",
+      "core": "#B07A00"
+    },
+    "role": {
+      "chief-of-staff": "#0B6E78",
+      "architect": "#3050BD",
+      "developer": "#A64B00",
+      "devops": "#44526F",
+      "ciso": "#0B6F4D"
+    },
+    "status": {
+      "success": "#0B6F4D",
+      "warning": "#7F5400",
+      "destructive": "#B42323",
+      "running": "#A64B00",
+      "waiting": "#7F5400",
+      "failed": "#B42323",
+      "completed": "#0B6F4D"
+    },
+    "primary": "#A64B00",
+    "primary-foreground": "#FFFFFF"
+  }
+}
