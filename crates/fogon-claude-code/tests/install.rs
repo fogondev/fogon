@@ -372,11 +372,17 @@ fn the_qa_policy_is_the_one_of_the_spec() {
     assert_eq!(policy["role"], "qa");
     assert_eq!(
         policy["write"],
-        serde_json::json!([".fogon/reviews/**", ".fogon/tmp/**"])
+        serde_json::json!([
+            "tests/**",
+            "**/*_tests.rs",
+            "qa/**",
+            ".fogon/reviews/**",
+            ".fogon/tmp/**"
+        ])
     );
     assert_eq!(
         policy["commands"],
-        serde_json::json!(["multica", "git", "gh", "fogon qa run"])
+        serde_json::json!(["multica", "git", "gh", "fogon qa run", "node", "npm"])
     );
     assert_eq!(policy["network"], false);
     assert_eq!(s.check(), Vec::<String>::new());
@@ -637,12 +643,15 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
         );
         let text = fs::read_to_string(setup.file(&format!("roles/{role}/policy.json"))).unwrap();
         assert!(text.find("\"commands\"") < text.find("\"multica\""));
-        // FOGO-74: only QA has the keys; the other roles' policies are as before.
+        // Only QA has the `gh` list; the other roles' policies are as before. QA automation (D77)
+        // commits and pushes its test branch, so it has no `git_scope: workdir` any more.
         if role == "qa" {
-            assert_eq!(policy["git_scope"], "workdir");
+            assert!(policy.get("git_scope").is_none());
             assert_eq!(
                 policy["gh"],
                 serde_json::json!([
+                    "pr create",
+                    "pr edit",
                     "pr view",
                     "pr diff",
                     "pr checks",
