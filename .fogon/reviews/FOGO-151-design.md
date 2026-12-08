@@ -1,5 +1,33 @@
 # FOGO-151 design review (CISO)
 
+## Pass 2: head `33f129e` (spec revision 3, ADR 0018 revision 3): **approved**
+
+| Finding | Where it is now | Verdict |
+| --- | --- | --- |
+| F1: gate ownership | Spec "Gate ownership": `biome.json`, `pnpm-workspace.yaml`, root `package.json`, desktop `deny.toml` and `scripts/desktop/` are DevOps' (DX1); checks (a)–(f) under `scripts/desktop/` (already in the Developer's `deny_write`), each with a failing fixture; DX-AC1–DX-AC6; A1 depends on DX1 and does not edit the files; the `roles/` question went to Andrew (card `q-desktop-protected-config`). FOGO-171's description lists all of it. | fixed |
+| N1: re-check after a drop | "When it is called", AC16b, AC22; FOGO-156, FOGO-157 | fixed |
+| N2: link destination | AC30 `evil.example` case; FOGO-159 | fixed |
+| N3: route parameters and encoding | Path builder AC16c (no `"/v1/` outside `fogond-client`), AC42b, AC46b, AC48 with `fogon-core`'s `Name` rule; FOGO-156, FOGO-161, FOGO-163, FOGO-164 | fixed |
+| N4: bounds | 1 MiB per SSE event (AC21), newest 2,000 log lines (AC42), 64 KiB recipe/config (AC46b) | fixed |
+| N5: `Debug` of the `ok` type | AC15; `log` plugin banned by AC3 and gate check (d) | fixed |
+| N6: pnpm hardening | `strictDepBuilds`, `packageManager` hash, cooldown, critical audit of the whole tree (DX-AC1, DX-AC4, DX-AC6) | fixed |
+| N7: CI jobs | DX-AC5 | fixed |
+| N8: `core:default` | Explicit capability list in "The Tauri side", AC3, gate check (c) | fixed |
+
+Residual risks R1–R3 are recorded in the spec and relayed to Andrew by the Chief of Staff.
+
+### Non-blocking notes for security_review
+
+- **N9 (DX1).** Until Andrew decides on `deny_write`, the root `package.json` scripts and each package's `test` script
+  stay editable by the Developer. DX1's required jobs call the gate tools directly (`pnpm exec biome ci`, the
+  `scripts/desktop/` checks) rather than through scripts an app part can redefine. At security_review of every app
+  part I check that the PR does not touch DX1's gate files.
+- **N10 (DX1).** Gate check (e) is a source scan; it catches the forms listed, not computed property access
+  (`el["inner" + "HTML"]`). That is acceptable with Biome's rule and review on top; I check the diff by hand for
+  any DOM sink at A7, A8 and A12.
+
+I will verify each F1/N item in code at the security_review of FOGO-171 and of the part that owns it.
+
 ## Pass 1: head `2105c4c` (spec revision 2, ADR 0018 accepted): **rejected** (1 blocking)
 
 Reviewed: `.fogon/specs/FOGO-151.md`, `.fogon/adr/0018-desktop-app-stack-and-layout.md`, the FOGO-85 security
