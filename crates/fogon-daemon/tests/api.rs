@@ -1631,8 +1631,15 @@ fn ac25b_sigterm_ends_open_streams_and_the_daemon_exits_in_time() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(started.elapsed() < Duration::from_secs(5), "setup={setup}");
         assert!(!home.connection_file().exists());
-        assert!(sse.next(Duration::from_secs(3)).is_none());
-        assert!(sse.eof, "the stream ended (setup={setup})");
+        // Blocks written before the daemon exited may still be buffered: drain them, bounded.
+        let drain_deadline = Instant::now() + Duration::from_secs(5);
+        let mut drained = 0;
+        while !sse.eof && drained < 64 && Instant::now() < drain_deadline {
+            if sse.next(Duration::from_secs(1)).is_some() {
+                drained += 1;
+            }
+        }
+        assert!(sse.eof, "the stream did not end (setup={setup})");
     }
 }
 
