@@ -122,7 +122,10 @@ async fn a_404_is_not_found_and_any_other_failure_is_an_error_without_gh_text() 
     );
     let none = forge.required_checks("o/r", "develop").await.unwrap();
     assert_eq!(none.len(), 0);
-    let down = gh(dir.path(), "echo 'secret-token-text HTTP 502' >&2; exit 1");
+    let down = gh(
+        dir.path(),
+        "echo 'distinctive-secret-text HTTP 502' >&2; exit 1",
+    );
     let error = down.pull("o/r", 7).await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains("secret"));
     let garbage = gh(dir.path(), "echo 'not json'");

@@ -12,7 +12,7 @@ use fogon_core::workflow::domain::ci_gate::RejectsMetadata;
 use fogon_multica::{MulticaOrchestrator, Timeouts};
 use support::{Reply, Server};
 
-const TOKEN: &str = "mat_gate_t0k3n";
+const TOKEN: &str = "distinctive-gate-run-value";
 const WS_ID: &str = "11111111-1111-4111-8111-111111111111";
 const ISSUE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const AGENT: &str = "22222222-2222-4222-8222-222222222222";

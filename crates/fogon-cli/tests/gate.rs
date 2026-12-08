@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use fogon_multica_emulator::{Emulator, Seed};
 use serde_json::{Value, json};
 
-const TOKEN: &str = "mul_placeholder_token";
+const TOKEN: &str = "distinctive-cli-run-value";
 const WORKSPACE: &str = "00000000-0000-4000-8000-000000000001";
 const ISSUE: &str = "00000000-0000-4000-8000-000000000102";
 const PROJECT: &str = "00000000-0000-4000-8000-00000000001e";
