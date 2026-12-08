@@ -73,8 +73,9 @@ impl Seed {
     }
 }
 
-const TOP_LEVEL: [&str; 16] = [
+const TOP_LEVEL: [&str; 17] = [
     "comments",
+    "task_messages",
     "issues",
     "task_runs",
     "timelines",
@@ -208,6 +209,8 @@ impl Check {
         let (issues, issue_ids) = self.issues(root, &statuses.0, &project_ids);
         doc.insert("issues".to_owned(), issues);
         doc.insert("task_runs".to_owned(), self.task_runs(root, &issue_ids));
+        let messages = self.task_messages(root, &doc["task_runs"]);
+        doc.insert("task_messages".to_owned(), messages);
         doc.insert("timelines".to_owned(), self.timelines(root, &issue_ids));
         doc.insert("wakeups".to_owned(), self.wakeups(root, &issue_ids));
         doc.insert("comments".to_owned(), self.comments(root, &issue_ids));
@@ -549,6 +552,60 @@ impl Check {
                 if !line.get(key).is_some_and(Value::is_u64) {
                     self.bad(&format!("{at}.{key}"), "must be a non-negative integer");
                 }
+            }
+        }
+    }
+
+    /// `task_messages`: the messages of a seeded run (`TaskMessage`, every field kept) by run ID.
+    fn task_messages(&mut self, root: &Object, task_runs: &Value) -> Value {
+        let runs: HashSet<&str> = task_runs
+            .as_object()
+            .into_iter()
+            .flat_map(|by_issue| by_issue.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|run| run["id"].as_str())
+            .collect();
+        let mut out = Object::new();
+        match root.get("task_messages") {
+            None => {}
+            Some(Value::Object(map)) => {
+                for (run, value) in map {
+                    let path = format!("task_messages.{}", crate::ids::escape(run.as_bytes()));
+                    if !runs.contains(run.as_str()) {
+                        self.bad(&path, "not a seeded run");
+                    }
+                    self.messages(&path, value);
+                    out.insert(run.clone(), value.clone());
+                }
+            }
+            Some(_) => self.bad("task_messages", "not an object"),
+        }
+        Value::Object(out)
+    }
+
+    fn messages(&mut self, path: &str, value: &Value) {
+        let Some(list) = value.as_array() else {
+            return self.bad(path, "not an array");
+        };
+        let mut seen = HashSet::new();
+        for (at, message) in list.iter().enumerate() {
+            let at = format!("{path}[{at}]");
+            let Some(message) = message.as_object() else {
+                self.bad(&at, "not an object");
+                continue;
+            };
+            match message.get("seq").and_then(Value::as_u64) {
+                Some(seq) if !seen.insert(seq) => self.bad(&format!("{at}.seq"), "duplicate seq"),
+                Some(_) => {}
+                None => self.bad(&format!("{at}.seq"), "must be a non-negative integer"),
+            }
+            if message
+                .get("type")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                self.bad(&format!("{at}.type"), "must be a non-empty string");
             }
         }
     }

@@ -99,6 +99,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/issues/{}/wakeups", "createIssueWakeup"),
     ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
     ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
+    ("GET", "/api/tasks/{}/messages", "listTaskMessages"),
     ("GET", "/api/runtimes", "listRuntimes"),
     ("GET", "/api/agents", "listAgents"),
     ("POST", "/api/agents", "createAgent"),
@@ -462,8 +463,8 @@ impl State {
     /// Answers one request; returns the status, the JSON body and the value of the
     /// `X-Timeline-Truncated` header when the answer has one.
     pub(crate) fn handle(&mut self, request: &Request) -> (u16, Value, Option<String>) {
-        // Only `listIssues`, `listAgentTasks` and `listIssueComments` take a query string; on any
-        // other route it is outside the contract.
+        // Only `listIssues`, `listAgentTasks`, `listIssueComments` and `listTaskMessages` take a
+        // query string; on any other route it is outside the contract.
         let (bare, query) = match request.path.split_once('?') {
             Some((path, query)) => (path, Some(query)),
             None => (request.path.as_str(), None),
@@ -472,7 +473,7 @@ impl State {
             query.is_none()
                 || matches!(
                     *operation,
-                    "listIssues" | "listAgentTasks" | "listIssueComments"
+                    "listIssues" | "listAgentTasks" | "listIssueComments" | "listTaskMessages"
                 )
         });
         let inspection = matches!(found, Some(("getEmulatorState" | "getEmulatorLog", _)));
@@ -559,6 +560,9 @@ impl State {
                 ok!(self.issue_data("task_runs", id, json!([]))?)
             }
             "getIssueTimeline" => self.timeline(ids.first().copied().unwrap_or_default()),
+            "listTaskMessages" => {
+                self.task_messages(ids.first().copied().unwrap_or_default(), query)
+            }
             "listRuntimes" => ok!(self.doc["runtimes"].clone()),
             "listAgents" => ok!(self.live("agents")),
             "listWorkflows" => ok!(json!({"workflows": self.workflows()})),
@@ -620,6 +624,45 @@ impl State {
             return Err(refuse(404, "issue not found"));
         }
         Ok(self.doc[key].get(id).cloned().unwrap_or(empty))
+    }
+
+    /// `listTaskMessages`: the seeded messages of a run with `seq` greater than `since`, sorted, as
+    /// a bare array (Multica has no paging). A run in no issue's `task_runs` is `404`; a `since`
+    /// that is not a non-negative integer is `400`.
+    fn task_messages(&self, run: &str, query: Option<&str>) -> Outcome {
+        let since = match query {
+            None => None,
+            Some(query) => match query
+                .strip_prefix("since=")
+                .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                Some(n) => Some(n),
+                None => {
+                    return Err(unexpected(400, "invalid since parameter".to_owned()));
+                }
+            },
+        };
+        let known = self.doc["task_runs"]
+            .as_object()
+            .into_iter()
+            .flat_map(|by_issue| by_issue.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|seeded| seeded["id"] == run);
+        if !known {
+            return Err(refuse(404, "task not found"));
+        }
+        let mut messages: Vec<Value> = self.doc["task_messages"]
+            .get(run)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|message| since.is_none_or(|since| message["seq"].as_u64() > Some(since)))
+            .cloned()
+            .collect();
+        messages.sort_by_key(|message| message["seq"].as_u64());
+        ok!(Value::Array(messages))
     }
 
     /// `listAgentTasks`: the agent's runs across every issue, newest first, at most `limit=20`.
@@ -1257,7 +1300,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 29);
+        assert_eq!(operations.len(), 30);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),
