@@ -1,5 +1,34 @@
 # FOGO-95 design review (CISO)
 
+## Pass 2 (spec revision 2, `25ed3b2`): approved
+
+| Finding | Resolution in the spec | Status |
+| --- | --- | --- |
+| F1: credential leak in `strip_remote_url` | Scheme form only by a leading `^[A-Za-z][A-Za-z0-9+.-]*://`; userinfo removed up to the last `@` of the whole URL before the query and fragment are cut; scp-like user kept only when exactly `git`. AC40d has the three leaking URLs plus `https://u:to/k@host/o/r`, and a generated check of ≥ 1,000 combinations with `@`, `/`, `?`, `#`, `://` inside the userinfo and `@`, `://` in the query/fragment, asserting neither half of the credential appears | fixed |
+| N1: `redact_userinfo` | Rebuilt on one shared private helper; AC40d cases | fixed |
+| N2: `.git/config` read | `symlink_metadata`, `open`, `fstat` with same device and inode, regular, ≤ 64 KiB; read bounded with `take(64 KiB + 1)`; unit cases in AC40b | fixed, with an accepted residual (below) |
+| N3: blocking thread, `$HOME` | `spawn_blocking`, 5 s deadline (`500 internal`), fail-closed `400 invalid_path` without a canonical `$HOME`; AC40a unit case | fixed |
+| N4: `gh` kill | Own process group, `Instant` deadline with `try_wait`, `/bin/kill -KILL -<pgid>`, `Child::kill` fallback, then wait; AC39a grandchild case (`kill -0` fails, no zombie) | fixed |
+| N5: doctor text | `name`, `detail`, notes escaped and cut (200 / 500); contract marks them `x-fogon-untrusted` with `maxLength`; AC39e | fixed |
+| N6: format characters | `is_cf` refused in `home_repo`; U+202E and U+200B cases in AC40d | fixed |
+
+**N2 residual, accepted.** The Architect declined `O_NOFOLLOW | O_NONBLOCK` because it needs `libc` as a new direct
+production dependency (D39). I agree it is not worth a D39 question. The remaining window is a FIFO swapped in
+between `symlink_metadata` and `open`, inside the human's home, which the agents' user (D32) cannot write. Its
+effect is one blocked blocking thread, while the request still answers at the 5 s deadline. No credential or file
+content is exposed. Note that a thread blocked on a FIFO `open` does not "end on its own" as the spec says: it
+stays blocked until a writer opens the FIFO. That is acceptable at this exposure.
+
+**Non-blocking, new.** The scp-like form keeps its `?`/`#` part (`host:o/r?u=https://x`). That is safe for the
+credential, since the user is removed, and cutting it would break local paths holding `#`. No change asked.
+
+**What I will check at `security_review`** (lessons e6, e3): the exact lines of the group kill and the wait after
+it, the `take` bound and the inode compare in the `.git/config` reader, the `spawn_blocking` deadline, the escape
+and cuts of `name`/`detail`/notes, that `redact_userinfo` and `strip_remote_url` really share the helper, and that
+the generated check covers the listed characters.
+
+## Pass 1 (`291cda9`)
+
 Gate: `design_review`. Result: **rejected** (1 blocking, 6 non-blocking). Reviewed `.fogon/specs/FOGO-95.md`,
 `.fogon/contracts/fogond.yaml` (C8 operations and schemas) and the FOGO-85 changes at `291cda9`, against `develop`
 (`repo_url.rs`, `lookup.rs`, `doctor.rs`, `ports.rs`) and FOGO-85's design review (N1 is carried here).
