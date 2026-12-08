@@ -2215,14 +2215,11 @@ fn ac52b_a_refused_chat_makes_no_chat_call_and_the_guard_fails_closed() {
         &format!("/api/chat/sessions/{}/messages", uid(CHAT_SESSION)),
         &json!({"content": "hello", "submission_id": uid(0xd1), "steer": false}),
     );
+    // Only what comes after the test's own request counts: the daemon makes no chat call.
+    let own = requests(&emulator).len();
     std::thread::sleep(Duration::from_secs(7));
-    assert!(
-        requests(&emulator)
-            .iter()
-            .all(|r| !path_has(r, "/api/chat")),
-        "{:?}",
-        requests(&emulator)
-    );
+    let later = requests(&emulator).split_off(own);
+    assert!(later.iter().all(|r| !path_has(r, "/api/chat")), "{later:?}");
     let events = sse.settle(QUIET);
     assert!(
         events
@@ -2291,10 +2288,14 @@ fn ac53_a_long_thread_pages_each_message_once_and_cursors_belong_to_their_projec
     let daemon = home.start(&["--poll-interval", "5"]);
     wait_for("the chat to be allowed", || daemon.refused().is_null());
     // Three issues reach The Pass: three notices.
+    // (Their `updated_at` moves too: the collector re-reads only the issues that changed.)
+    let later = at(now_millis() + MINUTE);
     emulator.with_state(|state| {
         for issue in state["issues"].as_array_mut().unwrap() {
             if ["FOGO-1", "FOGO-2", "FOGO-3"].contains(&issue["identifier"].as_str().unwrap()) {
                 issue["status"] = json!("ready_for_human");
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
             }
         }
     });
@@ -2447,10 +2448,13 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
     assert!(chat_kinds(&seen, "chat.message").is_empty(), "{seen:?}");
 
     // An issue reaches The Pass: one `order_up` notice, once.
+    let later = at(now_millis() + MINUTE);
     emulator.with_state(|state| {
         for issue in state["issues"].as_array_mut().unwrap() {
             if issue["identifier"] == "FOGO-3" {
                 issue["status"] = json!("ready_for_human");
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
             }
         }
     });
