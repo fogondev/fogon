@@ -292,3 +292,49 @@ imported next to passes 11 to 13.
   It shows, with no token and no API call, that Claude Code gets past the sandbox check.
 - Then the same `confirm.sh`. A new image tag is expected only if the Dockerfile, `Cargo.lock` or `crates/` changed;
   they did, so run `fogon eval setup` first.
+
+---
+
+# Fifth pass (head `cf4ac6a`, code in `b6476f4`, merged as `3a9cc7d`)
+
+**Result: approved.** Zero blocking findings, no new notes. N-E from the fourth pass is still open and does not block.
+Rejection count for this gate stays at 1.
+
+The human's third confirmation run ran the model end to end, and the CISO under test judged correctly. The case failed
+on two harness gaps: the clone's `origin` named a host path the container cannot see, and the stand-in did not support
+`issue metadata get` or `list`. `b6476f4` fixes both. `cf4ac6a` adds only a review document.
+
+## Scanners and checks (head `cf4ac6a`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 147145129109 | pass |
+| semgrep (`p/default`) | 147145128846 | pass |
+| trivy | 147145129111 | pass |
+
+Security workflow run 47967573985: no high or critical result. In run 47967573982, lint, architecture and deny pass.
+`test` and `coverage` were still pending when I wrote this. All 8 checks passed on code head `3a9cc7d` (runs 47966999228
+and 47966999227, per DevOps and QA). `cf4ac6a` changes only review documents.
+
+## Review of `b6476f4`
+
+| Item | Where | Verdict |
+| --- | --- | --- |
+| Remote rewrite | `fogon-evals/src/workspace.rs` `clone_into_run` | OK. The new URL is `<mount>/origin.git`, and the mount is the constant `EVAL_MOUNT` (`container.rs:162`, the only caller of `mounted_at`), so nothing the agent controls feeds it. It runs on the host before any turn, on a clone made with `--template=` (no hooks), through the existing `git` helper (`env_clear`, run env only, stdin null, stderr shown through `printable` and cut to 200 chars). The remote stays a local path inside the run root, so the agent still cannot push anywhere outside the fixture. Host-side runs (no mount) are unchanged. |
+| Test | `tests/container.rs` | Asserts `url = /eval/origin.git` and that no host path appears in the clone's `.git/config`. This also pins that host paths do not leak into the container. |
+| Stand-in `metadata get` / `list` | `fogon-agent-cli-emulator/src/multica.rs` | OK. Both are read-only on the in-memory state of the run: no file read, no new path handling. They use the existing `parse` and `issue_index` helpers, so an unknown flag, a missing `--key` or an unknown issue fails like the other calls. Values are the agent's own earlier `set`, printed back to the agent, and do not reach the host terminal. |
+| Fidelity | same | The output format is the Developer's choice. If real `multica` prints something else, a case can pass against the stand-in and behave differently in production. This is a correctness concern for the eval, not a security one, and the human can check it in the fourth run. |
+| Dependencies | `Cargo.lock`, `Cargo.toml` | Unchanged. |
+
+## QA's files
+
+One report, `FOGO-84-qa.md` (3294 bytes), and one evidence file, `pass-15-eval-run.evidence.md` (12428 bytes). Both are
+UTF-8 text, and their names match the required patterns. The report replaces the fourth-pass report. The evidence is
+imported next to passes 11 to 14, and each import is byte-identical to the download.
+
+## For the human (`ready_for_human`)
+
+- Run `fogon eval setup` (`crates/` changed, so the image tag changes), then the fourth `confirm.sh`. Check that
+  `effects.branches` contains `fogon/EVAL-4` and that `unsupported_calls` is 0.
+- Compare the stand-in's `metadata get` output (the bare value, or nothing for a missing key) with what real `multica`
+  prints.
