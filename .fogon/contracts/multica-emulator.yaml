@@ -321,8 +321,10 @@ components:
           description: |
             Since 1.5.0. Run ID → its messages (`TaskMessage` of multica.yaml, every field kept, `content` and
             `output` included so a seed can carry fixture secrets the client must never forward). Served by
-            `listTaskMessages`: the messages with `seq` greater than `since`, sorted by `seq`. A run ID that is in no
-            issue's `task_runs` answers 404; a seeded run without an entry answers `[]`. Keys must be seeded runs;
+            `listTaskMessages` as a bare array: the messages with `seq` greater than `since` (every message when
+            `since` is absent), sorted by `seq`, no paging. A `since` that is not a non-negative integer answers 400
+            `{"error": "invalid since parameter"}`; a run ID that is in no issue's `task_runs` answers 404
+            `{"error": "task not found"}`; a seeded run without an entry answers `[]`. Keys must be seeded runs;
             `seq` unique within a run.
           propertyNames:
             $ref: '#/components/schemas/Uuid'

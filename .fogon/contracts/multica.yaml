@@ -54,10 +54,11 @@ info:
 
     1.6.0 (FOGO-92, part C5 of FOGO-85; after CH1's 1.5.x): `listTaskMessages` (the line) and the optional
     `TaskRun.work_dir`. `work_dir` was observed on 2026-12-08 with `multica issue runs --output json` (0.11.1): a
-    top-level string on a `running` run whose `result` is still null. `listTaskMessages` is assumed from the
-    `multica issue run-messages` command and carries `x-fogon-verify`: the Developer confirms path, parameter,
-    wrapper, paging and field names against Multica's source at `e1fe10d66` before coding (FOGO-92 AC29a) and
-    corrects this file in the same PR. Additive: a 1.5.x response is a valid 1.6.0 response.
+    top-level string on a `running` run whose `result` is still null. `listTaskMessages` was read by the human in
+    Multica's source at `e1fe10d6694848e35dd1aa00e08cd11d93e545ac`, 2026-12-08 (`server/cmd/server/router.go`
+    2263-2264, `ListTaskMessagesByUser` and `loadTaskForUser` in `internal/handler/daemon.go`,
+    `pkg/protocol/messages.go` 249-266, `pkg/db/queries/task_message.sql` 88-96, `pkg/agent/claude.go` 631-642).
+    Additive: a 1.5.x response is a valid 1.6.0 response.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -807,35 +808,44 @@ paths:
     get:
       operationId: listTaskMessages
       summary: The messages of one run (task) after a sequence number, for the line (FOGO-92, read only).
-      x-fogon-verify: true
       description: |
-        What `multica issue run-messages <task-id> --since <n>` reads. Path, the `since` parameter, the response
-        wrapper and paging are assumptions to confirm (FOGO-92 AC29a). The adapter sends the run ID (a UUID) and
-        `since` (the last sequence number it read; 0 for the whole run). Response capped at 32 MiB, enforced while
-        the body streams (the read stops at the cap; FOGO-92 N5): `content`,
-        `output` and every field not listed in `TaskMessage` are skipped by the parser, never kept, logged or
-        returned. A 404 means the run is unknown.
+        The user-facing route (`ListTaskMessagesByUser`); the daemon-auth `/tasks/{taskId}/messages` is never used.
+        What `multica issue run-messages <task-id> --since <n>` reads. There is no paging: no `limit`, no cursor;
+        the server returns every message with `seq > since`, `ORDER BY seq ASC`. The adapter always sends `since`
+        (the last sequence number it read; `0` for the whole run). Response capped at 32 MiB, enforced while the body
+        streams (the read stops at the cap; FOGO-92 N5). Only the fields listed in `TaskMessage` are read; `content`,
+        `output`, `call_id`, `output_truncated`, `task_id`, `issue_id` and every other field are skipped by the
+        parser, never kept, logged or returned. The adapter sorts by `seq` and drops duplicates and any `seq` not
+        greater than `since`.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
         - $ref: '#/components/parameters/Id'
         - name: since
           in: query
-          required: true
-          description: Only messages with `seq` greater than this.
+          required: false
+          description: Only messages with `seq` greater than this. Optional on the server (absent = every message); the adapter always sends it. A non-integer is 400 `invalid since parameter`.
           schema:
             type: integer
             minimum: 0
       responses:
         '200':
-          description: The messages, in sequence order (order also restored by the adapter).
+          description: A bare array of the messages, `seq` ascending.
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/TaskMessage'
-        '404':
+        '400':
           $ref: '#/components/responses/Error'
+        '404':
+          description: |
+            `task not found`: the task is not in the caller's workspace (never 403), or it is a chat task and the
+            caller did not create its session. The adapter reports not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/issues/{id}/timeline:
     get:
       operationId: getIssueTimeline
@@ -1321,10 +1331,12 @@ components:
       additionalProperties: true
     TaskMessage:
       type: object
-      x-fogon-verify: true
       description: |
-        Since 1.6.0. One message of a run (FOGO-92). Only the fields below are read; `content`, `output` and every
-        other field are never read. Field names are assumptions to confirm (FOGO-92 AC29a).
+        Since 1.6.0. One `TaskMessagePayload` of a run (FOGO-92). Multica also sends `task_id`, `issue_id` (omitted
+        when empty), `call_id` (opaque tool-call id, shared by a `tool_use` and its `tool_result` on the Claude path),
+        `content`, `output` (`tool_result` only) and `output_truncated` (tri-state); none of them is read in 1.6.0.
+        There is no tool-error mark: a `tool_result` does not say whether the tool failed, and `type: error` is a
+        run-level error written by Multica's daemon.
       required: [seq, type]
       properties:
         seq:
@@ -1332,13 +1344,14 @@ components:
           minimum: 0
         type:
           type: string
-          description: '`tool_use` gives a line; `tool_result` and `error` can mark the call failed; anything else is ignored.'
+          description: '`text`, `tool_use`, `tool_result` or `error`. Only `tool_use` gives a line; anything else is ignored.'
         tool:
           type: [string, 'null']
           description: The tool name of a `tool_use` (`Read`, `Bash`, `mcp__<server>__<tool>`, ...).
         created_at:
           type: [string, 'null']
           format: date-time
+          description: RFC 3339 with nanoseconds; omitted when empty.
         input:
           type: [object, 'null']
           description: |
@@ -1354,9 +1367,6 @@ components:
             command:
               type: string
           additionalProperties: true
-        is_error:
-          type: [boolean, 'null']
-          description: Of a `tool_result`; true marks the paired call failed. The real name of this mark is to confirm.
       additionalProperties: true
     RunUsage:
       type: object
