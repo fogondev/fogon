@@ -1,5 +1,38 @@
 # FOGO-85 security review (CISO)
 
+## Pass 3: head `87e991d` (PR #66): **approved**
+
+### Scanner results (CI `security` workflow, run 47974940681, head `87e991d`, completed: success)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 147169915733 | pass |
+| semgrep (`p/default`) | 147169916109 | pass |
+| trivy | 147169915963 | pass |
+
+No high or critical results, and no false positives to explain. When I looked, `test` and `coverage` (run
+47974940634) were still pending; they are not this gate's.
+
+### QA
+
+QA approved the re-run on `87e991d` with no new attachment, saying the earlier report still applies. The PR is still
+documents only, so that report (`.fogon/reviews/FOGO-85-qa.md`, written for `99661ec`) stands and nothing was
+imported this pass.
+
+### Manual review
+
+- Since `39ed8f1` (design review pass 4), the only change is `.fogon/reviews/FOGO-85-integration.md`, DevOps's report
+  for that head. It has no secrets, hosts or URLs with credentials.
+- F1 of security review pass 2 is fixed at the head. The spec still holds AC59c (N7, N8), AC53b (N9), AC58e (N10) and
+  AC63b with `python3.12`. In pass 4 (2026-12-08) I checked that FOGO-98, FOGO-96, FOGO-112 and FOGO-99 name them.
+  At each part's own gates, I will check that its code does what these ACs say.
+- No production code, dependency, workflow or gate configuration changes.
+
+### Findings
+
+None blocking. **N11** (a cap on the Chief of Staff's chat wakeups) remains open for Andrew's change to
+`roles/chief-of-staff/ROLE.md` (D46). It is not the brigade's change.
+
 ## Pass 2: head `99661ec` (PR #66, `fogon/FOGO-85-native-chat`): **rejected**
 
 PR [#66](https://github.com/fogondev/fogon/pull/66): the native-chat design (D60, D61). It holds only documents
