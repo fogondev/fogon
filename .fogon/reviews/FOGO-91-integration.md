@@ -21,3 +21,13 @@ The repository has no `docker compose` file; integration is CI plus the tests th
 ## Verdict
 Rejected. Fix the typo, then read the `test` and `coverage` logs in CI and fix what fails. Nothing is approved
 while CI is red.
+
+## Re-run on `4e0a2bb`
+- CI on PR #108: lint, test (daemon API tests AC27, AC27d, AC28, AC28d and the C4 contract test included), coverage,
+  architecture, deny, semgrep, trivy all pass.
+- gitleaks fails on the fake PEM fixture of FOGO-96 commit `c65a9f1` (`untrusted.rs:164`), not on this branch's
+  changes; PR #110 fixes it. The human's note on the issue says not to count it against FOGO-91. A rebase on
+  `develop` after #110 merges clears it; it must be green before the pull request merges.
+- No docker compose in the repository; CI is the environment.
+
+Verdict: approved.
