@@ -1,5 +1,10 @@
 # FOGO-151: Desktop app v1 — Tauri 2 + React on `fogond`
 
+Revision 3 (2026-12-08): fixes the CISO's design review pass 1 (`.fogon/reviews/FOGO-151-design.md`): F1, the app's
+gate files belong to DevOps and their security assertions live under `scripts/desktop/` as DX1 (FOGO-171) required
+checks ("Gate ownership", DX-AC1–DX-AC6); N1 to N8 are placed in their parts with ACs (AC16b, AC16c, AC21, AC22,
+AC30, AC42, AC42b, AC46b, AC48, AC15, DX-AC4–DX-AC6, AC3 and "The Tauri side") and their lines added to the estimates;
+residual risks R1–R3 recorded.
 Revision 2 (2026-12-08): ADR 0018 accepted by Andrew (option A in all six decisions, the dependency list and license
 exceptions; onboarding read-only in v1; D79). Adds his four practices from Rakazo (ADR 0018 Decision 7): the UI design
 guide, the declutter pass on dark and light E2E screenshots as a done criterion of every screen part (so a light theme
@@ -64,7 +69,9 @@ packages/chat-ui/             # Message, cards, quick-action chips, composer (pr
 packages/fogond-client/       # HTTP client, SSE reader, query keys, event -> cache rules
 packages/design-rules/        # design rules as Vitest tests over the source tree (ADR 0018 Decision 7)
 design/ui-design.md           # the Fogón UI design guide (adapted from Rakazo's ui-design skill)
-biome.json                    # lint and format for every package
+biome.json                    # lint and format for every package (DevOps-owned, DX1)
+pnpm-workspace.yaml           # workspace globs and pnpm hardening (DevOps-owned, DX1)
+scripts/desktop/              # the app's gate checks and allow-lists (DevOps-owned, DX1; "Gate ownership")
 ```
 
 - Every package is `private`, ESM, TypeScript `strict`, `noUncheckedIndexedAccess`. Packages depend only downwards:
@@ -73,7 +80,8 @@ biome.json                    # lint and format for every package
 - **Biome** (`biome.json` at the root) is the only linter and formatter: the recommended rules plus the `a11y` group
   as errors, `security/noDangerouslySetInnerHtml` as an error everywhere except `packages/brand` (an override), React
   hooks rules (`useExhaustiveDependencies`, `useHookAtTopLevel`), `noConsole` as an error outside tests (no logging
-  that could carry a token). `pnpm lint` runs `biome ci`.
+  that could carry a token). `pnpm lint` runs `biome ci`. DX1 writes `biome.json` with these rules; app parts do not
+  edit it ("Gate ownership").
 - Types for `fogond` are generated from `.fogon/contracts/fogond.yaml` with `openapi-typescript` (dev tool) into
   `packages/fogond-client/src/generated/` and checked in; CI regenerates and fails on a diff, so the app cannot drift
   from the contract.
@@ -82,7 +90,7 @@ biome.json                    # lint and format for every package
 
 ### UI design guide, declutter pass and design rules (ADR 0018 Decision 7)
 
-**The guide, `design/ui-design.md`** (written in A1, extended by later parts). Adapted from Rakazo's
+**The guide, `design/ui-design.md`** (written in A1b, extended by later parts). Adapted from Rakazo's
 `.agents/skills/ui-design/` at `3f3965cfd08b120cba01911f2dee900a76be8e3c`. Its header carries Rakazo's copyright and
 Apache-2.0 notice and a "Changes from the original" list; the root `NOTICE` names the file and its source. Contents:
 
@@ -130,12 +138,16 @@ a fixture that must fail and the message that names the fix). First set:
 ### The Tauri side (desktop concerns only, D47)
 
 - One window (min 960×640), one tray icon, notifications, the opener for `https:` links, and exactly **one custom
-  command**: `fogond_connection`. No `fs`, `shell`, `http`, `process` or `updater` plugin.
+  command**: `fogond_connection`. No `fs`, `shell`, `http`, `process`, `updater` or `log` plugin.
 - `tauri.conf.json`: `app.withGlobalTauri: false`; `app.security.csp` as in "Security"; `devtools` off in release
   builds; `dangerousDisableAssetCspModification` absent.
-- **Capabilities** (`src-tauri/capabilities/main.json`, window `main` only): `core:default` (window, event and app
-  basics), `notification:default`, `opener:allow-open-url` with scope `https://*` only,
-  and the app's `allow-fogond-connection`. No other permission.
+- **Capabilities** (`src-tauri/capabilities/main.json`, window `main` only; N8: no `core:default`, which would grant
+  every tray, menu, image and resources command), exactly: `core:event:allow-listen`, `core:event:allow-unlisten`,
+  `core:window:allow-set-focus`, `core:window:allow-show`, `core:window:allow-is-focused`, `core:app:allow-version`,
+  `notification:allow-is-permission-granted`, `notification:allow-request-permission`, `notification:allow-notify`,
+  `opener:allow-open-url` with scope `https://*` only, and the app's `allow-fogond-connection`. The tray and its menu
+  are built in Rust and need no webview permission. Any change to this list goes through DevOps' expected list in
+  `scripts/desktop/` ("Gate ownership").
 - **Navigation guard:** `on_navigation` allows only the app's own origin (`tauri://localhost`,
   `http(s)://tauri.localhost`, and `http://localhost:1420` in debug builds); any other navigation is cancelled. New
   windows (`window.open`, `target=_blank`) are refused; links go through the opener.
@@ -152,8 +164,13 @@ a fixture that must fail and the message that names the fix). First set:
    canonicalizes to the file's `exe`, the file name of `exe` is `fogond` (`fogond.exe` on Windows), and the process
    started at or before `started_at` (1 second of tolerance). Any mismatch → `not_running` with reason
    `stale_connection_file`. The app sends nothing to that URL.
-3. Answers `{status: "ok", url, token, pid, started_at}`. The command is called at start, on every reconnect, and
-   before the first request after the window regains focus following a stream drop.
+3. Answers `{status: "ok", url, token, pid, started_at}`. The Rust type that carries it implements `Debug` with the
+   token shown as `[redacted]` (N5), like every error type; no Tauri log plugin exists.
+
+**When it is called (N1):** at start; on every stream reconnect; and **after any stream drop or any request that fails
+at the network level** (no HTTP response). From that moment the client holds every request, reads and POSTs alike,
+until `fogond_connection` answers `ok` again; a held request is then sent to the (possibly new) URL with the new token,
+or fails with `not_running` if the check fails. Nothing is sent to the old URL in between.
 
 Webview side (`fogond-client`):
 
@@ -162,6 +179,10 @@ Webview side (`fogond-client`):
   component props, or any log. Error objects carry the error `code` and HTTP status only.
 - Every request: `Authorization: Bearer <token>`; `POST` with `Content-Type: application/json` and an
   `Idempotency-Key` (a UUID v4 from `crypto.randomUUID()`, kept per user action so a retry reuses it).
+- Paths are built only by the client's path builder, which `encodeURIComponent`s every segment (N3); screens never
+  concatenate URLs. Route parameters are validated before any request: issue keys against
+  `^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$`, agent and project names against `fogon-core`'s `Name` rule
+  (`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`: starts with a letter, no trailing `-`, at most 63 characters); anything else renders not-found.
 - On connect: `GET /v1/health`. The app supports contract **1.x with x ≥ 2**: another major → the welcome screen shows
   "This fogond speaks API <v>; this app needs 1.x" and nothing else is called. A minor below 2 is treated the same
   (CH1's fields are required).
@@ -181,6 +202,8 @@ Webview side (`fogond-client`):
   bearer header and `Last-Event-ID` when it has one; parses the SSE framing (`id:`, `event:`, `data:`, comments,
   multi-line `data`) from the byte stream with a UTF-8 decoder; ignores unknown event types (the contract's
   versioning rule). Never `EventSource` (cannot send headers), never the token in `?last_event_id=` or any URL.
+  One event (its accumulated `data` lines) is capped at 1 MiB (N4): above it the reader drops the stream and
+  reconnects through the N1 path.
 - **Resume:** keeps the last event id; on a drop reconnects with backoff 0.5 s doubling to 10 s (reset after a
   successful `hello` or event); `hello` without a resume point or `resync` → `invalidateQueries()` for everything;
   `503 too_many_streams` → backoff at 10 s. Exactly one stream per window.
@@ -260,14 +283,16 @@ Webview side (`fogond-client`):
   `ready_for_human`, PR count, waiting time; click → the pass), and today's counts (served, sent back, burned).
   Project filter.
 - **The line.** One card per station (state, issue, branch, last 3 action lines); click → the full action log of the
-  current or latest run and the files touched, live-appended from `station.action`. A "Ask the Chief of Staff about
-  this" button pre-fills the composer (enabled with CH2).
+  current or latest run and the files touched, live-appended from `station.action`. The open log keeps at most the
+  newest 2,000 lines and says "Showing the newest 2,000 actions" when it drops older ones (N4). A "Ask the Chief of
+  Staff about this" button pre-fills the composer (enabled with CH2).
 - **Activity.** Runs newest first, filters (station, issue, status, date range), "Load more" with the cursor; a stats
   panel from `/v1/stats` (default last 7 days; selectable range).
 - **Brigade.** Station list (Ember avatar, name, role, provider, runtime, tagline); detail with personality knobs
   (read-only; `strictness: null` shown as "not set"), memory entries, and under one **Advanced** section: recipe
   (`ROLE.md`, markdown renderer), permissions (allow/block with source), provider config (JSON, monospace, read-only),
-  skills and subagents (empty states).
+  skills and subagents (empty states). The recipe and the provider config are cut at 64 KiB before markdown parsing
+  or display, with a "truncated" note (N4).
 - **The pass.** Per issue: PRs (number, repo, title, state, CI chip, review decision, "Open on GitHub"), "what each
   station checked" (gate, verdict, pass number, short head), pending memory proposals. Actions (each with its part):
   **Merge** (the one primary action; confirms with the list of PRs and head SHAs it will merge; sends `expected_status`
@@ -317,7 +342,9 @@ the N5 check immediately before its request).
   Radix and Motion style attributes; `data:` images only for the app's own bundled SVGs that Vite inlines.)
 - **Untrusted text:** rendered as React text children or through `react-markdown` with: no `rehype-raw`, raw HTML
   shown as text, `urlTransform` returning the URL only for `https:` (else the link becomes plain text), `img`
-  rendered as its alt text, links rendered as buttons that call the opener (never navigate the webview). No
+  rendered as its alt text, links rendered as buttons that call the opener (never navigate the webview). Every link
+  button shows its destination host next to its text (N2: `[github.com/o/r/pull/1](https://evil.example)` shows
+  `evil.example`), also in its accessible name and tooltip. No
   `dangerouslySetInnerHTML` anywhere in the repository except inside `packages/brand` for the app's own SVG assets
   (Biome's `noDangerouslySetInnerHtml` forbids it elsewhere). Issue keys and agent names are only used in routes after matching their
   contract patterns.
@@ -330,6 +357,52 @@ the N5 check immediately before its request).
   the **development tree** against the same allow-list plus the per-package exceptions of Decision 7's table;
   `pnpm audit --prod --audit-level high` in CI; Dependabot for `npm`. A new production npm package is a D39 decision
   like a crate; a new dev tool whose license is outside the lists needs the CISO.
+
+### Gate ownership (CISO design review pass 1, F1)
+
+The controls above only hold if the author of an app part cannot weaken a gate and its check in the same pull
+request. As for the core (`.fogon/scope.md`: the quality gate configuration belongs to DevOps), **these files belong to
+DevOps and are written by DX1 (FOGO-171)**; app parts never edit them, and a part that needs a change asks DevOps
+through the Chief of Staff:
+
+| File | Holds |
+| --- | --- |
+| `biome.json` | the lint rules of "Layout" (a11y, `noDangerouslySetInnerHtml` with the `packages/brand` override, hooks, `noConsole`, `noRestrictedImports`) |
+| `pnpm-workspace.yaml` | the workspace globs (`apps/*`, `packages/*`), `onlyBuiltDependencies: []`, `strictDepBuilds: true`, `minimumReleaseAge: 1440` |
+| root `package.json` | `private`, `packageManager` pinned with its hash, the workspace scripts CI calls (`lint`, `typecheck`, `test`, `build`, `e2e`) |
+| `apps/desktop/src-tauri/deny.toml` | the desktop crate's license allow-list and the approved per-crate exceptions |
+| `scripts/desktop/` | the npm license allow-lists (production and development scopes, per-package exceptions), the expected CSP, the expected capability list and the banned plugin list, and the gate checks below |
+
+**Gate checks under `scripts/desktop/`** (the guard protects `scripts/**` from the Developer), run by DX1's required
+checks independently of `biome.json` and of the app's own tests. When `apps/desktop/` exists, every assertion applies;
+before A1 lands they report "no app yet" and pass:
+
+- (a) `pnpm-workspace.yaml` has `onlyBuiltDependencies: []` (empty), `strictDepBuilds: true` and `minimumReleaseAge`
+  of at least 1440.
+- (b) Every dependency in every `package.json` of the workspace is an exact version (no `^`, `~`, `*`, ranges, tags,
+  `latest`, `git:` or `file:` outside `workspace:*` links between the workspace's own packages).
+- (c) `apps/desktop/src-tauri/tauri.conf.json`: the CSP equals the string in "Controls" exactly; `withGlobalTauri` is
+  false; `devtools` is not enabled for release builds; `dangerousDisableAssetCspModification` is absent; the
+  capability files grant exactly the expected permission list (N8, "The Tauri side").
+- (d) No `fs`, `shell`, `http`, `process`, `updater` or `log` Tauri plugin (crate `tauri-plugin-*` or npm
+  `@tauri-apps/plugin-*`) in the desktop `Cargo.toml` or any `package.json`.
+- (e) No `rehype-raw` dependency anywhere, and no `dangerouslySetInnerHTML`, `.innerHTML`, `.outerHTML` or
+  `insertAdjacentHTML` in `apps/desktop/src` or `packages/*/src` outside `packages/brand`.
+- (f) The npm license gate in its two scopes (above), with the allow-lists kept in `scripts/desktop/`.
+
+The Developer's own AC3 and AC31 tests stay as fast feedback inside the app; the `scripts/desktop/` checks are the
+control. Adding `biome.json`, `pnpm-workspace.yaml` and `**/deny.toml` to the Developer's `deny_write` and DevOps'
+write list is a `roles/` change (D46, the human's): asked to Andrew through the Chief of Staff. Until he decides, the
+`scripts/desktop/` checks and the human's review of every PR that touches those files are the control.
+
+### Accepted residual risks (CISO, for Andrew)
+
+- **R1.** The token lives in the webview's memory: D47 forbids routing API calls through custom commands, so the
+  webview needs it. Controls: the CSP, text-only rendering, one command, the navigation guard. If AC20b shows WebKit
+  blocks the loopback fetch, the redesign goes back to the CISO.
+- **R2.** `connect-src http://127.0.0.1:*` lets the webview reach any local port (fogond's port is dynamic); only an
+  XSS could use it, and it would already hold the token.
+- **R3.** `style-src 'unsafe-inline'` for Radix and Motion; no path renders agent text into a style.
 
 ## New production dependencies (ADR 0018, approved by Andrew 2026-12-08, D79)
 
@@ -358,12 +431,38 @@ an E2E test (Playwright, Chromium, the app in `e2e` mode served by Vite on `http
 `fogond` started on a temporary `HOME` with `--allow-origin http://localhost:1420` against `fogon-multica-emulator`
 and the `gh` stand-in with a seed). "Static check" means a test over the built bundle or a config file.
 
+**DX1 (FOGO-171, DevOps) — CI and the app's gates ("Gate ownership"; CISO F1, N6, N7)**
+
+- DX-AC1. DevOps writes the gate files of "Gate ownership": `biome.json` with the rules of "Layout",
+  `pnpm-workspace.yaml` (`apps/*`, `packages/*`, `onlyBuiltDependencies: []`, `strictDepBuilds: true`,
+  `minimumReleaseAge: 1440`), the root `package.json` (`private`, `packageManager` pinned with its hash, the workspace
+  scripts), `apps/desktop/src-tauri/deny.toml` with exactly the approved exceptions of ADR 0018, and `scripts/desktop/`.
+- DX-AC2. A Biome fixture test (in `scripts/desktop/`) shows each rule bites: `dangerouslySetInnerHTML` outside
+  `packages/brand`, a `console.log` outside tests, an icon-only button without a label, an upward package import.
+- DX-AC3. The gate checks (a) to (f) of "Gate ownership" run as one required check; each assertion has a fixture that
+  must fail with a message naming the rule (a loosened `minimumReleaseAge`, a non-empty `onlyBuiltDependencies`, a
+  `^1.0.0` range, a CSP with one more source, `withGlobalTauri: true`, an extra capability, `tauri-plugin-shell`,
+  `tauri-plugin-log`, `rehype-raw`, an `innerHTML` assignment in `packages/chat-ui`, a dev-only license in the
+  production tree, an unlisted license in either tree). Before `apps/desktop/` exists they report "no app yet" and
+  pass.
+- DX-AC4. Required checks on `develop` and `master` for pull requests touching `apps/**`, `packages/**`, `biome.json`,
+  `pnpm-workspace.yaml`, `package.json`, `pnpm-lock.yaml` or `scripts/desktop/**`: `pnpm install --frozen-lockfile`,
+  `biome ci`, typecheck, unit/component/design-rule tests, E2E, the bundle budget after the build, the generated-file
+  checks (tokens, contract types), the gate checks, `pnpm audit --prod --audit-level high` and
+  `pnpm audit --audit-level critical` over the whole tree (N6), and the desktop crate's fmt, clippy `-D warnings`,
+  tests and `cargo deny` with its `deny.toml`.
+- DX-AC5 (N7). The front-end and desktop jobs run on `pull_request` (never `pull_request_target`) with
+  `permissions: contents: read`, no secrets in install, build, test or E2E steps, every action pinned by commit SHA,
+  Playwright browsers installed from the pinned `@playwright/test`; the E2E screenshots are the only uploaded
+  artifact.
+- DX-AC6 (N6). Dependabot covers `npm` and the desktop Cargo workspace with a `cooldown` of at least 1 day (matching
+  `minimumReleaseAge`).
+
 **A1 — workspace, Tauri shell, tokens and themes, navigation, design guide and design rules**
 
-- AC1. `pnpm install --frozen-lockfile` with scripts blocked, then `pnpm lint` (`biome ci`), `pnpm -r typecheck`,
-  `pnpm -r test` and `pnpm --filter desktop build` succeed from a clean clone; `biome.json` enables the rules listed in
-  "Layout" (a test lints fixtures: `dangerouslySetInnerHTML` outside `packages/brand`, a `console.log` outside tests,
-  an icon-only button without a label, and an upward package import each fail).
+- AC1. On top of DX1's gate files (A1 does not edit them), `pnpm install --frozen-lockfile` with scripts blocked, then
+  `pnpm lint` (`biome ci`), `pnpm -r typecheck`, `pnpm -r test` and `pnpm --filter desktop build` succeed from a clean
+  clone, and DX1's gate checks pass on A1's files.
 - AC2. `packages/ui-tokens` generates `tokens.css` from `design/tokens.json` and its light palette; a test asserts every
   color, font size, control height, radius and motion token appears as a CSS variable with its value in both themes,
   and CI fails when the checked-in output differs from a fresh generation.
@@ -382,9 +481,10 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
   fails above the budget in `bundle-size.budget.json` (350 KB), and prints the largest files; a unit test of the
   measuring function uses a fixture `dist`.
 - AC2g. `docs/DESIGN.md` has the D79 row of "Decision record" below, unchanged.
-- AC3. Static check of `tauri.conf.json`: the CSP equals the string in "Security"; `withGlobalTauri` is false; the
-  capability file grants exactly the permissions listed in "The Tauri side"; no `fs`, `shell`, `http`, `process` or
-  `updater` plugin is in `Cargo.toml` or `package.json`.
+- AC3. Static check of `tauri.conf.json` inside the app (fast feedback; DX1's gate check (c)/(d) is the control): the
+  CSP equals the string in "Security"; `withGlobalTauri` is false; the capability file grants exactly the permissions
+  listed in "The Tauri side" (no `core:default`, N8); no `fs`, `shell`, `http`, `process`, `updater` or `log` plugin
+  is in `Cargo.toml` or `package.json`.
 - AC4. Rust test: the navigation guard allows the app origins and refuses `https://example.com`, `file:///etc/passwd`
   and `http://127.0.0.1:1/`.
 - AC5. Component test: the shell renders the sidebar with the five sections; every route of "Routing" renders a
@@ -439,9 +539,15 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
   and `started_at` → `ok`; each refusal of step 1 (missing, mode `0644`, wrong owner simulated by a test seam,
   oversized, bad schema, a non-loopback `url`, a short token) and each mismatch of step 2 (dead pid, another
   executable, an `exe` not named `fogond`, a process that started after `started_at`) → `not_running` with its reason;
-  the token never appears in the `Debug` output of any error.
+  the token never appears in the `Debug` output of any error, nor in the `Debug` output of the `ok` value (N5).
 - AC16. Unit tests: the client sends `Authorization`, the JSON content type and `Idempotency-Key` on POST; a `401`
   calls the connection provider once more and retries once; error objects contain `code` and `status` only.
+- AC16b (N1). Unit test: after a request fails at the network level, a read and a POST issued next are held, no
+  request leaves before the connection provider is called again, and both are then sent to the URL it returns; when
+  the provider answers `not_running`, both fail with that code and nothing is sent.
+- AC16c (N3). Unit test of the path builder: every segment is `encodeURIComponent`ed (`a/b`, `..`, `%2F`, a space);
+  no other module of the app builds a `fogond` URL (a design-rules test finds no `"/v1/` string outside
+  `fogond-client`).
 - AC17. Unit test with spies on `Storage.prototype.setItem`, `indexedDB.open` and `document.cookie`: a full session
   (connect, reads, a stream, a POST) never stores anything containing the token; E2E after the suite: `localStorage`,
   `sessionStorage`, cookies and IndexedDB database names hold no token.
@@ -457,10 +563,11 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
 **A5 — event stream and cache**
 
 - AC21. Unit tests of the SSE parser: multi-line `data`, comments (`: keep-alive`), CRLF and LF, an event split across
-  chunks at every byte, a multi-byte UTF-8 character split across chunks, unknown event types ignored.
+  chunks at every byte, a multi-byte UTF-8 character split across chunks, unknown event types ignored, and an event
+  whose `data` passes 1 MiB drops the stream and goes through the N1 reconnect (N4).
 - AC22. Unit tests of the reconnect policy: backoff 0.5 → 10 s, reset after `hello`; `Last-Event-ID` sent on
   reconnect as a header, never in the URL; `resync` and `hello` without resume invalidate every query; `503` waits
-  10 s.
+  10 s; every drop calls the connection provider before the next request of any kind (N1).
 - AC23. Table test of the event → cache rules (every row of the table).
 - AC24. E2E: the emulator changes an issue's status; within 2 poll intervals the service screen shows it without a
   reload; stopping and restarting `fogond` shows "Reconnecting…", then the screens reload their data (`resync` path).
@@ -482,9 +589,11 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
 - AC30. Markdown safety tests: `<img src=x onerror=alert(1)>`, `<script>`, `<a href="javascript:alert(1)">x</a>`,
   `[x](javascript:alert(1))`, `[x](file:///etc/passwd)`, `[x](tauri://localhost/x)`, `![i](https://e.com/i.png)` and
   `data:` links render as text (no element with an event handler attribute, no `img`, no `a` with a non-`https:`
-  target); `[x](https://github.com/o/r/pull/1)` renders a link button that calls the opener mock with that URL.
-- AC31. `packages/chat-ui` and the chat screen contain no `dangerouslySetInnerHTML` (Biome's rule, AC1) and no
-  `innerHTML`/`outerHTML` assignment (a design-rules test over the source).
+  target); `[x](https://github.com/o/r/pull/1)` renders a link button that calls the opener mock with that URL; and
+  `[github.com/o/r/pull/1](https://evil.example/x)` renders a link button that shows `evil.example` in its visible
+  text and accessible name (N2).
+- AC31. `packages/chat-ui` and the chat screen contain no `dangerouslySetInnerHTML` and no `innerHTML`/`outerHTML`
+  assignment (a design-rules test over the source as fast feedback; DX1's gate check (e) is the control).
 - AC32. Paging: scrolling to the top loads the next older page with the cursor and keeps the scroll position;
   `chat.message` events upsert by `id` (a duplicate id does not add a message).
 - AC33. `session: null` shows "Start the conversation", which calls `POST .../session` once; `chat.refused` shows its
@@ -514,7 +623,10 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
 **A10 — the line** (C5 merged)
 
 - AC42. Station cards with state, issue, branch and the last 3 lines; `station.action` appends to the card (keeping 3)
-  and to an open action log; the files-touched list renders paths as monospace text.
+  and to an open action log; the files-touched list renders paths as monospace text; an open log fed 2,500 lines
+  keeps the newest 2,000 and shows the "Showing the newest 2,000 actions" note (N4).
+- AC42b (N3). `/line/a%2Fb`, `/line/..`, `/line/A` and `/line/x-` render not-found and make no request; a valid agent
+  name reaches `GET /v1/line/{agent}/actions` with the segment encoded.
 - AC43. E2E against messages seeded with fake secrets (the C5 fixtures): no fake secret string appears in the DOM.
 
 **A11 — activity and stats** (C4 merged)
@@ -528,12 +640,15 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
 - AC46. List and detail render every field of the contract; `strictness: null` shows "not set"; Advanced is one
   collapsed section holding recipe, permissions, provider config, skills and subagents; the recipe uses the safe
   markdown renderer; provider config is shown as text, never parsed into links.
+- AC46b (N4, N3). A recipe or provider config over 64 KiB is cut to 64 KiB before parsing and shows "truncated";
+  `/brigade/a%2Fb`, `/brigade/..` and `/brigade/A` render not-found and make no request.
 
 **A13 — the pass (read)** (after C7, FOGO-94)
 
 - AC47. PRs with state and CI chips, "Open on GitHub" through the opener (only `https:`), checks per gate with
   verdict and pass, pending memory proposals; `pass.changed` refetches.
-- AC48. Issue keys in routes must match the contract pattern; a bad key renders not-found and makes no request.
+- AC48. Issue keys in routes must match the contract pattern; a bad key (`FOGO-1/x`, `..`, `fogo-1`, `%2F`) renders
+  not-found and makes no request; a valid key reaches `GET /v1/issues/{key}/pass` with the segment encoded (N3).
 
 **A14 — tray and notifications** (C3 merged)
 
@@ -607,21 +722,21 @@ counted). Parts in the same stage are independent. Each app part starts only whe
 
 | Stage | Part | Behavior | ACs | Needs | Size estimate |
 | --- | --- | --- | --- | --- | --- |
-| 1 | DX1 (DevOps, via the Chief of Staff) | CI: pnpm install with scripts blocked, `biome ci`, typecheck, unit/component/design-rule tests, E2E with the screenshots uploaded as an artifact, the bundle budget after the build, generated-file checks, the npm license gate in two scopes and `pnpm audit`, desktop crate fmt/clippy/test/deny with its own `deny.toml` (the approved exceptions); required checks; Dependabot npm + second cargo | the jobs run on A1's PR | ADR 0018 accepted | config only |
-| 1 | A1 | Workspace, Tauri shell, tokens and both themes, navigation, gallery skeleton, D79 row | AC1–AC2c, AC2g, AC3–AC7 | — | about 520: Tauri main, CSP, capabilities, navigation guard 90; token generator with the light palette 150; theme selection 30; shell, sidebar, routes, not-found, error boundary 170; gallery skeleton with `?theme`/`?fixture` and tokens page 80 |
+| 1 | DX1 = FOGO-171 (DevOps) | The app's gate files and gate checks ("Gate ownership", CISO F1), and CI: pnpm install with scripts blocked, `biome ci`, typecheck, unit/component/design-rule tests, E2E with the screenshots uploaded as an artifact, the bundle budget after the build, generated-file checks, the npm license gate in two scopes and `pnpm audit` (N6), desktop crate fmt/clippy/test/deny with its own `deny.toml`; hardened jobs (N7); required checks; Dependabot npm + second cargo with a cooldown | DX-AC1–DX-AC6 | ADR 0018 accepted | config and gate scripts (DevOps-owned, not counted against app parts) |
+| 1 | A1 | Workspace, Tauri shell, tokens and both themes, navigation, gallery skeleton, D79 row (does not edit DX1's gate files) | AC1–AC2c, AC2g, AC3–AC7 | DX1 (FOGO-171) | about 520: Tauri main, CSP, capabilities, navigation guard 90; token generator with the light palette 150; theme selection 30; shell, sidebar, routes, not-found, error boundary 170; gallery skeleton with `?theme`/`?fixture` and tokens page 80 |
 | 2 | A1b | UI design guide, design rules and bundle budget | AC2d–AC2f | A1 | about 260: shared source walker and JSX tag scanner 70; six rules 120; bundle-size measure and report 70 (the guide and `NOTICE` are docs, not counted) |
 | 2 | A2 | Base components | AC8–AC10, AC9b, AC9c | A1 | about 700: 14 components with variants 520, feedback and heading components (`Notice`, `FieldError`, `PageTitle`, `SectionHeading`) 60, gallery pages and fixtures 120 |
 | 2 | A3 | Brand and Ember | AC11–AC14, AC14b | A1 | about 500: FogonMark, Wordmark 60; Ember composition (faces, gear, color, sizes) 180; state keyframes and reduced motion 90; mapping functions 50; gallery pages and fixtures 120 |
-| 2 | A4 | Connection, client, welcome | AC15–AC20b | A1 | about 560: Rust connection command and process check 190; client (fetch, errors, auth retry, health gate) 170; e2e connection provider 30; welcome screen states 170 |
-| 3 | A5 | Event stream and cache | AC21–AC25 | A4 | about 380: SSE parser 110; reconnect and resume 90; event → cache rules 120; connection banner 60 |
+| 2 | A4 | Connection, client, welcome | AC15–AC20b, AC16b, AC16c | A1 | about 640: Rust connection command and process check 190, `Debug` redaction of the `ok` type 10 (N5); client (fetch, errors, auth retry, health gate) 170; hold-and-recheck after a network failure 40 (N1); encoded path builder and route-parameter validators 30 (N3); e2e connection provider 30; welcome screen states 170 |
+| 3 | A5 | Event stream and cache | AC21–AC25 | A4 | about 400: SSE parser with the 1 MiB event cap 120 (N4); reconnect and resume through the N1 re-check 100; event → cache rules 120; connection banner 60 |
 | 4 | A6 | Onboarding checks | AC26–AC28 | A2, A5, C8 (FOGO-95) | about 330 |
-| 4 | A7 | Chat thread (text) | AC29–AC35 | A2, A3, A5 | about 620: safe markdown renderer 110; message and thread with paging 260; session start, refused, thinking states 110; disabled composer 60; chat screen wiring 80 |
+| 4 | A7 | Chat thread (text) | AC29–AC35 | A2, A3, A5 | about 640: safe markdown renderer 110, destination host on link buttons 20 (N2); message and thread with paging 260; session start, refused, thinking states 110; disabled composer 60; chat screen wiring 80 |
 | 5 | A8 | Chat cards | AC36–AC38 | A7 | about 420: four card types + approval read-only 320; answered state 40; chips 60 |
 | 4 | A9 | Service and kitchen Ember | AC39–AC41 | A2, A3, A5 | about 460 |
-| 4 | A10 | The line | AC42–AC43 | A2, A3, A5 | about 330 |
+| 4 | A10 | The line | AC42–AC43, AC42b | A2, A3, A5 | about 350: screen 330; action-log cap 10 (N4); agent route validation 10 (N3) |
 | 4 | A11 | Activity and stats | AC44–AC45 | A2, A5 | about 430 |
-| 4 | A12 | Brigade (read-only) | AC46 | A2, A3, A5, C6 (FOGO-93) | about 380 |
-| 4 | A13 | The pass (read) | AC47–AC48 | A2, A5, C7 (FOGO-94) | about 390 |
+| 4 | A12 | Brigade (read-only) | AC46, AC46b | A2, A3, A5, C6 (FOGO-93) | about 400: screen 380; 64 KiB caps 10 (N4); agent route validation 10 (N3) |
+| 4 | A13 | The pass (read) | AC47–AC48 | A2, A5, C7 (FOGO-94) | about 390 (key validation uses A4's validators) |
 | 5 | A14 | Tray and notifications | AC49–AC51 | A5, A3 | about 300: Rust tray and icon variants 110; notification rule 70; deep links and permission 120 |
 | 6 | A15 | Memory review in the pass | AC52 | A13, W1 (FOGO-102) | about 180 |
 | 6 | A16 | Send back | AC53 | A13, W2 (FOGO-103) | about 170 |

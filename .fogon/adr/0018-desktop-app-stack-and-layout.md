@@ -2,7 +2,8 @@
 
 Status: accepted (2026-12-08, by Andrew, card `q-desktop-adr-0018`, choice `approve-reads`, relayed on FOGO-151; to
 be recorded as D79 in `docs/DESIGN.md` by part A1)
-Date: 2026-12-08 (revision 2: accepted; Decision 7 added at Andrew's request: four UI practices taken from Rakazo)
+Date: 2026-12-08 (revision 2: accepted; Decision 7 added at Andrew's request: four UI practices taken from Rakazo.
+Revision 3: Consequences name the gate files DevOps owns, after the CISO's design review F1; no decision changed)
 Issue: FOGO-151 (spec: `.fogon/specs/FOGO-151.md`)
 Deciders: the human (D39: new framework, new production dependencies, license exceptions). The Architect
 recommends; the Chief of Staff presents the options.
@@ -353,8 +354,13 @@ Accepted by Andrew on 2026-12-08 (card `q-desktop-adr-0018`, `approve-reads`):
   `exclude = ["apps/desktop/src-tauri"]`.
 - DevOps (an infrastructure sub-issue requested through the Chief of Staff): CI jobs for front-end lint, typecheck,
   unit and component tests, E2E against the emulators, the npm license gate and `pnpm audit`, and the desktop crate's
-  `fmt`/`clippy`/tests/`cargo deny`; all become required checks on `develop` and `master`. `deny.toml` exceptions
-  for the desktop crate live in `apps/desktop/src-tauri/deny.toml` (DevOps-owned like the root one). Dependabot
+  `fmt`/`clippy`/tests/`cargo deny`; all become required checks on `develop` and `master`. The app's gate files are
+  DevOps-owned and written by DX1 (FOGO-171), never by app parts (CISO design review F1; spec "Gate ownership"):
+  `biome.json`, `pnpm-workspace.yaml` (with `onlyBuiltDependencies: []`, `strictDepBuilds: true`,
+  `minimumReleaseAge: 1440`), the root `package.json`, `apps/desktop/src-tauri/deny.toml` (the desktop crate's
+  approved exceptions), and `scripts/desktop/` (license allow-lists, the expected CSP, capabilities and banned plugins,
+  and the checks that assert them independently of the app's own tests). Adding the first three to the Developer's
+  `deny_write` is a `roles/` change asked to Andrew. Dependabot
   gains the `npm` and the second `cargo` ecosystem. CI also uploads the E2E screenshots (dark and light) as an
   artifact on every PR that touches `apps/` or `packages/`, and runs the bundle-size budget after the build.
 - `design/ui-design.md` (the guide) and a root `NOTICE` (Rakazo attribution) are added by part A1b; `design/` stays
