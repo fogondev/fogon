@@ -64,13 +64,29 @@ pub struct Answer {
     pub text: Option<String>,
 }
 
-/// A message of the thread, in the contract's `ChatMessage` shape (the chat source).
+/// Where a message of the thread comes from; the order of the variants is the tie-break order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The project's chat session.
+    Chat,
+    /// A Chief of Staff comment on an issue (part CH4).
+    Issue,
+    /// A notice fogond generates.
+    Fogond,
+}
+
+/// A message of the thread, in the contract's `ChatMessage` shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatMessage {
-    /// `chat:<id>`.
+    /// `chat:<id>`, `issue:<id>` or `fogond:<n>`.
     pub id: String,
     /// Epoch milliseconds.
     pub at: i64,
+    /// Where it comes from.
+    pub source: Source,
+    /// For `source: issue`, the issue key and title; otherwise `None`.
+    pub issue: Option<(String, Option<String>)>,
     /// Who wrote it.
     pub author: Author,
     /// The text without the header, escaped and cut.
@@ -87,6 +103,29 @@ pub struct ChatMessage {
     pub in_reply_to: Option<String>,
     /// For a card, its answer.
     pub answer: Option<Answer>,
+}
+
+impl ChatMessage {
+    /// The thread order: time, then source, then id.
+    #[must_use]
+    pub fn key(&self) -> Key {
+        Key {
+            at: self.at,
+            source: self.source,
+            id: self.id.clone(),
+        }
+    }
+}
+
+/// A position in the thread.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    /// Epoch milliseconds.
+    pub at: i64,
+    /// Source, the tie-break after the time.
+    pub source: Source,
+    /// The message id, the last tie-break.
+    pub id: String,
 }
 
 /// What the thread needs to know about the session.
@@ -165,6 +204,8 @@ fn entry(
     let mut message = ChatMessage {
         id: format!("chat:{}", remote.id),
         at: remote.created_at,
+        source: Source::Chat,
+        issue: None,
         author,
         text,
         card: None,
