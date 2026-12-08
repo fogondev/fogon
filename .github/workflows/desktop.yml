@@ -7,7 +7,8 @@
 #   lint (biome ci), typecheck, test, build, generate (regenerates packages/fogond-client/src/generated),
 #   bundle-size (reads packages/design-rules/bundle-size.budget.json), and apps/desktop `e2e` (Playwright).
 # pnpm-workspace.yaml holds the policy (onlyBuiltDependencies: [], minimumReleaseAge: 1440); CI also forces
-# --ignore-scripts and --frozen-lockfile.
+# --ignore-scripts and --frozen-lockfile. The `gate` job is unfiltered; the other jobs are path-filtered (see
+# `changes`) and skipped jobs count as passing for a required check.
 name: desktop
 
 on:
@@ -27,6 +28,17 @@ env:
   CI: "true"
 
 jobs:
+  # The app's gate checks (a) to (e) and their fixtures. Not path-filtered: it runs on every pull request, so a PR
+  # that weakens a gate cannot skip it. Before apps/desktop exists it prints "no app yet" and passes.
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Gate checks (a)-(e)
+        run: python3 scripts/desktop/gate_checks.py
+      - name: Gate fixtures must fail
+        run: python3 -m unittest discover -s scripts/desktop -v
+
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -47,8 +59,9 @@ jobs:
           if [ -f package.json ]; then
             if [ "$EVENT" = pull_request ]; then
               changed=$(git diff --name-only "$BASE_SHA"...HEAD)
-              if echo "$changed" | grep -Eq '^(apps/desktop/|packages/|package\.json|pnpm-|biome\.json|design/|\.github/workflows/desktop\.yml|scripts/(npm_|check_npm_|npm-|desktop-))'; then web=true; fi
-              if echo "$changed" | grep -Eq '^(apps/desktop/src-tauri/|\.github/workflows/desktop\.yml|scripts/desktop-deny\.toml|rust-toolchain)'; then crate=true; fi
+              # DX-AC4 paths, plus every file a gate depends on: a PR that edits a gate must run the jobs.
+              if echo "$changed" | grep -Eq '^(apps/|packages/|biome\.json|pnpm-|package\.json|design/|scripts/desktop/|\.github/|Makefile)'; then web=true; fi
+              if echo "$changed" | grep -Eq '^(apps/|scripts/desktop/|\.github/|rust-toolchain)'; then crate=true; fi
             else
               web=true
               crate=true
@@ -67,11 +80,9 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Exact version pins
-        run: python3 scripts/check_npm_pins.py
       - run: pnpm lint
       - run: pnpm -r typecheck
       - name: Generated files are up to date
@@ -88,7 +99,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       # Unit, component and design-rule tests (packages/design-rules runs here).
@@ -103,7 +114,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm --filter desktop build
@@ -120,7 +131,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       # The E2E harness starts a real fogond and the emulators from these binaries.
@@ -145,19 +156,21 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.11.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # Two scopes: what ships (production tree) and the whole tree (dev tooling). See scripts/npm-license-policy.json.
+      # Two scopes: what ships (production tree) and the whole tree (dev tooling). See scripts/desktop/license-policy.json.
       - name: License gate, production tree
         run: |
           pnpm licenses list --prod --json > "$RUNNER_TEMP/licenses-prod.json"
-          python3 scripts/npm_license_gate.py prod "$RUNNER_TEMP/licenses-prod.json"
+          python3 scripts/desktop/npm_license_gate.py prod "$RUNNER_TEMP/licenses-prod.json"
       - name: License gate, development tree
         run: |
           pnpm licenses list --json > "$RUNNER_TEMP/licenses-all.json"
-          python3 scripts/npm_license_gate.py dev "$RUNNER_TEMP/licenses-all.json"
+          python3 scripts/desktop/npm_license_gate.py dev "$RUNNER_TEMP/licenses-all.json"
       - run: pnpm audit --prod --audit-level high
+      # N6: the whole tree (dev tooling included) must have no critical advisory.
+      - run: pnpm audit --audit-level critical
 
   crate:
     needs: changes
@@ -183,4 +196,4 @@ jobs:
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - run: cargo nextest run --all-features --locked
       - run: cargo test --doc --locked
-      - run: cargo deny check --config ../../../scripts/desktop-deny.toml
+      - run: cargo deny check --config ../../../scripts/desktop/deny.toml
