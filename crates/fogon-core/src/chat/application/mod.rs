@@ -3,7 +3,41 @@
 use async_trait::async_trait;
 
 use super::domain::{AgentRuntime, RemoteMessage};
-use crate::factory::domain::RemoteId;
+use crate::factory::application::StateError;
+use crate::factory::domain::{RemoteId, StateScope};
+
+/// The chat session fogond keeps for a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSession {
+    /// The project's factory name.
+    pub project: String,
+    /// The orchestrator's session id.
+    pub session: RemoteId,
+    /// The agent the session was created with.
+    pub cos_agent: RemoteId,
+    /// The orchestrator's creation time, epoch milliseconds.
+    pub created_at: i64,
+}
+
+/// Where fogond remembers each project's chat session. No message text is stored.
+#[async_trait]
+pub trait ChatSessionStore: Send + Sync {
+    /// Stores the project's session, replacing the one it had.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn put_chat_session(
+        &self,
+        scope: &StateScope,
+        session: &StoredSession,
+    ) -> Result<(), StateError>;
+
+    /// Every stored session of the scope.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn chat_sessions(&self, scope: &StateScope) -> Result<Vec<StoredSession>, StateError>;
+}
 
 /// Why a chat call failed. None of these carries text from the orchestrator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

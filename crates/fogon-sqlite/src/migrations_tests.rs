@@ -147,7 +147,8 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
             (2, "add_sync_tables".into()),
             (3, "add_usage_tables".into()),
             (4, "add_status_change_tables".into()),
-            (5, "add_issue_title_columns".into())
+            (5, "add_issue_title_columns".into()),
+            (6, "add_chat_sessions".into())
         ]
     );
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -189,7 +190,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
         error,
         StateError::NewerSchema {
             found: 9,
-            supported: 5
+            supported: 6
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
