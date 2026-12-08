@@ -16,7 +16,7 @@ class NpmLicenseGateTest(unittest.TestCase):
             self.assertEqual(gate.violations(report("MIT", "react", "19.0.0"), scope, POLICY), [])
 
     def test_runtime_exception_is_per_package_and_version(self):
-        ok = report("OFL-1.1", "@fontsource-variable/inter", "5.3.1")
+        ok = report("OFL-1.1", "@fontsource-variable/inter", "5.3.0")
         self.assertEqual(gate.violations(ok, "prod", POLICY), [])
         other_version = report("OFL-1.1", "@fontsource-variable/inter", "5.4.0")
         self.assertEqual(len(gate.violations(other_version, "prod", POLICY)), 1)

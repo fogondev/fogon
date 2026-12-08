@@ -3,13 +3,13 @@
   "allow": ["MIT", "Apache-2.0", "ISC", "Unicode-3.0"],
   "exceptions": {
     "prod": [
-      {"package": "@fontsource-variable/inter", "version": "5\\.3\\.1", "license": "OFL-1.1"},
-      {"package": "@fontsource-variable/jetbrains-mono", "version": "5\\.3\\.1", "license": "OFL-1.1"},
+      {"package": "@fontsource-variable/inter", "version": "5\\.3\\.0", "license": "OFL-1.1"},
+      {"package": "@fontsource-variable/jetbrains-mono", "version": "5\\.3\\.0", "license": "OFL-1.1"},
       {"package": "tslib", "version": "2\\.9\\.1", "license": "0BSD"}
     ],
     "dev": [
-      {"package": "@fontsource-variable/inter", "version": "5\\.3\\.1", "license": "OFL-1.1"},
-      {"package": "@fontsource-variable/jetbrains-mono", "version": "5\\.3\\.1", "license": "OFL-1.1"},
+      {"package": "@fontsource-variable/inter", "version": "5\\.3\\.0", "license": "OFL-1.1"},
+      {"package": "@fontsource-variable/jetbrains-mono", "version": "5\\.3\\.0", "license": "OFL-1.1"},
       {"package": "tslib", "version": "2\\.9\\.1", "license": "0BSD"},
       {"package": "tslib", "version": "2\\.8\\.1", "license": "0BSD"},
       {"package": "lightningcss", "version": "1\\.33\\.0", "license": "MPL-2.0"},
