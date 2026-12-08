@@ -837,7 +837,7 @@ and temporary directories.
 - AC40. `POST /v1/setup/projects/inspect` reports `.fogon/` contents, `origin`, linked repos and station count for a
   temporary git repo; a relative path, a path outside `$HOME`, a symlink at any level or a missing folder is `400
   invalid_path`; no file content is read but `.git/config`. An `origin` of `https://user:tok@github.com/o/r.git?a=b#c`
-  is returned as `https://github.com/o/r.git` (no `tok` anywhere in the response). (Made precise as AC39–AC39d and
+  is returned as `https://github.com/o/r.git` (no `tok` anywhere in the response). (Made precise as AC39–AC39e and
   AC40–AC40e in `.fogon/specs/FOGO-95.md`.)
 
 **CH1 — chat thread (read) and cards**
@@ -1082,7 +1082,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 4 | C5 | The line | AC29–AC32 | about 460: core summarizer, path rule (with work-directory containment) and scrub 190, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
 | 4 | C7 | The pass | AC35–AC38, AC38b | about 480: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `pr.shipped` on `done` with de-duplication 30 (moved from C3), `gh` stand-in additions (not counted) |
-| 4 | C8 | Setup reads and doctor | AC39–AC40 (AC39a–d, AC40a–e in `.fogon/specs/FOGO-95.md`) | about 450 (FOGO-95, was 330): `gh` check and `gemini_installed` in `fogon-host-runtime` 65, setup check endpoint 45, orchestrator read 30, doctor 60, core `.git/config` reader, `origin` stripping (N1) and project match 115, inspect path rules, folder reads and endpoint 135. Above the 400 target, under 800: the onboarding's read side is one behavior |
+| 4 | C8 | Setup reads and doctor | AC39–AC40 (AC39a–e, AC40a–e in `.fogon/specs/FOGO-95.md`) | about 490 (FOGO-95, was 330; with its design review F1, N1–N6): `gh` check with process-group kill and `gemini_installed` in `fogon-host-runtime` 80, setup check endpoint 45, orchestrator read 30, doctor with escaped, bounded fields 65, core `.git/config` reader, shared userinfo rule for `origin` stripping and `redact_userinfo` and project match 125, inspect path rules, descriptor-checked bounded read, blocking thread and endpoint 155. Above the 400 target, under 800: the onboarding's read side is one behavior |
 | 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
 | 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
 | 5 | W3 | Fire a ticket | AC45–AC46 | about 130: `fogon-multica` create issue 50, endpoint 80 (reuses W2's write rules; if W3 lands first it carries them, about +100) |

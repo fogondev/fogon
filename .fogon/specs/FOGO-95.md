@@ -5,6 +5,13 @@ AC39 to AC40; contract `.fogon/contracts/fogond.yaml`, operations with `x-fogon-
 C8 precise against what `develop` has today (C1, C2 and C3 merged, `5776c55`). Where it is more precise than
 FOGO-85, this file wins; FOGO-85 points here.
 
+Revision 2 (2026-12-08) addresses the CISO's design review (`.fogon/reviews/FOGO-95-design.md`). F1 changes
+`origin` stripping: the scheme form is chosen by a leading scheme only, and userinfo is removed up to the last `@`
+before the query and fragment are cut. N1: `redact_userinfo` shares that rule. N2: `.git/config` is checked by
+descriptor, and the read is bounded. N3: inspect runs on a blocking thread with a deadline and fails closed without
+`$HOME`. N4: `gh` runs in its own process group. N5: doctor `name` is escaped and bounded. N6: format characters are
+refused in `home_repo`.
+
 ## Problem
 
 The app's onboarding (screen 1) and its kitchen menu need four reads that only the daemon can answer, since the app
@@ -17,6 +24,8 @@ folder the human picks for "bring a project" already holds.
 - `GET /v1/setup/check`, `GET /v1/setup/orchestrator`, `GET /v1/doctor`, `POST /v1/setup/projects/inspect`.
 - The CISO's finding N1 of FOGO-85's design review (credentials in the `origin` URL), carried here with its AC
   (AC40c).
+- The findings of this issue's design review: F1 and N6 (AC40d), N1 (`redact_userinfo`, AC40d), N2 (AC40b), N3
+  (AC40a), N4 (AC39a), N5 (AC39e).
 
 ## Non-goals
 
@@ -53,8 +62,12 @@ port; that is a refactor, not a behavior change.
 
 The call: `<absolute path found by find("gh")> auth status --hostname github.com`, with the environment cleared
 except `HOME`, `PATH`, `GH_PROMPT_DISABLED=1` and `NO_COLOR=1` (the environment `fogon-github`'s runner gives `gh`
-on #109, so "signed in" here predicts what the pass will see), stdin, stdout and stderr all `/dev/null`, killed after
-10 seconds. Exit 0 is signed in; any other exit, a spawn failure or the timeout is not signed in. Fogón never sees
+on #109, so "signed in" here predicts what the pass will see), stdin, stdout and stderr all `/dev/null`, in its own
+process group (`CommandExt::process_group(0)`). The 10-second limit is the daemon's own deadline (`Instant`), checked
+with `try_wait`. At the deadline the whole group is killed (`/bin/kill -KILL -<pgid>` by absolute path, as
+`fogon-qa-runner` does, then `Child::kill` as the fallback), and the child is waited for, so no zombie and no
+orphaned grandchild remain: on macOS `gh`'s keyring library may run `/usr/bin/security` (CISO N4). Exit 0 is signed
+in; any other exit, a spawn failure or the deadline is not signed in. Fogón never sees
 the GitHub token or any text `gh` prints. `--hostname github.com` because a stale entry for another host makes a
 plain `gh auth status` fail; GitHub Enterprise is G1's `github.api_url`, out of C8.
 
@@ -78,7 +91,9 @@ The path is accepted when, in this order:
    relative path, `.` and `..` components, `//`, a trailing `/`, a missing path, and a symlink at any level (a
    symlink anywhere changes the canonical form). Else `400 invalid_path`.
 4. The canonical path is strictly below the canonical `$HOME` (component-wise, so `/Users/ab` is not below
-   `/Users/a`; `$HOME` itself is refused). `$HOME` is canonicalized once at start. Else `400 invalid_path`.
+   `/Users/a`; `$HOME` itself is refused). `$HOME` is canonicalized once at start; if that fails, every inspect is
+   `400 invalid_path` (fail closed, CISO N3; the daemon already refuses to start without `HOME`). Else
+   `400 invalid_path`.
 5. It is a directory (`symlink_metadata`). Else `400 invalid_path`.
 
 The error message says which rule failed in a few words ("must be absolute and canonical", "must be inside your home
@@ -88,14 +103,26 @@ What is then looked at, each with `symlink_metadata` (never following a link), a
 
 - `<path>/.git`: a directory, not a link → `git_root: true`. A `.git` file (a linked worktree or a submodule) or a
   link → `git_root: false` (v1 brings a main work tree).
-- `<path>/.git/config`: read only when `git_root`, it is a regular file and not a link, and it is at most 64 KiB;
-  otherwise `home_repo: null`. It is the only file whose content is read. No `git` process runs.
+- `<path>/.git/config`: read only when `git_root` and its `symlink_metadata` shows a regular file, not a link.
+  Then it is opened, and the open descriptor is checked with `File::metadata` (an `fstat`). It must be a regular
+  file with the same device and inode as the `symlink_metadata` taken before, and at most 64 KiB. At most 64 KiB +
+  1 bytes are read (`Read::take`), and more than 64 KiB gives `home_repo: null`. So a swap to a link or another
+  file is detected, and a file that grows cannot overrun the read (CISO N2). Any failed check gives `home_repo:
+  null`. It is the only file whose content is read. No `git` process runs.
 - `<path>/.fogon`: a directory, not a link → `fogon.present`; then `adr`, `contracts`, `specs` (directories) and
   `scope.md` (a regular file), each not a link. Their contents are never listed or read.
 
-The residual race (a component replaced by a link between the check and the read) is accepted for v1: the folder is
-in the human's home, which the agents' user (D32) cannot write, and the only content read is `.git/config`, whose
-URL is stripped before it is returned.
+All of it (canonicalize, the metadata calls and the read) runs on a blocking thread (`spawn_blocking`). The request
+has a 5-second deadline, so a slow mount under `$HOME` (iCloud Drive, a network share) never stalls the async
+runtime. Past the deadline the answer is `500 internal` ("the folder could not be read in time"), and the thread
+ends on its own (CISO N3).
+
+The residual race is accepted for v1. A component replaced between the checks changes only which entries were
+looked at. A swap of `.git/config` to a FIFO in the instant between `symlink_metadata` and `open` blocks that one
+blocking thread, and the deadline still answers. `O_NOFOLLOW | O_NONBLOCK` would close that instant too, but
+`std` has no portable constants for them. Using them would need `libc` as a new direct production dependency (D39,
+the human's decision) or hand-written per-target values. That is not worth it for a folder in the human's home,
+which the agents' user (D32) cannot write. If the CISO wants it, it is a D39 question for the human before code.
 
 ### Decision 4: reading `origin` and stripping it (CISO N1)
 
@@ -107,19 +134,32 @@ Two pure functions in `fogon-core` (`shared::domain`, next to `repo_url`):
   continued with a trailing `\`, an `include` directive, or a non-UTF-8 file give `None` for the parts they affect
   (includes are never followed: only `.git/config` is read). `url.<base>.insteadOf` rewrites are not applied.
 - `strip_remote_url(url: &str) -> Option<String>`:
-  - `None` when the URL has a control or whitespace character or more than 2,048 characters.
-  - With `://`: everything from the first `?` or `#` is removed; then everything between `://` and the last `@` of
-    what remains is removed. This over-strips on purpose, as `redact_userinfo` does: a userinfo holding a `/`
-    (`https://u:to/k@host/o/r`) is removed whole, and the rare path with an `@` loses its start, which is safe.
-    `https://user:tok@github.com/o/r.git?a=b#c` → `https://github.com/o/r.git`; `ssh://git@host/o/r.git` →
-    `ssh://host/o/r.git`.
-  - Without `://` (scp-like or a local path): when the URL has an `@`, the user is everything before its last `@`;
-    kept when it has no `:` and no `/` (`git@github.com:o/r.git` is returned as is), removed otherwise
-    (`user:pass@host:o/r.git` → `host:o/r.git`; `user:pa/ss@host:o/r.git` → `host:o/r.git`). Without an `@`, it is
-    returned as is (a local path).
+  - `None` when the URL has a control character, a whitespace character or a Unicode format character (`is_cf`:
+    bidi overrides, zero-width characters, which could make the URL read as another repo on screen; CISO N6), or more
+    than 2,048 characters.
+  - The **scheme form** is chosen only by a scheme at the very start, `^[A-Za-z][A-Za-z0-9+.-]*://` (CISO F1). A
+    `://` anywhere else, for example in a query, never selects it.
+  - Scheme form, in this order (CISO F1): (1) everything between the leading `://` and the **last `@` of the whole
+    URL** is removed, with the `@`; (2) then everything from the first `?` or `#` is removed. Removing the userinfo
+    first means a `?`, `#`, `/` or `://` inside it cannot hide the `@`. The rule over-strips on purpose: an `@` in the
+    path or query drops the host and everything before it, which is safe. Examples:
+    `https://user:tok@github.com/o/r.git?a=b#c` → `https://github.com/o/r.git`; `https://u:pa#ss@host/o/r` and
+    `https://u:pa?ss@host/o/r` → `https://host/o/r`; `https://u:to/k@host/o/r` → `https://host/o/r`;
+    `ssh://git@host/o/r.git` → `ssh://host/o/r.git`.
+  - **Otherwise** (scp-like or a local path): when the URL has an `@`, the user is everything before its **last**
+    `@`. It is kept only when it is exactly `git`, the user of SSH remotes, as `redact_userinfo` already treats it.
+    Any other user is removed with the `@`, since a token can be the whole user. So `git@github.com:o/r.git` is
+    returned as is, and `user:tok@host:o/r?u=https://x` → `host:o/r?u=https://x`. `user:pa/ss@host:o/r.git` and
+    `deploy@host:o/r.git` → `host:o/r.git`. Without an `@`, the URL is returned as is (a local path).
+- `redact_userinfo` (used by `fogon init`'s messages) is rebuilt on the same rule (CISO N1, pre-existing). Both
+  functions call one private helper, which finds the scheme prefix and the span of the userinfo up to the last `@`.
+  `redact_userinfo` replaces that span with `***`, or keeps it when it is exactly `git`, and keeps the rest, query
+  included, as today. `strip_remote_url` removes the span, then cuts the query and fragment in the scheme form.
+  The two can no longer diverge.
 
 Matching a factory project: the first project of `factory.yaml`, in file order, whose home repo URL has the same
-`normalize_repo_url` as the stripped `origin` (after `ssh_to_https` when it is an SSH remote). That project gives
+`normalize_repo_url` as the stripped `origin` (after `ssh_to_https` when it is an SSH remote; an scp-like remote
+whose user was removed, such as `host:o/r.git`, matches no project, which is the safe side). That project gives
 `project`, `linked_repos` (its other repos' URLs, file order) and `station_count` (the length of its `team`). No
 match, no `origin` or setup mode: `project: null`, `linked_repos: []`, `station_count: 0`.
 
@@ -170,8 +210,10 @@ Answers in setup mode too. Under the setup-check lock, on a blocking thread (`sp
   `DoctorState::Unreadable(reason)` when that read fails (the daemon's state always exists, so never `Missing`).
 - Response: `healthy` = `is_healthy()`; `checks` in order, each `{name, status, detail}` with `Passed`/`Failed`/
   `Skipped` as `passed`/`failed`/`skipped` and the variant's text as `detail`; `notes` as is (the host-skipped
-  note). `detail` and `notes` go through the hidden-character escape titles use (`<U+XXXX>`). A failing check is
-  still `200`: the report is the answer.
+  note). `name`, `detail` and `notes` all go through the hidden-character escape titles use (`<U+XXXX>`), since
+  `name` carries Multica runtime names and `detail` carries upstream error text. After escaping, `name` is cut to
+  200 characters and `detail` and each note to 500, with `…` added where something was cut (CISO N5). A failing
+  check is still `200`: the report is the answer.
 - The orchestrator is asked for its version and runtimes only (the use case reads, never writes).
 
 ### `POST /v1/setup/projects/inspect`
@@ -200,10 +242,12 @@ No change: no migration, no new stored field, no new setting.
   (written by whoever made the repo: untrusted); the daemon's `PATH`, `HOME` and the CLIs' variables; the exit code of
   `gh`; Multica's answers to the doctor (version, runtimes: untrusted text in `detail`).
 - **Boundaries:** (2) browser pages vs. the daemon: unchanged, the request checks of C1 apply to all four routes,
-  and inspect is a `POST` with the JSON content type; (4) Multica vs. Fogón: doctor details escaped; the local
-  filesystem: Decision 3 (canonical, under `$HOME`, no link at any level, no content read but `.git/config` with a
-  64 KiB cap, no `git` process); `gh`: run by absolute path from an absolute `PATH` entry, clean environment, no
-  stdin, output never read, killed after 10 s.
+  and inspect is a `POST` with the JSON content type; (4) Multica vs. Fogón: doctor names, details and notes
+  escaped and cut; the local filesystem: Decision 3 (canonical, under `$HOME`, no link at any level, no content
+  read but `.git/config`, checked by descriptor and read to at most 64 KiB + 1 bytes, no `git` process, a blocking
+  thread with a 5 s deadline); `gh`: run by absolute path from an absolute `PATH` entry, clean environment, no
+  stdin, output never read, its process group killed at the daemon's 10 s deadline and waited for; (3) untrusted
+  text on the human's screen: `home_repo` refuses control, whitespace and format characters.
 - **Secrets:** the Multica token (keychain; only its presence is reported); the GitHub session (stays inside `gh`);
   a credential in the `origin` URL (stripped before it leaves the core function; never logged). The response, the
   error messages and the daemon's stdout and stderr contain none of them.
@@ -222,8 +266,11 @@ written as literals.
   has no `github` member. It answers the same in setup mode.
 - AC39a. (Adapter, `fogon-host-runtime`) The `gh` check runs the stub with exactly the arguments `auth status
   --hostname github.com`; the stub's environment has no variable besides `HOME`, `PATH`, `GH_PROMPT_DISABLED`,
-  `NO_COLOR` and those `/bin/sh` sets itself (`PWD`, `SHLVL`, `_`); a stub that sleeps past the timeout (set to
-  200 ms in the test) is killed and gives not signed in; a `gh` only in a relative `PATH` entry is not found and
+  `NO_COLOR` and those `/bin/sh` sets itself (`PWD`, `SHLVL`, `_`); a stub that sleeps past the deadline (set to
+  200 ms in the test) is killed and gives not signed in; (CISO N4) a stub that starts a background `sleep 30` and
+  waits for it, writing the `sleep`'s pid to a file, gives not signed in at the deadline, and afterwards neither
+  the stub nor that `sleep` is alive (`kill -0` fails) and the stub is not a zombie; a `gh` only in a relative
+  `PATH` entry is not found and
   nothing runs; `gemini_installed` follows `find`. The claude, codex and Gemini probe never runs a CLI (the
   existing marker test, extended to `gemini`).
 - AC39b. (Daemon) Against `fogon-multica-emulator` with the test factory, `GET /v1/doctor` returns `healthy`, every
@@ -231,6 +278,10 @@ written as literals.
   `MulticaOrchestrator` against the same emulator and the same state) returns, mapped as "Behavior"; with the
   emulator stopped it is `200` with the connection check `failed` and `healthy: false`. In setup mode it is `409
   setup_required`.
+- AC39e. (Daemon unit, CISO N5) The report mapping, given a check whose `name` holds U+202E, U+200B and 300
+  characters and whose `detail` holds U+202E and 2,000 characters, returns a `name` escaped (`<U+202E>`,
+  `<U+200B>`) and at most 200 characters, and a `detail` escaped and at most 500 characters; a note is treated as
+  `detail`.
 - AC39c. (Daemon unit) Five concurrent doctor runs over a fake `Orchestrator` that records the most calls in
   flight at once all finish, and that number is 1; the same for five concurrent setup checks over a fake `gh`
   check.
@@ -247,21 +298,33 @@ written as literals.
 - AC40a. (Daemon) Each of these is `400 invalid_path` and its message does not contain the path: a relative path,
   `/etc`, `HOME` itself, a path with `..`, with a trailing `/`, with `//`, a symlink as the last component, a path
   through a symlinked directory, a missing folder, a regular file, 1,025 characters. A body with another member, no
-  `path` or a non-string `path` is `400 invalid_body`; a non-JSON content type is `415` (C1).
+  `path` or a non-string `path` is `400 invalid_body`; a non-JSON content type is `415` (C1). (Daemon unit, CISO N3)
+  With no canonical `$HOME` (the inspect's home given as `None`), an otherwise valid path is `400 invalid_path`.
 - AC40b. (Daemon) No file content is read but `.git/config`: `.git/HEAD` and `.fogon/scope.md` are FIFOs (made with
   `mkfifo`), and the inspect answers within 5 seconds with `scope: false` (not a regular file); a `.git/config` that
-  is a symlink, or larger than 64 KiB, gives `home_repo: null`.
+  is a symlink, a FIFO, or larger than 64 KiB, gives `home_repo: null`. (Daemon unit, CISO N2) The `.git/config`
+  reader, given a `symlink_metadata` of one file and a path that now names another (a different inode), gives
+  `None`; given a file of exactly 64 KiB it reads it, and of 64 KiB + 1 bytes it gives `None`.
 - AC40c. (CISO N1) An `origin` of `https://user:tok@github.com/o/r.git?a=b#c` is returned as
   `https://github.com/o/r.git`, and `tok` appears nowhere in the response or the daemon's output.
 - AC40d. (Core) `origin_url` table: the plain form, `[remote.origin]`, upper-case `URL`, quotes with escapes, a
   trailing comment, a second `url` (the first wins), another remote before `origin`, no `origin`, an `include` line
-  (ignored), a continued value (`None`). `strip_remote_url` table: the AC40c URL, `ssh://git@host/o/r.git`,
-  `git@github.com:o/r.git` (as is), `user:pass@host:o/r.git` and `user:pa/ss@host:o/r.git` → `host:o/r.git`, a
-  local path, a URL with a space or a
-  control character (`None`), 2,049 characters (`None`); a generated check over at least 500 combinations of scheme,
-  userinfo (`tok`, `u:tok`, `u:tok@x` with an `@` inside, `u:to/k` with a `/` inside), host, port, path, query and
-  fragment never returns the fake credential or any part of it. The project match finds the project for the https, `.git` and
-  SSH forms of its home repo, and none for another repo.
+  (ignored), a continued value (`None`).
+  `strip_remote_url` table (CISO F1, N6): the AC40c URL; `https://u:pa#ss@host/o/r` and `https://u:pa?ss@host/o/r` →
+  `https://host/o/r`; `user:tok@host:o/r?u=https://x` → `host:o/r?u=https://x`; `https://u:to/k@host/o/r` →
+  `https://host/o/r`; `ssh://git@host/o/r.git` → `ssh://host/o/r.git`; `git@github.com:o/r.git` (as is);
+  `user:pass@host:o/r.git`, `user:pa/ss@host:o/r.git` and `deploy@host:o/r.git` → `host:o/r.git`; a local path (as
+  is); a URL with a space, a control character, U+202E or U+200B (`None`); 2,049 characters (`None`). None of the
+  outputs contains `pa`, `ss` or `tok`.
+  Generated check: at least 1,000 combinations of scheme (`https://`, `ssh://`, `git+ssh://`, none), userinfo, host,
+  port, path, query and fragment. The userinfo holds a fake credential, alone or as `u:<cred>`, with an `@`, `/`, `?`,
+  `#` or `://` inside it. The query and fragment hold an `@` or `://` or neither. The output never contains the
+  credential or either half of it split at the inserted character.
+  `redact_userinfo` (CISO N1): the same three F1 URLs give outputs with `***` and none of `pa`, `ss` or `tok`, and
+  its existing tests still pass. A test changes only where the new rule redacts more than the old one, and the PR
+  says which.
+  The project match finds the project for the https, `.git` and SSH forms of its home repo, and none for another
+  repo.
 - AC40e. The contract test `the_routes_of_part_c8_are_the_contracts` checks that the operations marked `C8` in
   `fogond.yaml` are exactly `GET /v1/doctor`, `GET /v1/setup/check`, `GET /v1/setup/orchestrator` and
   `POST /v1/setup/projects/inspect`, and the daemon answers each (not `404`).
@@ -273,7 +336,10 @@ written as literals.
   property-testing crate, `fogon-core` has none).
 - Adapter (`fogon-host-runtime`): the `gh` check and `gemini_installed` with shell stubs in temporary directories,
   as `cli_probe.rs` tests do (AC39a).
-- Daemon unit (`fogon-daemon`, `#[cfg(test)]`): the two locks over fakes (AC39c).
+- Daemon unit (`fogon-daemon`, `#[cfg(test)]`): the two locks over fakes (AC39c), the report mapping (AC39e), the
+  fail-closed `$HOME` (AC40a) and the `.git/config` reader (AC40b).
+- Fixture halves and credentials in the generated check are distinctive strings (built with `concat!`) that occur
+  in no host, path or scheme of the generator, so "never contains" cannot pass or fail by accident.
 - Binary (`fogon-daemon/tests/api.rs`): AC39, AC39b, AC39d, AC40 to AC40c, AC40e, against `fogon-multica-emulator`,
   shell stubs (not `fogon-agent-cli-emulator`: its handling of a cleared environment changes in #109, and C8 needs
   only an exit code) and temporary directories. The daemon tests follow the rules from the human's note: wait for
@@ -283,19 +349,19 @@ written as literals.
 
 ## Size
 
-About 450 lines of production code (tests, the contract and docs not counted):
+About 490 lines of production code (tests, the contract and docs not counted), including the review findings:
 
 | Piece | Lines |
 | --- | --- |
-| `fogon-host-runtime`: `gh` check (lookup, clean environment, timeout and kill) 60, `gemini_installed` 5 | 65 |
+| `fogon-host-runtime`: `gh` check (lookup, clean environment, `Instant` deadline) 60, process group and group kill (N4) 15, `gemini_installed` 5 | 80 |
 | `fogon-daemon`: setup check endpoint and its lock | 45 |
 | `fogon-daemon`: orchestrator read | 30 |
-| `fogon-daemon`: doctor endpoint, lock, state read, mapping and escape | 60 |
-| `fogon-core`: `origin_url` 60, `strip_remote_url` (N1) 35, project match 20 | 115 |
-| `fogon-daemon`: inspect body and path rules 55, folder reads 45, factory lookup and endpoint 35 | 135 |
+| `fogon-daemon`: doctor endpoint, lock, state read, mapping, escape and cuts of `name`, `detail`, notes (N5) | 65 |
+| `fogon-core`: `origin_url` 60, shared userinfo helper and `strip_remote_url` (FOGO-85 N1, F1, N6) 40, `redact_userinfo` on the helper (N1; replaces its body) 5, project match 20 | 125 |
+| `fogon-daemon`: inspect body and path rules with the fail-closed `$HOME` (N3) 55, folder reads with the descriptor check and bounded read (N2) 55, `spawn_blocking` and deadline (N3) 10, factory lookup and endpoint 35 | 155 |
 
-FOGO-85's split estimated 330; the exact path rules, the `.git/config` reader (no `git` process) and the `gh` check
-local to C8 (Decision 1) add about 120. Above the 400 target and under the 800 guideline: the four reads are one
+FOGO-85's split estimated 330. The exact path rules, the `.git/config` reader (no `git` process) and the `gh` check
+local to C8 (Decision 1) add about 120. The design review findings add about 40. Above the 400 target and under the 800 guideline: the four reads are one
 behavior, the onboarding's read side, and splitting inspect off would leave two parts of about 230 that the same
 screen needs together.
 
@@ -306,5 +372,6 @@ D39 does not apply).
 
 ## Pull request
 
-Title and body name FOGO-95 only (never FOGO-85). The contract changes in this branch are descriptions only;
-`info.version` and `CONTRACT_VERSION` stay `1.1.0`.
+Title and body name FOGO-95 only (never FOGO-85). The contract changes in this branch are descriptions and response
+annotations only (`maxLength` and `x-fogon-untrusted` on the doctor report, which promise more to clients and
+change no request). `info.version` and `CONTRACT_VERSION` stay `1.1.0`.

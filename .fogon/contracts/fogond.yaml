@@ -385,6 +385,9 @@ paths:
       operationId: inspectProjectFolder
       x-fogon-part: C8
       summary: Onboarding "bring a project". Read only; a POST because a path is not a resource.
+      description: >-
+        Answers in setup mode too. The folder is read on a blocking thread with a 5-second deadline; past it the
+        answer is `500 internal`. Without a canonical `$HOME` every path is `400 invalid_path`.
       requestBody:
         required: true
         content:
@@ -1102,10 +1105,20 @@ components:
             type: object
             required: [name, status, detail]
             properties:
-              name: { type: string }
+              name:
+                type: string
+                maxLength: 200
+                description: May hold Multica runtime names; hidden characters escaped as `<U+XXXX>`.
+                x-fogon-untrusted: true
               status: { type: string, enum: [passed, failed, skipped] }
-              detail: { type: string, x-fogon-untrusted: true }
-        notes: { type: array, items: { type: string } }
+              detail:
+                type: string
+                maxLength: 500
+                description: May hold upstream error text; escaped like `name`.
+                x-fogon-untrusted: true
+        notes:
+          type: array
+          items: { type: string, maxLength: 500, x-fogon-untrusted: true }
 
     SetupCheck:
       type: object
@@ -1174,9 +1187,10 @@ components:
           type: [string, "null"]
           description: >-
             The `origin` remote URL read from `.git/config` (the only file read; no `git` process runs) with any
-            userinfo, query and fragment removed (never a credential); an scp-like `git@host:owner/repo.git` is
-            returned as is, and its user is removed when it holds a `:` or a `/`. Null without a main work tree
-            (`.git` a directory), an `origin`, or a `.git/config` that is a regular file of at most 64 KiB.
+            userinfo, query and fragment removed (never a credential; the userinfo goes up to the last `@` of the
+            URL); an scp-like `git@host:owner/repo.git` is returned as is, and any user other than `git` is removed.
+            Null without a main work tree (`.git` a directory), an `origin`, or a `.git/config` that is a regular
+            file of at most 64 KiB, and null when the URL holds a control, whitespace or Unicode format character.
           x-fogon-untrusted: true
         linked_repos:
           type: array
