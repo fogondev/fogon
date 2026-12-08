@@ -231,3 +231,64 @@ imported next to passes 11 and 12.
 - Re-run the same confirmation run. If it fails again, its line should now say why, for example `authentication_failed`.
   A rejected token is fixed with `fogon eval setup --rebuild`, which asks whether to replace the token.
 - Last time, the `test` failure on `720118e` did not repeat on later heads.
+
+---
+
+# Fourth pass (head `0f89265`, D75 in `a1f927a` and `73d9a7b`)
+
+**Result: approved.** Zero blocking findings, one non-blocking note. Rejection count for this gate stays at 1.
+
+The human's second confirmation run showed `Refusing to start without a working sandbox`. The human decided D75: inside
+the eval container, Claude Code's OS sandbox is off and the container is the boundary. Do not install bubblewrap, and
+do not loosen the container. The decision is the human's; this pass checks that the code does only that.
+
+## Scanners and checks (head `0f89265`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 147114064386 | pass |
+| semgrep (`p/default`) | 147114063579 | pass |
+| trivy | 147114063370 | pass |
+
+Security workflow run 47958378978: no high or critical result. In run 47958379611, architecture, coverage, deny and
+lint pass, and `test` was still running when I wrote this. All 8 checks passed on code head `8c75c5a` (runs 47957832860
+and 47957832780); `0f89265` adds only a review document.
+
+## Review of D75
+
+| Item | Where | Verdict |
+| --- | --- | --- |
+| Only the eval path changes | `install/mod.rs` `layout` vs `layout_with`, `rendered_files` | OK. `layout` (used by `fogon permissions install` and its check, lines 350 and 457) passes `os_sandbox: true`. Only `rendered_files`, which is `pub(crate)`, passes `false`. Its two callers are both eval-only: `container_install.rs` (the in-container install) and `provider.rs` `ClaudeInstallRenderer::expected` (the host-side tamper check). So the install and the tamper check stay byte-equal. |
+| Only the two flags change | `render.rs` `sandbox` | OK. `enabled` and `failIfUnavailable` follow `os_sandbox`; `allowUnsandboxedCommands: false`, the file-system and network fields, the guard hook, the deny rules and the attribution are unchanged. `the_eval_container_render_differs_from_production_only_in_the_os_sandbox` checks this for all six roles. `every_role_runs_bash_in_the_os_sandbox` pins production. |
+| The container is not loosened | `fogon-docker` `run_args`, Dockerfile | OK. The argv allow-list (AC 67) and the Dockerfile are unchanged by D75: no bubblewrap, no seccomp or namespace flag. |
+| Dependencies | `Cargo.lock` | Unchanged since the first pass: only the `fogon-cli` → `uuid` edge. |
+| Opt-in Docker test | `tests/eval_setup.rs` `claude_code_gets_past_the_sandbox_check_with_the_eval_settings` | Test-only. It runs with no token and makes no API call; it is not run in CI. |
+| D75 in `DESIGN.md` | `73d9a7b` | Matches the human's decision, including the rejected option B. |
+
+### N-E (non-blocking): the sandbox's network and file-system lists are inert in the container, and the docs do not say so
+
+- **Where:** D75 in `docs/DESIGN.md` ("Los demás ajustes del rol siguen como se generan: el guard, los permisos y la
+  lista de red"), and `evals/README.md`, which does not mention D75.
+- **Issue:** with `sandbox.enabled: false`, Claude Code no longer enforces the `sandbox.network` allowed domains or the
+  `sandbox.filesystem` rules. They stay in the file but do nothing. In the container the agent's processes have the
+  container's egress (the default bridge, every host, per ADR 0014 option A), not the role's domain list. The guard hook
+  and the permission rules still apply. Reading D75 as "the network list still applies" would overstate the control.
+  This changes nothing ADR 0014 had not already accepted: the network list was never the eval's egress control.
+- **Fix:** one sentence in `evals/README.md`, the section on what the container can and cannot see: the OS sandbox is
+  off (D75); the role's sandbox network and file-system lists are not enforced inside the container; egress is the
+  container network (ADR 0014); the guard and the permission rules still apply. Optionally, make the D75 wording say
+  "the list stays in the file". This is for the human or a follow-up and does not block.
+
+## QA's files
+
+One report, `FOGO-84-qa.md` (3443 bytes), and one evidence file, `pass-14-eval-run.evidence.md` (12428 bytes). Both are
+UTF-8 text, and their names match the required patterns. The report replaces the third-pass report; the evidence is
+imported next to passes 11 to 13.
+
+## For the human (`ready_for_human`)
+
+- Before the third confirmation run, run the opt-in Docker test once:
+  `FOGON_TEST_DOCKER=1 FOGON_TEST_IMAGE=fogon-eval:<tag> cargo test -p fogon-cli --test eval_setup claude_code_gets`.
+  It shows, with no token and no API call, that Claude Code gets past the sandbox check.
+- Then the same `confirm.sh`. A new image tag is expected only if the Dockerfile, `Cargo.lock` or `crates/` changed;
+  they did, so run `fogon eval setup` first.

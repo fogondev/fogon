@@ -1,23 +1,22 @@
-# FOGO-84 QA report (third pass, after the human's confirmation run)
+# FOGO-84 QA report (fourth pass, D75: eval container runs without Claude Code's OS sandbox)
 
-- Head: 8b4cb616dc2d9bcacffe6e5f207354713b730ed3 (pull request #94; code head 7ffbe53, the last commit only edits `.fogon/reviews/FOGO-84-integration.md`) · Base: develop 992d4673a9ea95a75f3ce240b7885d8a385fc3b6
+- Head: 0f89265bedc20def56c570f0261d0518e26e1ca1 (pull request #94; code head 8c75c5a, the last commit only edits a review document) · Base: develop 992d4673a9ea95a75f3ce240b7885d8a385fc3b6
 - Environment: macOS (Darwin 25.2.0) arm64, the agents' user, runner `fogon` as installed
 - Budget: 5 steps in one scenario file, head and base
-- Changes since the second pass (d7fd39d): a failed turn now records and prints why (`reason`: the last stream-json `result` line, or the last line; redacted before the 200-character cut); a run that exited badly with no tokens is "failed before the model answered", not a comparison; files `provider.rs`, `real.rs`, `run.rs`, `record.rs`, `redact.rs`, `runner.rs`, `eval_run.rs`, `evals/README.md` and their tests.
+- Changes since the third pass (7ffbe53): the eval container installs the role's `settings.json` with `sandbox.enabled: false` and `sandbox.failIfUnavailable: false` (D75, decided by the human after the second confirmation run showed "Refusing to start without a working sandbox"); production `fogon permissions install` is unchanged; D75 added to `docs/DESIGN.md` (asked for by the human); the branch is merged with `develop`.
 
 Decision in force (human): criteria needing an emulator, a terminal or a container are `PASS (CI)`; the sandbox denies `openpty`.
 
 ## Acceptance criteria
 
-CI: runs 47951251274 and 47951251431 on 7ffbe53 completed successfully (all 8 checks). On 8b4cb61 the runs (47951925267, 47951925237) were still in progress; 8b4cb61 differs from 7ffbe53 only in a review document.
+CI: runs 47957832860 and 47957832780 on 8c75c5a completed successfully (all 8 checks). On 0f89265 the runs (47958378978, 47958379611) had not finished; 0f89265 differs from 8c75c5a only in a review document.
 
 | AC | Result | Evidence |
 | --- | --- | --- |
-| 34, 37, 55, 65, 67, 78, 79, 84.1–84.6, B-1 | PASS (CI) | unchanged from earlier passes; tests as in the first and second reports; run 47951251274 |
-| 40 (agents' account refuses) | PASS | live on head: `eval-run-live/head/04-the-agents-account-is-refused-before-an.txt`, exit 2, no plan printed |
-| Confirmation-run defect 1: a failed turn shows why, token redacted | PASS (CI) | `a_failed_turn_says_why_from_the_result_line_with_the_token_redacted`, `a_failed_turn_without_a_result_line_gives_its_last_line_and_a_clean_one_gives_none`, `a_token_cut_by_the_length_bound_is_redacted_before_the_cut` (`real_tests.rs`), `a_result_line_says_how_the_turn_ended_and_other_lines_say_nothing` (`provider.rs`) |
-| Confirmation-run defect 2: a run that never reached the model is not a comparison | PASS (CI) | `a_run_that_ended_badly_without_a_token_failed_before_the_model_answered` |
-| The human's confirmation run on this head | NOT RUN | E10: no agent performs a real run. The previous real run failed (both turns exit 1, rejected token or similar); this pass cannot tell whether the cause was the token or the container, so the human's re-run is the real test, and the new `reason` line should now say why |
+| 34, 37, 40, 41, 55, 65, 67, 78, 79, 84.1–84.6, B-1, failed-turn reason | PASS (CI) | unchanged from earlier passes; run 47957832860 |
+| 40 live (agents' account refuses) | PASS | `eval-run-live/head/04-the-agents-account-is-refused-before-an.txt`, exit 2, no plan printed |
+| D75: eval render differs from production only in the OS sandbox flags, for all six roles; production render unchanged | PASS (CI) | `the_eval_container_render_differs_from_production_only_in_the_os_sandbox` and `every_role_runs_bash_in_the_os_sandbox` in `crates/fogon-claude-code/tests/install.rs`; the host-side expected render uses the same function, so the tamper check stays byte-equal (tests in `provider.rs`) |
+| D75: Claude Code starts in the real container | NOT RUN | needs the container and the token (E10). The developer's opt-in Docker test (`FOGON_TEST_DOCKER=1`) was not run by anyone yet. This is the exact gap the last two confirmation runs found; only the human's third run shows it |
 
 ## Before and after
 
@@ -25,7 +24,7 @@ CI: runs 47951251274 and 47951251431 on 7ffbe53 completed successfully (all 8 ch
 
 ## Reproduced bugs
 
-The confirmation run's silent failure (exit 1, 0 tokens, no reason): needs a real token and a container, not reproducible in this sandbox; covered by the fake-engine tests above.
+The confirmation run's refusal "Refusing to start without a working sandbox": needs the container, not reproducible here; the render change is covered by the tests above.
 
 ## Exploratory
 
@@ -33,8 +32,8 @@ Wrong input, a second run of the same command, nonexistent packs. Not tried: ter
 
 ## Repository hygiene
 
-Files added beyond the earlier passes: none outside `.fogon/`. No generated or binary artifacts. No changes to `qa/scenarios/**` or `qa/seeds/**`.
+The pull request adds, outside `.fogon/`: `crates/fogon-claude-code/src/container_install.rs`, `crates/fogon-cli/src/eval_run.rs`, `crates/fogon-cli/tests/eval_run.rs`, `crates/fogon-docker/tests/image_info.rs`. No generated or binary artifacts. No changes to `qa/scenarios/**` or `qa/seeds/**`. `docs/DESIGN.md` changes (D75) were requested by the human.
 
 ## Findings
 
-None.
+None. Note for the human: the opt-in Docker test should be run once with Docker before the next confirmation run.
