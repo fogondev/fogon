@@ -2412,11 +2412,18 @@ fn turn(
     });
     let finish = format!("/_emulator/chat/sessions/{session}/finish");
     assert_eq!(emu(emulator, "POST", &finish, &json!({})).0, 200);
+    let finished = Instant::now();
     gather(sse, seen, reply, |s| {
         chat_kinds(s, "chat.message")
             .iter()
             .any(|d| d["message"]["text"] == reply)
     });
+    // AC54: while the Chief of Staff is thinking the poller is fast: the reply shows within 4 s.
+    assert!(
+        finished.elapsed() < Duration::from_secs(4),
+        "the reply took {:?}",
+        finished.elapsed()
+    );
     gather(sse, seen, "idle", |s| {
         chat_kinds(s, "chat.cos_state")
             .last()
@@ -2491,6 +2498,22 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
     // Two turns of the scripted Chief of Staff, each held running until the daemon sees it.
     turn(&emulator, &mut sse, &mut seen, ("one", 1), "first reply");
     turn(&emulator, &mut sse, &mut seen, ("two", 2), "second reply");
+
+    // AC54b: chips that Multica sets on the newest reply after the daemon read it give exactly
+    // one `chat.quick_actions`, with the escaped labels and no prompt.
+    emulator.with_state(|state| {
+        let messages = state["chat_sessions"][0]["messages"]
+            .as_array_mut()
+            .unwrap();
+        let reply = messages
+            .iter_mut()
+            .find(|m| m["content"] == "second reply")
+            .unwrap();
+        reply["quick_actions"] = json!([{"label": "Next\u{202e}one", "prompt": "SECRET-PROMPT"}]);
+    });
+    gather(&mut sse, &mut seen, "the late chips", |s| {
+        !chat_kinds(s, "chat.quick_actions").is_empty()
+    });
     seen.extend(sse.settle(Duration::from_secs(11)));
 
     let messages = chat_kinds(&seen, "chat.message");
@@ -2530,17 +2553,12 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
         "a state is announced when it changes: {states:?}"
     );
     let chips = chat_kinds(&seen, "chat.quick_actions");
-    let mut chip_ids: Vec<&str> = chips
-        .iter()
-        .map(|d| d["message_id"].as_str().unwrap())
-        .collect();
-    let chips_total = chip_ids.len();
-    chip_ids.sort_unstable();
-    chip_ids.dedup();
+    assert_eq!(chips.len(), 1, "exactly one chips event: {chips:?}");
+    let second_id = find("second reply")["id"].clone();
+    assert_eq!(chips[0]["message_id"], second_id);
     assert_eq!(
-        chip_ids.len(),
-        chips_total,
-        "one chips event per message id"
+        chips[0]["quick_actions"],
+        json!([{"label": "Next<U+202E>one"}])
     );
 
     // AC55b: every frame and body follows the contract; nothing secret came out anywhere.
@@ -2573,4 +2591,32 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
         stderr(&output)
     );
     assert_no_secrets(&token, &everything, &secrets);
+}
+
+#[test]
+fn ac53_a_session_held_with_another_agent_has_no_chief_of_staff_author() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(4)),
+        None,
+    ))
+    .unwrap();
+    // Multica holds the session with the developer, not with the project's Chief of Staff.
+    emulator.with_state(|state| state["chat_sessions"][0]["agent_id"] = json!(uid(0xc)));
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    wait_for("the sessions to be listed", || {
+        requests(&emulator)
+            .iter()
+            .any(|r| path_has(r, "/api/chat/sessions?status=all"))
+    });
+    let page = daemon.get("/v1/chat/demo/messages", &[]).json();
+    let authors: Vec<&str> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["author"].as_str().unwrap())
+        .collect();
+    assert_eq!(authors, ["human", "other", "human", "other"]);
 }
