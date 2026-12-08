@@ -12,10 +12,16 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use fogon_core::evals::application::{ClientSignal, ContainerEngine, EngineError, EngineStatus};
+use fogon_core::evals::application::{
+    ClientSignal, ContainerEngine, EngineError, EngineStatus, ImageInfo,
+};
 use fogon_core::evals::domain::{
     CPUS, ContainerSpec, EVAL_MOUNT, MAX_LINE_BYTES, MEMORY, PIDS_LIMIT, TMPFS, TOKEN_ENV,
+    is_cli_version, is_content_id,
 };
+
+/// The image label that names the Claude Code version the image was built with.
+const CLI_VERSION_LABEL: &str = "dev.fogon.claude-code-version";
 use fogon_core::shared::domain::Secret;
 
 /// How long a probe may take.
@@ -273,6 +279,40 @@ impl ContainerEngine for DockerEngine {
             Err(ProbeError::Failed) => Ok(false),
             Err(ProbeError::NotFound) => Err(EngineError("docker not found".to_owned())),
         }
+    }
+
+    fn image_info(&self, reference: &str) -> Result<ImageInfo, EngineError> {
+        let format = format!("{{{{.Id}}}} {{{{index .Config.Labels \"{CLI_VERSION_LABEL}\"}}}}");
+        let answer = self
+            .probe(&["image", "inspect", "--format", &format, reference])
+            .map_err(|_| EngineError("cannot inspect the image".to_owned()))?;
+        let mut words = answer.split(' ');
+        let id = words.next().unwrap_or_default();
+        if !is_content_id(id) {
+            return Err(EngineError(
+                "the image id is not a sha256 content id".to_owned(),
+            ));
+        }
+        let label = words.next().unwrap_or_default();
+        Ok(ImageInfo {
+            id: id.to_owned(),
+            claude_code_version: (words.next().is_none() && is_cli_version(label))
+                .then(|| label.to_owned()),
+        })
+    }
+
+    fn running(&self, prefix: &str) -> Result<Vec<String>, EngineError> {
+        // The filter is a regular expression: the prefix is matched again here, as text.
+        let filter = format!("name=^{prefix}");
+        let listing = self
+            .probe(&["ps", "--filter", &filter, "--format", "{{.Names}}"])
+            .map_err(|_| EngineError("cannot list containers".to_owned()))?;
+        Ok(listing
+            .lines()
+            .map(str::trim)
+            .filter(|name| name.starts_with(prefix))
+            .map(str::to_owned)
+            .collect())
     }
 
     fn images(&self, repository: &str) -> Result<Vec<String>, EngineError> {

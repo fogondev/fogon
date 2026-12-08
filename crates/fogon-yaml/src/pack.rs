@@ -93,8 +93,12 @@ fn front_matter(text: &str) -> Option<&str> {
     Some(&rest[..=end])
 }
 
-/// Reads and validates the document of one role.
-fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
+/// Reads and validates the document of one role from the text of its `ROLE.md`, for a role pack
+/// that is a directory (an eval's baseline or candidate) and not the embedded one.
+///
+/// # Errors
+/// [`PackError`] when the document is malformed.
+pub fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
     let id = role.id();
     let yaml = front_matter(text)
         .ok_or_else(|| invalid(&format!("roles/{id}/ROLE.md has no front matter")))?;

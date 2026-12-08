@@ -131,6 +131,18 @@ impl CostRules {
     pub fn price(&self, model: &ModelId) -> Option<&Price> {
         self.prices.get(model)
     }
+
+    /// The highest price per million tokens of any kind of any model of the table, in micro-USD:
+    /// an upper bound for the cost of tokens whose model and kind are not known yet.
+    #[must_use]
+    pub fn highest_micro_usd_per_mtok(&self) -> u64 {
+        self.prices
+            .0
+            .values()
+            .flat_map(|p| [p.input, p.output, p.cache_read, p.cache_write])
+            .max()
+            .unwrap_or_default()
+    }
 }
 
 /// The estimated cost of a group of usage rows.

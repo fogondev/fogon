@@ -890,3 +890,46 @@ fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
     assert_eq!(hooks.as_array().unwrap().len(), 1);
     assert!(hooks[0]["command"].as_str().unwrap().contains(" pack "));
 }
+
+#[test]
+fn the_eval_container_render_differs_from_production_only_in_the_os_sandbox() {
+    // D75: inside the eval container Claude Code's OS sandbox is off; `fogon permissions install`
+    // (D68) keeps it on, and nothing else changes.
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let stack = StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]);
+    let policies = Role::ALL
+        .iter()
+        .map(|role| {
+            let doc = EmbeddedBrigadePack.role(*role).unwrap();
+            fogon_core::factory::application::role_policy(*role, &doc.permissions, &stack)
+        })
+        .collect();
+    let renderer =
+        fogon_claude_code::ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", true);
+    for role in ROLES {
+        let production = fs::read_to_string(s.file(&format!("roles/{role}/claude/settings.json")))
+            .unwrap()
+            .replace(s.dir.to_str().unwrap(), "/eval/config")
+            .replace(s.guard.to_str().unwrap(), "/opt/fogon/bin/fogon");
+        let mut production: Value = serde_json::from_str(&production).unwrap();
+        let in_container =
+            fogon_core::evals::application::InstallRenderer::expected(&renderer, role)
+                .unwrap()
+                .into_iter()
+                .find(|(path, _)| path.ends_with("claude/settings.json"))
+                .unwrap()
+                .1;
+        let mut eval: Value = serde_json::from_str(&in_container).unwrap();
+        assert_eq!(production["sandbox"]["enabled"], true, "{role}");
+        assert_eq!(production["sandbox"]["failIfUnavailable"], true, "{role}");
+        assert_eq!(eval["sandbox"]["enabled"], false, "{role}");
+        assert_eq!(eval["sandbox"]["failIfUnavailable"], false, "{role}");
+        for settings in [&mut production, &mut eval] {
+            let sandbox = settings["sandbox"].as_object_mut().unwrap();
+            sandbox.remove("enabled");
+            sandbox.remove("failIfUnavailable");
+        }
+        assert_eq!(production, eval, "{role}");
+    }
+}

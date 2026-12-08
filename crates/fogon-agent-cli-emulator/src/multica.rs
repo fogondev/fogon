@@ -23,6 +23,8 @@ pub(crate) fn run(
         ["issue", "status", rest @ ..] => status(state, rest),
         ["issue", "update", rest @ ..] => update(state, rest, (cwd, root)),
         ["issue", "assign", rest @ ..] => assign(state, rest),
+        ["issue", "metadata", "get", rest @ ..] => metadata_get(state, rest),
+        ["issue", "metadata", "list", rest @ ..] => metadata_list(state, rest),
         ["issue", "metadata", "set", rest @ ..] => metadata_set(state, rest),
         ["issue", "create", rest @ ..] => create(state, rest, (cwd, root)),
         ["issue", "children", rest @ ..] => children(state, rest),
@@ -249,6 +251,25 @@ fn metadata_set(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
         .metadata
         .insert(k.to_string(), v.to_string());
     Ok(format!("{k} set\n"))
+}
+
+/// `issue metadata get <id> --key K`: the value alone; a key that is not set prints nothing and
+/// succeeds, since the roles read a missing counter as 0.
+fn metadata_get(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(rest, &[], &["key", "output"])?;
+    let idx = issue_index(state, &p.expect(1, "multica issue metadata get <id>")?[0])?;
+    let key = p.value("key").ok_or_else(|| failed("--key is required"))?;
+    Ok(state.issues[idx]
+        .metadata
+        .get(key)
+        .map_or_else(String::new, |value| format!("{value}\n")))
+}
+
+/// `issue metadata list <id>`: every key of the issue, as a JSON object.
+fn metadata_list(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(rest, &[], &["output"])?;
+    let idx = issue_index(state, &p.expect(1, "multica issue metadata list <id>")?[0])?;
+    Ok(pretty(&json!(state.issues[idx].metadata)))
 }
 
 fn create(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fail> {
