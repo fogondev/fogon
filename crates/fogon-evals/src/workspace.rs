@@ -166,8 +166,19 @@ impl FsWorkspace {
             &run.dirs.run,
             &["clone", "-q", "--template=", "--", &origin, name],
             &[],
-        )
-        .map(drop)
+        )?;
+        // In a container the host's path to `origin.git` does not exist: the clone's remote must
+        // name the same repository where the container sees it, or the agent's push cannot work.
+        if let Some(mount) = &self.mounted_at {
+            let inside = mount.join("origin.git").to_string_lossy().into_owned();
+            self.git(
+                run,
+                &run.dirs.run.join(name),
+                &["remote", "set-url", "origin", &inside],
+                &[],
+            )?;
+        }
+        Ok(())
     }
 
     fn build_origin(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {

@@ -206,6 +206,11 @@ fn materialize_lays_out_the_run_root_for_the_mount() {
     let state = std::fs::read_to_string(root.join("state.json")).unwrap();
     assert!(state.contains("\"/eval/origin.git\""), "{state}");
     assert!(!state.contains(root.to_str().unwrap()));
+    // The agent's clone pushes to a path the container can resolve, never to a host path (the
+    // third confirmation run: "origin remote path not found in this sandbox").
+    let config = std::fs::read_to_string(root.join("run/f/.git/config")).unwrap();
+    assert!(config.contains("url = /eval/origin.git"), "{config}");
+    assert!(!config.contains(root.to_str().unwrap()), "{config}");
     // The installed files are the container's to write.
     assert!(!root.join("config/roles").exists());
     let inputs = prepared.inputs;
