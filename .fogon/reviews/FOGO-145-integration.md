@@ -16,3 +16,9 @@ Head: 026bd45b9c24a1266b3d912d149452cc34ac8306 (PR #117, base develop).
 - `test` (3m28s) and `coverage` (3m31s) still FAIL (run 48094119237); the other six checks pass.
 - The Developer could not reproduce locally either (sandbox denies port binding). The failing test is unknown without the job log.
 - Rejection limit reached (3 of 3): escalated to the Chief of Staff.
+
+## Final run on 39c9757 (approved)
+- No compose environment in this project; CI is the gate.
+- `gh pr checks 117`: architecture, coverage, deny, gitleaks, lint, semgrep, test and trivy all pass (run 48113139678 and 48113139871).
+- The earlier failure came from the emulator seed missing the `infra` status; fixed by the Developer.
+- Stage-1 dependency (FOGO-144) is merged into develop and develop is merged into the branch.
