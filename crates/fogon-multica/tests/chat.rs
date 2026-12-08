@@ -261,11 +261,56 @@ async fn pending_task_is_thinking_only_with_a_task_id_and_a_status() {
 }
 
 #[tokio::test]
-async fn the_guard_read_fails_closed_until_it_is_confirmed() {
-    let server = Server::start(|_| Reply::json(200, "[]"));
+async fn the_guard_reads_the_user_every_runtime_owner_and_each_agents_runtime() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/api/me" => Reply::json(200, "{\"id\":\"human-1\",\"email\":\"x@y.z\"}"),
+        "/api/runtimes" => Reply::json(
+            200,
+            "[{\"id\":\"r1\",\"owner_id\":\"bot-1\",\"name\":\"a\"},\
+              {\"id\":\"r2\",\"owner_id\":null},{\"id\":\"r3\",\"owner_id\":\"human-1\"}]",
+        ),
+        "/api/agents" => Reply::json(
+            200,
+            "[{\"id\":\"a1\",\"name\":\"cos\",\"runtime_id\":\"r1\",\"archived_at\":null},\
+              {\"id\":\"a2\",\"name\":\"ghost\",\"runtime_id\":\"missing\",\"archived_at\":null},\
+              {\"id\":\"a3\",\"name\":\"old\",\"runtime_id\":\"r3\",\"archived_at\":\"2026-01-01T00:00:00Z\"}]",
+        ),
+        _ => Reply::status(404),
+    });
+    let seen = adapter(&server.url)
+        .workspace_runtimes()
+        .await
+        .expect("read");
+    assert_eq!(seen.current_user, "human-1");
     assert_eq!(
-        adapter(&server.url).workspace_runtimes().await,
+        seen.runtime_owners,
+        vec![Some("bot-1".to_owned()), None, Some("human-1".to_owned())]
+    );
+    let owners: Vec<_> = seen
+        .agents
+        .iter()
+        .map(|a| (a.name.as_str(), a.runtime_owner.as_deref()))
+        .collect();
+    assert_eq!(owners, vec![("cos", Some("bot-1")), ("ghost", None)]);
+}
+
+#[tokio::test]
+async fn a_failed_or_capped_guard_read_is_an_error_never_a_short_list() {
+    let failing = Server::start(|request| match request.path.as_str() {
+        "/api/me" => Reply::json(200, "{\"id\":\"u\"}"),
+        _ => Reply::status(500),
+    });
+    assert_eq!(
+        adapter(&failing.url).workspace_runtimes().await,
         Err(ChatError::Unavailable)
     );
-    assert!(server.requests().is_empty());
+    let capped = Server::start(|request| match request.path.as_str() {
+        "/api/me" => Reply::json(200, "{\"id\":\"u\"}"),
+        "/api/runtimes" => Reply::json(200, &format!("[\"{}\"]", "a".repeat(1_100_000))),
+        _ => Reply::json(200, "[]"),
+    });
+    assert_eq!(
+        adapter(&capped.url).workspace_runtimes().await,
+        Err(ChatError::Unavailable)
+    );
 }

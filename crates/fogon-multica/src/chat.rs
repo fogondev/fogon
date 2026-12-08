@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use fogon_core::chat::application::{
     ChatError, ChatPort, CosState, Page, PageToken, SessionInfo, WorkspaceRuntimes,
 };
-use fogon_core::chat::domain::{RemoteMessage, RemoteRole};
+use fogon_core::chat::domain::{AgentRuntime, RemoteMessage, RemoteRole};
+use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
 use fogon_core::shared::domain::parse_rfc3339;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -270,11 +271,71 @@ impl ChatPort for MulticaOrchestrator {
         })
     }
 
-    /// Not read yet: how a token finds its own user and which field names a runtime's owner are
-    /// not confirmed against Multica's source (CISO C1). Until they are, the guard cannot pass, so
-    /// the chat stays refused (fail closed).
+    /// The N3 guard's reads (confirmed against Multica's source at `e1fe10d66`): `GET /api/me` for
+    /// the token's user, `GET /api/runtimes` for every runtime's `owner_id`, `GET /api/agents` for
+    /// each agent's `runtime_id`. A read over its cap is an error, never a short list.
     async fn workspace_runtimes(&self) -> Result<WorkspaceRuntimes, ChatError> {
-        Err(ChatError::Unavailable)
+        let me: WireUser = self.guard_read("/api/me", SMALL_CAP).await?;
+        let runtimes: Vec<WireRuntime> = self.guard_read("/api/runtimes", SESSIONS_CAP).await?;
+        let agents: Vec<WireAgent> = self.guard_read("/api/agents", AGENTS_CAP).await?;
+        let owner_of = |runtime: &str| {
+            runtimes
+                .iter()
+                .find(|row| row.id == runtime)
+                .and_then(|row| row.owner_id.clone())
+        };
+        Ok(WorkspaceRuntimes {
+            current_user: me.id,
+            runtime_owners: runtimes.iter().map(|row| row.owner_id.clone()).collect(),
+            agents: agents
+                .iter()
+                .filter(|agent| agent.archived_at.is_none())
+                .map(|agent| AgentRuntime {
+                    name: agent.name.clone(),
+                    runtime_owner: owner_of(&agent.runtime_id),
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The agent list carries the agents' full instructions: the same cap as the sync read.
+const AGENTS_CAP: usize = 8 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct WireUser {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct WireRuntime {
+    id: String,
+    owner_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireAgent {
+    name: String,
+    runtime_id: String,
+    archived_at: Option<String>,
+}
+
+impl MulticaOrchestrator {
+    async fn guard_read<T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        cap: usize,
+    ) -> Result<T, ChatError> {
+        let sent = self
+            .call(Method::GET, path, path, None)
+            .await
+            .map_err(|error| match error {
+                OrchestratorError::Unauthorized => ChatError::Unauthorized,
+                _ => ChatError::Unavailable,
+            })?;
+        self.read(sent, cap)
+            .await
+            .map_err(|_| ChatError::Unavailable)
     }
 }
 
