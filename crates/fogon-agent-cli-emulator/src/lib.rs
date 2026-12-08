@@ -25,6 +25,9 @@ pub(crate) enum Fail {
     /// Supported, but it failed: exit 1.
     #[error("{0}")]
     Failed(String),
+    /// Supported, but it failed with a message the real CLI prints without its `multica: ` prefix: exit 1.
+    #[error("{0}")]
+    Bare(String),
 }
 
 pub(crate) fn failed(message: impl Into<String>) -> Fail {
@@ -96,6 +99,10 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
         }
         Err(Fail::Failed(m)) => {
             let _ = writeln!(err, "{tool}: {m}");
+            (1, false)
+        }
+        Err(Fail::Bare(m)) => {
+            let _ = writeln!(err, "{m}");
             (1, false)
         }
     };

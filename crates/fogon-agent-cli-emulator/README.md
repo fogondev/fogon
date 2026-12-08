@@ -33,8 +33,9 @@ counter from `2026-01-01T00:00:00Z` (+1 s per comment), so the same calls on the
 
 `issue get`, `issue comment list` (`--roots-only`, `--thread`, `--tail` honored; `--summary`, `--compact`, `--since`
 accepted), `issue comment add` (`--content-file` only, relative to the working directory), `issue status`,
-`issue update`, `issue assign`, `issue metadata get` (`--key`: the value alone; a missing key prints nothing and
-succeeds), `issue metadata list` (a JSON object), `issue metadata set`, `issue create`, `issue children`, `repo checkout` (clones only a
+`issue update`, `issue assign`, `issue metadata get` (`--key`: the value as JSON, a table with `--output table`; a missing key fails like the real
+CLI: exit 1, `key "<K>" not found on issue`), `issue metadata list` (a `KEY VALUE TYPE` table, or a typed JSON object
+with `--output json`; values are typed as `set` without `--type` types them), `issue metadata set`, `issue create`, `issue children`, `repo checkout` (clones only a
 mapped URL into `<cwd>/<repo name>`). `--output json` prints the fields roles read.
 
 ## `gh` subset

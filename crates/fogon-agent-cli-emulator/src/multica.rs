@@ -1,5 +1,6 @@
 //! The `multica` stand-in: the subset of the agent-facing CLI that the brigade roles use.
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -253,23 +254,97 @@ fn metadata_set(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
     Ok(format!("{k} set\n"))
 }
 
-/// `issue metadata get <id> --key K`: the value alone; a key that is not set prints nothing and
-/// succeeds, since the roles read a missing counter as 0.
+/// A stored metadata value as the real CLI types it: `set` without `--type` JSON-parses the value.
+/// Returns the typed value, its TYPE column and its table cell.
+fn typed(stored: &str) -> (Value, &'static str, String) {
+    match serde_json::from_str::<Value>(stored) {
+        Ok(v @ Value::Number(_)) => {
+            let cell = v.to_string();
+            (v, "number", cell)
+        }
+        Ok(v @ Value::Bool(_)) => {
+            let cell = v.to_string();
+            (v, "bool", cell)
+        }
+        Ok(Value::String(s)) => (Value::String(s.clone()), "string", s),
+        _ => (
+            Value::String(stored.to_string()),
+            "string",
+            stored.to_string(),
+        ),
+    }
+}
+
+/// The `KEY  VALUE  TYPE` table (Go `tabwriter`, padding 2): KEY and VALUE padded, TYPE last.
+fn table<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let rows: Vec<(&str, String, &str)> = rows
+        .map(|(k, v)| {
+            let (_, kind, cell) = typed(v);
+            (k, cell, kind)
+        })
+        .collect();
+    let kw = rows
+        .iter()
+        .map(|r| r.0.chars().count())
+        .chain([3])
+        .max()
+        .unwrap_or(3)
+        + 2;
+    let vw = rows
+        .iter()
+        .map(|r| r.1.chars().count())
+        .chain([5])
+        .max()
+        .unwrap_or(5)
+        + 2;
+    let mut out = format!("{:<kw$}{:<vw$}TYPE\n", "KEY", "VALUE");
+    for (k, v, kind) in &rows {
+        let _ = writeln!(out, "{k:<kw$}{v:<vw$}{kind}");
+    }
+    out
+}
+
+/// The `--output` of the metadata reads: `json` or `table`; anything else is not modelled.
+fn output_kind<'a>(p: &'a Parsed, default: &'a str) -> Result<&'a str, Fail> {
+    match p.value("output").unwrap_or(default) {
+        o @ ("json" | "table") => Ok(o),
+        o => Err(Fail::Unsupported(format!("--output {o}"))),
+    }
+}
+
+/// `issue metadata get <id> --key K`: the typed value as JSON (a one-row table with `--output table`);
+/// a missing key fails as the real CLI does.
 fn metadata_get(state: &State, rest: &[&str]) -> Result<String, Fail> {
     let p = parse(rest, &[], &["key", "output"])?;
     let idx = issue_index(state, &p.expect(1, "multica issue metadata get <id>")?[0])?;
     let key = p.value("key").ok_or_else(|| failed("--key is required"))?;
-    Ok(state.issues[idx]
-        .metadata
-        .get(key)
-        .map_or_else(String::new, |value| format!("{value}\n")))
+    let output = output_kind(&p, "json")?;
+    let Some(stored) = state.issues[idx].metadata.get(key) else {
+        let quoted = serde_json::to_string(key).unwrap_or_default();
+        return Err(Fail::Bare(format!("key {quoted} not found on issue")));
+    };
+    if output == "table" {
+        return Ok(table(std::iter::once((key, stored.as_str()))));
+    }
+    Ok(format!("{}\n", typed(stored).0))
 }
 
-/// `issue metadata list <id>`: every key of the issue, as a JSON object.
+/// `issue metadata list <id>`: a `KEY VALUE TYPE` table, or a typed JSON object with `--output json`.
 fn metadata_list(state: &State, rest: &[&str]) -> Result<String, Fail> {
     let p = parse(rest, &[], &["output"])?;
     let idx = issue_index(state, &p.expect(1, "multica issue metadata list <id>")?[0])?;
-    Ok(pretty(&json!(state.issues[idx].metadata)))
+    let output = output_kind(&p, "table")?;
+    let metadata = &state.issues[idx].metadata;
+    if output == "json" {
+        let object: serde_json::Map<String, Value> = metadata
+            .iter()
+            .map(|(k, v)| (k.clone(), typed(v).0))
+            .collect();
+        return Ok(pretty(&Value::Object(object)));
+    }
+    Ok(table(
+        metadata.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    ))
 }
 
 fn create(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fail> {
