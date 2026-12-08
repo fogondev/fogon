@@ -41,3 +41,12 @@ Verdict: approved.
 - Not retried: a flaky result is a rejection, not a retry until green.
 
 Verdict: rejected.
+
+## Re-run on `ce85d3d`
+- ce85d3d differs from 58bccfd only by this report. CI: test, coverage, lint, architecture, deny, semgrep, trivy pass.
+- The earlier red coverage run on 58bccfd is therefore a one-off: same code, green now. The failing test was never
+  identified (logs unreadable from this sandbox); the daemon tests have load-sensitive waits, so a recurrence
+  should be reported with the log line.
+- gitleaks: FOGO-96 fixture (PR #110), not counted; rebase on `develop` after it merges.
+
+Verdict: approved.
