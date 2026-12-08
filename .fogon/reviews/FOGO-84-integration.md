@@ -44,3 +44,8 @@ Earlier red `test` runs were most likely the pty test (fixed in 066eb3a) and the
 
 CI run 47930193298 and 47930193343 on d7fd39d: lint, test, coverage, architecture, deny, gitleaks, semgrep and
 trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
+
+## Update 5: head 7ffbe53 (failed turns say why) — approved
+
+CI runs 47951251431 and 47951251274 on 7ffbe53: lint, test, coverage, architecture, deny, gitleaks, semgrep and
+trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
