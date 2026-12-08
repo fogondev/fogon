@@ -7,7 +7,7 @@
 //! token, no response body and no comment text.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,9 +22,6 @@ use fogon_core::workflow::application::{
 use fogon_core::workflow::domain::ci_gate::Limits;
 use fogon_github::GhForge;
 use fogon_multica::{MulticaOrchestrator, Timeouts};
-
-/// A hook event is a few kilobytes; nothing near this.
-const MAX_EVENT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The settings the hook is installed with.
 #[derive(Debug, PartialEq, Eq)]
@@ -188,17 +185,14 @@ struct Held {
     _file: File,
 }
 
-/// The hook. Reads (and ignores) the event on `stdin`, runs the gate and prints the block
-/// decision on `out`. Always exits 0.
+/// The hook. Ignores the event on stdin (it never reads it, so a stdin that stays open cannot
+/// stall it), runs the gate and prints the block decision on `out`. Always exits 0.
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
-    stdin: &mut dyn Read,
     args: &[String],
     home: Option<&Path>,
 ) -> ExitCode {
-    // Claude Code writes the event whatever the hook does with it; read it so it never blocks.
-    let _ = std::io::copy(&mut stdin.take(MAX_EVENT_BYTES), &mut std::io::sink());
     let reason = match parse(args) {
         Err(option) => {
             let _ = writeln!(err, "fogon gate: invalid option {option}");
@@ -394,13 +388,7 @@ mod tests {
 
     fn hook(list: &[String]) -> (String, String, ExitCode) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = run(
-            &mut out,
-            &mut err,
-            &mut "{\"event\":1}".as_bytes(),
-            list,
-            None,
-        );
+        let code = run(&mut out, &mut err, list, None);
         (
             String::from_utf8(out).unwrap(),
             String::from_utf8(err).unwrap(),

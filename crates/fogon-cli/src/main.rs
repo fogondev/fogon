@@ -390,8 +390,7 @@ fn gate_hook(
     args: &[String],
     home_dir: Option<&Path>,
 ) -> ExitCode {
-    let stdin = &mut std::io::stdin().lock();
-    gate::run(out, err, stdin, args, home_dir)
+    gate::run(out, err, args, home_dir)
 }
 
 fn main() -> ExitCode {

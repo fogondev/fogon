@@ -28,15 +28,19 @@ fn root() -> PathBuf {
 
 fn emulator_binary() -> PathBuf {
     let fogon = Path::new(env!("CARGO_BIN_EXE_fogon"));
-    // Always built: a stale binary from an earlier checkout would make every GitHub read fail.
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let built = Command::new(cargo)
-        .args(["build", "-q", "-p", "fogon-agent-cli-emulator"])
-        .current_dir(root())
-        .status()
-        .unwrap();
-    assert!(built.success());
-    fogon.parent().unwrap().join("fogon-agent-cli-emulator")
+    // As `eval_replay` does: the workspace build (also the coverage one) has it beside `fogon`.
+    // A stale local binary makes every GitHub read fail: rebuild with `cargo build --workspace`.
+    let beside = fogon.parent().unwrap().join("fogon-agent-cli-emulator");
+    if !beside.is_file() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let built = Command::new(cargo)
+            .args(["build", "-q", "-p", "fogon-agent-cli-emulator"])
+            .current_dir(root())
+            .status()
+            .unwrap();
+        assert!(built.success());
+    }
+    beside
 }
 
 /// One world: the Multica emulator with the issue in `integration`, a `gh` stand-in and a home.
@@ -141,13 +145,12 @@ impl World {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(br#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#)
-            .unwrap();
-        child.wait_with_output().unwrap()
+        // The hook ignores the event and must not wait for it: stdin stays open until it exits.
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(br#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#);
+        let output = child.wait_with_output().unwrap();
+        drop(stdin);
+        output
     }
 
     fn issue(&self) -> Value {
