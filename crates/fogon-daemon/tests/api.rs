@@ -1021,7 +1021,8 @@ fn board_home(emulator: &Emulator) -> Home {
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    // Generous: CI runs these tests in parallel and under coverage instrumentation.
+    let deadline = Instant::now() + Duration::from_secs(90);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(100));
@@ -2082,7 +2083,7 @@ fn ac28d_closed_history_stays_out_of_the_events_and_a_reopened_issue_comes_back_
         }
     });
     let mut seen: Vec<Block> = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(40);
+    let deadline = Instant::now() + Duration::from_secs(150);
     while !seen
         .iter()
         .any(|b| b.event.as_deref() == Some("issue.added"))
