@@ -180,8 +180,30 @@ fn ac37_not_run_entries_never_fail_and_show_their_reason() {
     assert_eq!(report.findings.len(), 0);
     assert_eq!((report.passed, report.not_run), (0, 2));
     let table = report.table();
-    assert!(table.contains("| AC33 | NOT RUN: live check on the real Multica    human  [mention link removed]x | NOT RUN |"));
-    assert!(table.contains("| AC34 | NOT RUN: the human confirms it | NOT RUN |"));
+    assert!(table.contains("| AC33 | NOT RUN: `live check on the real Multica    human  [mention link removed]x` | NOT RUN |"));
+    assert!(table.contains("| AC34 | NOT RUN: `the human confirms it` | NOT RUN |"));
+}
+
+#[test]
+fn a_reason_with_a_link_image_or_html_is_inside_a_code_span() {
+    let reason = "![x](https://evil.example/p.png) [a](https://evil.example) <img src=x> `end";
+    let mapping = parse_mapping(&[raw("AC1", None, Some(reason))]).unwrap();
+    let table = check_mapping(&mapping, &[]).table();
+    let row = table.lines().last().unwrap();
+    assert_eq!(
+        row,
+        "| AC1 | NOT RUN: `![x](https://evil.example/p.png) [a](https://evil.example) <img src=x>  end` | NOT RUN |"
+    );
+    // The only backticks in the row are the pair that opens and closes the code span.
+    assert_eq!(row.matches('`').count(), 2);
+}
+
+#[test]
+fn a_leak_line_is_a_pass_that_counts_in_the_summary() {
+    let log = "Starting 2 tests across 1 binary\n PASS [ 0.1s] fogon-core a::b\n LEAK [ 0.1s] fogon-core a::c\nSummary [ 0.2s] 2 tests run: 2 passed (1 leaky)\n";
+    let facts = read_log(log);
+    assert!(facts.consistent);
+    assert_eq!(facts.passes.len(), 2);
 }
 
 #[test]

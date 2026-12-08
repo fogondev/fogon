@@ -160,7 +160,8 @@ fn status_line(line: &str) -> Option<(Status, (String, String))> {
     }
     let (kind, rest) = rest.split_once(' ')?;
     let status = match kind {
-        "PASS" => Status::Pass,
+        // `LEAK` is a pass that leaked handles: nextest counts it in the summary's `passed`.
+        "PASS" | "LEAK" => Status::Pass,
         "FAIL" | "SIGSEGV" | "TIMEOUT" | "ABORT" | "LEAK-FAIL" => Status::Fail,
         _ => return None,
     };
@@ -361,7 +362,9 @@ impl CriteriaReport {
         for row in &self.rows {
             let (what, result) = match (&row.what, row.result) {
                 (Covers::Test { binary, name }, result) => (format!("`{binary} {name}`"), result),
-                (Covers::NotRun(reason), result) => (format!("NOT RUN: {}", cell(reason)), result),
+                (Covers::NotRun(reason), result) => {
+                    (format!("NOT RUN: `{}`", cell(reason)), result)
+                }
             };
             let result = match result {
                 Proof::Passed => "PASS (CI)",
@@ -376,7 +379,8 @@ impl CriteriaReport {
     }
 }
 
-/// Text of the handoff for a table cell: no mention link, backtick, pipe or line break.
+/// Text of the handoff for a table cell, to be put inside a code span so links, images and HTML
+/// stay inert: no mention link, backtick, pipe or line break.
 fn cell(text: &str) -> String {
     clean_line(text).replace(['|', '`'], " ")
 }

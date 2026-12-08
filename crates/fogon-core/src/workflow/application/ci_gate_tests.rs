@@ -685,7 +685,7 @@ async fn ac34_a_mapped_test_that_passed_in_the_required_log_approves_with_the_ta
         "{text}"
     );
     assert!(
-        text.contains("| AC2 | NOT RUN: live check | NOT RUN |"),
+        text.contains("| AC2 | NOT RUN: `live check` | NOT RUN |"),
         "{text}"
     );
     assert_eq!(forge.logs_asked.lock().unwrap().as_slice(), [42]);
