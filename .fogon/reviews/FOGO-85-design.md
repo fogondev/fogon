@@ -1,5 +1,27 @@
 # FOGO-85 design review (CISO)
 
+## Pass 4: head `e2ad413` (PR #66, spec revision 7): **approved**
+
+Reviewed `git diff a3ae754 e2ad413`: spec and contract only, ADR 0015 untouched. I checked the fix for F1 of
+security review pass 2, and checked each sub-issue's description.
+
+| Finding | Where it is now | Verdict |
+| --- | --- | --- |
+| N7: version suffixes, missing runners, unknown programs | AC59c and AC63b. A trailing version (`-?[0-9][0-9.]*$`) is removed before matching. `uv`, `uvx`, `pipx`, `pip`, `poetry`, `openssl`, `dig` and `nslookup` are on `HARD_DENY`. An exact-name `KNOWN_SAFE` list of read-only tools gets no warning; everything else gets `runs_code: true` (`unknown_program` / `project_runner`). FOGO-98, and FOGO-99 for the install re-check. | fixed |
+| N8: workflow-changing multica words | AC59c, with `affects_workflow` in the contract's `ApprovalCard` (required). FOGO-98. | fixed |
+| N9: `scrub` on `failure` | AC53b, with a fixture-secret case (Multica token, `ghp_`, `-----BEGIN`) checked in responses and events. CH1 now has a CISO design check before code. FOGO-96. | fixed |
+| N10: per-cycle cap and text cache | AC58e: 20 issues per cycle, oldest first, tested with 45 issues (20/20/5); an LRU cache of 500 entries, so each comment is read upstream once. FOGO-112. | fixed |
+| N11: CoS chat wakeups | Andrew's change to the CoS role (D46), relayed by the Chief of Staff. | open, non-blocking, not the brigade's |
+
+Version stripping only maps a name onto a list entry. That can deny more, never allow more:
+- `KNOWN_SAFE` matches the exact name, so `cat2` is an unknown program.
+- The only list entry that ends in a digit is `python3`, and it is still denied through `python`.
+
+No new findings. Nothing else changed since pass 3.
+
+The issue goes through `security_review` again. There I will check that the spec at the PR's head still holds
+AC59c, AC53b and AC58e, and that the sub-issues still name them.
+
 ## Pass 3: head `5db63cb` (`fogon/FOGO-85-native-chat`, PR #66): **approved**
 
 Reviewed the D60/D61 amendment: spec revision 6 ("Chat with the Chief of Staff", "Inputs, trust boundaries and
