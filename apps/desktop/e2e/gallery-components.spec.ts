@@ -4,14 +4,18 @@ import { expect, test } from "@playwright/test";
 // The fixture names come from the page itself, so a new fixture is covered without touching this file.
 test("every base-component fixture renders in both themes", async ({ page }) => {
   await page.goto("/dev/gallery/components?theme=dark");
-  const names = await page
-    .locator("[data-fixture-name]")
-    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-fixture-name") ?? ""));
+  // `goto` returns at `load`, before React renders the page, and `evaluateAll` does not wait: wait first.
+  const sections = page.locator("[data-fixture-name]");
+  await expect(sections.first()).toBeVisible();
+  const names = await sections.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("data-fixture-name") ?? ""),
+  );
   expect(names.length).toBeGreaterThanOrEqual(15);
 
   for (const theme of ["dark", "light"] as const) {
     await page.goto(`/dev/gallery/components?theme=${theme}`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(sections).toHaveCount(names.length);
     await page.screenshot({
       path: `e2e/screenshots/gallery/components-${theme}.png`,
       fullPage: true,
