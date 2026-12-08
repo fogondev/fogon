@@ -1,5 +1,66 @@
 # FOGO-171 security review (DX1: CI and gates for the desktop app)
 
+# Pass 2 (head `0e2aa81d801a35c261caf0d704fbed7450777ee4`)
+
+- **Verdict: rejected** (3 blocking, 4 non-blocking). Reject counter 2 of 3.
+- Decisions since pass 1: D80 (DevOps writes the five gate files; same five in the Developer's `deny_write`), `minimumReleaseAge` 10080 (Andrew, amends D79), DevOps generates `pnpm-lock.yaml`, Biome pinned to 2.6.9 under the seven-day rule.
+
+## Scanner results (CI, head 0e2aa81)
+
+| Scanner | Run | Outcome |
+| --- | --- | --- |
+| gitleaks | 48131824041 | pass |
+| semgrep (`p/default`) | 48131824041 | pass (the three `pnpm-workspace.yaml` findings of run 48126026754 are fixed, no `nosemgrep`) |
+| trivy | 48131824041 | pass |
+
+`gate` and `biome-rules` (run 48131824030) pass and print "no app yet"; `web-*` and `crate` are skipped.
+
+## Pass-1 findings
+
+| Id | Status |
+| --- | --- |
+| B1 gate files | Fixed: `biome.json`, `pnpm-workspace.yaml`, root `package.json` (private, `packageManager` with sha512), `apps/desktop/src-tauri/deny.toml` at the spec path with exactly the ADR 0018 exceptions; lockfile committed. |
+| B2 checks (a)-(f) | Written and run unfiltered in `gate`, but (c), (d) and (e) can be sidestepped: see B6, B7. |
+| B3 fixtures | Fixed: DX-AC3's twelve fixtures plus more; Biome fixture job (DX-AC2). Biome has no accessible-name rule for icon components; covered by the app's AC9, accepted. |
+| B4 audit, filter | Fixed: `pnpm audit --audit-level critical`; filter covers `scripts/desktop/`, `.github/`, `Makefile`. |
+| B5 SPDX | Fixed: recursive-descent parser, AND before OR, nesting, WITH, fails closed. |
+| N1, N2, N4 | Fixed (`catalog:`, overrides and `pnpm.*` refused; Node 24.11.0; `.github/**` is in the Developer's `deny_write`). |
+
+## Blocking findings
+
+### B6. Check (c) misses the other places Tauri reads config and capabilities from
+- **Where:** `scripts/desktop/gate_checks.py`, `check_tauri_config`.
+- **Issue:** it reads only `tauri.conf.json` and `capabilities/*.json`. Tauri also merges platform files over it (`tauri.macos.conf.json`, `tauri.linux.conf.json`, `tauri.windows.conf.json`, and `.json5` / `Tauri.toml` variants), loads TOML capability files and nested capability directories, and accepts inline capabilities in `app.security.capabilities` of `tauri.conf.json`. All of these files are writable by the app parts.
+- **Impact:** an app part adds `tauri.macos.conf.json` with a looser CSP, `withGlobalTauri: true` or `devtools`, or `capabilities/extra.toml` with `core:webview:allow-create-webview-window`, and check (c) still passes. The app ships on macOS. The exact-CSP and exact-capability controls of the spec ("The Tauri side", N8) do not hold.
+- **Fix:** fail on any `tauri.*.conf.json*`, `tauri.conf.json5` or `Tauri.toml` (or apply the same assertions to each one), on any capability file that is not `capabilities/*.json` (recursive, any suffix), and on a non-empty inline `app.security.capabilities`. Add a fixture for each.
+
+### B7. Checks (d) and (e) bypassed by a renamed crate and a lookalike package path
+- **Where:** `check_banned_plugins` (Cargo regexes); `check_raw_html` (`rel.startswith(exempt)`).
+- **Issue:** (d) matches only a dependency key named `tauri-plugin-<x>`; `files = { package = "tauri-plugin-fs", version = "…" }` passes. (e) exempts any path starting with `packages/brand`, so `packages/brand-kit/src/x.tsx` and `packages/brandx/…` may use `innerHTML`.
+- **Impact:** a banned plugin (fs, shell, http, process, updater, log) gets into the app, or a raw-HTML sink sits outside `packages/brand`, with the gates green.
+- **Fix:** (d) also reads `apps/desktop/src-tauri/Cargo.lock` and fails on any `name = "tauri-plugin-<banned>"` (catches renames and transitive pulls), plus `package = "tauri-plugin-<banned>"` in `Cargo.toml`. (e) exempts `packages/brand/` with the trailing slash (match path parts, not a string prefix). Fixtures for both.
+
+### B8. A pnpmfile runs code on every install, scripts blocked or not
+- **Where:** `.github/workflows/desktop.yml` (every `pnpm install --frozen-lockfile --ignore-scripts`); check (a); the D80 procedure where DevOps runs `pnpm install` to update the lockfile for an app part.
+- **Issue:** pnpm loads `.pnpmfile.cjs` at the workspace root (or the file named by `pnpmfile` / `global-pnpmfile` in an `.npmrc`) and runs it on install, whether or not `--ignore-scripts` is set or `onlyBuiltDependencies` is empty. Neither `.pnpmfile.*` nor `.npmrc` is in the Developer's `deny_write`, and check (a) does not look for them.
+- **Impact:** (1) in CI, an app part's pnpmfile can rewrite `node_modules` (for example the `biome` binary, or package manifests that `pnpm licenses` reads) and turn `biome ci`, the Biome fixtures and the license gate green. This is the F1 bypass, done by an install hook instead of by editing a gate file. (2) On the host, when DevOps runs `pnpm install` on an app part's branch to regenerate `pnpm-lock.yaml` (D80), the part's code runs as DevOps, which can write every gate file.
+- **Fix:** add `--ignore-pnpmfile` to every `pnpm install` in CI and to DevOps' lockfile procedure. Gate check (a) fails on any `.pnpmfile.*` and any `.npmrc` in the repository (or on `.npmrc` keys other than an allow-list), on `pnpmfile`/`globalPnpmfile` in `pnpm-workspace.yaml`, with fixtures. Ask the human, through the Chief of Staff, to add `.pnpmfile.*` and `**/.npmrc` to the Developer's `deny_write` and DevOps' write list. This is a `roles/` change (D46), so it is not blocking for this PR; the CI and check (a) changes are.
+
+## Non-blocking findings
+
+- **N5. `deny.toml` parsing is order-dependent.** `check_gate_files` matches only `{ allow = [..one..], crate = ".." }`; an exception written `{ crate = "x", allow = ["GPL-3.0"] }` or a `[[licenses.clarify]]` entry is not seen. The file is now in the Developer's `deny_write` (D80), so this is hardening: parse it with `tomllib`. The same goes for `pnpm-workspace.yaml`, which is read with regexes.
+- **N6. The `deny_write` pattern `package.json` (PR #127).** If the guard matches it at any depth, A1 cannot write `apps/desktop/package.json`. If it matches the root only, that is the intent. The Chief of Staff should confirm before A1 starts. Not a weakness either way.
+- **N7. `.gitignore` lacks `node_modules/`** (DevOps' own note): `git add -A` after an install would stage the tree. A1 or the human adds it.
+- **N8. Biome 2.6.9, while ADR 0018 lists 2.6.10.** This is the seven-day rule working; record it in the ADR the next time it is touched.
+
+## Checked and fine (pass 2)
+
+DX-AC5: still met (`pull_request`/`push`, `contents: read`, no secrets, SHA-pinned actions, Node 24.11.0, Playwright from the lockfile, one artifact). DX-AC6: npm and the desktop cargo workspace, cooldown 7 days, which is at least the new 7-day release age. The `gate` job is unfiltered. "No app yet" cannot be faked by deleting a single file (`app_exists` walks `apps/` and `packages/`). The root `package.json` must be private with a hashed `packageManager`. Biome's `noDangerouslySetInnerHtml` override is exactly `packages/brand/**`. The CSP in `gate-policy.json` equals the spec string. Required checks on `develop`/`master` remain the human's repository setting, after merge.
+
+---
+
+# Pass 1
+
 - PR: fogondev/fogon#123, head `5cdc874971cd95c743fb4a28729a023a43df7f12`, base `develop`
 - Gate: security_review, pass 1. Kind: infrastructure (no QA report, by design).
 - Baseline: spec `.fogon/specs/FOGO-151.md` rev 3 ("Gate ownership", DX-AC1 to DX-AC6), ADR 0018, `.fogon/reviews/FOGO-151-design.md` (F1, N6, N7).
