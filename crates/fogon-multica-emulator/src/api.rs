@@ -1,6 +1,8 @@
 //! The emulated Multica: routing, authentication, strictness and the read operations of
 //! `.fogon/contracts/multica.yaml` 1.1.0, plus the `/_emulator/` inspection endpoints.
 
+mod chat;
+
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -99,6 +101,30 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/issues/{}/wakeups", "createIssueWakeup"),
     ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
     ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
+    ("GET", "/api/me", "getCurrentUser"),
+    ("GET", "/api/chat/sessions", "listChatSessions"),
+    ("POST", "/api/chat/sessions", "createChatSession"),
+    ("POST", "/api/chat/sessions/{}/messages", "sendChatMessage"),
+    (
+        "GET",
+        "/api/chat/sessions/{}/messages/page",
+        "listChatMessagesPage",
+    ),
+    (
+        "GET",
+        "/api/chat/sessions/{}/pending-task",
+        "getChatPendingTask",
+    ),
+    (
+        "POST",
+        "/_emulator/chat/sessions/{}/finish",
+        "finishEmulatorChatTurn",
+    ),
+    (
+        "POST",
+        "/_emulator/runtimes/{}/owner",
+        "setEmulatorRuntimeOwner",
+    ),
     ("GET", "/api/runtimes", "listRuntimes"),
     ("GET", "/api/agents", "listAgents"),
     ("POST", "/api/agents", "createAgent"),
@@ -369,6 +395,8 @@ pub(crate) struct State {
     unexpected: Vec<String>,
     /// The `X-Timeline-Truncated` value of the answer being built (taken by `handle`).
     truncated: Option<String>,
+    /// Chat turns in progress (not part of the seed's document).
+    chat: chat::ChatRuntime,
 }
 
 /// The four parameters of `listIssues`, once validated.
@@ -422,6 +450,7 @@ impl State {
             log: Vec::new(),
             unexpected: Vec::new(),
             truncated: None,
+            chat: chat::ChatRuntime::default(),
         }
     }
 
@@ -438,6 +467,7 @@ impl State {
         self.ids.reserve(taken);
         self.token = seed.token;
         self.doc = seed.doc;
+        self.chat = chat::ChatRuntime::default();
     }
 
     /// The whole state in the seed format, with the token redacted.
@@ -472,7 +502,11 @@ impl State {
             query.is_none()
                 || matches!(
                     *operation,
-                    "listIssues" | "listAgentTasks" | "listIssueComments"
+                    "listIssues"
+                        | "listAgentTasks"
+                        | "listIssueComments"
+                        | "listChatSessions"
+                        | "listChatMessagesPage"
                 )
         });
         let inspection = matches!(found, Some(("getEmulatorState" | "getEmulatorLog", _)));
@@ -534,6 +568,12 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 return self.set_issue_status(id, text(&body, "status"));
             }
+            "finishEmulatorChatTurn" => {
+                return self.finish_chat_turn(ids.first().copied().unwrap_or_default());
+            }
+            "setEmulatorRuntimeOwner" => {
+                return self.set_runtime_owner(ids.first().copied().unwrap_or_default(), request);
+            }
             _ => {}
         }
         // A run names the workspace by ID (D71); everything else by slug.
@@ -583,6 +623,12 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 ok!(self.issue_data("wakeups", id, json!([]))?)
             }
+            "getCurrentUser"
+            | "createChatSession"
+            | "listChatSessions"
+            | "sendChatMessage"
+            | "listChatMessagesPage"
+            | "getChatPendingTask" => self.chat_op(operation, ids, query, request),
             _ => self.write(operation, ids, request),
         }
     }
@@ -1257,7 +1303,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 29);
+        assert_eq!(operations.len(), 35);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),
