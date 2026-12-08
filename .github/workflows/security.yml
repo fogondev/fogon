@@ -19,9 +19,17 @@ jobs:
         with:
           fetch-depth: 0
       - name: gitleaks
+        # A pull request is checked on its own commits (base..head), so a finding on another branch does not
+        # fail it. A push scans the history of every branch (D78).
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
-            git /repo --redact --verbose --exit-code 1
+          set -- git /repo --redact --verbose --exit-code 1
+          if [ -n "$BASE" ] && [ -n "$HEAD" ]; then
+            set -- "$@" --log-opts="$BASE..$HEAD"
+          fi
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f "$@"
 
   semgrep:
     runs-on: ubuntu-latest

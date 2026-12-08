@@ -541,8 +541,15 @@ output. It builds each line from a fixed template and a few allow-listed fields:
   `eyJ`) or is a run of 24 or more characters of `[A-Za-z0-9+/_=-]` is replaced by `[redacted]`; then hidden and
   format characters become `<U+XXXX>` (`escape_hidden`); then the line is cut to 120 characters.
 - Lines are produced in the order of the run messages' sequence numbers.
-- The adapter deserializes only `seq`, `type`, `tool` and the tool input's `file_path`/`path`/`command` (first 256
-  bytes) and `is_error`; it never keeps, logs or returns any other field.
+- The adapter deserializes only `seq`, `type`, `tool`, `created_at`, the tool input's
+  `file_path`/`notebook_path`/`path`/`command` (first 256 bytes), plus the run's top-level `work_dir`; it never
+  keeps, logs or returns any other field.
+- C5's details, checked against C1 to C3, CH1 and Multica's source (`.fogon/specs/FOGO-92.md`, newer than this
+  section): `scrub` is CH1's (`shared::domain::untrusted`, copied byte-identical while PR #111 is open); every segment
+  of a shown path must be left unchanged by `scrub`, no run of opaque segments may reach 16 characters (a secret
+  split by `/`), and the finished line is scrubbed per `/`-separated piece; Multica does not mark failed tool calls,
+  so `failed` is always `false` and the table's "`… (failed)`" does not apply; the work directory comes from the
+  run's `work_dir`.
 
 ### 5. Activity and stats
 
@@ -628,7 +635,7 @@ Write details:
 | --- | --- | --- | --- |
 | `listIssues`, `listIssueRuns`, `getIssueTimeline`, `listAgents`, `listProjects`, `listRuntimes` | collector, board, activity | yes | yes |
 | `listIssues` `title`, `created_at` fields | titles, rail | **missing** from `IssueSummary` (the contract says titles are ignored) | **missing** from the issue records |
-| List a run's messages (what `multica issue run-messages` reads) | the line | **missing** | **missing** |
+| List a run's messages (what `multica issue run-messages` reads) | the line | `listTaskMessages` in 1.7.0 (C5, confirmed in Multica's source: no paging, no tool-error mark) | 1.5.0 (C5) |
 | List an issue's linked PRs (`multica issue pull-requests`) | pass, merge | **missing** | **missing** |
 | Add a comment (`multica issue comment add`) | send back | **missing** | **missing** |
 | Change an issue's status | send back, merge | **missing** | **missing** |
@@ -1083,7 +1090,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 410: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 70 (AC20b withdrawn by D60) |
 | 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 (details and AC21b, AC21c, AC25b, AC25c, AC26b in `.fogon/specs/FOGO-90.md`) | about 490: core run fields, snapshot, diff and kitchen state 150, `fogon-sqlite` run id, role and saturating tokens 35, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, streams end on stop with a 5 s backstop 25 (FOGO-90 F1), stream cap 20 (N2), collector events 40, kitchen state endpoint 20. Contract to 1.1.0. `pr.shipped` moved to C7 |
 | 4 | C4 | Activity and stats, bounded board read | AC27–AC28 (details and AC27b–AC27d, AC28b–AC28e in `.fogon/specs/FOGO-91.md`) | about 640: core activity row, status, cursor and use case 130, `fogon-sqlite` keyset read 120, migration 6 indexes 25, activity endpoint 90, stats document moved to core with sorted keys 110, stats endpoint 70, bounded board read carrying FOGO-90's N4 95 |
-| 4 | C5 | The line | AC29–AC32 | about 420: core summarizer and path rule (with work-directory containment) 150 (`scrub` and the escapes are built by CH1, FOGO-96, and reused here; AC30 stays C5's), `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
+| 4 | C5 | The line | AC29–AC32 (with AC29a–AC29d, AC30b, AC30c, AC31b, AC31c, AC32b, AC32c of `.fogon/specs/FOGO-92.md`) | about 510: core summarizer, path rule (with work-directory containment and the split-secret check) and pipeline over CH1's `scrub` 200, `fogon-multica` run messages and work directory with a streaming cap 90, emulator run messages (not counted: dev tool), collector tracking with queue and give-up rules 110, two endpoints with bounded read slots and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior. Built (PR #114): about 750 to 800 lines without comments and blank lines, by the Developer's count. `untrusted.rs` was carried byte-identical from CH1 while PR #111 was open; it is CH1's on `develop` |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
 | 4 | C7 | The pass | AC35–AC38, AC38b | about 480: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `pr.shipped` on `done` with de-duplication 30 (moved from C3), `gh` stand-in additions (not counted) |
 | 4 | C8 | Setup reads and doctor | AC39–AC40 (AC39a–e, AC40a–e in `.fogon/specs/FOGO-95.md`) | about 490 (FOGO-95, was 330; with its design review F1, N1–N6): `gh` check with process-group kill and `gemini_installed` in `fogon-host-runtime` 80, setup check endpoint 45, orchestrator read 30, doctor with escaped, bounded fields 65, core `.git/config` reader, shared userinfo rule for `origin` stripping and `redact_userinfo` and project match 125, inspect path rules, descriptor-checked bounded read, blocking thread and endpoint 155. Above the 400 target, under 800: the onboarding's read side is one behavior |

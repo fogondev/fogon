@@ -461,6 +461,11 @@ paths:
       operationId: getLine
       x-fogon-part: C5
       summary: One card per station with its last 3 action lines (screen 4).
+      description: |
+        One card per factory agent, in the service board's burner order. `last_actions` are the last 3 lines of the
+        station's current run (in flight, else the latest run read since the daemon started), newest last; `[]`
+        when there are none (lines are not kept across restarts). No upstream call. `409 setup_required` in setup
+        mode. Details: `.fogon/specs/FOGO-92.md`.
       responses:
         "200":
           description: OK.
@@ -479,6 +484,14 @@ paths:
       operationId: getStationActions
       x-fogon-part: C5
       summary: The full action log of a run of the station, and the files it touched. Summarized, never raw.
+      description: |
+        Built on demand from the run's messages in Multica (not stored). Without `run`: the agent's in-flight run
+        (the newest started), else its latest run; with none, `run`, `issue` null and empty lists. `actions` in
+        sequence order. `files_touched`: distinct paths of edit-type lines, relative to the run's work directory, in
+        first-touch order. Errors: `404 not_found` (agent not in the factory, `run` not a run of this agent, or the
+        orchestrator does not show the run), `400 invalid_query` (`run` not a UUID), `502 orchestrator_unavailable`
+        (upstream failure, a body over the cap, or no read slot within 10 seconds), `409 setup_required`. Details:
+        `.fogon/specs/FOGO-92.md`.
       parameters:
         - $ref: "#/components/parameters/Agent"
         - name: run
@@ -1363,7 +1376,11 @@ components:
           maxLength: 120
           description: Built from a fixed template and allow-listed fields (spec, "The action summarizer"); scrubbed.
           x-fogon-untrusted: true
-        failed: { type: boolean }
+        failed:
+          type: boolean
+          description: |
+            Always `false` for now: Multica does not mark a failed tool call, and the daemon never reads tool output
+            to guess (FOGO-92, Decision 3). Kept for when Multica gains a mark.
 
     LineCard:
       type: object
@@ -1851,6 +1868,9 @@ components:
                 to: { $ref: "#/components/schemas/StationState" }
             - title: station.action
               type: object
+              description: |
+                One new action line of a run, as the collector sees it (not in the baseline cycle), once per
+                `(run, line.seq)`.
               required: [agent, run, line]
               properties:
                 agent: { type: string }
