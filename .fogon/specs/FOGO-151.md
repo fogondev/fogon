@@ -351,7 +351,8 @@ the N5 check immediately before its request).
 - **Bundled fonts only;** no request leaves for anything but `http://127.0.0.1:<port>` (CSP + AC).
 - **Dependency policy (npm), for the CISO:** exact versions in every `package.json` (no `^`/`~`); `pnpm-lock.yaml`
   committed and `pnpm install --frozen-lockfile` in CI; dependency lifecycle scripts blocked
-  (`onlyBuiltDependencies: []`; adding one needs the CISO); `minimumReleaseAge: 1440`; the npm license gate in two
+  (`onlyBuiltDependencies: []`; adding one needs the CISO); `minimumReleaseAge: 10080` (seven days, Andrew 2026-12-08),
+  `blockExoticSubdeps: true` and `trustPolicy: no-downgrade`; the npm license gate in two
   scopes (ADR 0018): the **production tree** against the same allow-list as `deny.toml` (MIT, Apache-2.0, ISC,
   Unicode-3.0) plus the three approved runtime exceptions (OFL-1.1 for the two font packages, 0BSD for `tslib`), and
   the **development tree** against the same allow-list plus the per-package exceptions of Decision 7's table;
@@ -368,7 +369,7 @@ through the Chief of Staff:
 | File | Holds |
 | --- | --- |
 | `biome.json` | the lint rules of "Layout" (a11y, `noDangerouslySetInnerHtml` with the `packages/brand` override, hooks, `noConsole`, `noRestrictedImports`) |
-| `pnpm-workspace.yaml` | the workspace globs (`apps/*`, `packages/*`), `onlyBuiltDependencies: []`, `strictDepBuilds: true`, `minimumReleaseAge: 1440` |
+| `pnpm-workspace.yaml` | the workspace globs (`apps/*`, `packages/*`), `onlyBuiltDependencies: []`, `strictDepBuilds: true`, `minimumReleaseAge: 10080`, `blockExoticSubdeps: true`, `trustPolicy: no-downgrade` |
 | root `package.json` | `private`, `packageManager` pinned with its hash, the workspace scripts CI calls (`lint`, `typecheck`, `test`, `build`, `e2e`) |
 | `apps/desktop/src-tauri/deny.toml` | the desktop crate's license allow-list and the approved per-crate exceptions |
 | `scripts/desktop/` | the npm license allow-lists (production and development scopes, per-package exceptions), the expected CSP, the expected capability list and the banned plugin list, and the gate checks below |
@@ -377,8 +378,8 @@ through the Chief of Staff:
 checks independently of `biome.json` and of the app's own tests. When `apps/desktop/` exists, every assertion applies;
 before A1 lands they report "no app yet" and pass:
 
-- (a) `pnpm-workspace.yaml` has `onlyBuiltDependencies: []` (empty), `strictDepBuilds: true` and `minimumReleaseAge`
-  of at least 1440.
+- (a) `pnpm-workspace.yaml` has `onlyBuiltDependencies: []` (empty), `strictDepBuilds: true`, `blockExoticSubdeps:
+  true`, `trustPolicy: no-downgrade` and `minimumReleaseAge` of at least 10080 (seven days).
 - (b) Every dependency in every `package.json` of the workspace is an exact version (no `^`, `~`, `*`, ranges, tags,
   `latest`, `git:` or `file:` outside `workspace:*` links between the workspace's own packages).
 - (c) `apps/desktop/src-tauri/tauri.conf.json`: the CSP equals the string in "Controls" exactly; `withGlobalTauri` is
@@ -435,7 +436,7 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
 
 - DX-AC1. DevOps writes the gate files of "Gate ownership": `biome.json` with the rules of "Layout",
   `pnpm-workspace.yaml` (`apps/*`, `packages/*`, `onlyBuiltDependencies: []`, `strictDepBuilds: true`,
-  `minimumReleaseAge: 1440`), the root `package.json` (`private`, `packageManager` pinned with its hash, the workspace
+  `minimumReleaseAge: 10080`, `blockExoticSubdeps: true`, `trustPolicy: no-downgrade`), the root `package.json` (`private`, `packageManager` pinned with its hash, the workspace
   scripts), `apps/desktop/src-tauri/deny.toml` with exactly the approved exceptions of ADR 0018, and `scripts/desktop/`.
 - DX-AC2. A Biome fixture test (in `scripts/desktop/`) shows each rule bites: `dangerouslySetInnerHTML` outside
   `packages/brand`, a `console.log` outside tests, an icon-only button without a label, an upward package import.
@@ -455,7 +456,7 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
   `permissions: contents: read`, no secrets in install, build, test or E2E steps, every action pinned by commit SHA,
   Playwright browsers installed from the pinned `@playwright/test`; the E2E screenshots are the only uploaded
   artifact.
-- DX-AC6 (N6). Dependabot covers `npm` and the desktop Cargo workspace with a `cooldown` of at least 1 day (matching
+- DX-AC6 (N6). Dependabot covers `npm` and the desktop Cargo workspace with a `cooldown` of at least 7 days (matching
   `minimumReleaseAge`).
 
 **A1 — workspace, Tauri shell, tokens and themes, navigation, design guide and design rules**
@@ -761,4 +762,4 @@ the sub-issue descriptions are updated, before the parts are promoted.
 ADR 0018 is accepted (Andrew, 2026-12-08). Part A1 appends this row to the decision table of `docs/DESIGN.md`
 (Spanish, as the table is), unchanged:
 
-| D79 | App de escritorio v1 (ADR 0018): el stack del kit de diseño (shadcn/ui sobre Radix, Tailwind, TanStack Query, React Router, Motion, Lucide, `react-markdown` sin HTML), pnpm con scripts de instalación bloqueados y un día de espera para versiones nuevas, `apps/desktop/src-tauri` como workspace de Cargo aparte, `sysinfo` para verificar el proceso de `fogond`, la app no arranca `fogond` en la v1, onboarding solo lectura; guía de diseño de UI, pasada de despeje con capturas en tema oscuro y claro, reglas de diseño como tests, y Biome, Vitest y Playwright (tomado de Rakazo) | Elegido por Andrew: es lo que el kit de diseño asume, el árbol de dependencias queda acotado por la política (versiones exactas, lockfile congelado, sin scripts, licencias revisadas) y las prácticas de Rakazo hacen verificable la calidad visual |
+| D79 | App de escritorio v1 (ADR 0018): el stack del kit de diseño (shadcn/ui sobre Radix, Tailwind, TanStack Query, React Router, Motion, Lucide, `react-markdown` sin HTML), pnpm con scripts de instalación bloqueados y siete días de espera para versiones nuevas (`minimumReleaseAge: 10080`; era un día, Andrew lo subió el 2026-12-08 por el hallazgo de semgrep en DX1), `apps/desktop/src-tauri` como workspace de Cargo aparte, `sysinfo` para verificar el proceso de `fogond`, la app no arranca `fogond` en la v1, onboarding solo lectura; guía de diseño de UI, pasada de despeje con capturas en tema oscuro y claro, reglas de diseño como tests, y Biome, Vitest y Playwright (tomado de Rakazo) | Elegido por Andrew: es lo que el kit de diseño asume, el árbol de dependencias queda acotado por la política (versiones exactas, lockfile congelado, sin scripts, licencias revisadas) y las prácticas de Rakazo hacen verificable la calidad visual |

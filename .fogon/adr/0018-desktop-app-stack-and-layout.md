@@ -119,7 +119,7 @@ spec (exact pins, frozen lockfile, no install scripts, release-age delay, licens
 
 ### Recommendation
 
-Option A, with `onlyBuiltDependencies: []` and `minimumReleaseAge: 1440` (one day) in `pnpm-workspace.yaml`.
+Option A, with `onlyBuiltDependencies: []` and `minimumReleaseAge: 10080` (seven days; amended from one day, see below) in `pnpm-workspace.yaml`.
 
 ## Decision 3: monorepo layout and where the Tauri Rust code lives
 
@@ -330,7 +330,7 @@ as Andrew asked; a later dev tool with another license outside the list needs th
 Accepted by Andrew on 2026-12-08 (card `q-desktop-adr-0018`, `approve-reads`):
 
 1. **Front-end libraries:** Option A, the design kit's stack (shadcn/ui on Radix stays).
-2. **Package manager:** Option A, pnpm workspaces, `onlyBuiltDependencies: []`, `minimumReleaseAge: 1440`.
+2. **Package manager:** Option A, pnpm workspaces, `onlyBuiltDependencies: []`, `minimumReleaseAge: 10080`.
 3. **Layout:** Option A, `apps/desktop/src-tauri` is its own Cargo workspace, excluded from the root one.
 4. **Chief of Staff text:** Option A, `react-markdown` with raw HTML off, `https:` links only, no images.
 5. **Process check:** Option A, `sysinfo` 0.40.5 with the `system` feature only.
@@ -357,7 +357,7 @@ Accepted by Andrew on 2026-12-08 (card `q-desktop-adr-0018`, `approve-reads`):
   `fmt`/`clippy`/tests/`cargo deny`; all become required checks on `develop` and `master`. The app's gate files are
   DevOps-owned and written by DX1 (FOGO-171), never by app parts (CISO design review F1; spec "Gate ownership"):
   `biome.json`, `pnpm-workspace.yaml` (with `onlyBuiltDependencies: []`, `strictDepBuilds: true`,
-  `minimumReleaseAge: 1440`), the root `package.json`, `apps/desktop/src-tauri/deny.toml` (the desktop crate's
+  `minimumReleaseAge: 10080`), the root `package.json`, `apps/desktop/src-tauri/deny.toml` (the desktop crate's
   approved exceptions), and `scripts/desktop/` (license allow-lists, the expected CSP, capabilities and banned plugins,
   and the checks that assert them independently of the app's own tests). Adding the first three to the Developer's
   `deny_write` is a `roles/` change asked to Andrew. Dependabot
@@ -370,3 +370,11 @@ Accepted by Andrew on 2026-12-08 (card `q-desktop-adr-0018`, `approve-reads`):
 - A light theme is in v1 (Decision 7). Rive, packaging/signing/auto-update, a sidecar `fogond`, server mode, live
   approval cards and onboarding writes stay out of v1.
 - `docs/DESIGN.md` gets D79 (text in the spec, "Decision record"), added by part A1.
+
+## Amendment (2026-12-08)
+
+`minimumReleaseAge` goes from 1440 (one day) to 10080 (seven days), and `pnpm-workspace.yaml` also sets
+`blockExoticSubdeps: true` and `trustPolicy: no-downgrade`. Semgrep's `p/default` rules flagged all three on DX1's
+first `pnpm-workspace.yaml` (PR #123), and Andrew chose seven days: the versions are exact, so waiting a week for a new
+one costs little, and most malicious releases are pulled within days. The brigade's stack commands gain `pnpm`, so
+DevOps, which owns `pnpm-lock.yaml` (D80), can produce the lockfile.
