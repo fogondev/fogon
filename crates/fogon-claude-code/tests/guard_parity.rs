@@ -75,6 +75,33 @@ fn test_quality_gate_configs_belong_to_devops_not_the_developer() {
     h.allowed("developer", "Write", &path("crates/fogon-core/src/lib.rs"));
 }
 
+/// The desktop app's gate files (FOGO-151 "Gate ownership", Andrew 2026-12-08): DevOps writes them, an
+/// app part never does, so it cannot weaken a gate and its check in the same pull request.
+#[test]
+fn test_app_gate_files_belong_to_devops_not_the_developer() {
+    let h = Harness::new();
+    let gate_files = [
+        "biome.json",
+        "pnpm-workspace.yaml",
+        "package.json",
+        "pnpm-lock.yaml",
+        "apps/desktop/src-tauri/deny.toml",
+    ];
+    for file in gate_files {
+        h.blocked("developer", "Edit", &path(file), "write denied");
+        h.allowed("devops", "Edit", &path(file));
+    }
+    // The packages' own manifests and the app's code stay the Developer's.
+    h.allowed("developer", "Edit", &path("apps/desktop/package.json"));
+    h.allowed("developer", "Edit", &path("packages/ui/package.json"));
+    h.allowed("developer", "Write", &path("apps/desktop/src/main.tsx"));
+    h.allowed(
+        "developer",
+        "Edit",
+        &path("apps/desktop/src-tauri/Cargo.toml"),
+    );
+}
+
 #[test]
 fn test_devops_writes_dockerfiles_at_any_depth() {
     let h = Harness::new();
@@ -354,7 +381,12 @@ fn role_policy_over_the_pack_gives_what_build_rb_gives() {
             "typos.toml",
             ".typos.toml",
             ".cargo/**",
-            "scripts/**"
+            "scripts/**",
+            "biome.json",
+            "pnpm-workspace.yaml",
+            "package.json",
+            "pnpm-lock.yaml",
+            "apps/desktop/src-tauri/deny.toml"
         ]
     );
     let architect = policy(fogon_core::factory::domain::Role::Architect);
@@ -373,7 +405,7 @@ fn role_policy_over_the_pack_gives_what_build_rb_gives() {
     let ciso = policy(fogon_core::factory::domain::Role::Ciso);
     assert_eq!(ciso.write, [".fogon/reviews/**", ".fogon/tmp/**"]);
     let devops = policy(fogon_core::factory::domain::Role::DevOps);
-    assert_eq!(devops.write.len(), 22);
+    assert_eq!(devops.write.len(), 27);
     assert_eq!(devops.write[0], ".github/**");
 }
 
