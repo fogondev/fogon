@@ -140,6 +140,9 @@ fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
     assert_eq!(mode(&s.dir), 0o700);
     assert_eq!(mode(&s.file("roles")), 0o700);
     assert_eq!(mode(&s.file("permissions.json")), 0o600);
+    // QA's socket directory exists, private to the installing user, before any run (ADR 0016).
+    assert_eq!(mode(&s.file("run")), 0o700);
+    assert_eq!(mode(&s.file("run/qa-sockets")), 0o700);
     for role in ROLES {
         assert_eq!(mode(&s.file(&format!("roles/{role}"))), 0o700);
         assert_eq!(mode(&s.file(&format!("roles/{role}/claude"))), 0o700);
@@ -697,11 +700,18 @@ fn every_role_runs_bash_in_the_os_sandbox() {
             assert!(deny_read.contains(&Value::from(path)), "{role}: {path}");
         }
         let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
-        assert!(
-            !write
-                .iter()
-                .any(|p| p.as_str().unwrap().starts_with("~/.fogon"))
-        );
+        // Only QA may write under `~/.fogon`, and only in its socket directory (ADR 0016).
+        let under_fogon: Vec<&str> = write
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .filter(|p| p.starts_with("~/.fogon"))
+            .collect();
+        let qa_dir = if role == "qa" {
+            vec!["~/.fogon/run/qa-sockets"]
+        } else {
+            vec![]
+        };
+        assert_eq!(under_fogon, qa_dir, "{role}");
         let network = &sandbox["network"];
         assert_eq!(network["strictAllowlist"], true, "{role}");
         let domains = network["allowedDomains"].as_array().unwrap();
@@ -717,10 +727,13 @@ fn every_role_runs_bash_in_the_os_sandbox() {
         let lookups = network["allowMachLookup"].as_array().unwrap();
         assert!(lookups.contains(&Value::from("com.apple.trustd.agent")));
         // CISO H2: the Docker engine only for the roles that run docker.
-        let sockets = if matches!(role, "developer" | "devops") {
-            serde_json::json!(["~/.fogon/run/sccache.sock", "~/.colima/default/docker.sock"])
-        } else {
-            serde_json::json!(["~/.fogon/run/sccache.sock"])
+        // FOGO-140: QA's emulators listen in one directory of its own, for no other role.
+        let sockets = match role {
+            "developer" | "devops" => {
+                serde_json::json!(["~/.fogon/run/sccache.sock", "~/.colima/default/docker.sock"])
+            }
+            "qa" => serde_json::json!(["~/.fogon/run/sccache.sock", "~/.fogon/run/qa-sockets"]),
+            _ => serde_json::json!(["~/.fogon/run/sccache.sock"]),
         };
         assert_eq!(network["allowUnixSockets"], sockets, "{role}");
     }

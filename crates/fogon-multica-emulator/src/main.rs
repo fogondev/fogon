@@ -12,7 +12,8 @@ use fogon_multica_emulator::{Emulator, Seed};
 /// The seed format is described in `.fogon/contracts/multica-emulator.yaml`; see
 /// `crates/fogon-multica-emulator/examples/handmade-brigade.json` for an example. The endpoints
 /// are those of `.fogon/contracts/multica.yaml`. It binds `127.0.0.1` only and prints one line,
-/// `listening on http://127.0.0.1:<port>`, when it is ready.
+/// `listening on http://127.0.0.1:<port>`, when it is ready; with `--socket <PATH>` it listens on
+/// a Unix socket instead and prints `listening on unix:<PATH>`.
 #[derive(Debug, Parser)]
 #[command(name = "fogon-multica-emulator", version)]
 struct Args {
@@ -21,8 +22,13 @@ struct Args {
     seed: PathBuf,
 
     /// The port to listen on (0 for a free one).
-    #[arg(long, value_name = "N", default_value_t = 0)]
+    #[arg(long, value_name = "N", default_value_t = 0, conflicts_with = "socket")]
     port: u16,
+
+    /// Listen on a Unix socket at this absolute path instead of a TCP port (mode 0600). The path
+    /// must not exist and its directory must. Prints `listening on unix:<PATH>` when ready.
+    #[arg(long, value_name = "PATH")]
+    socket: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -37,20 +43,34 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let emulator = match Emulator::start_on(seed, args.port) {
-        Ok(emulator) => emulator,
-        Err(error) => {
-            let _ = writeln!(
-                err,
-                "emulator: cannot listen on 127.0.0.1:{}: {}",
-                args.port,
-                error.kind()
-            );
-            return ExitCode::FAILURE;
+    // Held, not read: dropping the emulator stops it.
+    let (_emulator, line) = if let Some(path) = &args.socket {
+        match Emulator::start_unix(seed, path) {
+            Ok(emulator) => (emulator, format!("unix:{}", path.display())),
+            Err(reason) => {
+                let _ = writeln!(err, "emulator: --socket: {reason}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        match Emulator::start_on(seed, args.port) {
+            Ok(emulator) => {
+                let url = emulator.url().to_owned();
+                (emulator, url)
+            }
+            Err(error) => {
+                let _ = writeln!(
+                    err,
+                    "emulator: cannot listen on 127.0.0.1:{}: {}",
+                    args.port,
+                    error.kind()
+                );
+                return ExitCode::FAILURE;
+            }
         }
     };
     let mut out = std::io::stdout();
-    let _ = writeln!(out, "listening on {}", emulator.url());
+    let _ = writeln!(out, "listening on {line}");
     let _ = out.flush();
     loop {
         std::thread::park();

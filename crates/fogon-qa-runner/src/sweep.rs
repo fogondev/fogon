@@ -122,8 +122,17 @@ fn is_our_emulator(pid: u32, run_root: &Path) -> bool {
         return false;
     };
     let parts: Vec<&str> = command.split(' ').collect();
-    let [exe, "--seed", seed] = parts.as_slice() else {
-        return false;
+    // `<exe> --seed <seed>`, with `--socket <path>` when it listens on a Unix socket.
+    let (exe, seed) = match parts.as_slice() {
+        [exe, "--seed", seed] => (exe, seed),
+        [exe, "--seed", seed, "--socket", socket]
+            if Path::new(socket)
+                .file_name()
+                .is_some_and(|n| n == "multica.sock") =>
+        {
+            (exe, seed)
+        }
+        _ => return false,
     };
     let inside = |p: &str| fs::canonicalize(p).is_ok_and(|real| real.starts_with(run_root));
     // The emulator is a binary of the runner's own clone, in the system temporary directory.
@@ -232,6 +241,43 @@ pub(crate) fn sweep(base: &Path) -> Result<usize, String> {
     Ok(cleaned)
 }
 
+/// Removes the socket directories of dead runners under `root` (`~/.fogon/run/qa-sockets`);
+/// returns how many. QA's sandbox can write there, so everything in it is untrusted: the root must
+/// itself be a real directory of `uid` closed to others, only entries named exactly like the
+/// runner's (16 hex digits) that are real directories of `uid` are considered, and removal never
+/// follows a symlink. A forged owner record can at most make the runner delete another run's
+/// directory, which any QA code can already do.
+pub(crate) fn sweep_sockets(root: &Path, uid: u32) -> usize {
+    use std::os::unix::fs::MetadataExt as _;
+    let real_root = fs::symlink_metadata(root)
+        .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o777 == 0o700);
+    if !real_root {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut cleaned = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let named = crate::sockets::is_run_name(&entry.file_name().to_string_lossy());
+        let ours = named && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && m.uid() == uid);
+        if !ours {
+            continue;
+        }
+        let abandoned = match owner_alive(&path) {
+            Some(alive) => !alive,
+            None => fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > NO_OWNER_GRACE)),
+        };
+        if abandoned && fs::remove_dir_all(&path).is_ok() {
+            cleaned += 1;
+        }
+    }
+    cleaned
+}
+
 /// The name every clone directory of the runner starts with.
 pub(crate) const CLONE_PREFIX: &str = "fogon-qa-clone-";
 
@@ -274,6 +320,63 @@ mod tests {
     #[test]
     fn a_missing_process_is_gone() {
         assert_eq!(ps(u32::MAX - 1, "lstart"), Lookup::Gone);
+    }
+
+    /// A socket directory `name` under `root` with an owner record for `pid`.
+    fn socket_dir(root: &Path, name: &str, pid: u32) -> std::path::PathBuf {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let dir = root.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let start = if pid == std::process::id() {
+            start_time(pid)
+        } else {
+            String::new()
+        };
+        write_record(&dir.join(OWNER), &format!("{pid}\n{start}\n")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_socket_sweep_removes_only_the_directories_of_dead_runners() {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("qa-sockets");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let uid = fs::metadata(&root).unwrap().uid();
+        let dead = socket_dir(&root, "0123456789abcdef", u32::MAX - 1);
+        let alive = socket_dir(&root, "fedcba9876543210", std::process::id());
+        // Planted by code in QA's sandbox: a bad name, a symlink to a victim and a plain file.
+        let bad_name = socket_dir(&root, "not-a-run-name", u32::MAX - 1);
+        let victim = tmp.path().join("victim");
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("keep"), "x").unwrap();
+        symlink(&victim, root.join("aaaaaaaaaaaaaaaa")).unwrap();
+        fs::write(root.join("bbbbbbbbbbbbbbbb"), "x").unwrap();
+        assert_eq!(sweep_sockets(&root, uid), 1);
+        assert!(!dead.exists());
+        assert!(alive.exists() && bad_name.exists());
+        assert!(victim.join("keep").exists());
+        assert!(root.join("bbbbbbbbbbbbbbbb").exists());
+    }
+
+    #[test]
+    fn the_socket_sweep_refuses_a_root_that_is_a_symlink_open_or_someone_elses() {
+        use std::os::unix::fs::{
+            DirBuilderExt as _, MetadataExt as _, PermissionsExt as _, symlink,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::DirBuilder::new().mode(0o700).create(&real).unwrap();
+        let uid = fs::metadata(&real).unwrap().uid();
+        let stale = socket_dir(&real, "0123456789abcdef", u32::MAX - 1);
+        let link = tmp.path().join("link");
+        symlink(&real, &link).unwrap();
+        assert_eq!(sweep_sockets(&link, uid), 0);
+        assert_eq!(sweep_sockets(&real, uid.wrapping_add(1)), 0);
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(sweep_sockets(&real, uid), 0);
+        assert!(stale.exists());
+        assert_eq!(sweep_sockets(&tmp.path().join("missing"), uid), 0);
     }
 
     #[test]
