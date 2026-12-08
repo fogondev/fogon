@@ -237,7 +237,9 @@ After the cycle's diff events and the line's tracker, in each successful cycle t
 3. **Change detection (core, pure):** per issue, the facts are the set of shown PRs and, per PR, `(state, head_sha,
    ci, review_decision)`. When an issue's facts differ from its previous refresh, append `pass.changed {issue}`. The
    first refresh of an issue (after start, or after it re-enters `ready_for_human`) emits nothing. An issue that leaves
-   `ready_for_human` drops its facts.
+   `ready_for_human` drops its facts, except an issue that moved to `done`: its facts are kept until Decision 10's
+   pending check has used them (CISO N6 of design pass 2); without them that check reads `pull`, and the fork check
+   always runs before shipping.
 4. The endpoint uses a PR's cached GitHub facts when they are at most 60 s old, and refreshes them otherwise (outside
    the collector's budget: the human's reads are bounded by the two slots).
 
