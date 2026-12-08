@@ -1,5 +1,8 @@
 //! The connection file `~/.fogon/fogond.json`: how the desktop app finds the running daemon, and
 //! the per-start token that is the human's local session (ADR 0015).
+//!
+//! The token is staged in `~/.fogon/fogond/`, never next to the file: that directory is in every
+//! role's sandbox `denyRead`, so the temp file is hidden from roles too (CISO N3 of FOGO-139).
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -60,10 +63,18 @@ impl Connection {
         if let Some(url) = running_at(&path).await {
             return Err(format!("fogond is already running at {url}"));
         }
-        let temp = dir.join(format!("fogond.json.{}.tmp", std::process::id()));
+        let staging = dir.join("fogond");
+        prepare_staging(&staging)?;
+        let temp = staging.join(format!("fogond.json.{}.tmp", std::process::id()));
+        match fs::remove_file(&temp) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
+        }
         let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
         let result = write_private(&temp, &text)
             .and_then(|()| check_owner(&dir, &temp))
+            .and_then(|()| check_owner(&staging, &temp))
             .and_then(|()| fs::rename(&temp, &path).map_err(|e| e.to_string()));
         if let Err(error) = result {
             let _ = fs::remove_file(&temp);
@@ -87,6 +98,23 @@ pub(crate) fn remove(path: &Path, token: &str) {
 /// Creates `dir` with mode `0700`, or checks that it is a directory closed to group and others.
 fn prepare_dir(dir: &Path) -> Result<(), String> {
     match fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() && meta.mode() & 0o022 == 0 => Ok(()),
+        Ok(_) => Err(format!(
+            "{} must be a directory that group and others cannot write",
+            dir.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display())),
+        Err(error) => Err(format!("cannot read {}: {error}", dir.display())),
+    }
+}
+
+/// Creates the staging directory with mode `0700`, or checks that it is a real directory (not a
+/// link) closed to group and others.
+fn prepare_staging(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() && meta.mode() & 0o022 == 0 => Ok(()),
         Ok(_) => Err(format!(
             "{} must be a directory that group and others cannot write",
@@ -147,4 +175,28 @@ fn rfc3339(time: SystemTime) -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(0));
     format_rfc3339(millis).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_leftover_temp_file_does_not_stop_the_start() {
+        let home = tempfile::tempdir().unwrap();
+        let staging = home.path().join(".fogon/fogond");
+        fs::create_dir_all(&staging).unwrap();
+        let leftover = staging.join(format!("fogond.json.{}.tmp", std::process::id()));
+        fs::write(&leftover, "old").unwrap();
+        let connection = Connection::new(1).unwrap();
+        let path = connection.publish(home.path()).await.unwrap();
+        assert!(!leftover.exists());
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .contains(&connection.token)
+        );
+    }
 }

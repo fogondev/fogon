@@ -690,6 +690,7 @@ fn every_role_runs_bash_in_the_os_sandbox() {
         let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
         for path in [
             "~/.fogon/brasa",
+            "~/.fogon/fogond",
             "~/.fogon/fogond.json",
             "~/.multica",
             "~/.ssh",

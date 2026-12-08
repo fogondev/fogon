@@ -270,6 +270,89 @@ fn writes_a_private_connection_file_for_the_running_binary() {
     assert!(info["started_at"].as_str().unwrap().ends_with('Z'));
 }
 
+/// Every regular file under `dir` (sockets and the like are skipped), with its text.
+fn files_under(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            found.extend(files_under(&path));
+        } else if meta.is_file() {
+            found.push((path.clone(), fs::read_to_string(&path).unwrap_or_default()));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_token_is_staged_only_inside_the_private_directory() {
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    let staging = home.dir.path().join(".fogon/fogond");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&staging), 0o700);
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+    let holders: Vec<_> = files_under(&home.dir.path().join(".fogon"))
+        .into_iter()
+        .filter(|(_, text)| text.contains(&daemon.token))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(holders, vec![home.connection_file()]);
+    daemon.terminate();
+    // A second start reuses the directory and leaves it private and empty.
+    let daemon = home.start(&[]);
+    assert_eq!(mode(&staging), 0o700);
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+    drop(daemon);
+}
+
+#[test]
+fn a_bad_staging_directory_stops_the_start_and_writes_nothing() {
+    let fogon = |home: &Home| home.dir.path().join(".fogon");
+    let assert_refused = |home: &Home| {
+        let output = home.run(&[]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = stderr(&output);
+        assert_eq!(message.trim().lines().count(), 1, "{message}");
+        assert!(
+            message.contains(&fogon(home).join("fogond").display().to_string()),
+            "{message}"
+        );
+        assert!(!home.connection_file().exists());
+        for (path, text) in files_under(&fogon(home)) {
+            assert!(!text.contains("\"token\""), "{}", path.display());
+        }
+    };
+    let prepare = |home: &Home| {
+        fs::create_dir(fogon(home)).unwrap();
+        fs::set_permissions(fogon(home), fs::Permissions::from_mode(0o700)).unwrap();
+    };
+
+    // A regular file.
+    let home = Home::new();
+    prepare(&home);
+    fs::write(fogon(&home).join("fogond"), "").unwrap();
+    assert_refused(&home);
+
+    // A symlink to a writable directory elsewhere.
+    let home = Home::new();
+    prepare(&home);
+    let elsewhere = home.dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fogon(&home).join("fogond")).unwrap();
+    assert_refused(&home);
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+    // A directory open to others.
+    let home = Home::new();
+    prepare(&home);
+    let open = fogon(&home).join("fogond");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_refused(&home);
+}
+
 #[test]
 fn every_start_has_its_own_token() {
     let (first, second) = (Home::new(), Home::new());
