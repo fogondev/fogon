@@ -1,0 +1,187 @@
+//! Contract tests of `GateIssues` (contract 1.5.0) against a simulated Multica, as the CI gate's
+//! run token sees it. Never a real Multica.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+
+mod support;
+
+use fogon_core::factory::application::OrchestratorError;
+use fogon_core::factory::domain::RemoteId;
+use fogon_core::workflow::application::GateIssues;
+use fogon_core::workflow::domain::ci_gate::RejectsMetadata;
+use fogon_multica::{MulticaOrchestrator, Timeouts};
+use support::{Reply, Server};
+
+const TOKEN: &str = "distinctive-gate-run-value";
+const WS_ID: &str = "11111111-1111-4111-8111-111111111111";
+const ISSUE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const AGENT: &str = "22222222-2222-4222-8222-222222222222";
+
+fn adapter(url: &str) -> MulticaOrchestrator {
+    MulticaOrchestrator::for_run(url, TOKEN, WS_ID, Timeouts::default()).expect("valid run")
+}
+
+fn id(value: &str) -> RemoteId {
+    RemoteId::new(value).expect("valid ID")
+}
+
+fn issue_with(metadata: &str) -> String {
+    format!(
+        "{{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-1\",\"status\":\"integration\",\"creator_type\":\"member\",\
+         \"creator_id\":\"{AGENT}\",\"project_id\":\"p-1\",\"metadata\":{metadata}}}"
+    )
+}
+
+#[tokio::test]
+async fn the_issue_is_read_with_its_project_and_rejection_count() {
+    for (metadata, expected) in [
+        ("null", RejectsMetadata::Missing),
+        ("{}", RejectsMetadata::Missing),
+        (
+            "{\"fogon_rejects_integration\":2}",
+            RejectsMetadata::Number(2),
+        ),
+        (
+            "{\"fogon_rejects_integration\":\"1\"}",
+            RejectsMetadata::Text("1".into()),
+        ),
+        ("{\"fogon_rejects_integration\":-1}", RejectsMetadata::Other),
+        (
+            "{\"fogon_rejects_integration\":1.5}",
+            RejectsMetadata::Other,
+        ),
+        (
+            "{\"fogon_rejects_integration\":{\"a\":1}}",
+            RejectsMetadata::Other,
+        ),
+        ("[1]", RejectsMetadata::Other),
+    ] {
+        let body = issue_with(metadata);
+        let server = Server::start(move |_| Reply::json(200, &body));
+        let issue = adapter(&server.url).issue(&id(ISSUE)).await.unwrap();
+        assert_eq!(issue.rejects, expected, "{metadata}");
+        assert_eq!(issue.project_id.as_deref(), Some("p-1"));
+        assert_eq!(
+            (issue.key.as_str(), issue.status.as_str()),
+            ("FOGO-1", "integration")
+        );
+        let request = &server.requests()[0];
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            ("GET", format!("/api/issues/{ISSUE}").as_str())
+        );
+        assert_eq!(request.header("x-workspace-id"), Some(WS_ID));
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_writes_send_exactly_the_requests_of_the_contract() {
+    let server = Server::start(|_| Reply::json(200, "{}"));
+    let multica = adapter(&server.url);
+    multica
+        .post_comment(&id(ISSUE), "```yaml\nfogon: verdict\n```")
+        .await
+        .unwrap();
+    multica
+        .set_status(&id(ISSUE), "security_review")
+        .await
+        .unwrap();
+    multica
+        .set_metadata(&id(ISSUE), "fogon_rejects_integration", "2")
+        .await
+        .unwrap();
+    multica
+        .set_metadata(&id(ISSUE), "fogon_resume_status", "in_dev")
+        .await
+        .unwrap();
+    multica.assign_agent(&id(ISSUE), &id(AGENT)).await.unwrap();
+    let seen: Vec<(String, String, String)> = server
+        .requests()
+        .into_iter()
+        .map(|r| (r.method, r.path, r.body))
+        .collect();
+    let issue = format!("/api/issues/{ISSUE}");
+    let expected = [
+        (
+            "POST",
+            format!("{issue}/comments"),
+            r#"{"content":"```yaml\nfogon: verdict\n```"}"#.to_owned(),
+        ),
+        (
+            "PUT",
+            issue.clone(),
+            r#"{"status":"security_review"}"#.to_owned(),
+        ),
+        (
+            "PUT",
+            format!("{issue}/metadata/fogon_rejects_integration"),
+            r#"{"value":"2"}"#.to_owned(),
+        ),
+        (
+            "PUT",
+            format!("{issue}/metadata/fogon_resume_status"),
+            r#"{"value":"in_dev"}"#.to_owned(),
+        ),
+        (
+            "PUT",
+            issue,
+            format!(r#"{{"assignee_id":"{AGENT}","assignee_type":"agent"}}"#),
+        ),
+    ];
+    for (got, want) in seen.iter().zip(expected) {
+        assert_eq!((got.0.as_str(), &got.1, &got.2), (want.0, &want.1, &want.2));
+    }
+    assert_eq!(seen.len(), 5);
+}
+
+#[tokio::test]
+async fn other_metadata_keys_and_bad_values_are_refused_before_sending() {
+    let server = Server::start(|_| Reply::json(200, "{}"));
+    let multica = adapter(&server.url);
+    for key in ["fogon_kind", "fogon_rejects_qa", "../x", ""] {
+        assert!(
+            multica.set_metadata(&id(ISSUE), key, "1").await.is_err(),
+            "{key}"
+        );
+    }
+    let long = "x".repeat(257);
+    assert!(
+        multica
+            .set_metadata(&id(ISSUE), "fogon_resume_status", &long)
+            .await
+            .is_err()
+    );
+    assert!(multica.post_comment(&id(ISSUE), "").await.is_err());
+    assert!(
+        multica
+            .post_comment(&id(ISSUE), &"x".repeat(64 * 1024 + 1))
+            .await
+            .is_err()
+    );
+    assert!(
+        multica
+            .set_status(&id("not-a-uuid"), "in_dev")
+            .await
+            .is_err()
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_write_is_an_error_without_the_body() {
+    let server = Server::start(|_| Reply::json(422, "{\"error\":\"secret detail\"}"));
+    let error = adapter(&server.url)
+        .set_status(&id(ISSUE), "nowhere")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        OrchestratorError::Rejected { status: 422, .. }
+    ));
+    assert!(!error.to_string().contains("secret detail"));
+    assert!(!format!("{error:?}").contains(TOKEN));
+}

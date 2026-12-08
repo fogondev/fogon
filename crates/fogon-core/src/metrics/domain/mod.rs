@@ -3,18 +3,23 @@
 
 use std::fmt;
 
+mod activity;
 mod board;
 mod cost;
 mod events;
 mod stages;
 
 pub use crate::factory::domain::{Billing, Price};
+pub use activity::{
+    ActivityCursor, ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus,
+    BOARD_WINDOW_MILLIS, CLOSED_STATUSES, activity_status, duration_seconds, waits_for_human,
+};
 pub use board::{
     Board, BoardInput, BoardIssue, BoardRun, Burner, IssueRef, IssueTitle, PassItem, RailItem,
     RunTokens, StationState, Today, build_board, station_state,
 };
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
-pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff};
+pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff, run_view};
 pub use stages::{
     Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
     UNKNOWN_STAGE, rejections, stage_at, stage_times,

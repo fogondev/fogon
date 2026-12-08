@@ -9,11 +9,13 @@ use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::line::application::{LineError, RunMessageSource};
 use fogon_core::line::domain::{Line, summarize};
 use fogon_core::metrics::application::{
-    BoardContext, CollectContext, MetricsError, collect_usage, service_board, service_snapshot,
+    ActivityContext, ActivityFilter, ActivityRun, BoardContext, CollectContext, CollectSummary,
+    MetricsError, ReportRules, StatsDocument, activity_page, collect_usage, service_board,
+    service_snapshot, usage_report,
 };
 use fogon_core::metrics::domain::{
-    Board, Burner, EventPayload, Gate, IssueRef, KitchenState, PassItem, RailItem, RunView,
-    Snapshot, diff,
+    Board, Burner, CostRules, EventPayload, IssueRef, KitchenState, PassItem, RailItem, RunView,
+    Snapshot, StageRules, diff,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
 use fogon_multica::MulticaOrchestrator;
@@ -22,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
+use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::line::{Live, Tracker, fetch};
 
@@ -93,6 +96,8 @@ pub(crate) enum ServiceError {
 #[derive(Default)]
 struct Status {
     last_success_at: Option<Timestamp>,
+    /// What the last successful cycle's collection did (the stats `collection`).
+    collection: Option<CollectSummary>,
     last_error: Option<String>,
     /// The cycles since the last success have failed (`collector.failed` was sent).
     failing: bool,
@@ -103,9 +108,12 @@ struct Status {
 /// The orchestrator, the state and what they need to answer the board.
 pub(crate) struct Engine {
     store: SqliteStateStore,
-    orchestrator: MulticaOrchestrator,
+    orchestrator: Arc<MulticaOrchestrator>,
     scope: StateScope,
-    gates: Vec<Gate>,
+    /// The workflow's stages and gates; `now` is replaced per request.
+    stages: StageRules,
+    /// Prices and billing of the factory, built once at start.
+    costing: CostRules,
     events: Arc<EventLog>,
     status: Mutex<Status>,
     /// The runs the collector reads for the line, and each station's last lines.
@@ -113,6 +121,7 @@ pub(crate) struct Engine {
     /// Read slots of the actions endpoint.
     slots: Arc<Semaphore>,
     slot_wait: Duration,
+    chat: Arc<Chat>,
 }
 
 impl Engine {
@@ -120,20 +129,40 @@ impl Engine {
         store: SqliteStateStore,
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
-        gates: Vec<Gate>,
+        (stages, costing, roster): (StageRules, CostRules, Vec<(String, Option<String>)>),
         events: Arc<EventLog>,
     ) -> Self {
+        let orchestrator = Arc::new(orchestrator);
+        let chat = Arc::new(Chat::new(
+            store.clone(),
+            orchestrator.clone(),
+            scope.clone(),
+            events.clone(),
+            roster,
+        ));
         Self {
             store,
             orchestrator,
             scope,
-            gates,
+            stages,
+            costing,
             events,
             status: Mutex::new(Status::default()),
             tracker: Mutex::new(Tracker::default()),
             slots: Arc::new(Semaphore::new(ON_DEMAND_READS)),
             slot_wait: slot_wait(),
+            chat,
         }
+    }
+
+    /// The chat of the Chief of Staff.
+    pub(crate) fn chat(&self) -> &Arc<Chat> {
+        &self.chat
+    }
+
+    /// The daemon's clock.
+    pub(crate) fn now() -> Timestamp {
+        SystemClock.now()
     }
 
     async fn context(&self) -> BoardContext<'_> {
@@ -142,7 +171,7 @@ impl Engine {
             state: &self.store,
             store: &self.store,
             scope: &self.scope,
-            gates: &self.gates,
+            gates: &self.stages.gates,
             now,
             day: local_day(now).await,
         }
@@ -167,21 +196,23 @@ impl Engine {
     async fn cycle(&self) {
         let ctx = CollectContext {
             state: &self.store,
-            source: &self.orchestrator,
+            source: &*self.orchestrator,
             store: &self.store,
             scope: &self.scope,
             clock: &SystemClock,
         };
         let outcome = match collect_usage(&ctx, false).await {
-            Ok(_) => service_snapshot(&self.context().await)
+            Ok(summary) => service_snapshot(&self.context().await)
                 .await
+                .map(|snapshot| (summary, snapshot))
                 .map_err(|_| "the state could not be read".to_owned()),
             Err(error) => Err(quote(&error.to_string())),
         };
         let tracked = {
             let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
             match outcome {
-                Ok(next) => {
+                Ok((summary, next)) => {
+                    status.collection = Some(summary);
                     status.last_success_at = Some(SystemClock.now());
                     status.last_error = None;
                     if std::mem::take(&mut status.failing) {
@@ -191,6 +222,9 @@ impl Engine {
                     let baseline = previous.is_none();
                     if let Some(previous) = previous {
                         for payload in diff(&previous, &next) {
+                            if let Some(issue) = reached_the_pass(&payload) {
+                                self.chat.notice(issue, SystemClock.now());
+                            }
                             let (kind, data) = payload_json(&payload);
                             self.events.append(kind, &data);
                         }
@@ -235,7 +269,7 @@ impl Engine {
             .plan(&live);
         let mut reads = Vec::with_capacity(jobs.len());
         for job in jobs {
-            let read = fetch(&self.orchestrator, &job).await;
+            let read = fetch(&*self.orchestrator, &job).await;
             reads.push((job, read));
         }
         let emitted = self
@@ -392,6 +426,55 @@ impl Engine {
         }
     }
 
+    /// The body of `GET /v1/activity`: one page of runs.
+    pub(crate) async fn activity(&self, filter: &ActivityFilter) -> Result<Value, ServiceError> {
+        let ctx = ActivityContext {
+            state: &self.store,
+            store: &self.store,
+            scope: &self.scope,
+            now: SystemClock.now(),
+        };
+        let page = activity_page(&ctx, filter)
+            .await
+            .map_err(|_| ServiceError::State)?;
+        Ok(json!({
+            "runs": page.runs.iter().map(activity_json).collect::<Vec<_>>(),
+            "next_cursor": page.next_cursor.map(|cursor| cursor.to_string()),
+        }))
+    }
+
+    /// The body of `GET /v1/stats` for `[since, until)`: the `fogon.stats/v1` document, with the
+    /// collection of the last successful cycle.
+    pub(crate) async fn stats(
+        &self,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<StatsDocument, ServiceError> {
+        let now = SystemClock.now();
+        let stages = StageRules {
+            now,
+            ..self.stages.clone()
+        };
+        let rules = ReportRules {
+            costing: &self.costing,
+            stages: &stages,
+        };
+        let report = usage_report(&self.store, &self.scope, since, until, &rules)
+            .await
+            .map_err(|_| ServiceError::State)?;
+        let collection = self
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collection
+            .clone();
+        Ok(StatsDocument::new(
+            (since, until),
+            collection.as_ref(),
+            &report,
+        ))
+    }
+
     /// The body of `GET /v1/service`.
     pub(crate) async fn service(&self, project: Option<&str>) -> Result<Value, ServiceError> {
         let project = project
@@ -540,7 +623,31 @@ fn run_json(run: &RunView) -> Value {
     })
 }
 
+/// The `ActivityRun` schema of the contract: the `Run` fields beside the issue and the rest.
+fn activity_json(entry: &ActivityRun) -> Value {
+    let mut body = run_json(&entry.run);
+    if let Some(body) = body.as_object_mut() {
+        body.insert("issue".into(), issue_json(&entry.issue));
+        body.insert("description".into(), json!(entry.description));
+        body.insert("activity_status".into(), json!(entry.status.id()));
+        body.insert("duration_seconds".into(), json!(entry.duration_seconds));
+    }
+    body
+}
+
 /// The `type` and the `data` of the event a payload becomes.
+/// The issue of an event that put it on The Pass (`ready_for_human`).
+fn reached_the_pass(payload: &EventPayload) -> Option<&IssueRef> {
+    match payload {
+        EventPayload::IssueAdded(issue) | EventPayload::IssueStatusChanged { issue, .. }
+            if issue.status == "ready_for_human" =>
+        {
+            Some(issue)
+        }
+        _ => None,
+    }
+}
+
 fn payload_json(payload: &EventPayload) -> (&'static str, Value) {
     match payload {
         EventPayload::IssueAdded(issue) => ("issue.added", json!({"issue": issue_json(issue)})),

@@ -16,6 +16,7 @@ pub(crate) fn run(
     root: &Path,
 ) -> Result<String, Fail> {
     match words {
+        ["api", "--method", "GET", path] => crate::gh_api::run(state, path),
         ["pr", "create", rest @ ..] => create(state, rest, cwd, root),
         ["pr", "edit", rest @ ..] => edit(state, rest, cwd, root),
         ["pr", "ready", rest @ ..] => {

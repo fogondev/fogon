@@ -1,4 +1,4 @@
-//! [`RunMessageSource`] over the Multica REST API, coded against contract 1.6.0
+//! [`RunMessageSource`] over the Multica REST API, coded against contract 1.7.0
 //! (`listTaskMessages`, and `work_dir` of `listIssueRuns`).
 //!
 //! Only the fields the contract lists are deserialized, and each text field is cut to its first 256

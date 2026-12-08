@@ -1,5 +1,5 @@
 //! Contract tests of `RunMessageSource` against a simulated Multica that follows
-//! `.fogon/contracts/multica.yaml` 1.6.0 (`listTaskMessages`, `work_dir` of `listIssueRuns`).
+//! `.fogon/contracts/multica.yaml` 1.7.0 (`listTaskMessages`, `work_dir` of `listIssueRuns`).
 //! Never a real Multica.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic

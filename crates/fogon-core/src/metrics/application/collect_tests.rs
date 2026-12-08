@@ -16,9 +16,9 @@ use crate::factory::domain::{
     NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey, IssueTimeline, IssueTitle, ModelId,
-    ProviderName, RemoteIssue, RemoteRun, RunStatus, RunTokens, StatusChange, StatusKey,
-    StoreOutcome, StoredRun, Timeline, TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey,
+    IssueTimeline, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, RunTokens,
+    StatusChange, StatusKey, StoreOutcome, StoredRun, Timeline, TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -169,7 +169,23 @@ impl MetricsStore for FakeMetrics {
             .collect())
     }
 
-    async fn board(&self, _: &StateScope) -> Result<Vec<BoardIssue>, StateError> {
+    async fn board_timelines(
+        &self,
+        scope: &StateScope,
+        _: Timestamp,
+    ) -> Result<Vec<IssueTimeline>, StateError> {
+        self.timelines(scope).await
+    }
+
+    async fn activity(
+        &self,
+        _: &StateScope,
+        _: &ActivityQuery,
+    ) -> Result<Vec<ActivityRecord>, StateError> {
+        Ok(vec![])
+    }
+
+    async fn board(&self, _: &StateScope, _: Timestamp) -> Result<Vec<BoardIssue>, StateError> {
         Ok(self
             .issues
             .lock()

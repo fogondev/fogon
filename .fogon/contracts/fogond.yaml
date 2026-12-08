@@ -1,13 +1,18 @@
 # Contract of the fogond local API (FOGO-85, spec .fogon/specs/FOGO-85.md revision 7, ADR 0015).
 #
 # Status: accepted with ADR 0015 (2026-12-07, D58, D59), approved in design review; the chat changes of D60 and D61
-# (native chat, polling) are pending their design review.
+# (native chat, polling) were approved in design review passes 3 and 4. CH1's 1.2.0 changes await FOGO-96's review.
 # D60 renames `POST /v1/chat/{project}/desk` to `/session`, `ChatDesk` to `ChatSession`, and `desk_missing` to
 # `session_missing`, adds `source`, `issue`, `quick_actions`, `failure` and `steer`, and changes `in_reply_to` to a
 # message id. Renames would be major changes, but no daemon serves the chat routes yet (CH1 and CH2 are unbuilt), so
 # they are made in place, with D60 and ADR 0015 Decision 7 as their record. `info.version` and the daemon's
 # `CONTRACT_VERSION` change together, in the PR of the part that changes what the daemon serves (its contract test
-# compares the two): C3 (FOGO-90) makes it 1.1.0 (`503 too_many_streams` on `/v1/events`); CH1 bumps it to 1.2.0.
+# compares the two): C3 (FOGO-90) makes it 1.1.0 (`503 too_many_streams` on `/v1/events`); CH1 (FOGO-96) makes it
+# 1.2.0: the `chat.quick_actions` event, `listChatMessages` pages from the newest backwards (changed in place: no
+# daemon served it yet), `400 invalid_query` for a bad cursor, and a repeated card id is no longer an error in the
+# session thread (spec `.fogon/specs/FOGO-96.md`, "Decisions taken here"). FOGO-96 revision 2, still 1.2.0 since
+# nothing is served yet: `listChatMessages` `limit` at most 100 (Multica's bound), the N3 guard's `409 not_allowed`
+# on the CH1 chat routes, and `Health.chat`.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -18,7 +23,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -507,16 +512,40 @@ paths:
       operationId: listActivity
       x-fogon-part: C4
       summary: Every stored run, newest first (screen 5).
+      description: |
+        Every stored run of an issue of a `factory.yaml` project, ordered by `created_at` descending, then by a
+        stable tie-breaker (spec FOGO-91, "1. Activity"). Filters combine with AND. Any parameter that is not valid
+        is `400 invalid_query` (never echoed); unknown parameters are ignored. Paging is by keyset: walking from the
+        first page to `next_cursor: null` returns every run stored before the first page that matches the filters
+        exactly once and in order, even while new runs arrive (they appear on a new first page).
       parameters:
-        - { name: agent, in: query, schema: { type: string, maxLength: 64 } }
-        - { name: issue, in: query, schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" } }
+        - name: agent
+          in: query
+          description: A `factory.yaml` agent name. A valid name that is not an agent of the factory gives an empty page.
+          schema: { type: string, maxLength: 64 }
+        - name: issue
+          in: query
+          description: An issue key. An unknown key gives an empty page.
+          schema: { type: string, pattern: "^[A-Z][A-Z0-9]{0,9}-[0-9]{1,7}$" }
         - name: status
           in: query
+          description: Filters on `activity_status`.
           schema: { type: string, enum: [waiting_on_you, running, failed, completed] }
-        - { name: since, in: query, schema: { type: string, format: date-time } }
-        - { name: until, in: query, schema: { type: string, format: date-time } }
+        - name: since
+          in: query
+          description: RFC 3339. Runs whose `created_at` is at or after it.
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: RFC 3339, excluded. Runs whose `created_at` is before it; must be after `since`.
+          schema: { type: string, format: date-time }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-        - { name: cursor, in: query, description: "Opaque, from `next_cursor`.", schema: { type: string, maxLength: 256 } }
+        - name: cursor
+          in: query
+          description: >-
+            Opaque, from `next_cursor`. A malformed value is `400 invalid_query`; a well-formed one is a position,
+            valid even if its run is gone.
+          schema: { type: string, maxLength: 256 }
       responses:
         "200":
           description: OK.
@@ -536,9 +565,14 @@ paths:
       operationId: getStats
       x-fogon-part: C4
       summary: The `fogon.stats/v1` document for a period, from the state.
+      description: |
+        The document `fogon stats --no-collect --json` prints for the same period and state, except `collection`.
+        `since` and `until` are RFC 3339 only (not the CLI's dates or `7d`); a bad value, `since` before 1970 or
+        `since` not before `until` is `400 invalid_period`. The period counts runs by `started_at`, else
+        `created_at`, as the CLI does (activity filters on `created_at`).
       parameters:
-        - { name: since, in: query, description: Default now minus 7 days., schema: { type: string, format: date-time } }
-        - { name: until, in: query, description: Excluded; default now., schema: { type: string, format: date-time } }
+        - { name: since, in: query, description: RFC 3339. Default now minus 7 days., schema: { type: string, format: date-time } }
+        - { name: until, in: query, description: "RFC 3339, excluded. Default now.", schema: { type: string, format: date-time } }
       responses:
         "200":
           description: OK.
@@ -720,7 +754,12 @@ paths:
       x-fogon-part: CH1
       summary: >-
         The project's chat session with its Chief of Staff (null before it exists or once Multica no longer has it)
-        and whether the CoS is in a turn.
+        and whether the CoS is in a turn. No upstream call: answered from the stored session and the chat poller's
+        last view (`cos_state` is `idle` before the first poll). `404 not_found` for an unknown project,
+        `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the
+        workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human
+        (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as
+        `chat.refused`. The same answer applies to `createChatSession` and `listChatMessages`.
       responses:
         "200":
           description: OK.
@@ -738,8 +777,11 @@ paths:
       x-fogon-part: CH1
       summary: >-
         Creates the project's Multica chat session once, owned by the human, with the project's Chief of Staff agent
-        (`POST /api/chat/sessions`); a repeated call returns the stored session. `409 not_allowed` when the project
-        has no Chief of Staff agent.
+        (`POST /api/chat/sessions`); a repeated call returns the stored session, and concurrent calls create one.
+        Once the stored session is gone in Multica (archived or deleted), a call creates a new one. `409 not_allowed`
+        when the project has no Chief of Staff agent, or it or the project is not synced to Multica yet, when Multica
+        refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails
+        (nothing is stored in either case).
       requestBody:
         required: true
         content:
@@ -761,12 +803,24 @@ paths:
       operationId: listChatMessages
       x-fogon-part: CH1
       summary: >-
-        The merged thread, oldest first: the session's messages (`source: chat`), the Chief of Staff's `to: [human]`
-        notes on project issues (`source: issue`, part CH4) and fogond's notices (`source: fogond`), ordered by `at`,
-        then source, then `id`. Works before a session exists (then without `chat` messages).
+        The merged thread: the session's messages (`source: chat`), the Chief of Staff's `to: [human]` notes on
+        project issues (`source: issue`, part CH4) and fogond's notices (`source: fogond`). Thread order is `at`, then
+        source (`chat`, `issue`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no
+        `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are
+        oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item
+        of its time window, so it can be longer. Works before a session exists (then without `chat` messages, in one
+        page).
+      description: >-
+        A cursor is valid only for the project and the daemon run that issued it, and only while fogond keeps it
+        (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New
+        messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses
+        the chat (see `getChat`).
       parameters:
-        - { name: cursor, in: query, description: "Opaque, from `next_cursor`.", schema: { type: string, maxLength: 256 } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - name: cursor
+          in: query
+          description: "Opaque, from `next_cursor`."
+          schema: { type: string, pattern: "^[0-9a-f]{8}-c[0-9]{1,19}$" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
       responses:
         "200":
           description: OK.
@@ -1031,6 +1085,15 @@ components:
             poll_interval_seconds: { type: integer, minimum: 5, maximum: 600 }
             last_success_at: { $ref: "#/components/schemas/NullableTimestamp" }
             last_error: { type: [string, "null"], x-fogon-untrusted: true }
+        chat:
+          type: object
+          description: >-
+            Added in 1.2.0 (CH1, FOGO-96); absent in setup mode. `refused` is the fixed message of the N3 guard while
+            the chat is refused (an agent of the workspace runs on a runtime owned by the human's own Multica user, or
+            the guard could not be checked yet; D32), else null.
+          required: [refused]
+          properties:
+            refused: { type: [string, "null"], x-fogon-untrusted: true }
 
     Role:
       type: string
@@ -1294,15 +1357,28 @@ components:
           required: [issue, description, activity_status, duration_seconds]
           properties:
             issue: { $ref: "#/components/schemas/IssueRef" }
-            description: { type: string, description: "`<role> on <issue key>`." }
-            activity_status: { type: string, enum: [waiting_on_you, running, failed, completed] }
-            duration_seconds: { type: [integer, "null"], minimum: 0 }
+            description: { type: string, description: "`<role> on <issue key>`; the role is `unmapped` when unknown." }
+            activity_status:
+              type: string
+              enum: [waiting_on_you, running, failed, completed]
+              description: |
+                First match wins: `running` while the run is in flight (any status but `completed`, `failed`,
+                `cancelled`); `waiting_on_you` for the latest run of an issue that is in `ready_for_human` or
+                `blocked`; `completed` for a completed run; `failed` otherwise (`failed` and `cancelled`; the run's
+                own `status` keeps the exact value). Computed when the page is read.
+            duration_seconds:
+              type: [integer, "null"]
+              minimum: 0
+              description: >-
+                `completed_at - started_at` for a final run, now minus `started_at` in flight; null when a needed
+                time is missing or the result would be negative.
 
     StatsDocument:
       type: object
       description: |
         Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v1`); its fields are defined by that
-        command. `collection` describes the daemon's last collector cycle (`skipped: true` before the first).
+        command (one definition in `fogon-core` since FOGO-91). `collection` describes the daemon's last successful
+        collector cycle (`skipped: true` before the first); a failed cycle does not replace it.
       required: [schema, period, collection, total, by_role, by_model, by_issue, by_stage, human_wait,
                  unpriced_models, subscription_providers, incomplete_timelines]
       properties:
@@ -1549,7 +1625,12 @@ components:
         card_error:
           description: Why the comment's card was not valid (then the app shows `text` only).
           type: [string, "null"]
-        in_reply_to: { type: [string, "null"], description: The id of the message whose card this human message answers. }
+        in_reply_to:
+          type: [string, "null"]
+          description: >-
+            The id of the message whose card this human message answers (its header's `reply_to` resolved to the
+            nearest earlier card with that id). Null while fogond has not read that card in this daemon run; the
+            card's own `answer` does not have this limit.
         answer:
           description: For a card, the human's answer once given.
           oneOf:
@@ -1573,7 +1654,9 @@ components:
       description: >-
         A structured card. `question`, `plan` and `relayed_question` are parsed from the `card` key of the D16 header
         at the start of a Chief of Staff chat message or issue comment and are agent-written (untrusted); `order_up`
-        and `approval` are generated by fogond only. Every string is escaped and within its limit.
+        and `approval` are generated by fogond only: a message holding one is shown with `card_error`. Every string is
+        escaped and within its limit. A card id may repeat in a session thread (an answer belongs to the nearest
+        earlier card with its id).
       oneOf:
         - title: question
           type: object
@@ -1695,7 +1778,7 @@ components:
           type: string
           enum: [hello, resync, issue.added, issue.status_changed, run.started, run.finished, station.changed,
                  station.action, kitchen.changed, pr.shipped, pass.changed, memory.decided, ticket.fired,
-                 issue.sent_back, chat.message, chat.cos_state, approval.created, approval.decided,
+                 issue.sent_back, chat.message, chat.cos_state, chat.quick_actions, approval.created, approval.decided,
                  collector.failed, collector.recovered]
         data:
           oneOf:
@@ -1711,6 +1794,10 @@ components:
               type: object
               additionalProperties: false
             - title: issue.added
+              description: >-
+                An issue the previous cycle did not hold: a new issue, or (FOGO-91, the collector reads only the last
+                24 hours plus live work) a closed issue that came back after it left that window. Treat it as an
+                upsert by `issue.key`.
               type: object
               required: [issue]
               properties:
@@ -1782,6 +1869,23 @@ components:
               properties:
                 project: { type: string }
                 cos_state: { type: string, enum: [thinking, idle] }
+            - title: chat.quick_actions
+              description: >-
+                The chips of the newest Chief of Staff message changed after its `chat.message` (Multica can add them
+                after the reply). A newer Chief of Staff message clears the older one's chips without this event.
+              type: object
+              required: [project, message_id, quick_actions]
+              properties:
+                project: { type: string }
+                message_id: { type: string, pattern: "^chat:[A-Za-z0-9-]{1,64}$" }
+                quick_actions:
+                  type: array
+                  maxItems: 6
+                  items:
+                    type: object
+                    required: [label]
+                    properties:
+                      label: { type: string, minLength: 1, maxLength: 80, x-fogon-untrusted: true }
             - title: approval.created / approval.decided
               type: object
               required: [card]

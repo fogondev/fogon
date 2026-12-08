@@ -1,4 +1,4 @@
-//! `listTaskMessages` (multica.yaml 1.6.0, FOGO-92) over real HTTP: the seeded messages of a run
+//! `listTaskMessages` (multica.yaml 1.7.0, FOGO-92) over real HTTP: the seeded messages of a run
 //! after `since`, sorted, with Multica's answers for a bad `since` and an unknown run.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
