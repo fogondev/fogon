@@ -49,3 +49,8 @@ trivy all pass. No compose environment exists in this repository (Rust CLI); E2E
 
 CI runs 47951251431 and 47951251274 on 7ffbe53: lint, test, coverage, architecture, deny, gitleaks, semgrep and
 trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
+
+## Update 6: head 8c75c5a (D75, eval container runs Claude Code without its OS sandbox) — approved
+
+Branch up to date with `develop`. CI on 8c75c5a: lint, test, coverage, architecture, deny, gitleaks, semgrep and
+trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
