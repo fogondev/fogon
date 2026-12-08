@@ -2,6 +2,7 @@
 @import "./generated/sources.css";
 @import "@fogon/ui-tokens/tokens.css";
 @import "../../../packages/ui/src/ui.css";
+@import "../../../packages/brand/src/brand.css";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
 
