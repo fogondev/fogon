@@ -94,6 +94,15 @@ fn test_app_gate_files_belong_to_devops_not_the_developer() {
     // The packages' own manifests and the app's code stay the Developer's.
     h.allowed("developer", "Edit", &path("apps/desktop/package.json"));
     h.allowed("developer", "Edit", &path("packages/ui/package.json"));
+    // DevOps writes the workspace manifests too, since it owns the lockfile they feed (D81).
+    h.allowed("devops", "Edit", &path("apps/desktop/package.json"));
+    h.allowed("devops", "Write", &path("packages/ui/package.json"));
+    h.blocked(
+        "devops",
+        "Write",
+        &path("packages/ui/src/index.ts"),
+        "write not allowed",
+    );
     h.allowed("developer", "Write", &path("apps/desktop/src/main.tsx"));
     h.allowed(
         "developer",
@@ -432,7 +441,7 @@ fn role_policy_over_the_pack_gives_what_build_rb_gives() {
     let ciso = policy(fogon_core::factory::domain::Role::Ciso);
     assert_eq!(ciso.write, [".fogon/reviews/**", ".fogon/tmp/**"]);
     let devops = policy(fogon_core::factory::domain::Role::DevOps);
-    assert_eq!(devops.write.len(), 27);
+    assert_eq!(devops.write.len(), 29);
     assert_eq!(devops.write[0], ".github/**");
 }
 
