@@ -894,8 +894,10 @@ paths:
         Each event is `id: <epoch>-<seq>`, `event: <type>`, `data: <one line of JSON>` (the `data` of `Event`).
         Without a resume point the first event is `hello`. With `Last-Event-ID` (or `last_event_id`) of this epoch
         and within the last 1,024 events, the stream replays every later event in order, then continues live;
-        otherwise it starts with `resync`. A client more than 256 events behind gets `resync`. A
-        `: keep-alive` comment comes at least every 15 seconds.
+        otherwise it starts with `resync` (also for a resume id newer than the last event or one that does not
+        match `EventId`). The header wins over the query parameter. `hello` and `resync` are per stream, not in the
+        log; their `id` is the newest event's, or `<epoch>-0` when there is none. A client more than 256 events
+        behind gets `resync`. A `: keep-alive` comment comes at least every 15 seconds.
       parameters:
         - name: Last-Event-ID
           in: header

@@ -774,8 +774,8 @@ and temporary directories.
 - AC25. Keep-alive at least every 15 seconds; the first cycle emits no events; `collector.failed` once per failure
   streak and `collector.recovered` after it.
 - AC26. `GET /v1/kitchen/state` returns `agents_active`, `waiting_at_pass`, `task_blocked` and per-station states;
-  `kitchen.changed` is emitted when any of them changes; `pr.shipped` once when an issue with a linked PR moves to
-  `done`.
+  `kitchen.changed` is emitted when any of them changes. (`pr.shipped` moved to C7 as AC38b: it needs the linked PRs,
+  which C7 reads. C3's details, checked against what C1 and C2 built: `.fogon/specs/FOGO-90.md`.)
 
 **C4 — activity and stats**
 
@@ -818,6 +818,9 @@ and temporary directories.
 - AC37. `memory` lists the pending proposals whose `task` is the issue.
 - AC38. With no GitHub method set, or `gh` not installed or signed out, `prs` and `checks` are empty and the response has
   `github: "unavailable"`; `GET /v1/setup/check` says why.
+- AC38b. `pr.shipped` (moved from C3, FOGO-90): emitted once per issue when the collector sees it move to `done` with
+  at least one linked PR (the linked PRs are fetched for it in that cycle, within the per-cycle cap); never twice for
+  the same issue in one daemon run. W4's merge emits it through the same de-duplication.
 
 **C8 — setup reads**
 
@@ -1069,11 +1072,11 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 6 | G2 | GitHub REST backend for the pass and merge | AC65 | about 220: REST pulls, check runs, contents, merge with `sha`, user 180, backend selection 40 |
 | 1 | C1 | Server, security envelope, health, kitchen | AC1–AC15 | about 440: options and start 70, connection file with `exe` 80, request checks and CORS 110, errors and headers 40, health 30, kitchen 60, config wiring 50 |
 | 2 | C2 | Collector, board and service view, titles | AC16–AC20 | about 410: core board and station state 110, `fogon-sqlite` reads, migration, busy timeout 140, `fogon-multica` titles 20, collector loop 70, service endpoint 70 (AC20b withdrawn by D60) |
-| 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 | about 400: core diff and kitchen state 130, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, collector events 40, kitchen state endpoint 30 |
+| 3 | C3 | Ordered, resumable event stream and kitchen state | AC21–AC26 (details and AC21b, AC21c, AC26b in `.fogon/specs/FOGO-90.md`) | about 440: core run fields, snapshot, diff and kitchen state 150, `fogon-sqlite` run id, role and tokens 30, event log, ring buffer, ids 90, SSE endpoint with resume and lag 110, collector events 40, kitchen state endpoint 20. `pr.shipped` moved to C7 |
 | 4 | C4 | Activity and stats | AC27–AC28 | about 330: `fogon-sqlite` paging query 90, core activity status 40, activity endpoint 70, stats document moved to core 90, stats endpoint 40 |
 | 4 | C5 | The line | AC29–AC32 | about 460: core summarizer, path rule (with work-directory containment) and scrub 190, `fogon-multica` run messages 70, emulator run messages (not counted: dev tool), collector tracking 60, two endpoints and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
-| 4 | C7 | The pass | AC35–AC38 | about 450: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `gh` stand-in additions (not counted) |
+| 4 | C7 | The pass | AC35–AC38, AC38b | about 480: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `pr.shipped` on `done` with de-duplication 30 (moved from C3), `gh` stand-in additions (not counted) |
 | 4 | C8 | Setup reads and doctor | AC39–AC40 | about 330: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules and `origin` stripping 160 |
 | 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
 | 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
