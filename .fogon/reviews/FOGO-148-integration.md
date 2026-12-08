@@ -12,3 +12,7 @@
 ## Local run
 - `cargo nextest run -p fogon-yaml -p fogon-claude-code -p fogon-core`: 766 passed.
 - The other crates have many failures that are sandbox EPERM errors (port binding, git, file writes) and say nothing about the branch.
+
+## Pass 3 (head 17ad18d)
+- The human's note named the cause of the earlier failures: `emulator.rs:187` counted 12 statuses and the seed now has 13. The Developer fixed it in 17ad18d.
+- No CI run was reported for 17ad18d after one wait. This report is pushed to trigger CI, then I wait once more.
