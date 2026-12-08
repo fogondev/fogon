@@ -256,6 +256,12 @@ fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
             "",
         )
         .replace("      - qa\n", "");
+    assert_ne!(
+        without,
+        World::config(true, true),
+        "the replace removed nothing"
+    );
+    assert!(!without.contains("role: qa"), "{without}");
     world.write_config(&without);
     let (blocked, _) = world.plan();
     let output = format!("{}{}", blocked.stdout, blocked.stderr);
@@ -271,9 +277,16 @@ fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
     world.write_config(&World::config(true, true));
     let (plan, fingerprint) = world.plan();
     assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
+    // D77: the `qa` status is gone; the `test_suite` status is the one created for the QA step.
+    let status_line = format!(
+        "+ create {:<31}missing from the workspace catalog",
+        "test_suite"
+    );
+    assert!(plan.stdout.contains(&status_line), "{}", plan.stdout);
     assert!(
-        plan.stdout
-            .contains("+ create qa                             missing from the workspace catalog"),
+        !plan
+            .stdout
+            .contains(&format!("+ create {:<31}missing from", "qa")),
         "{}",
         plan.stdout
     );

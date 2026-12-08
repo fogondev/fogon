@@ -4133,6 +4133,12 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
     let plain = root.join("plain");
     fs::create_dir(&plain).unwrap();
     let daemon = home.start(&[]);
+    // The stations of the project are its team in the fixture.
+    let team = FACTORY
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("team: ["))
+        .unwrap();
+    let station_count = team.split(',').count();
 
     let reply = daemon.inspect(hosted.to_str().unwrap());
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -4145,7 +4151,7 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
             "home_repo": "https://github.com/example/demo.git",
             "linked_repos": ["https://github.com/example/demo-web"],
             "project": "demo",
-            "station_count": 2,
+            "station_count": station_count,
         })
     );
     let unknown = daemon.inspect(other.to_str().unwrap()).json();
