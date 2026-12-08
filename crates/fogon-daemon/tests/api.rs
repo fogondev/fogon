@@ -2058,9 +2058,15 @@ fn ac28d_closed_history_stays_out_of_the_events_and_a_reopened_issue_comes_back_
     let emulator = Emulator::start(Seed::from_json(&world.to_string()).unwrap()).unwrap();
     let home = board_home(&emulator);
     let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the first collection", || {
-        !collector(&daemon)["last_success_at"].is_null()
-    });
+    // 2,000 issues are many requests, and CI may run this under coverage instrumentation.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while collector(&daemon)["last_success_at"].is_null() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the first collection"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
     assert!(sse.next(QUIET).is_none(), "the baseline emitted events");

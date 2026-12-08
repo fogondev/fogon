@@ -215,7 +215,7 @@ async fn the_extra_record_only_makes_a_cursor_to_the_last_run_served() {
 }
 
 #[tokio::test]
-async fn an_agent_that_is_not_the_factorys_gives_an_empty_page_without_reading() {
+async fn an_agent_outside_this_factory_gives_an_empty_page_without_reading() {
     let (state, scope) = world().await;
     let store = Canned {
         records: vec![record(1, "completed", "in_dev", None)],
