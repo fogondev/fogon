@@ -587,6 +587,11 @@ output. It builds each line from a fixed template and a few allow-listed fields:
   body is not returned in v1.
 - `memory`: pending memory proposals whose `task` is this issue (`<project>/<KEY>`).
 - `pass.changed` is emitted when the PR states or CI statuses of an issue in `ready_for_human` change.
+- C7's details, checked against `develop` (`.fogon/specs/FOGO-94.md`, newer than this section): `gh api` over the REST
+  paths of `github.yaml` through the existing `Forge` port (FOGO-143), not `gh pr view --json`; `checks` come from the
+  gates' `fogon: verdict` comments authored by the factory agent that handles each gate, not from review files (their
+  formats differ and any role can push them); `memory` is removed (D63); only PRs of the project's repositories,
+  URL rebuilt, at most 20; a GitHub budget of 10 PR refreshes a minute; `pr.shipped` needs a `merged` PR.
 
 ### Issue titles (ADR 0015, Decision 6: decided by Andrew, 2026-12-07)
 
@@ -632,7 +637,7 @@ Write details:
 | `listIssues`, `listIssueRuns`, `getIssueTimeline`, `listAgents`, `listProjects`, `listRuntimes` | collector, board, activity | yes | yes |
 | `listIssues` `title`, `created_at` fields | titles, rail | **missing** from `IssueSummary` (the contract says titles are ignored) | **missing** from the issue records |
 | List a run's messages (what `multica issue run-messages` reads) | the line | `listTaskMessages` in 1.7.0 (C5, confirmed in Multica's source: no paging, no tool-error mark) | 1.5.0 (C5) |
-| List an issue's linked PRs (`multica issue pull-requests`) | pass, merge | **missing** | **missing** |
+| List an issue's linked PRs (`multica issue pull-requests`) | pass, merge | `listIssuePullRequests` in 1.8.0 (C7, path to confirm: `x-fogon-verify`) | 1.6.0 (C7) |
 | Add a comment (`multica issue comment add`) | send back | **missing** | **missing** |
 | Change an issue's status | send back, merge | **missing** | **missing** |
 | Create an issue | fire a ticket | **missing** | **missing** |
@@ -832,6 +837,8 @@ and temporary directories.
 - AC38b. `pr.shipped` (moved from C3, FOGO-90): emitted once per issue when the collector sees it move to `done` with
   at least one linked PR (the linked PRs are fetched for it in that cycle, within the per-cycle cap); never twice for
   the same issue in one daemon run. W4's merge emits it through the same de-duplication.
+- C7's details: `.fogon/specs/FOGO-94.md` rewrites AC36 (verdict comments), withdraws AC37 (D63), narrows AC38b to a
+  `merged` PR of the project, and adds AC35a to AC35g and AC38c, AC38d.
 
 **C8 — setup reads**
 
@@ -1087,7 +1094,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 4 | C4 | Activity and stats, bounded board read | AC27–AC28 (details and AC27b–AC27d, AC28b–AC28e in `.fogon/specs/FOGO-91.md`) | about 640: core activity row, status, cursor and use case 130, `fogon-sqlite` keyset read 120, migration 6 indexes 25, activity endpoint 90, stats document moved to core with sorted keys 110, stats endpoint 70, bounded board read carrying FOGO-90's N4 95 |
 | 4 | C5 | The line | AC29–AC32 (with AC29a–AC29d, AC30b, AC30c, AC31b, AC31c, AC32b, AC32c of `.fogon/specs/FOGO-92.md`) | about 510: core summarizer, path rule (with work-directory containment and the split-secret check) and pipeline over CH1's `scrub` 200, `fogon-multica` run messages and work directory with a streaming cap 90, emulator run messages (not counted: dev tool), collector tracking with queue and give-up rules 110, two endpoints with bounded read slots and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior. Built (PR #114): about 750 to 800 lines without comments and blank lines, by the Developer's count. `untrusted.rs` was carried byte-identical from CH1 while PR #111 was open; it is CH1's on `develop` |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
-| 4 | C7 | The pass | AC35–AC38, AC38b | about 480: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `pr.shipped` on `done` with de-duplication 30 (moved from C3), `gh` stand-in additions (not counted) |
+| 4 | C7 | The pass | AC35–AC38, AC38b (with AC35a–AC35g, AC38c, AC38d of `.fogon/specs/FOGO-94.md`; AC37 withdrawn by D63) | about 590 after FOGO-94's spec (the original estimate was 480): core `pass` context (CI roll-up, review decision, verdict selection, linked-PR filter, change detection) 185, `Forge::reviews` 15, `fogon-github` reviews, title and process group 70, `fogon-multica` linked PRs 50, `gh_path` 5, daemon availability, endpoint, refresh with budget and `pass.changed`, `pr.shipped` 265; stand-in additions not counted. After C8 (it reuses C8's `gh_status`). Above the 400 target, under 800: the PR facts, their view and their events are one behavior |
 | 4 | C8 | Setup reads and doctor | AC39–AC40 | about 330: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules and `origin` stripping 160 |
 | 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
 | 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
