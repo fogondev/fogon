@@ -7,9 +7,8 @@ use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey, IssueTimeline, IssueTitle, ModelId,
-    ProviderName, RemoteRun, RunStatus, RunTokens, StatusChange, StatusKey, StoreOutcome,
-    StoredRun, TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, BoardIssue, IssueBatch, IssueCursor, IssueKey, IssueTimeline,
+    ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome, StoredRun, TokenCounts, UsageLine,
 };
 use sea_query::{Expr, ExprTrait, Func, Query};
 use sqlx::Row;
@@ -101,49 +100,6 @@ async fn stored_usage(conn: &mut SqliteConnection, run_id: &str) -> Result<Usage
         );
     }
     Ok(rows)
-}
-
-/// The token sums of every run of `scope`, by the run's row id, in one read. The sums are made
-/// here, not by `SUM`, which raises on integer overflow: a negative stored value counts as 0 and
-/// the additions saturate at `u64::MAX`.
-async fn scope_tokens(
-    conn: &mut SqliteConnection,
-    scope: &StateScope,
-) -> Result<BTreeMap<String, RunTokens>, StateError> {
-    let mut runs = Query::select();
-    runs.column(MetricRuns::Id)
-        .from(MetricRuns::Table)
-        .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()));
-    let mut select = Query::select();
-    select
-        .columns([
-            MetricUsage::RunId,
-            MetricUsage::InputTokens,
-            MetricUsage::OutputTokens,
-            MetricUsage::CacheReadTokens,
-            MetricUsage::CacheWriteTokens,
-        ])
-        .from(MetricUsage::Table)
-        .and_where(ExprTrait::in_subquery(Expr::col(MetricUsage::RunId), runs));
-    let mut sums: BTreeMap<String, [u64; 4]> = BTreeMap::new();
-    for row in fetch(conn, &select).await? {
-        let sum = sums.entry(text(&row, "run_id")?).or_default();
-        for (slot, column) in sum.iter_mut().zip([
-            "input_tokens",
-            "output_tokens",
-            "cache_read_tokens",
-            "cache_write_tokens",
-        ]) {
-            let value = u64::try_from(int(&row, column)?).unwrap_or(0);
-            *slot = Ord::min(slot.saturating_add(value), RunTokens::MAX);
-        }
-    }
-    Ok(sums
-        .into_iter()
-        .map(|(id, [input, output, read, write])| {
-            (id, RunTokens::counted(input, output, read, write))
-        })
-        .collect())
 }
 
 async fn insert_usage(
@@ -284,7 +240,7 @@ async fn store_issue_row(
     Ok(())
 }
 
-fn flag(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<bool, StateError> {
+pub(crate) fn flag(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<bool, StateError> {
     row.try_get::<bool, _>(column)
         .map_err(|e| StateError::Corrupt(fogon_core::shared::domain::quote(&e.to_string())))
 }
@@ -533,19 +489,7 @@ impl MetricsStore for SqliteStateStore {
             .from(MetricIssues::Table)
             .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
             .order_by(MetricIssues::RemoteId, sea_query::Order::Asc);
-        let mut found = Vec::new();
-        let mut index = BTreeMap::new();
-        for row in fetch(&mut conn, &issues).await? {
-            let remote = text(&row, "remote_id")?;
-            let key = text(&row, "issue_key")?;
-            index.insert(remote.clone(), found.len());
-            found.push(IssueTimeline {
-                issue: read_remote(&remote)?,
-                key: IssueKey::new(&key).map_err(|_| corrupt("issue key", &key, "not valid"))?,
-                truncated: flag(&row, "timeline_truncated")?,
-                changes: Vec::new(),
-            });
-        }
+        let issue_rows = fetch(&mut conn, &issues).await?;
         let mut changes = Query::select();
         changes
             .columns([
@@ -559,100 +503,35 @@ impl MetricsStore for SqliteStateStore {
             .and_where(Expr::col(MetricStatusChanges::Scope).eq(scope.as_str()))
             .order_by(MetricStatusChanges::ChangedAt, sea_query::Order::Asc)
             .order_by(MetricStatusChanges::RemoteId, sea_query::Order::Asc);
-        for row in fetch(&mut conn, &changes).await? {
-            let issue = text(&row, "remote_issue_id")?;
-            let status = |column: &str| {
-                let value = text(&row, column)?;
-                StatusKey::new(&value).map_err(|_| corrupt("status", &value, "not valid"))
-            };
-            let change = StatusChange {
-                id: read_remote(&text(&row, "remote_id")?)?,
-                at: Timestamp(int(&row, "changed_at")?),
-                from: status("from_status")?,
-                to: status("to_status")?,
-            };
-            let at = index
-                .get(&issue)
-                .ok_or_else(|| corrupt("issue", &issue, "status change without an issue"))?;
-            found[*at].changes.push(change);
-        }
-        Ok(found)
+        let change_rows = fetch(&mut conn, &changes).await?;
+        crate::activity::assemble_timelines(&issue_rows, &change_rows)
     }
 
-    async fn board(&self, scope: &StateScope) -> Result<Vec<BoardIssue>, StateError> {
+    async fn board(
+        &self,
+        scope: &StateScope,
+        window_start: Timestamp,
+    ) -> Result<Vec<BoardIssue>, StateError> {
         let mut conn = self.read().await?;
-        let mut runs = Query::select();
-        runs.columns([
-            MetricRuns::Id,
-            MetricRuns::RemoteId,
-            MetricRuns::Role,
-            MetricRuns::RemoteIssueId,
-            MetricRuns::RemoteAgentId,
-            MetricRuns::Status,
-            MetricRuns::CreatedAt,
-            MetricRuns::StartedAt,
-            MetricRuns::CompletedAt,
-        ])
-        .from(MetricRuns::Table)
-        .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()));
-        let mut by_issue: BTreeMap<String, Vec<BoardRun>> = BTreeMap::new();
-        let mut tokens = scope_tokens(&mut conn, scope).await?;
-        for row in fetch(&mut conn, &runs).await? {
-            let status = text(&row, "status")?;
-            by_issue
-                .entry(text(&row, "remote_issue_id")?)
-                .or_default()
-                .push(BoardRun {
-                    id: read_remote(&text(&row, "remote_id")?)?,
-                    role: opt_text(&row, "role")?
-                        .map(|id| Role::parse(&id).ok_or_else(|| corrupt("role", &id, "unknown")))
-                        .transpose()?,
-                    tokens: tokens.remove(&text(&row, "id")?).unwrap_or_default(),
-                    agent: opt_text(&row, "remote_agent_id")?
-                        .map(|id| read_remote(&id))
-                        .transpose()?,
-                    status: RunStatus::new(&status)
-                        .map_err(|_| corrupt("run status", &status, "not valid"))?,
-                    created_at: Timestamp(int(&row, "created_at")?),
-                    started_at: opt_int(&row, "started_at")?.map(Timestamp),
-                    completed_at: opt_int(&row, "completed_at")?.map(Timestamp),
-                });
-        }
-        let mut issues = Query::select();
-        issues
-            .columns([
-                MetricIssues::RemoteId,
-                MetricIssues::IssueKey,
-                MetricIssues::RemoteProjectId,
-                MetricIssues::Status,
-                MetricIssues::Title,
-                MetricIssues::CreatedAt,
-            ])
-            .from(MetricIssues::Table)
-            .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
-            .order_by(MetricIssues::RemoteId, sea_query::Order::Asc);
-        fetch(&mut conn, &issues)
-            .await?
-            .iter()
-            .map(|row| {
-                let remote = text(row, "remote_id")?;
-                let key = text(row, "issue_key")?;
-                let status = text(row, "status")?;
-                Ok(BoardIssue {
-                    runs: by_issue.remove(&remote).unwrap_or_default(),
-                    id: read_remote(&remote)?,
-                    key: IssueKey::new(&key)
-                        .map_err(|_| corrupt("issue key", &key, "not valid"))?,
-                    // Kept escaped, and escaped again on the way out: a row edited by hand is no
-                    // way around the rule.
-                    title: opt_text(row, "title")?.map(|t| IssueTitle::new(&t)),
-                    created_at: opt_int(row, "created_at")?.map(Timestamp),
-                    status: StatusKey::new(&status)
-                        .map_err(|_| corrupt("status", &status, "not valid"))?,
-                    project: read_remote(&text(row, "remote_project_id")?)?,
-                })
-            })
-            .collect()
+        crate::activity::board(&mut conn, scope, window_start).await
+    }
+
+    async fn board_timelines(
+        &self,
+        scope: &StateScope,
+        window_start: Timestamp,
+    ) -> Result<Vec<IssueTimeline>, StateError> {
+        let mut conn = self.read().await?;
+        crate::activity::board_timelines(&mut conn, scope, window_start).await
+    }
+
+    async fn activity(
+        &self,
+        scope: &StateScope,
+        query: &ActivityQuery,
+    ) -> Result<Vec<ActivityRecord>, StateError> {
+        let mut conn = self.read().await?;
+        crate::activity::activity(&mut conn, scope, query).await
     }
 
     async fn assign_role(

@@ -153,7 +153,38 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_usage_tables(),
         add_status_change_tables(),
         add_issue_title_columns(),
+        add_activity_indexes(),
     ]
+}
+
+/// Migration 6: the indexes the activity read and the bounded board read use (FOGO-91). Indexes
+/// only: no table or column changes.
+fn add_activity_indexes() -> Migration {
+    Migration {
+        version: 6,
+        name: "add_activity_indexes",
+        statements: vec![
+            create_index(
+                Index::create()
+                    .name("idx_metric_runs_scope_created")
+                    .table(MetricRuns::Table)
+                    .col(MetricRuns::Scope)
+                    .col(MetricRuns::CreatedAt)
+                    .col(MetricRuns::Id)
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_metric_runs_scope_issue_created")
+                    .table(MetricRuns::Table)
+                    .col(MetricRuns::Scope)
+                    .col(MetricRuns::RemoteIssueId)
+                    .col(MetricRuns::CreatedAt)
+                    .col(MetricRuns::Id)
+                    .take(),
+            ),
+        ],
+    }
 }
 
 /// Migration 5: the title and creation time of an issue, for the service board (FOGO-89). Both

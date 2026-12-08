@@ -253,7 +253,7 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
         error,
         StateError::NewerSchema {
             found: 9,
-            supported: 5
+            supported: 6
         }
     );
     assert_eq!(std::fs::read(&path)?, before);
