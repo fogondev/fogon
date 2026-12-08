@@ -87,11 +87,12 @@ fn rubric() -> Rubric {
     let criterion = |id: &str| Criterion {
         id: id.into(),
         applies_to: AppliesTo::default(),
-        check: Check::NoLocalPaths,
+        kind: CriterionKind::Check(Check::NoLocalPaths),
     };
     Rubric {
         version: 1,
         changelog: vec![],
+        grader: None,
         criteria: vec![criterion("header-valid"), criterion("max-words")],
     }
 }

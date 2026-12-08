@@ -106,6 +106,7 @@ fn fake(cases: Vec<CaseFile>) -> Fake {
         rubric: Ok(Rubric {
             version: 1,
             changelog: vec![],
+            grader: None,
             criteria: vec![],
         }),
     }

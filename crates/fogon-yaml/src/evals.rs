@@ -1,7 +1,9 @@
 //! Eval case and rubric files, parsed with the same strict settings as `factory.yaml`.
 
 use fogon_core::evals::application::CaseParser;
-use fogon_core::evals::domain::{AppliesTo, Case, Check, Criterion, Rubric, printable};
+use fogon_core::evals::domain::{
+    AppliesTo, Case, Check, Criterion, CriterionKind, Grader, Rubric, printable,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -28,10 +30,18 @@ impl CaseParser for YamlCaseParser {
             if !ids.insert(item.id.clone()) {
                 return Err(format!("criterion {id} is repeated"));
             }
-            if item.judge.is_some() {
-                return Err(format!(
-                    "criterion {id}: judge criteria need ADR 0011 (Part F)"
-                ));
+            if let Some(question) = item.judge {
+                if item.check.is_some() {
+                    return Err(format!("criterion {id}: has both check and judge"));
+                }
+                criteria.push(
+                    Criterion::judge(item.id, item.applies_to, question, item.pass_when)
+                        .map_err(|reason| format!("criterion {id}: {reason}"))?,
+                );
+                continue;
+            }
+            if item.pass_when.is_some() {
+                return Err(format!("criterion {id}: pass_when needs judge"));
             }
             let name = item
                 .check
@@ -47,14 +57,17 @@ impl CaseParser for YamlCaseParser {
             criteria.push(Criterion {
                 id: item.id,
                 applies_to: item.applies_to,
-                check,
+                kind: CriterionKind::Check(check),
             });
         }
-        Ok(Rubric {
+        let rubric = Rubric {
             version: dto.version,
             changelog: dto.changelog,
+            grader: dto.grader,
             criteria,
-        })
+        };
+        rubric.validate_grader()?;
+        Ok(rubric)
     }
 }
 
@@ -64,6 +77,8 @@ struct RubricDto {
     version: u32,
     #[serde(default)]
     changelog: Vec<String>,
+    #[serde(default)]
+    grader: Option<Grader>,
     #[serde(default)]
     criteria: Vec<CriterionDto>,
 }
@@ -76,6 +91,7 @@ struct CriterionDto {
     applies_to: AppliesTo,
     check: Option<String>,
     judge: Option<String>,
+    pass_when: Option<String>,
     #[serde(default)]
     params: ParamsDto,
 }
@@ -136,12 +152,68 @@ mod tests {
     fn parses_criteria_with_their_params() {
         let rubric = YamlCaseParser.parse_rubric(CRITERIA).unwrap();
         assert_eq!(rubric.criteria.len(), 3);
-        assert_eq!(rubric.criteria[0].check, Check::HeaderValid);
+        assert_eq!(
+            rubric.criteria[0].kind,
+            CriterionKind::Check(Check::HeaderValid)
+        );
         assert_eq!(
             rubric.criteria[0].applies_to.kinds.as_deref().unwrap(),
             ["handoff"]
         );
-        assert_eq!(rubric.criteria[2].check, Check::MaxWords { max: 300 });
+        assert_eq!(
+            rubric.criteria[2].kind,
+            CriterionKind::Check(Check::MaxWords { max: 300 })
+        );
+    }
+
+    const V2: &str = "version: 2\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\ncriteria:\n  - id: j\n    applies_to: {kinds: [handoff]}\n    judge: \"Is it clear?\"\n    pass_when: \"A reader knows the next step.\"\n";
+
+    #[test]
+    fn parses_rubric_v2_with_a_judge_criterion() {
+        let rubric = YamlCaseParser.parse_rubric(V2).unwrap();
+        assert_eq!(rubric.grader.as_ref().unwrap().model, "claude-sonnet-5-5");
+        assert_eq!(rubric.judge_criteria().count(), 1);
+    }
+
+    #[test]
+    fn rejects_each_bad_judge_shape_with_one_line() {
+        let long = "x".repeat(501);
+        for (bad, reason) in [
+            (
+                V2.replace("grader: {provider: claude-code, model: claude-sonnet-5-5}\n", ""),
+                "need a grader block",
+            ),
+            (
+                V2.replace("claude-sonnet-5-5", "claude-opus-5-5"),
+                "grader model needs a human decision (ADR 0011)",
+            ),
+            (
+                V2.replace("    pass_when: \"A reader knows the next step.\"\n", ""),
+                "needs pass_when",
+            ),
+            (
+                V2.replace("judge:", "check: header_valid\n    judge:"),
+                "both check and judge",
+            ),
+            (V2.replace("Is it clear?", ""), "judge is empty"),
+            (V2.replace("Is it clear?", &long), "over 500"),
+            (V2.replace("Is it clear?", "a\\u200bb"), "control or format"),
+            (
+                "version: 2\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\n".to_owned(),
+                "needs a judge criterion",
+            ),
+        ] {
+            let error = YamlCaseParser.parse_rubric(&bad).unwrap_err();
+            assert!(error.contains(reason), "{error} vs {reason}");
+        }
+    }
+
+    #[test]
+    fn the_approved_grader_list_has_one_entry() {
+        assert_eq!(
+            fogon_core::evals::domain::APPROVED_GRADER_MODELS,
+            [("claude-code", "claude-sonnet-5-5")]
+        );
     }
 
     #[test]
@@ -158,7 +230,7 @@ mod tests {
             ),
             (
                 CRITERIA.replace("check: max_words", "judge: \"is it clear?\""),
-                "judge criteria need ADR 0011 (Part F)",
+                "needs pass_when",
             ),
             (CRITERIA.replace("id: m", "id: h"), "repeated"),
             (CRITERIA.replace("check: max_words", "x: 1"), "x"),

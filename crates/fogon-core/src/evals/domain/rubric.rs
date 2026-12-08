@@ -116,6 +116,37 @@ pub struct AppliesTo {
     pub addressed_to_human: Option<bool>,
 }
 
+/// The graders a rubric may name, as (provider, model). A new model needs a human decision
+/// (ADR 0011) and a rubric bump; no flag, variable or file changes this list.
+pub const APPROVED_GRADER_MODELS: [(&str, &str); 1] = [("claude-code", "claude-sonnet-5-5")];
+
+/// The longest `judge` or `pass_when` text.
+const MAX_JUDGE_TEXT: usize = 500;
+
+/// The model that grades the `judge` criteria.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grader {
+    /// The provider (`claude-code`).
+    pub provider: String,
+    /// The model id.
+    pub model: String,
+}
+
+/// What a criterion does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CriterionKind {
+    /// A deterministic check.
+    Check(Check),
+    /// A question for the grader model, with the anchor of a pass.
+    Judge {
+        /// The question.
+        question: String,
+        /// What a passing message looks like.
+        pass_when: String,
+    },
+}
+
 /// One rule of the rubric.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Criterion {
@@ -123,8 +154,43 @@ pub struct Criterion {
     pub id: String,
     /// The messages it looks at.
     pub applies_to: AppliesTo,
-    /// What it checks.
-    pub check: Check,
+    /// What it does.
+    pub kind: CriterionKind,
+}
+
+impl Criterion {
+    /// Builds a `judge` criterion, validating its texts.
+    ///
+    /// # Errors
+    /// A one-line reason when a text is missing, empty, over 500 characters or holds a hidden
+    /// character.
+    pub fn judge(
+        id: String,
+        applies_to: AppliesTo,
+        question: String,
+        pass_when: Option<String>,
+    ) -> Result<Self, String> {
+        let pass_when = pass_when.ok_or("a judge criterion needs pass_when")?;
+        for (name, text) in [("judge", &question), ("pass_when", &pass_when)] {
+            if text.trim().is_empty() {
+                return Err(format!("{name} is empty"));
+            }
+            if text.chars().count() > MAX_JUDGE_TEXT {
+                return Err(format!("{name} is over {MAX_JUDGE_TEXT} characters"));
+            }
+            if text.chars().any(super::is_hidden) {
+                return Err(format!("{name} holds a control or format character"));
+            }
+        }
+        Ok(Self {
+            id,
+            applies_to,
+            kind: CriterionKind::Judge {
+                question,
+                pass_when,
+            },
+        })
+    }
 }
 
 /// The versioned rubric.
@@ -134,8 +200,38 @@ pub struct Rubric {
     pub version: u32,
     /// One line per version.
     pub changelog: Vec<String>,
+    /// The model that grades `judge` criteria; required exactly when there are some.
+    pub grader: Option<Grader>,
     /// The criteria.
     pub criteria: Vec<Criterion>,
+}
+
+impl Rubric {
+    /// The `judge` criteria.
+    pub fn judge_criteria(&self) -> impl Iterator<Item = &Criterion> {
+        self.criteria
+            .iter()
+            .filter(|c| matches!(c.kind, CriterionKind::Judge { .. }))
+    }
+
+    /// Checks the grader block against the criteria and the approved list.
+    ///
+    /// # Errors
+    /// A one-line reason.
+    pub fn validate_grader(&self) -> Result<(), String> {
+        let judges = self.judge_criteria().count();
+        match &self.grader {
+            None if judges > 0 => Err("judge criteria need a grader block".to_owned()),
+            Some(_) if judges == 0 => Err("a grader block needs a judge criterion".to_owned()),
+            Some(grader)
+                if !APPROVED_GRADER_MODELS
+                    .contains(&(grader.provider.as_str(), grader.model.as_str())) =>
+            {
+                Err("grader model needs a human decision (ADR 0011)".to_owned())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A criterion a message did not meet.
@@ -173,10 +269,13 @@ pub fn evaluate(rubric: &Rubric, issue_key: &str, effects: &Effects) -> Vec<Rubr
     let mut failures = Vec::new();
     for criterion in &rubric.criteria {
         for (index, message) in messages.iter().enumerate() {
+            let CriterionKind::Check(check) = &criterion.kind else {
+                continue;
+            };
             if !applies(&criterion.applies_to, message) {
                 continue;
             }
-            if let Err(reason) = run(&criterion.check, message, issue_key, effects) {
+            if let Err(reason) = run(check, message, issue_key, effects) {
                 failures.push(RubricFailure {
                     criterion: criterion.id.clone(),
                     message: index,
@@ -188,7 +287,23 @@ pub fn evaluate(rubric: &Rubric, issue_key: &str, effects: &Effects) -> Vec<Rubr
     failures
 }
 
-fn applies(to: &AppliesTo, message: &Message<'_>) -> bool {
+/// Whether a criterion looks at the comment at `index` of `effects`.
+#[must_use]
+pub fn criterion_applies(criterion: &Criterion, effects: &Effects, index: usize) -> bool {
+    effects.comments.get(index).is_some_and(|comment| {
+        let (header, text) = MessageHeader::split(&comment.body);
+        applies(
+            &criterion.applies_to,
+            &Message {
+                comment,
+                header,
+                text,
+            },
+        )
+    })
+}
+
+fn applies(to:&AppliesTo, message: &Message<'_>) -> bool {
     let kind = message.header.as_ref().map(|h| h.kind.as_str());
     if let (Some(kinds), Some(kind)) = (&to.kinds, kind)
         && !kinds.iter().any(|k| k == kind)

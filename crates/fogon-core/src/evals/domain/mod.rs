@@ -28,7 +28,10 @@ pub use compare::{
     CaseComparison, Comparison, CriterionRate, Graded, Side, compare, percent_delta,
 };
 pub use redact::{REDACTED, redact};
-pub use rubric::{AppliesTo, Check, Criterion, Language, Rubric, RubricFailure, evaluate};
+pub use rubric::{
+    APPROVED_GRADER_MODELS, AppliesTo, Check, Criterion, CriterionKind, Grader, Language, Rubric,
+    RubricFailure, criterion_applies, evaluate,
+};
 pub use script::{
     MAX_SLEEP_MS, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, WriteStep, relative_inside,
 };
