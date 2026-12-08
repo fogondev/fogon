@@ -1,7 +1,8 @@
 # ADR 0018: Desktop app v1 — front-end libraries, package manager, monorepo layout, connection to `fogond`
 
-Status: proposed
-Date: 2026-12-08
+Status: accepted (2026-12-08, by Andrew, card `q-desktop-adr-0018`, choice `approve-reads`, relayed on FOGO-151; to
+be recorded as D79 in `docs/DESIGN.md` by part A1)
+Date: 2026-12-08 (revision 2: accepted; Decision 7 added at Andrew's request: four UI practices taken from Rakazo)
 Issue: FOGO-151 (spec: `.fogon/specs/FOGO-151.md`)
 Deciders: the human (D39: new framework, new production dependencies, license exceptions). The Architect
 recommends; the Chief of Staff presents the options.
@@ -29,7 +30,7 @@ for licenses; for the Rust side a standalone scratch crate with `cargo add`, `ca
 is not runnable by the Architect, so the npm resolution stands in for pnpm's; versions are what the registry served on
 2026-12-08 and the Developer pins them exactly.
 
-This ADR has six decisions. Decisions 1, 4 and 5 add production dependencies; Decision 2 adds a tool that runs on the
+This ADR has seven decisions (the seventh was added on acceptance). Decisions 1, 4 and 5 add production dependencies; Decision 2 adds a tool that runs on the
 developer's machine and in CI; Decision 3 is the layout; Decision 6 is a product choice. The license exceptions are
 listed at the end.
 
@@ -266,13 +267,86 @@ Unicode-3.0):** per-package exceptions, not global allows:
   linked into the app).
 - `target-lexicon` 0.13.5: **Apache-2.0 WITH LLVM-exception** (build time only, `tauri-build`).
 
+## Decision 7: UI practices taken from Rakazo (Andrew, 2026-12-08)
+
+Added at Andrew's request when he accepted Decisions 1 to 6. Source: Rakazo (Apache-2.0,
+`github.com/elie222/rakazo`, read at commit `3f3965cfd08b120cba01911f2dee900a76be8e3c`): `.agents/skills/ui-design/`
+(`SKILL.md`, `references/components.md`, `references/visual-system.md`) and `scripts/checks/`.
+
+1. **A Fogón UI design guide**, `design/ui-design.md`, adapted from Rakazo's `ui-design` skill: role colors and fire
+   instead of bot colors, Inter and JetBrains Mono instead of the system font, Fogón's type scale and control heights
+   from `tokens.json`, and Ember's state animation as Fogón's deliberate difference (Rakazo allows only 100–200 ms UI
+   transitions; Fogón keeps those for the UI and lets the mascot, burners and the pass move). Core rules: the UI is
+   calm and neutral, color means status or identity only; tokens, not values, and control heights only through a
+   `size` prop; one primary button per view; destructive actions stay neutral until the confirmation step; a toast for
+   a finished or failed action, a notice for a failure that stays, a field error under its field, the shared empty
+   state; one page edge; the declutter pass (below). Where Rakazo's wording is reused, the guide's header keeps
+   Rakazo's copyright and license notice (Apache-2.0, section 4) and says what changed, and a root `NOTICE` file
+   lists it.
+2. **The declutter pass is a done criterion for every screen part.** Before a screen part is done, it is reviewed on
+   real screenshots in the dark and light themes, taken by the E2E tests: remove, merge, disclose later, shrink,
+   order by use, color count, consistent controls, read it as a newcomer. The PR embeds the CI screenshots.
+   Consequence: **a light theme is in v1** (it was a non-goal in revision 1), derived in `packages/ui-tokens` with the
+   same contrast rules.
+3. **Design rules as tests that fail CI**, as Rakazo's `scripts/checks`, in a Fogón package
+   (`packages/design-rules`, run by `pnpm -r test`): the first set is in the spec; the guide names each rule and new
+   rules are added as the guide grows.
+4. **Biome** (lint and format) replaces ESLint and Prettier; **Vitest** for unit and component tests; **Playwright**
+   for E2E. The `/dev/gallery` components and Ember states are E2E fixtures, so the screenshots of point 2 come from
+   them.
+
+### Development tools (resolved like the runtime tree; no D39 approval needed, CISO reviews them)
+
+Exact versions served on 2026-12-08: `@biomejs/biome` 2.6.10, `vitest` 5.1.2, `@vitest/coverage-v8` 5.1.2,
+`@playwright/test` 1.65.2, `vite` 8.4.2, `@vitejs/plugin-react` 6.3.1, `typescript` 7.0.2, `tailwindcss` 4.3.5,
+`@tailwindcss/vite` 4.3.5, `@tauri-apps/cli` 2.13.0, `@testing-library/react` 16.3.3, `@testing-library/user-event` 14.6.14,
+`@testing-library/dom` 10.4.2, `jsdom` 31.0.1, `openapi-typescript` 7.13.0 (the Developer pins exact versions in the
+lockfile). Together with the runtime tree they add 134 packages on macOS (platform binaries differ per OS).
+
+Licenses outside the production allow-list (MIT, Apache-2.0, ISC, Unicode-3.0), all in tools that never ship in the
+app:
+
+| Package | Version | License | Brought by |
+| --- | --- | --- | --- |
+| `lightningcss` (+ its platform binary package) | 1.33.0 | MPL-2.0 | `vite` (CSS minifier, also Tailwind 4's engine); the CSS it outputs is not covered |
+| `source-map-js` | 1.3.0 | BSD-3-Clause | `vite`, `postcss`, `@tailwindcss/node` |
+| `tough-cookie` | 6.1.0 | BSD-3-Clause | `jsdom` |
+| `entities` | 9.0.0 | BSD-2-Clause | `jsdom` → `parse5` |
+| `webidl-conversions` | 8.0.1 | BSD-2-Clause | `jsdom` |
+| `graceful-fs` | 4.2.12 | BlueOak-1.0.0 | `@tailwindcss/node` → `enhanced-resolve` |
+| `lru-cache` | 11.5.4 | BlueOak-1.0.0 | `jsdom` |
+| `argparse` | 2.0.1 | Python-2.0 | `openapi-typescript` → `@redocly/openapi-core` → `js-yaml` |
+| `tslib` | 2.8.1 | 0BSD | `@tailwindcss/oxide-wasm32-wasi` (a fallback binary) |
+
+The npm license gate therefore has two scopes: the **production tree** (what the app bundle contains) against the
+production allow-list plus the three approved runtime exceptions; the **development tree** against the same
+allow-list plus these per-package exceptions. All are permissive or file-level copyleft and none reaches the shipped
+app (an AC checks that the production tree contains none of them). The CISO reviews this list in the design review,
+as Andrew asked; a later dev tool with another license outside the list needs the CISO.
+
 ## Decision
 
-Pending the human's choice (D39). On acceptance this section records the chosen options, the approved dependency
-list and the approved license exceptions, and the decision is added to `docs/DESIGN.md` as the next D# (D79 at the
-time of writing).
+Accepted by Andrew on 2026-12-08 (card `q-desktop-adr-0018`, `approve-reads`):
 
-## Consequences (if the recommendations are accepted)
+1. **Front-end libraries:** Option A, the design kit's stack (shadcn/ui on Radix stays).
+2. **Package manager:** Option A, pnpm workspaces, `onlyBuiltDependencies: []`, `minimumReleaseAge: 1440`.
+3. **Layout:** Option A, `apps/desktop/src-tauri` is its own Cargo workspace, excluded from the root one.
+4. **Chief of Staff text:** Option A, `react-markdown` with raw HTML off, `https:` links only, no images.
+5. **Process check:** Option A, `sysinfo` 0.40.5 with the `system` feature only.
+6. **Starting `fogond`:** Option A, the app does not start it in v1.
+7. **UI practices from Rakazo** (Decision 7): the design guide, the declutter pass with dark and light screenshots,
+   design rules as tests, Biome + Vitest + Playwright with the gallery as E2E fixtures.
+
+- **Dependencies approved:** every runtime npm package of Decisions 1 and 4 and every desktop crate of Decision 5, at
+  the versions and features written above.
+- **License exceptions approved (per package):** npm: OFL-1.1 for `@fontsource-variable/inter` and
+  `@fontsource-variable/jetbrains-mono`, 0BSD for `tslib`; desktop crate: MPL-2.0 for `option-ext`, `cssparser`,
+  `cssparser-macros`, `dtoa-short` and `selectors`, Apache-2.0 WITH LLVM-exception for `target-lexicon`. The
+  development-tree exceptions of Decision 7 go through the CISO's review.
+- **Onboarding stays read-only in v1:** onboarding writes (connect the orchestrator, bring a project, Continue with
+  GitHub) move to the second stage.
+
+## Consequences
 
 - New root files: `package.json` (workspace scripts only, `private`), `pnpm-workspace.yaml`, `pnpm-lock.yaml`
   (pnpm settings live in `pnpm-workspace.yaml`; no `.npmrc`). The root `Cargo.toml` gets
@@ -281,8 +355,12 @@ time of writing).
   unit and component tests, E2E against the emulators, the npm license gate and `pnpm audit`, and the desktop crate's
   `fmt`/`clippy`/tests/`cargo deny`; all become required checks on `develop` and `master`. `deny.toml` exceptions
   for the desktop crate live in `apps/desktop/src-tauri/deny.toml` (DevOps-owned like the root one). Dependabot
-  gains the `npm` and the second `cargo` ecosystem.
+  gains the `npm` and the second `cargo` ecosystem. CI also uploads the E2E screenshots (dark and light) as an
+  artifact on every PR that touches `apps/` or `packages/`, and runs the bundle-size budget after the build.
+- `design/ui-design.md` (the guide) and a root `NOTICE` (Rakazo attribution) are added by part A1b; `design/` stays
+  the brigade's design source.
 - No `fogond` endpoint changes: the app is a client of `fogond.yaml` 1.x; it refuses a daemon whose
   `contract_version` major differs.
-- Rive, a light theme, packaging/signing/auto-update, a sidecar `fogond`, server mode and live approval cards stay
-  out of v1.
+- A light theme is in v1 (Decision 7). Rive, packaging/signing/auto-update, a sidecar `fogond`, server mode, live
+  approval cards and onboarding writes stay out of v1.
+- `docs/DESIGN.md` gets D79 (text in the spec, "Decision record"), added by part A1.

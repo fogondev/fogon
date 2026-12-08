@@ -1,7 +1,11 @@
 # FOGO-151: Desktop app v1 — Tauri 2 + React on `fogond`
 
-Revision 1 (2026-12-08). Depends on ADR 0018 (`Status: proposed`): this spec is written for its recommended options
-and is updated to the human's choice before handoff. API: `.fogon/specs/FOGO-85.md` and its part specs, contract
+Revision 2 (2026-12-08): ADR 0018 accepted by Andrew (option A in all six decisions, the dependency list and license
+exceptions; onboarding read-only in v1; D79). Adds his four practices from Rakazo (ADR 0018 Decision 7): the UI design
+guide, the declutter pass on dark and light E2E screenshots as a done criterion of every screen part (so a light theme
+is in v1), design rules as tests, and Biome + Vitest + Playwright with the gallery as E2E fixtures. Optional parts
+O1–O3 moved to the second stage.
+Revision 1 (2026-12-08): first version, for ADR 0018's recommended options. API: `.fogon/specs/FOGO-85.md` and its part specs, contract
 `.fogon/contracts/fogond.yaml` (1.2.0 on `develop`). Design kit: `design/`.
 
 ## Problem
@@ -22,20 +26,25 @@ brigade personality (`design/README.md`), with the chat with the Chief of Staff 
 6. **Ember and the station animations** driven by real state, honoring `prefers-reduced-motion`; app chrome, tray
    icon and notifications.
 7. **Design system** (`ui-tokens`, `ui`, `brand`, `chat-ui`) with a `/dev/gallery` route, early, so the brand and
-   Ember can be reviewed before the screens.
-8. **CI:** front-end lint, typecheck, unit/component tests and E2E become required checks (DevOps sub-issue).
+   Ember can be reviewed before the screens. Dark theme by default and a light theme (needed by the declutter pass).
+8. **UI practices from Rakazo** (ADR 0018 Decision 7): the design guide `design/ui-design.md`, the declutter pass as a
+   done criterion of every screen part, design rules as tests that fail CI.
+9. **CI:** front-end lint and format (Biome), typecheck, unit/component tests (Vitest), E2E (Playwright) with
+   screenshots, the design rules, the bundle-size budget and the license gate become required checks (DevOps
+   sub-issue).
 
 ## Non-goals (v1)
 
 - Live approval cards (Allow once / Always allow / Deny) and "Always allow" (AP2): second stage. An `approval` card
   that AP1 puts in the thread is shown read-only (station, subject, reason), with no action.
 - Editing the brigade (a PR to `.fogon/`): second stage.
-- Onboarding writes: connect the orchestrator (W5), bring a project (W6), "Continue with GitHub" (G1). The welcome
-  screen shows their state read-only and the CLI command that does each (`fogon login`, `fogon init project`). They
-  are listed as optional parts O1–O3 (droppable; see "Plan of parts").
+- Onboarding writes: connect the orchestrator (W5), bring a project (W6), "Continue with GitHub" (G1): second stage
+  (Andrew, 2026-12-08). The welcome screen shows their state read-only and the CLI command that does each
+  (`fogon login`, `fogon init project`). When built, connecting the orchestrator must repeat the N5 process check
+  right before it sends the Multica token.
 - Fire a ticket from the app (W3): the human asks the Chief of Staff in the chat instead (D15, conversation first).
 - Starting `fogond` from the app, packaging, code signing, notarization, auto-update (ADR 0018, Decision 6).
-- Rive state machine for Ember (SVG + CSS keyframes in v1, the kit's fallback), light theme, `@`-mentions and `/`
+- Rive state machine for Ember (SVG + CSS keyframes in v1, the kit's fallback), `@`-mentions and `/`
   commands in the composer, interactive terminals (`xterm.js`), mobile, server mode, a remote `fogond`.
 
 ## Architecture
@@ -53,16 +62,70 @@ packages/ui/                  # shadcn/ui components (copied, MIT) restyled with
 packages/brand/               # FogonMark, Wordmark, Ember + SVG assets (copied from design/brand, outlined wordmark)
 packages/chat-ui/             # Message, cards, quick-action chips, composer (presentational)
 packages/fogond-client/       # HTTP client, SSE reader, query keys, event -> cache rules
+packages/design-rules/        # design rules as Vitest tests over the source tree (ADR 0018 Decision 7)
+design/ui-design.md           # the Fogón UI design guide (adapted from Rakazo's ui-design skill)
+biome.json                    # lint and format for every package
 ```
 
 - Every package is `private`, ESM, TypeScript `strict`, `noUncheckedIndexedAccess`. Packages depend only downwards:
-  `ui-tokens` ← `ui` ← `brand`/`chat-ui` ← `apps/desktop`; `fogond-client` depends on nothing of the UI. An ESLint
-  import rule enforces it (`no-restricted-imports` per package).
+  `ui-tokens` ← `ui` ← `brand`/`chat-ui` ← `apps/desktop`; `fogond-client` depends on nothing of the UI. Biome's
+  `noRestrictedImports` (per-package overrides) enforces it.
+- **Biome** (`biome.json` at the root) is the only linter and formatter: the recommended rules plus the `a11y` group
+  as errors, `security/noDangerouslySetInnerHtml` as an error everywhere except `packages/brand` (an override), React
+  hooks rules (`useExhaustiveDependencies`, `useHookAtTopLevel`), `noConsole` as an error outside tests (no logging
+  that could carry a token). `pnpm lint` runs `biome ci`.
 - Types for `fogond` are generated from `.fogon/contracts/fogond.yaml` with `openapi-typescript` (dev tool) into
   `packages/fogond-client/src/generated/` and checked in; CI regenerates and fails on a diff, so the app cannot drift
   from the contract.
 - Presentational components (`ui`, `brand`, `chat-ui`) receive data by props and never fetch; screens wire them to
   `fogond-client` hooks. This keeps the gallery free of a daemon.
+
+### UI design guide, declutter pass and design rules (ADR 0018 Decision 7)
+
+**The guide, `design/ui-design.md`** (written in A1, extended by later parts). Adapted from Rakazo's
+`.agents/skills/ui-design/` at `3f3965cfd08b120cba01911f2dee900a76be8e3c`. Its header carries Rakazo's copyright and
+Apache-2.0 notice and a "Changes from the original" list; the root `NOTICE` names the file and its source. Contents:
+
+- Principles: calm and neutral; color is status (success, warning, destructive, running, waiting) or identity (the
+  five role colors and the fire) only; tokens, not values; read first, act second.
+- Visual system for Fogón: surfaces, ink and the order of lightness in each theme; the type scale and the two families
+  (Inter for UI, JetBrains Mono for ids, paths, commands); control heights 24/28/32/36/48 only through a `size` prop;
+  radius from one variable; one page edge; icons (Lucide 16 px, stroke 1.75, accessible names).
+- Motion: UI transitions 100–200 ms (fades and short moves). **Fogón's deliberate difference:** Ember, the burners
+  and the pass moments animate to carry state (`brigade.md`); nothing else loops. `prefers-reduced-motion` stops every
+  loop.
+- Components: which shared component to use for each job (button variants, one primary per view, destructive neutral
+  until the confirm step, dialog, tabs, chips, cards, empty state); feedback: a toast for a finished or failed action,
+  a notice for a failure that stays, a field error under its field, the shared empty state.
+- Copy: the kitchen voice only in empty states, toasts and "Order up!"; code and logs stay technical; no explainer
+  text that repeats the interface; no raw ids where a name exists (issue keys are names in Fogón).
+- The declutter pass (below) and the list of design rules (below), each with its rationale.
+
+**The declutter pass** is part of the definition of done of every screen part (A6–A13, A15–A18; the welcome screen in
+A4). The E2E suite captures the screen in its common state in both themes (`e2e/screenshots/<screen>-dark.png`,
+`-light.png`); CI uploads them as an artifact. Before the part is done, the Developer reviews them with the guide's
+steps (remove, merge, disclose later, shrink, order by use, count colors, one kind of control per job, read it as a
+newcomer) and the PR description has a "Declutter pass" section that embeds the final screenshots and lists what
+changed. QA and the human see the same screenshots at the pass.
+
+**Design rules as tests** (`packages/design-rules`, Vitest, run by `pnpm -r test`; each rule is one test file with
+a fixture that must fail and the message that names the fix). First set:
+
+1. `no-native-select`: no `<select>` in `apps/desktop/src` or `packages/*/src` (use the shared select or segmented
+   control).
+2. `no-control-height-classes`: no `h-*`, `min-h-*` or `size-*` class on `Button`, `IconButton`, `Input`,
+   `Textarea`, `Select` (or its trigger); pick the `size` prop.
+3. `no-hand-styled-headings`: no `<h1>`–`<h6>` with a `className` outside `packages/ui`; use `PageTitle` /
+   `SectionHeading`.
+4. `no-arbitrary-colors`: no hex, `rgb(`, `hsl(` or Tailwind arbitrary color (`bg-[#…]`, `text-[…]`) outside
+   `packages/ui-tokens` and `packages/brand`'s SVG assets; use the token utilities.
+5. `no-default-tailwind-text-sizes`: no `text-xs`…`text-9xl`; the Tailwind theme removes them and only the scale's
+   names exist (`text-caption` … `text-display`).
+6. `one-primary-per-view`: in a screen module, at most one `variant="primary"` button rendered at a time (a static
+   count per screen file; a reasoned allow-list entry when a dialog adds its own).
+7. **Bundle-size budget** (runs after the build, like Rakazo's `bundle-size.mjs`): the startup set (the entry chunk,
+   every chunk `index.html` preloads, and the CSS), gzipped, is at most **350 KB**; screens are lazy-loaded routes.
+   The budget lives in `packages/design-rules/bundle-size.budget.json`; raising it needs a line in the PR saying why.
 
 ### The Tauri side (desktop concerns only, D47)
 
@@ -148,14 +211,22 @@ Webview side (`fogond-client`):
   (from `kitchen/state`). Activity replaces the nav list while open, as the kit says.
 - A banner area for `collector.failed`, `chat.refused` (`Health.chat.refused`) and a lost stream ("Reconnecting…").
 - `/dev/gallery` is present in debug and `e2e` builds, and in release builds only when the build sets
-  `VITE_FOGON_GALLERY=1` (so a review build can show it); it needs no daemon.
+  `VITE_FOGON_GALLERY=1` (so a review build can show it); it needs no daemon. Each gallery section accepts
+  `?theme=dark|light` and `?fixture=<name>` so Playwright can open every component variant and Ember state directly:
+  the gallery is the E2E fixture set for the design system's screenshots.
+- **Themes.** Dark is the default (`:root`); light applies under `[data-theme="light"]`. The theme follows the system
+  (`prefers-color-scheme`) until the human picks one in the sidebar menu (kept as `fogon.ui.theme`). `tokens.json`
+  has only the dark palette: `packages/ui-tokens` adds the light palette next to it (warm light surfaces, dark ink,
+  the same role and fire hues, darkened where needed so text and icons on light surfaces reach 4.5:1) and generates
+  both. Surfaces keep the kit's rule (opaque surfaces; text, borders, hover and selection as ink at an opacity), and
+  the guide records the order of lightness of each theme.
 
 ## Screens mapped to endpoints and events
 
 | Screen | Reads | Writes (part) | Events | API part |
 | --- | --- | --- | --- | --- |
 | Welcome / connection | `fogond_connection`, `GET /v1/health` | — | — | C1 |
-| Onboarding checks | `GET /v1/setup/check`, `GET /v1/setup/orchestrator`, `GET /v1/doctor` (on demand, one at a time), `GET /v1/kitchen` | — (O1–O3 optional) | — | C8 (FOGO-95) |
+| Onboarding checks | `GET /v1/setup/check`, `GET /v1/setup/orchestrator`, `GET /v1/doctor` (on demand, one at a time), `GET /v1/kitchen` | — (writes: second stage) | — | C8 (FOGO-95) |
 | Chat | `GET /v1/kitchen` (projects), `GET /v1/chat/{project}`, `GET /v1/chat/{project}/messages` (cursor, older pages on scroll up) | `POST /v1/chat/{project}/session` (CH1); `POST /v1/chat/{project}/messages` (CH2) | `chat.message`, `chat.cos_state`, `chat.quick_actions`, `approval.*` | CH1, CH2 |
 | Service | `GET /v1/service?project=`, `GET /v1/kitchen/state` | — | `kitchen.changed`, `station.changed`, `issue.*`, `run.*`, `pr.shipped` | C2, C3 |
 | The line | `GET /v1/line`, `GET /v1/line/{agent}/actions?run=` | — | `station.action`, `station.changed` | C5 |
@@ -234,8 +305,8 @@ other local processes: the N5 process check before any request; (3) agent text v
 rendering; (4) the webview vs. the web: CSP, navigation guard, `https:`-only opener.
 
 **Secrets:** the API token (Rust memory → webview module memory only, never persisted or logged). The app handles no
-other secret in v1 (W5, which sends the Multica token, is the optional part O1 and must repeat the N5 check
-immediately before its request).
+other secret in v1 (connecting the orchestrator, W5, which sends the Multica token, is second stage and must repeat
+the N5 check immediately before its request).
 
 **Controls:**
 
@@ -248,17 +319,19 @@ immediately before its request).
   shown as text, `urlTransform` returning the URL only for `https:` (else the link becomes plain text), `img`
   rendered as its alt text, links rendered as buttons that call the opener (never navigate the webview). No
   `dangerouslySetInnerHTML` anywhere in the repository except inside `packages/brand` for the app's own SVG assets
-  (an ESLint rule forbids it elsewhere). Issue keys and agent names are only used in routes after matching their
+  (Biome's `noDangerouslySetInnerHtml` forbids it elsewhere). Issue keys and agent names are only used in routes after matching their
   contract patterns.
 - **Bundled fonts only;** no request leaves for anything but `http://127.0.0.1:<port>` (CSP + AC).
 - **Dependency policy (npm), for the CISO:** exact versions in every `package.json` (no `^`/`~`); `pnpm-lock.yaml`
   committed and `pnpm install --frozen-lockfile` in CI; dependency lifecycle scripts blocked
-  (`onlyBuiltDependencies: []`; adding one needs the CISO); `minimumReleaseAge: 1440`; the npm license gate with the
-  same allow-list as `deny.toml` (MIT, Apache-2.0, ISC, Unicode-3.0) plus the per-package exceptions of ADR 0018;
+  (`onlyBuiltDependencies: []`; adding one needs the CISO); `minimumReleaseAge: 1440`; the npm license gate in two
+  scopes (ADR 0018): the **production tree** against the same allow-list as `deny.toml` (MIT, Apache-2.0, ISC,
+  Unicode-3.0) plus the three approved runtime exceptions (OFL-1.1 for the two font packages, 0BSD for `tslib`), and
+  the **development tree** against the same allow-list plus the per-package exceptions of Decision 7's table;
   `pnpm audit --prod --audit-level high` in CI; Dependabot for `npm`. A new production npm package is a D39 decision
-  like a crate.
+  like a crate; a new dev tool whose license is outside the lists needs the CISO.
 
-## New production dependencies (ADR 0018; pending the human's approval)
+## New production dependencies (ADR 0018, approved by Andrew 2026-12-08, D79)
 
 Webview (npm): `react`, `react-dom` (UI, D30); `react-router` (routes and deep links); `@tanstack/react-query`
 (read-model cache driven by events); `radix-ui` (accessible primitives under shadcn/ui); `class-variance-authority`,
@@ -270,12 +343,13 @@ notifications, external links). Exact versions in the ADR.
 Desktop Rust side (its own workspace): `tauri` (the shell, D30), `tauri-plugin-notification`, `tauri-plugin-opener`,
 `serde`/`serde_json` (connection file), `sysinfo` (N5 process check), `tauri-build` (build).
 
-## Development tools (no approval needed; exact versions pinned by the Developer)
+## Development tools (ADR 0018 Decision 7; the CISO reviews them and their licenses)
 
-`vite`, `@vitejs/plugin-react`, `typescript`, `tailwindcss` + `@tailwindcss/vite` (build-time CSS), `@tauri-apps/cli`,
-`vitest`, `@testing-library/react`, `@testing-library/user-event`, `jsdom`, `@playwright/test`, `eslint`,
-`typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-jsx-a11y`, `prettier`, `openapi-typescript`, and a
-license lister for the gate (DevOps' choice).
+`@biomejs/biome` (lint and format), `vitest` + `@vitest/coverage-v8` (unit, component and design-rule tests),
+`@playwright/test` (E2E and screenshots), `vite` + `@vitejs/plugin-react` (build and dev server), `typescript`,
+`tailwindcss` + `@tailwindcss/vite` (build-time CSS), `@tauri-apps/cli`, `@testing-library/react`,
+`@testing-library/user-event`, `@testing-library/dom`, `jsdom`, `openapi-typescript` (types from the contract), and a
+license lister for the gate (DevOps' choice, same review). Versions in the ADR; exact pins in the lockfile.
 
 ## Acceptance criteria
 
@@ -284,13 +358,30 @@ an E2E test (Playwright, Chromium, the app in `e2e` mode served by Vite on `http
 `fogond` started on a temporary `HOME` with `--allow-origin http://localhost:1420` against `fogon-multica-emulator`
 and the `gh` stand-in with a seed). "Static check" means a test over the built bundle or a config file.
 
-**A1 — workspace, Tauri shell, tokens, navigation**
+**A1 — workspace, Tauri shell, tokens and themes, navigation, design guide and design rules**
 
-- AC1. `pnpm install --frozen-lockfile` with scripts blocked, then `pnpm -r lint`, `pnpm -r typecheck`, `pnpm -r test`
-  and `pnpm --filter desktop build` succeed from a clean clone.
-- AC2. `packages/ui-tokens` generates `tokens.css` from `design/tokens.json`; a test asserts every color, font size,
-  control height, radius and motion token appears as a CSS variable with its value, and CI fails when the checked-in
-  output differs from a fresh generation.
+- AC1. `pnpm install --frozen-lockfile` with scripts blocked, then `pnpm lint` (`biome ci`), `pnpm -r typecheck`,
+  `pnpm -r test` and `pnpm --filter desktop build` succeed from a clean clone; `biome.json` enables the rules listed in
+  "Layout" (a test lints fixtures: `dangerouslySetInnerHTML` outside `packages/brand`, a `console.log` outside tests,
+  an icon-only button without a label, and an upward package import each fail).
+- AC2. `packages/ui-tokens` generates `tokens.css` from `design/tokens.json` and its light palette; a test asserts every
+  color, font size, control height, radius and motion token appears as a CSS variable with its value in both themes,
+  and CI fails when the checked-in output differs from a fresh generation.
+- AC2b. Contrast test over both themes: every text and icon token on every surface it is used on (foreground, muted,
+  faint, primary-foreground on primary, the five role colors and the status colors as text) reaches 4.5:1; a pair
+  that does not is listed with its ratio.
+- AC2c. Theme selection: with no stored choice the app follows `prefers-color-scheme`; picking a theme sets
+  `data-theme` on the root and stores `fogon.ui.theme`; reloading keeps it.
+- AC2d. `design/ui-design.md` exists with the sections listed in "UI design guide", Rakazo's copyright and Apache-2.0
+  notice and a "Changes from the original" list in its header, and every design rule of the first set named with its
+  rationale; the root `NOTICE` names the file and its source (a test checks both headers and that every rule file in
+  `packages/design-rules` is named in the guide).
+- AC2e. `packages/design-rules` holds the first set of rules (1 to 6); each rule's test runs over the repository's
+  source and over a fixture that must fail, and the failure message names the fix. The repository passes them.
+- AC2f. The bundle-size check runs after `pnpm --filter desktop build`, measures the gzipped startup set as defined,
+  fails above the budget in `bundle-size.budget.json` (350 KB), and prints the largest files; a unit test of the
+  measuring function uses a fixture `dist`.
+- AC2g. `docs/DESIGN.md` has the D79 row of "Decision record" below, unchanged.
 - AC3. Static check of `tauri.conf.json`: the CSP equals the string in "Security"; `withGlobalTauri` is false; the
   capability file grants exactly the permissions listed in "The Tauri side"; no `fs`, `shell`, `http`, `process` or
   `updater` plugin is in `Cargo.toml` or `package.json`.
@@ -308,10 +399,14 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
 
 - AC8. Button (primary, secondary, ghost, destructive-on-confirm), icon button, input, textarea, chip, card, dialog,
   tabs, tooltip, toast, scroll area, skeleton and empty state exist with the token styles, each shown in the gallery
-  in every variant and size (control heights 24/28/32/36/48).
-- AC9. Accessibility tests: every component passes `jsx-a11y` lint; icon buttons without an accessible name fail a
-  test; dialog traps focus and closes on Escape; tabs move with arrow keys; text tokens on their surfaces have a
-  contrast of at least 4.5:1 (a test computes the ratios from `tokens.json`).
+  in every variant and size (control heights 24/28/32/36/48), each size set only through the `size` prop.
+- AC9. Accessibility tests: every component passes Biome's `a11y` rules; icon buttons without an accessible name fail
+  a test; dialog traps focus and closes on Escape; tabs move with arrow keys.
+- AC9b. Feedback components follow the guide: `toast` for a finished or failed action, `Notice` for a failure that
+  stays, `FieldError` under its field, the shared `EmptyState`; `PageTitle` and `SectionHeading` exist for headings
+  (the `no-hand-styled-headings` rule points to them).
+- AC9c. E2E: Playwright opens every gallery section and fixture of `packages/ui` in both themes and saves the
+  screenshots under `e2e/screenshots/gallery/`; CI uploads them. The PR embeds them.
 - AC10. Destructive styling appears only inside a confirm dialog (a test renders the destructive button outside one
   and expects the neutral style).
 
@@ -325,6 +420,18 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
   mapping in "Ember"; table tests cover every row and the 3-second `shipped` window.
 - AC14. With `prefers-reduced-motion: reduce` (mocked `matchMedia`), Ember and FogonMark render with no running
   animation (`animation-name: none` on every animated element), and Motion transitions use opacity only.
+- AC14b. E2E: Playwright opens every Ember fixture (faces × stations, the 6 states) and the brand marks in both themes,
+  saves the screenshots under `e2e/screenshots/gallery/brand/`, and CI uploads them; the PR embeds a contact sheet.
+
+**Every screen part (A4's welcome, A6–A13, A15–A18): the declutter pass**
+
+- ACD1. The part's E2E test captures its screen(s) in the common state in both themes
+  (`e2e/screenshots/<screen>-dark.png`, `-light.png`; for a part with dialogs, the open dialog too) and CI uploads
+  them.
+- ACD2. The PR description has a "Declutter pass" section: the final dark and light screenshots embedded, the steps
+  of the guide applied, and what was removed, merged or disclosed later (or "nothing, because …" per step). Checked by
+  the reviewers at integration and QA; a screen part without it is not done.
+- ACD3. The design rules (AC2e) and the bundle budget (AC2f) pass with the part's code.
 
 **A4 — connection, client, welcome**
 
@@ -376,7 +483,8 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
   `[x](javascript:alert(1))`, `[x](file:///etc/passwd)`, `[x](tauri://localhost/x)`, `![i](https://e.com/i.png)` and
   `data:` links render as text (no element with an event handler attribute, no `img`, no `a` with a non-`https:`
   target); `[x](https://github.com/o/r/pull/1)` renders a link button that calls the opener mock with that URL.
-- AC31. A repository-wide lint rule fails on `dangerouslySetInnerHTML` outside `packages/brand` (a test lints a fixture).
+- AC31. `packages/chat-ui` and the chat screen contain no `dangerouslySetInnerHTML` (Biome's rule, AC1) and no
+  `innerHTML`/`outerHTML` assignment (a design-rules test over the source).
 - AC32. Paging: scrolling to the top loads the next older page with the cursor and keeps the scroll position;
   `chat.message` events upsert by `id` (a duplicate id does not add a message).
 - AC33. `session: null` shows "Start the conversation", which calls `POST .../session` once; `chat.refused` shows its
@@ -474,11 +582,16 @@ and the `gh` stand-in with a seed). "Static check" means a test over the built b
   `fogon-multica-emulator` with a seed, `fogond` on a temporary `HOME`, reads the connection file and injects it with
   `addInitScript` in `e2e` mode. Runs on Linux CI. The Tauri webview itself is checked manually once (AC20b): Tauri's
   WebDriver does not support macOS.
-- **Gallery:** the visual review surface for the brand; screenshots of the gallery are attached to A2 and A3's PRs.
+- **Gallery as E2E fixtures:** every `packages/ui` component variant and every Ember state is a gallery fixture
+  reachable by URL (`?theme=`, `?fixture=`); Playwright screenshots them in both themes (AC9c, AC14b). Screens are
+  screenshotted by their own E2E tests (ACD1). Screenshots are review artifacts, not pixel baselines (they differ
+  across OS fonts and are not compared automatically in v1).
+- **Design rules:** `packages/design-rules` (AC2e) and the bundle budget (AC2f) run in CI as required checks.
+- **Lint and format:** `biome ci` over the whole workspace.
 
 ## Data model
 
-None in `fogond`. The app persists nothing but UI preferences (selected project, sidebar collapsed) in
+None in `fogond`. The app persists nothing but UI preferences (selected project, sidebar collapsed, theme) in
 `localStorage` under `fogon.ui.*`; never data from `fogond` and never the token.
 
 ## Contract
@@ -494,10 +607,11 @@ counted). Parts in the same stage are independent. Each app part starts only whe
 
 | Stage | Part | Behavior | ACs | Needs | Size estimate |
 | --- | --- | --- | --- | --- | --- |
-| 1 | DX1 (DevOps, via the Chief of Staff) | CI: pnpm install with scripts blocked, lint, typecheck, unit tests, E2E, generated-file checks, npm license gate and audit, desktop crate fmt/clippy/test/deny; required checks; Dependabot npm + second cargo | the jobs run on A1's PR | ADR 0018 accepted | config only |
-| 1 | A1 | Workspace, Tauri shell, tokens, navigation, gallery skeleton | AC1–AC7 | — | about 450: Tauri main, CSP, capabilities, navigation guard 90; token generator 110; shell, sidebar, routes, not-found, error boundary 170; gallery skeleton and tokens page 80 |
-| 2 | A2 | Base components | AC8–AC10 | A1 | about 650: 14 components with variants 520, gallery pages 130 |
-| 2 | A3 | Brand and Ember | AC11–AC14 | A1 | about 480: FogonMark, Wordmark 60; Ember composition (faces, gear, color, sizes) 180; state keyframes and reduced motion 90; mapping functions 50; gallery pages 100 |
+| 1 | DX1 (DevOps, via the Chief of Staff) | CI: pnpm install with scripts blocked, `biome ci`, typecheck, unit/component/design-rule tests, E2E with the screenshots uploaded as an artifact, the bundle budget after the build, generated-file checks, the npm license gate in two scopes and `pnpm audit`, desktop crate fmt/clippy/test/deny with its own `deny.toml` (the approved exceptions); required checks; Dependabot npm + second cargo | the jobs run on A1's PR | ADR 0018 accepted | config only |
+| 1 | A1 | Workspace, Tauri shell, tokens and both themes, navigation, gallery skeleton, D79 row | AC1–AC2c, AC2g, AC3–AC7 | — | about 520: Tauri main, CSP, capabilities, navigation guard 90; token generator with the light palette 150; theme selection 30; shell, sidebar, routes, not-found, error boundary 170; gallery skeleton with `?theme`/`?fixture` and tokens page 80 |
+| 2 | A1b | UI design guide, design rules and bundle budget | AC2d–AC2f | A1 | about 260: shared source walker and JSX tag scanner 70; six rules 120; bundle-size measure and report 70 (the guide and `NOTICE` are docs, not counted) |
+| 2 | A2 | Base components | AC8–AC10, AC9b, AC9c | A1 | about 700: 14 components with variants 520, feedback and heading components (`Notice`, `FieldError`, `PageTitle`, `SectionHeading`) 60, gallery pages and fixtures 120 |
+| 2 | A3 | Brand and Ember | AC11–AC14, AC14b | A1 | about 500: FogonMark, Wordmark 60; Ember composition (faces, gear, color, sizes) 180; state keyframes and reduced motion 90; mapping functions 50; gallery pages and fixtures 120 |
 | 2 | A4 | Connection, client, welcome | AC15–AC20b | A1 | about 560: Rust connection command and process check 190; client (fetch, errors, auth retry, health gate) 170; e2e connection provider 30; welcome screen states 170 |
 | 3 | A5 | Event stream and cache | AC21–AC25 | A4 | about 380: SSE parser 110; reconnect and resume 90; event → cache rules 120; connection banner 60 |
 | 4 | A6 | Onboarding checks | AC26–AC28 | A2, A5, C8 (FOGO-95) | about 330 |
@@ -514,15 +628,17 @@ counted). Parts in the same stage are independent. Each app part starts only whe
 | 6 | A17 | Merge | AC54–AC55 | A13, W4 (FOGO-105) | about 230 |
 | 6 | A18 | Sending to the Chief of Staff | AC56–AC58 | A8, CH2 (FOGO-97) | about 280 |
 
-**Optional parts (droppable; not in the v1 scope as written):** O1 connect the orchestrator from onboarding (W5,
-FOGO-106; must repeat the N5 check right before sending the Multica token; about 200), O2 bring a project (W6,
-FOGO-107; about 200), O3 Continue with GitHub (G1, FOGO-100; about 250).
+Every screen part also carries the declutter pass (ACD1–ACD3). Onboarding writes (connect the orchestrator, bring a
+project, Continue with GitHub) are second stage (Andrew, 2026-12-08) and have no sub-issue.
 
-Every part is under the 800-line guideline. A7 is the largest (about 620): the renderer and the thread that uses it are
-one behavior. Review findings from the CISO's design review are placed in the part they concern, with their own AC and
-lines, before the sub-issues are created.
+Every part is under the 800-line guideline. A2 is the largest (about 700): the base components are one design-system
+behavior reviewed together in the gallery. A7 (about 620): the renderer and the thread that uses it are one behavior.
+Review findings from the CISO's design review are placed in the part they concern, with their own AC and lines, and
+the sub-issue descriptions are updated, before the parts are promoted.
 
-## Open points for the human (asked through the Chief of Staff)
+## Decision record
 
-1. ADR 0018's six decisions, the dependency list and the license exceptions.
-2. Whether O1–O3 (onboarding writes) belong in v1.
+ADR 0018 is accepted (Andrew, 2026-12-08). Part A1 appends this row to the decision table of `docs/DESIGN.md`
+(Spanish, as the table is), unchanged:
+
+| D79 | App de escritorio v1 (ADR 0018): el stack del kit de diseño (shadcn/ui sobre Radix, Tailwind, TanStack Query, React Router, Motion, Lucide, `react-markdown` sin HTML), pnpm con scripts de instalación bloqueados y un día de espera para versiones nuevas, `apps/desktop/src-tauri` como workspace de Cargo aparte, `sysinfo` para verificar el proceso de `fogond`, la app no arranca `fogond` en la v1, onboarding solo lectura; guía de diseño de UI, pasada de despeje con capturas en tema oscuro y claro, reglas de diseño como tests, y Biome, Vitest y Playwright (tomado de Rakazo) | Elegido por Andrew: es lo que el kit de diseño asume, el árbol de dependencias queda acotado por la política (versiones exactas, lockfile congelado, sin scripts, licencias revisadas) y las prácticas de Rakazo hacen verificable la calidad visual |
