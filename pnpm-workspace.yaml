@@ -12,5 +12,5 @@ strictDepBuilds: true
 blockExoticSubdeps: true
 trustPolicy: no-downgrade
 
-# A release must be at least a day old (minutes) before it can be installed.
-minimumReleaseAge: 1440
+# A release must be at least seven days old (minutes) before it can be installed (Andrew, amends D79).
+minimumReleaseAge: 10080

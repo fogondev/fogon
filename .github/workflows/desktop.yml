@@ -7,7 +7,7 @@
 # Contract the app parts must provide (root package.json scripts, ADR 0018 Decision 7):
 #   lint (biome ci), typecheck, test, build, generate (regenerates packages/fogond-client/src/generated),
 #   bundle-size (reads packages/design-rules/bundle-size.budget.json), and apps/desktop `e2e` (Playwright).
-# pnpm-workspace.yaml holds the policy (onlyBuiltDependencies: [], minimumReleaseAge: 1440); CI also forces
+# pnpm-workspace.yaml holds the policy (onlyBuiltDependencies: [], minimumReleaseAge: 10080); CI also forces
 # --ignore-scripts and --frozen-lockfile. The `gate` job is unfiltered; the other jobs are path-filtered (see
 # `changes`) and skipped jobs count as passing for a required check.
 name: desktop

@@ -12,7 +12,7 @@ WORKSPACE = """packages:
   - 'packages/*'
 onlyBuiltDependencies: []
 strictDepBuilds: true
-minimumReleaseAge: 1440
+minimumReleaseAge: 10080
 blockExoticSubdeps: true
 trustPolicy: no-downgrade
 """
@@ -98,12 +98,17 @@ class GateChecksTest(unittest.TestCase):
 
     def test_loosened_minimum_release_age(self):
         files = good_files()
-        files["pnpm-workspace.yaml"] = WORKSPACE.replace("1440", "60")
+        files["pnpm-workspace.yaml"] = WORKSPACE.replace("10080", "60")
         self.assertFails(files, "minimumReleaseAge")
+        # The previous one-day value (D79 before the amendment) is now a failure too.
+        files["pnpm-workspace.yaml"] = WORKSPACE.replace("10080", "1440")
+        self.assertFails(files, "minimumReleaseAge")
+        files["pnpm-workspace.yaml"] = WORKSPACE.replace("10080", "20160")
+        self.assertEqual(self.run_files({**good_files(), "pnpm-workspace.yaml": files["pnpm-workspace.yaml"]}), [])
 
     def test_missing_minimum_release_age(self):
         files = good_files()
-        files["pnpm-workspace.yaml"] = WORKSPACE.replace("minimumReleaseAge: 1440\n", "")
+        files["pnpm-workspace.yaml"] = WORKSPACE.replace("minimumReleaseAge: 10080\n", "")
         self.assertFails(files, "minimumReleaseAge")
 
     def test_non_empty_only_built_dependencies(self):
