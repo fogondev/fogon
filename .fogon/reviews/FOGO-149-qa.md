@@ -1,33 +1,33 @@
-# FOGO-149 QA report
+# FOGO-149 QA report (second pass, after the CISO rejection)
 
-- Head: ac25471 (pull request #128; code identical to 78b094f, the only later change is `.fogon/reviews/FOGO-149-integration.md`) · Base: develop (origin/develop at checkout)
-- Environment: macOS (Darwin 25.2.0), agents' user. The runner was not used: see below.
+- Head: 7df1737 (pull request #128); code identical to f118e54 (the later commit only updates the integration report) · Base: develop
+- Environment: macOS (Darwin 25.2.0), agents' user. The runner was not used: no CLI command of the regression library is touched.
 - Budget: 0 exploratory scenarios, 0 min
 
 ## Acceptance criteria
 
 | AC | Result | Evidence |
 | --- | --- | --- |
-| AC34 | PASS (CI) | `ci_gate::criteria_tests::ac34_*`, `ci_gate_tests::ac34_*`; required check `test` |
-| AC35 | PASS (CI) | `criteria_tests::ac35_*`, `ci_gate_tests::ac35_*` |
-| AC36 | PASS (CI) | `criteria_tests::ac36_*` (two tests) |
-| AC37 | PASS (CI) | `criteria_tests::ac37_*` |
-| AC37b | PASS (CI) | `criteria_tests::ac37b_*` |
-| AC38 | PASS (CI) | `criteria_tests::ac38_*` |
+| AC34 | PASS (CI) | `criteria_tests::ac34_*`, `ci_gate_tests::ac34_*`; checks `test`, `coverage`, run 48128580840 on f118e54 |
+| AC35 | PASS (CI) | `criteria_tests::ac35_*`, `ci_gate_tests::ac35_*`; same run |
+| AC36 | PASS (CI) | `criteria_tests::ac36_*`; same run |
+| AC37 | PASS (CI) | `criteria_tests::ac37_*` and the new code-span test; same run |
+| AC37b | PASS (CI) | `criteria_tests::ac37b_*`; same run |
+| AC38 | PASS (CI) | `criteria_tests::ac38_*`; same run (the fixture is now described as hand-written) |
 
-All are domain/use-case criteria with no user-facing command, so no runner scenario exists for them. `PASS (CI)` rests on DevOps' report that all required checks were green on 78b094f (architecture, coverage, deny, gitleaks, lint, semgrep, test, trivy). On ac25471 at report time: architecture, deny, gitleaks, lint, semgrep, trivy pass (run 48127267696 / 48127268157); `test` and `coverage` were still pending. The code did not change between the two commits.
+DevOps reported architecture, coverage, deny, gitleaks, lint, semgrep, test and trivy green on f118e54 (runs 48128580840 and 48128580617). On 7df1737 (docs-only) all eight were still pending when I looked (runs 48129426313, 48129425970).
 
 ## Before and after
-No behavior scenario touches the gate: the regression library (`doctor`, `init-*`, `login-tty`) covers commands this PR does not change. Not run. The PR changes no file under `qa/`.
+Changes since my first pass, read in the diff: `not_run` reasons rendered inside a code span (CISO F1), `LEAK` counted as a pass (N2), the AC38 fixture comment corrected (N1). Tests added for each (link/image/HTML reason; a `LEAK` log). No other behavior change. No scenario applies.
 
 ## Reproduced bugs
-None named.
+CISO F1 (markdown in a `not_run` reason): the new test pins the row as `NOT RUN: \`...\`` with exactly two backticks. Not reproduced on a runner; verified by test and code.
 
 ## Exploratory
-None tried (no interactive surface). Read-through of `criteria.rs`, `ci_gate.rs`, `decide.rs`: the F2 caveat (detects mistakes, not forgery) is stated in the module docs and the code comment; unreadable or inconsistent logs give `Unverified`; a failure line beats a pass; the mapping is rejected before any log is read. No defect found.
+None (no interactive surface).
 
 ## Repository hygiene
-Added files: `criteria.rs`, `criteria_tests.rs`, `.fogon/reviews/FOGO-149-integration.md`. No generated or binary artifacts.
+Files added since the first pass: `.fogon/reviews/FOGO-149-security.md`, `.fogon/reviews/FOGO-149-qa.md`. No generated or binary artifacts.
 
 ## Findings
-None. Minor, non-blocking: confirm `test` and `coverage` finish green on ac25471 before merge.
+None. Minor: confirm the pending checks on 7df1737 finish green before merge.

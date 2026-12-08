@@ -57,3 +57,24 @@ Checked and fine:
 ## Carried
 
 - F2's CISO duty for every later pull request (mapped tests exist and cover their criterion; inherited/`/proc` fd writes and nextest-shaped prints are blocking) lives in part B (FOGO-147); I will check its role text there.
+
+## Second pass (head `7df1737`, code identical to `f118e54`)
+
+- Result: **approved**, 0 blocking findings.
+- QA report replaced with QA's second-pass report (name, UTF-8 and size checks passed, one report, no evidence files).
+
+| Scanner | Run | Head | Outcome |
+| --- | --- | --- | --- |
+| gitleaks | 48129425970 (job 147701271579) | 7df1737 | pass |
+| semgrep (`p/default`) | 48129425970 (job 147701271976) | 7df1737 | pass |
+| trivy | 48129425970 (job 147701271093) | 7df1737 | pass |
+
+`ci` on f118e54 (run 48128580840) passed every job; on 7df1737 (docs-only) `ci` run 48129426313 was still running at review time.
+
+Diff since the first pass (`4af70cb..7df1737`), read by hand:
+
+- F1, fixed: `table()` renders a `not_run` reason as ``NOT RUN: `<cell(reason)>` `` (`criteria.rs:365-366`); `cell` still strips backticks, pipes, controls and mentions, so the reason cannot close the code span. New test `a_reason_with_a_link_image_or_html_is_inside_a_code_span` pins a link, an image, HTML and a stray backtick, and asserts exactly two backticks in the row. The AC34/AC37 assertions are updated.
+- N2, fixed: `LEAK` counts as a pass (`criteria.rs:164`), with a test. A forged `LEAK` line is no easier than a forged `PASS` line, so the F2 trust model is unchanged; `LEAK-FAIL` stays a failure (a distinct token).
+- N1, addressed by wording: the fixture comment now says it is hand-written. AC38's "real output" wording stays unmet in the letter; non-blocking, for The Pass to weigh.
+- N3: not changed (still non-blocking; fail-closed either way).
+- No other code change, no new dependency, no print, fd or `/proc` write.
