@@ -18,7 +18,7 @@ permissions:
   commands: [multica, git, gh, docker, make]
   multica: [version, attachment download, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
-            issue status, issue assign]
+            issue status, issue assign, issue timeline]
   stack_commands: true                         # plus the project's toolchain from its stack ADR
   network: false                               # package registries are allowed by the generated policy
 defaults:
