@@ -1,0 +1,214 @@
+//! Contract tests of `GhForge` against a `gh` stand-in: a shell script that answers per path.
+//! Nothing here reaches GitHub.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use fogon_core::workflow::application::Forge;
+use fogon_github::{GhError, GhForge};
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A `gh` whose body is `script` (`$1..$4` are `api --method GET <path>`).
+fn gh(dir: &Path, script: &str) -> GhForge {
+    let path = dir.join("gh");
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    GhForge::new(path).unwrap()
+}
+
+const PULL: &str = r#"{"number":7,"state":"open","merged":false,"mergeable":null,"mergeable_state":"unknown",
+"head":{"ref":"fogon/FOGO-1","sha":"0123456789abcdef0123456789abcdef01234567","repo":{"full_name":"o/r"}},
+"base":{"ref":"develop","sha":"b","repo":{"full_name":"o/r"}},"extra":{"ignored":true}}"#;
+
+#[tokio::test]
+async fn it_runs_exactly_the_contract_paths_with_a_clean_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let script = format!(
+        "echo \"$@\" >> {log}\nenv >> {log}\ncase \"$4\" in\n\
+         repos/o/r/pulls/7) cat <<'EOF'\n{PULL}\nEOF\n;;\n\
+         repos/o/r/rules/branches/fogon%2Fx?per_page=100) echo '[]';;\n\
+         *) echo '{{\"total_count\":0,\"check_runs\":[]}}';;\nesac",
+        log = log.display()
+    );
+    let forge = gh(dir.path(), &script);
+    let pull = forge.pull("o/r", 7).await.unwrap().unwrap();
+    assert_eq!(pull.head_ref, "fogon/FOGO-1");
+    assert_eq!(pull.head_repo.as_deref(), Some("o/r"));
+    assert_eq!(
+        (pull.mergeable, pull.mergeable_state.as_deref()),
+        (None, Some("unknown"))
+    );
+    let none = forge.required_checks("o/r", "fogon/x").await.unwrap();
+    assert_eq!(none.len(), 0);
+    assert_eq!(forge.check_runs("o/r", SHA).await.unwrap().len(), 0);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("api --method GET repos/o/r/pulls/7\n"));
+    assert!(text.contains("api --method GET repos/o/r/rules/branches/fogon%2Fx?per_page=100\n"));
+    assert!(text.contains(&format!(
+        "api --method GET repos/o/r/commits/{SHA}/check-runs?per_page=100&page=1\n"
+    )));
+    assert!(text.contains("GH_PROMPT_DISABLED=1") && text.contains("NO_COLOR=1"));
+    for leaked in ["GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "FOGON", "MULTICA"] {
+        assert!(!text.contains(&format!("\n{leaked}")), "{leaked} leaked");
+    }
+}
+
+#[tokio::test]
+async fn invalid_values_are_refused_before_gh_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let forge = gh(
+        dir.path(),
+        &format!("touch {}\necho '{{}}'", marker.display()),
+    );
+    for repo in [
+        "o",
+        "o/",
+        "/r",
+        "o/r/x",
+        "o r/r",
+        "../r",
+        "o/..",
+        &format!("{}/r", "a".repeat(101)),
+    ] {
+        assert!(forge.pull(repo, 1).await.is_err(), "{repo}");
+    }
+    assert!(forge.pull("o/r", 0).await.is_err());
+    assert!(forge.pull("o/r", 1 << 53).await.is_err());
+    for sha in [
+        "",
+        "abc",
+        &SHA.to_uppercase(),
+        &format!("{SHA}0"),
+        "g123456789abcdef0123456789abcdef01234567",
+    ] {
+        assert!(forge.check_runs("o/r", sha).await.is_err(), "{sha}");
+    }
+    for branch in ["", "..", "."] {
+        assert!(
+            forge.required_checks("o/r", branch).await.is_err(),
+            "{branch:?}"
+        );
+    }
+    assert!(!marker.exists(), "gh must not run");
+}
+
+#[tokio::test]
+async fn gh_must_be_an_absolute_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(GhForge::new("gh".into()).unwrap_err(), GhError::NotUsable);
+    assert_eq!(
+        GhForge::new(dir.path().join("none")).unwrap_err(),
+        GhError::NotUsable
+    );
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "x").unwrap();
+    assert_eq!(GhForge::new(plain).unwrap_err(), GhError::NotUsable);
+}
+
+#[tokio::test]
+async fn a_404_is_not_found_and_any_other_failure_is_an_error_without_gh_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = gh(dir.path(), "echo 'gh: Not Found (HTTP 404)' >&2; exit 1");
+    assert_eq!(forge.pull("o/r", 7).await, Ok(None));
+    assert!(
+        forge.check_runs("o/r", SHA).await.is_err(),
+        "no check runs page is an error"
+    );
+    let none = forge.required_checks("o/r", "develop").await.unwrap();
+    assert_eq!(none.len(), 0);
+    let down = gh(dir.path(), "echo 'secret-token-text HTTP 502' >&2; exit 1");
+    let error = down.pull("o/r", 7).await.unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("secret"));
+    let garbage = gh(dir.path(), "echo 'not json'");
+    assert!(garbage.pull("o/r", 7).await.is_err());
+}
+
+#[tokio::test]
+async fn a_slow_call_is_killed_and_an_oversized_answer_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = gh(dir.path(), "exec sleep 30").with_timeout(Duration::from_millis(300));
+    let started = Instant::now();
+    assert!(slow.pull("o/r", 7).await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let big = gh(dir.path(), "head -c 9000000 /dev/zero | tr '\\0' 'a'");
+    assert!(big.pull("o/r", 7).await.is_err());
+}
+
+#[tokio::test]
+async fn rules_give_the_union_of_required_checks_with_their_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = r#"[{"type":"deletion"},
+ {"type":"required_status_checks","parameters":{"required_status_checks":[
+   {"context":"test"},{"context":"scan","integration_id":42},{"context":"test","integration_id":null}]}},
+ {"type":"required_status_checks","parameters":{"required_status_checks":[
+   {"context":"test","integration_id":7},{"context":"scan","integration_id":42}]}},
+ {"type":"required_status_checks"}]"#;
+    let forge = gh(dir.path(), &format!("cat <<'EOF'\n{rules}\nEOF"));
+    let required = forge.required_checks("o/r", "develop").await.unwrap();
+    let pairs: Vec<(&str, Option<u64>)> = required
+        .iter()
+        .map(|r| (r.context.as_str(), r.integration_id))
+        .collect();
+    assert_eq!(
+        pairs,
+        [("test", None), ("scan", Some(42)), ("test", Some(7))],
+        "a context required twice with different sources needs both"
+    );
+    let many = format!("[{}]", vec![r#"{"type":"deletion"}"#; 101].join(","));
+    let too_many = gh(dir.path(), &format!("cat <<'EOF'\n{many}\nEOF"));
+    assert!(too_many.required_checks("o/r", "develop").await.is_err());
+}
+
+fn run_json(id: u64) -> String {
+    format!(
+        r#"{{"id":{id},"name":"c{id}","status":"completed","conclusion":"success",
+"details_url":"https://github.com/o/r/actions/runs/9/job/{id}","app":{{"id":15368,"slug":"github-actions"}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn check_runs_are_paged_until_the_total_and_a_cut_list_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two pages: 100 runs, then 20 of 120.
+    let page = |first: u64, count: u64| {
+        (first..first + count)
+            .map(run_json)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let script = format!(
+        "case \"$4\" in\n*page=1) echo '{{\"total_count\":120,\"check_runs\":[{}]}}';;\n\
+         *page=2) echo '{{\"total_count\":120,\"check_runs\":[{}]}}';;\nesac",
+        page(1, 100),
+        page(101, 20)
+    );
+    let forge = gh(dir.path(), &script);
+    let runs = forge.check_runs("o/r", SHA).await.unwrap();
+    assert_eq!(runs.len(), 120);
+    assert_eq!(runs[0].app_slug.as_deref(), Some("github-actions"));
+    assert_eq!(runs[0].app_id, Some(15368));
+    // More than ten pages worth: cut, so an error.
+    let endless = format!(
+        "echo '{{\"total_count\":5000,\"check_runs\":[{}]}}'",
+        page(1, 100)
+    );
+    assert!(
+        gh(dir.path(), &endless)
+            .check_runs("o/r", SHA)
+            .await
+            .is_err()
+    );
+    // A run without an app never matches a pinned source.
+    let no_app = gh(
+        dir.path(),
+        r#"echo '{"total_count":1,"check_runs":[{"id":1,"name":"x","status":"queued","conclusion":null,"app":null}]}'"#,
+    );
+    let runs = no_app.check_runs("o/r", SHA).await.unwrap();
+    assert_eq!((runs[0].app_id, runs[0].app_slug.clone()), (None, None));
+}
