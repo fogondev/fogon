@@ -22,3 +22,7 @@ Head: 026bd45b9c24a1266b3d912d149452cc34ac8306 (PR #117, base develop).
 - `gh pr checks 117`: architecture, coverage, deny, gitleaks, lint, semgrep, test and trivy all pass (run 48113139678 and 48113139871).
 - The earlier failure came from the emulator seed missing the `infra` status; fixed by the Developer.
 - Stage-1 dependency (FOGO-144) is merged into develop and develop is merged into the branch.
+
+## Re-run on b97ab63 (after QA F1)
+- The only change since 9d0adb8 is the deletion of the stray `out.log`; `git ls-files` no longer lists it.
+- All eight checks pass (run 48114505505 and 48114505397). Approved.
