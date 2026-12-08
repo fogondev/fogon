@@ -10,7 +10,9 @@
 # compares the two): C3 (FOGO-90) makes it 1.1.0 (`503 too_many_streams` on `/v1/events`); CH1 (FOGO-96) makes it
 # 1.2.0: the `chat.quick_actions` event, `listChatMessages` pages from the newest backwards (changed in place: no
 # daemon served it yet), `400 invalid_query` for a bad cursor, and a repeated card id is no longer an error in the
-# session thread (spec `.fogon/specs/FOGO-96.md`, "Decisions taken here").
+# session thread (spec `.fogon/specs/FOGO-96.md`, "Decisions taken here"). FOGO-96 revision 2, still 1.2.0 since
+# nothing is served yet: `listChatMessages` `limit` at most 100 (Multica's bound), the N3 guard's `409 not_allowed`
+# on the CH1 chat routes, and `Health.chat`.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -712,7 +714,10 @@ paths:
         The project's chat session with its Chief of Staff (null before it exists or once Multica no longer has it)
         and whether the CoS is in a turn. No upstream call: answered from the stored session and the chat poller's
         last view (`cos_state` is `idle` before the first poll). `404 not_found` for an unknown project,
-        `409 setup_required` in setup mode.
+        `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the
+        workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human
+        (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as
+        `chat.refused`. The same answer applies to `createChatSession` and `listChatMessages`.
       responses:
         "200":
           description: OK.
@@ -732,8 +737,9 @@ paths:
         Creates the project's Multica chat session once, owned by the human, with the project's Chief of Staff agent
         (`POST /api/chat/sessions`); a repeated call returns the stored session, and concurrent calls create one.
         Once the stored session is gone in Multica (archived or deleted), a call creates a new one. `409 not_allowed`
-        when the project has no Chief of Staff agent, or it or the project is not synced to Multica yet;
-        `502 orchestrator_unavailable` when Multica fails (nothing is stored).
+        when the project has no Chief of Staff agent, or it or the project is not synced to Multica yet, when Multica
+        refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails
+        (nothing is stored in either case).
       requestBody:
         required: true
         content:
@@ -765,13 +771,14 @@ paths:
       description: >-
         A cursor is valid only for the project and the daemon run that issued it, and only while fogond keeps it
         (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New
-        messages arrive as `chat.message` events, not by paging forward.
+        messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses
+        the chat (see `getChat`).
       parameters:
         - name: cursor
           in: query
           description: "Opaque, from `next_cursor`."
           schema: { type: string, pattern: "^[0-9a-f]{8}-c[0-9]{1,19}$" }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
       responses:
         "200":
           description: OK.
@@ -1036,6 +1043,15 @@ components:
             poll_interval_seconds: { type: integer, minimum: 5, maximum: 600 }
             last_success_at: { $ref: "#/components/schemas/NullableTimestamp" }
             last_error: { type: [string, "null"], x-fogon-untrusted: true }
+        chat:
+          type: object
+          description: >-
+            Added in 1.2.0 (CH1, FOGO-96); absent in setup mode. `refused` is the fixed message of the N3 guard while
+            the chat is refused (an agent of the workspace runs on a runtime owned by the human's own Multica user, or
+            the guard could not be checked yet; D32), else null.
+          required: [refused]
+          properties:
+            refused: { type: [string, "null"], x-fogon-untrusted: true }
 
     Role:
       type: string

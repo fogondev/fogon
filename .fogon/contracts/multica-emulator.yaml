@@ -29,14 +29,20 @@ info:
     a seed whose issue has a `created_at` that is neither a `DateTime` nor null, or a `title` that is neither a
     string nor null, is now rejected.
 
-    1.4.0 (FOGO-96, part CH1 of FOGO-85): the chat operations of `multica.yaml` 1.5.0 and a scripted Chief of
-    Staff. The seed gains `chat_sessions` and `chat_scripts`. `sendChatMessage` stores a `user` message (a repeated
-    `submission_id` returns the first and creates nothing); user messages sent while no task is pending form one
-    input batch and queue one task (`queued`, then `running` at the next request); a `steer` message during a
-    running turn ends that turn with the current step and queues the next with the steer text. `POST
-    /_emulator/chat/sessions/{id}/finish` ends a running turn. `listChatMessagesPage` serves newest first by
-    (`created_at`, `id`) with `before` and `limit`. An archived or unknown session answers 404 on its paths.
-    Additive: every 1.3.0 seed is a valid 1.4.0 seed with the same behavior.
+    1.4.0 (FOGO-96, part CH1 of FOGO-85): the chat operations of `multica.yaml` 1.5.1, the N3 guard's reads and a
+    scripted Chief of Staff. The seed gains `chat_sessions`, `chat_scripts`, `current_user_id` and runtime
+    `owner_id`. Each chat operation behaves as `multica.yaml` 1.5.1 describes it: create requires only `agent_id`
+    (400 for an archived agent); the list returns only `status: active` sessions unless `status=all`; send needs a
+    UUID `submission_id` (the same payload again answers the stored acceptance and creates nothing, another payload
+    409) and answers a `ChatSubmission`; the page takes `before_created_at` and `before_id` together (one alone: 400),
+    `limit` 1 to 100, selects by (`created_at`, `id`) descending and returns each page oldest first as
+    `{messages, limit, has_more, next_cursor}`; the pending task answers the idle object or `{task_id, status, ...}`.
+    A missing session answers 404 on its paths; an archived one still answers its reads. User messages sent while no
+    task is pending form one input batch and queue one task (`queued`, then `running` at the next request); a
+    `steer` message during a running turn ends that turn with the current step and queues the next with the steer
+    text. `POST /_emulator/chat/sessions/{id}/finish` ends a running turn; `POST /_emulator/runtimes/{id}/owner`
+    changes a runtime's owner. `getCurrentUser` answers `{id: current_user_id}`. Additive: every 1.3.0 seed is a
+    valid 1.4.0 seed with the same behavior (`current_user_id` defaults to a fixed UUID no runtime owns).
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
     line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a
@@ -148,6 +154,41 @@ paths:
         '404':
           $ref: '#/components/responses/Error'
         '409':
+          $ref: '#/components/responses/Error'
+  /_emulator/runtimes/{id}/owner:
+    post:
+      operationId: setEmulatorRuntimeOwner
+      summary: Changes the owner of a seeded runtime (1.4.0, for the N3 guard tests of FOGO-96).
+      description: |
+        Needs the seed token; does not need a workspace header. Recorded in the request log. The body is
+        `{"owner_id": "<uuid>"}` or `{"owner_id": null}`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_id]
+              additionalProperties: false
+              properties:
+                owner_id:
+                  oneOf:
+                    - $ref: '#/components/schemas/Uuid'
+                    - type: 'null'
+      responses:
+        '204':
+          description: Changed.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
   /_emulator/log:
     get:
@@ -383,13 +424,18 @@ components:
             $ref: '#/components/schemas/Uuid'
           additionalProperties:
             $ref: '#/components/schemas/SeedTimeline'
+        current_user_id:
+          $ref: '#/components/schemas/Uuid'
+          description: |
+            Since 1.4.0. The user behind `token`: answered by `getCurrentUser` and set as `creator_id` of new chat
+            sessions. Default: a fixed UUID that no seeded runtime owns.
         chat_sessions:
           type: array
           default: []
           description: |
-            Since 1.4.0. The chat sessions of the token's user, served by `listChatSessions` (with `archived_at`),
-            `listChatMessagesPage` and `getChatPendingTask`; `createChatSession` appends one. `agent_id` and
-            `project_id` must be seeded.
+            Since 1.4.0. The chat sessions of the token's user, served by `listChatSessions` (with `status` and
+            `creator_id`), `listChatMessagesPage` and `getChatPendingTask`; `createChatSession` appends one.
+            `agent_id` and `project_id` must be seeded. Seeded runtimes may carry `owner_id` (multica.yaml 1.5.1).
           items:
             $ref: '#/components/schemas/SeedChatSession'
         chat_scripts:
@@ -420,10 +466,10 @@ components:
           type: string
         created_at:
           $ref: '#/components/schemas/DateTime'
-        archived_at:
-          oneOf:
-            - $ref: '#/components/schemas/DateTime'
-            - type: 'null'
+        status:
+          type: string
+          enum: [active, archived]
+          default: active
         messages:
           type: array
           default: []
@@ -442,11 +488,22 @@ components:
               quick_actions:
                 type: array
                 items:
-                  type: string
+                  $ref: '#/components/schemas/SeedQuickAction'
               failure_reason:
                 type: [string, 'null']
               created_at:
                 $ref: '#/components/schemas/DateTime'
+    SeedQuickAction:
+      type: object
+      required: [label, prompt]
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+        prompt:
+          type: string
+        primary:
+          type: boolean
     SeedChatStep:
       type: object
       required: [content]
@@ -458,12 +515,12 @@ components:
         quick_actions:
           type: array
           items:
-            type: string
+            $ref: '#/components/schemas/SeedQuickAction'
           description: Set on the reply when it is appended.
         quick_actions_after:
           type: array
           items:
-            type: string
+            $ref: '#/components/schemas/SeedQuickAction'
           description: Set on the reply at the first read after it was appended (chips that arrive late).
         failure_reason:
           type: [string, 'null']
