@@ -628,7 +628,12 @@ counted). Parts in the same stage are independent. Each app part starts only whe
 | 6 | A17 | Merge | AC54–AC55 | A13, W4 (FOGO-105) | about 230 |
 | 6 | A18 | Sending to the Chief of Staff | AC56–AC58 | A8, CH2 (FOGO-97) | about 280 |
 
-Every screen part also carries the declutter pass (ACD1–ACD3). Onboarding writes (connect the orchestrator, bring a
+Every screen part also carries the declutter pass (ACD1–ACD3). A CISO design check on the sub-issue before code: A4
+(the API token), A7 (agent text on screen), and every write from the app (A15–A18). Sub-issues (children of FOGO-151,
+in `backlog`, promoted by the Chief of Staff after the design review): A1 FOGO-152, A1b FOGO-153, A2 FOGO-154,
+A3 FOGO-155, A4 FOGO-156, A5 FOGO-157, A6 FOGO-158, A7 FOGO-159, A9 FOGO-160, A10 FOGO-161, A11 FOGO-162,
+A12 FOGO-163, A13 FOGO-164, A8 FOGO-165, A14 FOGO-166, A15 FOGO-167, A16 FOGO-168, A17 FOGO-169, A18 FOGO-170. DX1 is
+DevOps', created by the Chief of Staff. Onboarding writes (connect the orchestrator, bring a
 project, Continue with GitHub) are second stage (Andrew, 2026-12-08) and have no sub-issue.
 
 Every part is under the 800-line guideline. A2 is the largest (about 700): the base components are one design-system
