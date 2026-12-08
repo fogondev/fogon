@@ -214,6 +214,7 @@ impl AgentRunner<RunDir> for ScriptedAgentRunner {
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             num_turns: None,
             usage: Vec::new(),
+            reason: None,
         }
     }
 }

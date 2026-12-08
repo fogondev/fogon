@@ -32,6 +32,18 @@ use probe::{ChildEnv, Failure, Finished};
 /// How long each probe may run.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// What `claude auth status` printed, as the host probe reads it (spec decision 6), for a caller
+/// that ran the command itself (the eval container's login probe, FOGO-84 R9): the method when the
+/// exit code and `loggedIn` agree on "logged in", `None` for anything else. The output is not kept.
+#[must_use]
+pub fn logged_in_method(exit_code: Option<i32>, stdout: &[u8]) -> Option<String> {
+    let exit = exit_code.map_or(Exit::Signal, Exit::Code);
+    match interpret(exit, stdout) {
+        Answer::LoggedIn(method) => Some(method.as_str().to_owned()),
+        Answer::NotLoggedIn(_) | Answer::Failed(_) => None,
+    }
+}
+
 const BINARY: &str = "claude";
 const AUTH_STATUS: [&str; 2] = ["auth", "status"];
 /// Where the user ID of the running user is asked: an absolute path, on macOS and Linux.

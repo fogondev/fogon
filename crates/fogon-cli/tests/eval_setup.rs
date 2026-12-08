@@ -263,3 +263,77 @@ fn the_built_image_refuses_extra_privileges_and_provider_variables() {
     assert!(stdout(&refused).contains("ANTHROPIC_API_KEY"));
     assert!(!stdout(&refused).contains("hunter2"));
 }
+
+/// Opt-in, like the tests above. D75: with the role settings the eval container installs, Claude
+/// Code starts without its OS sandbox (which needs namespaces the container forbids) and gets as
+/// far as the login, which fails without a token. It never calls the Anthropic API.
+#[test]
+fn claude_code_gets_past_the_sandbox_check_with_the_eval_settings() {
+    use fogon_claude_code::{ClaudeInstallRenderer, install_from_source};
+    use fogon_core::evals::application::InstallRenderer;
+    use fogon_core::factory::application::{BrigadePack, role_policy};
+    use fogon_core::factory::domain::{Role, StackCommands};
+
+    let Some(engine) = Engine::from_env() else {
+        return;
+    };
+    let doc = fogon_yaml::EmbeddedBrigadePack
+        .role(Role::Developer)
+        .unwrap();
+    let policy = role_policy(Role::Developer, &doc.permissions, &StackCommands::default());
+    let renderer = ClaudeInstallRenderer::new(vec![policy], "/opt/fogon/bin/fogon", true);
+    let config = engine.root.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let source = renderer.source("developer").unwrap();
+    install_from_source("developer", &source, "/opt/fogon/bin/fogon", &config).unwrap();
+
+    let mut args: Vec<String> = [
+        "run",
+        "--rm",
+        "--init",
+        "--user",
+        &engine.user,
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=512m",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "-e",
+        "HOME=/eval/home",
+        "-e",
+        "CLAUDE_CONFIG_DIR=/eval/config/roles/developer/claude",
+        "--workdir",
+        "/eval/run",
+        "--entrypoint",
+        "/usr/local/bin/claude",
+        "--mount",
+    ]
+    .map(String::from)
+    .into();
+    args.push(format!(
+        "type=bind,source={},target=/eval",
+        engine.root.path().display()
+    ));
+    args.extend([
+        engine.image.clone(),
+        "-p".into(),
+        "hello".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+    ]);
+    let output = Command::new("docker").args(args).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !text.contains("without a working sandbox"),
+        "the sandbox check still refuses: {text}"
+    );
+    // No token: the next thing in line is the login, which is not an API call.
+    assert!(text.contains("authentication_failed"), "{text}");
+}

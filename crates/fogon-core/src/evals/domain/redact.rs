@@ -32,6 +32,7 @@ pub fn redact(record: &mut RunRecord, secrets: &[String]) {
     for turn in &mut record.turns {
         scrub(&mut turn.role);
         scrub(&mut turn.outcome);
+        turn.reason.iter_mut().for_each(scrub);
     }
     redact_effects(&mut record.effects, &scrub, &scrub_all);
     record.judgments.iter_mut().for_each(scrub);
@@ -112,6 +113,7 @@ mod tests {
                 duration_ms: 1,
                 num_turns: None,
                 usage: vec![],
+                reason: Some(t()),
             }],
             effects: Effects {
                 status_changes: vec![StatusMove { from: t(), to: t() }],
@@ -150,7 +152,7 @@ mod tests {
         redact(&mut found, &["s3cret".to_owned()]);
         let json = serde_json::to_string(&serde_json::json!({
             "label": found.label, "case": found.case, "turns": found.turns[0].role,
-            "outcome": found.turns[0].outcome, "effects": {
+            "outcome": found.turns[0].outcome, "reason": found.turns[0].reason, "effects": {
                 "status": found.effects.status_changes[0].from,
                 "final": found.effects.final_status,
                 "assignee": found.effects.assignee,

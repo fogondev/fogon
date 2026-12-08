@@ -43,16 +43,16 @@ pub use case::{
     Limits, PrExpect,
 };
 pub use container::{
-    CPUS, ContainerSpec, EVAL_IMAGE, EVAL_MOUNT, HostContext, MEMORY, PIDS_LIMIT, SpecError, TMPFS,
-    TOKEN_ENV, TOKEN_PREFIX, TokenProblem, image_tag, is_local_endpoint, parse_token,
-    refuse_agent_context,
+    CPUS, ContainerSpec, EVAL_IMAGE, EVAL_MOUNT, HostContext, MEMORY, MIN_EVAL_CLI_VERSION,
+    PIDS_LIMIT, SpecError, TMPFS, TOKEN_ENV, TOKEN_PREFIX, TokenProblem, cli_version_is_enough,
+    image_tag, is_cli_version, is_content_id, is_local_endpoint, parse_token, refuse_agent_context,
 };
 pub use glob::Glob;
 pub use grade::{CaseGrade, CostGrade, Failure, GradeError, Tokens, grade};
 pub use header::MessageHeader;
 pub use preflight::{
-    Finding, MountFact, PreflightHost, ProcessFacts, parse_mountinfo, parse_process_status,
-    preflight,
+    Finding, MountFact, PreflightHost, ProcessFacts, STAND_IN_PATH, STAND_IN_VARIABLE,
+    parse_mountinfo, parse_process_status, preflight,
 };
 pub use record::{
     BranchEffect, CommentEffect, Effects, Inputs, PrEffect, RunRecord, StatusMove, Turn, UsageEntry,

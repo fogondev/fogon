@@ -61,6 +61,8 @@ pub struct FsWorkspace {
     /// Where the run root is mounted when the agent runs in a container: the stand-ins' state
     /// then names `origin.git` there, not on the host.
     mounted_at: Option<PathBuf>,
+    /// Where run roots are made; the system temporary directory when `None`.
+    runs_under: Option<PathBuf>,
 }
 
 impl FsWorkspace {
@@ -88,6 +90,7 @@ impl FsWorkspace {
             emulator: absolute(emulator.into())?,
             git,
             mounted_at: None,
+            runs_under: None,
         })
     }
 
@@ -96,6 +99,20 @@ impl FsWorkspace {
     pub fn mounted_at(mut self, mount: impl Into<PathBuf>) -> Self {
         self.mounted_at = Some(mount.into());
         self
+    }
+
+    /// The same workspace with its run roots made under `base`, a directory the container engine
+    /// can share (the system temporary directory is not, on macOS with Colima).
+    #[must_use]
+    pub fn runs_under(mut self, base: impl Into<PathBuf>) -> Self {
+        self.runs_under = Some(base.into());
+        self
+    }
+
+    /// Where run roots are made.
+    #[must_use]
+    pub fn base_dir(&self) -> PathBuf {
+        self.runs_under.clone().unwrap_or_else(std::env::temp_dir)
     }
 
     fn git(
@@ -149,8 +166,19 @@ impl FsWorkspace {
             &run.dirs.run,
             &["clone", "-q", "--template=", "--", &origin, name],
             &[],
-        )
-        .map(drop)
+        )?;
+        // In a container the host's path to `origin.git` does not exist: the clone's remote must
+        // name the same repository where the container sees it, or the agent's push cannot work.
+        if let Some(mount) = &self.mounted_at {
+            let inside = mount.join("origin.git").to_string_lossy().into_owned();
+            self.git(
+                run,
+                &run.dirs.run.join(name),
+                &["remote", "set-url", "origin", &inside],
+                &[],
+            )?;
+        }
+        Ok(())
     }
 
     fn build_origin(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
@@ -359,7 +387,7 @@ impl CaseWorkspace for FsWorkspace {
     fn materialize(&self, case: &Case) -> Result<Prepared<RunDir>, String> {
         let temp = tempfile::Builder::new()
             .prefix("fogon-eval-")
-            .tempdir()
+            .tempdir_in(self.base_dir())
             .map_err(|e| format!("cannot create a run directory: {}", e.kind()))?;
         let root = temp
             .path()
