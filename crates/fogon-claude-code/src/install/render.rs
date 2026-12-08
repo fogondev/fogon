@@ -144,7 +144,10 @@ const SCCACHE_SOCKET: &str = "~/.fogon/run/sccache.sock";
 /// The agent user's Docker engine (colima, sharing only the workspaces).
 const DOCKER_SOCKET: &str = "~/.colima/default/docker.sock";
 
-fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>) -> Sandbox {
+/// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
+/// namespaces, which that container forbids on purpose, and the container itself is the boundary.
+/// Only `enabled` and `failIfUnavailable` change; every other field stays as D68 renders it.
+fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: bool) -> Sandbox {
     let mut allowed_domains: Vec<String> = ALLOWED_DOMAINS.map(str::to_owned).into();
     allowed_domains.extend(orchestrator_host.map(str::to_owned));
     let mut allow_unix_sockets = vec![SCCACHE_SOCKET];
@@ -153,8 +156,8 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>) -> Sandbox {
         allow_unix_sockets.push(DOCKER_SOCKET);
     }
     Sandbox {
-        enabled: true,
-        fail_if_unavailable: true,
+        enabled: os_sandbox,
+        fail_if_unavailable: os_sandbox,
         allow_unsandboxed_commands: false,
         filesystem: SandboxFilesystem {
             allow_write: ["~/.cargo/registry", "~/.cargo/git", "~/.npm"],
@@ -251,11 +254,12 @@ pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
 
 /// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard, the turn hooks
 /// (clone, and the context pack when the role has an agent) and the sandbox. Of `options` it
-/// reads the attribution, the orchestrator host and the repositories.
+/// reads the attribution, the orchestrator host and the repositories. `os_sandbox` is false only
+/// for the eval container (see [`sandbox`]).
 pub(super) fn settings_json(
     policy: &RolePolicy,
     guard: &str,
-    dir: &str,
+    (dir, os_sandbox): (&str, bool),
     options: &InstallOptions,
     memory: Option<&MemoryHooks>,
 ) -> String {
@@ -299,7 +303,7 @@ pub(super) fn settings_json(
                 }]
             }),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref()),
+        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
     })

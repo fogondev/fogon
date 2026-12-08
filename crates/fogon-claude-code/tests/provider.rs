@@ -192,6 +192,9 @@ fn the_rendered_install_carries_the_roles_guard_policy() {
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
         "/opt/fogon/bin/fogon guard --policy /eval/config/roles/developer/policy.json"
     );
+    // D75: the container is the boundary; Claude Code's own OS sandbox is off in it.
+    assert_eq!(settings["sandbox"]["enabled"], false);
+    assert_eq!(settings["sandbox"]["failIfUnavailable"], false);
     // The permissions source carries the policy the guard reads, and the attribution flag.
     let source: Value = serde_json::from_str(&renderer.source("developer").unwrap()).unwrap();
     assert_eq!(source["attribution"], true);
