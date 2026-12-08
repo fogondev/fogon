@@ -12,7 +12,9 @@ permissions:
   deny_write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".github/**",
                # quality gate configuration: keep in sync with the devops write list (tested)
                "Makefile", "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
-               "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**"]
+               "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**",
+               # the desktop app's gate files (FOGO-151 "Gate ownership")
+               "biome.json", "pnpm-workspace.yaml", "package.json", "pnpm-lock.yaml", "apps/desktop/src-tauri/deny.toml"]
   commands: [multica, git, gh, docker, make]
   multica: [version, attachment download, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,

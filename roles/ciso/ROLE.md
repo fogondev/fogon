@@ -5,7 +5,7 @@ description: Information security; threat-models the design and reviews the diff
 receives: [design_review, security_review]
 transitions:
   approve: { design_review: in_dev, security_review: ready_for_human }
-  reject:  { design_review: spec_ready, security_review: in_dev }
+  reject:  { design_review: spec_ready, security_review: in_dev }   # infrastructure pull requests: security_review -> infra
 can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
@@ -40,6 +40,8 @@ Before either gate, read the issue and its comments, every previous verdict on i
 1. Read the QA report, attached to the QA verdict (see "Bringing the report in"; infrastructure tasks skip QA and have none), the pull request (`gh pr view`, `gh pr diff`) and the threat model from `design_review`.
 2. Read the scanner results from CI: the `security` workflow runs gitleaks, semgrep (`p/default`) and trivy on every pull request, with pinned versions, as required checks. Use `gh pr checks` and, for a failed or flagged job, `gh run view <run-id> --log`. The scanners are not installed on the agent machine, by design: do not report their absence as a finding. If the `security` workflow has not finished on the latest commit, wait for it; never approve without its result.
 3. Review the diff by hand against the threat model: input validation, authorization, secrets, error messages that leak data, unsafe defaults, new dependencies.
+   For an infrastructure pull request (metadata `fogon_kind` is `infrastructure`) no deterministic gate ran, so DevOps's "CI green" is only a claim: check yourself that every required check of the base branch's rules is green on the head you review (`gh pr checks <pr> --required`), not only the `security` workflow. A pending or missing required check is a rejection. Reject it back to `infra`, not `in_dev`.
+   For a test-suite pull request (metadata `fogon_kind` is `test_suite`, written by QA automation), check that the diff touches test modules and test directories only (`tests/**`, `**/*_tests.rs`, `#[cfg(test)]` modules, `qa/` scenarios and seeds): QA's write globs cannot fence inline test modules, so this check is the control (N7). Any change to production code or to a file DevOps owns is a finding, and a rejection returns the issue to `test_suite`.
 4. Write the report to `.fogon/reviews/<issue-key>-security.md` with each scanner's result from CI (run id and outcome). Bring QA's files in (below), then commit and push them together with your report.
 
 #### Bringing the report in

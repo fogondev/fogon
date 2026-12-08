@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
-    Case, CheckRun, Decision, Handoff, Limits, Observation, Outcome, Pull, REJECT_LIMIT, Rejection,
-    RejectsMetadata, RequiredCheck, VerdictFacts, decide, error_note, newest_handoff, next_count,
-    no_handoff, rejections_in, verdict_comment,
+    Annotation, Case, CheckRun, Child, Decision, Handoff, JobLog, Limits, Observation, Outcome,
+    Pull, REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, VerdictFacts, decide,
+    error_note, excerpt, newest_handoff, next_count, no_handoff, rejections_in, verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
 
@@ -32,6 +32,11 @@ pub trait Forge: Send + Sync {
     ) -> Result<Vec<RequiredCheck>, ForgeError>;
     /// Every check run of a commit.
     async fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, ForgeError>;
+    /// The annotations of one check run (at most 50).
+    async fn annotations(&self, repo: &str, check_run: u64) -> Result<Vec<Annotation>, ForgeError>;
+    /// The plain-text log of a GitHub Actions job, up to 4 MiB; `None` when expired or not
+    /// available.
+    async fn job_log(&self, repo: &str, job: u64) -> Result<Option<String>, ForgeError>;
 }
 
 /// An issue as the gate reads it.
@@ -60,6 +65,8 @@ pub trait GateIssues: Send + Sync {
     ) -> Result<IssueRef, OrchestratorError>;
     /// The issue, with its metadata.
     async fn issue(&self, id: &RemoteId) -> Result<GateIssue, OrchestratorError>;
+    /// Its sub-issues.
+    async fn children(&self, id: &RemoteId) -> Result<Vec<Child>, OrchestratorError>;
     /// Its comments, oldest first.
     async fn thread(&self, id: &RemoteId) -> Result<IssueThread, OrchestratorError>;
     /// Posts a top-level comment.
@@ -241,7 +248,10 @@ async fn evaluate(
                 pr,
                 head,
             };
-            match poll(ports, config, &case).await {
+            match poll(ports, config, &case, &issue.id).await {
+                Ok(Decision::Rejected(rejection)) => {
+                    Decision::Rejected(with_excerpts(ports, project.repo.as_str(), rejection).await)
+                }
                 Ok(decision) => decision,
                 Err(reason) => return fail(ports, config, &issue.id, &issue.key, &reason).await,
             }
@@ -261,6 +271,7 @@ async fn poll(
     ports: &CiGatePorts<'_>,
     config: &CiGateConfig,
     case: &Case<'_>,
+    issue: &RemoteId,
 ) -> Result<Decision, String> {
     let limits = &config.limits;
     let mut required: Option<Vec<RequiredCheck>> = None;
@@ -272,11 +283,16 @@ async fn poll(
                 if required.is_empty() {
                     return Err(format!("no required checks configured on {}", case.base));
                 }
+                // Read on every poll: an infrastructure sub-issue can be merged during the wait.
+                let Ok(children) = ports.issues.children(issue).await else {
+                    return Err("the sub-issues cannot be read".to_owned());
+                };
                 let seen = Observation {
                     case,
                     pull: &pull,
                     required,
                     runs: &runs,
+                    children: &children,
                 };
                 match decide(&seen, ports.clock.elapsed(), limits) {
                     Decision::Wait => {}
@@ -307,6 +323,44 @@ async fn read(
     }
     let runs = ports.forge.check_runs(case.repo, case.head).await?;
     Ok(Some((pull, runs)))
+}
+
+/// Most failing checks that get an excerpt in one verdict.
+const MAX_EXCERPTS: usize = 5;
+
+/// Adds the excerpt of the first 5 failing checks, in name order. A read that fails only leaves
+/// that part out: the finding itself is already decided.
+async fn with_excerpts(ports: &CiGatePorts<'_>, repo: &str, mut rejection: Rejection) -> Rejection {
+    let mut failing: Vec<usize> = (0..rejection.findings.len())
+        .filter(|i| rejection.findings[*i].failed.is_some())
+        .collect();
+    failing.sort_by_key(|i| {
+        rejection.findings[*i]
+            .failed
+            .as_ref()
+            .map(|f| f.name.clone())
+    });
+    for index in failing.into_iter().take(MAX_EXCERPTS) {
+        let Some(failed) = rejection.findings[index].failed.clone() else {
+            continue;
+        };
+        let annotations = ports
+            .forge
+            .annotations(repo, failed.check_run)
+            .await
+            .unwrap_or_default();
+        let log = match failed.job {
+            Some(job) => ports.forge.job_log(repo, job).await,
+            None => Ok(None),
+        };
+        let shown = match (&log, failed.job) {
+            (Ok(Some(text)), _) => JobLog::Text(text),
+            (Ok(None), Some(_)) => JobLog::Gone,
+            _ => JobLog::Skipped,
+        };
+        rejection.findings[index].excerpt = excerpt(&annotations, shown);
+    }
+    rejection
 }
 
 fn missing_pull(number: u64) -> Rejection {
