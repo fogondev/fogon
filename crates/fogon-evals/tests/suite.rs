@@ -19,6 +19,7 @@ impl CaseParser for Lenient {
         Ok(Rubric {
             version: text.trim().parse().map_err(|_| "not a number".to_owned())?,
             changelog: vec![],
+            grader: None,
             criteria: vec![],
         })
     }

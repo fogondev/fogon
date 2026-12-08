@@ -12,6 +12,7 @@ mod grade;
 #[cfg(test)]
 mod grade_tests;
 mod header;
+mod judge;
 mod preflight;
 #[cfg(test)]
 mod preflight_tests;
@@ -53,6 +54,11 @@ pub use container::{
 pub use glob::Glob;
 pub use grade::{CaseGrade, CostGrade, Failure, GradeError, Tokens, grade};
 pub use header::MessageHeader;
+pub use judge::{
+    Asked, CALL_BASE_TOKENS, CALL_CRITERION_TOKENS, GRADER_PROMPT_VERSION, Judgment,
+    JudgmentGrader, MAX_MESSAGE_CHARS, MAX_REASON_CHARS, Verdict, call_estimate, clean_reason,
+    render_prompt, visible,
+};
 pub use preflight::{
     Finding, MountFact, PreflightHost, ProcessFacts, STAND_IN_PATH, STAND_IN_VARIABLE,
     parse_mountinfo, parse_process_status, preflight,
