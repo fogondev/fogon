@@ -10,7 +10,8 @@ use fogon_core::evals::application::{
     RunOptions, SuiteSource, check_suite, compare_records, grade_record, run_case,
 };
 use fogon_core::evals::domain::{
-    Case, CaseComparison, CaseGrade, Comparison, ScriptedAgent, percent_delta, printable,
+    Case, CaseComparison, CaseGrade, Comparison, Judgment, ScriptedAgent, Verdict, percent_delta,
+    printable,
 };
 use fogon_core::metrics::domain::CostRules;
 use fogon_evals::{
@@ -456,6 +457,29 @@ pub(crate) fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {
             &format!("under test: {}", comparison.under_test.join(", ")),
         );
     }
+    for rate in &comparison.judged {
+        let side = |name: &str, counts: Option<(u32, u32, u32)>| match counts {
+            None => format!("not judged on {name}"),
+            Some((pass, fail, ungraded)) => {
+                let rated = pass + fail;
+                let share = if rated == 0 {
+                    "n/a".to_owned()
+                } else {
+                    format!("{pass}/{rated}")
+                };
+                format!("{share} ({ungraded} ungraded)")
+            }
+        };
+        say(
+            out,
+            &safe(&format!(
+                "judge {}: {} -> {}",
+                rate.criterion,
+                side("baseline", rate.baseline),
+                side("candidate", rate.candidate)
+            )),
+        );
+    }
     say(out, &format!("regressions: {}", comparison.regressions));
     say(out, &format!("improvements: {}", comparison.improvements));
     if comparison.single_sample {
@@ -548,4 +572,36 @@ fn print_grade(out: &mut dyn Write, grade: &CaseGrade) {
     if grade.over_budget {
         say(out, "  over budget");
     }
+    print_judgments(out, &grade.judgments);
+}
+
+/// The stored model judgments of a record, and their counts. Never part of PASS or FAIL (F7).
+pub(crate) fn print_judgments(out: &mut dyn Write, judgments: &[Judgment]) {
+    if judgments.is_empty() {
+        return;
+    }
+    for j in judgments {
+        let verdict = match j.verdict {
+            Verdict::Pass => "pass",
+            Verdict::Fail => "fail",
+            Verdict::Ungraded => "ungraded",
+        };
+        say(
+            out,
+            &safe(&format!(
+                "  judge {} message {}: {verdict}: {}",
+                j.criterion, j.message, j.reason
+            )),
+        );
+    }
+    let count = |v: Verdict| judgments.iter().filter(|j| j.verdict == v).count();
+    say(
+        out,
+        &format!(
+            "  judged: {} pass, {} fail, {} ungraded",
+            count(Verdict::Pass),
+            count(Verdict::Fail),
+            count(Verdict::Ungraded)
+        ),
+    );
 }

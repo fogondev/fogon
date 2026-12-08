@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{CaseGrade, Rubric, RunRecord, printable};
+use super::{CaseGrade, Judgment, Rubric, RunRecord, Verdict, printable};
 
 /// A record and its grade.
 #[derive(Debug, Clone)]
@@ -37,6 +37,18 @@ pub struct CriterionRate {
     pub baseline: (u32, u32),
     /// The same for the candidate.
     pub candidate: (u32, u32),
+}
+
+/// Model judgments of one `judge` criterion on one side: `(pass, fail, ungraded)`. `None` when
+/// the side has no judgments at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgeRate {
+    /// The criterion id.
+    pub criterion: String,
+    /// The baseline's counts.
+    pub baseline: Option<(u32, u32, u32)>,
+    /// The candidate's counts.
+    pub candidate: Option<(u32, u32, u32)>,
 }
 
 /// One case on both sides.
@@ -81,6 +93,9 @@ pub struct Comparison {
     pub single_sample: bool,
     /// Cases present on one side only.
     pub unpaired: Vec<String>,
+    /// Model-judged criteria, in signals only: never in `regressions` (F7). Empty when neither
+    /// side is judged.
+    pub judged: Vec<JudgeRate>,
 }
 
 /// Percent change from `base` to `now`, rounded toward zero; `None` when `base` is 0.
@@ -172,6 +187,7 @@ pub fn compare(
         .collect();
     let (base_records, cand_records) = (pick(&base, &paired), pick(&cand, &paired));
     refuse_incomparable(&base_records, &cand_records)?;
+    refuse_mixed_judges(&base_records, &cand_records)?;
     let cases: Vec<CaseComparison> = paired
         .iter()
         .map(|case| {
@@ -192,8 +208,69 @@ pub fn compare(
             .any(|c| c.baseline.total == 1 && c.candidate.total == 1),
         under_test: under_test(&base_records, &cand_records),
         unpaired,
+        judged: judge_rates(&base_records, &cand_records),
         cases,
     })
+}
+
+fn counts(records: &[&RunRecord], id: &str) -> (u32, u32, u32) {
+    let count = |verdict: Verdict| {
+        let n = records
+            .iter()
+            .flat_map(|r| &r.judgments)
+            .filter(|j| j.criterion == id && j.verdict == verdict)
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    };
+    (
+        count(Verdict::Pass),
+        count(Verdict::Fail),
+        count(Verdict::Ungraded),
+    )
+}
+
+fn judge_rates(base: &[&RunRecord], cand: &[&RunRecord]) -> Vec<JudgeRate> {
+    let judged = |records: &[&RunRecord]| records.iter().any(|r| !r.judgments.is_empty());
+    let (base_judged, cand_judged) = (judged(base), judged(cand));
+    let ids: BTreeSet<&str> = base
+        .iter()
+        .chain(cand)
+        .flat_map(|r| &r.judgments)
+        .map(|j| j.criterion.as_str())
+        .collect();
+    ids.into_iter()
+        .map(|id| JudgeRate {
+            criterion: printable(id),
+            baseline: base_judged.then(|| counts(base, id)),
+            candidate: cand_judged.then(|| counts(cand, id)),
+        })
+        .collect()
+}
+
+/// When both sides are judged they must have been judged the same way: one grader model, rubric
+/// version and prompt version across all their judgments.
+fn refuse_mixed_judges(base: &[&RunRecord], cand: &[&RunRecord]) -> Result<(), String> {
+    let judgments = || base.iter().chain(cand).flat_map(|r| &r.judgments);
+    if !base.iter().any(|r| !r.judgments.is_empty()) || !cand.iter().any(|r| !r.judgments.is_empty())
+    {
+        return Ok(());
+    }
+    type Field = (&'static str, fn(&Judgment) -> String);
+    let fields: [Field; 3] = [
+        ("grader.model", |j| j.grader.model.clone()),
+        ("rubric_version", |j| j.rubric_version.to_string()),
+        ("grader_prompt_version", |j| j.grader_prompt_version.to_string()),
+    ];
+    for (name, value) in fields {
+        let set: BTreeSet<String> = judgments().map(value).collect();
+        if set.len() > 1 {
+            return Err(format!(
+                "the judgments differ in {name}: {}",
+                printable(&set.into_iter().collect::<Vec<_>>().join("; "))
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn rates(rubric: &Rubric, base: &[&Graded], cand: &[&Graded]) -> Vec<CriterionRate> {

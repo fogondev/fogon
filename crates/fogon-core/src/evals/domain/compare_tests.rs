@@ -71,6 +71,7 @@ fn graded(case: &str, passed: bool, usage: (u64, u64, u64), failed: &[&str]) -> 
             turns: 1,
             duration_ms: ms,
             over_budget: false,
+            judgments: vec![],
             rubric: failed
                 .iter()
                 .map(|c| RubricFailure {
@@ -223,4 +224,65 @@ fn cases_on_one_side_only_are_listed_and_no_common_case_is_refused() {
         ["only-base"]
     );
     assert!(compare(&base[1..], &cand, &rubric()).is_err());
+}
+
+fn judged(case: &str, verdict: Verdict, model: &str, prompt: u32) -> Graded {
+    let mut g = graded(case, true, (1, 1, 1), &[]);
+    g.record.judgments.push(Judgment {
+        message: 0,
+        criterion: "clear".into(),
+        verdict,
+        reason: String::new(),
+        grader: JudgmentGrader {
+            provider: "claude-code".into(),
+            model: model.into(),
+            cli_version: "2.1.332".into(),
+            image: "sha256:x".into(),
+        },
+        rubric_version: 2,
+        grader_prompt_version: prompt,
+        call: 1,
+        usage: vec![],
+    });
+    g
+}
+
+#[test]
+fn judgments_with_a_different_grader_model_or_prompt_version_are_refused() {
+    let base = [judged("a", Verdict::Pass, "m1", 1)];
+    for (cand, field) in [
+        (judged("a", Verdict::Pass, "m2", 1), "grader.model"),
+        (judged("a", Verdict::Pass, "m1", 2), "grader_prompt_version"),
+    ] {
+        let error = compare(&base, &[cand], &rubric()).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn judge_rates_count_ungraded_apart_and_never_touch_regressions() {
+    let base = [
+        judged("a", Verdict::Pass, "m1", 1),
+        judged("a", Verdict::Ungraded, "m1", 1),
+    ];
+    let cand = [judged("a", Verdict::Fail, "m1", 1)];
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.regressions, 0);
+    assert_eq!(
+        result.judged,
+        [JudgeRate {
+            criterion: "clear".into(),
+            baseline: Some((1, 0, 1)),
+            candidate: Some((0, 1, 0)),
+        }]
+    );
+}
+
+#[test]
+fn one_unjudged_side_is_not_refused_and_has_no_rate() {
+    let base = [judged("a", Verdict::Pass, "m1", 1)];
+    let cand = [graded("a", true, (1, 1, 1), &[])];
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.judged[0].candidate, None);
+    assert_eq!(result.judged[0].baseline, Some((1, 0, 0)));
 }

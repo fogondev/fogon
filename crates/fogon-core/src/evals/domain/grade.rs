@@ -96,6 +96,9 @@ pub struct CaseGrade {
     /// Rubric criteria the comments did not meet; they fail the grade too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rubric: Vec<RubricFailure>,
+    /// The record's stored model judgments. They never change `passed` (F7).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub judgments: Vec<super::Judgment>,
 }
 
 /// Grades `record` against `case`; cost uses `rules`.
@@ -171,6 +174,7 @@ pub fn grade(case: &Case, record: &RunRecord, rules: &CostRules) -> Result<CaseG
         duration_ms: record.turns.iter().map(|t| t.duration_ms).sum(),
         over_budget,
         rubric: Vec::new(),
+        judgments: record.judgments.clone(),
     })
 }
 
