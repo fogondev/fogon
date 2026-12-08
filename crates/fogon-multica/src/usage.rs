@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
-use fogon_core::factory::application::OrchestratorError;
+use fogon_core::factory::application::{LiveProject, OrchestratorError, RETIRED_STATUSES};
 use fogon_core::factory::domain::{RemoteId, Timestamp};
 use fogon_core::metrics::application::{Collected, UsageSource};
 use fogon_core::metrics::domain::{
@@ -223,6 +223,33 @@ impl MulticaOrchestrator {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
         Ok(id)
+    }
+}
+
+impl MulticaOrchestrator {
+    /// The issues of `projects` that sit in a status of [`RETIRED_STATUSES`] the workspace still
+    /// has, as `(issue key, status)`. Nothing is read when the catalog has no such status.
+    pub(crate) async fn issues_in_retired(
+        &self,
+        catalog: &[String],
+        projects: &[LiveProject],
+    ) -> Result<Vec<(String, String)>> {
+        if !RETIRED_STATUSES
+            .iter()
+            .any(|retired| catalog.iter().any(|key| key == retired))
+        {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        for project in projects {
+            for issue in self.issues(&project.id).await?.items {
+                let status = issue.status.as_str();
+                if RETIRED_STATUSES.contains(&status) {
+                    found.push((issue.key.as_str().to_owned(), status.to_owned()));
+                }
+            }
+        }
+        Ok(found)
     }
 }
 

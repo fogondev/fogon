@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::pack::{BrigadePack, PackError, WorkflowTemplate};
+use super::pack::{BrigadePack, PackError, TemplateStep, WorkflowTemplate};
 use super::sync_port::NewStatus;
 use crate::factory::domain::{Agent, Factory, Level, Project, Provider, Role};
 use crate::shared::domain::Name;
@@ -161,10 +161,12 @@ pub fn placeholders(text: &str) -> Vec<String> {
 /// The blocker for a team that has `found` agents for `role` instead of one. The QA role (D53) says
 /// what to add, because a factory written before it has no such agent.
 fn team_blocker(project: &Project, role: Role, found: usize) -> String {
-    let hint = if role == Role::Qa {
-        "; add an agent with role: qa to agents and to this project's team (D53)"
-    } else {
-        ""
+    let hint = match role {
+        Role::Qa => "; add an agent with role: qa to agents and to this project's team (D53)",
+        Role::CiGate => {
+            "; add an agent with role: ci-gate to agents and to this project's team, or set integration_gate: devops (D76)"
+        }
+        _ => "",
     };
     format!(
         "project {}: the workflow needs exactly one {} in the team (found {found}){hint}",
@@ -184,8 +186,16 @@ pub fn desired_workflow(
     project: &Project,
     memory_repo: &str,
 ) -> Result<DesiredWorkflow, String> {
+    let rendered: Vec<&TemplateStep> = template
+        .steps
+        .iter()
+        .filter(|step| {
+            step.when_gate
+                .is_none_or(|gate| gate == project.integration_gate)
+        })
+        .collect();
     let mut roles: Vec<Role> = Vec::new();
-    for step in &template.steps {
+    for step in &rendered {
         if let Some(role) = step.handler
             && !roles.contains(&role)
         {
@@ -222,9 +232,8 @@ pub fn desired_workflow(
         memory_repo,
         &factory.human().language.english_name(),
     );
-    let steps = template
-        .steps
-        .iter()
+    let steps = rendered
+        .into_iter()
         .map(|step| {
             let handler = step.handler.and_then(|role| {
                 handlers

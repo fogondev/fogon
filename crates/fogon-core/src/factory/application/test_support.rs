@@ -46,6 +46,7 @@ impl BrigadePack for FakePack {
                 .map_or_else(String::new, |role| format!("Do the {} part.", role.id())),
             next_status_key: next.map(str::to_owned),
             back_status_key: None,
+            when_gate: None,
         };
         Ok(WorkflowTemplate {
             name: "Fogón brigade".to_owned(),

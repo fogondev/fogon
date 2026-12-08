@@ -90,6 +90,8 @@ pub(super) fn draft() -> FactoryDraft {
             team: ["chief-of-staff", "architect", "developer", "devops", "ciso"]
                 .map(String::from)
                 .to_vec(),
+            integration_gate: Some("devops".into()),
+            base_branch: None,
         }],
         human: Some(HumanDraft {
             language: Some("es".into()),
@@ -129,6 +131,7 @@ pub(super) fn runtime(
 
 fn empty_workspace() -> LiveWorkspace {
     LiveWorkspace {
+        retired_status_issues: Vec::new(),
         workspace_id: "ws-1".into(),
         statuses: ["backlog", "todo", "blocked", "done", "cancelled"]
             .map(String::from)
@@ -1161,4 +1164,30 @@ fn safe_quotes_every_hidden_character() {
         assert!(shown.starts_with('"'), "{shown}");
         assert!(!shown.contains(hidden), "{shown}");
     }
+}
+
+// ---- D77: no `qa` step -----------------------------------------------------------------------
+
+/// AC41: an issue still in `qa` blocks the plan, names the issue and the status, and the plan
+/// changes nothing (apply refuses a plan with blockers).
+#[tokio::test]
+async fn ac41_an_issue_still_in_qa_is_a_blocker_and_nothing_is_written() {
+    let world = World::synced().await;
+    world.live(|w| {
+        w.retired_status_issues
+            .push(("FOGO-77".to_owned(), "qa".to_owned()));
+    });
+    let plan = world.plan().await;
+    assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
+    assert!(plan.blockers[0].contains("FOGO-77"), "{:?}", plan.blockers);
+    assert!(
+        plan.blockers[0].contains("issues in qa finish under the old flow first"),
+        "{:?}",
+        plan.blockers
+    );
+    assert!(world.orchestrator.writes.lock().unwrap().is_empty());
+
+    world.live(|w| w.retired_status_issues.clear());
+    let plan = world.plan().await;
+    assert_eq!(plan.blockers.len(), 0, "{:?}", plan.blockers);
 }

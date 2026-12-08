@@ -75,24 +75,23 @@ impl StageRules {
     /// The stages and gates of a workflow template.
     #[must_use]
     pub fn from_template(template: &WorkflowTemplate, now: Timestamp) -> Self {
-        Self {
-            order: template
-                .steps
-                .iter()
-                .map(|s| s.status_key.clone())
-                .collect(),
-            gates: template
-                .steps
-                .iter()
-                .filter_map(|step| {
-                    step.back_status_key.as_ref().map(|back| Gate {
-                        status: step.status_key.clone(),
-                        back: back.clone(),
-                    })
-                })
-                .collect(),
-            now,
+        // A status may have one step per integration gate (D76): it counts once.
+        let mut order: Vec<String> = Vec::new();
+        let mut gates: Vec<Gate> = Vec::new();
+        for step in &template.steps {
+            if !order.contains(&step.status_key) {
+                order.push(step.status_key.clone());
+            }
+            if let Some(back) = &step.back_status_key
+                && !gates.iter().any(|gate| gate.status == step.status_key)
+            {
+                gates.push(Gate {
+                    status: step.status_key.clone(),
+                    back: back.clone(),
+                });
+            }
         }
+        Self { order, gates, now }
     }
 }
 

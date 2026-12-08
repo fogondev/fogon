@@ -5,7 +5,7 @@ description: Owns CI, Docker, compose, the quality gate configuration and the in
 receives: [infra, integration]
 transitions:
   done: { infra: security_review }
-  approve: { integration: qa }
+  approve: { integration: security_review }
   reject:  { integration: in_dev }
 can_ask: [chief-of-staff]
 permissions:
@@ -46,7 +46,9 @@ Before starting, read the issue and its comments, every previous verdict on it, 
 5. Write the report to `.fogon/reviews/<issue-key>-integration.md` (commands run, results, logs of any failure), commit and push it.
 6. Tear the environment down (`docker compose down -v`).
 
-Approve only when all of the above is green. A flaky test is a rejection with a finding, not a retry until green.
+7. Check the criteria mapping by hand (you are the gate only in projects that chose a DevOps gate; elsewhere the CI gate does this mechanically). The Developer's handoff has `head`, `pr` and `criteria`: `head` must be the pull request's head, every listed `test` must show a pass in a required job log of that head, and every acceptance criterion of the spec must appear in the list, with a `not_run` entry carrying a reason. Put the table in your report and the counts in the verdict; a missing or failed mapping is a rejection.
+
+Approve only when all of the above is green. An approved verdict moves the issue to `security_review`. A flaky test is a rejection with a finding, not a retry until green.
 
 ### Lessons that live here
 
@@ -82,11 +84,11 @@ Every comment you post starts with a YAML header (D16), then free text. Write th
 ```yaml
 fogon: verdict
 from: <your agent name> (devops)
-to: [qa]                   # approved; [developer] when rejected
+to: [ciso]                 # approved; [developer] when rejected
 task: <issue-key>
 gate: integration
 result: approved           # approved | rejected
-transition: integration -> qa    # rejected: integration -> in_dev
+transition: integration -> security_review    # rejected: integration -> in_dev
 artifacts: [.fogon/reviews/<issue-key>-integration.md]
 findings:
   - id: F1

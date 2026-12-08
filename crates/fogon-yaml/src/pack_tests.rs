@@ -88,3 +88,30 @@ fn a_multica_list_is_validated_against_the_catalog() {
     let bad = GOOD.replace("commands: [git]", "commands: [git]\n  multica: [Issue Get]");
     assert!(error_of(&bad).contains("multica: Issue Get is invalid"));
 }
+
+fn template(steps: &str) -> String {
+    format!(r#"{{"name": "n", "description": "d", "preamble": "p", "steps": [{steps}]}}"#)
+}
+
+/// AC29: a `when` has one key and a known value, and two steps share a status only with
+/// different values.
+#[test]
+fn a_when_is_checked_and_a_status_repeats_only_for_distinct_gates() {
+    let ci = r#"{"status_key": "a", "when": {"integration_gate": "ci"}}"#;
+    let devops = r#"{"status_key": "a", "when": {"integration_gate": "devops"}}"#;
+    let plain = r#"{"status_key": "a"}"#;
+    let ok = parse_template(&template(&format!("{ci}, {devops}"))).unwrap();
+    assert_eq!(ok.steps.len(), 2);
+    assert_eq!(ok.steps[0].when_gate, Some(IntegrationGate::Ci));
+    for bad in [
+        format!("{ci}, {ci}"),
+        format!("{ci}, {plain}"),
+        format!("{plain}, {devops}"),
+        format!("{plain}, {plain}"),
+        r#"{"status_key": "a", "when": {"integration_gate": "none"}}"#.to_owned(),
+        r#"{"status_key": "a", "when": {"other": "ci"}}"#.to_owned(),
+        r#"{"status_key": "a", "when": {"integration_gate": "ci", "x": "y"}}"#.to_owned(),
+    ] {
+        assert!(parse_template(&template(&bad)).is_err(), "{bad}");
+    }
+}

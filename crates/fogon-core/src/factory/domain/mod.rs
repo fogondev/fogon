@@ -11,8 +11,8 @@ pub use draft::{
     RuntimeDraft,
 };
 pub use model::{
-    Agent, Factory, Human, LanguageTag, Level, Orchestrator, OrchestratorKind, Project, Provider,
-    Repo, Role, Runtime, RuntimeKind, TokenSource,
+    Agent, Factory, Human, IntegrationGate, LanguageTag, Level, Orchestrator, OrchestratorKind,
+    Project, Provider, Repo, Role, Runtime, RuntimeKind, TokenSource,
 };
 pub use permissions::{
     GRANTABLE_MULTICA, GhCommands, GitScope, MulticaCommands, MulticaCommandsError,

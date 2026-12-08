@@ -3,11 +3,14 @@
 
 use std::path::PathBuf;
 
-use crate::factory::domain::{Factory, Role, StackCommands};
+use crate::factory::domain::{
+    AgentState, Factory, IntegrationGate, ProjectState, Role, StackCommands,
+};
 
 use super::pack::BrigadePack;
 use super::permissions::{
-    InstallOptions, McpSettings, PermissionsError, PermissionsInstaller, policies, role_agents,
+    CiGateProject, CiGateSettings, InstallOptions, McpSettings, PermissionsError,
+    PermissionsInstaller, policies, role_agents,
 };
 use super::role_policy::RolePolicy;
 
@@ -70,7 +73,59 @@ pub fn install_inputs(
             .flat_map(|project| project.repos.iter().filter(|repo| repo.home))
             .map(|repo| repo.url.clone())
             .collect(),
+        ci_gate: None,
     })
+}
+
+/// What the `ci-gate` hook needs: the Chief of Staff's id and each `ci` project's id in the
+/// orchestrator, as `fogon sync` recorded them. `None` when no project runs the CI gate.
+///
+/// # Errors
+/// [`PermissionsError::Refused`] when a row is missing (sync has not run) or a project has no
+/// home repository.
+pub fn ci_gate_settings(
+    factory: &Factory,
+    agents: &[AgentState],
+    projects: &[ProjectState],
+    gh: PathBuf,
+) -> Result<Option<CiGateSettings>, PermissionsError> {
+    let mut wanted = Vec::new();
+    for project in factory.projects() {
+        if project.integration_gate != IntegrationGate::Ci {
+            continue;
+        }
+        let row = projects.iter().find(|row| row.name == project.name);
+        let home = project.repos.iter().find(|repo| repo.home);
+        let (Some(row), Some(home)) = (row, home) else {
+            return Err(PermissionsError::Refused(format!(
+                "project {} is not in the sync state: run fogon sync first",
+                project.name
+            )));
+        };
+        wanted.push(CiGateProject {
+            id: row.remote_id.as_str().to_owned(),
+            url: home.url.clone(),
+            base: project.base_branch.clone(),
+        });
+    }
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let chief_of_staff = factory
+        .agents()
+        .iter()
+        .filter(|agent| agent.role == Role::ChiefOfStaff)
+        .find_map(|agent| agents.iter().find(|row| row.name == agent.name))
+        .ok_or_else(|| {
+            PermissionsError::Refused(
+                "the Chief of Staff is not in the sync state: run fogon sync first".to_owned(),
+            )
+        })?;
+    Ok(Some(CiGateSettings {
+        gh,
+        chief_of_staff: chief_of_staff.remote_id.as_str().to_owned(),
+        projects: wanted,
+    }))
 }
 
 /// The host of an `http(s)://host[:port]/...` URL; `None` for anything else.
@@ -344,6 +399,7 @@ mod tests {
             mcp: None,
             orchestrator_host: None,
             repos: Vec::new(),
+            ci_gate: None,
         };
         let config = station_config(&FakePack, &Renders, &options, Role::Qa);
         assert_eq!(config.unwrap().settings, "settings of qa");

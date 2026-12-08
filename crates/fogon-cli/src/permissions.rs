@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    InstallOptions, MachinePaths, McpSettings, check_role_permissions, install_inputs,
-    install_role_permissions,
+    CiGateSettings, InstallOptions, MachinePaths, McpSettings, check_role_permissions,
+    install_inputs, install_role_permissions,
 };
 use fogon_core::factory::domain::{Factory, StackCommands};
 use fogon_yaml::EmbeddedBrigadePack;
@@ -140,7 +140,12 @@ fn install_options(
         allow_group_writable_guard: args.allow_group_writable_guard,
     };
     match factory {
-        Some(factory) => install_inputs(factory, machine, stack).map_err(|error| error.to_string()),
+        Some(factory) => {
+            let mut options =
+                install_inputs(factory, machine, stack).map_err(|error| error.to_string())?;
+            options.ci_gate = ci_gate_inputs(factory)?;
+            Ok(options)
+        }
         None => Ok(InstallOptions {
             dir: machine.dir,
             guard: machine.guard,
@@ -154,8 +159,63 @@ fn install_options(
             }),
             orchestrator_host: None,
             repos: Vec::new(),
+            ci_gate: None,
         }),
     }
+}
+
+/// The first executable called `gh` on this user's `PATH`, as an absolute path.
+fn find_gh(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path?)
+        .map(|dir| dir.join("gh"))
+        .filter(|candidate| candidate.is_absolute())
+        .find(|candidate| {
+            candidate
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .and_then(|candidate| candidate.canonicalize().ok())
+}
+
+/// What the `ci-gate` hook needs (D76): `gh`, and the ids `fogon sync` recorded for the Chief of
+/// Staff and each `ci` project. `None` when no project runs the CI gate.
+fn ci_gate_inputs(factory: &Factory) -> Result<Option<CiGateSettings>, String> {
+    use fogon_core::factory::application::{StateStore, ci_gate_settings, sync_scope};
+    use fogon_core::factory::domain::IntegrationGate;
+    if factory
+        .projects()
+        .iter()
+        .all(|project| project.integration_gate != IntegrationGate::Ci)
+    {
+        return Ok(None);
+    }
+    let gh = find_gh(std::env::var_os("PATH").as_deref())
+        .ok_or("gh was not found on PATH: the ci-gate role needs it (D76)")?;
+    let scope = sync_scope(
+        &fogon_multica::destination_of(factory.orchestrator().url()),
+        factory.orchestrator().workspace(),
+    )
+    .map_err(|error| error.to_string())?;
+    let path = fogon_sqlite::resolve_state_path(
+        None,
+        std::env::var_os("FOGON_STATE_PATH"),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "could not start the async runtime".to_owned())?;
+    let (agents, projects) = runtime.block_on(async {
+        let store = fogon_sqlite::SqliteStateStore::open(&path)
+            .await
+            .map_err(|error| format!("{error}: run fogon sync first"))?;
+        let agents = store.agents(&scope).await.map_err(|e| e.to_string())?;
+        let projects = store.projects(&scope).await.map_err(|e| e.to_string())?;
+        Ok::<_, String>((agents, projects))
+    })?;
+    ci_gate_settings(factory, &agents, &projects, gh).map_err(|error| error.to_string())
 }
 
 /// Installs; returns the exit code. `config` is the factory file, read for `attribution`, the

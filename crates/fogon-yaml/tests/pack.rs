@@ -6,10 +6,10 @@ use fogon_core::factory::application::{BrigadePack, desired_workflow, placeholde
 use fogon_core::factory::application::{
     Environment, FactorySource, FactorySourceError, load_factory,
 };
-use fogon_core::factory::domain::{FactoryDraft, Role};
+use fogon_core::factory::domain::{FactoryDraft, IntegrationGate, Role};
 use fogon_yaml::EmbeddedBrigadePack;
 
-const ROLES: [Role; 6] = Role::ALL;
+const ROLES: [Role; 7] = Role::ALL;
 
 #[test]
 fn every_role_has_a_document_with_its_id_and_a_description() {
@@ -85,25 +85,109 @@ fn only_the_qa_role_may_run_the_qa_runner() {
     }
 }
 
-/// AC20: the front matter transitions of the roles that hand off to and from QA.
+/// AC31: the roles' texts after the migration (D76, D77): the integration gate hands to the CISO,
+/// QA is no longer a gate, and the criteria mapping replaces QA's report.
 #[test]
-fn the_handoff_transitions_go_through_qa() {
+fn the_handoff_transitions_skip_qa() {
+    let text = |role: Role| EmbeddedBrigadePack.role(role).unwrap().instructions;
     let front = |role: Role| {
-        let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
+        let text = text(role);
         let end = text.find("\n---\n").unwrap();
         text[..end].to_owned()
     };
     assert!(front(Role::Qa).contains("done: { test_suite: integration }"));
     assert!(front(Role::Qa).contains("receives: [test_suite]"));
-    assert!(front(Role::DevOps).contains("approve: { integration: qa }"));
+    assert!(front(Role::DevOps).contains("approve: { integration: security_review }"));
+    assert!(front(Role::CiGate).contains("approve: { integration: security_review }"));
     assert!(front(Role::Ciso).contains("security_review: ready_for_human"));
-    let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
-    assert!(ciso.contains("`.fogon/reviews/<issue-key>-qa.md`"));
-    let chief = EmbeddedBrigadePack
-        .role(Role::ChiefOfStaff)
-        .unwrap()
-        .instructions;
-    assert!(chief.contains("`NOT RUN`") && chief.contains("fogon_rejects_qa"));
+
+    // The Developer's handoff carries the head, the pull request and the criteria.
+    let developer = text(Role::Developer);
+    for field in ["to: [ci-gate]", "head:", "pr:", "criteria:", "not_run"] {
+        assert!(developer.contains(field), "{field}");
+    }
+    assert!(developer.contains("the CI gate"));
+    assert!(!developer.contains("QA (`qa`)"));
+
+    // The CISO reads the integration verdict's table and no QA report, and checks each mapped test.
+    let ciso = text(Role::Ciso);
+    assert!(ciso.contains("criteria table"));
+    assert!(!ciso.contains("Read the QA report"));
+    assert!(!ciso.contains("<issue-key>-qa.md`, and"));
+    assert!(ciso.contains("each mapped test exists"));
+    assert!(ciso.contains("`/proc`") && ciso.contains("nextest-shaped"));
+
+    // The Pass names the gate's author and the table, resets the counter on resume (F3) and
+    // checks that infrastructure children were merged (N4).
+    let chief = text(Role::ChiefOfStaff);
+    assert!(chief.contains("authored by the `ci-gate` agent"));
+    assert!(chief.contains("criteria table") && chief.contains("`NOT RUN`"));
+    assert!(chief.contains("write 0 to `fogon_rejects_integration`"));
+    assert!(chief.contains("every infrastructure child's pull request was merged"));
+    assert!(!chief.contains("fogon_rejects_qa"));
+}
+
+/// AC31 and AC41: no role text or template step names `qa` as a status or says QA approves; the
+/// only mentions left are the QA automation role and `fogon qa run`.
+#[test]
+fn nothing_says_qa_is_a_status_or_approves() {
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    assert!(template.steps.iter().all(|step| step.status_key != "qa"));
+    for step in &template.steps {
+        for phrase in ["to qa", "move the issue to qa", "qa gate", "QA report"] {
+            assert!(!step.instructions.contains(phrase), "{phrase}");
+        }
+    }
+    for role in ROLES {
+        let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
+        for phrase in [
+            "QA approves",
+            "QA verdict",
+            "QA (`qa`)",
+            "integration -> qa",
+            "fogon_rejects_qa",
+            "`qa` gate",
+        ] {
+            assert!(!text.contains(phrase), "{}: {phrase}", role.id());
+        }
+    }
+}
+
+/// AC30: the `ci-gate` role has no permission at all, and its instructions say what to do when
+/// the hook is missing.
+#[test]
+fn the_ci_gate_role_has_no_permissions_and_a_fixed_reply() {
+    let doc = EmbeddedBrigadePack.role(Role::CiGate).unwrap();
+    let permissions = doc.permissions;
+    assert!(permissions.read.is_empty() && permissions.write.is_empty());
+    assert!(permissions.commands.is_empty() && !permissions.stack_commands);
+    assert!(!permissions.network);
+    assert!(
+        doc.instructions
+            .contains("reply only `ci-gate hook missing`")
+    );
+}
+
+/// D76's text carries D66's rule R1 for the `ci-gate` run token (N5).
+#[test]
+fn the_design_says_the_ci_gate_token_follows_rule_r1_of_d66() {
+    let design = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/DESIGN.md"),
+    )
+    .unwrap();
+    let row = |id: &str| {
+        design
+            .lines()
+            .find(|line| line.starts_with(&format!("| {id} |")))
+            .unwrap_or_else(|| panic!("{id} is missing from docs/DESIGN.md"))
+            .to_owned()
+    };
+    let d76 = row("D76");
+    assert!(
+        d76.contains("D66") && d76.contains("R1") && d76.contains("warm pool"),
+        "{d76}"
+    );
+    assert!(d76.contains("ci-gate") && row("D77").contains("QA automation"));
 }
 
 /// AC26: infrastructure has its own entry, handled by DevOps, followed by the CISO.
@@ -138,7 +222,6 @@ fn the_roles_route_infrastructure_through_infra() {
     assert!(chief.contains("3. Move it to `infra`."));
     assert!(devops.contains("receives: [infra, integration]"));
     assert!(devops.contains("`transition: infra -> security_review`"));
-    assert!(!devops.contains("integration -> security_review"));
     assert!(ciso.contains("gh pr checks <pr> --required"));
     assert!(ciso.contains("Reject it back to `infra`"));
 }
@@ -156,6 +239,33 @@ fn the_instructions_are_the_role_file_verbatim() {
             .instructions,
         on_disk
     );
+}
+
+#[test]
+fn a_status_key_repeats_only_for_steps_with_different_gates() {
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    for (index, step) in template.steps.iter().enumerate() {
+        for other in &template.steps[index + 1..] {
+            if other.status_key == step.status_key {
+                assert!(step.when_gate.is_some() && other.when_gate.is_some());
+                assert_ne!(step.when_gate, other.when_gate);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_suite_is_handled_by_qa_automation_and_goes_to_integration() {
+    // AC39
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    let step = template
+        .steps
+        .iter()
+        .find(|s| s.status_key == "test_suite")
+        .unwrap();
+    assert_eq!(step.handler, Some(Role::Qa));
+    assert_eq!(step.status_name.as_deref(), Some("Test suite"));
+    assert_eq!(step.next_status_key.as_deref(), Some("integration"));
 }
 
 #[test]
@@ -178,7 +288,7 @@ fn the_template_is_well_formed() {
             "infra",
             "test_suite",
             "integration",
-            "qa",
+            "integration",
             "security_review",
             "ready_for_human",
             "blocked",
@@ -186,30 +296,27 @@ fn the_template_is_well_formed() {
             "cancelled"
         ]
     );
-    // AC16: integration -> qa -> security_review, QA back to in_dev, shown as `QA`.
+    // AC41: both variants of `integration` go to security_review and back to in_dev; no `qa` step.
     let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
-    // AC39: `test_suite` is handled by QA automation and goes to integration.
-    assert_eq!(step("test_suite").handler, Some(Role::Qa));
-    assert_eq!(
-        step("test_suite").status_name.as_deref(),
-        Some("Test suite")
-    );
-    assert_eq!(
-        step("test_suite").next_status_key.as_deref(),
-        Some("integration")
-    );
-    assert_eq!(step("integration").next_status_key.as_deref(), Some("qa"));
-    assert_eq!(step("qa").handler, Some(Role::Qa));
-    assert_eq!(step("qa").status_name.as_deref(), Some("QA"));
-    assert_eq!(
-        step("qa").next_status_key.as_deref(),
-        Some("security_review")
-    );
-    assert_eq!(step("qa").back_status_key.as_deref(), Some("in_dev"));
+    let integration: Vec<_> = template
+        .steps
+        .iter()
+        .filter(|s| s.status_key == "integration")
+        .collect();
+    assert_eq!(integration.len(), 2);
+    assert_eq!(integration[0].when_gate, Some(IntegrationGate::Ci));
+    assert_eq!(integration[0].handler, Some(Role::CiGate));
+    assert_eq!(integration[1].when_gate, Some(IntegrationGate::DevOps));
+    assert_eq!(integration[1].handler, Some(Role::DevOps));
+    for variant in &integration {
+        assert_eq!(variant.next_status_key.as_deref(), Some("security_review"));
+        assert_eq!(variant.back_status_key.as_deref(), Some("in_dev"));
+    }
+    assert!(integration[0].instructions.contains("ci-gate hook missing"));
     assert!(
         step("security_review")
             .instructions
-            .contains("`.fogon/reviews/<issue-key>-qa.md`")
+            .contains("Read the integration verdict and its criteria mapping first")
     );
     // Every next/back key is a step of the template.
     for step in &template.steps {
@@ -220,10 +327,6 @@ fn the_template_is_well_formed() {
             assert!(keys.contains(&target.as_str()), "{target}");
         }
     }
-    let mut unique = keys.clone();
-    unique.sort_unstable();
-    unique.dedup();
-    assert_eq!(unique.len(), keys.len());
     // Every handled step has instructions; a step without a handler has none.
     for step in &template.steps {
         assert_eq!(
@@ -299,6 +402,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
             "devops",
             "ciso",
             "qa",
+            "ci-gate",
         ]
         .map(agent)
         .to_vec(),
@@ -315,9 +419,12 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
                 "devops",
                 "ciso",
                 "qa",
+                "ci-gate",
             ]
             .map(String::from)
             .to_vec(),
+            integration_gate: None,
+            base_branch: None,
         }],
         human: Some(HumanDraft {
             language: Some("es".into()),
@@ -382,9 +489,119 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
     assert_eq!(
         in_dev.instructions,
         format!(
-            "{preamble}\n\nImplement the spec on the branch fogon/<issue-key> against the contract, test first. Before writing code, estimate its size as your instructions say and stop to ask for a split when it is too big. Run every local check, push, open or update the draft pull request, post the handoff to DevOps and move the issue to integration."
+            "{preamble}\n\nImplement the spec on the branch fogon/<issue-key> against the contract, test first. Before writing code, estimate its size as your instructions say and stop to ask for a split when it is too big. Run every local check, push, open or update the draft pull request, post the handoff (with `head`, `pr` and `criteria`) to the integration gate and move the issue to integration."
         )
+    );
+    // AC29: a `ci` project's `integration` is the mechanical gate and has no `qa` step.
+    let statuses: Vec<&str> = workflow
+        .steps
+        .iter()
+        .map(|s| s.status_key.as_str())
+        .collect();
+    assert_eq!(
+        statuses.iter().filter(|key| **key == "integration").count(),
+        1
+    );
+    assert!(!statuses.contains(&"qa"));
+    let integration = workflow
+        .steps
+        .iter()
+        .find(|s| s.status_key == "integration")
+        .unwrap();
+    assert_eq!(
+        integration
+            .handler
+            .as_ref()
+            .map(fogon_core::shared::domain::Name::as_str),
+        Some("ci-gate")
+    );
+    assert_eq!(
+        integration.next_status_key.as_deref(),
+        Some("security_review")
     );
     let design = &workflow.steps[3];
     assert_eq!(design.back_status_key.as_deref(), Some("spec_ready"));
+}
+
+/// AC29: a `devops` project renders `integration` with the DevOps handler (and still no `qa`),
+/// and a `ci` project whose team has no `ci-gate` is refused when loaded.
+#[test]
+fn a_devops_project_renders_the_devops_gate() {
+    use fogon_core::factory::domain::{
+        AgentDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    };
+    let roles = [
+        "chief-of-staff",
+        "architect",
+        "developer",
+        "devops",
+        "ciso",
+        "qa",
+    ];
+    let agent = |name: &str| AgentDraft {
+        name: name.into(),
+        role: name.into(),
+        provider: "claude-code".into(),
+        runtime: "local".into(),
+        ..AgentDraft::default()
+    };
+    let draft = |gate: &str| FactoryDraft {
+        orchestrator: OrchestratorDraft {
+            kind: "multica".into(),
+            url: "https://multica.example.com".into(),
+            token: Some("${MULTICA_API_TOKEN}".into()),
+            workspace: "fogon-dev".into(),
+        },
+        providers: vec!["claude-code".into()],
+        runtimes: vec![RuntimeDraft {
+            name: "local".into(),
+            kind: None,
+            machine: Some("m1".into()),
+        }],
+        agents: roles.map(agent).to_vec(),
+        projects: vec![ProjectDraft {
+            name: "site".into(),
+            repos: vec![RepoDraft {
+                url: "https://github.com/fogondev/site".into(),
+                home: Some(true),
+            }],
+            team: roles.map(String::from).to_vec(),
+            integration_gate: Some(gate.into()),
+            base_branch: None,
+        }],
+        human: Some(HumanDraft {
+            language: Some("es".into()),
+        }),
+        ..FactoryDraft::default()
+    };
+    let factory = load_factory(&Source(draft("devops")), &Env).unwrap();
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    let workflow = desired_workflow(&template, &factory, &factory.projects()[0], "m").unwrap();
+    let integration: Vec<_> = workflow
+        .steps
+        .iter()
+        .filter(|s| s.status_key == "integration")
+        .collect();
+    assert_eq!(integration.len(), 1);
+    assert_eq!(
+        integration[0]
+            .handler
+            .as_ref()
+            .map(fogon_core::shared::domain::Name::as_str),
+        Some("devops")
+    );
+    assert!(
+        integration[0]
+            .instructions
+            .contains("criteria mapping check")
+    );
+    assert!(workflow.steps.iter().all(|s| s.status_key != "qa"));
+    // Without a ci-gate agent, the default gate is refused when the file is loaded.
+    let error = load_factory(&Source(draft("ci")), &Env)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("integration_gate ci needs an agent with role ci-gate"),
+        "{error}"
+    );
 }

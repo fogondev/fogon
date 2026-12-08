@@ -480,10 +480,13 @@ impl OrchestratorSync for MulticaOrchestrator {
         let agents = self.live_agents().await?;
         let workflows = self.live_workflows().await?;
         let projects = self.live_projects().await?;
+        let statuses: Vec<String> = statuses.statuses.into_iter().map(|s| s.key).collect();
+        let retired_status_issues = self.issues_in_retired(&statuses, &projects).await?;
 
         Ok(LiveWorkspace {
+            retired_status_issues,
             workspace_id,
-            statuses: statuses.statuses.into_iter().map(|s| s.key).collect(),
+            statuses,
             registry,
             runtimes,
             agents,

@@ -522,10 +522,11 @@ fn the_clone_hook_carries_the_home_repository_of_each_project() {
         "providers: [claude-code]\n",
         "runtimes:\n  - name: local\n    type: host\n    machine: m1\n",
         "agents:\n  - name: dev\n    role: developer\n    provider: claude-code\n    runtime: local\n",
-        "projects:\n  - name: kitchen\n    repos:\n",
+        "  - name: ops\n    role: devops\n    provider: claude-code\n    runtime: local\n",
+        "projects:\n  - name: kitchen\n    integration_gate: devops\n    repos:\n",
         "      - url: https://github.com/example/kitchen\n        home: true\n",
         "      - url: https://github.com/example/docs\n",
-        "    team:\n      - dev\n",
+        "    team:\n      - dev\n      - ops\n",
     );
     let Some(text) = settings_with_factory(extra) else {
         return;
@@ -617,4 +618,61 @@ fn an_invalid_stack_command_in_the_factory_writes_nothing() {
         assert!(!home.join(".fogon/permissions.json").exists());
         assert!(!home.join(".fogon/roles").exists());
     }
+}
+
+/// A factory file with a `ci` project (the default gate) and its agents.
+const CI_FACTORY: &str = concat!(
+    "providers: [claude-code]\n",
+    "runtimes:\n  - name: local\n    type: host\n    machine: m1\n",
+    "agents:\n",
+    "  - name: cos\n    role: chief-of-staff\n    provider: claude-code\n    runtime: local\n",
+    "  - name: gate\n    role: ci-gate\n    provider: claude-code\n    runtime: local\n",
+    "projects:\n  - name: kitchen\n    repos:\n",
+    "      - url: https://github.com/example/kitchen\n        home: true\n",
+    "    team:\n      - cos\n      - gate\n",
+);
+
+/// AC30: the install of the `ci-gate` role needs `gh` and the ids `fogon sync` recorded, and says
+/// what is missing; nothing is written.
+#[test]
+fn a_ci_project_needs_gh_and_a_synced_state_to_install() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let config = home.join("factory.yaml");
+    fs::write(
+        &config,
+        format!(
+            "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: ws\n{CI_FACTORY}"
+        ),
+    )
+    .unwrap();
+    let run = |path: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+            .args(["--config", config.to_str().unwrap()])
+            .args(["permissions", "install", "--guard", &guard])
+            .args(["--mcp-server", MCP_SERVER])
+            .env_remove("FOGON_MEMORY_PATH")
+            .env("HOME", &home)
+            .env("PATH", path)
+            .env("MULTICA_API_TOKEN", "t")
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = run(home.to_str().unwrap());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("gh was not found on PATH"), "{stderr}");
+
+    let (code, stderr) = run("/usr/bin:/bin");
+    if stderr.contains("gh was not found") {
+        println!("skipped: no gh on this machine's PATH");
+        return;
+    }
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("run fogon sync first"), "{stderr}");
+    assert!(!home.join(".fogon/roles/ci-gate").exists());
 }

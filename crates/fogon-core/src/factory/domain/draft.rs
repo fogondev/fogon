@@ -89,6 +89,10 @@ pub struct ProjectDraft {
     pub repos: Vec<RepoDraft>,
     /// Names of the agents on the team.
     pub team: Vec<String>,
+    /// `ci` or `devops`; `ci` when absent.
+    pub integration_gate: Option<String>,
+    /// The branch the CI gate pins; `develop` when absent.
+    pub base_branch: Option<String>,
 }
 
 /// One entry of a project's `repos`, unvalidated.

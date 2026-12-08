@@ -99,6 +99,8 @@ struct ProjectDto {
     repos: Vec<RepoDto>,
     #[serde(default)]
     team: Vec<String>,
+    integration_gate: Option<String>,
+    base_branch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +196,8 @@ impl FileDto {
                         })
                         .collect(),
                     team: project.team,
+                    integration_gate: project.integration_gate,
+                    base_branch: project.base_branch,
                 })
                 .collect(),
             human: self.human.map(|human| HumanDraft {

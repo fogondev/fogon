@@ -483,6 +483,14 @@ impl<'a> Planner<'a> {
         if self.ctx.factory.projects().is_empty() {
             return;
         }
+        // D77: the `qa` step is gone from the template, so an issue still in `qa` would be
+        // stranded. It finishes under the old flow first; nothing changes until then.
+        for (key, status) in self.live.retired_status_issues.clone() {
+            self.blocker(format!(
+                "issue {} is still in {status}: issues in {status} finish under the old flow first",
+                quote(&key)
+            ));
+        }
         for step in &self.template.steps {
             let exists = self.live.statuses.contains(&step.status_key);
             let planned = self

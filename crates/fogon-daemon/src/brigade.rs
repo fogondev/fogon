@@ -250,12 +250,17 @@ agents:
     provider: claude-code
     runtime: local
     personality: only for the agent
+  - name: ops
+    role: devops
+    provider: claude-code
+    runtime: local
 projects:
   - name: demo
+    integration_gate: devops
     repos:
       - url: https://github.com/example/demo
         home: true
-    team: [arch, dev]
+    team: [arch, dev, ops]
 ";
 
     fn brigade(factory: &str, memory: &Path, dir: &Path) -> Brigade {
@@ -406,7 +411,7 @@ projects:
                 "  - name: dev\n",
                 "  - name: dev2\n    role: developer\n    provider: claude-code\n    runtime: local\n  - name: dev\n",
             )
-            .replace("team: [arch, dev]", "team: [arch, dev, dev2]");
+            .replace("team: [arch, dev, ops]", "team: [arch, dev, ops, dev2]");
         let view = brigade(&shared, &tmp.path().join("m.db"), tmp.path());
         let refused = view.detail("dev").await;
         assert!(

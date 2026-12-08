@@ -31,6 +31,9 @@ const ROLES: [&str; 6] = [
     "qa",
 ];
 
+/// The mechanical gate (D76): its settings are not the other roles' (see `ci_gate_*` tests).
+const CI_GATE: &str = "ci-gate";
+
 struct Setup {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -65,6 +68,7 @@ impl Setup {
             mcp: None,
             orchestrator_host: None,
             repos: Vec::new(),
+            ci_gate: None,
         }
     }
 
@@ -130,7 +134,7 @@ fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
     files_under(&s.dir, &mut found, &s.dir);
     found.sort();
     let mut expected = vec!["permissions.json".to_owned()];
-    for role in ROLES {
+    for role in ROLES.into_iter().chain([CI_GATE]) {
         expected.push(format!("roles/{role}/claude/settings.json"));
         expected.push(format!("roles/{role}/policy.json"));
     }
@@ -466,7 +470,9 @@ fn check_reports_a_changed_role_list_and_an_unsafe_guard() {
     let problems = s.check();
     assert_eq!(problems.len(), 1);
     assert!(problems[0].starts_with("roles: installed "), "{problems:?}");
-    assert!(problems[0].ends_with("expected chief-of-staff,architect,developer,devops,ciso,qa"));
+    assert!(
+        problems[0].ends_with("expected chief-of-staff,architect,developer,devops,ciso,qa,ci-gate")
+    );
 
     // A recorded guard that the installing user owns is unsafe (the test binary itself).
     let own = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -989,11 +995,140 @@ fn render_returns_exactly_the_bytes_install_writes_for_every_role() {
     }
     // Every generated file but the manifest is rendered: policy and settings for each role,
     // and an mcp.json for the two roles with an agent.
-    assert_eq!(seen.len(), 6 * 2 + 2);
+    assert_eq!(seen.len(), 7 * 2 + 2);
     let mut written = Vec::new();
     files_under(&s.dir, &mut written, &s.dir);
     written.retain(|name| name != "permissions.json");
     seen.sort();
     written.sort();
     assert_eq!(seen, written);
+}
+
+fn gate_options(s: &Setup) -> InstallOptions {
+    use fogon_core::factory::application::{CiGateProject, CiGateSettings};
+    InstallOptions {
+        ci_gate: Some(CiGateSettings {
+            gh: s.guard.clone(),
+            chief_of_staff: "11111111-2222-3333-4444-555555555555".to_owned(),
+            projects: vec![
+                CiGateProject {
+                    id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned(),
+                    url: "https://github.com/fogondev/fogon".to_owned(),
+                    base: "develop".to_owned(),
+                },
+                CiGateProject {
+                    id: "99999999-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned(),
+                    url: "https://github.com/fogondev/other".to_owned(),
+                    base: "release/1.x".to_owned(),
+                },
+            ],
+        }),
+        ..s.with_mcp()
+    }
+}
+
+/// AC30: one `UserPromptSubmit` hook with the absolute `gh`, the Chief of Staff's id, one
+/// `--project` per `ci` project and timeout 2100; no other hook but the guard; every tool denied.
+#[test]
+fn ci_gate_settings_have_the_one_hook_and_deny_every_tool() {
+    let Some(s) = setup() else { return };
+    install(&gate_options(&s)).unwrap();
+    let settings = json(&s.file("roles/ci-gate/claude/settings.json"));
+    let hooks = &settings["hooks"];
+    let submit = hooks["UserPromptSubmit"].as_array().unwrap();
+    assert_eq!(submit.len(), 1);
+    assert_eq!(submit[0]["hooks"].as_array().unwrap().len(), 1);
+    assert_eq!(submit[0]["hooks"][0]["timeout"], 2100);
+    assert_eq!(
+        submit[0]["hooks"][0]["command"],
+        format!(
+            "{guard} gate integration --gh {guard} --chief-of-staff 11111111-2222-3333-4444-555555555555 \
+             --project aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee=https://github.com/fogondev/fogon@develop \
+             --project 99999999-bbbb-cccc-dddd-eeeeeeeeeeee=https://github.com/fogondev/other@release/1.x",
+            guard = s.guard.display()
+        )
+    );
+    assert!(hooks.get("Stop").is_none());
+    assert_eq!(hooks["PreToolUse"].as_array().unwrap().len(), 1);
+    let deny: Vec<&str> = settings["permissions"]["deny"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule.as_str().unwrap())
+        .collect();
+    for tool in [
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "WebSearch",
+        "Task",
+        "TodoWrite",
+        "Skill",
+        "Agent",
+        "mcp__*",
+    ] {
+        assert!(deny.contains(&tool), "{tool}");
+    }
+    assert!(settings.get("mcpServers").is_none());
+    // The other roles keep their own hooks: no gate hook leaks to them.
+    let developer = json(&s.file("roles/developer/claude/settings.json"));
+    let text = developer["hooks"].to_string();
+    assert!(!text.contains("gate integration"), "{text}");
+}
+
+/// N3: the role has no MCP server, even when the factory has an agent with its role.
+#[test]
+fn ci_gate_gets_no_mcp_json_and_no_memory_hooks() {
+    use fogon_core::factory::application::McpSettings;
+    let Some(s) = setup() else { return };
+    let mut options = gate_options(&s);
+    options.mcp = Some(McpSettings {
+        agents: BTreeMap::from([("ci-gate".to_owned(), "gate".to_owned())]),
+        ..options.mcp.unwrap()
+    });
+    install(&options).unwrap();
+    assert!(!s.file("roles/ci-gate/mcp.json").exists());
+    let settings = fs::read_to_string(s.file("roles/ci-gate/claude/settings.json")).unwrap();
+    assert!(!settings.contains("fogon-mcp") && !settings.contains(" pack "));
+    assert!(!settings.contains("prepare-run"));
+}
+
+/// Without the gate's inputs the role still has no tool and no hook that could run anything.
+#[test]
+fn ci_gate_without_inputs_has_no_user_prompt_hook() {
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let settings = json(&s.file("roles/ci-gate/claude/settings.json"));
+    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    assert!(settings["permissions"]["deny"].as_array().unwrap().len() >= 15);
+}
+
+#[test]
+fn ci_gate_inputs_are_recorded_for_check_and_refused_when_unsafe() {
+    let Some(s) = setup() else { return };
+    install(&gate_options(&s)).unwrap();
+    assert_eq!(s.check(), Vec::<String>::new());
+
+    for (what, bad) in [
+        ("base with a space", ("develop x", "https://github.com/a/b")),
+        (
+            "base starting with a dash",
+            ("-x", "https://github.com/a/b"),
+        ),
+        ("quote in the URL", ("develop", "https://github.com/a/b'x")),
+    ] {
+        let mut options = gate_options(&s);
+        options.ci_gate.as_mut().unwrap().projects[0].base = bad.0.to_owned();
+        options.ci_gate.as_mut().unwrap().projects[0].url = bad.1.to_owned();
+        assert!(install(&options).is_err(), "{what}");
+    }
+    let mut options = gate_options(&s);
+    options.ci_gate.as_mut().unwrap().gh = PathBuf::from("gh");
+    assert!(install(&options).unwrap_err().contains("absolute"));
 }
