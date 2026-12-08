@@ -1,4 +1,4 @@
-# FOGO-143: a deterministic CI gate at `integration`; DevOps becomes a specialist (D76)
+# FOGO-143: a deterministic CI gate at `integration`; DevOps and QA become specialists (D76, D77)
 
 Status: design. Issue: FOGO-143. ADR: `.fogon/adr/0017-deterministic-ci-gate-mechanism.md` (accepted).
 Contracts: `.fogon/contracts/multica.yaml` 1.5.0 (additive), `.fogon/contracts/github.yaml` 1.0.0 (new).
@@ -13,6 +13,16 @@ is an LLM reading `gh pr checks`. The check still matters, so QA and the CISO, t
 or conflicting code; the model does not. The human decided (D76): keep the check, drop the model, keep DevOps as a
 specialist, not a gate.
 
+QA as a gate gave 19 verdicts: 18 approved, 1 rejected (FOGO-65, a missing opt-in Docker test). Its reports hold 12
+`NOT RUN` and 8 `PASS (CI)` criteria. Fogón has no UI yet and QA's sandbox cannot listen on local ports (D74), so most
+of what it approved was proven by CI or by the human; making it work in the sandbox took PRs #97, #99, #100, #101,
+D74, D75 and FOGO-140. The human decided (D77, added to this issue on 2026-12-08 so the workflow migrates once): the
+`qa` gate leaves the workflow; its one valuable check (every acceptance criterion has a test that passed) moves into
+the CI gate, deterministically; QA becomes a specialist (QA automation) that writes the automated behavior and E2E
+tests CI runs.
+
+The flow after this issue: `in_dev -> integration (CI gate, D76) -> security_review (CISO) -> ready_for_human`.
+
 ## Scope
 
 - A deterministic CI gate for projects without services: no LLM, run by a hook outside the sandbox with the run's own
@@ -20,8 +30,10 @@ specialist, not a gate.
 - Per-project choice in `factory.yaml`: `integration_gate: ci` (default) or `devops` (the full DevOps gate, for
   projects with services, such as fogon.dev).
 - A new entry for infrastructure tasks that does not go through `integration`: the status `infra`, handled by DevOps.
-- Role and doc updates: Developer handoff, DevOps as specialist, QA, the CISO, The Pass, D76 in `docs/DESIGN.md`, D31
-  and the role tables adjusted, `docs/PROGRESS.md`.
+- D77: the `qa` step leaves the workflow (one migration with D76); the CI gate checks the Developer's
+  criterion-to-test mapping (part A3); QA becomes QA automation with its own entry, the status `test_suite` (part D).
+- Role and doc updates: Developer handoff, DevOps and QA as specialists, the CISO, The Pass, D76 and D77 in
+  `docs/DESIGN.md`, D31 and the role tables adjusted, `docs/PROGRESS.md`.
 
 ## Non-goals
 
@@ -32,11 +44,15 @@ specialist, not a gate.
 - Writing a report file to `.fogon/reviews/`: the gate has no git write. The verdict comment is the record.
 - Any change to the DevOps gate itself for `devops` projects, beyond removing its infrastructure branch.
 - Gating infrastructure pull requests with the CI gate: DevOps waits for CI before its handoff, as today.
+- Checking that the handoff lists *every* acceptance criterion of the spec: the gate checks the entries it is given;
+  completeness against the spec is the CISO's and The Pass's check (they cite the mapping).
+- Playwright or Tauri WebDriver suites: QA automation writes them when the desktop app exists, as test-suite tasks.
+- Removing `fogon qa run` or FOGO-140's sockets: they stay as QA automation's tools.
 
 ## Mechanism (ADR 0017)
 
-1. The project's workflow (rendered by `fogon sync`, D6) has `integration` with handler `ci-gate`, `next` `qa`, `back`
-   `in_dev`. When the Developer moves an issue to `integration`, Multica starts a run of the `ci-gate` agent.
+1. The project's workflow (rendered by `fogon sync`, D6) has `integration` with handler `ci-gate`, `next`
+   `security_review`, `back` `in_dev`. When the Developer moves an issue to `integration`, Multica starts a run of the `ci-gate` agent.
 2. The `ci-gate` role's `settings.json` (written by `fogon permissions install`) has exactly one `UserPromptSubmit`
    hook: `<fogon> gate integration --gh <absolute gh path> --chief-of-staff <agent id> --project <id>=<url>...`, timeout = bounded wait + 300 s
    (2100 s with the defaults). No clone hook (its manifest lists no repositories), no pack hook (no memory), no `Stop`
@@ -72,7 +88,8 @@ read operations of `github.yaml` 1.0.0, and FOGO-94/FOGO-101 extend them.
 The gate reads the issue's comments (`listIssueComments`) and takes the newest comment, by `created_at`, whose YAML
 header (D16; the first fenced `yaml` block at the start of the body, at most 64 lines) has:
 
-- `fogon: handoff`, `transition: in_dev -> integration`, `task:` equal to the issue key;
+- `fogon: handoff`, `transition: in_dev -> integration` (or `test_suite -> integration`, a QA automation task, part
+  D), `task:` equal to the issue key;
 - authored by an agent or a member (`author_type` `agent` or `member`; anything else is skipped);
 - `head:` a 40-character lowercase hex SHA, and `pr:` a positive integer (new fields, see "Data model").
 
@@ -81,6 +98,8 @@ to `integration` from The Pass (CI failed) without a new handoff: the same hando
 
 No such handoff, or one without a valid `head` or `pr`: rejected, finding `F1` "the handoff has no valid `head` and
 `pr`" (fix: "hand off again with `head:` the pushed commit and `pr:` the pull request number").
+
+The header may also carry `criteria:` (D77, part A3; see "Criteria mapping"). Until A3 lands the gate ignores it.
 
 ### Open infrastructure sub-issues
 
@@ -118,8 +137,8 @@ Decision, evaluated after each poll, in this order:
 - **Rejected now** when a fixed finding exists, or an open infrastructure sub-issue exists, or any required context
   is failing, or the pull request conflicts. The gate does not wait for the other checks to finish: the verdict lists
   the ones still pending by name.
-- **Approved** when every required context is passing, `mergeable` is true and not `dirty`, the head matches, and no
-  other finding exists.
+- **Approved** when every required context is passing, `mergeable` is true and not `dirty`, the head matches, the
+  criteria mapping holds (part A3), and no other finding exists.
 - **No CI run**: when every required context is still missing at `t0 + no_run` (10 min), rejected with finding "no CI
   run for <head> after 10 minutes" (fix: "push again to trigger CI; if it keeps happening, it is a GitHub Actions
   outage"). A missing run is never green.
@@ -135,9 +154,11 @@ The decision is a pure function of (handoff, pull request, rules, check runs, st
 Before any write, the gate re-reads the issue: if its status is no longer `integration`, it writes nothing (someone
 else moved it) and blocks with reason "issue moved during the evaluation".
 
-- **Approved**: post the verdict (`result: approved`, `to: [qa]`), then move the issue to `qa` (`updateIssue`).
+- **Approved**: post the verdict (`result: approved`, `to: [ciso]`), then move the issue to `security_review`
+  (`updateIssue`). The approve status is a constant of the gate (`security_review`, D77), not read from the workflow.
 - **Rejected**: read `fogon_rejects_integration` from the issue's metadata (missing or unreadable: 0), add one, save
-  it (`setIssueMetadata`). Below 3: post the verdict (`result: rejected`, `to: [developer]`), move to `in_dev`. At 3 or
+  it (`setIssueMetadata`). Below 3: post the verdict (`result: rejected`, `to: [developer]`), move to `in_dev`; when
+  the judged handoff came from `test_suite` (part D), `to: [qa]` and move to `test_suite` instead. At 3 or
   more (D19): post the verdict, save `fogon_resume_status` = `in_dev`, move to `blocked`, then assign to the Chief of
   Staff's agent (`--chief-of-staff` id), whose run then starts. The verdict's text says the limit was reached.
 - The limit is 3 (D19's default). Nothing else changes D19: the Chief of Staff's "Rejection limit" handling is the
@@ -178,6 +199,45 @@ For each failing check run (at most 5 per verdict, in name order):
 - Logs expired or unavailable (404): the finding says "logs not available" and keeps the check and run id.
 
 Part A1 names the failing check and its run id only; A2 adds the excerpt.
+
+### Criteria mapping (part A3, D77)
+
+The one check of the old QA gate that paid off, done deterministically: every acceptance criterion the handoff lists
+names the test that covers it, and that test passed on the handed-off head in a required check.
+
+- Handoff field `criteria:`, a list of 1 to 200 entries, each exactly one of:
+  - `{ac: AC<n>, test: "<binary id> <test name>"}`: the test as nextest prints it (`fogon-core
+    workflow::domain::ci_gate_tests::approves_when_all_green`). `ac` matches `^AC[0-9]{1,4}[a-z]?$`; the binary id
+    `^[A-Za-z0-9_-]{1,100}(::[A-Za-z0-9_-]{1,100})?$` (nextest's `crate` or `crate::bin`); the test name
+    `^[A-Za-z0-9_:]{1,300}$`. Several entries may share an `ac` (all must pass).
+  - `{ac: AC<n>, not_run: "<reason, at most 200 characters>"}`: a criterion no automated test can cover (a live
+    check on the real Multica, the human's confirmation, E10). Listed in the verdict for the CISO and The Pass.
+- Evidence: the logs of the head's required check runs whose `app.slug` is `github-actions` (`getJobLogs`, the read
+  A2 adds; A3 depends on A2). After stripping the timestamp prefix and ANSI escapes, a line
+  `^\s*PASS \[\s*[0-9.]+s\]\s+(\S+)\s+(\S+)\s*$` is a pass of (binary id, test name); `FAIL`, `SIGSEGV`,
+  `TIMEOUT`, `ABORT` and `LEAK-FAIL` lines with the same shape are failures. `make test` and `make coverage` run
+  nextest at its default status level, which prints a `PASS` line per test; that is already the case in
+  fogondev/fogon's CI (`Makefile`), so no CI change is needed. A required check that is not GitHub Actions gives no
+  evidence.
+- Rule, evaluated only once every required context is passing (a red check is already a rejection):
+  - no `criteria` field, or an invalid one (shape, size, regexes): finding "the handoff has no valid criteria
+    mapping" (fix: "hand off again with `criteria:` listing each acceptance criterion and its test, or `not_run`
+    with a reason");
+  - a `test` with no `PASS` line in any required log: finding "AC<n>: test <id> did not run in the required checks"
+    (renamed, missing, `#[ignore]`d, or behind a feature CI does not enable);
+  - a `test` with a failure line anywhere: finding "AC<n>: test <id> failed" (a flaky retry that later passes still
+    counts as a failure, as before);
+  - a log that could not be read (404, expired, cut at 4 MiB before the end): the entries it could have proven are
+    "could not be verified": a finding, never a pass.
+- The verdict's free text has a table: criterion, test or `NOT RUN` with its reason, result. The YAML header carries
+  only the counts (`criteria: {passed: N, not_run: M}`).
+- Applies the same way to a `test_suite -> integration` handoff (QA automation lists the scenarios or tests it added).
+- A `devops` project's DevOps gate checks the same mapping by hand, with the same rule (its role text, part B).
+
+Evidence trust: the logs are output of the pull request's code. nextest captures each test's stdout and stderr and
+prints them only for failures, so a passing test cannot print a fake `PASS` line; a build script's output is
+captured by cargo. The residual risk (a PR that changes the CI workflow or the `Makefile` to print fake lines) is a
+change to DevOps-owned files, which the guard blocks for the Developer and the CISO reviews.
 
 ### The hook entry (`fogon gate integration`)
 
@@ -222,18 +282,22 @@ otherwise (today's rule).
 
 ```json
 {"status_key": "integration", "when": {"integration_gate": "ci"}, "handler": "ci-gate",
- "next_status_key": "qa", "back_status_key": "in_dev",
+ "next_status_key": "security_review", "back_status_key": "in_dev",
  "instructions": "Mechanical gate (D76): a hook decides before any model runs. If you see this, reply only `ci-gate hook missing` and use no tool."},
 {"status_key": "integration", "when": {"integration_gate": "devops"}, "handler": "devops",
- "next_status_key": "qa", "back_status_key": "in_dev",
- "instructions": "Run your integration gate on the branch fogon/<issue-key>. If the project lacks CI for lint, tests or E2E for its stack, add it first on the same branch. Approved: post the verdict and move the issue to qa. Rejected: apply the rejection limit; below it, post the verdict and move the issue back to in_dev."},
+ "next_status_key": "security_review", "back_status_key": "in_dev",
+ "instructions": "Run your integration gate on the branch fogon/<issue-key>, including the criteria mapping check of your instructions. If the project lacks CI for lint, tests or E2E for its stack, add it first on the same branch. Approved: post the verdict and move the issue to security_review. Rejected: apply the rejection limit; below it, post the verdict and move the issue back to in_dev."},
 {"status_key": "infra", "status_name": "Infrastructure", "handler": "devops", "next_status_key": "security_review",
- "instructions": "Follow 'Infrastructure tasks' of your instructions: build the change on the branch fogon/<issue-key>, wait for every required check to be green on the pull request, hand off to the CISO and move the issue to security_review."}
+ "instructions": "Follow 'Infrastructure tasks' of your instructions: build the change on the branch fogon/<issue-key>, wait for every required check to be green on the pull request, hand off to the CISO and move the issue to security_review."},
+{"status_key": "test_suite", "status_name": "Test suite", "handler": "qa", "next_status_key": "integration",
+ "instructions": "Follow 'Test-suite tasks' of your instructions: write the automated tests on the branch fogon/<issue-key>, run them locally, open or update the draft pull request, post the handoff with head, pr and criteria, and move the issue to integration."}
 ```
 
-`infra` sits after `in_dev` in the step order; the `in_dev` step's instructions say "post the handoff (with `head` and
-`pr`) and move the issue to integration". `security_review`'s rejection instruction says "or to infra when its
-metadata `fogon_kind` is `infrastructure`".
+`infra` and `test_suite` sit after `in_dev` in the step order; the `qa` step is gone (D77). The `in_dev` step's
+instructions say "post the handoff (with `head`, `pr` and `criteria`) and move the issue to integration".
+`security_review`'s instructions no longer mention a QA report: "Read the integration verdict and its criteria
+mapping first"; its rejection instruction says "or to infra when its metadata `fogon_kind` is `infrastructure`, or to
+test_suite when it is `test_suite`".
 
 ## Infrastructure entry (part C)
 
@@ -249,37 +313,71 @@ metadata `fogon_kind` is `infrastructure`".
   `integration` with `fogon_kind: infrastructure` when C is synced finish the old way (the `devops` handler is still
   there until B switches the project).
 
+## QA automation (part D, D77)
+
+- QA is no longer triggered by a gate. It writes and keeps automated behavior and E2E tests that CI runs: `fogon qa
+  run` scenarios today; Playwright or Tauri WebDriver suites for the desktop app later.
+- New status `test_suite` ("Test suite", handler `qa`, next `integration`; template above). The Chief of Staff creates a
+  test-suite sub-issue like an infrastructure one: backlog, QA's agent as assignee, metadata `fogon_kind: test_suite`,
+  then moves it to `test_suite`. Typical triggers: a spec's E2E section, a gap the CISO or the human names, a new UI.
+- QA, at `test_suite`: works on `fogon/<KEY>` from `develop`, writes only test code and scenarios (its write
+  permissions: tests, `qa/` scenarios, `.fogon/reviews/**`, `.fogon/tmp/**`; never production code or DevOps-owned
+  files), runs them locally with `fogon qa run` or the suite's runner, opens or updates the draft pull request, and
+  hands off to the CI gate with `transition: test_suite -> integration`, `head`, `pr` and `criteria` (each criterion
+  of its task with the test that covers it). Then the normal path: CI gate, CISO, The Pass.
+- A test the suite needs CI to run (a new job, a new runner) is an infrastructure sub-issue for DevOps, asked through
+  the Chief of Staff, as for any role.
+- `roles/qa/ROLE.md` is rewritten for this: description "QA automation: writes and keeps the automated behavior and
+  E2E tests CI runs; a specialist invoked by test-suite tasks", `receives: [test_suite]`, transition
+  `test_suite -> integration`, no gate procedure, no verdicts, no `fogon_rejects_qa`. Its runner section stays.
+- Part D only adds the entry and the role text; removing the `qa` step is part B, so the migration happens once.
+
 ## Role and doc updates
 
 - `roles/developer/ROLE.md`: the handoff goes `to: [ci-gate]` (or `[devops]` in `devops` projects; the step
-  instructions say which) and carries `head: <the pushed commit, full SHA>` and `pr: <number>`; "push before you
-  hand off; the gate rejects a head that is not the pull request's". "When a gate sends it back" names the CI gate.
+  instructions say which) and carries `head: <the pushed commit, full SHA>`, `pr: <number>` and `criteria:` (every
+  acceptance criterion of the issue with the nextest id of the test that covers it, or `not_run` with a reason);
+  "push before you hand off; the gate rejects a head that is not the pull request's, and a listed test that did not
+  pass in CI". "When a gate sends it back" names the CI gate and the CISO; QA no longer sends work back.
+- `roles/architect/ROLE.md` and the spec template (`templates/project/.fogon/`): acceptance criteria are numbered
+  `AC<n>` and each says how it is tested (automated test, or a manual check for the human); the README's `reviews/`
+  row drops "integration" for `ci` projects.
 - `roles/devops/ROLE.md`: description "Owns CI, Docker, compose, the quality gate configuration and the integration
   environment; a specialist for infrastructure tasks, and the integration gate only in projects that choose it";
   `receives: [infra, integration]`; transitions `infra -> security_review`, and the gate's only for `devops` projects.
   Keeps sole ownership of the quality gate configuration and "never loosen a gate without the human". The
   `fogon_kind` branch at `integration` goes away.
-- `roles/qa/ROLE.md`: reads "the approved integration verdict (by the `ci-gate` agent in `ci` projects, DevOps's report
-  in `devops` projects)" and refuses to start without one for the pull request's current head (rejects with a finding
-  that names the missing verdict).
+- `roles/qa/ROLE.md`: rewritten as QA automation (part D).
 - `roles/chief-of-staff/ROLE.md`: The Pass requires the approved `integration` verdict authored by the `ci-gate`
-  agent (in `ci` projects) whose `head` equals the pull request's head at The Pass; a verdict with `gate: integration`
-  from any other author does not count. A failing check moves the issue to `integration` (features) or `infra`
-  (infrastructure); in `ci` projects the `note` goes to the Developer instead of DevOps. Infrastructure sub-issues go
-  to `infra`.
-- `roles/ciso/ROLE.md`: the infrastructure rejection route is `infra`.
-- `docs/DESIGN.md` (Spanish): append D76 (text below); adjust D31's row (the `integration` gate of `ci` projects is
-  a hook, the counter still in metadata), the roles table (DevOps: especialista de infraestructura; compuerta
-  `integration` solo en proyectos con servicios), the gates table (`integration`: CI gate o DevOps según el proyecto),
-  and lines 16 and 538 ("el CISO y el DevOps" → "el CISO y la compuerta de integración").
-- `docs/PROGRESS.md`: a Phase 2 line for D76 with its parts.
+  agent (in `ci` projects; DevOps's in `devops` projects) whose `head` equals the pull request's head at The Pass, and
+  the CISO's `design_review` and `security_review`; no QA verdict. A verdict with `gate: integration` from any other
+  author does not count. The Pass cites the verdict's criteria table: every acceptance criterion of the spec appears,
+  and each `NOT RUN` one is put to the human for confirmation (E10). A failing check moves the issue to `integration`
+  (features), `infra` (infrastructure) or `test_suite` (test suites); in `ci` projects the `note` goes to the Developer
+  instead of DevOps. Infrastructure sub-issues go to `infra`; test-suite sub-issues (QA's tasks) to `test_suite`. The
+  D19 paragraph drops `fogon_rejects_qa`.
+- `roles/ciso/ROLE.md`: `security_review` reads the integration verdict and its criteria table instead of the QA
+  report (`.fogon/reviews/<KEY>-qa.md` is no longer produced), and checks that every acceptance criterion of the spec
+  is in the table; a missing one is a finding. The infrastructure rejection route is `infra`; a test suite's is
+  `test_suite`.
+- `roles/devops/ROLE.md` (gate of `devops` projects): approved goes to `security_review`, and the gate checks the
+  criteria mapping by hand with A3's rule.
+- `docs/DESIGN.md` (Spanish): append D76 and D77 (texts below); adjust D31's row (the `integration` gate of `ci`
+  projects is a hook, the counter still in metadata; there is no `qa` gate), D53's QA description (now QA
+  automation, by D77), the roles table (DevOps: especialista de infraestructura, compuerta `integration` solo en
+  proyectos con servicios; QA: QA automation, sin compuerta), the gates table (`integration`: CI gate o DevOps según
+  el proyecto; no `qa` row), and lines 16 and 538 ("el CISO y el DevOps" → "el CISO y la compuerta de integración").
+- `docs/PROGRESS.md`: a Phase 2 line for D76 and D77 with their parts; the QA role line notes D77.
+- Every other doc or role text that says QA approves or names the `qa` status (a pack test greps the role texts and
+  the workflow template for `qa` as a status and for "QA approves"; the only allowed mentions are the QA automation
+  role itself and `fogon qa run`).
 
 D76 row (part B appends it; Spanish like the others):
 
 > | D76 | La compuerta `integration` deja de ser un rol con LLM en los proyectos sin servicios: un agente mecánico
 > `ci-gate` cuyo hook `UserPromptSubmit` (fuera del sandbox, con el token de la corrida) espera con un tope los checks
 > requeridos del head del PR, verifica que no haya conflicto con la base y que el head sea el que entregó el
-> Developer, y mueve el issue a `qa` o lo devuelve a `in_dev` con un veredicto estructurado (D19 sigue igual); el
+> Developer, y mueve el issue a `security_review` (D77) o lo devuelve a `in_dev` con un veredicto estructurado (D19 sigue igual); el
 > modelo nunca corre. DevOps queda como especialista: tareas de infraestructura por el estado nuevo `infra`, dueño de
 > la configuración de los gates, y compuerta `integration` completa solo en proyectos con servicios
 > (`integration_gate: devops` en `factory.yaml`, por ejemplo fogon.dev). ADR 0017 | Decidido por Andrew el
@@ -288,11 +386,26 @@ D76 row (part B appends it; Spanish like the others):
 > 13 fueron un check requerido en rojo, 3 conflictos con `develop`, 1 un handoff con un commit sin pushear y 1
 > vulnerabilidades de imagen en fogon.dev; en Fogón el gate era un LLM leyendo `gh pr checks` |
 
+D77 row (part B appends it):
+
+> | D77 | QA deja de ser compuerta: el workflow pasa a `in_dev -> integration (CI gate, D76) -> security_review ->
+> ready_for_human`, migrado una sola vez junto con D76. Su único chequeo valioso queda determinístico: el handoff del
+> Developer lista cada criterio de aceptación con el test que lo cubre (o `not_run` con el motivo, para que el humano
+> lo confirme, E10), y la compuerta de CI rechaza si un test listado no corrió o no pasó en los checks requeridos; el
+> CISO y The Pass citan ese mapeo en vez de un reporte de QA. QA pasa a ser especialista (QA automation), como
+> DevOps: escribe y mantiene tests automatizados de comportamiento y E2E que corre el CI (escenarios de `fogon qa run`
+> hoy; Playwright o Tauri WebDriver para la app de escritorio), y se lo invoca con tareas (estado `test_suite`). El
+> runner `fogon qa run` y los sockets de FOGO-140 quedan como sus herramientas | Decidido por Andrew el 2026-12-08
+> ("dale, sumalo a FOGO-143 como D77"): como compuerta QA dio 19 veredictos, 18 aprobados y 1 rechazado (FOGO-65, un
+> test opt-in de Docker que faltaba); sus reportes tienen 12 criterios `NOT RUN` y 8 `PASS (CI)`. Fogón todavía no
+> tiene UI y el sandbox de QA no puede escuchar en puertos locales (D74), así que casi todo lo que aprobaba lo probaba
+> el CI o el humano; hacerlo andar en el sandbox costó los PRs #97, #99, #100, #101, D74, D75 y FOGO-140 |
+
 ## Data model
 
 - `factory.yaml`: `projects[].integration_gate` (`ci` | `devops`, default `ci`). Agents may have `role: ci-gate`.
-- Issue metadata (unchanged keys): `fogon_rejects_integration` (decimal string, written by the gate),
-  `fogon_resume_status`, `fogon_kind`.
+- Issue metadata: `fogon_rejects_integration` (decimal string, written by the gate), `fogon_resume_status`,
+  `fogon_kind` (`infrastructure`, and new `test_suite`). `fogon_rejects_qa` is no longer written.
 - Developer handoff header, two new fields:
 
   ```yaml
@@ -303,6 +416,11 @@ D76 row (part B appends it; Spanish like the others):
   transition: in_dev -> integration
   head: 0123456789abcdef0123456789abcdef01234567
   pr: 123
+  criteria:
+    - ac: AC1
+      test: "fogon-core workflow::domain::ci_gate_tests::approves_when_all_green"
+    - ac: AC33
+      not_run: "live check on the real Multica; the human confirms it"
   artifacts: [https://github.com/<owner>/<repo>/pull/123]
   summary: <one line>
   ```
@@ -312,11 +430,12 @@ D76 row (part B appends it; Spanish like the others):
   ```yaml
   fogon: verdict
   from: CI gate (ci-gate)
-  to: [developer]            # [qa] when approved
+  to: [developer]            # [ciso] when approved; [qa] for a rejected test suite
   task: FOGO-N
   gate: integration
   result: rejected           # approved | rejected
-  transition: integration -> in_dev   # approved: integration -> qa; at the limit: integration -> blocked
+  transition: integration -> in_dev   # approved: integration -> security_review; test suite: -> test_suite; limit: -> blocked
+  criteria: {passed: 21, not_run: 1}  # A3; absent before A3 and when the mapping was invalid
   head: 0123456789abcdef0123456789abcdef01234567
   pr: 123
   handoff: 2026-12-08T04:03:33Z      # created_at of the handoff judged
@@ -355,9 +474,12 @@ Trust boundaries:
 - The `ci-gate` agent's model never runs. If it ever does (hook missing), it has no tool (all denied in settings, guard
   refuses everything) and its instructions only produce a fixed sentence: the issue stays in `integration`, visible.
 - Authorship: only the `ci-gate` agent's runs can post as it, and its model never runs, so a `gate: integration`
-  verdict authored by it was written by the hook. The Pass and QA require that author (part B).
-- A Developer can still move an issue to `qa` by hand (as today with DevOps). QA and The Pass refuse it without the
-  `ci-gate` verdict for the current head.
+  verdict authored by it was written by the hook. The CISO and The Pass require that author (part B).
+- A Developer can still move an issue to `security_review` by hand (as today with any status). The CISO and The Pass
+  refuse it without the `ci-gate` verdict for the current head.
+- The criteria mapping (A3) reads pass evidence from CI logs, which the pull request's code produces: see "Evidence
+  trust" in "Criteria mapping". The `criteria` entries are validated by regex and never reach the YAML header; in the
+  free-text table they are quoted inside code spans with backticks removed.
 
 Secrets:
 
@@ -388,7 +510,8 @@ Part A1 (the gate decides on checks, mergeability and head):
 - AC9. Domain: no required checks configured → every check on the head is required, and zero checks is "no CI run".
 - AC10. Domain: a closed or merged pull request, a head ref other than `fogon/<KEY>`, or a fork gives its finding.
 - AC11. Domain: an open infrastructure child gives a finding naming its key; `done` and `cancelled` children do not.
-- AC12. Application (fakes): approved → verdict posted, then status `qa`, in that order; no counter write.
+- AC12. Application (fakes): approved → verdict posted (`to: [ciso]`), then status `security_review`, in that order;
+  no counter write. A rejected handoff from `test_suite` goes back to `test_suite`.
 - AC13. Application: rejected with counter 0 or 1 → counter saved +1, verdict, status `in_dev`.
 - AC14. Application: rejected with counter 2 → counter 3, verdict with the limit sentence, `fogon_resume_status`
   `in_dev`, status `blocked`, then assignment to the Chief of Staff's id. An unreadable counter is 0.
@@ -419,6 +542,28 @@ Part A2 (failure details):
 - AC25. Expired logs (404) give "logs not available" and keep the check name and run id; the comment stays under
   64 KiB with 5 failing checks of 4 MiB logs each.
 
+Part A3 (criteria mapping, D77):
+
+- AC34. Domain: with every required context passing, a mapping whose every `test` has a `PASS` line in a required
+  log (and no failure line) approves; the verdict's table lists each criterion and the header has the counts.
+- AC35. Domain: no `criteria`, an empty list, more than 200 entries, an entry with both or neither of `test` and
+  `not_run`, or a value outside its regex gives "no valid criteria mapping".
+- AC36. Domain: a listed test with no `PASS` line gives "did not run"; one with a `FAIL` (or `SIGSEGV`, `TIMEOUT`,
+  `ABORT`, `LEAK-FAIL`) line gives "failed", even if a `PASS` line for it also exists; a `PASS` line inside a log
+  that was cut, or a log that returned 404, gives "could not be verified".
+- AC37. Domain: `not_run` entries never fail the gate and appear in the table with their reason; a mapping of only
+  `not_run` entries approves (the CISO and The Pass judge it).
+- AC38. Against a fixture of real `make test` output from fogondev/fogon's CI (timestamps and ANSI included), the
+  `PASS` lines parse to the right (binary id, test name) pairs.
+
+Part D (QA automation, D77):
+
+- AC39. The template has `test_suite` (handler `qa`, next `integration`); `fogon sync` against the emulator creates the
+  status and the step for every project.
+- AC40. `roles/qa/ROLE.md` has `receives: [test_suite]`, no gate procedure and no verdict example; its permissions
+  do not allow writing production code (a pack test checks the write globs); the Chief of Staff's role creates
+  test-suite sub-issues with `fogon_kind: test_suite` and moves them to `test_suite`.
+
 Part C (infrastructure entry):
 
 - AC26. The template has `infra` (handler `devops`, next `security_review`); `fogon sync` against the emulator
@@ -438,8 +583,13 @@ Part B (Fogón projects run the CI gate):
   Chief of Staff's id, one `--project` per `ci` project and timeout 2100, no other hook, and a deny entry for every tool; the guard refuses any command
   for the role; install fails with a clear message without `gh` or without the Chief of Staff's agent row.
 - AC31. The roles' `ROLE.md` say what "Role and doc updates" says (pack tests assert: the Developer's handoff example
-  has `head` and `pr`; The Pass names the `ci-gate` author; QA names the `ci-gate` verdict).
-- AC32. `docs/DESIGN.md` has D76, D31 and the tables adjusted; `docs/PROGRESS.md` lists D76 (docs check green).
+  has `head`, `pr` and `criteria`; The Pass names the `ci-gate` author and the criteria table; the CISO's
+  `security_review` names the criteria table and no QA report; no role text or template step names `qa` as a status).
+- AC32. `docs/DESIGN.md` has D76, D77, D31, D53 and the tables adjusted; `docs/PROGRESS.md` lists D76 and D77 (docs
+  check green).
+- AC41. The template has no `qa` step and both `integration` variants have `next_status_key: security_review`;
+  `fogon sync` against the emulator renders that flow. With an issue still in `qa`, `fogon sync --apply` stops with a
+  blocker naming the issue and the status ("issues in qa finish under the old flow first"), and changes nothing.
 - AC33. Live verification (manual, recorded in the pull request): the three facts of "The `ci-gate` role and agent",
   or the fallback applied and recorded in ADR 0017.
 
@@ -471,16 +621,22 @@ Production code only (tests, emulators, docs and lockfiles do not count). No rev
 | A1 | The CI gate decides an issue in `integration` (checks, no run, mergeability, head, infra children, D19, gate errors) and the hook entry | 1 | about 760: domain decision 260, use case and ports 170, `fogon-github` `gh` backend 170, `fogon-multica` writes 90, `fogon gate integration` 70 |
 | C | DevOps's infrastructure entry `infra` | 1 | about 60 (template, pack), plus role docs |
 | A2 | Failure details in the verdict | 2 | about 200: extraction and sanitizing 130, annotations and job logs reads 70 |
-| B | Fogón projects run the CI gate (role, `factory.yaml`, sync, install, roles and docs, D76, live check) | 3 | about 380: role and pack `when` 90, factory key and validation 80, sync rendering and agent 90, install settings 120 |
+| D | QA automation's entry `test_suite` and the QA role rewrite (D77) | 2 | about 40 (template, pack, the gate's `test_suite` handoff and return), plus role docs |
+| A3 | The CI gate checks the criteria-to-test mapping (D77) | 3 | about 170: mapping parsing and validation 60, nextest line parsing 40, rule and verdict table 70 |
+| B | The one workflow migration: Fogón projects run the CI gate, the `qa` step leaves (role, `factory.yaml`, sync, install, roles and docs, D76 and D77, live check) | 4 | about 440: role and pack `when` 90, factory key and validation 80, sync rendering and agent 90, `qa` removal and the sync blocker 60, install settings 120 |
 
-Sub-issues: A1 is FOGO-144, C is FOGO-145, A2 is FOGO-146, B is FOGO-147. A1 and C can run in parallel. B depends on A1 and C (switching on the gate before `infra` exists would send
-infrastructure tasks to the `ci-gate`). A2 can land before or after B. The switch for the fogon project happens when B
-is synced and installed (rollout below), after FOGO-90 and FOGO-140 are done.
+Sub-issues: A1 is FOGO-144, C is FOGO-145, A2 is FOGO-146, B is FOGO-147; D and A3 were added for D77 (keys in the
+issue's children). A1 and C can run in parallel; A2 and D after A1; A3 after A2 (it reads the job logs A2 adds).
+B goes last: it depends on A1, A3, C and D, because switching the workflow before `infra` and `test_suite` exist
+would strand infrastructure and test-suite tasks, and removing `qa` before A3 would drop QA's one check without its
+replacement. The migration (D76 and D77 at once) happens when B is synced and installed (rollout below), after
+FOGO-90 and FOGO-140 are done and no issue is in `qa`.
 
 ## Rollout (after B merges; Andrew)
 
 1. `scripts/host/rollout.sh` (build and install `fogon`, refresh the roles).
 2. Add a `ci-gate` agent to `factory.yaml` (role `ci-gate`, provider `claude-code`, the same runtime) and to the
    `fogon` project's team; set `integration_gate: devops` on `fogon.dev`.
-3. `fogon sync --apply`, then `fogon permissions install`.
-4. AC33's live check on a scratch issue, then the first real issue through `integration`.
+3. Wait until no issue is in `qa` (they finish under the old flow; sync refuses otherwise, AC41).
+4. `fogon sync --apply`, then `fogon permissions install` (QA's new permissions included).
+5. AC33's live check on a scratch issue, then the first real issue through `integration`.
