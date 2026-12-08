@@ -16,3 +16,8 @@
 ## Pass 3 (head 17ad18d)
 - The human's note named the cause of the earlier failures: `emulator.rs:187` counted 12 statuses and the seed now has 13. The Developer fixed it in 17ad18d.
 - No CI run was reported for 17ad18d after one wait. This report is pushed to trigger CI, then I wait once more.
+
+## Pass 4 (head 8276b8b, develop merged in): APPROVED
+- `gh pr checks 119`: coverage, test, lint, deny, architecture, gitleaks, semgrep and trivy all pass (run 48114713432 and 48114713357).
+- The earlier failure (`emulator.rs:187` counting 12 statuses, the seed has 13) is fixed.
+- There is no compose environment in this repository, so there was nothing to start or tear down.
