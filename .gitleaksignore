@@ -1,0 +1,5 @@
+# Findings that are known test fixtures, not secrets. gitleaks scans every pushed branch
+# (security.yml checks out with fetch-depth 0), so a fixture on one branch fails every PR.
+# Format: <commit>:<file>:<rule>:<line>.
+# Fake PEM block in the scrub tests of FOGO-96 (fogon/FOGO-96 @ c65a9f1).
+c65a9f18fa77db5dd4819a901d41d68649e6ed33:crates/fogon-core/src/shared/domain/untrusted.rs:private-key:164

@@ -1020,6 +1020,24 @@ fn board_home(emulator: &Emulator) -> Home {
     home
 }
 
+/// `value` without the fields that follow the clock (`collected_at`, `on_burner_seconds`,
+/// `waiting_seconds`), at any depth.
+fn without_clock(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| {
+                    !["collected_at", "on_burner_seconds", "waiting_seconds"]
+                        .contains(&key.as_str())
+                })
+                .map(|(key, value)| (key.clone(), without_clock(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_clock).collect()),
+        other => other.clone(),
+    }
+}
+
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     // Generous: CI runs these tests in parallel and under coverage instrumentation.
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -1085,7 +1103,11 @@ fn ac16_ac20_the_service_board_matches_the_seeded_timeline() {
     );
 
     // A project filter, an unknown project, and a request without the token.
-    assert_eq!(daemon.get("/v1/service?project=demo", &[]).json(), board);
+    // The two reads can straddle a second or a collection: only the clock-derived fields may differ.
+    assert_eq!(
+        without_clock(&daemon.get("/v1/service?project=demo", &[]).json()),
+        without_clock(&board)
+    );
     let unknown = daemon.get("/v1/service?project=nope", &[]);
     assert_eq!(
         (unknown.status, unknown.code().as_str()),
@@ -1632,7 +1654,9 @@ fn ac25b_sigterm_ends_open_streams_and_the_daemon_exits_in_time() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(started.elapsed() < Duration::from_secs(5), "setup={setup}");
         assert!(!home.connection_file().exists());
-        assert!(sse.next(Duration::from_secs(3)).is_none());
+        // Blocks written before the signal may still be in the socket; what matters is that the
+        // stream then ends.
+        sse.settle(Duration::from_secs(3));
         assert!(sse.eof, "the stream ended (setup={setup})");
     }
 }

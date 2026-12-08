@@ -16,6 +16,15 @@ use crate::sync::Setup;
 use crate::{config, say};
 
 /// Runs the command with the given streams; returns the exit code.
+/// What the evidence shows when requests go through `FOGON_MULTICA_SOCKET`, nothing otherwise.
+fn transport_note(orchestrator: &fogon_multica::MulticaOrchestrator) -> &'static str {
+    if orchestrator.over_unix_socket() {
+        " (via unix socket)"
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -73,8 +82,9 @@ pub(crate) fn run(
     say(
         out,
         &format!(
-            "orchestrator: {} (from {})",
+            "orchestrator: {}{} (from {})",
             orchestrator.destination(),
+            transport_note(&orchestrator),
             path.display()
         ),
     );
