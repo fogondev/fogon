@@ -9,7 +9,7 @@ Issue: FOGO-143 (spec: `.fogon/specs/FOGO-143.md`)
 
 D76 (the human, 2026-12-08) replaces the DevOps LLM run at the `integration` gate with a deterministic check for
 projects without services: every required check green on the pull request's head, no conflict with the base, and the
-pull request's head equal to the commit the Developer handed off. Green moves the issue to `qa`; anything else moves
+pull request's head equal to the commit the Developer handed off. Green moves the issue to `security_review` (D77 removed the `qa` gate in the same issue); anything else moves
 it back to `in_dev` with a structured verdict, under the D19 limit. The issue sets the constraints:
 
 - Outside the agents' sandbox, with the run's own Multica token, after the host-hook pattern (D70 clone, D71
@@ -53,7 +53,7 @@ Every tool is denied in that agent's settings and its instructions say to do not
 act.
 
 - Pros: no LLM in the path. The verdict has its own author, which only the hook can write as (the model never runs),
-  so The Pass and QA can check the author. A run that dies is retried the Multica way (re-entering `integration`, or
+  so The Pass and the CISO can check the author. A run that dies is retried the Multica way (re-entering `integration`, or
   a manual re-run), and the gate is idempotent: it acts only while the issue is in `integration`. The step model of
   D31 is unchanged: `integration` keeps a handler, `next` and `back` statuses. It uses only the patterns D70 and D71
   already proved (hook outside the sandbox, run token, fail without stopping).
@@ -95,7 +95,7 @@ timeout of the bounded wait plus 5 minutes. The project chooses its gate in `fac
 
 - A seventh agent, `ci-gate`, in every factory with a `ci` project. It is a role in the pack (`roles/ci-gate/ROLE.md`)
   with no commands, no writes and no Multica commands; the guard refuses everything for it.
-- The verdict at `integration` in `ci` projects is authored by the `ci-gate` agent. The Pass and QA require that
+- The verdict at `integration` in `ci` projects is authored by the `ci-gate` agent. The Pass and the CISO require that
   author; a `verdict` with `gate: integration` from any other author is ignored.
 - The Developer's handoff carries the commit it hands off (`head`) and the pull request (`pr`).
 - GitHub is read through `gh` with the agents' OS user's session, as the roles already do; Fogón never reads that
