@@ -1,8 +1,11 @@
 # FOGO-140 integration report
 
-Result: rejected (1st rejection).
+Result: rejected (2nd rejection).
 
-- PR #106 (draft) is `CONFLICTING` with `develop` (7568d24, PR #105).
-- `git merge origin/develop` into `fogon/FOGO-140` conflicts in `crates/fogon-claude-code/src/install/render.rs` and `docs/DESIGN.md`.
-- No CI checks have run on the branch (`gh pr checks`: none reported; `statusCheckRollup` empty), so there is no green required check to rely on.
-- The project has no docker compose environment; the integration gate is `make check` plus CI. Not run on the stale branch, since the conflicts must be resolved first and the result would not represent what merges.
+- Branch now contains develop (merge ok), PR #106 is MERGEABLE.
+- CI run 47978707521 (ci) and 47978707426 (security) on PR #106:
+  - pass: lint, architecture, deny, gitleaks, semgrep, trivy
+  - FAIL: test (1m40s), coverage (2m46s) - required checks
+- DevOps could not read the CI logs: the sandbox blocks `gh` log download (cache dir not writable) and the guard blocks the raw API.
+- Local `make check` in the DevOps sandbox stopped at nextest: `fogon-cli::doctor` tests panic on `bind: Operation not permitted` (fogon-multica/tests/support/mod.rs:84), because this sandbox cannot bind TCP. That is environmental and does not explain the CI failure.
+- No docker compose environment in this project.
