@@ -20,6 +20,7 @@ brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
+fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-sqlite = { path = "../fogon-sqlite" }

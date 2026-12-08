@@ -926,6 +926,7 @@ dependencies = [
  "clap",
  "fogon-claude-code",
  "fogon-core",
+ "fogon-host-runtime",
  "fogon-keyring",
  "fogon-multica",
  "fogon-multica-emulator",

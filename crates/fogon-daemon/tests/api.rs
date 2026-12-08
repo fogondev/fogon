@@ -3891,3 +3891,420 @@ fn the_routes_of_part_c6_are_the_contracts() {
     assert_eq!(daemon.get("/v1/brigade/developer", &[]).status, 200);
     assert_eq!(daemon.health_contract(), contract_version());
 }
+
+// ---- Part C8: the setup reads and the doctor ----
+
+impl Daemon {
+    fn inspect(&self, path: &str) -> Reply {
+        self.post(
+            "/v1/setup/projects/inspect",
+            &json!({"path": path}).to_string(),
+        )
+    }
+}
+
+/// A fake credential, built at run time so no literal looks like one.
+fn fake_token() -> String {
+    format!("{}{}", "ghp_", "FakeTokenForTestsOnly0123")
+}
+
+fn stub(dir: &Path, name: &str, exit_code: i32) {
+    let path = dir.join(name);
+    let token = fake_token();
+    fs::write(
+        &path,
+        format!("#!/bin/sh\necho {token}\necho {token} >&2\nexit {exit_code}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn everything(replies: &[&Reply], output: &Output) -> String {
+    let mut text: String = replies.iter().map(|reply| reply.body.clone()).collect();
+    text += &String::from_utf8_lossy(&output.stdout);
+    text += &stderr(output);
+    text
+}
+
+#[test]
+fn ac39_the_setup_check_reads_the_machine_and_never_a_token() {
+    let home = Home::new();
+    let bin = tempfile::tempdir().unwrap();
+    for name in ["claude", "gemini"] {
+        stub(bin.path(), name, 0);
+    }
+    stub(bin.path(), "gh", 0);
+    fs::create_dir_all(home.dir.path().join(".claude")).unwrap();
+    fs::write(home.dir.path().join(".claude/.credentials.json"), "x").unwrap();
+    let daemon = home.start_with_env(&[], &[("PATH", bin.path().to_str().unwrap())]);
+    let signed_in = daemon.get("/v1/setup/check", &[]);
+    assert_eq!(signed_in.status, 200, "{}", signed_in.body);
+    assert_eq!(
+        signed_in.json(),
+        json!({
+            "providers": [
+                {"name": "claude", "installed": true, "signed_in": true},
+                {"name": "codex", "installed": false, "signed_in": false},
+                {"name": "gemini", "installed": true, "signed_in": null},
+            ],
+            "gh": {"installed": true, "signed_in": true},
+        })
+    );
+    stub(bin.path(), "gh", 1);
+    let signed_out = daemon.get("/v1/setup/check", &[]);
+    assert_eq!(
+        signed_out.json()["gh"],
+        json!({"installed": true, "signed_in": false})
+    );
+    let output = daemon.terminate();
+    let text = everything(&[&signed_in, &signed_out], &output);
+    assert!(!text.contains(&fake_token()), "{text}");
+    assert!(!text.contains("github\""));
+
+    // No `gh` at all, and the same answer in setup mode.
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let daemon = home.start_with_env(&[], &[("PATH", empty.path().to_str().unwrap())]);
+    assert_eq!(
+        daemon.get("/v1/setup/check", &[]).json(),
+        json!({
+            "providers": [
+                {"name": "claude", "installed": false, "signed_in": cfg!(not(target_os = "macos")).then_some(false)},
+                {"name": "codex", "installed": false, "signed_in": false},
+                {"name": "gemini", "installed": false, "signed_in": null},
+            ],
+            "gh": {"installed": false, "signed_in": false},
+        })
+    );
+}
+
+#[test]
+fn ac39b_the_doctor_reports_what_the_orchestrator_says() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&board_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let reply = daemon.get("/v1/doctor", &[]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = reply.json();
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["name"], "orchestrator connection");
+    assert_eq!(checks[0]["status"], "passed");
+    assert!(
+        checks[0]["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("version ")
+    );
+    assert_eq!(
+        report["healthy"],
+        checks.iter().all(|check| check["status"] != "failed")
+    );
+    assert_eq!(report["notes"].as_array().unwrap().len(), 1);
+    assert!(
+        report["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("host checks: skipped")
+    );
+    assert!(!reply.body.contains(SECRET));
+
+    drop(emulator);
+    let down = daemon.get("/v1/doctor", &[]);
+    assert_eq!(down.status, 200, "{}", down.body);
+    assert_eq!(down.json()["healthy"], false);
+    assert_eq!(down.json()["checks"][0]["status"], "failed");
+    assert!(!down.body.contains(SECRET));
+
+    let setup = Home::new();
+    fs::remove_file(setup.factory()).unwrap();
+    let daemon = setup.start(&[]);
+    let reply = daemon.get("/v1/doctor", &[]);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn ac39d_the_orchestrator_read_says_if_a_token_is_stored_never_which() {
+    let by_variable = Home::new();
+    let by_keychain = Home::new();
+    let without_token = FACTORY.replace("  token: ${MULTICA_API_TOKEN}\n", "");
+    fs::write(by_keychain.factory(), without_token).unwrap();
+    let key = CredentialKey::orchestrator("https://multica.example.invalid");
+    let entry = key.account().bytes().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    fs::write(
+        by_keychain.keychain.path().join(format!("entry-{entry}")),
+        SECRET,
+    )
+    .unwrap();
+
+    for (home, stored) in [(&by_variable, false), (&by_keychain, true)] {
+        let daemon = home.start(&[]);
+        let reply = daemon.get("/v1/setup/orchestrator", &[]);
+        assert_eq!(
+            reply.json(),
+            json!({"url": "https://multica.example.invalid", "workspace": "fogondev", "token_stored": stored})
+        );
+        let output = daemon.terminate();
+        assert!(!everything(&[&reply], &output).contains(SECRET));
+    }
+
+    let setup = Home::new();
+    fs::remove_file(setup.factory()).unwrap();
+    let daemon = setup.start(&[]);
+    assert_eq!(
+        daemon.get("/v1/setup/orchestrator", &[]).json(),
+        json!({"url": null, "workspace": null, "token_stored": false})
+    );
+}
+
+/// A folder `name` under `parent` with a git repo whose `origin` is `url`, and a `.fogon` with
+/// `adr`, `specs` and `scope.md` (no `contracts`).
+fn repo(parent: &Path, name: &str, url: &str) -> PathBuf {
+    let folder = parent.join(name);
+    fs::create_dir_all(folder.join(".git")).unwrap();
+    fs::write(
+        folder.join(".git/config"),
+        format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {url}\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(folder.join(".fogon/adr")).unwrap();
+    fs::create_dir_all(folder.join(".fogon/specs")).unwrap();
+    fs::write(folder.join(".fogon/scope.md"), "scope").unwrap();
+    folder
+}
+
+fn inspect_home() -> (Home, PathBuf) {
+    let home = Home::new();
+    let factory = FACTORY.replace(
+        "        home: true\n",
+        "        home: true\n      - url: https://github.com/example/demo-web\n",
+    );
+    fs::write(home.factory(), factory).unwrap();
+    let canonical = home.dir.path().canonicalize().unwrap();
+    (home, canonical)
+}
+
+#[test]
+fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
+    let (home, root) = inspect_home();
+    let secret = format!("{}{}", "tok_", "NeverShownToTheApp9");
+    let hosted = repo(
+        &root,
+        "demo",
+        &format!("https://user:{secret}@github.com/example/demo.git?a=b#c"),
+    );
+    let other = repo(&root, "other", "git@github.com:someone/else.git");
+    let plain = root.join("plain");
+    fs::create_dir(&plain).unwrap();
+    let daemon = home.start(&[]);
+
+    let reply = daemon.inspect(hosted.to_str().unwrap());
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        json!({
+            "path": hosted.to_str().unwrap(),
+            "git_root": true,
+            "fogon": {"present": true, "adr": true, "contracts": false, "specs": true, "scope": true},
+            "home_repo": "https://github.com/example/demo.git",
+            "linked_repos": ["https://github.com/example/demo-web"],
+            "project": "demo",
+            "station_count": 2,
+        })
+    );
+    let unknown = daemon.inspect(other.to_str().unwrap()).json();
+    assert_eq!(unknown["home_repo"], "git@github.com:someone/else.git");
+    assert_eq!(
+        (
+            &unknown["project"],
+            &unknown["linked_repos"],
+            &unknown["station_count"]
+        ),
+        (&Value::Null, &json!([]), &json!(0))
+    );
+    let bare = daemon.inspect(plain.to_str().unwrap()).json();
+    assert_eq!(bare["git_root"], false);
+    assert_eq!(bare["home_repo"], Value::Null);
+    assert_eq!(bare["fogon"]["present"], false);
+    let output = daemon.terminate();
+    let text = everything(&[&reply], &output);
+    assert!(!text.contains(&secret) && !text.contains("user:"), "{text}");
+
+    // Setup mode: the folder is read, no project is matched.
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let setup = daemon.inspect(hosted.to_str().unwrap()).json();
+    assert_eq!(setup["git_root"], true);
+    assert_eq!(setup["home_repo"], "https://github.com/example/demo.git");
+    assert_eq!(
+        (
+            &setup["project"],
+            &setup["linked_repos"],
+            &setup["station_count"]
+        ),
+        (&Value::Null, &json!([]), &json!(0))
+    );
+}
+
+#[test]
+fn ac40a_the_inspect_refuses_what_is_not_a_canonical_folder_in_the_home() {
+    let (home, root) = inspect_home();
+    let folder = repo(&root, "shop", "https://github.com/o/shop");
+    let file = root.join("file.txt");
+    fs::write(&file, "x").unwrap();
+    std::os::unix::fs::symlink(&folder, root.join("link")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_path = outside.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(&outside_path, root.join("out")).unwrap();
+    let daemon = home.start(&[]);
+    let text = folder.to_str().unwrap();
+    let cases = [
+        "shop".to_owned(),
+        "/etc".to_owned(),
+        root.to_str().unwrap().to_owned(),
+        format!("{text}/../shop"),
+        format!("{text}/"),
+        format!("{}//shop", root.display()),
+        root.join("link").to_str().unwrap().to_owned(),
+        format!("{}/link/.fogon", root.display()),
+        format!("{}/missing", root.display()),
+        file.to_str().unwrap().to_owned(),
+        outside_path.to_str().unwrap().to_owned(),
+        format!("{}/out", root.display()),
+        format!("{}/{}", root.display(), "a".repeat(1025)),
+        String::new(),
+    ];
+    for path in cases {
+        let reply = daemon.inspect(&path);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_path"),
+            "{path}"
+        );
+        let message = reply.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            !path.is_empty() && !message.contains(&path) || path.is_empty(),
+            "{message}"
+        );
+    }
+    for body in [
+        r#"{"path":"/a","other":1}"#,
+        r"{}",
+        r#"{"path":7}"#,
+        r#"["/a"]"#,
+        "not json",
+    ] {
+        let reply = daemon.post("/v1/setup/projects/inspect", body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    let host = daemon.host();
+    let bearer = format!("Bearer {}", daemon.token);
+    let reply = daemon.send(
+        "POST",
+        "/v1/setup/projects/inspect",
+        &[
+            ("Host", &host),
+            ("Authorization", &bearer),
+            ("Content-Type", "text/plain"),
+        ],
+        b"{}",
+    );
+    assert_eq!(reply.status, 415);
+}
+
+#[test]
+fn ac40b_only_the_git_config_is_read() {
+    let (home, root) = inspect_home();
+    let folder = repo(&root, "shop", "https://github.com/o/shop");
+    for path in [folder.join(".git/HEAD"), folder.join(".fogon/scope.md")] {
+        let _ = fs::remove_file(&path);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let daemon = home.start(&[]);
+    let started = Instant::now();
+    let reply = daemon.inspect(folder.to_str().unwrap());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(reply.json()["fogon"]["scope"], false);
+    assert_eq!(reply.json()["home_repo"], "https://github.com/o/shop");
+
+    let config = folder.join(".git/config");
+    for make in [
+        (|config: &Path| {
+            fs::remove_file(config).unwrap();
+            std::os::unix::fs::symlink("/etc/hosts", config).unwrap();
+        }) as fn(&Path),
+        |config| {
+            fs::remove_file(config).unwrap();
+            assert!(
+                Command::new("mkfifo")
+                    .arg(config)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        },
+        |config| {
+            fs::remove_file(config).unwrap();
+            fs::write(
+                config,
+                format!(
+                    "[remote \"origin\"]\n\turl = https://h/o/r\n#{}\n",
+                    "x".repeat(70_000)
+                ),
+            )
+            .unwrap();
+        },
+    ] {
+        make(&config);
+        let reply = daemon.inspect(folder.to_str().unwrap());
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json()["home_repo"], Value::Null);
+    }
+}
+
+#[test]
+fn the_routes_of_part_c8_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [
+        ("GET", "/v1/doctor"),
+        ("GET", "/v1/setup/check"),
+        ("GET", "/v1/setup/orchestrator"),
+        ("POST", "/v1/setup/projects/inspect"),
+    ]
+    .map(|(m, p)| (m.to_owned(), p.to_owned()))
+    .into_iter()
+    .collect();
+    assert_eq!(contract_operations("C8"), expected);
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    for (method, path) in &expected {
+        let reply = if method == "GET" {
+            daemon.get(path, &[])
+        } else {
+            daemon.post(path, "{}")
+        };
+        assert_ne!(reply.status, 404, "{method} {path}");
+    }
+}

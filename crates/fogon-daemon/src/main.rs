@@ -11,6 +11,7 @@ mod engine;
 mod events;
 mod line;
 mod query;
+mod setup;
 mod sse;
 mod store;
 
@@ -327,10 +328,14 @@ async fn run(cli: Cli) -> Result<(), String> {
             },
         }),
         kitchen: factory.as_ref().map(kitchen),
-        brigade: factory.map(|factory| Brigade::new(factory, memory)),
+        brigade: factory.clone().map(|factory| Brigade::new(factory, memory)),
         engine: engine.clone(),
         events,
         stop: stop_rx,
+        factory: factory.map(Arc::new),
+        home: std::fs::canonicalize(&home).ok(),
+        doctor_lock: tokio::sync::Mutex::new(()),
+        check_lock: tokio::sync::Mutex::new(()),
     });
     let every = Duration::from_secs(u64::from(poll_interval));
     let tasks = engine.map(|engine| {

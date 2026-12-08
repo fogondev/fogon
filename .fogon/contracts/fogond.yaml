@@ -107,6 +107,9 @@ paths:
       operationId: runDoctor
       x-fogon-part: C8
       summary: Runs the doctor checks against the orchestrator now (no host checks). One at a time.
+      description: >-
+        A request waits for the run in progress, then runs its own; a failing check is still `200` with
+        `healthy: false`. `409 setup_required` in setup mode.
       responses:
         "200":
           description: The report, healthy or not.
@@ -135,6 +138,10 @@ paths:
       operationId: getSetupOrchestrator
       x-fogon-part: C8
       summary: The orchestrator in `factory.yaml` and whether a token is stored. Never the token.
+      description: >-
+        `token_stored` is whether the keychain has an entry for the orchestrator's URL, asked at each request (a
+        token given by the file's variable does not count). In setup mode: `null`, `null`, `false`. A keychain
+        that cannot answer is `500 internal`.
       responses:
         "200":
           description: OK.
@@ -386,6 +393,9 @@ paths:
       operationId: inspectProjectFolder
       x-fogon-part: C8
       summary: Onboarding "bring a project". Read only; a POST because a path is not a resource.
+      description: >-
+        Answers in setup mode too. The folder is read on a blocking thread with a 5-second deadline; past it the
+        answer is `500 internal`. Without a canonical `$HOME` every path is `400 invalid_path`.
       requestBody:
         required: true
         content:
@@ -1174,10 +1184,20 @@ components:
             type: object
             required: [name, status, detail]
             properties:
-              name: { type: string }
+              name:
+                type: string
+                maxLength: 200
+                description: May hold Multica runtime names; hidden characters escaped as `<U+XXXX>`.
+                x-fogon-untrusted: true
               status: { type: string, enum: [passed, failed, skipped] }
-              detail: { type: string, x-fogon-untrusted: true }
-        notes: { type: array, items: { type: string } }
+              detail:
+                type: string
+                maxLength: 500
+                description: May hold upstream error text; escaped like `name`.
+                x-fogon-untrusted: true
+        notes:
+          type: array
+          items: { type: string, maxLength: 500, x-fogon-untrusted: true }
 
     SetupCheck:
       type: object
@@ -1191,15 +1211,23 @@ components:
             properties:
               name: { type: string, enum: [claude, codex, gemini] }
               installed: { type: boolean }
-              signed_in: { type: [boolean, "null"], description: Null when Fogón cannot tell (gemini in v1). }
+              signed_in:
+                type: [boolean, "null"]
+                description: >-
+                  Null when Fogón cannot tell: always for gemini in v1, and for claude on macOS when no credential
+                  file or variable is visible (the session may be in the Keychain, which Fogón does not read).
         gh:
           type: object
+          description: >-
+            `signed_in` is the exit code of `gh auth status --hostname github.com` only (run with a clean environment,
+            killed after 10 s); nothing `gh` prints is read. `false` when `gh` is not installed.
           required: [installed, signed_in]
           properties:
             installed: { type: boolean }
             signed_in: { type: boolean }
         github:
           type: object
+          description: Added by G1 (the GitHub method); absent before it.
           required: [method, oauth_signed_in]
           properties:
             method: { type: [string, "null"], enum: [gh, oauth, null] }
@@ -1214,7 +1242,10 @@ components:
           type: string
           minLength: 1
           maxLength: 1024
-          description: Absolute, canonical, under `$HOME`, no symlink at any level.
+          description: >-
+            Absolute and canonical (equal to its `realpath`: no `.`, `..`, `//`, trailing `/` or symlink at any
+            level), an existing folder strictly inside `$HOME`. Else `400 invalid_path`; a body with another member
+            or a non-string `path` is `400 invalid_body`.
 
     FolderInspection:
       type: object
@@ -1234,12 +1265,25 @@ components:
         home_repo:
           type: [string, "null"]
           description: >-
-            The `origin` remote URL with any userinfo, query and fragment removed (never a credential); an scp-like
-            `git@host:owner/repo.git` is returned as is.
+            The `origin` remote URL read from `.git/config` (the only file read; no `git` process runs) with any
+            userinfo, query and fragment removed (never a credential; the userinfo goes up to the last `@` of the
+            URL); an scp-like `git@host:owner/repo.git` is returned as is, and any user other than `git` is removed.
+            Null without a main work tree (`.git` a directory), an `origin`, or a `.git/config` that is a regular
+            file of at most 64 KiB, and null when the URL holds a control, whitespace or Unicode format character.
           x-fogon-untrusted: true
-        linked_repos: { type: array, items: { type: string } }
-        project: { type: [string, "null"], description: "The factory project with this home repo, if any." }
-        station_count: { type: integer, minimum: 0 }
+        linked_repos:
+          type: array
+          items: { type: string }
+          description: The other repos of `project` in `factory.yaml`, in file order; empty without a project.
+        project:
+          type: [string, "null"]
+          description: >-
+            The first factory project, in file order, whose home repo is the same repository as `home_repo` (https,
+            `.git` and SSH forms compare equal). Null in setup mode.
+        station_count:
+          type: integer
+          minimum: 0
+          description: The size of `project`'s team; 0 without a project.
 
     Tokens:
       type: object

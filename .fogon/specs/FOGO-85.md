@@ -489,6 +489,10 @@ from `POST /v1/ws-tickets` (single use, 30 seconds, bound to the target and the 
   when it is already a project), and the station count (agents on that project's team, else 0). The path must be
   absolute, canonical, under `$HOME`, not a symlink at any level; it reads only directory entries and
   `.git/config`, never file contents.
+- C8's details, checked against `develop` (FOGO-95, `.fogon/specs/FOGO-95.md`, newer than this section): `gh auth
+  status --hostname github.com` runs from `fogon-host-runtime` by exit code only (local to C8 until `fogon-github`
+  lands); Claude Code's unknown login on macOS is `signed_in: null`; `github` in the check comes with G1; the exact
+  path rules, `.git/config` reader and `origin` stripping; one doctor and one setup check at a time.
 
 ### 3. Service (board)
 
@@ -847,7 +851,8 @@ and temporary directories.
 - AC40. `POST /v1/setup/projects/inspect` reports `.fogon/` contents, `origin`, linked repos and station count for a
   temporary git repo; a relative path, a path outside `$HOME`, a symlink at any level or a missing folder is `400
   invalid_path`; no file content is read but `.git/config`. An `origin` of `https://user:tok@github.com/o/r.git?a=b#c`
-  is returned as `https://github.com/o/r.git` (no `tok` anywhere in the response).
+  is returned as `https://github.com/o/r.git` (no `tok` anywhere in the response). (Made precise as AC39–AC39e and
+  AC40–AC40e in `.fogon/specs/FOGO-95.md`.)
 
 **CH1 — chat thread (read) and cards** (made precise, with AC53c–AC53e, AC54b and AC55b, in
 `.fogon/specs/FOGO-96.md`, which is the newer text)
@@ -1091,7 +1096,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 4 | C5 | The line | AC29–AC32 (with AC29a–AC29d, AC30b, AC30c, AC31b, AC31c, AC32b, AC32c of `.fogon/specs/FOGO-92.md`) | about 510: core summarizer, path rule (with work-directory containment and the split-secret check) and pipeline over CH1's `scrub` 200, `fogon-multica` run messages and work directory with a streaming cap 90, emulator run messages (not counted: dev tool), collector tracking with queue and give-up rules 110, two endpoints with bounded read slots and event 110. Above the 400 target but under the 800 guideline; the summarizer and its consumer are one behavior. Built (PR #114): about 750 to 800 lines without comments and blank lines, by the Developer's count. `untrusted.rs` was carried byte-identical from CH1 while PR #111 was open; it is CH1's on `develop` |
 | 4 | C6 | Brigade (read-only) | AC33–AC34 | about 300: core station details over pack, policy and recall 140, two endpoints 110, wiring 50 |
 | 4 | C7 | The pass | AC35–AC38, AC38b | about 480: core `Forge` port 20 and `fogon-github` crate with the `gh` backend (runner, PR view, contents) 150, `fogon-multica` linked PRs 50, core verdict parsing 50, pass endpoint 90, collector PR refresh and `pass.changed` 60, `pr.shipped` on `done` with de-duplication 30 (moved from C3), `gh` stand-in additions (not counted) |
-| 4 | C8 | Setup reads and doctor | AC39–AC40 | about 330: setup check over the probe and `gh auth status` 90, orchestrator read 30, doctor 50, project inspect with path rules and `origin` stripping 160 |
+| 4 | C8 | Setup reads and doctor | AC39–AC40 (AC39a–e, AC40a–e in `.fogon/specs/FOGO-95.md`) | about 490 (FOGO-95, was 330; with its design review F1, N1–N6): `gh` check with process-group kill and `gemini_installed` in `fogon-host-runtime` 80, setup check endpoint 45, orchestrator read 30, doctor with escaped, bounded fields 65, core `.git/config` reader, shared userinfo rule for `origin` stripping and `redact_userinfo` and project match 125, inspect path rules, descriptor-checked bounded read, blocking thread and endpoint 155. Above the 400 target, under 800: the onboarding's read side is one behavior |
 | 5 | W1 | Memory review, approve, reject | AC41–AC42 | about 260 |
 | 5 | W2 | Send back | AC43–AC44 | about 220: `fogon-multica` comment and status 70, core target from workflow 50, endpoint and shared write rules (expected state, idempotency, per-target lock) 100 |
 | 5 | W3 | Fire a ticket | AC45–AC46 | about 130: `fogon-multica` create issue 50, endpoint 80 (reuses W2's write rules; if W3 lands first it carries them, about +100) |

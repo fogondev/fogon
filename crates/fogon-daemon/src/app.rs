@@ -2,6 +2,7 @@
 //! routes of part C1 (`GET /v1/health`, `GET /v1/kitchen`).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use std::convert::Infallible;
@@ -22,9 +23,10 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use fogon_core::factory::domain::Factory;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -33,6 +35,7 @@ use crate::chat::{Chat, ChatFailure};
 use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
 use crate::query::{self, Pairs};
+use crate::setup;
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
@@ -68,6 +71,14 @@ pub(crate) struct App {
     pub(crate) events: Arc<EventLog>,
     /// Becomes `true` when the daemon is stopping: every stream ends.
     pub(crate) stop: watch::Receiver<bool>,
+    /// The factory; `None` in setup mode.
+    pub(crate) factory: Option<Arc<Factory>>,
+    /// The canonical `$HOME`, or `None` when it cannot be resolved (every inspect then fails).
+    pub(crate) home: Option<PathBuf>,
+    /// One doctor run at a time.
+    pub(crate) doctor_lock: Mutex<()>,
+    /// One setup check at a time.
+    pub(crate) check_lock: Mutex<()>,
 }
 
 impl App {
@@ -93,6 +104,10 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/brigade", get(stations))
         .route("/v1/brigade/{agent}", get(station))
+        .route("/v1/doctor", get(setup::doctor))
+        .route("/v1/setup/check", get(setup::setup_check))
+        .route("/v1/setup/orchestrator", get(setup::setup_orchestrator))
+        .route("/v1/setup/projects/inspect", post(setup::inspect))
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
@@ -216,8 +231,8 @@ fn line_response(result: Result<Value, LineFailure>) -> Response {
     }
 }
 
-/// The answer when there is no `factory.yaml`.
-fn setup_required() -> Response {
+/// `409 setup_required`: there is no `factory.yaml` yet.
+pub(crate) fn setup_required() -> Response {
     failure(
         StatusCode::CONFLICT,
         "setup_required",
@@ -372,7 +387,7 @@ async fn kitchen(State(app): State<Arc<App>>) -> Response {
 }
 
 /// An error response in the contract's shape.
-fn failure(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     let body = json!({"error": {"code": code, "message": message}});
     (status, Json(body)).into_response()
 }
