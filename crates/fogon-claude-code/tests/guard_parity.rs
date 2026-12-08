@@ -319,6 +319,33 @@ fn test_unknown_tools_are_blocked() {
     h.blocked("developer", "SomeNewTool", &json!({}), "tool not allowed");
 }
 
+/// FOGO-176, AC 5: every slash-less `deny_write` name of the Developer and QA is a root-only file
+/// for the guard: refused at the root, and the Developer may edit a nested file of the same name.
+#[test]
+fn test_slashless_deny_write_names_are_root_only() {
+    use fogon_core::factory::domain::Role;
+    let h = Harness::new();
+    let stack = StackCommands::new(vec!["node".into(), "npm".into(), "npx".into()]);
+    for role in [Role::Developer, Role::Qa] {
+        let doc = EmbeddedBrigadePack.role(role).unwrap();
+        let policy = role_policy(role, &doc.permissions, &stack);
+        let names: Vec<&String> = policy
+            .deny_write
+            .iter()
+            .filter(|glob| !glob.contains('/'))
+            .collect();
+        assert!(!names.is_empty(), "{}", role.id());
+        for name in names {
+            for tool in ["Edit", "Write"] {
+                h.blocked(role.id(), tool, &path(name), "write ");
+            }
+            if role == Role::Developer {
+                h.allowed(role.id(), "Edit", &path(&format!("apps/x/{name}")));
+            }
+        }
+    }
+}
+
 #[test]
 fn role_policy_over_the_pack_gives_what_build_rb_gives() {
     let stack = StackCommands::new(vec!["node".into(), "npm".into(), "npx".into()]);
