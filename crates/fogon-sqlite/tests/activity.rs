@@ -1,6 +1,7 @@
-//! The activity read and the bounded board read, through the `MetricsStore` port (AC27c, AC28c).
+//! The activity read and the bounded board read, through the `MetricsStore` port (`AC27c`, `AC28c`).
 
 #![allow(clippy::expect_used)] // a test helper may panic
+#![allow(clippy::too_many_lines)] // the window test lays out its whole world in one place
 
 use std::collections::BTreeSet;
 
@@ -299,13 +300,13 @@ async fn ac27c_each_filter_alone_and_combined() {
         ["r7"]
     );
     // An empty list is "none", never "no filter".
-    assert!(got(with(&|q| q.agents = Some(vec![]))).await.is_empty());
-    assert!(got(with(&|q| q.projects = vec![])).await.is_empty());
+    let none: Vec<String> = Vec::new();
+    assert_eq!(got(with(&|q| q.agents = Some(vec![]))).await, none);
+    assert_eq!(got(with(&|q| q.projects = vec![])).await, none);
     // A project that is not the query's is never returned.
-    assert!(
-        got(with(&|q| q.projects = vec![remote("elsewhere")]))
-            .await
-            .is_empty()
+    assert_eq!(
+        got(with(&|q| q.projects = vec![remote("elsewhere")])).await,
+        none
     );
 }
 
@@ -409,7 +410,7 @@ async fn ac27c_token_sums_are_saturating_and_negatives_count_as_zero() {
     assert_eq!((tokens("none").input, tokens("none").total), (0, None));
 }
 
-/// AC28c: with `window_start = T`, the board read holds live work, the window and each agent's
+/// `AC28c`: with `window_start = T`, the board read holds live work, the window and each agent's
 /// latest run, and leaves the old closed history out.
 #[tokio::test]
 async fn ac28c_the_board_read_is_live_work_plus_the_window() {

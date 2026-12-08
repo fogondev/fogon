@@ -1,11 +1,13 @@
-//! AC28b: `fogon stats --json` prints the same bytes as when the CLI built the document itself.
+//! `AC28b`: `fogon stats --json` prints the same bytes as when the CLI built the document itself.
 //!
 //! The state is seeded straight through the store and the report is read with `--no-collect`, so
 //! no network is involved. A missing golden file is recorded and fails the test: it is created
 //! once, from the code that built the document, and compared byte for byte ever after.
 
-#![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test code may panic
+#![allow(clippy::too_many_arguments)]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -32,13 +34,14 @@ fn config() -> String {
         "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagents:\n",
     );
     for role in ROLES {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
-        ));
+        );
     }
     text.push_str("projects:\n  - name: fogon\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
     for role in ROLES {
-        text.push_str(&format!("      - {role}\n"));
+        let _ = writeln!(text, "      - {role}");
     }
     text.push_str("human:\n  language: es\n");
     text

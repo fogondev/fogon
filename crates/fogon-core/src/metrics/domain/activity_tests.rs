@@ -1,4 +1,4 @@
-//! The activity status, the duration and the cursor (AC27b).
+//! The activity status, the duration and the cursor (`AC27b`).
 
 use super::*;
 use crate::metrics::domain::{RunStatus, RunTokens};

@@ -126,7 +126,10 @@ fn issue_ref(issue: &BoardIssue, project: &str) -> IssueRef {
 
 /// A run as the contract's `Run` shows it; `agents` maps orchestrator agent IDs to factory names.
 #[must_use]
-pub fn run_view(run: &BoardRun, agents: &HashMap<&RemoteId, &str>) -> RunView {
+pub fn run_view<S: std::hash::BuildHasher>(
+    run: &BoardRun,
+    agents: &HashMap<&RemoteId, &str, S>,
+) -> RunView {
     RunView {
         id: run.id.to_string(),
         agent: run

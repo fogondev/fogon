@@ -399,6 +399,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_query_is_decoded_once_into_ordered_pairs() {
+        let uri: axum::http::Uri =
+            "/v1/activity?limit=1&limit=2&since=2026-12-01T00:00:00%2B03:00&a=%41+b"
+                .parse()
+                .unwrap();
+        let Query(pairs) = Query::<Pairs>::try_from_uri(&uri).unwrap();
+        let get = |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("limit"), Some("1"));
+        assert_eq!(pairs.iter().filter(|(k, _)| k == "limit").count(), 2);
+        // `%2B` is a plus sign; a bare `+` is a space; `%41` is decoded once.
+        assert_eq!(get("since"), Some("2026-12-01T00:00:00+03:00"));
+        assert_eq!(get("a"), Some("A b"));
+        let double: axum::http::Uri = "/v1/activity?issue=%2546OGO-1".parse().unwrap();
+        let Query(pairs) = Query::<Pairs>::try_from_uri(&double).unwrap();
+        assert_eq!(pairs[0].1, "%46OGO-1");
+    }
+
+    #[test]
     fn compares_tokens_of_any_length() {
         assert!(same(b"abc", b"abc"));
         assert!(!same(b"abc", b"xyz"));

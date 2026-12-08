@@ -128,16 +128,9 @@ fn status_clause(status: ActivityStatus) -> String {
     }
 }
 
-/// One page of the activity (see `MetricsStore::activity`).
-pub(crate) async fn activity(
-    conn: &mut SqliteConnection,
-    scope: &StateScope,
-    query: &ActivityQuery,
-) -> Result<Vec<ActivityRecord>, StateError> {
-    // An empty list is "no project" or "no agent", never "no filter".
-    if query.projects.is_empty() || query.agents.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(Vec::new());
-    }
+/// The statement and the bound values of a page: the filters all apply, and the text added for
+/// one is a fixed fragment or the `?` of a list.
+fn page_statement(scope: &StateScope, query: &ActivityQuery) -> (String, Vec<Arg>) {
     let mut sql = format!(
         "SELECT r.id, r.remote_id, r.role, r.remote_issue_id, r.remote_agent_id, r.status, \
          r.created_at, r.started_at, r.completed_at, i.issue_key, i.title, \
@@ -155,10 +148,9 @@ pub(crate) async fn activity(
             .map(|project| Arg::Text(project.as_str().to_owned())),
     );
     if let Some(agents) = &query.agents {
-        sql.push_str(&format!(
-            " AND r.remote_agent_id IN ({})",
-            marks(agents.len())
-        ));
+        sql.push_str(" AND r.remote_agent_id IN (");
+        sql.push_str(&marks(agents.len()));
+        sql.push(')');
         args.extend(
             agents
                 .iter()
@@ -184,12 +176,27 @@ pub(crate) async fn activity(
         args.push(Arg::Text(after.id().to_owned()));
     }
     if let Some(status) = query.status {
-        sql.push_str(&format!(" AND {}", status_clause(status)));
+        sql.push_str(" AND ");
+        sql.push_str(&status_clause(status));
     }
     sql.push_str(" ORDER BY r.created_at DESC, r.id DESC LIMIT ?");
     args.push(Arg::Int(
         i64::try_from(query.limit.saturating_add(1)).unwrap_or(i64::MAX),
     ));
+    (sql, args)
+}
+
+/// One page of the activity (see `MetricsStore::activity`).
+pub(crate) async fn activity(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    query: &ActivityQuery,
+) -> Result<Vec<ActivityRecord>, StateError> {
+    // An empty list is "no project" or "no agent", never "no filter".
+    if query.projects.is_empty() || query.agents.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let (sql, args) = page_statement(scope, query);
     let rows = fetch(conn, sql, args).await?;
     let ids = rows
         .iter()

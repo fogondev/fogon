@@ -8,6 +8,8 @@ mod service;
 mod stats;
 
 #[cfg(test)]
+mod activity_tests;
+#[cfg(test)]
 mod collect_tests;
 #[cfg(test)]
 mod report_tests;
