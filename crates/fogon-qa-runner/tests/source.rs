@@ -152,7 +152,13 @@ fn clone_directories_are_private_and_gone_after_the_run() {
 fn a_remote_that_does_not_exist_fails_and_leaves_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let source = source(tmp.path());
-    assert!(source.tip("/no/such/repo", "fogon/FOGO-1").is_err());
+    let error = source.tip("/no/such/repo", "fogon/FOGO-1").unwrap_err();
+    // The failure carries git's own reason, not only the subcommand.
+    assert!(
+        error.starts_with("git ls-remote failed: git said: \""),
+        "{error}"
+    );
+    assert!(error.ends_with('"') && error.len() > 40, "{error}");
     assert!(source.fetch("/no/such/repo", &"a".repeat(40)).is_err());
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }

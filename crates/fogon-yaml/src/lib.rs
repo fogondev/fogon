@@ -13,7 +13,7 @@ mod qa;
 mod render;
 
 pub use evals::YamlCaseParser;
-pub use pack::EmbeddedBrigadePack;
+pub use pack::{EmbeddedBrigadePack, role_doc};
 pub use qa::YamlScenarioParser;
 pub use render::render_factory;
 

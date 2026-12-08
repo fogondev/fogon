@@ -6,6 +6,7 @@ mod config;
 mod doctor;
 mod doctor_host;
 mod eval;
+mod eval_run;
 mod eval_setup;
 mod guard;
 mod init;
@@ -13,6 +14,7 @@ mod init_project;
 mod login;
 mod memory;
 mod permissions;
+mod prepare_run;
 mod qa;
 mod stats;
 mod store;
@@ -104,16 +106,25 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
     },
+    /// The `UserPromptSubmit` hook of an agent (D70): reads the hook event as JSON on stdin and
+    /// clones each `--repo` its working directory lacks, outside the role's sandbox.
+    ///
+    /// Never touches a path that exists and never fails the turn: problems go to stderr, exit 0.
+    PrepareRun {
+        /// A project repository (`https://`), cloned into `<cwd>/<name>`. Repeatable.
+        #[arg(long = "repo", value_name = "URL")]
+        repos: Vec<String>,
+    },
     /// The permissions of the roles of the brigade, for the user that runs the command.
     ///
     /// Run them as the agent user (`sudo -u <agent> -H fogon permissions ...`): Fogón never runs
     /// `sudo` itself.
     #[command(subcommand)]
     Permissions(PermissionsCommand),
-    /// Review and decide what the agents propose to add to the role memory.
+    /// See and manage what the brigade has learned (Brasa).
     ///
-    /// Every decision is one commit in the local memory repo. Exit code 0 when done, 1 when the
-    /// proposal or entry is unknown or the decision was refused, 2 on a usage error.
+    /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
+    /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
     Memory(memory::MemoryArgs),
     /// Make Multica match `factory.yaml`.
     ///
@@ -228,8 +239,8 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
-        /// The memory repo working copy the memory servers read (default `$FOGON_MEMORY_PATH`,
-        /// then `$HOME/.fogon/memory`). It must resolve to a place under `$HOME/.fogon/`.
+        /// Brasa's database the memory servers use (default `$FOGON_MEMORY_PATH`, then
+        /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
         memory: Option<PathBuf>,
         /// The `fogon-mcp` executable (default: next to this executable).
@@ -364,6 +375,7 @@ fn main() -> ExitCode {
             return login::run_logout((&mut out, &mut err), &config, &*keychain, url);
         }
         Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
+        Some(Command::PrepareRun { repos }) => return prepare_run_command(&repos),
         Some(Command::Memory(args)) => {
             return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
@@ -423,6 +435,24 @@ fn main() -> ExitCode {
 fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitCode {
     let home = std::env::var("HOME").ok();
     guard::run(err, &mut std::io::stdin().lock(), policy, home.as_deref())
+}
+
+/// The `UserPromptSubmit` hook (D70), reading the hook event from standard input.
+fn prepare_run_command(repos: &[String]) -> ExitCode {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
+    let home = std::env::var("HOME").ok();
+    let place = prepare_run::Place {
+        project: project.as_deref(),
+        home: home.as_deref(),
+    };
+    prepare_run::run(
+        &mut out,
+        &mut err,
+        &mut std::io::stdin().lock(),
+        repos,
+        &place,
+    )
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.

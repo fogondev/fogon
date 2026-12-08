@@ -1,5 +1,7 @@
 //! The repository the runner builds: its own clone, fetched by SHA with a hardened git
-//! (behavior 11). No hook, `insteadOf`, proxy or credential helper of the caller's applies.
+//! (behavior 11). No hook, `insteadOf`, `http.proxy` from git config or credential helper of the
+//! caller's applies; only the environment proxy variables pass, because the agent sandbox reaches
+//! the network through them.
 
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -16,6 +18,28 @@ use crate::sweep::{CLONE_PREFIX, sweep_clones, write_owner};
 const GIT: &str = "/usr/bin/git";
 /// The only `PATH` git gets.
 const PATH: &str = "/usr/bin:/bin";
+/// The only variables git inherits besides the fixed ones: the agent sandbox reaches the network
+/// only through its proxy, so without them git cannot reach GitHub from a role's turn.
+const PROXY_VARS: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+/// The proxy settings of `vars` that git keeps, in [`PROXY_VARS`] order.
+fn proxy_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = vars
+        .into_iter()
+        .filter(|(key, _)| PROXY_VARS.contains(&key.as_str()))
+        .collect();
+    kept.sort_by_key(|(key, _)| PROXY_VARS.iter().position(|name| name == key));
+    kept
+}
 /// Looks up the home repository URL of a project.
 type HomeLookup = Box<dyn Fn(&str) -> Result<String, String>>;
 
@@ -79,6 +103,7 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
     } else {
         "protocol.file.allow=never"
     };
+    let proxies = proxy_env(std::env::vars());
     let output = Command::new(GIT)
         .args([
             "-c",
@@ -88,21 +113,77 @@ fn git(scratch: &Scratch, dir: &Path, allow_local: bool, args: &[&str]) -> Resul
             "-c",
             file_protocol,
         ])
+        .args(proxy_auth(&proxies))
         .args(args)
         .current_dir(dir)
         .env_clear()
         .env("PATH", PATH)
         .env("HOME", &scratch.home)
+        // macOS's /usr/bin/git is an xcrun shim that writes a cache to TMPDIR; without it, it falls
+        // back to the user's /var/folders directory, which the agent sandbox does not let it write.
+        .env("TMPDIR", &scratch.home)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(proxies.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{GIT}: {}", e.kind()))?;
     if !output.status.success() {
-        return Err(format!("git {} failed", args.first().unwrap_or(&"")));
+        return Err(format!(
+            // CISO N1: quoted, so the reader sees it as data and not as the runner's own words.
+            "git {} failed: git said: \"{}\"",
+            args.first().unwrap_or(&""),
+            first_line(&output.stderr)
+        ));
     }
     String::from_utf8(output.stdout).map_err(|_| "git printed text that is not UTF-8".to_owned())
+}
+
+/// The agent sandbox's proxy wants its credentials (in the proxy URL) on the first CONNECT; git's
+/// default waits for a challenge the proxy never sends. Claude Code sets this through
+/// `GIT_CONFIG_PARAMETERS`, which stays cleared, so it is set here, and only for a loopback proxy:
+/// a remote proxy offering NTLM would otherwise get its password as basic auth (CISO N1).
+fn proxy_auth(proxies: &[(String, String)]) -> &'static [&'static str] {
+    let loopback = proxies
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("https_proxy"))
+        .all(|(_, url)| matches!(proxy_host(url), "127.0.0.1" | "localhost" | "[::1]"));
+    let any = proxies
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("https_proxy"));
+    if any && loopback {
+        &["-c", "http.proxyAuthMethod=basic"]
+    } else {
+        &[]
+    }
+}
+
+/// The host of a proxy URL: after the scheme and any `user:pass@`, before the port or path.
+fn proxy_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.split('/').next().unwrap_or(rest);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    if rest.starts_with('[') {
+        rest.split_inclusive(']').next().unwrap_or(rest)
+    } else {
+        rest.split(':').next().unwrap_or(rest)
+    }
+}
+
+/// The first non-empty line of git's stderr, printable ASCII only and at most 200 characters, so a
+/// failure says why (a refused proxy, an unwritable directory) without passing control bytes on.
+fn first_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("no message");
+    line.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(200)
+        .collect()
 }
 
 /// The runner's [`Source`]: project URLs from a lookup (the machine's `factory.yaml`), everything
@@ -247,5 +328,72 @@ impl SourceClone for GitClone {
             .map(|entry| entry.get(3..).unwrap_or(entry).to_owned())
             .collect();
         Ok(CloneState { head, tree, status })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proxy_env;
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_owned(), value.to_owned())
+    }
+
+    #[test]
+    fn a_git_failure_keeps_the_first_printable_line_of_stderr() {
+        assert_eq!(
+            super::first_line(b"\n  fatal: unable to access 'x': \x1b[31mproxy\n second\n"),
+            "fatal: unable to access 'x': [31mproxy"
+        );
+        assert_eq!(super::first_line(b""), "no message");
+        assert_eq!(super::first_line(&[b'a'; 300]).len(), 200);
+    }
+
+    /// CISO N2: dropping this brings FOGO-84's "Proxy CONNECT aborted" back.
+    #[test]
+    fn basic_proxy_auth_only_for_a_loopback_proxy() {
+        let sandbox = [pair("HTTPS_PROXY", "http://srt.abc:secret@127.0.0.1:60657")];
+        assert_eq!(
+            super::proxy_auth(&sandbox),
+            ["-c", "http.proxyAuthMethod=basic"]
+        );
+        let v6 = [pair("https_proxy", "http://u:p@[::1]:8080")];
+        assert_eq!(super::proxy_auth(&v6).len(), 2);
+        let corporate = [
+            pair("HTTPS_PROXY", "http://user:pw@proxy.corp.example:3128"),
+            pair("https_proxy", "http://u:p@127.0.0.1:1"),
+        ];
+        assert_eq!(super::proxy_auth(&corporate).len(), 0);
+        let spoof = [pair("HTTPS_PROXY", "http://127.0.0.1@evil.example:80")];
+        assert_eq!(super::proxy_auth(&spoof).len(), 0);
+        assert_eq!(super::proxy_auth(&[]).len(), 0);
+    }
+
+    #[test]
+    fn git_keeps_only_the_proxy_settings() {
+        let kept = proxy_env([
+            pair("GH_TOKEN", "secret"),
+            pair("https_proxy", "http://localhost:1"),
+            pair("HOME", "/Users/x"),
+            pair("HTTPS_PROXY", "http://localhost:2"),
+            pair("NO_PROXY", "localhost"),
+            pair("GIT_SSH_COMMAND", "sh -c x"),
+            // CISO N2: whatever could weaken TLS or run a proxy command stays out.
+            pair("GIT_SSL_NO_VERIFY", "1"),
+            pair("GIT_SSL_CAINFO", "/tmp/ca.pem"),
+            pair("SSL_CERT_FILE", "/tmp/ca.pem"),
+            pair("CURL_CA_BUNDLE", "/tmp/ca.pem"),
+            pair("GIT_PROXY_COMMAND", "sh -c x"),
+            pair("GIT_PROXY_SSL_CAINFO", "/tmp/ca.pem"),
+            pair("GIT_CONFIG_PARAMETERS", "'http.sslVerify'='false'"),
+        ]);
+        assert_eq!(
+            kept,
+            [
+                pair("HTTPS_PROXY", "http://localhost:2"),
+                pair("NO_PROXY", "localhost"),
+                pair("https_proxy", "http://localhost:1"),
+            ]
+        );
     }
 }

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.2.1
+  version: 1.4.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -21,8 +21,8 @@ info:
 
     Owner: Architect (FOGO-15; 1.1.0 for FOGO-22, adds every endpoint below `/api/workspaces`; 1.2.0 for FOGO-41,
     adds the read-only `/api/issues*` endpoints used by `fogon stats`; 1.2.1 for FOGO-45, settles the
-    `x-fogon-verify` items). A change here that breaks the adapter needs a
-    new contract version and an ADR.
+    `x-fogon-verify` items; 1.3.0 for D71; 1.4.0 for FOGO-89, part C2 of FOGO-85, adds `title` and `created_at` to
+    `IssueSummary`). A change here that breaks the adapter needs a new contract version and an ADR.
 
     1.2.0 sources: request paths and query parameters taken from the requests of the `multica` 0.11.1 CLI
     (`multica --debug issue list|runs|timeline`), field names from its `--output json` on the brigade's workspace,
@@ -34,6 +34,23 @@ info:
     `server/internal/handler/daemon.go` (`ListTasksByIssue`) at tag `v0.11.1`, read 2026-12-06. Both responses are
     bare JSON arrays; the timeline reports truncation in a response header, not in the body. No `x-fogon-verify`
     item remains.
+
+    1.3.0 (D71): the reads and writes of an agent run, made with the run's task token (`mat_`) and
+    `X-Workspace-ID` instead of the slug: `listAgentTasks` and `getIssue` find the run's issue and its status,
+    `listIssueWakeups` and `createIssueWakeup` register the reflection wakeup; `listIssueComments` gives the
+    thread whose authors decide whether the run read untrusted text (D66) and where Brasa finds outcomes. Sources: the requests of the
+    `multica` CLI 0.11.1 (`multica --debug issue wakeup create|list`) captured locally and probed on a scratch
+    issue of the brigade's workspace, 2026-12-07 (wakeups deleted, issue cancelled). Multica does not deduplicate
+    wakeups: a second create adds a second one. A wakeup whose condition already holds fires at the next check.
+    When an issue reaches `done` or `cancelled`, Multica disables all its wakeups without firing them, so a
+    wakeup on an issue waiting for that issue's own `done` never fires (verified live on FOGO-127 and FOGO-128,
+    2026-12-07): D71 waits for `ready_for_human`.
+
+    1.4.0 (FOGO-89, part C2 of FOGO-85): `IssueSummary` gains the optional `title` and `created_at` that
+    `listIssues` already returns. Sources: spec `.fogon/specs/FOGO-85.md` ("Issue titles") and ADR 0015 Decision 6;
+    field names and types from `multica issue get --output json` (multica 0.11.1) on the brigade's workspace,
+    2026-12-07: an issue carries `title` (string) and `created_at` (RFC 3339). Additive: both are optional, so a
+    1.3.0 response is a valid 1.4.0 response.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -570,7 +587,9 @@ paths:
       description: |
         The adapter sends exactly `workspace_id`, `project_id`, `limit=100` and `offset`, and reads pages until
         `has_more` is false (at most 1 000 pages; more is an error). Response capped at 8 MiB per page. Only the
-        fields of `IssueSummary` are read; titles, descriptions, metadata and every other field are ignored.
+        fields of `IssueSummary` are read; descriptions, metadata and every other field are ignored. Since 1.4.0
+        that includes `title` and `created_at` (FOGO-85 "Issue titles"); the title is untrusted text (see
+        `IssueSummary.title`).
         Issues of other projects, if a server ever returns them, are ignored.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
@@ -626,6 +645,131 @@ paths:
                     description: Not read.
                 additionalProperties: true
         '401':
+          $ref: '#/components/responses/Error'
+  /api/agents/{id}/tasks:
+    get:
+      operationId: listAgentTasks
+      summary: The recent runs of one agent, newest first; an agent run finds its own issue here (D71).
+      description: |
+        Sent with the run's task token and `X-Workspace-ID`. The adapter sends exactly `limit=20` and looks for its
+        own run (`MULTICA_TASK_ID`) by `id`; only `id` and `issue_id` are read.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            const: 20
+      responses:
+        '200':
+          description: The agent's newest runs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TaskRun'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/issues/{id}:
+    get:
+      operationId: getIssue
+      summary: One issue, for the run that works on it (D71).
+      description: |
+        Sent with the run's task token and `X-Workspace-ID`. Only `id`, `identifier`, `status`, `creator_type` and
+        `creator_id` are read (the creator decides whether the thread is trusted, D66); a missing `status` is read
+        as not finished.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The issue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssueDetail'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/issues/{id}/comments:
+    get:
+      operationId: listIssueComments
+      summary: Every comment of one issue, unfolded (D66, D71).
+      description: |
+        Sent with the run's task token and `X-Workspace-ID`, with exactly `fold=false` (a folded resolved thread
+        would hide who wrote its replies). Response capped at 8 MiB. Only `author_type`, `author_id`, `content`,
+        `created_at` and `attachments` are read. A thread cut by the server (`X-Comments-Truncated` true) or with
+        a further page (`X-Multica-Next-Before`) is read as incomplete, so the run counts as untrusted.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+        - name: fold
+          in: query
+          required: true
+          schema:
+            const: 'false'
+      responses:
+        '200':
+          description: The comments, a bare array.
+          headers:
+            X-Comments-Truncated:
+              schema:
+                type: string
+            X-Multica-Next-Before:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Comment'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/issues/{id}/wakeups:
+    get:
+      operationId: listIssueWakeups
+      summary: Every wakeup of one issue, live or spent (D71).
+      description: |
+        Sent with the run's task token and `X-Workspace-ID`. Response capped at 8 MiB. Only `agent_id` and
+        `condition` are read.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The wakeups, a bare array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Wakeup'
+        '404':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createIssueWakeup
+      summary: Wakes one agent once when the issue reaches a status (D71).
+      description: |
+        Sent with the run's task token and `X-Workspace-ID`, for the run's own agent only. Each call adds a wakeup:
+        the adapter lists them first. The instruction is fixed text built from the issue key and the role.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WakeupWrite'
+      responses:
+        '201':
+          description: The wakeup (not read).
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
           $ref: '#/components/responses/Error'
   /api/issues/{id}/task-runs:
     get:
@@ -689,7 +833,12 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Multica personal access token (`orchestrator.token`). Grants full access to the account (D32).
+      description: |
+        Multica personal access token (`orchestrator.token`). Grants full access to the account (D32). The run
+        endpoints (`listAgentTasks`, `getIssue`, `listIssueComments`, `listIssueWakeups`, `createIssueWakeup`) are
+        sent instead with the agent run's task token (`mat_`, `MULTICA_TOKEN` of the run): scoped to that agent
+        and that run, read per call from the run, never stored or logged. Either way the adapter never follows a
+        redirect, so no token reaches another host.
   parameters:
     WorkspaceSlug:
       name: X-Workspace-Slug
@@ -699,6 +848,14 @@ components:
       schema:
         type: string
         minLength: 1
+    WorkspaceId:
+      name: X-Workspace-ID
+      in: header
+      required: true
+      description: ID of the Multica workspace (`MULTICA_WORKSPACE_ID` of an agent run).
+      schema:
+        type: string
+        format: uuid
     Id:
       name: id
       in: path
@@ -976,6 +1133,108 @@ components:
           type: [string, 'null']
           format: date-time
           description: Missing or null is stored as `updated_at`.
+        title:
+          type: [string, 'null']
+          description: |
+            Since 1.4.0. Untrusted text written by any workspace member or agent. Missing or null is kept as no title
+            (null). Never interpreted (no Markdown, HTML or mention parsing). Before it goes anywhere, the adapter
+            turns line breaks and tabs into a space, writes every other control or format character as `<U+XXXX>`,
+            and cuts the result to 200 characters (spec FOGO-85 "Issue titles", AC20). Any length is accepted on the
+            wire; the 8 MiB page cap bounds it.
+        created_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Since 1.4.0. Missing or null is kept as unknown (null). A present value that is not RFC 3339 skips that
+            issue with a warning naming its ID, as a malformed `updated_at` does; the rest of the page is kept.
+      additionalProperties: true
+    IssueDetail:
+      type: object
+      required: [id, identifier, creator_type, creator_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+        identifier:
+          type: string
+        status:
+          type: string
+          description: Status key; missing is read as not finished.
+        creator_type:
+          type: string
+          description: '`member` or `agent`.'
+        creator_id:
+          type: string
+          format: uuid
+      additionalProperties: true
+    Comment:
+      type: object
+      required: [author_type, author_id, content, created_at]
+      properties:
+        author_type:
+          type: string
+          description: '`member` or `agent`; anything else is untrusted.'
+        author_id:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        attachments:
+          type: [array, 'null']
+      additionalProperties: true
+    WakeupCondition:
+      type: object
+      required: [type, field, value]
+      properties:
+        type:
+          const: issue_field
+        field:
+          const: status
+        value:
+          type: string
+          description: The status key, `done` for a reflection.
+      additionalProperties: false
+    WakeupWrite:
+      type: object
+      required: [agent_id, condition, instruction, kind, mode, timezone]
+      properties:
+        agent_id:
+          type: string
+          format: uuid
+        condition:
+          $ref: '#/components/schemas/WakeupCondition'
+        instruction:
+          type: string
+          minLength: 1
+        kind:
+          const: event
+        mode:
+          const: once
+        timezone:
+          const: UTC
+      additionalProperties: false
+    Wakeup:
+      type: object
+      required: [id, agent_id, condition]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        condition:
+          type: object
+          description: Any condition; only `issue_field` on `status` is read.
+          additionalProperties: true
+        enabled:
+          type: boolean
+          description: False once a `once` wakeup fired. Not read.
+        fire_count:
+          type: integer
+          description: Not read.
       additionalProperties: true
     TaskRun:
       type: object

@@ -11,7 +11,9 @@
 
 mod config;
 mod sync;
+mod threads;
 mod usage;
+mod wakeups;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -31,6 +33,8 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_VERSION_LEN: usize = 64;
 const WORKSPACE_HEADER: HeaderName = HeaderName::from_static("x-workspace-slug");
+/// The header a run's task token names its workspace with (by ID, as the agent CLI does).
+const WORKSPACE_ID_HEADER: HeaderName = HeaderName::from_static("x-workspace-id");
 
 /// Connect and whole-request timeouts of the adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,8 @@ pub struct MulticaOrchestrator {
     authorization: HeaderValue,
     workspace: String,
     workspace_header: HeaderValue,
+    /// `x-workspace-slug`, or `x-workspace-id` for a run's task token.
+    workspace_header_name: HeaderName,
     timeouts: Timeouts,
     /// Agents as the latest snapshot saw them, so `update_agent` sends only what differs.
     agents: Mutex<HashMap<String, AgentSpec>>,
@@ -160,6 +166,31 @@ impl MulticaOrchestrator {
         workspace: &str,
         timeouts: Timeouts,
     ) -> Result<Self, ConfigError> {
+        Self::build(base_url, token, workspace, WORKSPACE_HEADER, timeouts)
+    }
+
+    /// The adapter of one agent run: it authenticates with the run's task token (`mat_`) and
+    /// names the workspace by ID, so it can read no more than the agent itself.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] when a value is unusable. The error never contains the value.
+    pub fn for_run(
+        base_url: &str,
+        token: &str,
+        workspace_id: &str,
+        timeouts: Timeouts,
+    ) -> Result<Self, ConfigError> {
+        Self::build(base_url, token, workspace_id, WORKSPACE_ID_HEADER, timeouts)
+    }
+
+    fn build(
+        base_url: &str,
+        token: &str,
+        workspace: &str,
+        workspace_header_name: HeaderName,
+        timeouts: Timeouts,
+    ) -> Result<Self, ConfigError> {
         let base_url = config::parse_base_url(base_url).map_err(ConfigError::InvalidUrl)?;
         let token = config::header_value(token).ok_or(ConfigError::InvalidToken)?;
         let workspace_header =
@@ -193,6 +224,7 @@ impl MulticaOrchestrator {
             authorization,
             workspace,
             workspace_header,
+            workspace_header_name,
             timeouts,
             agents: Mutex::new(HashMap::new()),
             workspace_id: Mutex::new(None),
@@ -205,7 +237,10 @@ impl MulticaOrchestrator {
         if authenticated {
             request = request
                 .header(AUTHORIZATION, self.authorization.clone())
-                .header(WORKSPACE_HEADER, self.workspace_header.clone());
+                .header(
+                    self.workspace_header_name.clone(),
+                    self.workspace_header.clone(),
+                );
         }
         let response = request.send().await.map_err(|e| self.unreachable(&e))?;
         let status = response.status();

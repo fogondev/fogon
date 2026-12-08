@@ -167,14 +167,12 @@ fn the_template_is_well_formed() {
             step.status_key
         );
     }
-    // Only the four documented placeholders.
+    // Only documented placeholders. `{memory_repo}` is still replaced but no longer used: memory
+    // is Brasa's tools now (D62), not a repository to check out.
     let mut used = placeholders(&template.preamble);
     used.sort();
     used.dedup();
-    assert_eq!(
-        used,
-        ["human_language", "memory_repo", "project", "project_repo"]
-    );
+    assert_eq!(used, ["human_language", "project", "project_repo"]);
     for step in &template.steps {
         assert!(
             placeholders(&step.instructions).is_empty(),
@@ -277,7 +275,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         workflow.description,
         "Gates of the Fogón brigade (D31) for project fogon. Managed by fogon sync: edit factory.yaml, not this workflow."
     );
-    let preamble = "Project: fogon. Check out the project repository with `multica repo checkout https://github.com/fogondev/fogon` (add `--ref fogon/<issue-key>` once that branch exists) and your role memory with `multica repo checkout https://github.com/fogondev/brigade-memory` (read only: `roles/<your role>/MEMORY.md`). Read `.fogon/scope.md` of the project repository before anything else: it has the project's stack, rules and definition of done. Write comment files under `.fogon/tmp/` in the run directory. The human reads and writes Spanish: every message addressed to the human has its body in Spanish (D45); everything else stays in English. Follow your role instructions; this step tells you what to do now.";
+    let preamble = "Project: fogon. Fogón clones the project repository https://github.com/fogondev/fogon into the run directory before your turn (D70): work in that clone, never with `multica repo checkout`. Your sandbox keeps its `.git/config` and `.git/hooks` read-only, so never set tracking, remotes or config: to work on an existing branch, `git switch --no-track -c fogon/<issue-key> origin/fogon/<issue-key>`; push with `git push origin <branch>`, never `-u`. Read `.fogon/scope.md` of the project repository before anything else: it has the project's stack, rules and definition of done. Write comment files under `.fogon/tmp/` in the run directory. The human reads and writes Spanish: every message addressed to the human has its body in Spanish (D45); everything else stays in English. Follow your role instructions; this step tells you what to do now.";
 
     let backlog = &workflow.steps[0];
     assert_eq!(

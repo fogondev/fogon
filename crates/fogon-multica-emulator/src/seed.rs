@@ -73,10 +73,12 @@ impl Seed {
     }
 }
 
-const TOP_LEVEL: [&str; 14] = [
+const TOP_LEVEL: [&str; 16] = [
+    "comments",
     "issues",
     "task_runs",
     "timelines",
+    "wakeups",
     "token",
     "server_version",
     "clock",
@@ -207,6 +209,8 @@ impl Check {
         doc.insert("issues".to_owned(), issues);
         doc.insert("task_runs".to_owned(), self.task_runs(root, &issue_ids));
         doc.insert("timelines".to_owned(), self.timelines(root, &issue_ids));
+        doc.insert("wakeups".to_owned(), self.wakeups(root, &issue_ids));
+        doc.insert("comments".to_owned(), self.comments(root, &issue_ids));
         doc.insert("other_workspaces".to_owned(), list(&others));
         doc.insert("statuses".to_owned(), Value::Array(statuses.1));
         doc.insert("runtimes".to_owned(), list(&runtimes));
@@ -439,6 +443,13 @@ impl Check {
                 self.bad(&format!("{path}.status"), "not in the status catalog");
             }
             self.time(path, item, "updated_at");
+            if !matches!(
+                item.get("title"),
+                None | Some(Value::Null | Value::String(_))
+            ) {
+                self.bad(&format!("{path}.title"), "must be a string or null");
+            }
+            self.optional_time(path, item, "created_at");
             self.optional_time(path, item, "last_activity_at");
         }
         (list(&items), ids)
@@ -540,6 +551,50 @@ impl Check {
                 }
             }
         }
+    }
+
+    /// `comments`: comment objects by issue ID.
+    fn comments(&mut self, root: &Object, issues: &HashSet<String>) -> Value {
+        self.by_issue(
+            root,
+            "comments",
+            issues,
+            |check, path, _, value| match value.as_array() {
+                Some(list) if list.iter().all(Value::is_object) => {}
+                _ => check.bad(path, "not an array of objects"),
+            },
+        )
+    }
+
+    /// `wakeups`: wakeups (`SeedWakeup`) by issue ID.
+    fn wakeups(&mut self, root: &Object, issues: &HashSet<String>) -> Value {
+        self.by_issue(root, "wakeups", issues, |check, path, _, value| {
+            let Some(wakeups) = value.as_array() else {
+                check.bad(path, "not an array");
+                return;
+            };
+            for (at, wakeup) in wakeups.iter().enumerate() {
+                let at = format!("{path}[{at}]");
+                let Some(wakeup) = wakeup.as_object() else {
+                    check.bad(&at, "not an object");
+                    continue;
+                };
+                check.id(&at, wakeup);
+                if !wakeup
+                    .get("agent_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_uuid)
+                {
+                    check.bad(&format!("{at}.agent_id"), "not a UUID");
+                }
+                if !wakeup.get("condition").is_some_and(Value::is_object) {
+                    check.bad(&format!("{at}.condition"), "required object");
+                }
+                if !wakeup.get("enabled").is_some_and(Value::is_boolean) {
+                    check.bad(&format!("{at}.enabled"), "required boolean");
+                }
+            }
+        })
     }
 
     /// `timelines`: entries and the cut flag by issue ID.
@@ -752,6 +807,35 @@ mod tests {
         assert!(found.contains(&"seed: agents[0].runtime_id: not a seeded runtime".to_owned()));
         assert!(found.contains(&"seed: extra: unknown field".to_owned()));
         assert!(found.iter().all(|line| !line.contains("has space")));
+    }
+
+    #[test]
+    fn issue_titles_and_creation_times_are_optional_but_typed() {
+        let issue = |extra: Value| {
+            let mut seed = minimal();
+            let mut item = json!({"id": "00000000-0000-4000-8000-0000000000e1",
+                "identifier": "A-1", "project_id": null,
+                "status": "todo", "updated_at": "2026-01-01T00:00:00Z"});
+            item.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            seed["issues"] = json!([item]);
+            problems(&seed)
+        };
+        let none = Vec::<String>::new();
+        assert_eq!(issue(json!({})), none);
+        assert_eq!(
+            issue(json!({"title": "t", "created_at": "2026-01-01T00:00:00Z"})),
+            none
+        );
+        assert_eq!(issue(json!({"title": null, "created_at": null})), none);
+        assert_eq!(
+            issue(json!({"title": 3, "created_at": "yesterday"})),
+            [
+                "seed: issues[0].title: must be a string or null",
+                "seed: issues[0].created_at: not a date-time"
+            ]
+        );
     }
 
     #[test]

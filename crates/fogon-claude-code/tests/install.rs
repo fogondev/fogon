@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    BrigadePack, Drift, InstallOptions, McpSettings, check_role_permissions,
+    BrigadePack, Drift, InstallOptions, McpSettings, PermissionsInstaller, check_role_permissions,
     install_role_permissions,
 };
 use fogon_core::factory::domain::{Role, StackCommands};
@@ -63,6 +63,8 @@ impl Setup {
             allow_group_writable_guard: false,
             attribution: true,
             mcp: None,
+            orchestrator_host: None,
+            repos: Vec::new(),
         }
     }
 
@@ -71,7 +73,7 @@ impl Setup {
         InstallOptions {
             mcp: Some(McpSettings {
                 server: self.guard.clone(),
-                memory: self.root.join("home/.fogon/memory"),
+                memory: self.root.join("home/.fogon/brasa/memory.db"),
                 agents: BTreeMap::from([
                     ("architect".to_owned(), "arch".to_owned()),
                     ("developer".to_owned(), "dev".to_owned()),
@@ -561,7 +563,8 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
     let value = json(&path);
     let server = &value["mcpServers"]["fogon-memory"];
     assert_eq!(server["command"], s.guard.to_str().unwrap());
-    let memory = s.root.join("home/.fogon/memory");
+    let db = s.root.join("home/.fogon/brasa/memory.db");
+    // No role of the embedded pack reads outside text, so no `--outside-role` (D67, E1).
     assert_eq!(
         server["args"],
         serde_json::json!([
@@ -570,8 +573,10 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
             "architect",
             "--agent",
             "arch",
-            "--memory",
-            memory.to_str().unwrap()
+            "--db",
+            db.to_str().unwrap(),
+            "--budget",
+            "12000"
         ])
     );
     assert_eq!(
@@ -661,5 +666,270 @@ fn policy_has_the_multica_list_and_settings_pin_the_git_configuration() {
             }),
             "{role}"
         );
+    }
+}
+
+/// D68 (CISO G1 and H3 on FOGO-116): every role's Bash, `multica` included, runs in Claude
+/// Code's OS sandbox, so the code a role runs (`make test`, a pull request's build) cannot reach
+/// Brasa's database or Multica's task file, and cannot step out of the sandbox.
+#[test]
+fn every_role_runs_bash_in_the_os_sandbox() {
+    let Some(setup) = setup() else { return };
+    let options = InstallOptions {
+        orchestrator_host: Some("multica.example".to_owned()),
+        ..setup.options()
+    };
+    install(&options).unwrap();
+    for role in ROLES {
+        let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
+        let sandbox = &settings["sandbox"];
+        assert_eq!(sandbox["enabled"], true, "{role}");
+        assert_eq!(sandbox["failIfUnavailable"], true, "{role}");
+        assert_eq!(sandbox["allowUnsandboxedCommands"], false, "{role}");
+        assert!(sandbox.get("excludedCommands").is_none(), "{role}");
+        let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
+        for path in [
+            "~/.fogon/brasa",
+            "~/.fogon/fogond.json",
+            "~/.multica",
+            "~/.ssh",
+        ] {
+            assert!(deny_read.contains(&Value::from(path)), "{role}: {path}");
+        }
+        let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
+        assert!(
+            !write
+                .iter()
+                .any(|p| p.as_str().unwrap().starts_with("~/.fogon"))
+        );
+        let network = &sandbox["network"];
+        assert_eq!(network["strictAllowlist"], true, "{role}");
+        let domains = network["allowedDomains"].as_array().unwrap();
+        assert!(domains.contains(&Value::from("github.com")), "{role}");
+        // CI logs, so a role can read why a check failed.
+        assert!(
+            domains.contains(&Value::from(
+                "results-receiver.actions.githubusercontent.com"
+            )),
+            "{role}"
+        );
+        assert!(domains.contains(&Value::from("multica.example")), "{role}");
+        let lookups = network["allowMachLookup"].as_array().unwrap();
+        assert!(lookups.contains(&Value::from("com.apple.trustd.agent")));
+        // CISO H2: the Docker engine only for the roles that run docker.
+        let sockets = if matches!(role, "developer" | "devops") {
+            serde_json::json!(["~/.fogon/run/sccache.sock", "~/.colima/default/docker.sock"])
+        } else {
+            serde_json::json!(["~/.fogon/run/sccache.sock"])
+        };
+        assert_eq!(network["allowUnixSockets"], sockets, "{role}");
+    }
+    assert_eq!(setup.check(), Vec::<String>::new());
+}
+
+#[test]
+fn without_an_orchestrator_host_only_the_fixed_domains_are_allowed() {
+    let Some(setup) = setup() else { return };
+    install(&setup.options()).unwrap();
+    let settings = json(&setup.file("roles/developer/claude/settings.json"));
+    let domains = settings["sandbox"]["network"]["allowedDomains"]
+        .as_array()
+        .unwrap();
+    assert!(!domains.iter().any(|d| d == "multica.example"));
+    assert!(domains.contains(&Value::from("index.crates.io")));
+}
+
+/// CISO E1 on FOGO-116: the roles that read outside text come from the installed policies, not
+/// from a list written by hand.
+#[test]
+fn the_outside_roles_come_from_the_policies_with_network() {
+    let Some(s) = setup() else { return };
+    let stack = StackCommands::new(Vec::new());
+    let mut policies: Vec<_> = Role::ALL
+        .into_iter()
+        .map(|role| {
+            let doc = EmbeddedBrigadePack.role(role).unwrap();
+            fogon_core::factory::application::role_policy(role, &doc.permissions, &stack)
+        })
+        .collect();
+    for policy in &mut policies {
+        policy.network = matches!(policy.role.as_str(), "qa" | "devops");
+    }
+    FsPermissionsInstaller
+        .install(&policies, &s.with_mcp())
+        .unwrap();
+    let args = &json(&s.file("roles/architect/mcp.json"))["mcpServers"]["fogon-memory"]["args"];
+    let args: Vec<&str> = args
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        args[9..],
+        ["--outside-role", "devops", "--outside-role", "qa"]
+    );
+}
+
+/// D70: before every turn, outside the sandbox, `fogon prepare-run` clones the project
+/// repositories the run directory lacks; without repositories there is no such hook.
+#[test]
+fn every_role_clones_the_project_repositories_before_each_turn() {
+    let Some(setup) = setup() else { return };
+    let repos = vec![
+        "https://github.com/fogondev/fogon".to_owned(),
+        "https://github.com/fogondev/fogon.dev".to_owned(),
+    ];
+    let options = InstallOptions {
+        repos: repos.clone(),
+        ..setup.options()
+    };
+    install(&options).unwrap();
+    let guard = setup.guard.display();
+    for role in ROLES {
+        let settings = json(&setup.file(&format!("roles/{role}/claude/settings.json")));
+        let hook = &settings["hooks"]["UserPromptSubmit"][0]["hooks"][0];
+        assert_eq!(hook["type"], "command", "{role}");
+        assert_eq!(
+            hook["command"],
+            format!(
+                "{guard} prepare-run --repo 'https://github.com/fogondev/fogon' \
+                 --repo 'https://github.com/fogondev/fogon.dev'"
+            ),
+            "{role}"
+        );
+        assert_eq!(hook["timeout"], 300, "{role}");
+    }
+    assert!(setup.check().is_empty(), "{:?}", setup.check());
+
+    install(&setup.options()).unwrap();
+    let settings = json(&setup.file("roles/qa/claude/settings.json"));
+    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+}
+
+/// A repository that is not a plain `https://` URL never reaches the hook's command line.
+#[test]
+fn a_repository_that_is_not_a_plain_https_url_is_refused() {
+    let Some(setup) = setup() else { return };
+    for url in [
+        "http://github.com/o/r",
+        "https://github.com/o/r';touch x'",
+        "https://github.com/o/$(id)",
+        "https://github.com/o/r r",
+    ] {
+        let options = InstallOptions {
+            repos: vec![url.to_owned()],
+            ..setup.options()
+        };
+        let refused = install(&options).unwrap_err();
+        assert!(refused.contains("repository"), "{url}: {refused}");
+        assert!(!setup.dir.join("permissions.json").exists(), "{url}");
+    }
+}
+
+/// D64, Brasa step 3: before every turn, outside the sandbox, `fogon-mcp pack` puts the run's
+/// context pack in the context of each role with an agent, within the role's budget (ADR-001:
+/// from 4 k for the Chief of Staff and DevOps to 12 k for the Architect).
+#[test]
+fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
+    let Some(s) = setup() else { return };
+    let options = InstallOptions {
+        repos: vec!["https://github.com/fogondev/fogon".to_owned()],
+        ..s.with_mcp()
+    };
+    install(&options).unwrap();
+    let server = s.guard.display();
+    let db = s.root.join("home/.fogon/brasa/memory.db");
+    let db = db.display();
+    for (role, agent, budget) in [("architect", "arch", 12_000), ("developer", "dev", 8_000)] {
+        let settings = json(&s.file(&format!("roles/{role}/claude/settings.json")));
+        let hooks = &settings["hooks"]["UserPromptSubmit"][0]["hooks"];
+        assert!(
+            hooks[0]["command"]
+                .as_str()
+                .unwrap()
+                .contains(" prepare-run "),
+            "{role}"
+        );
+        assert_eq!(
+            hooks[1]["command"],
+            format!("{server} pack --role {role} --agent {agent} --db {db} --budget {budget}"),
+            "{role}"
+        );
+        assert_eq!(hooks[1]["timeout"], 60, "{role}");
+        // D71: when a turn would end, the reflection check, with the same flags.
+        let stop = &settings["hooks"]["Stop"][0]["hooks"][0];
+        assert_eq!(
+            stop["command"],
+            format!("{server} reflected --role {role} --agent {agent} --db {db} --budget {budget}"),
+            "{role}"
+        );
+        assert_eq!(stop["timeout"], 60, "{role}");
+        // The server the role calls ranks with the same budget.
+        let args =
+            json(&s.file(&format!("roles/{role}/mcp.json")))["mcpServers"]["fogon-memory"]["args"]
+                .clone();
+        assert_eq!(args[8], budget.to_string(), "{role}");
+    }
+    // A role with no agent has no memory to push, and no reflection to check.
+    let ciso = json(&s.file("roles/ciso/claude/settings.json"));
+    assert!(ciso["hooks"].get("Stop").is_none());
+    assert_eq!(
+        ciso["hooks"]["UserPromptSubmit"][0]["hooks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(s.check().is_empty(), "{:?}", s.check());
+
+    // Without repositories the pack still arrives.
+    install(&s.with_mcp()).unwrap();
+    let hooks = &json(&s.file("roles/developer/claude/settings.json"))["hooks"]["UserPromptSubmit"]
+        [0]["hooks"];
+    assert_eq!(hooks.as_array().unwrap().len(), 1);
+    assert!(hooks[0]["command"].as_str().unwrap().contains(" pack "));
+}
+
+#[test]
+fn the_eval_container_render_differs_from_production_only_in_the_os_sandbox() {
+    // D75: inside the eval container Claude Code's OS sandbox is off; `fogon permissions install`
+    // (D68) keeps it on, and nothing else changes.
+    let Some(s) = setup() else { return };
+    install(&s.options()).unwrap();
+    let stack = StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]);
+    let policies = Role::ALL
+        .iter()
+        .map(|role| {
+            let doc = EmbeddedBrigadePack.role(*role).unwrap();
+            fogon_core::factory::application::role_policy(*role, &doc.permissions, &stack)
+        })
+        .collect();
+    let renderer =
+        fogon_claude_code::ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", true);
+    for role in ROLES {
+        let production = fs::read_to_string(s.file(&format!("roles/{role}/claude/settings.json")))
+            .unwrap()
+            .replace(s.dir.to_str().unwrap(), "/eval/config")
+            .replace(s.guard.to_str().unwrap(), "/opt/fogon/bin/fogon");
+        let mut production: Value = serde_json::from_str(&production).unwrap();
+        let in_container =
+            fogon_core::evals::application::InstallRenderer::expected(&renderer, role)
+                .unwrap()
+                .into_iter()
+                .find(|(path, _)| path.ends_with("claude/settings.json"))
+                .unwrap()
+                .1;
+        let mut eval: Value = serde_json::from_str(&in_container).unwrap();
+        assert_eq!(production["sandbox"]["enabled"], true, "{role}");
+        assert_eq!(production["sandbox"]["failIfUnavailable"], true, "{role}");
+        assert_eq!(eval["sandbox"]["enabled"], false, "{role}");
+        assert_eq!(eval["sandbox"]["failIfUnavailable"], false, "{role}");
+        for settings in [&mut production, &mut eval] {
+            let sandbox = settings["sandbox"].as_object_mut().unwrap();
+            sandbox.remove("enabled");
+            sandbox.remove("failIfUnavailable");
+        }
+        assert_eq!(production, eval, "{role}");
     }
 }

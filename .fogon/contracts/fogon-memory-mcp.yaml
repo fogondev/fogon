@@ -9,6 +9,11 @@
 # a tool or field, or tightening a limit, is major and needs an ADR.
 #
 # Status: accepted with ADRs 0007 to 0010 (2026-12-06, D54).
+#
+# Superseded by Brasa (D62, ADR-001): `fogon-mcp serve` now serves Brasa's tools (`context_pack`, `remember`,
+# `recall`, `outcomes`, `reflect`, `consolidate`) under the same server name, launched with `--db <path>` and
+# `--outside-role <role>` instead of `--memory`. Brasa's tools are fixed by `crates/brasa/brasa-mcp` and its tests.
+# This file is kept as history of the 1.0.0 contract and no test reads it any more.
 contract: fogon-memory-mcp
 version: 1.0.0
 server:

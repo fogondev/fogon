@@ -5,8 +5,8 @@
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange,
-    StatusKey, StoredRun, TokenCounts, UsageLine,
+    IssueBatch, IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus,
+    StatusChange, StatusKey, StoredRun, TokenCounts, UsageLine,
 };
 use fogon_sqlite::SqliteStateStore;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -55,6 +55,8 @@ fn batch(updated: i64, runs: Vec<StoredRun>) -> IssueBatch {
             status: StatusKey::new("in_dev").expect("status"),
             updated_at: Timestamp(updated),
             last_activity_at: Timestamp(updated),
+            title: None,
+            created_at: None,
         },
         runs,
         changes: vec![],
@@ -110,6 +112,62 @@ async fn dump(path: &std::path::Path) -> Vec<String> {
     }
     lines.sort();
     lines
+}
+
+#[tokio::test]
+async fn ac20_titles_and_creation_times_are_kept_and_old_rows_read_as_unknown() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            batch(10, vec![run("r1", Some("a1"), "running", 100, 7)]),
+        )
+        .await
+        .expect("store");
+    let board = f.store.board(&scope()).await.expect("board");
+    assert_eq!(board.len(), 1);
+    assert!(board[0].title.is_none() && board[0].created_at.is_none());
+    assert_eq!(board[0].runs.len(), 1);
+    assert_eq!(board[0].runs[0].agent, Some(remote("a1")));
+    assert!(!f.store.issue_cursors(&scope()).await.expect("cursors")[0].has_title);
+
+    let mut titled = batch(10, vec![run("r1", Some("a1"), "running", 100, 7)]);
+    titled.issue.title = Some(IssueTitle::new("A \u{202e} title"));
+    titled.issue.created_at = Some(Timestamp(5));
+    f.store.store_issue(&scope(), titled).await.expect("again");
+    let board = f.store.board(&scope()).await.expect("board");
+    assert_eq!(
+        board[0].title.as_ref().map(IssueTitle::as_str),
+        Some("A <U+202E> title")
+    );
+    assert_eq!(board[0].created_at, Some(Timestamp(5)));
+    assert!(f.store.issue_cursors(&scope()).await.expect("cursors")[0].has_title);
+}
+
+#[tokio::test]
+async fn ac18_a_second_process_writing_waits_for_the_lock_instead_of_failing() {
+    let f = fixture().await;
+    let mut other = SqliteConnectOptions::new()
+        .filename(&f.path)
+        .connect()
+        .await
+        .expect("connect");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .await
+        .expect("lock");
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        sqlx::query("COMMIT")
+            .execute(&mut other)
+            .await
+            .expect("commit");
+    });
+    f.store
+        .store_issue(&scope(), batch(10, vec![]))
+        .await
+        .expect("the write waited for the lock");
+    release.await.expect("release");
 }
 
 #[tokio::test]

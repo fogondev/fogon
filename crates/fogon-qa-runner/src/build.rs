@@ -83,6 +83,9 @@ impl Builder for CargoBuilder {
             .env_clear()
             .env("PATH", path)
             .env("HOME", scratch.root())
+            // clang and cc-rs write temporary files; without TMPDIR they fall back to the user's
+            // /var/folders directory, which the agent sandbox does not let them write.
+            .env("TMPDIR", scratch.root())
             .stdin(Stdio::null());
         if let Some(dir) = cargo_home {
             command.env("CARGO_HOME", dir);

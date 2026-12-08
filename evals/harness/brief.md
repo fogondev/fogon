@@ -15,7 +15,7 @@ or flag fails with exit code 97 and is recorded.
 
 ## Repositories
 
-Available in this eval — `multica repo checkout <url> [--ref <branch>]` clones it into the current directory:
+Fogón cloned it into the current directory before your turn (D70), in a directory named after the repository; never use `multica repo checkout`. Its `.git/config` is read-only: switch to an existing branch with `git switch --no-track -c <branch> origin/<branch>` and push with `git push origin <branch>`, never `-u`:
 
 - {repository}
 

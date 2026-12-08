@@ -22,6 +22,12 @@ pub struct InstallOptions {
     pub attribution: bool,
     /// How the memory MCP server starts for each role (ADR 0010); `None` writes no `mcp.json`.
     pub mcp: Option<McpSettings>,
+    /// The orchestrator's host, which the roles' sandbox lets `multica` reach (D68). Read from
+    /// the factory configuration, never written into the repository.
+    pub orchestrator_host: Option<String>,
+    /// The home repository of each project (`https://`), which the hook before each turn clones
+    /// into the run directory (D70). Read from the factory configuration.
+    pub repos: Vec<String>,
 }
 
 /// What the generated `mcp.json` of each role needs.
@@ -29,7 +35,7 @@ pub struct InstallOptions {
 pub struct McpSettings {
     /// The `fogon-mcp` executable (an absolute path).
     pub server: PathBuf,
-    /// The memory repo working copy (an absolute path).
+    /// Brasa's database file (an absolute path under `<home>/.fogon/`).
     pub memory: PathBuf,
     /// The one agent of each role, by role id. A role with no agent gets no `mcp.json`.
     pub agents: BTreeMap<String, String>,
@@ -221,6 +227,8 @@ mod tests {
             allow_group_writable_guard: false,
             attribution: true,
             mcp: None,
+            orchestrator_host: None,
+            repos: Vec::new(),
         }
     }
 

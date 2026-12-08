@@ -60,6 +60,9 @@ pub trait AgentProvider {
     fn login_probe_args(&self) -> Vec<String>;
     /// One line of the stream; `None` when it is not a line of the provider's format.
     fn parse_line(&self, line: &str) -> Option<StreamEvent>;
+    /// What a line of the stream says about how the turn ended (its error and text), when the line
+    /// is the provider's final result. Shown to the user and stored, after redaction.
+    fn result_text(&self, line: &str) -> Option<String>;
 }
 
 /// What the agent is given, on one side of the change.
@@ -147,6 +150,9 @@ pub struct RealRequest<'a> {
     pub price_micro_usd_per_mtok: u64,
     /// The kill escalation and watchdog clock.
     pub timing: StopTiming,
+    /// A stop request the caller owns (SIGINT, SIGTERM, SIGHUP): once set, the running turn is
+    /// stopped through the kill escalation and no further run starts.
+    pub interrupt: &'a AtomicBool,
 }
 
 /// What `run_real` talks to.
@@ -189,6 +195,17 @@ pub struct RealRunReport {
     pub unparsed: u32,
 }
 
+impl RealRunReport {
+    /// The turn ended badly and used no tokens: the model never answered, so the run says nothing
+    /// about the roles it was meant to compare.
+    #[must_use]
+    pub fn failed_before_model(&self) -> bool {
+        self.record.turns.first().is_none_or(|t| {
+            t.usage.is_empty() && !(t.outcome == "exited" && t.exit_code == Some(0))
+        })
+    }
+}
+
 /// What an invocation did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RealReport {
@@ -204,6 +221,8 @@ pub struct RealReport {
     pub not_run: Vec<String>,
     /// Tokens spent by the whole invocation.
     pub tokens: u64,
+    /// The invocation was stopped by `RealRequest::interrupt`.
+    pub interrupted: bool,
 }
 
 struct Planned<'a> {
@@ -347,7 +366,8 @@ fn plan<'a, W: RealWorkspace, P: AgentProvider>(
         let found: Vec<&RunRecord> = request
             .reuse
             .iter()
-            .filter(|r| r.case == case.id && r.inputs == expected)
+            // A record without an image id is never reused, whatever the workspace says (E3).
+            .filter(|r| r.case == case.id && r.inputs.image.is_some() && r.inputs == expected)
             .take(repeat as usize)
             .collect();
         let reused = u32::try_from(found.len()).unwrap_or(repeat);
@@ -398,12 +418,12 @@ where
     for (index, run) in planned.iter().enumerate() {
         let name = format!("{} {}", printable(&run.case.id), run.side.label());
         let budget = run.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET);
-        let reason = match stopped {
-            Some(reason) => Some(reason),
-            None if spent.saturating_add(budget) > EVAL_TOKEN_CAP => Some("budget"),
-            None => None,
-        };
-        if let Some(reason) = reason {
+        if request.interrupt.load(Ordering::SeqCst) {
+            report.interrupted = true;
+            stopped = Some("interrupted");
+        }
+        let over = spent.saturating_add(budget) > EVAL_TOKEN_CAP;
+        if let Some(reason) = stopped.or(over.then_some("budget")) {
             let line = format!("{name}: not run ({reason})");
             let _ = writeln!(out, "{line}");
             report.not_run.push(line);
@@ -423,6 +443,7 @@ where
             token: request.token,
             name: format!("fogon-eval-{}-{}", request.run_id, index + 1),
             timing: request.timing,
+            interrupt: request.interrupt,
             spent_before: spent,
             notes: RefCell::default(),
         };
@@ -444,31 +465,53 @@ where
             Some("refused") => stopped = Some("stopped after a refused run"),
             _ => {}
         }
-        let _ = writeln!(
-            out,
-            "{name} #{}: {}, {} tokens (total {spent})",
+        if notes.interrupted {
+            report.interrupted = true;
+            stopped = Some("interrupted");
+        }
+        let line = format!(
+            "{name} #{}: {}, {} tokens (total {spent}){}",
             run.repeat + 1,
             printable(turn.unwrap_or("unknown")),
-            notes.tokens
+            notes.tokens,
+            if notes.interrupted {
+                " (interrupted)"
+            } else {
+                ""
+            }
         );
+        let _ = writeln!(out, "{line}");
         if let Some(finding) = &notes.finding {
             let _ = writeln!(out, "  {finding}");
         }
-        report.runs.push(RealRunReport {
-            side: run.side,
-            repeat: run.repeat,
-            record: outcome.record,
-            finding: notes.finding,
-            unparsed: notes.unparsed,
-        });
+        if let Some(kept) = &outcome.kept {
+            let _ = writeln!(out, "  kept: {}", printable(kept));
+        }
+        report.runs.push(finished(run, outcome.record, notes));
     }
     report.tokens = spent;
     Ok(())
 }
 
+/// What the report keeps of a run that happened.
+fn finished(run: &Planned<'_>, record: RunRecord, notes: Notes) -> RealRunReport {
+    RealRunReport {
+        side: run.side,
+        repeat: run.repeat,
+        record,
+        finding: if notes.interrupted {
+            Some("interrupted".to_owned())
+        } else {
+            notes.finding
+        },
+        unparsed: notes.unparsed,
+    }
+}
+
 /// What a turn leaves besides its record.
 #[derive(Debug, Default)]
 struct Notes {
+    interrupted: bool,
     tokens: u64,
     finding: Option<String>,
     unparsed: u32,
@@ -497,6 +540,7 @@ struct ContainerRunner<'a, W, E, P> {
     token: &'a Secret,
     name: String,
     timing: StopTiming,
+    interrupt: &'a AtomicBool,
     spent_before: u64,
     notes: RefCell<Notes>,
 }
@@ -530,6 +574,7 @@ where
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             num_turns: None,
             usage: meter.usage(),
+            reason: None,
         };
         let mut meter = TurnMeter::new(self.provider.name());
         let spec = self
@@ -553,24 +598,48 @@ where
             result,
             stops,
             timed_out,
+            interrupted,
             last_line,
+            last_result,
         } = self.stream(&spec, handle, limit, &mut meter);
         let (outcome, exit_code) = match result {
             _ if stops.over_cap => ("budget", None),
             _ if timed_out => ("timeout", None),
-            _ if stops.oversize || stops.disk => ("crashed", None),
+            _ if stops.oversize || stops.disk || interrupted => ("crashed", None),
             Ok(3) => ("refused", Some(3)),
             Ok(code) => ("exited", Some(code)),
             Err(_) => ("crashed", None),
         };
         let mut notes = self.notes.borrow_mut();
+        notes.interrupted = interrupted;
         notes.tokens = meter.total();
         notes.unparsed = meter.unparsed();
-        if outcome == "refused" {
-            notes.finding = Some(printable(&last_line.replace(self.token.expose(), REDACTED)));
+        // A turn that ends badly says why: the provider's `result` line when it printed one, the
+        // last line otherwise. A clean exit has nothing to say.
+        let failed = outcome == "refused" || (outcome == "exited" && exit_code != Some(0));
+        let mut ended = turn(outcome, exit_code, &meter);
+        if failed {
+            let reason = reason_of(self.token.expose(), last_result, &last_line);
+            notes.finding = Some(reason.clone());
+            ended.reason = Some(reason);
         }
-        turn(outcome, exit_code, &meter)
+        ended
     }
+}
+
+/// The longest reason kept, in characters.
+const REASON_CHARS: usize = 200;
+
+/// Why a turn failed, for the record and the terminal: redacted first and bounded after, so that
+/// a token the bound would cut in two is not left half visible.
+fn reason_of(token: &str, last_result: Option<String>, last_line: &str) -> String {
+    let text = last_result.unwrap_or_else(|| last_line.to_owned());
+    let text = if token.is_empty() {
+        text
+    } else {
+        text.replace(token, REDACTED)
+    };
+    printable(&text.chars().take(REASON_CHARS).collect::<String>())
 }
 
 /// How a container's stream ended.
@@ -578,7 +647,11 @@ struct Streamed {
     result: Result<i32, EngineError>,
     stops: Stops,
     timed_out: bool,
+    interrupted: bool,
+    /// The last line that was not blank, as it came.
     last_line: String,
+    /// The text of the last `result` line, when the provider printed one.
+    last_result: Option<String>,
 }
 
 /// The thread that stops a container from outside the stream: it kills at the turn's deadline
@@ -593,7 +666,13 @@ struct Watchdog<'a, W: RealWorkspace, E> {
     timing: StopTiming,
     timed_out: &'a AtomicBool,
     disk: &'a AtomicBool,
+    /// The caller's stop request, and whether this turn was stopped by it.
+    interrupt: &'a AtomicBool,
+    interrupted: &'a AtomicBool,
 }
+
+/// How often the watchdog looks at the caller's stop request.
+const INTERRUPT_CHECK: Duration = Duration::from_millis(250);
 
 impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
     /// Runs until the sender is dropped, which is when `run` has returned (or unwound).
@@ -608,6 +687,7 @@ impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
             let wait = match stopped_at {
                 None => timing
                     .poll
+                    .min(INTERRUPT_CHECK)
                     .min(self.limit.saturating_sub(started.elapsed())),
                 Some(at) => {
                     let next = match stage {
@@ -629,7 +709,9 @@ impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => {}
             }
             let Some(at) = stopped_at else {
-                if started.elapsed() >= self.limit {
+                if self.interrupt.load(Ordering::SeqCst) {
+                    self.interrupted.store(true, Ordering::SeqCst);
+                } else if started.elapsed() >= self.limit {
                     self.timed_out.store(true, Ordering::SeqCst);
                 } else if self.workspace.run_root_bytes(self.handle) > MAX_RUN_ROOT_BYTES {
                     self.disk.store(true, Ordering::SeqCst);
@@ -680,8 +762,10 @@ where
         let engine = self.engine;
         let timed_out = AtomicBool::new(false);
         let disk = AtomicBool::new(false);
+        let interrupted = AtomicBool::new(false);
         let mut stops = Stops::default();
         let mut last_line = String::new();
+        let mut last_result: Option<String> = None;
         let mut killed = false;
         let mut guard = KillOnDrop {
             engine,
@@ -697,13 +781,18 @@ where
             timing: self.timing,
             timed_out: &timed_out,
             disk: &disk,
+            interrupt: self.interrupt,
+            interrupted: &interrupted,
         };
         let result = std::thread::scope(|scope| {
             let (stop, stopped) = channel::<()>();
             scope.spawn(move || watchdog.watch(&stopped));
             let mut on_line = |line: &str| {
                 if !line.trim().is_empty() {
-                    last_line = line.chars().take(200).collect();
+                    line.clone_into(&mut last_line);
+                    if let Some(text) = self.provider.result_text(line) {
+                        last_result = Some(text);
+                    }
                 }
                 if killed {
                     return;
@@ -739,7 +828,9 @@ where
             result,
             stops,
             timed_out: timed_out.load(Ordering::SeqCst),
+            interrupted: interrupted.load(Ordering::SeqCst),
             last_line,
+            last_result,
         }
     }
 }

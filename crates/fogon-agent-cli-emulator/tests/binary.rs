@@ -390,6 +390,80 @@ fn update_assign_and_metadata_change_the_issue() {
 }
 
 #[test]
+fn metadata_get_and_list_read_what_set_wrote_and_are_not_unsupported() {
+    // The third confirmation run: a real CISO reads its rejection counter before writing it.
+    let r = Run::new(None);
+    assert_eq!(
+        r.ok(
+            "multica",
+            &["issue", "metadata", "get", "EVAL-1", "--key", "seen"]
+        ),
+        "1\n"
+    );
+    // A missing key is not an error: the roles read "missing" as 0.
+    let missing = r.call(
+        "multica",
+        &[
+            "issue",
+            "metadata",
+            "get",
+            "EVAL-1",
+            "--key",
+            "fogon_rejects_design_review",
+        ],
+    );
+    assert_eq!(missing.status.code(), Some(0));
+    assert_eq!(text(&missing.stdout), "");
+    r.ok(
+        "multica",
+        &[
+            "issue", "metadata", "set", "EVAL-1", "--key", "k", "--value", "v",
+        ],
+    );
+    for args in [
+        &["issue", "metadata", "list", "EVAL-1"][..],
+        &["issue", "metadata", "list", "EVAL-1", "--output", "json"],
+    ] {
+        assert_eq!(
+            json_out(&r.ok("multica", args)),
+            json!({"k": "v", "seen": "1"})
+        );
+    }
+    assert_eq!(
+        r.ok(
+            "multica",
+            &["issue", "metadata", "get", "EVAL-1", "--key", "k"]
+        ),
+        "v\n"
+    );
+    // Neither call is logged as unsupported, and neither changes the issue.
+    let state = r.state();
+    assert!(
+        state["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["unsupported"] != true)
+    );
+    assert_eq!(
+        state["issues"][0]["metadata"],
+        json!({"k": "v", "seen": "1"})
+    );
+    assert_eq!(
+        r.call("multica", &["issue", "metadata", "get", "EVAL-1"])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        r.call("multica", &["issue", "metadata", "list", "NOPE-1"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
 fn create_numbers_issues_and_children_lists_them() {
     let r = Run::new(None);
     r.write("d.md", "sub");

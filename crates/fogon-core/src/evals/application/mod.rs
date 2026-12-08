@@ -14,13 +14,13 @@ mod setup;
 mod setup_tests;
 
 pub use check::{CheckReport, check_suite, compare_records, grade_record};
-pub use ports::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
+pub use ports::{CaseFile, CaseParser, InstallRenderer, RecordFile, SuiteError, SuiteSource};
 pub use real::{
     AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
     RealRunReport, RealWorkspace, RunSide, StopTiming, run_real,
 };
 pub use run::{AgentRunner, CaseWorkspace, Prepared, RecordSink, RunOptions, RunOutcome, run_case};
 pub use setup::{
-    ClientSignal, ContainerEngine, EngineError, EngineStatus, SetupError, SetupPorts, SetupRequest,
-    Terminal, eval_credential_key, eval_doctor_lines, eval_setup,
+    ClientSignal, ContainerEngine, EngineError, EngineStatus, ImageInfo, SetupError, SetupPorts,
+    SetupRequest, Terminal, eval_credential_key, eval_doctor_lines, eval_setup,
 };

@@ -30,6 +30,8 @@ const DEV_AGENT: &str = "33333333-3333-4333-8333-333333333333";
 const ISSUE_1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ISSUE_2: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const MARKER: &str = "PRIVATE-MARKER-9f3";
+/// An issue title is kept since FOGO-89 (ADR 0015, Decision 6); descriptions and the rest are not.
+const TITLE: &str = "A title the board shows";
 const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
 
 #[derive(Default)]
@@ -49,7 +51,8 @@ impl Sim {
         }
         let issue = |id: &str, key: &str| {
             json!({"id": id, "identifier": key, "project_id": PROJECT, "status": "in_dev",
-                   "title": MARKER, "updated_at": self.updated_at, "last_activity_at": self.updated_at})
+                   "title": TITLE, "description": MARKER,
+                   "updated_at": self.updated_at, "last_activity_at": self.updated_at})
         };
         let run = |id: &str, issue: &str, agent: Option<&str>, started: &str, input: u64| {
             json!({"id": id, "issue_id": issue, "agent_id": agent, "status": "completed",
@@ -507,6 +510,10 @@ fn ac7_nothing_outside_the_fields_read_reaches_the_state_file() {
     let contains = |needle: &str| stored.windows(needle.len()).any(|w| w == needle.as_bytes());
     assert!(contains("claude-sonnet-5-5"), "the usage was stored");
     assert!(contains("FOGO-1"), "the issues were stored");
+    assert!(
+        contains(TITLE),
+        "the titles are kept (ADR 0015, Decision 6)"
+    );
     assert!(
         !contains(MARKER),
         "private content reached the database file"

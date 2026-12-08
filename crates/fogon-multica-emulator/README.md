@@ -13,11 +13,18 @@ Part A of three. Every **read** operation works, with authentication, the worksp
 (`501` for anything outside the contract, `400` for invalid bodies) and the inspection endpoints. Write operations
 check their body and then answer `501` until part B.
 
-The metrics reads are served too (contract 1.2.1): `listIssues` (the only route with a query string: exactly
+The metrics reads are served too (contract 1.2.1): `listIssues` (with a fixed query string: exactly
 `workspace_id`, `project_id`, `limit=100` and `offset`, each once; anything else is `400`, a foreign workspace `403`),
 `listIssueRuns` and `getIssueTimeline`. They read the seed keys `issues`, `task_runs` and `timelines` (all optional,
 so a 1.0.0 seed still loads). A timeline entry with a `truncated` value is answered with the `X-Timeline-Truncated`
 header. `fogon stats` runs against them in the demo.
+
+So are the reads and writes of an agent run (contract 1.3.0, D71), which name the workspace with `X-Workspace-ID`:
+`listAgentTasks` (`limit=20`), `getIssue`, `listIssueComments` (`fold=false`), `listIssueWakeups` and
+`createIssueWakeup`. Wakeups are never deduplicated, as in Multica. `POST /_emulator/issues/{id}/status` moves an
+issue and fires the wakeups it meets: a `once` wakeup is disabled and a `queued` run of its agent is added; a wakeup
+created on an issue that already meets its condition fires at once. `fogon-mcp`'s `reflection_cycle` test runs the
+whole reflection cycle against it.
 
 ## Run the demo
 

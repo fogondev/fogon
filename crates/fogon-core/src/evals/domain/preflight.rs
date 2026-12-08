@@ -26,12 +26,31 @@ const FORBIDDEN_VARIABLES: [&str; 16] = [
 ];
 /// The variables a run must not inherit, by prefix.
 const FORBIDDEN_PREFIXES: [&str; 2] = ["MULTICA_", "ANTHROPIC_"];
+/// The one variable of a forbidden prefix that a run sets (E7, N24): where the agent finds its
+/// `multica` command, which in the eval image is a stand-in that talks to no server.
+pub const STAND_IN_VARIABLE: &str = "MULTICA_CLI_PATH";
+/// The only value [`STAND_IN_VARIABLE`] may have: the stand-in the image ships.
+pub const STAND_IN_PATH: &str = "/opt/fogon/stand-ins/multica";
 /// Network devices that exist in every network namespace when the host has the module loaded
 /// (CISO D4); allowed by exact name, they are not counted as a second interface.
 const TUNNEL_DEVICES: [&str; 4] = ["tunl0", "sit0", "ip6tnl0", "ip6gre0"];
 /// File-system types allowed at a mount point under `/dev`, `/proc` and `/sys` (R1).
 const DEV_TYPES: [&str; 4] = ["tmpfs", "devpts", "mqueue", "shm"];
-const PROC_TYPES: [&str; 2] = ["proc", "tmpfs"];
+const PROC_TYPES: [&str; 1] = ["proc"];
+/// Paths under `/proc` that the engine masks: files with a bind of the container's own
+/// `/dev/null` (a `tmpfs` with root `/null`), directories with an empty `tmpfs` (root `/`).
+const PROC_MASKED: [&str; 10] = [
+    "/proc/acpi",
+    "/proc/asound",
+    "/proc/interrupts",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/scsi",
+    "/proc/sched_debug",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+];
 const SYS_TYPES: [&str; 2] = ["sysfs", "cgroup2"];
 /// Paths under `/sys` that the engine itself masks with a tmpfs (seen in the built image's
 /// `mountinfo` under E12's flags on Colima; the second is masked by newer engines).
@@ -86,6 +105,9 @@ pub struct ProcessFacts {
 pub trait PreflightHost {
     /// The names of the environment variables (never values).
     fn env_names(&self) -> Vec<String>;
+    /// The value of one variable. Only [`STAND_IN_VARIABLE`] is asked for, and the value is
+    /// compared, never reported.
+    fn env_value(&self, name: &str) -> Option<String>;
     /// `$HOME` and the home of the container user in the passwd file.
     fn homes(&self) -> Vec<String>;
     /// Whether the path exists.
@@ -162,8 +184,11 @@ impl fmt::Display for Finding {
 pub fn preflight(host: &dyn PreflightHost) -> Vec<Finding> {
     let mut findings = Vec::new();
     for name in host.env_names() {
-        if FORBIDDEN_VARIABLES.contains(&name.as_str())
-            || FORBIDDEN_PREFIXES.iter().any(|p| name.starts_with(p))
+        let stand_in =
+            name == STAND_IN_VARIABLE && host.env_value(&name).as_deref() == Some(STAND_IN_PATH);
+        if !stand_in
+            && (FORBIDDEN_VARIABLES.contains(&name.as_str())
+                || FORBIDDEN_PREFIXES.iter().any(|p| name.starts_with(p)))
         {
             findings.push(Finding::Variable(name));
         }
@@ -245,9 +270,16 @@ fn wrong_mount(mount: &MountFact) -> bool {
         kind != "tmpfs" || mount.root != "/"
     } else if under("/dev") {
         let own = matches!(point, "/dev" | "/dev/shm" | "/dev/pts" | "/dev/mqueue");
-        !DEV_TYPES.contains(&kind) || (own && mount.root != "/")
+        // A `tmpfs` exists only at `/dev` and `/dev/shm`, as a whole file system; a host
+        // directory that is itself a tmpfs shows another root (CISO S-2, N1).
+        let tmpfs_elsewhere = kind == "tmpfs" && !matches!(point, "/dev" | "/dev/shm");
+        !DEV_TYPES.contains(&kind) || (own && mount.root != "/") || tmpfs_elsewhere
     } else if under("/proc") {
-        !PROC_TYPES.contains(&kind)
+        // A `tmpfs` is only the engine's mask of a known path; `proc` mounts keep any root.
+        let masked = kind == "tmpfs"
+            && PROC_MASKED.contains(&point)
+            && matches!(mount.root.as_str(), "/" | "/null");
+        !masked && !PROC_TYPES.contains(&kind)
     } else if under("/sys") {
         // The engine masks these paths with an empty tmpfs, a whole file system (root `/`).
         let masked = kind == "tmpfs" && mount.root == "/" && SYS_MASKED.contains(&point);

@@ -17,8 +17,25 @@ const PROJECT_ID: &str = "00000000-0000-4000-8000-00000000001e";
 const ISSUES_QUERY: &str = "/api/issues?workspace_id=00000000-0000-4000-8000-000000000001&project_id=00000000-0000-4000-8000-00000000001e&limit=100&offset=0";
 
 /// Every operation of the contract with a valid path, for the authentication tests.
-const ENDPOINTS: [(&str, &str); 25] = [
+const ENDPOINTS: [(&str, &str); 30] = [
     ("GET", "/api/workspaces"),
+    (
+        "GET",
+        "/api/agents/00000000-0000-4000-8000-00000000000e/tasks?limit=20",
+    ),
+    ("GET", "/api/issues/00000000-0000-4000-8000-000000000102"),
+    (
+        "GET",
+        "/api/issues/00000000-0000-4000-8000-000000000102/comments?fold=false",
+    ),
+    (
+        "GET",
+        "/api/issues/00000000-0000-4000-8000-000000000102/wakeups",
+    ),
+    (
+        "POST",
+        "/api/issues/00000000-0000-4000-8000-000000000102/wakeups",
+    ),
     ("GET", ISSUES_QUERY),
     (
         "GET",

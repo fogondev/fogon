@@ -3,10 +3,15 @@
 
 use std::fmt;
 
+mod board;
 mod cost;
 mod stages;
 
 pub use crate::factory::domain::{Billing, Price};
+pub use board::{
+    Board, BoardInput, BoardIssue, BoardRun, Burner, IssueRef, IssueTitle, PassItem, RailItem,
+    StationState, Today, build_board, station_state,
+};
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
 pub use stages::{
     Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
@@ -194,6 +199,10 @@ pub struct RemoteIssue {
     pub updated_at: Timestamp,
     /// Last activity on the issue (its `updated_at` when the orchestrator reports none).
     pub last_activity_at: Timestamp,
+    /// The title, escaped and cut; `None` when the orchestrator sent none.
+    pub title: Option<IssueTitle>,
+    /// When the issue was created, when the orchestrator says.
+    pub created_at: Option<Timestamp>,
 }
 
 /// A run as the orchestrator reports it.
@@ -239,6 +248,8 @@ pub struct IssueCursor {
     pub last_activity_at: Timestamp,
     /// Whether a stored run of the issue is still in flight.
     pub has_in_flight_run: bool,
+    /// Whether a title is stored (issues collected before the title migration have none).
+    pub has_title: bool,
 }
 
 /// One issue's data, stored in one transaction.

@@ -5,28 +5,33 @@
 
 mod app;
 mod connection;
+mod engine;
 mod store;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use fogon_core::factory::application::{
-    CredentialKey, Environment, FactorySourceError, LoadFactoryError, load_factory, resolve_token,
+    BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError, load_factory,
+    resolve_token, sync_scope,
 };
-use fogon_core::factory::domain::Factory;
-use fogon_core::shared::domain::Name;
-use fogon_multica::{destination_of, normalize_base_url};
+use fogon_core::factory::domain::{Factory, Timestamp};
+use fogon_core::metrics::domain::StageRules;
+use fogon_core::shared::domain::{Name, Secret};
+use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
-use fogon_yaml::YamlFactoryFile;
+use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::connection::{Connection, remove};
+use crate::engine::Engine;
 
 /// Fogón daemon: the local API the CLI and the desktop app will use.
 #[derive(Debug, Parser)]
@@ -115,9 +120,8 @@ fn locate(explicit: Option<PathBuf>, home: &Path) -> PathBuf {
     }
 }
 
-/// Loads the factory and proves its Multica token can be had; `None` when there is no file
-/// (setup mode). The token itself is dropped: C1 never calls Multica.
-fn load(config: &Path) -> Result<Option<Factory>, String> {
+/// Loads the factory and reads its Multica token; `None` when there is no file (setup mode).
+fn load(config: &Path) -> Result<Option<(Factory, Secret)>, String> {
     let factory = match load_factory(&YamlFactoryFile::new(config), &ProcessEnvironment) {
         Ok(factory) => factory,
         Err(LoadFactoryError::Source(FactorySourceError::NotFound { .. })) => return Ok(None),
@@ -131,14 +135,30 @@ fn load(config: &Path) -> Result<Option<Factory>, String> {
     let base_url = normalize_base_url(settings.url())
         .map_err(|problem| format!("orchestrator.url is invalid: {problem}"))?;
     let key = CredentialKey::orchestrator(&base_url);
-    resolve_token(
+    let token = resolve_token(
         settings.token(),
         &key,
         &destination_of(&base_url),
         store::open().as_ref(),
     )
     .map_err(|error| error.to_string())?;
-    Ok(Some(factory))
+    Ok(Some((factory, token.secret)))
+}
+
+/// The collector's engine: the adapter for the file's orchestrator, on the state.
+fn engine(factory: &Factory, token: &Secret, state: SqliteStateStore) -> Result<Engine, String> {
+    let settings = factory.orchestrator();
+    let base_url = normalize_base_url(settings.url())
+        .map_err(|problem| format!("orchestrator.url is invalid: {problem}"))?;
+    let orchestrator = MulticaOrchestrator::new(&base_url, token.expose(), settings.workspace())
+        .map_err(|error| format!("orchestrator settings are invalid: {error}"))?;
+    let scope = sync_scope(&orchestrator.destination(), settings.workspace())
+        .map_err(|error| error.to_string())?;
+    let template = EmbeddedBrigadePack
+        .workflow_template()
+        .map_err(|error| error.to_string())?;
+    let gates = StageRules::from_template(&template, Timestamp(0)).gates;
+    Ok(Engine::new(state, orchestrator, scope, gates))
 }
 
 /// The body of `GET /v1/kitchen`, in file order.
@@ -173,17 +193,22 @@ fn kitchen(factory: &Factory) -> Value {
     })
 }
 
-/// Waits for `SIGINT` or `SIGTERM`.
-async fn stop_signal() {
-    let (Ok(mut term), Ok(mut int)) = (
+/// Waits for `SIGINT` or `SIGTERM`. The handlers are installed when this is called, not when the
+/// future is first polled: the daemon calls it before it publishes the connection file, so a client
+/// that signals as soon as the file exists never meets the default action (killed by the signal).
+fn stop_signal() -> impl std::future::Future<Output = ()> {
+    let handlers = (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
-    ) else {
-        return std::future::pending().await;
-    };
-    tokio::select! {
-        _ = term.recv() => {},
-        _ = int.recv() => {},
+    );
+    async move {
+        let (Ok(mut term), Ok(mut int)) = handlers else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = int.recv() => {},
+        }
     }
 }
 
@@ -200,22 +225,29 @@ async fn run(cli: Cli) -> Result<(), String> {
         poll_interval,
         allow_origins,
     } = cli;
-    let factory = load(&locate(config, &home))?;
+    let loaded = load(&locate(config, &home))?;
     let state_path = resolve_state_path(
         state,
         std::env::var_os("FOGON_STATE_PATH"),
         Some(home.clone()),
     )
     .map_err(|error| error.to_string())?;
-    let _state = SqliteStateStore::open(&state_path)
+    let state = SqliteStateStore::open(&state_path)
         .await
         .map_err(|error| error.to_string())?;
+    let engine = loaded
+        .as_ref()
+        .map(|(factory, token)| engine(factory, token, state))
+        .transpose()?
+        .map(Arc::new);
+    let factory = loaded.map(|(factory, _)| factory);
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|error| format!("cannot listen on 127.0.0.1:{port}: {error}"))?;
     let bound = listener.local_addr().map_err(|error| error.to_string())?;
     let connection = Connection::new(bound.port())?;
+    let stop = stop_signal();
     let file = connection.publish(&home).await?;
 
     let app = Arc::new(App {
@@ -235,10 +267,17 @@ async fn run(cli: Cli) -> Result<(), String> {
             },
         }),
         kitchen: factory.as_ref().map(kitchen),
+        engine: engine.clone(),
+    });
+    let collector = engine.map(|engine| {
+        tokio::spawn(engine.collect_forever(Duration::from_secs(u64::from(poll_interval))))
     });
     let served = axum::serve(listener, router(app))
-        .with_graceful_shutdown(stop_signal())
+        .with_graceful_shutdown(stop)
         .await;
+    if let Some(collector) = collector {
+        collector.abort();
+    }
     remove(&file, &connection.token);
     served.map_err(|error| error.to_string())
 }

@@ -1,0 +1,32 @@
+[package]
+name = "brasa-cli"
+description = "Brasa: memory and context for teams of AI agents. The `brasa` command for people."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+keywords = ["agents", "memory", "llm", "cli"]
+
+# Brasa never depends on a `fogon-*` crate (D62).
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "brasa"
+path = "src/main.rs"
+
+[dependencies]
+brasa-core = { path = "../brasa-core" }
+brasa-sqlite = { path = "../brasa-sqlite" }
+clap.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

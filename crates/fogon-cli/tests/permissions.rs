@@ -302,7 +302,7 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
     // The installed path is canonical: `/bin/ls` is a symlink on some systems.
     let canonical = fs::canonicalize(MCP_SERVER).unwrap();
     assert_eq!(server["command"], canonical.to_str().unwrap());
-    let memory = home.join(".fogon/memory");
+    let db = home.join(".fogon/brasa/memory.db");
     assert_eq!(
         server["args"],
         serde_json::json!([
@@ -311,9 +311,17 @@ fn install_writes_each_roles_mcp_json_and_check_reports_drift() {
             "architect",
             "--agent",
             "arch",
-            "--memory",
-            memory
+            "--db",
+            db,
+            "--budget",
+            "12000"
         ])
+    );
+    // The database's directory exists and only its user can enter it.
+    let brasa = fs::metadata(home.join(".fogon/brasa")).unwrap();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&brasa.permissions()) & 0o777,
+        0o700
     );
     assert!(!home.join(".fogon/roles/ciso/mcp.json").exists());
 
@@ -350,14 +358,17 @@ fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
             .unwrap()
             .to_owned()
     };
-    let from_flag = home.join(".fogon/flag");
-    let from_env = home.join(".fogon/env");
-    fs::create_dir_all(&from_flag).unwrap();
-    fs::create_dir_all(&from_env).unwrap();
+    let from_flag = home.join(".fogon/flag/memory.db");
+    let from_env = home.join(".fogon/env/memory.db");
+    fs::create_dir_all(home.join(".fogon/flag")).unwrap();
+    fs::create_dir_all(home.join(".fogon/env")).unwrap();
 
     let mut args = install_args(&guard);
     with_factory(&home, &agents, &args);
-    assert_eq!(read(&home), home.join(".fogon/memory").to_str().unwrap());
+    assert_eq!(
+        read(&home),
+        home.join(".fogon/brasa/memory.db").to_str().unwrap()
+    );
 
     let config = home.join("factory.yaml");
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
@@ -477,4 +488,54 @@ fn the_installed_guard_refuses_multica_agent_update_for_every_role() {
         let (code, stderr) = hook(role, "multica issue comment add X --content-file f");
         assert_eq!(code, Some(0), "{role}: {stderr}");
     }
+}
+
+/// D68: the roles' sandbox lets `multica` reach the factory's orchestrator, and nothing else of
+/// the factory file.
+#[test]
+fn the_sandbox_allows_the_factory_orchestrator_host() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev", "developer");
+    let run = with_factory(&home, &agents, &install_args(&guard));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let text =
+        fs::read_to_string(home.join(".fogon/roles/developer/claude/settings.json")).unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let domains = settings["sandbox"]["network"]["allowedDomains"]
+        .as_array()
+        .unwrap();
+    assert!(
+        domains.contains(&serde_json::json!("multica.example.com")),
+        "{domains:?}"
+    );
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+}
+
+/// D70: every role's settings clone each project's home repository before a turn; other repos
+/// of a project are not cloned.
+#[test]
+fn the_clone_hook_carries_the_home_repository_of_each_project() {
+    let extra = concat!(
+        "providers: [claude-code]\n",
+        "runtimes:\n  - name: local\n    type: host\n    machine: m1\n",
+        "agents:\n  - name: dev\n    role: developer\n    provider: claude-code\n    runtime: local\n",
+        "projects:\n  - name: kitchen\n    repos:\n",
+        "      - url: https://github.com/example/kitchen\n        home: true\n",
+        "      - url: https://github.com/example/docs\n",
+        "    team:\n      - dev\n",
+    );
+    let Some(text) = settings_with_factory(extra) else {
+        return;
+    };
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        command.ends_with(" prepare-run --repo 'https://github.com/example/kitchen'"),
+        "{command}"
+    );
 }

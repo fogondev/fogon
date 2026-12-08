@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::real::{
@@ -12,8 +12,8 @@ use super::real::{
     RealWorkspace, RunSide, StopTiming, run_real,
 };
 use super::{
-    CaseWorkspace, ClientSignal, ContainerEngine, EngineError, EngineStatus, Prepared, RecordSink,
-    RunOptions, Terminal,
+    CaseWorkspace, ClientSignal, ContainerEngine, EngineError, EngineStatus, ImageInfo, Prepared,
+    RecordSink, RunOptions, Terminal,
 };
 use crate::evals::domain::{
     Budget, Case, CommentEffect, ContainerSpec, EVAL_TOKEN_CAP, Effects, Expectation, Inputs,
@@ -84,6 +84,12 @@ impl ContainerEngine for Engine {
     fn image_present(&self, _: &str) -> Result<bool, EngineError> {
         Ok(true)
     }
+    fn image_info(&self, _: &str) -> Result<ImageInfo, EngineError> {
+        Err(EngineError("not used".into()))
+    }
+    fn running(&self, _: &str) -> Result<Vec<String>, EngineError> {
+        Ok(vec![])
+    }
     fn images(&self, _: &str) -> Result<Vec<String>, EngineError> {
         Ok(vec![])
     }
@@ -152,6 +158,7 @@ impl ContainerEngine for Engine {
 }
 
 /// Lines: `u <id> <model> <input> <output>`, `r <total>`, `o`; `panic` panics; the rest is unparsed.
+/// `F <text>` is a final result that says how the turn ended.
 struct Provider;
 
 impl AgentProvider for Provider {
@@ -185,6 +192,9 @@ impl AgentProvider for Provider {
             _ => None,
         }
     }
+    fn result_text(&self, line: &str) -> Option<String> {
+        line.strip_prefix("F ").map(str::to_owned)
+    }
 }
 
 #[derive(Default)]
@@ -203,6 +213,7 @@ struct Ws {
     roles: BTreeMap<String, String>,
     message: String,
     image: String,
+    without_image: bool,
     free: u64,
     disk: AtomicU64,
     materialized: Counter,
@@ -217,6 +228,7 @@ impl Ws {
                 .collect(),
             message: "step: in_dev".into(),
             image: "image-1".into(),
+            without_image: false,
             free: MIN_FREE_BYTES,
             disk: AtomicU64::new(0),
             materialized: Counter::default(),
@@ -226,7 +238,7 @@ impl Ws {
         Inputs {
             case_blob: case.id.clone(),
             fixture_tree: "tree".into(),
-            image: Some(self.image.clone()),
+            image: (!self.without_image).then(|| self.image.clone()),
             brief_version: 1,
             rubric_version: 0,
             roles: BTreeMap::new(),
@@ -362,6 +374,7 @@ struct World {
     tty: Tty,
     out: Vec<u8>,
     timing: StopTiming,
+    interrupt: std::sync::Arc<AtomicBool>,
 }
 
 /// Intervals short enough that a test of the escalation takes milliseconds.
@@ -389,6 +402,7 @@ impl World {
                 asked: vec![],
             },
             out: vec![],
+            interrupt: std::sync::Arc::default(),
         }
     }
 
@@ -409,6 +423,7 @@ impl World {
             run_id: "r",
             price_micro_usd_per_mtok: 3_000_000,
             timing: self.timing,
+            interrupt: &self.interrupt,
         };
         let ports = RealPorts {
             baseline: &self.base,
@@ -553,6 +568,19 @@ fn a_record_from_another_image_or_without_an_image_is_never_reused() {
         assert_eq!(report.reused.len(), 0, "{image:?}");
         assert_eq!(report.runs.len(), 2, "{image:?}");
     }
+}
+
+#[test]
+fn a_record_without_an_image_is_not_reused_even_when_the_workspace_has_none_either() {
+    // CISO B-2: the rule is the core's, not the workspace's.
+    let cases = [case("c1", "ciso", None)];
+    let mut world = ciso_changed(Engine::default());
+    world.base.without_image = true;
+    let bare = old_record(&world, &cases[0], None);
+    assert_eq!(bare.inputs.image, None);
+    let report = world.run(&cases, &[], &[bare]).unwrap();
+    assert_eq!(report.reused.len(), 0);
+    assert_eq!(report.runs.len(), 2);
 }
 
 #[test]
@@ -741,6 +769,64 @@ fn a_refused_container_records_the_finding_and_stops_the_invocation() {
 }
 
 #[test]
+fn a_failed_turn_says_why_from_the_result_line_with_the_token_redacted() {
+    // The confirmation run: exit 1, no tokens, and nothing said why.
+    let result = format!("F authentication_failed: bad key {TOKEN}");
+    let failed = script(&["starting", result.as_str()], 1);
+    let mut world = ciso_changed(Engine::with(vec![failed]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let turn = &report.runs[0].record.turns[0];
+    assert_eq!(turn.outcome, "exited");
+    assert_eq!(turn.exit_code, Some(1));
+    let reason = turn.reason.as_deref().unwrap();
+    assert!(reason.contains("authentication_failed"), "{reason}");
+    assert!(reason.contains("bad key [redacted]"), "{reason}");
+    assert!(!reason.contains(TOKEN));
+    assert_eq!(report.runs[0].finding.as_deref(), Some(reason));
+}
+
+#[test]
+fn a_failed_turn_without_a_result_line_gives_its_last_line_and_a_clean_one_gives_none() {
+    let failed = script(&["first", &format!("died with {TOKEN} in it")], 2);
+    let clean = script(&["done"], 0);
+    let mut world = ciso_changed(Engine::with(vec![failed, clean]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(
+        report.runs[0].record.turns[0].reason.as_deref(),
+        Some("died with [redacted] in it")
+    );
+    assert_eq!(report.runs[1].record.turns[0].reason, None);
+    assert_eq!(report.runs[1].finding, None);
+}
+
+#[test]
+fn a_run_that_ended_badly_without_a_token_failed_before_the_model_answered() {
+    let early = script(&["boom"], 1);
+    let spent_then_failed = script(&["u a m 10 0"], 1);
+    let clean = script(&["u b m 10 0"], 0);
+    let mut world = ciso_changed(Engine::with(vec![early, spent_then_failed, clean]));
+    let cases = [case("c1", "ciso", Some(100)), case("c2", "ciso", Some(100))];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    let early: Vec<bool> = report
+        .runs
+        .iter()
+        .map(super::real::RealRunReport::failed_before_model)
+        .collect();
+    assert_eq!(early[..3], [true, false, false]);
+}
+
+#[test]
+fn a_token_cut_by_the_length_bound_is_redacted_before_the_cut() {
+    let long = format!("{}{TOKEN}", "x".repeat(190));
+    let failed = script(&[long.as_str()], 1);
+    let mut world = ciso_changed(Engine::with(vec![failed]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let reason = report.runs[0].record.turns[0].reason.as_deref().unwrap();
+    assert!(reason.chars().count() <= 200, "{reason}");
+    assert!(!reason.contains("sk-ant"), "{reason}");
+}
+
+#[test]
 fn a_silent_container_is_killed_on_the_turns_own_clock_and_none_is_left_running() {
     let mut silent = script(&[], 0);
     silent.silent = true;
@@ -878,6 +964,42 @@ fn a_stream_with_too_many_distinct_ids_kills_the_container_as_crashed() {
     let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
     assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
     assert!(world.engine.was_killed("fogon-eval-r-1"));
+}
+
+#[test]
+fn an_interrupt_stops_the_running_container_and_starts_nothing_more() {
+    // AC 78 (core part): the caller's flag goes through the kill escalation.
+    let silent = Script {
+        lines: vec![],
+        code: 0,
+        silent: true,
+        fail: false,
+    };
+    let mut world = ciso_changed(Engine::with(vec![silent]));
+    world.timing = quick();
+    let flag = std::sync::Arc::clone(&world.interrupt);
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    setter.join().unwrap();
+    assert!(report.interrupted);
+    assert!(world.engine.was_killed("fogon-eval-r-1"));
+    assert_eq!(report.runs.len(), 1);
+    assert_eq!(report.runs[0].record.turns[0].outcome, "crashed");
+    assert_eq!(report.runs[0].finding.as_deref(), Some("interrupted"));
+    assert_eq!(report.not_run, ["c1 candidate: not run (interrupted)"]);
+    assert!(world.output().contains("(interrupted)"));
+    assert_eq!(
+        world
+            .engine
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("run "))
+            .count(),
+        1
+    );
 }
 
 #[test]
