@@ -26,8 +26,8 @@ info:
     exit with HTTP 404 in its stderr is not found; any other failure is "github unavailable". The adapter never
     copies `gh`'s stderr or a response body into its own errors beyond the HTTP status.
 
-    Sources: GitHub REST API documentation (API version 2022-11-28) for pulls, branch rules, check runs, commit
-    statuses and workflow job logs; field names cross-checked with `gh run list -R fogondev/fogon --json` and the
+    Sources: GitHub REST API documentation (API version 2022-11-28) for pulls, branch rules, check runs
+    and workflow job logs (commit statuses are deliberately not read); field names cross-checked with `gh run list -R fogondev/fogon --json` and the
     rulesets of fogondev/fogon (`required-checks`, D44), 2026-12-08.
 servers:
   - url: https://api.github.com
@@ -64,11 +64,13 @@ paths:
       operationId: getBranchRules
       summary: The active rules that apply to one branch (rulesets), readable with read access.
       description: |
-        Only rules of `type: required_status_checks` are read; from each, every
-        `parameters.required_status_checks[].context`. The union of those contexts is the set of required checks for
-        the pull request's base branch. Classic branch protection is not read (it needs admin rights): a project
-        that uses it and no ruleset gets the "no required checks configured" fallback of the gate (spec FOGO-143).
-        The adapter reads at most 100 rules (`per_page=100`); a 101st rule is ignored with a warning.
+        Read for the project's pinned base branch, never for the pull request's own `base.ref` (CISO N1). Only rules
+        of `type: required_status_checks` are read; from each, every `parameters.required_status_checks[]` pair of
+        `context` and optional `integration_id` (the GitHub App that must report it; CISO F1). The union of those
+        pairs is the set of required checks. Classic branch protection is not read (it needs admin rights): a project
+        that uses it and no ruleset has no required checks, which the gate treats as a gate error, never as an
+        approval (spec FOGO-143). The adapter reads at most 100 rules (`per_page=100`); more than 100 is an error
+        (fail closed), not a silent cut.
       parameters:
         - $ref: '#/components/parameters/Owner'
         - $ref: '#/components/parameters/Repo'
@@ -93,8 +95,11 @@ paths:
       summary: The check runs reported on one commit.
       description: |
         Paged with `per_page=100` and `page=1..`; the adapter stops at `total_count` or after 10 pages (1000 runs),
-        whichever comes first, and reports the list as cut after 10 pages. When the same `name` appears more than
-        once (a re-run), the one with the greatest `id` is the current one.
+        whichever comes first, and reports the list as cut after 10 pages. Only check runs from a required context's
+        pinned source count (`app.id` equal to the rule's `integration_id`, else `app.slug` `github-actions`); among
+        those, when the same `name` appears more than once (a re-run), the one with the greatest `id` is current.
+        Commit statuses (`/commits/{sha}/status`) are deliberately not read: anyone with a repository token can post
+        one (CISO F1).
       parameters:
         - $ref: '#/components/parameters/Owner'
         - $ref: '#/components/parameters/Repo'
@@ -126,36 +131,6 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/CheckRun'
-                additionalProperties: true
-  /repos/{owner}/{repo}/commits/{sha}/status:
-    get:
-      operationId: getCombinedStatus
-      summary: The commit statuses (the pre-checks API) reported on one commit.
-      description: |
-        A required context that is not a check run may be a commit status. Only `statuses[].context` and
-        `statuses[].state` are read; the first entry for a context is the newest (GitHub's order).
-      parameters:
-        - $ref: '#/components/parameters/Owner'
-        - $ref: '#/components/parameters/Repo'
-        - $ref: '#/components/parameters/Sha'
-        - name: per_page
-          in: query
-          required: true
-          schema:
-            const: 100
-      responses:
-        '200':
-          description: The combined status.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [statuses]
-                properties:
-                  statuses:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/CommitStatus'
                 additionalProperties: true
   /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations:
     get:
@@ -315,6 +290,9 @@ components:
                 properties:
                   context:
                     type: string
+                  integration_id:
+                    type: [integer, 'null']
+                    description: The GitHub App id that must report this context; absent or null means any source in GitHub's rules, which the gate narrows to GitHub Actions.
                 additionalProperties: true
           additionalProperties: true
       additionalProperties: true
@@ -339,20 +317,13 @@ components:
           description: For GitHub Actions, `https://github.com/<o>/<r>/actions/runs/<run_id>/job/<job_id>`; the run id is read from it.
         app:
           type: [object, 'null']
+          description: The source of the check run. A null or missing app never matches a pinned source.
           properties:
+            id:
+              type: integer
             slug:
               type: string
           additionalProperties: true
-      additionalProperties: true
-    CommitStatus:
-      type: object
-      required: [context, state]
-      properties:
-        context:
-          type: string
-        state:
-          type: string
-          description: '`success` passes; `pending` waits; `failure` and `error` fail.'
       additionalProperties: true
     Annotation:
       type: object
