@@ -1,5 +1,64 @@
 # FOGO-85 design review (CISO)
 
+## Pass 4: head `e2ad413` (PR #66, spec revision 7): **approved**
+
+Reviewed `git diff a3ae754 e2ad413`: spec and contract only, ADR 0015 untouched. I checked the fix for F1 of
+security review pass 2, and checked each sub-issue's description.
+
+| Finding | Where it is now | Verdict |
+| --- | --- | --- |
+| N7: version suffixes, missing runners, unknown programs | AC59c and AC63b. A trailing version (`-?[0-9][0-9.]*$`) is removed before matching. `uv`, `uvx`, `pipx`, `pip`, `poetry`, `openssl`, `dig` and `nslookup` are on `HARD_DENY`. An exact-name `KNOWN_SAFE` list of read-only tools gets no warning; everything else gets `runs_code: true` (`unknown_program` / `project_runner`). FOGO-98, and FOGO-99 for the install re-check. | fixed |
+| N8: workflow-changing multica words | AC59c, with `affects_workflow` in the contract's `ApprovalCard` (required). FOGO-98. | fixed |
+| N9: `scrub` on `failure` | AC53b, with a fixture-secret case (Multica token, `ghp_`, `-----BEGIN`) checked in responses and events. CH1 now has a CISO design check before code. FOGO-96. | fixed |
+| N10: per-cycle cap and text cache | AC58e: 20 issues per cycle, oldest first, tested with 45 issues (20/20/5); an LRU cache of 500 entries, so each comment is read upstream once. FOGO-112. | fixed |
+| N11: CoS chat wakeups | Andrew's change to the CoS role (D46), relayed by the Chief of Staff. | open, non-blocking, not the brigade's |
+
+Version stripping only maps a name onto a list entry. That can deny more, never allow more:
+- `KNOWN_SAFE` matches the exact name, so `cat2` is an unknown program.
+- The only list entry that ends in a digit is `python3`, and it is still denied through `python`.
+
+No new findings. Nothing else changed since pass 3.
+
+The issue goes through `security_review` again. There I will check that the spec at the PR's head still holds
+AC59c, AC53b and AC58e, and that the sub-issues still name them.
+
+## Pass 3: head `5db63cb` (`fogon/FOGO-85-native-chat`, PR #66): **approved**
+
+Reviewed the D60/D61 amendment: spec revision 6 ("Chat with the Chief of Staff", "Inputs, trust boundaries and
+secrets", CH1, CH2 and CH4 ACs), ADR 0015 Decisions 7 and 10, and the contract's chat schemas. It adds no new
+dependency.
+
+### Threat model of the change
+
+| Threat | Control | Verdict |
+| --- | --- | --- |
+| A role other than the CoS talks to the human (D15) | `chief_of_staff` only from the session's agent or a comment by the CoS **agent id**. A `to: [human]` header from any other author never enters the thread. `other` gets no card and no chips (AC53, AC58d). | ok |
+| Agent-made text on the human's screen | Card strings, `quick_actions` (≤ 6, 1–80 characters) and `failure` (≤ 300) are escaped, limited and `x-fogon-untrusted`. Cards use the same parser for both sources, and `order_up`/`approval` from an agent is a `card_error` (AC51). | ok (N9) |
+| A chip used as a command | Tapping a chip only sends its visible label as the human's own text, after fogond's header. It is never a fogond action. | ok |
+| Header spoofing in human messages | fogond writes the header; the request's text stays body text (AC57). | ok |
+| A reply aimed at the wrong issue | `in_reply_to` must be a message of this project's thread that holds a card (AC56b). The target issue and comment thread come from the stored reference, never from the request (AC58f). | ok |
+| Double send | `Idempotency-Key` maps to Multica's `submission_id`, so a retry is deduplicated on both sides (AC58). | ok |
+| Answers given by someone else | "Answered" comes from fogond's `chat_answers`, or from a later message by the token's user with `reply_to`. | ok |
+| Flooding Multica | Fast polling (2 s) only while a session is `thinking` or for 60 s after a send. CH4 reads only issues whose `updated_at` moved, from a stored anchor (AC58e). | ok (N10) |
+| Secrets | The Multica token is used only inside `fogon-multica`. Note text is not stored, only references. | ok (N9) |
+
+### Non-blocking findings
+
+- **N9 (CH1). Scrub `failure`.** `failure_reason` comes from Multica's runtime, not from the CoS. It can carry a
+  provider error or stderr text with tokens or paths. Before escaping and cutting it, run it through the same `scrub`
+  as the line (C5). Add a case to AC53b: a fixture secret in `failure_reason` never appears.
+- **N10 (CH4). Bound the reads per cycle.**
+  - The number of moved issues read per cycle has no limit. Cap it as C2 caps runs (for example 20, oldest first).
+  - Showing a page of `issue` notes reads each comment's text from Multica. Cache the text per comment id (bounded,
+    in memory) so paging does not repeat upstream calls.
+- **N11 (FOGO-109, for Andrew, D46).** The CoS role gets `chat wakeup *`. A wakeup can start new CoS turns with no
+  human message, which costs tokens. The role change should cap the active wakeups per session (for example one per
+  issue) and use only `--until-issue` conditions. This is a role change for the human, not for the brigade.
+
+### Scanners
+
+Not applicable at design review.
+
 ## Pass 2: head `f741e27`: **approved**
 
 Reviewed the changes since pass 1 (spec revision 5, ADR 0015 Decision 8, contract) against the pass 1 findings and
