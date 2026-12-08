@@ -23,7 +23,8 @@ fn mapping(entries: &[(&str, &str)]) -> Vec<Criterion> {
     parse_mapping(&raws).unwrap()
 }
 
-/// Real `make test` output of fogondev/fogon's CI: timestamps, ANSI colors and nextest's counter.
+/// Output shaped like `make test` in CI (timestamps, ANSI colors, nextest's counter), written by
+/// hand, not captured from a real job.
 fn fixture(passes: &[&str], summary_passed: usize) -> String {
     let mut out = String::from(
         "2026-12-08T10:00:00.1234567Z \u{1b}[32;1m     Starting\u{1b}[0m 3 tests across 2 binaries (1 skipped)\n",
