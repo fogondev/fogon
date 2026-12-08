@@ -7,9 +7,10 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 use fogon_core::factory::application::FactorySource;
-use fogon_core::qa::application::{RunDeps, RunRequest, Source, run_request};
+use fogon_core::qa::application::{ProcessRunner, RunDeps, RunRequest, Source, run_request};
 use fogon_qa_runner::{
-    CargoBuilder, StdEvidenceStore, StdFilesystem, StdProcessRunner, StdSource, StdWorkspace,
+    CargoBuilder, SocketProcessRunner, StdEvidenceStore, StdFilesystem, StdProcessRunner,
+    StdSource, StdWorkspace,
 };
 use fogon_yaml::{YamlFactoryFile, YamlScenarioParser};
 
@@ -52,7 +53,29 @@ pub(crate) enum QaCommand {
         /// The commit `--base` is at.
         #[arg(long, value_name = "SHA", requires = "base")]
         base_commit: Option<String>,
+        /// Where the Multica emulator listens: `unix` (default) is a Unix socket in a directory
+        /// of its own under `~/.fogon/run/qa-sockets`, which works in a sandbox that cannot bind a
+        /// port; `tcp` is a local port, for development outside the sandbox.
+        #[arg(long, value_enum, default_value_t = Transport::Unix)]
+        emulator_transport: Transport,
     },
+}
+
+/// Where the Multica emulator of `fogon qa run` listens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Transport {
+    /// A Unix socket under `~/.fogon/run/qa-sockets`.
+    Unix,
+    /// A port on `127.0.0.1`.
+    Tcp,
+}
+
+/// `~/.fogon/run/qa-sockets`, where QA's sandbox may bind Unix sockets (ADR 0016). Without a
+/// `HOME` the path is relative, which the runner refuses when a scenario needs an emulator.
+fn socket_root(home_dir: Option<&Path>) -> PathBuf {
+    home_dir
+        .unwrap_or_else(|| Path::new(""))
+        .join(".fogon/run/qa-sockets")
 }
 
 /// The URL of a project's home repository in the machine's `~/.fogon/factory.yaml`: the file is
@@ -123,6 +146,7 @@ pub(crate) fn run_with(
         out: out_dir,
         base,
         base_commit,
+        emulator_transport,
     } = command;
     let request = RunRequest {
         scenarios,
@@ -134,12 +158,23 @@ pub(crate) fn run_with(
         branch,
     };
     let home = std::env::var("HOME").unwrap_or_default();
+    let (workspace, runner): (StdWorkspace, Box<dyn ProcessRunner>) = match emulator_transport {
+        Transport::Tcp => (StdWorkspace::default(), Box::new(StdProcessRunner)),
+        Transport::Unix => {
+            let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+            let root = socket_root(home_dir.as_deref());
+            (
+                StdWorkspace::default().with_socket_root(root.clone()),
+                Box::new(SocketProcessRunner::new(root)),
+            )
+        }
+    };
     let deps = RunDeps {
         fs: &StdFilesystem,
         parser: &YamlScenarioParser,
-        workspace: &StdWorkspace::default(),
+        workspace: &workspace,
         builder: &CargoBuilder::default(),
-        runner: &StdProcessRunner,
+        runner: runner.as_ref(),
         store: &StdEvidenceStore,
         source,
     };

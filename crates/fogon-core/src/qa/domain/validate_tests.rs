@@ -58,6 +58,7 @@ fn environment_keys_are_an_allowlist() {
         "FOGON_STATE_PATH",
         "FOGON_TEST_CREDENTIAL_STORE",
         "MULTICA_URL",
+        "FOGON_MULTICA_SOCKET",
         "PATH",
         "HOME",
         "FOGON_EMULATOR_",

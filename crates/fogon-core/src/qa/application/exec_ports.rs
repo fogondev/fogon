@@ -162,16 +162,22 @@ pub struct InputLine {
 
 /// A running emulator. Dropping it stops it.
 pub trait Emulator {
-    /// `http://127.0.0.1:<port>`.
+    /// `http://127.0.0.1:<port>` over TCP; `http://localhost` when it listens on a Unix socket.
     fn url(&self) -> &str;
     /// The seed's placeholder token.
     fn token(&self) -> &str;
+    /// The absolute path of the Unix socket it listens on, `None` over TCP. Steps reach it
+    /// through `FOGON_MULTICA_SOCKET`, which only the runner sets.
+    fn socket(&self) -> Option<&Path> {
+        None
+    }
 }
 
 /// Runs processes in their own process groups.
 pub trait ProcessRunner {
     /// Starts the Multica emulator from a built binary and a seed, with a cleared environment;
-    /// refuses a first line that is not `listening on http://127.0.0.1:<port>`. It stays in the
+    /// refuses a first line that is not `listening on http://127.0.0.1:<port>` (or, for a runner
+    /// that uses Unix sockets, exactly `listening on unix:<the path it gave>`). It stays in the
     /// runner's process group (a Ctrl-C in a terminal reaches it) and records its pid in
     /// `run_dir` so a later run can stop it if this runner is killed.
     ///

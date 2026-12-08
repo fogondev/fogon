@@ -15,7 +15,7 @@ use fogon_core::factory::application::{
 };
 use fogon_core::factory::domain::{FactoryDraft, Provider};
 use fogon_core::shared::domain::{Name, Secret, check_repo_url};
-use fogon_multica::{MulticaOrchestrator, destination_of};
+use fogon_multica::destination_of;
 use fogon_yaml::{parse_factory, render_factory};
 
 use crate::login::{
@@ -512,7 +512,7 @@ impl Flow<'_, '_, '_> {
             }
         };
         let adapter =
-            MulticaOrchestrator::new(&target.base_url, secret.expose(), &target.workspace)
+            crate::config::orchestrator_for(&target.base_url, secret.expose(), &target.workspace)
                 .map_err(|_| ExitCode::FAILURE)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -597,7 +597,7 @@ impl Flow<'_, '_, '_> {
         let host = destination_of(&target.base_url);
         say(self.out, &format!("orchestrator: {host}"));
         let Ok(adapter) =
-            MulticaOrchestrator::new(&target.base_url, secret.expose(), &target.workspace)
+            crate::config::orchestrator_for(&target.base_url, secret.expose(), &target.workspace)
         else {
             return false;
         };

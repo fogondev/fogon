@@ -305,7 +305,7 @@ fn attempt(
         (None, TokenSource::Environment { secret, .. }) => (secret.clone(), None),
         (None, TokenSource::CredentialStore) => (Secret::new("not-used"), None),
     };
-    match MulticaOrchestrator::new(&base_url, secret.expose(), settings.workspace()) {
+    match orchestrator_for(&base_url, secret.expose(), settings.workspace()) {
         Ok(orchestrator) => Attempt::Connected(Box::new(Connection {
             orchestrator,
             origin,
@@ -317,9 +317,32 @@ fn attempt(
     }
 }
 
+/// The environment variable that points `fogon` at a Multica emulator's Unix socket. Only
+/// `fogon qa run` sets it (FOGO-140, ADR 0016); the adapter accepts it for a plain http loopback
+/// URL and for nothing else.
+pub(crate) const SOCKET_VARIABLE: &str = "FOGON_MULTICA_SOCKET";
+
+/// The adapter for `base_url`: over the Unix socket named by [`SOCKET_VARIABLE`] when it is set
+/// and not empty, over the network otherwise.
+pub(crate) fn orchestrator_for(
+    base_url: &str,
+    token: &str,
+    workspace: &str,
+) -> Result<MulticaOrchestrator, ConfigError> {
+    match std::env::var_os(SOCKET_VARIABLE).filter(|value| !value.is_empty()) {
+        Some(socket) => {
+            MulticaOrchestrator::over_socket(base_url, token, workspace, Path::new(&socket))
+        }
+        None => MulticaOrchestrator::new(base_url, token, workspace),
+    }
+}
+
 /// Maps an adapter error to a message that names the field and never shows its value.
 pub(crate) fn describe(error: &ConfigError) -> String {
     match error {
+        ConfigError::InvalidSocket => format!(
+            "{SOCKET_VARIABLE} is not usable: it needs an absolute path and a plain http loopback orchestrator.url"
+        ),
         ConfigError::InvalidUrl(problem) => format!("orchestrator.url is invalid: {problem}"),
         ConfigError::InvalidToken => "orchestrator.token is invalid: it is empty or contains characters that cannot be sent in an HTTP header".to_owned(),
         ConfigError::InvalidWorkspace => "orchestrator.workspace is invalid: it is empty or contains characters that cannot be sent in an HTTP header".to_owned(),

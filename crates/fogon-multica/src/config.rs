@@ -32,6 +32,10 @@ pub enum ConfigError {
     /// The workspace slug is empty or cannot be sent as an HTTP header value.
     #[error("the workspace slug is empty or not valid in an HTTP header")]
     InvalidWorkspace,
+    /// A Unix socket was given, but the base URL is not plain `http` to a loopback host, or the
+    /// socket path is not absolute, or the platform has no Unix sockets. Nothing is sent.
+    #[error("the Unix socket is only for a plain http loopback URL and needs an absolute path")]
+    InvalidSocket,
 }
 
 /// Parses and checks the base URL; the result has no trailing `/`.
