@@ -9,6 +9,7 @@
 //!   certificate verification cannot be turned off.
 //! - Response bodies are capped at 1 MiB while they are read and never copied into errors.
 
+mod chat;
 mod config;
 mod sync;
 mod threads;

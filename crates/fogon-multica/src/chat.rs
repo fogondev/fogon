@@ -1,0 +1,295 @@
+//! The chat calls of the Multica REST API (`multica.yaml` 1.5.1), as the [`ChatPort`].
+//!
+//! The answers are read capped and only the fields fogond uses are kept. An error never carries
+//! text from Multica: a failure is its kind (and the status in the callers' own terms) only.
+
+use async_trait::async_trait;
+use fogon_core::chat::application::{
+    ChatError, ChatPort, CosState, Page, PageToken, SessionInfo, WorkspaceRuntimes,
+};
+use fogon_core::chat::domain::{RemoteMessage, RemoteRole};
+use fogon_core::factory::domain::RemoteId;
+use fogon_core::shared::domain::parse_rfc3339;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use reqwest::{Method, StatusCode, Url};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::MulticaOrchestrator;
+
+/// Caps of the answers: a page of messages, the session list, anything else.
+const PAGE_CAP: usize = 4 * 1024 * 1024;
+const SESSIONS_CAP: usize = 1024 * 1024;
+const SMALL_CAP: usize = 256 * 1024;
+
+/// `[A-Za-z0-9-]{1,64}`: what an id may hold to be put in a path or named in the thread.
+fn plain_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A UUID in its text form.
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+#[derive(Deserialize)]
+struct WireSession {
+    id: String,
+    agent_id: String,
+    created_at: String,
+    status: Option<String>,
+    creator_id: Option<String>,
+}
+
+impl WireSession {
+    fn into_info(self) -> Option<SessionInfo> {
+        Some(SessionInfo {
+            id: RemoteId::new(self.id).ok()?,
+            agent: RemoteId::new(self.agent_id).ok()?,
+            created_at: parse_rfc3339(&self.created_at)?,
+            active: self.status.as_deref() == Some("active"),
+            creator: self.creator_id,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct WireChip {
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireMessage {
+    id: String,
+    role: String,
+    content: Option<String>,
+    quick_actions: Option<Vec<WireChip>>,
+    failure_reason: Option<String>,
+    created_at: String,
+}
+
+impl WireMessage {
+    /// `None` when the message cannot be ordered or named: it is dropped.
+    fn into_message(self) -> Option<RemoteMessage> {
+        if !is_uuid(&self.id) {
+            return None;
+        }
+        Some(RemoteMessage {
+            role: match self.role.as_str() {
+                "user" => RemoteRole::User,
+                "assistant" => RemoteRole::Assistant,
+                _ => RemoteRole::Other,
+            },
+            content: self.content.unwrap_or_default(),
+            quick_actions: self
+                .quick_actions
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|chip| chip.label)
+                .collect(),
+            failure_reason: self.failure_reason,
+            created_at: parse_rfc3339(&self.created_at)?,
+            id: self.id,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct WireCursor {
+    created_at: String,
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct WirePage {
+    messages: Vec<WireMessage>,
+    has_more: Option<bool>,
+    next_cursor: Option<WireCursor>,
+}
+
+#[derive(Deserialize)]
+struct WireTask {
+    task_id: Option<String>,
+    status: Option<String>,
+}
+
+impl MulticaOrchestrator {
+    /// One request of the chat API: the status and the capped body.
+    async fn chat_call(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+        cap: usize,
+    ) -> Result<(StatusCode, Vec<u8>), ChatError> {
+        let mut request = self
+            .client
+            .request(method, url)
+            .header(AUTHORIZATION, self.authorization.clone())
+            .header(
+                self.workspace_header_name.clone(),
+                self.workspace_header.clone(),
+            );
+        if let Some(body) = body {
+            request = request.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        let response = request.send().await.map_err(|_| ChatError::Unavailable)?;
+        let status = response.status();
+        let body = self
+            .read_capped(response, "chat call", cap)
+            .await
+            .map_err(|_| ChatError::Unavailable)?;
+        Ok((status, body))
+    }
+
+    fn chat_url(&self, path: &str) -> Result<Url, ChatError> {
+        Url::parse(&format!("{}{path}", self.base_url)).map_err(|_| ChatError::Unavailable)
+    }
+
+    /// The path of a session; an id that is not plain is a session that does not exist.
+    fn session_path(session: &RemoteId, tail: &str) -> Result<String, ChatError> {
+        if !plain_id(session.as_str()) {
+            return Err(ChatError::SessionGone);
+        }
+        Ok(format!("/api/chat/sessions/{}{tail}", session.as_str()))
+    }
+}
+
+/// Maps the status of a read of a session's path.
+fn session_status(status: StatusCode) -> Result<(), ChatError> {
+    match status {
+        StatusCode::OK => Ok(()),
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Err(ChatError::SessionGone),
+        StatusCode::UNAUTHORIZED => Err(ChatError::Unauthorized),
+        _ => Err(ChatError::Unavailable),
+    }
+}
+
+fn decode<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, ChatError> {
+    serde_json::from_slice(body).map_err(|_| ChatError::Unavailable)
+}
+
+#[async_trait]
+impl ChatPort for MulticaOrchestrator {
+    async fn create_session(
+        &self,
+        agent: &RemoteId,
+        title: &str,
+        project: &RemoteId,
+    ) -> Result<SessionInfo, ChatError> {
+        let body = json!({
+            "agent_id": agent.as_str(),
+            "title": title,
+            "project_id": project.as_str(),
+        });
+        let bytes = serde_json::to_vec(&body).map_err(|_| ChatError::Unavailable)?;
+        let url = self.chat_url("/api/chat/sessions")?;
+        let (status, body) = self
+            .chat_call(Method::POST, url, Some(bytes), SMALL_CAP)
+            .await?;
+        match status {
+            StatusCode::CREATED | StatusCode::OK => decode::<WireSession>(&body)?
+                .into_info()
+                .ok_or(ChatError::Unavailable),
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                Err(ChatError::Rejected)
+            }
+            StatusCode::UNAUTHORIZED => Err(ChatError::Unauthorized),
+            _ => Err(ChatError::Unavailable),
+        }
+    }
+
+    async fn sessions(&self) -> Result<Vec<SessionInfo>, ChatError> {
+        let mut url = self.chat_url("/api/chat/sessions")?;
+        url.query_pairs_mut().append_pair("status", "all");
+        let (status, body) = self.chat_call(Method::GET, url, None, SESSIONS_CAP).await?;
+        match status {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED => return Err(ChatError::Unauthorized),
+            _ => return Err(ChatError::Unavailable),
+        }
+        Ok(decode::<Vec<WireSession>>(&body)?
+            .into_iter()
+            .filter_map(WireSession::into_info)
+            .collect())
+    }
+
+    async fn messages_page(
+        &self,
+        session: &RemoteId,
+        before: Option<&PageToken>,
+        limit: u8,
+    ) -> Result<Page, ChatError> {
+        let mut url = self.chat_url(&Self::session_path(session, "/messages/page")?)?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("limit", &limit.clamp(1, 100).to_string());
+            if let Some(PageToken(token)) = before {
+                let (created_at, id) = token.split_once('|').ok_or(ChatError::Unavailable)?;
+                query.append_pair("before_created_at", created_at);
+                query.append_pair("before_id", id);
+            }
+        }
+        let (status, body) = self.chat_call(Method::GET, url, None, PAGE_CAP).await?;
+        session_status(status)?;
+        let page: WirePage = decode(&body)?;
+        let older = match (page.has_more, page.next_cursor) {
+            (Some(true), Some(cursor)) => {
+                Some(PageToken(format!("{}|{}", cursor.created_at, cursor.id)))
+            }
+            _ => None,
+        };
+        Ok(Page {
+            messages: page
+                .messages
+                .into_iter()
+                .filter_map(WireMessage::into_message)
+                .collect(),
+            older,
+        })
+    }
+
+    async fn pending_task(&self, session: &RemoteId) -> Result<CosState, ChatError> {
+        let url = self.chat_url(&Self::session_path(session, "/pending-task")?)?;
+        let (status, body) = self.chat_call(Method::GET, url, None, SMALL_CAP).await?;
+        session_status(status)?;
+        let task: Option<WireTask> = decode(&body)?;
+        Ok(match task {
+            Some(WireTask {
+                task_id: Some(_),
+                status: Some(_),
+            }) => CosState::Thinking,
+            _ => CosState::Idle,
+        })
+    }
+
+    /// Not read yet: how a token finds its own user and which field names a runtime's owner are
+    /// not confirmed against Multica's source (CISO C1). Until they are, the guard cannot pass, so
+    /// the chat stays refused (fail closed).
+    async fn workspace_runtimes(&self) -> Result<WorkspaceRuntimes, ChatError> {
+        Err(ChatError::Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_uuid, plain_id};
+
+    #[test]
+    fn ids_are_checked_before_they_reach_a_path_or_the_thread() {
+        assert!(is_uuid("0190f2a4-1b2c-7d3e-8f40-0123456789ab"));
+        assert!(!is_uuid("0190f2a4-1b2c-7d3e-8f40-0123456789a"));
+        assert!(!is_uuid("zzzzzzzz-1b2c-7d3e-8f40-0123456789ab"));
+        assert!(plain_id("abc-123"));
+        assert!(!plain_id("../etc"));
+        assert!(!plain_id(""));
+        assert!(!plain_id(&"a".repeat(65)));
+    }
+}
