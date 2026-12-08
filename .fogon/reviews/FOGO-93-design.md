@@ -78,6 +78,18 @@ The security-relevant criteria are present: AC34d (no `env`, no `GIT_CONFIG`, no
 limits, read leaves the database and directory unchanged), AC34f (missing file not created, unreadable file),
 AC34g (unknown agent, refused role), AC34h (invalid factory entry writes nothing), AC34c and AC34i (view equals install).
 
+## Pass 2 (commit `62cb323`): AC34g clarified
+
+Change: in a factory where any role has two or more agents, the detail of **every** agent is `409 refused` with
+install's one-line message, not only the detail of that role's agents; the list stays `200` (spec "Errors", AC34g,
+contract `StationDetail` description). Only wording changes, no schema change.
+
+Security reading: the change is stricter and fails closed. The view now refuses exactly when
+`fogon permissions install` refuses the whole factory, so it never shows settings that cannot be installed (T8). The
+refusal message names a role and agent names from `factory.yaml`, which is the human's trusted file, on a
+bearer-protected route: no new data exposure. No input, boundary, secret or dependency changes. N1–N5 stand as
+written; I will check N1–N4 at `security_review`. **Result: approved.**
+
 ## Scanners
 
 Not applicable at design review; the `security` workflow runs on the implementation pull request.
