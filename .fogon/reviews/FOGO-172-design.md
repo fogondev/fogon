@@ -122,3 +122,46 @@ Status-changing forms not covered are refused, not "decided as today".
 When the spec is fixed, F1 and F3 belong in FOGO-173's scope and ACs, F2 in FOGO-173 (count) and FOGO-174 (floor
 on `agent_moved`), R1's observed status in FOGO-174/FOGO-177, N3 and N4 in FOGO-177. I will check each at
 security_review.
+
+---
+
+# Design review 2 (revision 2, `102e702`)
+
+Result: **approved** (0 blocking, 4 new non-blocking). Reviewed the revised spec, ADR 0019 note, contract 1.9.0 and the
+descriptions of FOGO-173, FOGO-174, FOGO-177, FOGO-178 and FOGO-179.
+
+## Review 1 findings
+
+| Finding | Status | Where it is now |
+|---|---|---|
+| F1 | fixed | "Design principle"; facts `blocked_from`/`entered`/`K` by creator; M4/M5 read no metadata; R1 checks history moves from the observed `from`; FOGO-179 restricts `fogon_*` writes. AC4, AC7, AC17-AC19, AC25. Placed in FOGO-173, FOGO-174, FOGO-179. |
+| F2 | fixed | Reset point = a history move out of `blocked` after `G -> blocked`; a handler's verdict resets nothing; floor written on `agent_moved`. AC9, AC24. FOGO-173, FOGO-174. `ci-gate` unchanged. |
+| F3 | fixed | Sweep table over `GRANTABLE_MULTICA` with a classification test; flags parsed by table, unknown/duplicate/short refused; key or full UUID with identity check; `MULTICA_*` env refused; uncovered forms refused. AC5-AC5e. FOGO-173. |
+| N1 | fixed | Messages count after `entered(S)`. AC2, AC8. |
+| N2 | fixed | Allow-list excludes `done`, `cancelled`, `backlog`, `todo`. AC29. |
+| N3 | fixed | Notes count only by the human's member id. AC23, AC31. |
+| N4 | fixed | AC35. |
+| N5 | accepted residual risk | Spec "What the guard reads", "Security". |
+
+Every finding is in its sub-issue's description and acceptance criteria (checked against each issue's text).
+
+## New non-blocking findings (checked at security_review)
+
+- N6. Reset point and `blocked_from` actor. The spec says only the Chief of Staff or the human can move an issue out of
+  `blocked`, which holds for the model (M5) but not for code a role runs with `MULTICA_TOKEN`. When the timeline gives
+  `actor_type`/`actor_id`, the D19 reset point must be a move by the Chief of Staff's agent or a member; a move out of
+  `blocked` by another actor is not a reset point (routing already flags it `illegal_move`). Likewise, the Chief of
+  Staff's text should say not to resume to `blocked_from` when the block note reports an illegal move into it.
+- N7. Environment override beyond `MULTICA_*`. Variables that change where the CLI reads its profile (`HOME`,
+  `XDG_CONFIG_HOME`, or any the CLI documents) could point the CLI at a config the agent wrote. The Developer lists the
+  variables the pinned CLI reads; simplest is to refuse any environment assignment or `env` on a checked `multica` form.
+- N8. Unverified CLI claims. "No short form of `--status`, no abbreviation (cobra)" and the wakeup flags were not
+  verifiable from the CISO's sandbox (`multica issue --help` is outside its catalog). The parser-by-table design refuses
+  unknown words anyway; tests must include `-s in_dev`, `--stat=in_dev` and `--sta in_dev` as refused.
+- N9. `x-fogon-verify` failures. If a run token cannot read the timeline, or the timeline has no actors, the rule
+  cannot be built as specified. The Developer stops and returns to the Architect; no fallback to metadata or to the
+  message's `transition`.
+
+## Scanners
+
+Not applicable at design review (no code). CI scanners are checked at security_review.
