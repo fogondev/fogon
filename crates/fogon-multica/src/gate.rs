@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
 use fogon_core::workflow::application::{GateIssue, GateIssues, IssueThreads};
-use fogon_core::workflow::domain::ci_gate::RejectsMetadata;
+use fogon_core::workflow::domain::ci_gate::{Child, RejectsMetadata};
 use fogon_core::workflow::domain::{IssueRef, IssueThread};
 use reqwest::Method;
 use serde::Deserialize;
@@ -21,6 +21,7 @@ use crate::sync::{encode, unexpected, uuid_text};
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
 const ISSUE: &str = "/api/issues/{id}";
+const CHILDREN: &str = "/api/issues/{id}/children";
 const COMMENTS: &str = "/api/issues/{id}/comments";
 const METADATA: &str = "/api/issues/{id}/metadata/{key}";
 /// The only metadata keys the gate writes.
@@ -93,6 +94,25 @@ impl GateIssues for MulticaOrchestrator {
             project_id: row.project_id,
             rejects: rejects(row.metadata.as_ref()),
         })
+    }
+
+    async fn children(&self, id: &RemoteId) -> Result<Vec<Child>> {
+        let path = CHILDREN.replace("{id}", uuid_text(id.as_str())?);
+        let sent = self.call(Method::GET, CHILDREN, &path, None).await?;
+        let rows: Vec<Row> = self.read(sent, MAX_BODY_BYTES).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Child {
+                key: row.identifier,
+                status: row.status,
+                kind: row
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("fogon_kind"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+            .collect())
     }
 
     async fn thread(&self, id: &RemoteId) -> Result<IssueThread> {

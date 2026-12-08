@@ -106,6 +106,43 @@ fn the_handoff_transitions_go_through_qa() {
     assert!(chief.contains("`NOT RUN`") && chief.contains("fogon_rejects_qa"));
 }
 
+/// AC26: infrastructure has its own entry, handled by DevOps, followed by the CISO.
+#[test]
+fn the_template_has_the_infra_entry() {
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
+    assert_eq!(step("infra").handler, Some(Role::DevOps));
+    assert_eq!(step("infra").status_name.as_deref(), Some("Infrastructure"));
+    assert_eq!(
+        step("infra").next_status_key.as_deref(),
+        Some("security_review")
+    );
+    assert!(
+        step("security_review")
+            .instructions
+            .contains("or to infra when its metadata `fogon_kind` is `infrastructure`")
+    );
+    assert!(!step("integration").instructions.contains("infrastructure"));
+}
+
+/// AC27 and `AC27b`: infrastructure tasks go through `infra`, and the CISO checks every required
+/// check on the head of an infrastructure pull request.
+#[test]
+fn the_roles_route_infrastructure_through_infra() {
+    let text = |role: Role| EmbeddedBrigadePack.role(role).unwrap().instructions;
+    let (chief, devops, ciso) = (
+        text(Role::ChiefOfStaff),
+        text(Role::DevOps),
+        text(Role::Ciso),
+    );
+    assert!(chief.contains("3. Move it to `infra`."));
+    assert!(devops.contains("receives: [infra, integration]"));
+    assert!(devops.contains("`transition: infra -> security_review`"));
+    assert!(!devops.contains("integration -> security_review"));
+    assert!(ciso.contains("gh pr checks <pr> --required"));
+    assert!(ciso.contains("Reject it back to `infra`"));
+}
+
 #[test]
 fn the_instructions_are_the_role_file_verbatim() {
     let on_disk = std::fs::read_to_string(
@@ -138,6 +175,7 @@ fn the_template_is_well_formed() {
             "spec_ready",
             "design_review",
             "in_dev",
+            "infra",
             "test_suite",
             "integration",
             "qa",
