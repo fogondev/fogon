@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.4.0
+  version: 1.5.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -51,6 +51,18 @@ info:
     field names and types from `multica issue get --output json` (multica 0.11.1) on the brigade's workspace,
     2026-12-07: an issue carries `title` (string) and `created_at` (RFC 3339). Additive: both are optional, so a
     1.3.0 response is a valid 1.4.0 response.
+
+    1.5.0 (FOGO-143, D76): the writes of the deterministic CI gate, made with the run's task token and
+    `X-Workspace-ID` like 1.3.0: `addIssueComment` (the verdict), `updateIssue` (status, and the assignee at the
+    D19 limit), `setIssueMetadata` (`fogon_rejects_integration`, `fogon_resume_status`) and `listIssueChildren`
+    (open infrastructure sub-issues). `IssueDetail` gains the optional `metadata`, `project_id` and
+    `parent_issue_id` that `getIssue` already returns (`multica issue get --output json`, 0.11.1, 2026-12-08).
+    Additive: nothing read in 1.4.0 changes. The four new operations carry `x-fogon-verify`: their paths and
+    bodies come from the CLI's behavior (`issue comment add`, `issue status`, `issue assign`, `issue metadata
+    set`, `issue children`), not from a captured request. The Developer of the first part that uses them confirms
+    each one against the server source (tag `v0.11.1`, `server/cmd/server/router.go` and
+    `server/internal/handler/issue*.go`) or with `multica --debug` before coding, and asks for a 1.5.1 patch if
+    one differs.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -693,6 +705,82 @@ paths:
                 $ref: '#/components/schemas/IssueDetail'
         '404':
           $ref: '#/components/responses/Error'
+    put:
+      operationId: updateIssue
+      summary: Moves the issue to a status, or assigns it to an agent (FOGO-143, D76).
+      x-fogon-verify: path, method and body of `multica issue status` and `multica issue assign --to-id`.
+      description: |
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`. The status move is what
+        `multica issue status <id> <status>` does; entering a step with a handler starts that handler's run. At the
+        D19 limit the gate moves the issue to `blocked` (no handler, so no run starts) and then assigns it to the
+        Chief of Staff's agent, which starts the Chief of Staff's run. The response body is not read.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueUpdate'
+      responses:
+        '200':
+          description: The updated issue (not read).
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+  /api/issues/{id}/children:
+    get:
+      operationId: listIssueChildren
+      summary: The sub-issues of one issue (FOGO-143, D76).
+      x-fogon-verify: path and wrapper of `multica issue children --output json`.
+      description: |
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`. Response capped at 8 MiB. Only `id`,
+        `identifier`, `status` and `metadata.fogon_kind` of each child are read.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The children, a bare array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IssueDetail'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/issues/{id}/metadata/{key}:
+    put:
+      operationId: setIssueMetadata
+      summary: Sets one metadata key of an issue (FOGO-143, D76).
+      x-fogon-verify: path, method and body of `multica issue metadata set`.
+      description: |
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`. `key` is one of exactly
+        `fogon_rejects_integration` and `fogon_resume_status`; the adapter refuses any other key before sending.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+        - name: key
+          in: path
+          required: true
+          schema:
+            enum: [fogon_rejects_integration, fogon_resume_status]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetadataWrite'
+      responses:
+        '200':
+          description: Not read.
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
   /api/issues/{id}/comments:
     get:
       operationId: listIssueComments
@@ -727,6 +815,29 @@ paths:
                 items:
                   $ref: '#/components/schemas/Comment'
         '404':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: addIssueComment
+      summary: Posts a top-level comment on an issue (FOGO-143, D76).
+      x-fogon-verify: path and body of `multica issue comment add --content-file`.
+      description: |
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`: its verdict. Never a reply, never an
+        attachment. The response body is not read.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentWrite'
+      responses:
+        '201':
+          description: The comment (not read).
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
           $ref: '#/components/responses/Error'
   /api/issues/{id}/wakeups:
     get:
@@ -1166,7 +1277,54 @@ components:
         creator_id:
           type: string
           format: uuid
+        project_id:
+          type: [string, 'null']
+          format: uuid
+          description: Since 1.5.0. Read by the CI gate only.
+        parent_issue_id:
+          type: [string, 'null']
+          format: uuid
+          description: Since 1.5.0. Not read.
+        metadata:
+          type: [object, 'null']
+          description: |
+            Since 1.5.0. Free key/value metadata. The CI gate reads only `fogon_rejects_integration` (a JSON
+            number or a decimal string; anything else, or a value above 1000, is read as 0 with a warning) and
+            `fogon_kind` (string). Missing or null is an empty map.
+          additionalProperties: true
       additionalProperties: true
+    IssueUpdate:
+      type: object
+      description: |
+        Since 1.5.0. Exactly one of the two shapes is sent: `{status}` or `{assignee_type, assignee_id}`.
+      properties:
+        status:
+          type: string
+          description: A status key of the issue's workflow.
+        assignee_type:
+          const: agent
+        assignee_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    CommentWrite:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 65536
+          description: Markdown body; the CI gate's verdict (YAML header, then text). Never more than 64 KiB.
+      additionalProperties: false
+    MetadataWrite:
+      type: object
+      required: [value]
+      properties:
+        value:
+          type: string
+          maxLength: 256
+      additionalProperties: false
     Comment:
       type: object
       required: [author_type, author_id, content, created_at]
