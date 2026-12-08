@@ -1,0 +1,10 @@
+Fogón
+Copyright the Fogón authors.
+
+This product includes material adapted from other projects.
+
+design/ui-design.md
+  Adapted from the `ui-design` skill of Rakazo (`.agents/skills/ui-design/`),
+  https://github.com/elie222/rakazo, at commit 3f3965cfd08b120cba01911f2dee900a76be8e3c.
+  Copyright Rakazo contributors. Licensed under the Apache License, Version 2.0.
+  The file's header lists the changes made.
