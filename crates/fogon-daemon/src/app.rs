@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN, VARY,
@@ -15,7 +15,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::engine::{Engine, ServiceError};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
 pub(crate) const CONTRACT_VERSION: &str = "1.0.0";
@@ -38,10 +41,12 @@ pub(crate) struct App {
     pub(crate) port: u16,
     /// Allowed origins: the app's plus `--allow-origin`.
     pub(crate) origins: Vec<String>,
-    /// `GET /v1/health` body, but for nothing that changes (nothing does in C1).
+    /// `GET /v1/health` body, but for the collector's last result (the engine's).
     pub(crate) health: Value,
     /// `GET /v1/kitchen` body; `None` in setup mode.
     pub(crate) kitchen: Option<Value>,
+    /// The collector and the board; `None` in setup mode.
+    pub(crate) engine: Option<Arc<Engine>>,
 }
 
 impl App {
@@ -60,6 +65,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/v1/kitchen", get(kitchen))
+        .route("/v1/service", get(service))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -69,7 +75,41 @@ pub(crate) fn router(app: Arc<App>) -> Router {
 }
 
 async fn health(State(app): State<Arc<App>>) -> Json<Value> {
-    Json(app.health.clone())
+    let mut body = app.health.clone();
+    if let (Some(engine), Some(collector)) = (&app.engine, body["collector"].as_object_mut())
+        && let Value::Object(last) = engine.collector()
+    {
+        collector.extend(last);
+    }
+    Json(body)
+}
+
+/// `GET /v1/service?project=<name>`: the board as last collected.
+async fn service(State(app): State<Arc<App>>, Query(query): Query<ServiceQuery>) -> Response {
+    let Some(engine) = &app.engine else {
+        return failure(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "there is no factory.yaml yet: finish the setup first",
+        );
+    };
+    match engine.service(query.project.as_deref()).await {
+        Ok(body) => Json(body).into_response(),
+        Err(ServiceError::UnknownProject) => {
+            failure(StatusCode::NOT_FOUND, "not_found", "no such project")
+        }
+        Err(ServiceError::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+/// The query of `GET /v1/service`.
+#[derive(Deserialize)]
+struct ServiceQuery {
+    project: Option<String>,
 }
 
 async fn kitchen(State(app): State<Arc<App>>) -> Response {

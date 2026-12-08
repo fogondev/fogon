@@ -114,6 +114,8 @@ pub(crate) enum MetricIssues {
     LastActivityAt,
     CollectedAt,
     TimelineTruncated,
+    Title,
+    CreatedAt,
 }
 
 #[derive(Iden, Clone, Copy)]

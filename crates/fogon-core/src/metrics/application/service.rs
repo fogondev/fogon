@@ -1,0 +1,58 @@
+use super::collect::MetricsError;
+use super::ports::MetricsStore;
+use crate::factory::application::StateStore;
+use crate::factory::domain::{StateScope, Timestamp};
+use crate::metrics::domain::{Board, BoardInput, Gate, build_board};
+use crate::shared::domain::Name;
+
+/// What [`service_board`] reads besides the ports.
+pub struct BoardContext<'a> {
+    /// Projects and agents of the factory.
+    pub state: &'a dyn StateStore,
+    /// Where the collected issues and runs are kept.
+    pub store: &'a dyn MetricsStore,
+    /// The factory's scope.
+    pub scope: &'a StateScope,
+    /// The steps work can be sent back from.
+    pub gates: &'a [Gate],
+    /// The current time.
+    pub now: Timestamp,
+    /// The local day, `[start, end)`.
+    pub day: (Timestamp, Timestamp),
+}
+
+/// The board as last collected: the rail, the burners, the pass and today's service. With
+/// `project` set, the rail, the pass and today's counts only cover that project.
+///
+/// # Errors
+/// [`MetricsError::UnknownProject`] when `project` is not a project of the factory; a state
+/// error when the state cannot be read.
+pub async fn service_board(
+    ctx: &BoardContext<'_>,
+    project: Option<&Name>,
+) -> Result<Board, MetricsError> {
+    let projects = ctx.state.projects(ctx.scope).await?;
+    let wanted = match project {
+        None => None,
+        Some(name) => Some(
+            projects
+                .iter()
+                .find(|candidate| candidate.name == *name)
+                .map(|found| found.remote_id.clone())
+                .ok_or(MetricsError::UnknownProject)?,
+        ),
+    };
+    let agents = ctx.state.agents(ctx.scope).await?;
+    let issues = ctx.store.board(ctx.scope).await?;
+    let timelines = ctx.store.timelines(ctx.scope).await?;
+    Ok(build_board(&BoardInput {
+        projects: &projects,
+        agents: &agents,
+        issues: &issues,
+        timelines: &timelines,
+        gates: ctx.gates,
+        now: ctx.now,
+        day: ctx.day,
+        project: wanted.as_ref(),
+    }))
+}

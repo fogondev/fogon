@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    IssueBatch, IssueCursor, IssueTimeline, RemoteIssue, RemoteRun, StoreOutcome, StoredRun,
-    Timeline,
+    BoardIssue, IssueBatch, IssueCursor, IssueTimeline, RemoteIssue, RemoteRun, StoreOutcome,
+    StoredRun, Timeline,
 };
 
 /// Records an adapter accepted, plus the records it refused. A refused record is named by its
@@ -99,4 +99,10 @@ pub trait MetricsStore: Send + Sync {
     /// # Errors
     /// When the store cannot be read.
     async fn timelines(&self, scope: &StateScope) -> Result<Vec<IssueTimeline>, StateError>;
+
+    /// Every issue of the scope with its runs, as the service board needs them (no usage).
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn board(&self, scope: &StateScope) -> Result<Vec<BoardIssue>, StateError>;
 }
