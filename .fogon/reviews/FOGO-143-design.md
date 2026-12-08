@@ -116,3 +116,30 @@ stderr and comments (AC20); `gh` swapped through `PATH` (absolute path); stalled
 
 I will check at each part's `security_review`: F1-F3 in A1 and A3 code; N1 and N2 in A1; N3 and N5 in B; N6 in C and
 B; N7 in D. If the Architect defers any of these to a sub-issue, the item must be in that sub-issue's description.
+
+## Re-review on `7d7c8be`: approved
+
+The Architect accepted every finding. Each one is now in the spec, its ACs and the description of the sub-issue that
+owns it (checked in FOGO-144, -145, -147, -148, -149).
+
+- F1, fixed: each required context is satisfied only by a check run from its pinned source (the rule's
+  `integration_id`, else `github-actions`). Commit statuses are never read, and `getCombinedStatus` is gone from
+  `github.yaml`. Same-name check runs from other apps are ignored and named in the verdict. AC4 covers a forged status,
+  another app and a matching `integration_id`. Owner: A1 (FOGO-144).
+- F2, fixed: "Evidence trust" now says A3 detects mistakes, not forgery. The summary cross-check is added (AC37b). The
+  CISO's `security_review` gains the duty to check that each mapped test exists and covers its criterion, and to block
+  on writes to inherited or `/proc` file descriptors and on nextest-shaped prints. Owners: A3 (FOGO-149) and B
+  (FOGO-147, AC31).
+- F3, fixed: the count is `max(the ci-gate's own rejected verdicts since its last blocked verdict, metadata)`.
+  Unreadable metadata counts as the limit, and a cut comment list is a gate error. The reset is the blocked verdict
+  plus the Chief of Staff writing 0 when it resumes. AC14, AC14b. Owners: A1 and B.
+- N1-N7: addressed as asked (pinned base and no fallback, AC9 and AC42; one strict header reader, AC14c; the deny list
+  and no MCP for `ci-gate`, AC30 and AC33; N4 Security note plus The Pass check; D66 R1 carried; AC27b; test-only
+  rule, AC40).
+
+What I will check at each part's `security_review` (lesson: every bound against the code path, not the test list):
+
+- A1: the source filter runs before the greatest-id choice; the base is re-read every poll; `from_verdicts` filters
+  on the run's own `agent_id` and parses headers with the same strict reader; an unreadable count gives 3.
+- A3: AC37b's span logic, with an adversarial fixture.
+- B: AC33 recorded live; the deny list includes `mcp__*`; the new CISO and The Pass role text.
