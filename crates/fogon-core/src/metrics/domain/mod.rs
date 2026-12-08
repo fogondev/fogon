@@ -5,14 +5,16 @@ use std::fmt;
 
 mod board;
 mod cost;
+mod events;
 mod stages;
 
 pub use crate::factory::domain::{Billing, Price};
 pub use board::{
     Board, BoardInput, BoardIssue, BoardRun, Burner, IssueRef, IssueTitle, PassItem, RailItem,
-    StationState, Today, build_board, station_state,
+    RunTokens, StationState, Today, build_board, station_state,
 };
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
+pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff};
 pub use stages::{
     Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
     UNKNOWN_STAGE, rejections, stage_at, stage_times,

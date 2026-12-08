@@ -3,6 +3,9 @@
 
 use std::sync::Arc;
 
+use std::convert::Infallible;
+use std::time::Duration;
+
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
@@ -10,18 +13,24 @@ use axum::http::header::{
     ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN, VARY,
     WWW_AUTHENTICATE,
 };
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::engine::{Engine, ServiceError};
+use crate::events::EventLog;
+use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "1.0.0";
+pub(crate) const CONTRACT_VERSION: &str = "1.1.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -47,6 +56,10 @@ pub(crate) struct App {
     pub(crate) kitchen: Option<Value>,
     /// The collector and the board; `None` in setup mode.
     pub(crate) engine: Option<Arc<Engine>>,
+    /// The event log, in every mode.
+    pub(crate) events: Arc<EventLog>,
+    /// Becomes `true` when the daemon is stopping: every stream ends.
+    pub(crate) stop: watch::Receiver<bool>,
 }
 
 impl App {
@@ -66,6 +79,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/kitchen", get(kitchen))
         .route("/v1/service", get(service))
+        .route("/v1/kitchen/state", get(kitchen_state))
+        .route("/v1/events", get(events))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -110,6 +125,82 @@ async fn service(State(app): State<Arc<App>>, Query(query): Query<ServiceQuery>)
 #[derive(Deserialize)]
 struct ServiceQuery {
     project: Option<String>,
+}
+
+/// `GET /v1/kitchen/state`: what the mascot shows.
+async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
+    let Some(engine) = &app.engine else {
+        return failure(
+            StatusCode::CONFLICT,
+            "setup_required",
+            "there is no factory.yaml yet: finish the setup first",
+        );
+    };
+    match engine.kitchen_state().await {
+        Ok(body) => Json(body).into_response(),
+        Err(_) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+/// The query of `GET /v1/events`.
+#[derive(Deserialize)]
+struct EventsQuery {
+    last_event_id: Option<String>,
+}
+
+/// `GET /v1/events`: the event log as Server-Sent Events, resumable with `Last-Event-ID`.
+async fn events(
+    State(app): State<Arc<App>>,
+    Query(query): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(guard) = app.events.open_stream() else {
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too_many_streams",
+            "too many event streams are open",
+        );
+    };
+    // The header wins over the query; a header that is not text is a malformed id.
+    let resume = headers
+        .get("last-event-id")
+        .map(|value| value.to_str().unwrap_or("\u{0}").to_owned())
+        .or(query.last_event_id);
+    let subscription = app.events.subscribe(resume.as_deref());
+    let hello = json!({
+        "epoch": app.events.epoch(),
+        "last_event_id": (subscription.last > 0).then(|| app.events.id(subscription.last)),
+        "started_at": app.health["started_at"],
+        "contract_version": CONTRACT_VERSION,
+    });
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(pump(Stream {
+        log: app.events.clone(),
+        subscription,
+        hello,
+        tx,
+        stop: app.stop.clone(),
+        guard,
+    }));
+    let frames = ReceiverStream::new(rx).map(|frame| {
+        Ok::<_, Infallible>(
+            SseEvent::default()
+                .id(frame.id)
+                .event(frame.kind)
+                .data(frame.data),
+        )
+    });
+    Sse::new(frames)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response()
 }
 
 async fn kitchen(State(app): State<Arc<App>>) -> Response {

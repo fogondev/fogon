@@ -8,8 +8,8 @@ use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
     BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey, IssueTimeline, IssueTitle, ModelId,
-    ProviderName, RemoteRun, RunStatus, StatusChange, StatusKey, StoreOutcome, StoredRun,
-    TokenCounts, UsageLine,
+    ProviderName, RemoteRun, RunStatus, RunTokens, StatusChange, StatusKey, StoreOutcome,
+    StoredRun, TokenCounts, UsageLine,
 };
 use sea_query::{Expr, ExprTrait, Func, Query};
 use sqlx::Row;
@@ -101,6 +101,49 @@ async fn stored_usage(conn: &mut SqliteConnection, run_id: &str) -> Result<Usage
         );
     }
     Ok(rows)
+}
+
+/// The token sums of every run of `scope`, by the run's row id, in one read. The sums are made
+/// here, not by `SUM`, which raises on integer overflow: a negative stored value counts as 0 and
+/// the additions saturate at `u64::MAX`.
+async fn scope_tokens(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+) -> Result<BTreeMap<String, RunTokens>, StateError> {
+    let mut runs = Query::select();
+    runs.column(MetricRuns::Id)
+        .from(MetricRuns::Table)
+        .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()));
+    let mut select = Query::select();
+    select
+        .columns([
+            MetricUsage::RunId,
+            MetricUsage::InputTokens,
+            MetricUsage::OutputTokens,
+            MetricUsage::CacheReadTokens,
+            MetricUsage::CacheWriteTokens,
+        ])
+        .from(MetricUsage::Table)
+        .and_where(ExprTrait::in_subquery(Expr::col(MetricUsage::RunId), runs));
+    let mut sums: BTreeMap<String, [u64; 4]> = BTreeMap::new();
+    for row in fetch(conn, &select).await? {
+        let sum = sums.entry(text(&row, "run_id")?).or_default();
+        for (slot, column) in sum.iter_mut().zip([
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ]) {
+            let value = u64::try_from(int(&row, column)?).unwrap_or(0);
+            *slot = Ord::min(slot.saturating_add(value), RunTokens::MAX);
+        }
+    }
+    Ok(sums
+        .into_iter()
+        .map(|(id, [input, output, read, write])| {
+            (id, RunTokens::counted(input, output, read, write))
+        })
+        .collect())
 }
 
 async fn insert_usage(
@@ -540,6 +583,9 @@ impl MetricsStore for SqliteStateStore {
         let mut conn = self.read().await?;
         let mut runs = Query::select();
         runs.columns([
+            MetricRuns::Id,
+            MetricRuns::RemoteId,
+            MetricRuns::Role,
             MetricRuns::RemoteIssueId,
             MetricRuns::RemoteAgentId,
             MetricRuns::Status,
@@ -550,12 +596,18 @@ impl MetricsStore for SqliteStateStore {
         .from(MetricRuns::Table)
         .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()));
         let mut by_issue: BTreeMap<String, Vec<BoardRun>> = BTreeMap::new();
+        let mut tokens = scope_tokens(&mut conn, scope).await?;
         for row in fetch(&mut conn, &runs).await? {
             let status = text(&row, "status")?;
             by_issue
                 .entry(text(&row, "remote_issue_id")?)
                 .or_default()
                 .push(BoardRun {
+                    id: read_remote(&text(&row, "remote_id")?)?,
+                    role: opt_text(&row, "role")?
+                        .map(|id| Role::parse(&id).ok_or_else(|| corrupt("role", &id, "unknown")))
+                        .transpose()?,
+                    tokens: tokens.remove(&text(&row, "id")?).unwrap_or_default(),
                     agent: opt_text(&row, "remote_agent_id")?
                         .map(|id| read_remote(&id))
                         .transpose()?,

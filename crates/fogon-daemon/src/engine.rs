@@ -5,16 +5,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::Clock;
-use fogon_core::factory::domain::{StateScope, Timestamp};
+use fogon_core::factory::domain::{Role, StateScope, Timestamp};
 use fogon_core::metrics::application::{
-    BoardContext, CollectContext, MetricsError, collect_usage, service_board,
+    BoardContext, CollectContext, MetricsError, collect_usage, service_board, service_snapshot,
 };
-use fogon_core::metrics::domain::{Board, Burner, Gate, IssueRef, PassItem, RailItem};
+use fogon_core::metrics::domain::{
+    Board, Burner, EventPayload, Gate, IssueRef, KitchenState, PassItem, RailItem, RunView,
+    Snapshot, diff,
+};
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 use tokio::time::{MissedTickBehavior, interval};
+
+use crate::events::EventLog;
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
@@ -43,6 +48,10 @@ pub(crate) enum ServiceError {
 struct Status {
     last_success_at: Option<Timestamp>,
     last_error: Option<String>,
+    /// The cycles since the last success have failed (`collector.failed` was sent).
+    failing: bool,
+    /// What the last successful cycle saw; the next one is diffed against it.
+    snapshot: Option<Snapshot>,
 }
 
 /// The orchestrator, the state and what they need to answer the board.
@@ -51,6 +60,7 @@ pub(crate) struct Engine {
     orchestrator: MulticaOrchestrator,
     scope: StateScope,
     gates: Vec<Gate>,
+    events: Arc<EventLog>,
     status: Mutex<Status>,
 }
 
@@ -60,13 +70,27 @@ impl Engine {
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
         gates: Vec<Gate>,
+        events: Arc<EventLog>,
     ) -> Self {
         Self {
             store,
             orchestrator,
             scope,
             gates,
+            events,
             status: Mutex::new(Status::default()),
+        }
+    }
+
+    async fn context(&self) -> BoardContext<'_> {
+        let now = SystemClock.now();
+        BoardContext {
+            state: &self.store,
+            store: &self.store,
+            scope: &self.scope,
+            gates: &self.gates,
+            now,
+            day: local_day(now).await,
         }
     }
 
@@ -82,6 +106,10 @@ impl Engine {
     /// One cycle: the usage of every project into the state. A failure keeps what was stored and
     /// is remembered as one escaped line (never a title: the error is the orchestrator's, not an
     /// issue's); the next success clears it.
+    ///
+    /// The events: the first failure of a streak is `collector.failed`; the success that ends it,
+    /// `collector.recovered`; every success after the first appends the diff of the snapshot
+    /// against the last one (the first only sets the baseline).
     async fn cycle(&self) {
         let ctx = CollectContext {
             state: &self.store,
@@ -90,15 +118,43 @@ impl Engine {
             scope: &self.scope,
             clock: &SystemClock,
         };
-        let outcome = collect_usage(&ctx, false).await;
+        let outcome = match collect_usage(&ctx, false).await {
+            Ok(_) => service_snapshot(&self.context().await)
+                .await
+                .map_err(|_| "the state could not be read".to_owned()),
+            Err(error) => Err(quote(&error.to_string())),
+        };
         let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
-            Ok(_) => {
+            Ok(next) => {
                 status.last_success_at = Some(SystemClock.now());
                 status.last_error = None;
+                if std::mem::take(&mut status.failing) {
+                    self.events.append("collector.recovered", &json!({}));
+                }
+                if let Some(previous) = status.snapshot.replace(next.clone()) {
+                    for payload in diff(&previous, &next) {
+                        let (kind, data) = payload_json(&payload);
+                        self.events.append(kind, &data);
+                    }
+                }
             }
-            Err(error) => status.last_error = Some(quote(&error.to_string())),
+            Err(message) => {
+                if !std::mem::replace(&mut status.failing, true) {
+                    self.events
+                        .append("collector.failed", &json!({"message": message}));
+                }
+                status.last_error = Some(message);
+            }
         }
+    }
+
+    /// The body of `GET /v1/kitchen/state`.
+    pub(crate) async fn kitchen_state(&self) -> Result<Value, ServiceError> {
+        let board = service_board(&self.context().await, None)
+            .await
+            .map_err(|_| ServiceError::State)?;
+        Ok(kitchen_json(&KitchenState::from_board(&board)))
     }
 
     /// Runs a cycle now and then every `every`, until the task is dropped.
@@ -119,16 +175,7 @@ impl Engine {
                     .map_err(|_| ServiceError::UnknownProject)
             })
             .transpose()?;
-        let now = SystemClock.now();
-        let ctx = BoardContext {
-            state: &self.store,
-            store: &self.store,
-            scope: &self.scope,
-            gates: &self.gates,
-            now,
-            day: local_day(now).await,
-        };
-        let board = service_board(&ctx, project.as_ref())
+        let board = service_board(&self.context().await, project.as_ref())
             .await
             .map_err(|error| match error {
                 MetricsError::UnknownProject => ServiceError::UnknownProject,
@@ -222,6 +269,63 @@ fn pass_json(item: &PassItem) -> Value {
         &item.issue,
         json!({"pr_count": item.pr_count, "waiting_seconds": item.waiting_seconds}),
     )
+}
+
+/// The `KitchenState` schema of the contract.
+fn kitchen_json(kitchen: &KitchenState) -> Value {
+    json!({
+        "agents_active": kitchen.agents_active,
+        "waiting_at_pass": kitchen.waiting_at_pass,
+        "task_blocked": kitchen.task_blocked,
+        "stations": kitchen.stations.iter()
+            .map(|(agent, state)| json!({"agent": agent, "state": state.id()}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The `Run` schema of the contract.
+fn run_json(run: &RunView) -> Value {
+    json!({
+        "id": run.id,
+        "agent": run.agent,
+        "role": run.role.map(Role::id),
+        "status": run.status,
+        "in_flight": run.in_flight,
+        "created_at": rfc3339(run.created_at),
+        "started_at": run.started_at.and_then(rfc3339),
+        "completed_at": run.completed_at.and_then(rfc3339),
+        "tokens": {
+            "input": run.tokens.input,
+            "output": run.tokens.output,
+            "cache_read": run.tokens.cache_read,
+            "cache_write": run.tokens.cache_write,
+            "total": run.tokens.total,
+        },
+    })
+}
+
+/// The `type` and the `data` of the event a payload becomes.
+fn payload_json(payload: &EventPayload) -> (&'static str, Value) {
+    match payload {
+        EventPayload::IssueAdded(issue) => ("issue.added", json!({"issue": issue_json(issue)})),
+        EventPayload::IssueStatusChanged { issue, from } => (
+            "issue.status_changed",
+            json!({"issue": issue_json(issue), "from": from, "to": issue.status}),
+        ),
+        EventPayload::RunStarted { issue, run } => (
+            "run.started",
+            json!({"issue": issue_json(issue), "run": run_json(run)}),
+        ),
+        EventPayload::RunFinished { issue, run } => (
+            "run.finished",
+            json!({"issue": issue_json(issue), "run": run_json(run)}),
+        ),
+        EventPayload::StationChanged { agent, from, to } => (
+            "station.changed",
+            json!({"agent": agent, "from": from.id(), "to": to.id()}),
+        ),
+        EventPayload::KitchenChanged(kitchen) => ("kitchen.changed", kitchen_json(kitchen)),
+    }
 }
 
 /// The `Service` schema of the contract.

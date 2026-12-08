@@ -17,8 +17,8 @@ use crate::factory::domain::{
 };
 use crate::metrics::domain::{
     BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey, IssueTimeline, IssueTitle, ModelId,
-    ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey, StoreOutcome,
-    StoredRun, Timeline, TokenCounts, UsageLine,
+    ProviderName, RemoteIssue, RemoteRun, RunStatus, RunTokens, StatusChange, StatusKey,
+    StoreOutcome, StoredRun, Timeline, TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -185,6 +185,9 @@ impl MetricsStore for FakeMetrics {
                 runs: runs
                     .iter()
                     .map(|s| BoardRun {
+                        id: s.run.id.clone(),
+                        role: s.role,
+                        tokens: RunTokens::default(),
                         agent: s.run.agent.clone(),
                         status: s.run.status.clone(),
                         created_at: s.run.created_at,
