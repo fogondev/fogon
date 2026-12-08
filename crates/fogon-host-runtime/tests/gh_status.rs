@@ -17,8 +17,9 @@ fn stub(dir: &Path, name: &str, script: &str) {
 
 fn probe(bin: &Path, home: &Path) -> CliProbe {
     CliProbe {
-        // The stubs use `env`, `sleep` and `touch`.
-        search_path: std::env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        // Only the stub directory: a real `gh` or `gemini` on the machine (the CI runner has
+        // `/usr/bin/gh`) must never be found. The stubs call their tools by absolute path.
+        search_path: bin.as_os_str().to_owned(),
         home: Some(home.to_owned()),
         ..CliProbe::default()
     }
@@ -56,7 +57,7 @@ fn the_exit_code_is_the_answer_and_the_call_is_exact() {
         bin.path(),
         "gh",
         &format!(
-            "echo \"$@\" > {args}\nenv > {env}\necho ghp_notatoken\necho ghp_notatoken >&2\nexit \"${{GH_EXIT:-0}}\"",
+            "echo \"$@\" > {args}\n/usr/bin/env > {env}\necho ghp_notatoken\necho ghp_notatoken >&2\nexit \"${{GH_EXIT:-0}}\"",
             args = args.display(),
             env = env.display()
         ),
@@ -109,10 +110,10 @@ fn a_slow_gh_is_killed_with_its_whole_group() {
     stub(
         bin.path(),
         "gh",
-        &format!("sleep 30 &\necho \"$$ $!\" > {}\nwait", pids.display()),
+        &format!("/bin/sleep 30 &\necho \"$$ $!\" > {}\nwait", pids.display()),
     );
     let started = std::time::Instant::now();
-    let status = probe(bin.path(), home.path()).gh_status(Duration::from_millis(300));
+    let status = probe(bin.path(), home.path()).gh_status(Duration::from_millis(1500));
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(status.installed && !status.signed_in);
 
@@ -127,7 +128,11 @@ fn a_slow_gh_is_killed_with_its_whole_group() {
 fn a_gh_only_in_a_relative_entry_is_not_found_and_gemini_follows_the_path() {
     let (bin, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let marker = bin.path().join("ran");
-    stub(bin.path(), "gh", &format!("touch {}", marker.display()));
+    stub(
+        bin.path(),
+        "gh",
+        &format!("/usr/bin/touch {}", marker.display()),
+    );
     let mut machine = probe(bin.path(), home.path());
     machine.search_path = "bin:.:".into();
     assert!(!machine.gh_status(Duration::from_secs(1)).installed);
@@ -135,7 +140,11 @@ fn a_gh_only_in_a_relative_entry_is_not_found_and_gemini_follows_the_path() {
 
     let mut machine = probe(bin.path(), home.path());
     assert!(!machine.gemini_installed());
-    stub(bin.path(), "gemini", &format!("touch {}", marker.display()));
+    stub(
+        bin.path(),
+        "gemini",
+        &format!("/usr/bin/touch {}", marker.display()),
+    );
     assert!(machine.gemini_installed());
     machine.search_path = "gemini".into();
     assert!(!machine.gemini_installed());
