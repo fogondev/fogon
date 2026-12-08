@@ -13,7 +13,10 @@ permissions:
   write: [".github/**", "compose*.yaml", "compose*.yml", "docker-compose*.yaml", "docker-compose*.yml", "**/Dockerfile", "**/.dockerignore", "Makefile",
           # quality gate configuration: keep in sync with the developer deny_write list (tested)
           "deny.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
-          "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**", ".fogon/reviews/**", ".fogon/tmp/**"]
+          "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**",
+          # the desktop app's gate files (FOGO-151 "Gate ownership")
+          "biome.json", "pnpm-workspace.yaml", "package.json", "pnpm-lock.yaml", "apps/desktop/src-tauri/deny.toml",
+          ".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, docker, make]
   multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,

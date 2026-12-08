@@ -37,6 +37,8 @@ docs:
 # Python tooling: tests of the scripts (architecture check).
 scripts:
 	python3 -m unittest discover -s scripts
+	python3 -m unittest discover -s scripts/desktop
+	python3 scripts/desktop/gate_checks.py
 
 # No build, coverage or scratch artifacts tracked by git (.profraw, lcov.info, target/, ...).
 artifacts:

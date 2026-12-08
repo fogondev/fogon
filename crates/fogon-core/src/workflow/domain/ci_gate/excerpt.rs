@@ -112,16 +112,20 @@ fn strip_mentions(text: &str) -> String {
     out
 }
 
+/// One line without GitHub's timestamp, ANSI escapes and control characters (a tab stays), not cut.
+pub(super) fn plain_line(raw: &str) -> String {
+    let plain = strip_ansi(raw);
+    strip_stamp(&plain)
+        .chars()
+        .filter(|c| *c == '\t' || !c.is_control())
+        .collect()
+}
+
 /// One line, cleaned: no GitHub timestamp, ANSI escape or control character (a tab stays), no
 /// `mention://`, at most 300 characters.
 #[must_use]
 pub fn clean_line(raw: &str) -> String {
-    let plain = strip_ansi(raw);
-    let plain: String = strip_stamp(&plain)
-        .chars()
-        .filter(|c| *c == '\t' || !c.is_control())
-        .collect();
-    strip_mentions(&plain)
+    strip_mentions(&plain_line(raw))
         .chars()
         .take(MAX_LINE_CHARS)
         .collect()

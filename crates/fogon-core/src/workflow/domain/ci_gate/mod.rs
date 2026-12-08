@@ -1,10 +1,13 @@
 //! The deterministic CI gate of the `integration` step (D76): the decision, with no LLM.
 
+mod criteria;
 mod decide;
 mod excerpt;
 mod handoff;
 mod verdict;
 
+#[cfg(test)]
+mod criteria_tests;
 #[cfg(test)]
 mod decide_tests;
 #[cfg(test)]
@@ -14,14 +17,17 @@ mod handoff_tests;
 #[cfg(test)]
 mod verdict_tests;
 
+pub use criteria::{
+    Covers, CriteriaReport, Criterion, LogRead, Proof, Row, check_mapping, parse_mapping,
+};
 pub use decide::{
     Case, CheckRun, Child, Decision, FailedCheck, Finding, Limits, Observation, Pull, Rejection,
-    RequiredCheck, Review, clean_name, decide, no_handoff,
+    RequiredCheck, Review, clean_name, decide, no_handoff, no_mapping, rejection_of,
 };
 pub use excerpt::{Annotation, JobLog, clean_line, excerpt, fenced};
 pub use handoff::{
-    Handoff, HeaderRead, MAX_HEADER_BYTES, MAX_HEADER_LINES, StrictHeader, newest_handoff,
-    read_header,
+    Handoff, HeaderRead, MAX_HEADER_BYTES, MAX_HEADER_LINES, RawCriterion, StrictHeader,
+    newest_handoff, read_header,
 };
 pub use verdict::{
     MAX_COMMENT_BYTES, Outcome, REJECT_LIMIT, RejectsMetadata, VerdictFacts, error_note,

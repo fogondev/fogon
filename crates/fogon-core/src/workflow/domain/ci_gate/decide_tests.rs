@@ -131,7 +131,10 @@ fn done_cancelled_and_other_kind_children_do_not_block() {
     ];
     assert_eq!(
         with_children(&children),
-        Decision::Approved { ignored: vec![] }
+        Decision::Approved {
+            ignored: vec![],
+            jobs: vec![Some(1), Some(2)]
+        }
     );
 }
 
@@ -157,9 +160,13 @@ fn issues(r: &Rejection) -> Vec<&str> {
 
 #[test]
 fn approves_when_every_required_check_passes_on_the_matching_head() {
+    // The approval names the Actions job of each required check, for the criteria mapping.
     assert_eq!(
         go(&pull(), &green(), 0),
-        Decision::Approved { ignored: vec![] }
+        Decision::Approved {
+            ignored: vec![],
+            jobs: vec![Some(1), Some(2)]
+        }
     );
 }
 

@@ -8,9 +8,11 @@ use async_trait::async_trait;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
-    Annotation, Case, CheckRun, Child, Decision, Handoff, JobLog, Limits, Observation, Outcome,
-    Pull, REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts, decide,
-    error_note, excerpt, newest_handoff, next_count, no_handoff, rejections_in, verdict_comment,
+    Annotation, Case, CheckRun, Child, Covers, CriteriaReport, Criterion, Decision, Handoff,
+    JobLog, Limits, LogRead, Observation, Outcome, Pull, REJECT_LIMIT, Rejection, RejectsMetadata,
+    RequiredCheck, Review, VerdictFacts, check_mapping, decide, error_note, excerpt,
+    newest_handoff, next_count, no_handoff, no_mapping, rejection_of, rejections_in,
+    verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
 
@@ -240,6 +242,7 @@ async fn evaluate(
     let judged = handoff
         .as_ref()
         .and_then(|h| Some((h.head.as_deref()?, h.pr?)));
+    let mut report = None;
     let decision = match judged {
         None => Decision::Rejected(no_handoff()),
         Some((head, pr)) => {
@@ -254,6 +257,13 @@ async fn evaluate(
                 Ok(Decision::Rejected(rejection)) => {
                     Decision::Rejected(with_excerpts(ports, project.repo.as_str(), rejection).await)
                 }
+                Ok(Decision::Approved { ignored, jobs }) => {
+                    let mapping = handoff.as_ref().and_then(|h| h.criteria.as_deref());
+                    let (decision, judged_report) =
+                        check_criteria(ports, &project.repo, mapping, ignored, &jobs).await;
+                    report = judged_report;
+                    decision
+                }
                 Ok(decision) => decision,
                 Err(reason) => return fail(ports, config, &issue.id, &issue.key, &reason).await,
             }
@@ -264,6 +274,7 @@ async fn evaluate(
         handoff: handoff.as_ref(),
         commit: judged,
         from_verdicts,
+        report: report.as_ref(),
     };
     finish(ports, config, &facts, &decision).await
 }
@@ -365,6 +376,47 @@ async fn with_excerpts(ports: &CiGatePorts<'_>, repo: &str, mut rejection: Rejec
     rejection
 }
 
+/// The criteria mapping (D77), judged once every required check is green: each listed test needs a
+/// `PASS` line in the log of a required GitHub Actions check. A log that cannot be read proves
+/// nothing. The logs come from the pull request's own code, so this catches mistakes, not forgery.
+async fn check_criteria(
+    ports: &CiGatePorts<'_>,
+    repo: &str,
+    mapping: Option<&[Criterion]>,
+    ignored: Vec<String>,
+    jobs: &[Option<u64>],
+) -> (Decision, Option<CriteriaReport>) {
+    let Some(mapping) = mapping else {
+        return (Decision::Rejected(no_mapping(ignored)), None);
+    };
+    let mut texts: Vec<Option<String>> = Vec::new();
+    // Only a mapping with a test needs the logs.
+    let needs_logs = mapping
+        .iter()
+        .any(|c| matches!(c.covers, Covers::Test { .. }));
+    for job in jobs.iter().filter(|_| needs_logs) {
+        let text = match job {
+            Some(job) => ports.forge.job_log(repo, *job).await.ok().flatten(),
+            None => None,
+        };
+        texts.push(text);
+    }
+    let logs: Vec<LogRead<'_>> = texts
+        .iter()
+        .map(|t| t.as_deref().map_or(LogRead::Unreadable, LogRead::Text))
+        .collect();
+    let report = check_mapping(mapping, &logs);
+    let decision = if report.findings.is_empty() {
+        Decision::Approved {
+            ignored,
+            jobs: Vec::new(),
+        }
+    } else {
+        Decision::Rejected(rejection_of(&report.findings, ignored))
+    };
+    (decision, Some(report))
+}
+
 fn missing_pull(number: u64) -> Rejection {
     let mut rejection = no_handoff();
     rejection.findings[0].issue = format!("pull request #{number} does not exist");
@@ -378,6 +430,8 @@ struct Judged<'a> {
     /// The handed-off commit and pull request, when the handoff had both.
     commit: Option<(&'a str, u64)>,
     from_verdicts: u32,
+    /// The criteria mapping judged against the logs, when it was.
+    report: Option<&'a CriteriaReport>,
 }
 
 /// Writes the result. Before any write the issue is read again: if it left `integration`,
@@ -399,22 +453,22 @@ async fn finish(
     let (head, pr) = facts
         .commit
         .map_or((None, None), |(h, p)| (Some(h), Some(p)));
-    let handoff_at = facts.handoff.map(|h| h.at);
     let build = |outcome: Outcome<'_>, rejection: &Rejection, ignored: &[String]| {
         verdict_comment(&VerdictFacts {
             key: &issue.key,
             head,
             pr,
-            handoff_at,
+            handoff_at: facts.handoff.map(|h| h.at),
             outcome,
             rejection,
             ignored,
             from_test_suite,
+            criteria: facts.report,
         })
     };
     match decision {
         Decision::Wait => write_failed(ports, "the gate ended without a decision"),
-        Decision::Approved { ignored } => {
+        Decision::Approved { ignored, .. } => {
             let text = build(Outcome::Approved, &none, ignored);
             if let Err(e) = ports.issues.post_comment(&issue.id, &text).await {
                 return write_failed(ports, &e.to_string());

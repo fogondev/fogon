@@ -12,7 +12,7 @@
 set -eu
 
 REPO=/Users/andrewortiz/developments/fogon.dev/fogon
-STACK=node,npm,npx,cargo
+STACK=node,npm,npx,pnpm,cargo
 # The variables `factory.yaml` interpolates; nothing else of the `.env` reaches the install.
 ALLOWED="MULTICA_URL MULTICA_API_TOKEN MULTICA_WORKSPACE"
 

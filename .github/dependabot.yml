@@ -11,6 +11,27 @@ updates:
     groups:
       cargo-minor:
         update-types: [minor, patch]
+  # The desktop crate is its own Cargo workspace (ADR 0018).
+  - package-ecosystem: cargo
+    directory: /apps/desktop/src-tauri
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      desktop-cargo-minor:
+        update-types: [minor, patch]
+  # pnpm workspace at the root (apps/desktop, packages/*). Exact pins stay exact; pnpm also enforces minimumReleaseAge.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    versioning-strategy: increase
+    groups:
+      npm-minor:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:

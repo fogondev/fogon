@@ -1,0 +1,61 @@
+{
+  "_comment": "Expected values for the desktop app gate checks (FOGO-171, spec FOGO-151 'Gate ownership'). DevOps-owned. A change here is a gate change: it needs the human's review.",
+  "workspace_globs": ["apps/*", "packages/*"],
+  "min_release_age": 10080,
+  "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'",
+  "capability_window": "main",
+  "capabilities": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-set-focus",
+    "core:window:allow-show",
+    "core:window:allow-is-focused",
+    "core:app:allow-version",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
+    "allow-fogond-connection",
+    {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}]}
+  ],
+  "cargo_allow": ["MIT", "Apache-2.0", "Unicode-3.0", "ISC"],
+  "cargo_exceptions": [
+    {"crate": "option-ext", "license": "MPL-2.0"},
+    {"crate": "cssparser", "license": "MPL-2.0"},
+    {"crate": "cssparser-macros", "license": "MPL-2.0"},
+    {"crate": "dtoa-short", "license": "MPL-2.0"},
+    {"crate": "selectors", "license": "MPL-2.0"},
+    {"crate": "target-lexicon", "license": "Apache-2.0 WITH LLVM-exception"}
+  ],
+  "cargo_deny": {
+    "keys": {
+      "graph": ["all-features"],
+      "advisories": ["yanked", "ignore"],
+      "licenses": ["allow", "confidence-threshold", "exceptions"],
+      "bans": ["multiple-versions", "wildcards", "allow-wildcard-paths"],
+      "sources": ["unknown-registry", "unknown-git", "allow-registry"]
+    },
+    "values": {
+      "advisories": {"yanked": "deny", "ignore": []},
+      "bans": {"wildcards": "deny"},
+      "sources": {
+        "unknown-registry": "deny",
+        "unknown-git": "deny",
+        "allow-registry": ["https://github.com/rust-lang/crates.io-index"]
+      }
+    }
+  },
+  "pnpm_workspace_keys": [
+    "packages",
+    "onlyBuiltDependencies",
+    "strictDepBuilds",
+    "blockExoticSubdeps",
+    "trustPolicy",
+    "minimumReleaseAge"
+  ],
+  "banned_plugins": ["fs", "shell", "http", "process", "updater", "log"],
+  "banned_packages": ["rehype-raw"],
+  "html_sinks": ["dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML"],
+  "html_sink_exempt": ["packages/brand"],
+  "source_dirs": ["apps/desktop/src", "packages/*/src"],
+  "source_suffixes": [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html"]
+}

@@ -1,0 +1,36 @@
+# cargo-deny for the desktop crate (apps/desktop/src-tauri, its own Cargo workspace; ADR 0018, FOGO-171). Same policy as
+# the root deny.toml, plus the exceptions approved by the human on 2026-12-08 (D79). Per-crate exceptions, never a
+# global allow. Adding one needs the human (D39). Gate file owned by DevOps (D80): app parts never edit it.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "ISC"]
+confidence-threshold = 0.9
+# MPL-2.0 (ADR 0018): option-ext is linked into the app (tauri -> dirs -> dirs-sys), used unmodified. cssparser,
+# cssparser-macros, dtoa-short and selectors are compile time only (tauri-macros -> tauri-codegen -> tauri-utils ->
+# dom_query parses index.html at build time), not linked into the app.
+# Apache-2.0 WITH LLVM-exception (ADR 0018): target-lexicon, build time only (tauri-build).
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

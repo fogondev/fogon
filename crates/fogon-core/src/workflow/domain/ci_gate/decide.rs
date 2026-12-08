@@ -151,6 +151,9 @@ pub enum Decision {
     Approved {
         /// Same-name check runs from another source that were not counted, as text.
         ignored: Vec<String>,
+        /// The GitHub Actions job of each required check (`None` when its URL has none): the
+        /// logs the criteria mapping (part A3) is read from.
+        jobs: Vec<Option<u64>>,
     },
     /// Something is wrong.
     Rejected(Rejection),
@@ -166,6 +169,32 @@ pub fn no_handoff() -> Rejection {
         "the handoff has no valid `head` and `pr`".to_owned(),
         "hand off again with `head:` the pushed commit and `pr:` the pull request number",
     );
+    rejection
+}
+
+/// The finding of a handoff without a valid `criteria` mapping (part A3).
+#[must_use]
+pub fn no_mapping(ignored: Vec<String>) -> Rejection {
+    let mut rejection = Rejection {
+        ignored,
+        ..Rejection::default()
+    };
+    let issue = "the handoff has no valid criteria mapping".to_owned();
+    let fix = "hand off again with `criteria:` listing each acceptance criterion and its test, or `not_run` with a reason";
+    add(&mut rejection, None, issue, fix);
+    rejection
+}
+
+/// A rejection made of `(issue, fix)` pairs, one finding each (part A3).
+#[must_use]
+pub fn rejection_of(findings: &[(String, String)], ignored: Vec<String>) -> Rejection {
+    let mut rejection = Rejection {
+        ignored,
+        ..Rejection::default()
+    };
+    for (issue, fix) in findings {
+        add(&mut rejection, None, issue.clone(), fix);
+    }
     rejection
 }
 
@@ -269,6 +298,8 @@ impl Child {
 struct Tally {
     all_passing: bool,
     all_missing: bool,
+    /// The Actions job of each passing required check that GitHub Actions reported.
+    jobs: Vec<Option<u64>>,
 }
 
 /// Decides after one read. `elapsed` is the time since the evaluation began.
@@ -313,6 +344,7 @@ pub fn decide(seen: &Observation<'_>, elapsed: Duration, limits: &Limits) -> Dec
     } else if tally.all_passing && !unknown {
         Decision::Approved {
             ignored: out.ignored,
+            jobs: tally.jobs,
         }
     } else {
         Decision::Wait
@@ -330,9 +362,16 @@ fn judge_checks(
     let mut tally = Tally {
         all_passing: true,
         all_missing: true,
+        jobs: Vec::new(),
     };
     for check in seen.required {
         let (state, current) = classify(check, seen.runs);
+        if let (State::Passing, Some(run)) = (&state, current)
+            && run.app_slug.as_deref() == Some("github-actions")
+        {
+            let job = run.details_url.as_deref().and_then(run_and_job);
+            tally.jobs.push(job.map(|(_, job)| job));
+        }
         let name = clean_name(&check.context);
         for other in seen
             .runs
