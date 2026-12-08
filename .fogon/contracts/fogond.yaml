@@ -5,9 +5,9 @@
 # D60 renames `POST /v1/chat/{project}/desk` to `/session`, `ChatDesk` to `ChatSession`, and `desk_missing` to
 # `session_missing`, adds `source`, `issue`, `quick_actions`, `failure` and `steer`, and changes `in_reply_to` to a
 # message id. Renames would be major changes, but no daemon serves the chat routes yet (CH1 and CH2 are unbuilt), so
-# they are made in place, with D60 and ADR 0015 Decision 7 as their record. `info.version` stays 1.0.0 here because
-# the merged daemon (C1) reports it and its contract test compares the two; CH1 bumps `info.version` to 1.1.0 and the
-# daemon's `CONTRACT_VERSION` together, in its own PR.
+# they are made in place, with D60 and ADR 0015 Decision 7 as their record. `info.version` and the daemon's
+# `CONTRACT_VERSION` change together, in the PR of the part that changes what the daemon serves (its contract test
+# compares the two): C3 (FOGO-90) makes it 1.1.0 (`503 too_many_streams` on `/v1/events`); CH1 bumps it to 1.2.0.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -18,7 +18,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -897,7 +897,8 @@ paths:
         otherwise it starts with `resync` (also for a resume id newer than the last event or one that does not
         match `EventId`). The header wins over the query parameter. `hello` and `resync` are per stream, not in the
         log; their `id` is the newest event's, or `<epoch>-0` when there is none. A client more than 256 events
-        behind gets `resync`. A `: keep-alive` comment comes at least every 15 seconds.
+        behind gets `resync`. A `: keep-alive` comment comes at least every 15 seconds. At most 32 streams are open
+        at once (`503 too_many_streams` above that). When the daemon stops, every stream ends.
       parameters:
         - name: Last-Event-ID
           in: header
@@ -912,6 +913,7 @@ paths:
           content:
             text/event-stream:
               schema: { $ref: "#/components/schemas/Event" }
+        "503": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
 components:
@@ -970,7 +972,8 @@ components:
         `invalid_choice`; 401 `unauthorized` (with `WWW-Authenticate: Bearer`); 403 `host_not_allowed`,
         `origin_not_allowed`; 404 `not_found`; 409 `conflict`, `refused`, `not_allowed`, `setup_required`,
         `session_missing`; 413 `payload_too_large`;
-        415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 500 `internal`.
+        415 `unsupported_media_type`; 502 `orchestrator_unavailable`, `github_unavailable`; 503 `too_many_streams`;
+        500 `internal`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

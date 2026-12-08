@@ -53,7 +53,10 @@ that something changed.
 - `role`: `metric_runs.role` as `Role`, or none.
 - `tokens`: the sums of `metric_usage` input, output, cache read and cache write over the run's rows; `total` is
   their sum, or `null` when the run has no usage row yet (the contract's `Tokens`). C4's activity endpoint reuses
-  this.
+  this. One grouped read for all runs, never a query per run. The sums saturate and never go below 0 (CISO N3):
+  SQLite's `SUM` raises on integer overflow, which would fail every cycle, so a stored value below 0 counts as 0
+  and the addition saturates at `i64::MAX` (summed in Rust over the rows, or with `TOTAL` and a clamp; either way
+  the adapter test below decides).
 
 Fixtures and the stats paths that build `BoardRun` add the fields; no rule of C2 changes.
 
@@ -106,7 +109,21 @@ Fixtures and the stats paths that build `BoardRun` add the fields; no rule of C2
 - Keep-alive: axum's `KeepAlive` with a 15-second interval and the text `keep-alive` (`: keep-alive`).
 - Each frame: `id: <epoch>-<seq>`, `event: <type>`, `data: <one line of JSON>`. The response is `text/event-stream`
   and carries the envelope's headers (`Cache-Control: no-store`, `nosniff`, CORS for allowed origins).
-- The stream ends when the daemon stops (`SIGINT` / `SIGTERM` end the streams, as C1 does for the server).
+- Open streams are capped at 32 (CISO N2). A guard counts each stream while its response body lives and is dropped
+  when the stream ends or the client goes away. The 33rd concurrent request gets `503 too_many_streams` with a fixed
+  message, before any replay.
+- Shutdown (CISO F1). An SSE response never finishes on its own, and axum's `with_graceful_shutdown` waits for open
+  connections, so C1's shutdown alone would hang while one client is connected. C3 changes it:
+  1. `main` creates a `tokio::sync::watch` stop channel and keeps the sender. The `App` holds a receiver.
+  2. The stop future that `with_graceful_shutdown` awaits first waits for `SIGINT` / `SIGTERM` (C1's `stop_signal`),
+     then sends `true` on the channel, then returns.
+  3. Every stream selects on the receiver alongside its event receiver and keep-alive. When it sees the stop, it
+     ends the response body (no more frames; the client reads end of stream). A stream opened after the stop ends
+     at once.
+  4. A backstop: if `axum::serve` has not returned 5 seconds after the stop was sent, `main` stops waiting, aborts
+     the collector, removes the connection file and exits 0 anyway.
+  The connection file is removed on both paths (the token in it is then worthless anyway). The collector stops as in
+  C1.
 
 ### Collector events
 
@@ -139,7 +156,8 @@ AC21 to AC26 of FOGO-85, with the `pr.shipped` clause of AC26 moved to C7 (AC38b
 - AC21b. (Core) The kitchen state: `agents_active` counts `cooking` stations, `waiting_at_pass` and `task_blocked`
   follow `ready_for_human` and `blocked` issues, and `stations` lists every factory agent in file order.
 - AC21c. (sqlite) The board read returns each run's remote id, role and token sums; a run without usage rows has
-  zero counts and `total: null`.
+  zero counts and `total: null`. With a usage row of `i64::MAX` plus another positive row, the sum is `i64::MAX`
+  and the cycle succeeds; a negative stored value counts as 0 (CISO N3).
 - AC22. A stream without a resume point starts with `hello` (`epoch`, `last_event_id`, `started_at`,
   `contract_version`). After the emulator changes a status and starts and completes a run, the stream carries
   `issue.status_changed`, `run.started`, `run.finished` and `station.changed` with strictly increasing `seq`, within
@@ -153,7 +171,14 @@ AC21 to AC26 of FOGO-85, with the `pr.shipped` clause of AC26 moved to C7 (AC38b
   first).
 - AC25. A `: keep-alive` comment arrives within 16 seconds on an idle stream; the first successful cycle emits no
   events; with the emulator down, `collector.failed` is emitted once per failure streak (its `message` equals
-  `health.collector.last_error`), and `collector.recovered` once when it answers again.
+  `health.collector.last_error`), and `collector.recovered` once when it answers again. No frame of that stream,
+  `collector.failed` included, contains the Multica token (the test keychain's) or the API token (C1's AC14
+  extended to the stream, CISO N1).
+- AC25b. (Shutdown, CISO F1) With one stream open and idle (and a second one open in setup mode, in a separate test),
+  `SIGTERM` makes `fogond` exit 0 within 5 seconds, the connection file is gone, and the client's read of the stream
+  ends (end of stream, not a hang until the test's timeout).
+- AC25c. (Cap, CISO N2) With 32 streams open, a 33rd `GET /v1/events` gets `503 too_many_streams` in the contract's
+  `Error` shape; after one stream closes, a new one is accepted.
 - AC26. `GET /v1/kitchen/state` returns `agents_active`, `waiting_at_pass`, `task_blocked` and per-station states
   matching the emulator's seeded timeline; `kitchen.changed` is emitted when any of them changes; setup mode answers
   `409 setup_required` on `kitchen/state` and still streams `hello` on `events`.
@@ -177,6 +202,9 @@ The event log, ring and snapshot are in memory only; a restart changes the epoch
 | State read fails during a cycle | Counts as a failed cycle |
 | State read fails on `kitchen/state` | `500 internal`, fixed message |
 | No token, wrong `Host` or `Origin` | C1's envelope (`401` / `403`) before the stream opens |
+| 32 streams already open | `503 too_many_streams`, fixed message |
+| `SIGINT` / `SIGTERM` with streams open | Every stream ends, the server drains, exit 0; at most 5 s after the signal in any case; connection file removed |
+| A usage value overflows or is negative | Sums saturate, negatives count as 0; the cycle succeeds |
 
 ## Inputs, trust boundaries and secrets (for the threat model)
 
@@ -188,26 +216,38 @@ The event log, ring and snapshot are in memory only; a restart changes the epoch
   security review: no token, no title).
 - The stream needs the bearer token like every route. Memory is bounded per daemon (1,024 events in the ring, 256 in
   the channel) and per client (a cursor); each open stream costs one task and one connection on loopback, for a
-  holder of the token only.
+  holder of the token only, and at most 32 are open at once (AC25c).
+- Availability of the stop: open streams never keep the daemon (and its token file) alive after `SIGINT` / `SIGTERM`
+  (AC25b).
 - No secret enters an event. AC14 of C1 (no response body or event contains the Multica or API token) applies to the
   stream and is extended to it in AC25's emulator test.
+
+## Notes for later parts
+
+- C4 (CISO N4): every cycle reads all issues and runs of the scope (C2's board read), and C3's snapshot keeps them
+  all, so cost grows with history. C3 keeps C2's read as is; C4's paging query is the place to bound it (for example,
+  the snapshot and the board read only open issues plus runs of the last day). Recorded in FOGO-85's C4 row.
 
 ## Testing
 
 - Unit (`fogon-core`): the diff, the kitchen state and the snapshot with fixtures (AC21, AC21b), through the public
   `metrics` interface.
-- Adapter (`fogon-sqlite`): the board read with runs, roles and usage rows (AC21c).
+- Adapter (`fogon-sqlite`): the board read with runs, roles and usage rows, including the overflow and negative
+  rows (AC21c).
 - In-process (`fogon-daemon` module tests): the event log's ids, ring bound, replay window and lag (AC23 window
   edges, AC24).
 - Binary (`fogon-daemon/tests/api.rs`, `fogond` against `fogon-multica-emulator`, `--poll-interval 5`): AC22, AC23,
-  AC25, AC26, AC26b.
+  AC25 (with the token scan of every frame), AC25b (`SIGTERM` with open streams, as C1's AC6 test sends it), AC25c,
+  AC26, AC26b.
 
 ## Contract
 
-No change in operations or schemas: `GET /v1/events`, `GET /v1/kitchen/state`, `Event`, `EventId` and
-`KitchenState` already describe C3. The description of `/v1/events` gains the clarifications above (the `id` of
-`hello` and `resync`, header over query, a malformed id gives `resync`). They describe what a client already had to
-handle, add no field and tighten no limit, so `info.version` stays `1.0.0` (the merged daemon reports it).
+`info.version` goes from `1.0.0` to `1.1.0`, with the daemon's `CONTRACT_VERSION` in the same PR (C1's contract test
+compares them). This is a minor change: `GET /v1/events` gains a `503` response, and the error list gains
+`503 too_many_streams` (CISO N2). Adding an error code is minor (FOGO-85 "Versioning"), and no client exists yet. The
+description of `/v1/events` also gains these clarifications: the `id` of `hello` and `resync`, the header winning over
+the query, a malformed id giving `resync`, and the cap. No operation or schema changes otherwise. The contract's header
+comment now says CH1 bumps to `1.2.0` (it said `1.1.0`).
 
 ## New production dependencies
 
@@ -217,8 +257,21 @@ already on in `fogon-daemon`.
 
 ## Size estimate
 
-About 440 lines of production code: core run fields, snapshot, kitchen state and diff 150; `fogon-sqlite` board read
-with id, role and token sums 30; event log, ring and ids 90; SSE endpoint with resume and lag 110; collector events
-and failure streak 40; kitchen state endpoint 20. Up from FOGO-85's 400 because `BoardRun` lacks the run identity the
-diff needs (found against C2's code). `pr.shipped` (about 30 lines) moves to C7. No review findings are carried into
-C3: FOGO-85's design findings name other parts, and FOGO-89's non-blocking S1 to S4 are fixed or name other owners.
+About 490 lines of production code: core run fields, snapshot, kitchen state and diff 150; `fogon-sqlite` board read
+with id, role and saturating token sums 35 (N3); event log, ring and ids 90; SSE endpoint with resume and lag 110;
+stop channel, stream end on stop and the 5-second backstop in `main` 25 (F1); stream cap and `503` 20 (N2); collector
+events and failure streak 40; kitchen state endpoint 20. Up from FOGO-85's 400 because `BoardRun` lacks the run
+identity the diff needs (found against C2's code) and because of this part's own design review (F1, N2, N3: about
+50 lines). `pr.shipped` (about 30 lines) moves to C7. No earlier findings are carried into C3: FOGO-85's design
+findings name other parts, and FOGO-89's non-blocking S1 to S4 are fixed or name other owners. Under the 800
+guideline.
+
+## Design review pass 1: how each finding is addressed
+
+| Finding | Where in this spec |
+| --- | --- |
+| F1 (blocking): an open stream blocks shutdown | "GET /v1/events", Shutdown: a `watch` stop channel that every stream observes, sent before graceful shutdown waits, plus a 5-second backstop; AC25b |
+| N1: AC14 extended to the stream, not in an AC | AC25 now scans every frame for both tokens |
+| N2: open streams unbounded | Cap of 32, `503 too_many_streams`; AC25c; contract `1.1.0` |
+| N3: `SUM` overflow and negative values | Saturating sums, negatives as 0, one grouped read; AC21c |
+| N4: read cost grows with history | Not in C3; "Notes for later parts" and FOGO-85's C4 row |
