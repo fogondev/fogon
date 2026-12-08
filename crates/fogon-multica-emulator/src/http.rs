@@ -1,8 +1,10 @@
 //! A small HTTP/1.1 server on the standard library: one thread per connection, `Connection: close`,
 //! bounded heads, bodies and connections.
 
+use std::io;
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpStream};
+use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -35,6 +37,44 @@ pub(crate) fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A connection the server can speak HTTP over: TCP or a Unix socket.
+pub(crate) trait Conn: Read + Write + Send + 'static {
+    /// Sets the read timeout.
+    fn read_timeout(&self, timeout: Duration);
+    /// Sets the write timeout.
+    fn write_timeout(&self, timeout: Duration);
+    /// Closes the writing half.
+    fn finish(&self);
+}
+
+impl Conn for TcpStream {
+    fn read_timeout(&self, timeout: Duration) {
+        let _ = self.set_read_timeout(Some(timeout));
+    }
+
+    fn write_timeout(&self, timeout: Duration) {
+        let _ = self.set_write_timeout(Some(timeout));
+    }
+
+    fn finish(&self) {
+        let _ = self.shutdown(Shutdown::Write);
+    }
+}
+
+impl Conn for UnixStream {
+    fn read_timeout(&self, timeout: Duration) {
+        let _ = self.set_read_timeout(Some(timeout));
+    }
+
+    fn write_timeout(&self, timeout: Duration) {
+        let _ = self.set_write_timeout(Some(timeout));
+    }
+
+    fn finish(&self) {
+        let _ = self.shutdown(Shutdown::Write);
+    }
+}
+
 /// Gives a connection slot back when its thread ends.
 struct Slot(Arc<AtomicUsize>);
 
@@ -45,16 +85,20 @@ impl Drop for Slot {
 }
 
 /// Accepts connections until `stop` is set.
-pub(crate) fn serve(listener: &TcpListener, state: &Arc<Mutex<State>>, stop: &AtomicBool) {
+pub(crate) fn serve<C: Conn>(
+    incoming: impl Iterator<Item = io::Result<C>>,
+    state: &Arc<Mutex<State>>,
+    stop: &AtomicBool,
+) {
     let active = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
+    for stream in incoming {
         if stop.load(Ordering::Acquire) {
             break;
         }
         let Ok(mut stream) = stream else { continue };
         if active.load(Ordering::Acquire) >= MAX_CONNECTIONS {
             warn(&describe(503, "-", "-", "busy"));
-            let _ = stream.set_write_timeout(Some(IDLE));
+            stream.write_timeout(IDLE);
             respond(&mut stream, 503, &json!({"error": "busy"}), None);
             continue;
         }
@@ -68,9 +112,9 @@ pub(crate) fn serve(listener: &TcpListener, state: &Arc<Mutex<State>>, stop: &At
     }
 }
 
-fn connection(mut stream: TcpStream, state: &Mutex<State>) {
-    let _ = stream.set_read_timeout(Some(IDLE));
-    let _ = stream.set_write_timeout(Some(IDLE));
+fn connection<C: Conn>(mut stream: C, state: &Mutex<State>) {
+    stream.read_timeout(IDLE);
+    stream.write_timeout(IDLE);
     match read_request(&mut stream) {
         Ok(Some(request)) => {
             let (status, body, truncated) = guarded(&request, || lock(state).handle(&request));
@@ -113,7 +157,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Reads one request. `Ok(None)` when the client left or went quiet before sending anything usable.
-fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, Fault> {
+fn read_request(stream: &mut impl Conn) -> Result<Option<Request>, Fault> {
     let mut raw = Vec::new();
     let mut chunk = [0_u8; 8192];
     let head_end = loop {
@@ -229,7 +273,7 @@ fn reason_phrase(status: u16) -> &'static str {
 
 /// Writes the answer. `truncated`, when given, is the value of `X-Timeline-Truncated`; it only
 /// ever comes from the seed enum, so it holds no character that could end the header.
-fn respond(stream: &mut TcpStream, status: u16, body: &Value, truncated: Option<&str>) {
+fn respond(stream: &mut impl Conn, status: u16, body: &Value, truncated: Option<&str>) {
     let text = body.to_string();
     let extra = truncated.map_or_else(String::new, |cut| {
         format!("X-Timeline-Truncated: {cut}\r\n")
@@ -243,13 +287,13 @@ fn respond(stream: &mut TcpStream, status: u16, body: &Value, truncated: Option<
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(text.as_bytes()));
     let _ = stream.flush();
-    let _ = stream.shutdown(Shutdown::Write);
+    stream.finish();
 }
 
 /// Reads and discards what the client is still sending, so closing does not reset the connection
 /// before the client has read the refusal.
-fn drain(stream: &mut TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+fn drain(stream: &mut impl Conn) {
+    stream.read_timeout(Duration::from_secs(1));
     let mut chunk = [0_u8; 8192];
     let mut total = 0;
     while let Ok(n) = stream.read(&mut chunk) {

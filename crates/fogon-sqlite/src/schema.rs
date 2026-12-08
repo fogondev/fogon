@@ -102,6 +102,16 @@ pub(crate) enum SyncChanges {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum ChatSessions {
+    Table,
+    Scope,
+    Project,
+    RemoteSessionId,
+    CosAgentId,
+    CreatedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum MetricIssues {
     Table,
     Id,

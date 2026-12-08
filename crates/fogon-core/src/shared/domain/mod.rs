@@ -7,6 +7,7 @@ mod quote;
 mod repo_url;
 mod rfc3339;
 mod secret;
+mod untrusted;
 
 pub use format_char::is_cf;
 pub use git_config::origin_url;
@@ -18,3 +19,4 @@ pub use repo_url::{
 };
 pub use rfc3339::{format_rfc3339, parse_date, parse_rfc3339};
 pub use secret::Secret;
+pub use untrusted::{multi_line, one_line, scrub};

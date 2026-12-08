@@ -9,6 +9,7 @@ mod eval;
 mod eval_judge;
 mod eval_run;
 mod eval_setup;
+mod gate;
 mod guard;
 mod init;
 mod init_project;
@@ -22,7 +23,7 @@ mod store;
 mod sync;
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -115,6 +116,19 @@ enum Command {
         /// A project repository (`https://`), cloned into `<cwd>/<name>`. Repeatable.
         #[arg(long = "repo", value_name = "URL")]
         repos: Vec<String>,
+    },
+    /// The `UserPromptSubmit` hook of the mechanical `ci-gate` agent (D76): `fogon gate integration
+    /// --gh <PATH> --chief-of-staff <ID> --project <ID>=<URL>@<BASE>...`.
+    ///
+    /// Reads the hook event on stdin, decides the run's issue in `integration` from the required
+    /// checks of the handed-off commit, writes the verdict to Multica and prints one
+    /// `{"decision":"block"}` object, so the model never runs. Always exits 0: a bad option or an
+    /// unreadable run also blocks, with the reason.
+    #[command(disable_help_flag = true)]
+    Gate {
+        /// `integration` and its options (parsed by the command, so a mistake never exits 2).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        args: Vec<String>,
     },
     /// The permissions of the roles of the brigade, for the user that runs the command.
     ///
@@ -349,18 +363,55 @@ fn init_command(
     init::run_init((out, err), &place, store, &args)
 }
 
+/// `fogon stats`: `window` is `(since, until)`, `flags` is `(full, json, no_collect)`.
+fn stats_command(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    setup: sync::Setup<'_>,
+    window: (&str, Option<&str>),
+    flags: (bool, bool, bool),
+) -> ExitCode {
+    let (since, until) = window;
+    let (full, json, no_collect) = flags;
+    let args = stats::Args {
+        since,
+        until,
+        full,
+        json,
+        no_collect,
+    };
+    stats::command(out, err, setup, &args)
+}
+
+/// The CI gate hook (D76): needs no configuration and must never fail before it blocks.
+fn gate_hook(
+    out: &mut impl Write,
+    err: &mut impl Write,
+    args: &[String],
+    home_dir: Option<&Path>,
+) -> ExitCode {
+    gate::run(out, err, args, home_dir)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(Command::Gate { args }) = &cli.command {
+        return gate_hook(&mut out, &mut err, args, home_dir.as_deref());
+    }
     let config = config::locate(cli.config.clone(), home_dir.as_deref());
     let keychain = store::open(&mut err);
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
             let host = host.map(|runtime| doctor_host::HostArgs { runtime, dir });
-            let setup = setup(&config, cli.state, &*keychain);
-            return doctor::run(&mut out, &mut err, setup, host);
+            return doctor::run(
+                &mut out,
+                &mut err,
+                setup(&config, cli.state, &*keychain),
+                host,
+            );
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
         Some(Command::Qa(c)) => return qa::run(&mut out, &mut err, c, (&cli.config, &cli.state)),
@@ -383,7 +434,7 @@ fn main() -> ExitCode {
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, &config);
         }
-        None => return ExitCode::SUCCESS,
+        Some(Command::Gate { .. }) | None => return ExitCode::SUCCESS,
         Some(Command::Stats {
             since,
             until,
@@ -391,15 +442,9 @@ fn main() -> ExitCode {
             json,
             no_collect,
         }) => {
-            let args = stats::Args {
-                since: &since,
-                until: until.as_deref(),
-                full,
-                json,
-                no_collect,
-            };
             let setup = setup(&config, cli.state, &*keychain);
-            return stats::command(&mut out, &mut err, setup, &args);
+            let flags = (full, json, no_collect);
+            return stats_command(&mut out, &mut err, setup, (&since, until.as_deref()), flags);
         }
         Some(Command::Sync {
             apply: None,

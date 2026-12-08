@@ -246,7 +246,7 @@ pub(crate) fn login(
             };
         }
     };
-    let adapter = match MulticaOrchestrator::new(&base_url, token.expose(), &workspace) {
+    let adapter = match config::orchestrator_for(&base_url, token.expose(), &workspace) {
         Ok(adapter) => adapter,
         Err(error) => {
             say(err, &format!("error: {}", config::describe(&error)));

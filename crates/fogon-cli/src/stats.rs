@@ -9,17 +9,14 @@ use std::process::ExitCode;
 use fogon_core::factory::application::{BrigadePack, Clock, Environment, sync_scope};
 use fogon_core::factory::domain::{StateScope, Timestamp};
 use fogon_core::metrics::application::{
-    CollectContext, CollectSummary, Group, ReportRules, Stage, UsageReport, collect_usage,
+    CollectContext, CollectSummary, Group, ReportRules, StatsDocument, UsageReport, collect_usage,
     usage_report,
 };
-use fogon_core::metrics::domain::{
-    Cost, CostRules, HUMAN_WAIT_STAGE, IssueKey, ModelId, StageRules, StageTime,
-};
+use fogon_core::metrics::domain::{Cost, CostRules, StageRules, StageTime};
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
 use fogon_yaml::EmbeddedBrigadePack;
-use serde_json::{Map, Value, json};
 
 use crate::sync::{Setup, SystemClock};
 use crate::{config, say};
@@ -509,92 +506,14 @@ fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &Usage
     text
 }
 
-fn group_json<K>(group: &Group<K>, mut head: Map<String, Value>) -> Value {
-    head.insert("runs".into(), json!(group.runs));
-    head.insert("cost_usd_micros".into(), json!(group.cost.micro_usd()));
-    head.insert(
-        "cost_complete".into(),
-        json!(group.cost.has_cost() && group.cost.complete()),
-    );
-    head.insert("input_tokens".into(), json!(group.tokens.input));
-    head.insert("output_tokens".into(), json!(group.tokens.output));
-    head.insert("cache_read_tokens".into(), json!(group.tokens.cache_read));
-    head.insert("cache_write_tokens".into(), json!(group.tokens.cache_write));
-    head.insert("total_tokens".into(), json!(group.total_tokens));
-    Value::Object(head)
-}
-
-fn labelled(name: &str, value: &str) -> Map<String, Value> {
-    let mut head = Map::new();
-    head.insert(name.to_owned(), json!(value));
-    head
-}
-
 /// The `fogon.stats/v1` object, on one line.
 fn render_json(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
-    let collection = summary.map_or_else(
-        || {
-            json!({"issues_seen": 0, "issues_fetched": 0, "runs_added": 0,
-                   "runs_updated": 0, "status_changes_added": 0, "skipped": true})
-        },
-        |s| {
-            json!({"issues_seen": s.issues_seen, "issues_fetched": s.issues_fetched,
-                   "runs_added": s.runs_added, "runs_updated": s.runs_updated,
-                   "status_changes_added": s.changes_added, "skipped": false})
-        },
+    let document = StatsDocument::new(
+        (Timestamp(period.since), Timestamp(period.until)),
+        summary,
+        report,
     );
-    let total = report.total.tokens;
-    json!({
-        "schema": "fogon.stats/v1",
-        "period": {"since": show(period.since), "until": show(period.until)},
-        "collection": collection,
-        "total": {
-            "runs": report.total.runs,
-            "input_tokens": total.input,
-            "output_tokens": total.output,
-            "cache_read_tokens": total.cache_read,
-            "cache_write_tokens": total.cache_write,
-            "total_tokens": total.total(),
-            "cost_usd_micros": report.total_cost.micro_usd(),
-            "cost_complete": report.total_cost.has_cost() && report.total_cost.complete(),
-        },
-        "by_role": report.by_role.iter()
-            .map(|g| group_json(g, labelled("role", &g.key))).collect::<Vec<_>>(),
-        "by_model": report.by_model.iter().map(|g| {
-            let mut head = labelled("provider", g.key.provider.as_str());
-            head.insert("model".into(), json!(g.key.model.as_str()));
-            head.insert("billing".into(), json!(g.key.billing.id()));
-            group_json(g, head)
-        }).collect::<Vec<_>>(),
-        "by_issue": report.by_issue.iter()
-            .map(|g| group_json(g, labelled("issue", g.key.as_str()))).collect::<Vec<_>>(),
-        "by_stage": report.by_stage.iter().map(stage_json).collect::<Vec<_>>(),
-        "human_wait": time_json(HUMAN_WAIT_STAGE, &report.human_wait),
-        "unpriced_models": report.unpriced_models.iter().map(ModelId::as_str).collect::<Vec<_>>(),
-        "subscription_providers": report.subscription_providers,
-        "incomplete_timelines": report.incomplete_timelines.iter()
-            .map(IssueKey::as_str).collect::<Vec<_>>(),
-    })
-    .to_string()
-}
-
-fn time_json(stage: &str, time: &StageTime) -> Value {
-    json!({
-        "stage": stage,
-        "seconds": time.millis / 1000,
-        "issues": time.issues,
-        "median_seconds": time.median_millis.map(|millis| millis / 1000),
-        "open": time.open,
-    })
-}
-
-/// A stage: its time, its rejections (`null` for a status that is not a gate) and its tokens.
-fn stage_json(stage: &Stage) -> Value {
-    let Value::Object(mut head) = time_json(&stage.name, &stage.time) else {
-        return Value::Null;
-    };
-    head.insert("rejections".into(), json!(stage.rejections));
-    group_json(&stage.usage, head)
+    serde_json::to_string(&document).unwrap_or_default()
 }
 
 #[cfg(test)]

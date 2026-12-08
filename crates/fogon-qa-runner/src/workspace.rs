@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::qa::application::{Sandbox, Workspace};
 
-use crate::sweep::{sweep, write_owner};
+use crate::sweep::{sweep, sweep_sockets, write_owner};
 
 /// The system git: never looked up through a `PATH`.
 const GIT: &str = "/usr/bin/git";
@@ -18,15 +18,24 @@ const GIT: &str = "/usr/bin/git";
 #[derive(Debug, Clone, Default)]
 pub struct StdWorkspace {
     run_dir: Option<PathBuf>,
+    sockets: Option<PathBuf>,
 }
 
 impl StdWorkspace {
+    /// Also sweeps the socket directories of dead runners under `root` (`~/.fogon/run/qa-sockets`).
+    #[must_use]
+    pub fn with_socket_root(mut self, root: PathBuf) -> Self {
+        self.sockets = Some(root);
+        self
+    }
+
     /// A workspace whose temporary directories live under `run_dir` instead of the working
     /// directory.
     #[must_use]
     pub fn in_dir(run_dir: PathBuf) -> Self {
         Self {
             run_dir: Some(run_dir),
+            sockets: None,
         }
     }
 
@@ -132,7 +141,16 @@ impl Workspace for StdWorkspace {
     }
 
     fn sweep(&self) -> Result<usize, String> {
-        sweep(&self.base()?)
+        let runs = sweep(&self.base()?)?;
+        let sockets = self.sockets.as_deref().map_or(0, |root| {
+            // The user's own uid: the owner of `~/.fogon/run`, which QA cannot write.
+            let uid = root
+                .parent()
+                .and_then(|run| fs::metadata(run).ok())
+                .map_or(u32::MAX, |m| m.uid());
+            sweep_sockets(root, uid)
+        });
+        Ok(runs + sockets)
     }
 }
 

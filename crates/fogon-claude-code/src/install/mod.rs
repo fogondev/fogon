@@ -17,8 +17,8 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::StackCommands;
 
 use self::render::{
-    MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, hook_command, mcp_json, policy_json,
-    settings_json,
+    MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, QA_ROLE, hook_command, mcp_json,
+    policy_json, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -149,6 +149,12 @@ fn layout_with(
         ));
         dirs.push(role_dir);
         dirs.push(claude);
+    }
+    // QA's sandbox may bind sockets here and nowhere else (ADR 0016). The install makes it, outside
+    // every sandbox, so the runner finds a private directory of this user and never has to create it.
+    if policies.iter().any(|policy| policy.role == QA_ROLE) {
+        dirs.push(dir.join("run"));
+        dirs.push(dir.join("run").join("qa-sockets"));
     }
     Layout { dirs, files }
 }

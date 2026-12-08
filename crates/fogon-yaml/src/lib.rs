@@ -5,6 +5,7 @@
 //! tags turned into types. Error messages never contain a value from the file, only its location,
 //! the kind of problem and key names (escaped and truncated).
 
+mod chat;
 mod dto;
 mod errors;
 mod evals;
@@ -12,6 +13,7 @@ mod pack;
 mod qa;
 mod render;
 
+pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
 pub use evals::YamlCaseParser;
 pub use pack::{EmbeddedBrigadePack, role_doc};
 pub use qa::YamlScenarioParser;

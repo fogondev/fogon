@@ -27,6 +27,9 @@ pub struct State {
     /// Pull requests recorded by the `gh` stand-in.
     #[serde(default)]
     pub prs: Vec<Pr>,
+    /// What `gh api --method GET <path>` answers (FOGO-143), by path.
+    #[serde(default)]
+    pub api: Vec<ApiEntry>,
     /// Every status change made during the run, in order.
     #[serde(default)]
     pub status_changes: Vec<StatusChange>,
@@ -130,6 +133,35 @@ pub struct Pr {
     pub head: String,
     /// Draft flag.
     pub draft: bool,
+}
+
+/// One answer of `gh api`: a path of `github.yaml` and what it returns once visible. Several
+/// entries of one path model a change over time: the one with the greatest `visible_after_calls`
+/// not above the number of earlier calls of that path answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiEntry {
+    /// The path as `gh api` receives it, query included.
+    pub path: String,
+    /// The earlier calls of this path after which this entry answers.
+    #[serde(default)]
+    pub visible_after_calls: u64,
+    /// HTTP status: 200 prints `body`; 404 and other 4xx and 5xx fail like `gh`.
+    #[serde(default = "ok_status")]
+    pub status: u16,
+    /// The JSON answer; a string is printed as it is (a job log).
+    #[serde(default)]
+    pub body: serde_json::Value,
+    /// Milliseconds to wait before answering.
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// When above 0, answer this many bytes of text instead of `body`.
+    #[serde(default)]
+    pub oversize_bytes: usize,
+}
+
+fn ok_status() -> u16 {
+    200
 }
 
 /// A status change.

@@ -25,6 +25,8 @@ const DEFAULT_TIMEOUT_S: u32 = 30;
 const PROVIDER_SCRIPT: &str = "bin/fogon-provider-emulator.json";
 /// The terminal type of a step under a pseudo-terminal.
 const TERM: &str = "xterm-256color";
+/// The variable that points `fogon` at the emulator's Unix socket.
+const MULTICA_SOCKET_ENV: &str = "FOGON_MULTICA_SOCKET";
 /// The Multica emulator, a binary of the build.
 const MULTICA_EMULATOR: &str = "fogon-multica-emulator";
 
@@ -515,6 +517,8 @@ struct Prepared {
     values: PlaceholderValues,
     normalizer: Normalizer,
     dir: PathBuf,
+    /// The emulator's Unix socket, when it listens on one.
+    socket: Option<PathBuf>,
 }
 
 /// The temporary directory with its files, the emulator and the values of the placeholders.
@@ -571,17 +575,27 @@ fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
             .as_ref()
             .map_or_else(String::new, |e| e.token().to_owned()),
     };
+    let socket = emulator
+        .as_ref()
+        .and_then(|e| e.socket())
+        .map(Path::to_path_buf);
+    // The socket path is replaced first: it may be inside `{tmp}`, and it is not shown.
+    let socket_text = socket.as_ref().map(|s| s.display().to_string());
     let normalizer = Normalizer {
-        replacements: vec![
-            (values.multica_token.clone(), "{multica.token}".to_owned()),
-            (tmp.clone(), "{tmp}".to_owned()),
-            (
-                checkout.clone.path().display().to_string(),
-                "{repo}".to_owned(),
-            ),
-            (checkout.path.display().to_string(), "{repo}".to_owned()),
-            (ctx.caller_home.to_owned(), "~".to_owned()),
-        ],
+        replacements: socket_text
+            .into_iter()
+            .map(|path| (path, "{multica.socket}".to_owned()))
+            .chain([
+                (values.multica_token.clone(), "{multica.token}".to_owned()),
+                (tmp.clone(), "{tmp}".to_owned()),
+                (
+                    checkout.clone.path().display().to_string(),
+                    "{repo}".to_owned(),
+                ),
+                (checkout.path.display().to_string(), "{repo}".to_owned()),
+                (ctx.caller_home.to_owned(), "~".to_owned()),
+            ])
+            .collect(),
     };
     Ok(Prepared {
         _emulator: emulator,
@@ -589,6 +603,7 @@ fn prepare(scenario: &Scenario, ctx: &Context<'_>) -> Result<Prepared, String> {
         values,
         normalizer,
         dir: evidence_dir(ctx.out, &scenario.name, checkout.label),
+        socket,
     })
 }
 
@@ -734,6 +749,11 @@ fn step_spec(
             .iter()
             .map(|(key, value)| (key.clone(), render(value, values))),
     );
+    // After the scenario's own `env`, and validation refuses that name there: only the runner
+    // sets it.
+    if let Some(socket) = &prepared.socket {
+        env.push((MULTICA_SOCKET_ENV.to_owned(), socket.display().to_string()));
+    }
     Ok(StepSpec {
         program,
         args: step.run[1..].iter().map(|a| render(a, values)).collect(),
