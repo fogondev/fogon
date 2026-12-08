@@ -105,6 +105,7 @@ fn valid() -> FactoryDraft {
         }),
         memory_repo: None,
         attribution: None,
+        stack_commands: None,
         telemetry: None,
     }
 }
@@ -764,4 +765,76 @@ fn issues_display_as_path_and_message() {
     assert_eq!(issue.to_string(), "a.b: bad");
     let error = LoadFactoryError::Invalid(vec![issue.clone(), issue]);
     assert_eq!(error.to_string(), "a.b: bad\na.b: bad");
+}
+
+#[test]
+fn stack_commands_load_validated_and_deduplicated() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.stack_commands = Some(vec!["cargo".into(), "make".into(), "cargo".into()]);
+    let factory = load(draft, &env).unwrap();
+    assert_eq!(factory.stack_commands().names(), ["cargo", "make"]);
+    let without = load(valid(), &env).unwrap();
+    assert_eq!(without.stack_commands().names(), &[] as &[String]);
+}
+
+#[test]
+fn a_bad_stack_command_fails_with_its_position() {
+    let env = FakeEnv::standard();
+    for (entry, expected) in [
+        (
+            "sudo",
+            "stack_commands[1]: \"sudo\" may never be granted to a role",
+        ),
+        (
+            "No De",
+            "stack_commands[1]: \"No De\" is not a valid command name",
+        ),
+        ("a,b", "stack_commands[1]: \"a,b\" is not one command name"),
+    ] {
+        let mut draft = valid();
+        draft.stack_commands = Some(vec!["cargo".into(), entry.into()]);
+        assert_eq!(only_issue(draft, &env), expected);
+    }
+}
+
+#[test]
+fn install_inputs_take_everything_from_the_factory_and_the_flag_wins_for_the_stack() {
+    use crate::factory::application::{MachinePaths, install_inputs};
+    use crate::factory::domain::StackCommands;
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.attribution = Some(false);
+    draft.stack_commands = Some(vec!["cargo".into(), "make".into()]);
+    let factory = load(draft, &env).unwrap();
+    let options = install_inputs(&factory, MachinePaths::placeholders(), None).unwrap();
+    assert!(!options.attribution);
+    assert_eq!(options.stack_commands.names(), ["cargo", "make"]);
+    assert_eq!(
+        options.orchestrator_host.as_deref(),
+        Some("multica.example.com")
+    );
+    assert_eq!(options.repos, ["https://github.com/fogondev/fogon"]);
+    let agents = options.mcp.unwrap().agents;
+    assert_eq!(agents["architect"], "architect");
+    assert_eq!(agents["developer"], "dev");
+
+    let flag = Some(StackCommands::new(vec!["node".into()]));
+    let options = install_inputs(&factory, MachinePaths::placeholders(), flag).unwrap();
+    assert_eq!(options.stack_commands.names(), ["node"]);
+}
+
+#[test]
+fn install_inputs_refuse_a_role_with_two_agents_with_the_message_install_prints() {
+    use crate::factory::application::{MachinePaths, install_inputs};
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.agents.push(agent("dev2", "developer"));
+    draft.projects[0].team.push("dev2".into());
+    let factory = load(draft, &env).unwrap();
+    let error = install_inputs(&factory, MachinePaths::placeholders(), None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "role developer has 2 agents (dev, dev2): the memory server needs exactly one per role"
+    );
 }

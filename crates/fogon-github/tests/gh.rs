@@ -215,3 +215,48 @@ async fn check_runs_are_paged_until_the_total_and_a_cut_list_is_an_error() {
     let runs = no_app.check_runs("o/r", SHA).await.unwrap();
     assert_eq!((runs[0].app_id, runs[0].app_slug.clone()), (None, None));
 }
+
+#[tokio::test]
+async fn annotations_are_read_with_the_contract_path_and_only_their_four_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let script = format!(
+        "echo \"$4\" >> {}\ncat <<'EOF'\n[{{\"path\":\"src/a.rs\",\"start_line\":4,\"annotation_level\":\"failure\",\
+\"message\":\"boom\",\"title\":\"ignored\",\"raw_details\":\"ignored\"}}]\nEOF",
+        log.display()
+    );
+    let forge = gh(dir.path(), &script);
+    let found = forge.annotations("o/r", 9).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (
+            found[0].level.as_str(),
+            found[0].start_line,
+            found[0].message.as_str()
+        ),
+        ("failure", Some(4), "boom")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "repos/o/r/check-runs/9/annotations?per_page=50\n"
+    );
+    assert!(forge.annotations("o/r", 0).await.is_err());
+}
+
+#[tokio::test]
+async fn a_job_log_is_read_cut_at_4_mib_and_a_404_means_not_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = gh(dir.path(), "echo 'FAIL [ 1s] c t'");
+    let text = forge.job_log("o/r", 5).await.unwrap().unwrap();
+    assert_eq!(text, "FAIL [ 1s] c t\n");
+
+    let big = gh(dir.path(), "yes 0123456789abcdef | head -c 6000000");
+    let cut = big.job_log("o/r", 5).await.unwrap().unwrap();
+    assert_eq!(cut.len(), 4 * 1024 * 1024);
+
+    let gone = gh(dir.path(), "echo 'gh: Not Found (HTTP 404)' >&2; exit 1");
+    assert_eq!(gone.job_log("o/r", 5).await.unwrap(), None);
+    let broken = gh(dir.path(), "echo 'secret' >&2; exit 1");
+    assert!(broken.job_log("o/r", 5).await.is_err());
+    assert!(broken.job_log("o/r", 0).await.is_err());
+}

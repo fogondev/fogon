@@ -101,6 +101,21 @@ pub struct Finding {
     pub issue: String,
     /// How to fix it.
     pub fix: String,
+    /// The failing check run this finding is about, when it is one.
+    pub failed: Option<FailedCheck>,
+    /// The sanitized, fenced excerpt of the failing check (part A2), added by the use case.
+    pub excerpt: Option<String>,
+}
+
+/// A required check run that failed, as far as its details are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedCheck {
+    /// The check run's id (for its annotations).
+    pub check_run: u64,
+    /// The GitHub Actions job id (for its log); `None` for another source or an unparsable URL.
+    pub job: Option<u64>,
+    /// The check's name, as printed.
+    pub name: String,
 }
 
 /// Why the gate rejects.
@@ -147,6 +162,8 @@ fn add(rejection: &mut Rejection, location: Option<String>, issue: String, fix: 
         location,
         issue,
         fix: fix.to_owned(),
+        failed: None,
+        excerpt: None,
     });
 }
 
@@ -296,6 +313,17 @@ fn judge_checks(
                 let text = format!("required check failed (conclusion {conclusion})");
                 let fix = "make the check pass, push, hand off again";
                 add(out, Some(place), text, fix);
+                if let (Some(run), Some(finding)) = (current, out.findings.last_mut()) {
+                    let job = (run.app_slug.as_deref() == Some("github-actions"))
+                        .then(|| run.details_url.as_deref().and_then(run_and_job))
+                        .flatten()
+                        .map(|(_, job)| job);
+                    finding.failed = Some(FailedCheck {
+                        check_run: run.id,
+                        job,
+                        name: name.clone(),
+                    });
+                }
             }
             State::Pending => {
                 out.pending.push(name.clone());

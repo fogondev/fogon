@@ -45,6 +45,10 @@ runtimes:
 # off. It is read by `fogon permissions install`, so reinstall after changing it.
 # attribution: false
 
+# The project's toolchain commands, added to the roles that ask for them (Developer, DevOps). Read
+# by `fogon permissions install` (unless `--stack-commands` is given) and by the brigade view.
+# stack_commands: [cargo, make]
+
 # The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso, qa.
 # `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
 # Optional per agent: personality (free text, up to 1000 characters) and the low/medium/high

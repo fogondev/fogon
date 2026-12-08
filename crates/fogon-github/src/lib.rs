@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::workflow::application::{Forge, ForgeError};
-use fogon_core::workflow::domain::ci_gate::{CheckRun, Pull, RequiredCheck};
+use fogon_core::workflow::domain::ci_gate::{Annotation, CheckRun, Pull, RequiredCheck};
 use serde::Deserialize;
 
 use run::{Call, Gh};
@@ -23,6 +23,8 @@ use run::{Call, Gh};
 const MAX_RULES: usize = 100;
 /// Pages of check runs read (100 each).
 const MAX_PAGES: u32 = 10;
+/// Most annotations read for a check run.
+const MAX_ANNOTATIONS: usize = 50;
 /// The largest id GitHub returns as a JSON number.
 const MAX_ID: u64 = 1 << 53;
 
@@ -176,6 +178,14 @@ struct AppRow {
     slug: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct AnnotationRow {
+    annotation_level: Option<String>,
+    path: Option<String>,
+    start_line: Option<u64>,
+    message: Option<String>,
+}
+
 #[async_trait]
 impl Forge for GhForge {
     async fn pull(&self, repo: &str, number: u64) -> Result<Option<Pull>, ForgeError> {
@@ -255,5 +265,39 @@ impl Forge for GhForge {
         }
         // Cut after 1000 runs: a required check could be among the rest, so nothing is decided.
         Err(ForgeError)
+    }
+
+    async fn annotations(&self, repo: &str, check_run: u64) -> Result<Vec<Annotation>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        if !(1..MAX_ID).contains(&check_run) {
+            return Err(ForgeError);
+        }
+        let path = format!("repos/{owner}/{name}/check-runs/{check_run}/annotations?per_page=50");
+        let rows: Vec<AnnotationRow> = self.read(&path)?.unwrap_or_default();
+        Ok(rows
+            .into_iter()
+            .take(MAX_ANNOTATIONS)
+            .map(|row| Annotation {
+                level: row.annotation_level.unwrap_or_default(),
+                path: row.path,
+                start_line: row.start_line,
+                message: row.message.unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    async fn job_log(&self, repo: &str, job: u64) -> Result<Option<String>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        if !(1..MAX_ID).contains(&job) {
+            return Err(ForgeError);
+        }
+        match self
+            .gh
+            .get_log(&format!("repos/{owner}/{name}/actions/jobs/{job}/logs"))
+        {
+            Ok(body) => Ok(Some(String::from_utf8_lossy(&body).into_owned())),
+            Err(Call::NotFound) => Ok(None),
+            Err(Call::Failed) => Err(ForgeError),
+        }
     }
 }

@@ -947,3 +947,44 @@ fn the_eval_container_render_differs_from_production_only_in_the_os_sandbox() {
         assert_eq!(production, eval, "{role}");
     }
 }
+
+#[test]
+fn render_returns_exactly_the_bytes_install_writes_for_every_role() {
+    let Some(s) = setup() else { return };
+    let options = s.with_mcp();
+    install(&options).unwrap();
+    let policies: Vec<_> = Role::ALL
+        .into_iter()
+        .map(|role| {
+            fogon_core::factory::application::role_policy(
+                role,
+                &EmbeddedBrigadePack.role(role).unwrap().permissions,
+                &options.stack_commands,
+            )
+        })
+        .collect();
+    let rendered = FsPermissionsInstaller.render(&policies, &options);
+    let mut seen = Vec::new();
+    for file in &rendered {
+        let relative = if file.name == "settings.json" {
+            format!("roles/{}/claude/settings.json", file.role)
+        } else {
+            format!("roles/{}/{}", file.role, file.name)
+        };
+        assert_eq!(
+            fs::read_to_string(s.file(&relative)).unwrap(),
+            file.content,
+            "{relative}"
+        );
+        seen.push(relative);
+    }
+    // Every generated file but the manifest is rendered: policy and settings for each role,
+    // and an mcp.json for the two roles with an agent.
+    assert_eq!(seen.len(), 6 * 2 + 2);
+    let mut written = Vec::new();
+    files_under(&s.dir, &mut written, &s.dir);
+    written.retain(|name| name != "permissions.json");
+    seen.sort();
+    written.sort();
+    assert_eq!(seen, written);
+}

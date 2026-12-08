@@ -24,6 +24,7 @@ pub(crate) struct FileDto {
     human: Option<HumanDto>,
     memory: Option<MemoryDto>,
     attribution: Option<bool>,
+    stack_commands: Option<Vec<String>>,
     telemetry: Option<bool>,
 }
 
@@ -200,6 +201,7 @@ impl FileDto {
             }),
             memory_repo: self.memory.map(|memory| memory.repo),
             attribution: self.attribution,
+            stack_commands: self.stack_commands,
             telemetry: self.telemetry,
         }
     }

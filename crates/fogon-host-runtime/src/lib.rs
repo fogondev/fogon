@@ -9,6 +9,7 @@
 
 mod answer;
 mod cli_probe;
+mod gh_status;
 mod lookup;
 mod probe;
 mod sanitize;
@@ -25,6 +26,7 @@ use fogon_core::factory::application::{
 use fogon_core::factory::domain::Provider;
 
 pub use cli_probe::CliProbe;
+pub use gh_status::{GH_DEADLINE, GhStatus};
 
 use answer::{Answer, Exit, interpret};
 use probe::{ChildEnv, Failure, Finished};

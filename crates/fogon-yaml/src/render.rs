@@ -100,6 +100,12 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
         out.push_str("memory:\n");
         put(&mut out, "  ", &[("repo", Some(repo.as_str()))]);
     }
+    if let Some(commands) = &draft.stack_commands {
+        list_header(&mut out, "stack_commands", commands.len());
+        for command in commands {
+            let _ = writeln!(out, "  - {}", quoted(command));
+        }
+    }
     for (key, value) in [
         ("attribution", draft.attribution),
         ("telemetry", draft.telemetry),

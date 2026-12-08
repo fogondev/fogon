@@ -8,7 +8,9 @@ use async_trait::async_trait;
 use super::*;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::{RemoteId, Timestamp};
-use crate::workflow::domain::ci_gate::{CheckRun, Limits, Pull, RejectsMetadata, RequiredCheck};
+use crate::workflow::domain::ci_gate::{
+    Annotation, CheckRun, Limits, Pull, RejectsMetadata, RequiredCheck,
+};
 use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -50,6 +52,11 @@ struct FakeForge {
     runs: Vec<Option<Vec<CheckRun>>>,
     reads: Mutex<usize>,
     base_asked: Mutex<Vec<String>>,
+    /// The annotations every check run has; `None` is a failing read.
+    annotations: Option<Vec<Annotation>>,
+    /// The job log: `Some(None)` is an expired one, `None` a failing read.
+    log: Result<Option<String>, ForgeError>,
+    logs_asked: Mutex<Vec<u64>>,
 }
 
 impl FakeForge {
@@ -63,7 +70,15 @@ impl FakeForge {
             runs,
             reads: Mutex::new(0),
             base_asked: Mutex::new(Vec::new()),
+            annotations: Some(Vec::new()),
+            log: Ok(None),
+            logs_asked: Mutex::new(Vec::new()),
         }
+    }
+
+    fn with_log(mut self, log: Option<&str>) -> Self {
+        self.log = Ok(log.map(str::to_owned));
+        self
     }
 }
 
@@ -85,6 +100,13 @@ impl Forge for FakeForge {
         let at = (*reads).min(self.runs.len() - 1);
         *reads += 1;
         self.runs[at].clone().ok_or(ForgeError)
+    }
+    async fn annotations(&self, _: &str, _: u64) -> Result<Vec<Annotation>, ForgeError> {
+        self.annotations.clone().ok_or(ForgeError)
+    }
+    async fn job_log(&self, _: &str, job: u64) -> Result<Option<String>, ForgeError> {
+        self.logs_asked.lock().unwrap().push(job);
+        self.log.clone()
     }
 }
 
@@ -516,4 +538,93 @@ async fn a_head_that_moved_during_the_wait_is_a_head_mismatch() {
     forge.pull.lock().unwrap().as_mut().unwrap().head_sha = "a".repeat(40);
     evaluate(&forge, &issues, true).await;
     assert!(issues.writes()[1].contains("head mismatch"));
+}
+
+fn failed_job(name: &str, id: u64) -> CheckRun {
+    let mut failed = run(name, "completed", Some("failure"));
+    failed.id = id;
+    failed.details_url = Some(format!(
+        "https://github.com/o/r/actions/runs/{id}00/job/{id}"
+    ));
+    failed
+}
+
+const LOG: &str = "2026-12-08T10:00:00.1234567Z     Running tests\n\
+2026-12-08T10:00:01.0000000Z \x1b[31m        FAIL\x1b[0m [   0.003s] fogon-core ci::it_works\n\
+2026-12-08T10:00:01.0000000Z thread 'ci::it_works' panicked at src/lib.rs:9:5: see mention://agent/1\n";
+
+#[tokio::test]
+async fn a_failing_actions_check_quotes_its_ids_annotations_and_log_lines() {
+    let mut forge = FakeForge::new(vec![Some(vec![failed_job("test", 42)])]).with_log(Some(LOG));
+    forge.annotations = Some(vec![Annotation {
+        level: "failure".into(),
+        path: Some("src/lib.rs".into()),
+        start_line: Some(9),
+        message: "assertion failed".into(),
+    }]);
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    evaluate(&forge, &issues, true).await;
+    let text = &issues.writes()[1];
+    assert!(text.contains("(run 4200, job 42)"), "{text}");
+    assert!(text.contains("src/lib.rs:9: assertion failed"), "{text}");
+    assert!(
+        text.contains("FAIL [   0.003s] fogon-core ci::it_works"),
+        "{text}"
+    );
+    assert!(text.contains("panicked at src/lib.rs:9:5"), "{text}");
+    assert!(
+        !text.contains("mention://") && !text.contains('\x1b'),
+        "{text}"
+    );
+    assert_eq!(forge.logs_asked.lock().unwrap().as_slice(), [42]);
+}
+
+#[tokio::test]
+async fn an_expired_log_says_so_and_keeps_the_check_and_run() {
+    let forge = FakeForge::new(vec![Some(vec![failed_job("test", 42)])]).with_log(None);
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    evaluate(&forge, &issues, true).await;
+    let text = &issues.writes()[1];
+    assert!(text.contains("logs not available"), "{text}");
+    assert!(text.contains("check test (run 4200, job 42)"), "{text}");
+}
+
+#[tokio::test]
+async fn a_failing_read_of_the_details_still_rejects_without_an_excerpt() {
+    let mut forge = FakeForge::new(vec![Some(vec![failed_job("test", 42)])]);
+    forge.annotations = None;
+    forge.log = Err(ForgeError);
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    evaluate(&forge, &issues, true).await;
+    let text = &issues.writes()[1];
+    assert!(text.contains("result: rejected") && !text.contains("Output of the failing"));
+}
+
+#[tokio::test]
+async fn only_five_failing_checks_in_name_order_get_an_excerpt() {
+    let names = ["g", "f", "e", "d", "c", "b", "a"];
+    let mut forge = FakeForge::new(vec![Some(
+        names
+            .iter()
+            .zip(1_u64..)
+            .map(|(n, i)| failed_job(n, i))
+            .collect(),
+    )])
+    .with_log(Some(LOG));
+    forge.required = names
+        .iter()
+        .map(|n| RequiredCheck {
+            context: (*n).into(),
+            integration_id: None,
+        })
+        .collect();
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    evaluate(&forge, &issues, true).await;
+    let mut asked = forge.logs_asked.lock().unwrap().clone();
+    asked.sort_unstable();
+    // `a` to `e` are jobs 7, 6, 5, 4, 3.
+    assert_eq!(asked, [3, 4, 5, 6, 7]);
+    let text = &issues.writes()[1];
+    assert_eq!(text.matches("Output of the failing check").count(), 5);
+    assert!(text.len() < 64 * 1024);
 }
