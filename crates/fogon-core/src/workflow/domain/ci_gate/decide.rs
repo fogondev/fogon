@@ -227,6 +227,29 @@ pub struct Observation<'a> {
     pub required: &'a [RequiredCheck],
     /// The check runs of the handed-off head.
     pub runs: &'a [CheckRun],
+    /// The sub-issues of the issue, to find the infrastructure ones that are not merged yet.
+    pub children: &'a [Child],
+}
+
+/// A sub-issue as the gate reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Child {
+    /// The key, for example `FOGO-145`.
+    pub key: String,
+    /// Its status key.
+    pub status: String,
+    /// Its metadata `fogon_kind`, when it is a string. The roles can write it, so this check only
+    /// catches mistakes; The Pass checks the merged pull requests too.
+    pub kind: Option<String>,
+}
+
+impl Child {
+    /// Whether it is an infrastructure sub-issue that is neither `done` nor `cancelled`.
+    fn open_infrastructure(&self) -> bool {
+        self.kind.as_deref() == Some("infrastructure")
+            && self.status != "done"
+            && self.status != "cancelled"
+    }
 }
 
 /// How the required checks stand.
@@ -241,6 +264,14 @@ pub fn decide(seen: &Observation<'_>, elapsed: Duration, limits: &Limits) -> Dec
     let (case, pull) = (seen.case, seen.pull);
     let mut out = Rejection::default();
     fixed_findings(&mut out, case, pull);
+    for child in seen.children.iter().filter(|c| c.open_infrastructure()) {
+        let key = clean_name(&child.key);
+        let text = format!("infrastructure sub-issue {key} is not merged yet");
+        let fix = format!(
+            "wait for {key} to be merged, then update this branch from the base and hand off again"
+        );
+        add(&mut out, None, text, &fix);
+    }
     let conflict =
         pull.mergeable == Some(false) || pull.mergeable_state.as_deref() == Some("dirty");
     if conflict {

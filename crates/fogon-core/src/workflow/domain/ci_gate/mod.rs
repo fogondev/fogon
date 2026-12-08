@@ -15,7 +15,7 @@ mod handoff_tests;
 mod verdict_tests;
 
 pub use decide::{
-    Case, CheckRun, Decision, FailedCheck, Finding, Limits, Observation, Pull, Rejection,
+    Case, CheckRun, Child, Decision, FailedCheck, Finding, Limits, Observation, Pull, Rejection,
     RequiredCheck, clean_name, decide, no_handoff,
 };
 pub use excerpt::{Annotation, JobLog, clean_line, excerpt, fenced};
