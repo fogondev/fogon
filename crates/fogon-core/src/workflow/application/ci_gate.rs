@@ -9,8 +9,8 @@ use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
     Annotation, Case, CheckRun, Decision, Handoff, JobLog, Limits, Observation, Outcome, Pull,
-    REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, VerdictFacts, decide, error_note,
-    excerpt, newest_handoff, next_count, no_handoff, rejections_in, verdict_comment,
+    REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts, decide,
+    error_note, excerpt, newest_handoff, next_count, no_handoff, rejections_in, verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
 
@@ -37,6 +37,8 @@ pub trait Forge: Send + Sync {
     /// The plain-text log of a GitHub Actions job, up to 4 MiB; `None` when expired or not
     /// available.
     async fn job_log(&self, repo: &str, job: u64) -> Result<Option<String>, ForgeError>;
+    /// The reviews of a pull request, every page (at most 1,000); used by the pass, not the gate.
+    async fn reviews(&self, repo: &str, number: u64) -> Result<Vec<Review>, ForgeError>;
 }
 
 /// An issue as the gate reads it.

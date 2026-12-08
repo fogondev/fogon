@@ -10,6 +10,7 @@
 //! - [`factory`]: configuration as code (agents, roles, runtimes, projects), `sync` and `doctor`.
 //! - [`mod@line`]: the action lines of the stations, summarized from run messages, never raw (FOGO-92).
 //! - [`metrics`]: token usage of the brigade's runs, collected from the orchestrator (D48, D50).
+//! - [`pass`]: an issue's pull requests as GitHub sees them and what each gate checked (FOGO-94).
 //! - [`qa`]: the QA runner's scenarios and the confinement of their inputs (D53).
 //! - [`workflow`]: gates, tasks and the structured messages between agents (D16).
 //! - [`shared`]: value objects used by more than one context.
@@ -19,6 +20,7 @@ pub mod evals;
 pub mod factory;
 pub mod line;
 pub mod metrics;
+pub mod pass;
 pub mod qa;
 pub mod shared;
 pub mod workflow;
