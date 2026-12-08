@@ -1,0 +1,186 @@
+# Checks for the desktop app (ADR 0018, FOGO-171): the pnpm workspace (apps/desktop, packages/*) and the Tauri
+# crate in apps/desktop/src-tauri (its own Cargo workspace). Every job reports on every pull request, so each one can
+# be a required check: when the change does not touch the app, the jobs are skipped, and a skipped job counts as
+# passing. While the app does not exist yet (no package.json), `changes` reports false and everything is skipped.
+#
+# Contract the app parts must provide (root package.json scripts, ADR 0018 Decision 7):
+#   lint (biome ci), typecheck, test, build, generate (regenerates packages/fogond-client/src/generated),
+#   bundle-size (reads packages/design-rules/bundle-size.budget.json), and apps/desktop `e2e` (Playwright).
+# pnpm-workspace.yaml holds the policy (onlyBuiltDependencies: [], minimumReleaseAge: 1440); CI also forces
+# --ignore-scripts and --frozen-lockfile.
+name: desktop
+
+on:
+  pull_request:
+  push:
+    branches: [master, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CI: "true"
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      web: ${{ steps.detect.outputs.web }}
+      crate: ${{ steps.detect.outputs.crate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          web=false
+          crate=false
+          if [ -f package.json ]; then
+            if [ "$EVENT" = pull_request ]; then
+              changed=$(git diff --name-only "$BASE_SHA"...HEAD)
+              if echo "$changed" | grep -Eq '^(apps/desktop/|packages/|package\.json|pnpm-|biome\.json|design/|\.github/workflows/desktop\.yml|scripts/(npm_|check_npm_|npm-|desktop-))'; then web=true; fi
+              if echo "$changed" | grep -Eq '^(apps/desktop/src-tauri/|\.github/workflows/desktop\.yml|scripts/desktop-deny\.toml|rust-toolchain)'; then crate=true; fi
+            else
+              web=true
+              crate=true
+            fi
+          fi
+          if [ ! -f apps/desktop/src-tauri/Cargo.toml ]; then crate=false; fi
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+          echo "crate=$crate" >> "$GITHUB_OUTPUT"
+
+  web-lint:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Exact version pins
+        run: python3 scripts/check_npm_pins.py
+      - run: pnpm lint
+      - run: pnpm -r typecheck
+      - name: Generated files are up to date
+        run: |
+          pnpm run generate
+          git diff --exit-code -- packages/fogond-client/src/generated
+
+  web-test:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Unit, component and design-rule tests (packages/design-rules runs here).
+      - run: pnpm -r test
+
+  web-bundle:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter desktop build
+      # Gzipped startup set against bundle-size.budget.json (350 KB); prints the largest files.
+      - run: pnpm run bundle-size
+
+  web-e2e:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # The E2E harness starts a real fogond and the emulators from these binaries.
+      - run: cargo build --locked -p fogon-daemon -p fogon-multica-emulator
+      - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      - run: pnpm --filter desktop e2e
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-screenshots
+          path: apps/desktop/e2e/screenshots/
+          if-no-files-found: warn
+          retention-days: 14
+
+  web-licenses:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Two scopes: what ships (production tree) and the whole tree (dev tooling). See scripts/npm-license-policy.json.
+      - name: License gate, production tree
+        run: |
+          pnpm licenses list --prod --json > "$RUNNER_TEMP/licenses-prod.json"
+          python3 scripts/npm_license_gate.py prod "$RUNNER_TEMP/licenses-prod.json"
+      - name: License gate, development tree
+        run: |
+          pnpm licenses list --json > "$RUNNER_TEMP/licenses-all.json"
+          python3 scripts/npm_license_gate.py dev "$RUNNER_TEMP/licenses-all.json"
+      - run: pnpm audit --prod --audit-level high
+
+  crate:
+    needs: changes
+    if: needs.changes.outputs.crate == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/src-tauri
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-nextest@0.9.152,cargo-deny@0.22.3
+      - name: Tauri system libraries
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libssl-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo nextest run --all-features --locked
+      - run: cargo test --doc --locked
+      - run: cargo deny check --config ../../../scripts/desktop-deny.toml
