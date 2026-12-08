@@ -64,6 +64,21 @@ fn the_image_ends_as_a_numeric_non_root_user() {
 }
 
 #[test]
+fn the_version_label_comes_from_the_arg_that_selects_the_binary() {
+    // AC 84.5: the label names what was installed, so it is set after the same ARG.
+    let all = instructions(&harness("Dockerfile"));
+    let arg = all
+        .iter()
+        .position(|i| i.starts_with("ARG CLAUDE_CODE_VERSION="))
+        .unwrap();
+    let label = all
+        .iter()
+        .position(|i| i == "LABEL dev.fogon.claude-code-version=$CLAUDE_CODE_VERSION")
+        .expect("the version label");
+    assert!(label > arg);
+}
+
+#[test]
 fn claude_code_is_pinned_by_version_and_verified_by_sha256() {
     let dockerfile = harness("Dockerfile");
     let all = instructions(&dockerfile);

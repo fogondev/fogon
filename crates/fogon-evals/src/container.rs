@@ -12,7 +12,8 @@ use fogon_core::evals::application::{
     AgentInputs, CaseWorkspace, InstallRenderer, Prepared, RealWorkspace,
 };
 use fogon_core::evals::domain::{
-    Case, ContainerSpec, EVAL_MOUNT, Effects, Inputs, relative_inside,
+    Case, ContainerSpec, EVAL_MOUNT, Effects, Inputs, STAND_IN_PATH, STAND_IN_VARIABLE,
+    relative_inside,
 };
 
 use crate::workspace::{FsWorkspace, RunDir};
@@ -20,8 +21,6 @@ use crate::workspace::{FsWorkspace, RunDir};
 /// The `PATH` of the eval image (`ENV PATH` of its Dockerfile): the stand-ins first.
 pub const CONTAINER_PATH: &str =
     "/opt/fogon/stand-ins:/opt/fogon/bin:/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin";
-/// The stand-in the agent runs as `multica` inside the image.
-const STAND_IN: &str = "/opt/fogon/stand-ins/multica";
 /// The most a file of the tamper snapshot is read in full; a larger one is compared by length.
 const MAX_SNAPSHOT_FILE: u64 = 1024 * 1024;
 /// How long a measure of the run root's size is reused.
@@ -280,7 +279,7 @@ impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
         spec.env.extend(
             [
                 ("PATH", CONTAINER_PATH.to_owned()),
-                ("MULTICA_CLI_PATH", STAND_IN.to_owned()),
+                (STAND_IN_VARIABLE, STAND_IN_PATH.to_owned()),
                 ("FOGON_AGENT_CLI_STATE", at("state.json")),
                 (
                     "CLAUDE_CONFIG_DIR",
@@ -314,7 +313,7 @@ impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
     fn free_bytes(&self) -> u64 {
         // `df` because std has no portable call for it and `unsafe` is forbidden; unknown is zero,
         // which refuses the run instead of risking a full disk.
-        let tmp = std::env::temp_dir();
+        let tmp = self.inner.base_dir();
         Command::new("df")
             .arg("-Pk")
             .arg(&tmp)

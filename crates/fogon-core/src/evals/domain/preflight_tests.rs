@@ -7,6 +7,8 @@ use super::*;
 /// A container that is clean and confined; tests break one thing at a time.
 struct Fake {
     env: Vec<String>,
+    /// Values by name; a name without one has an empty value.
+    values: std::collections::BTreeMap<String, String>,
     homes: Vec<String>,
     paths: BTreeSet<String>,
     ssh_key: bool,
@@ -35,6 +37,7 @@ impl Fake {
                 "HOME".into(),
                 "CLAUDE_CODE_OAUTH_TOKEN".into(),
             ],
+            values: std::collections::BTreeMap::new(),
             homes: vec!["/eval/home".into()],
             paths: BTreeSet::new(),
             ssh_key: false,
@@ -75,6 +78,12 @@ impl Fake {
 impl PreflightHost for Fake {
     fn env_names(&self) -> Vec<String> {
         self.env.clone()
+    }
+    fn env_value(&self, name: &str) -> Option<String> {
+        self.env
+            .iter()
+            .any(|n| n == name)
+            .then(|| self.values.get(name).cloned().unwrap_or_default())
     }
     fn homes(&self) -> Vec<String> {
         self.homes.clone()
@@ -160,6 +169,36 @@ fn each_variable_and_socket_is_a_finding_and_no_value_is_named() {
         let mut fake = Fake::clean();
         fake.sockets_in.insert(dir.to_owned());
         assert_eq!(only(&fake), Finding::Socket(format!("under {dir}")));
+    }
+}
+
+#[test]
+fn the_stand_in_path_is_the_one_multica_variable_a_run_may_set() {
+    // B-1 of the FOGO-84 security review: the run sets it itself; any other value, and every
+    // other `MULTICA_*` name, stays a finding that names the variable and never its value.
+    let mut fake = Fake::clean();
+    fake.env.push(STAND_IN_VARIABLE.to_owned());
+    fake.values
+        .insert(STAND_IN_VARIABLE.to_owned(), STAND_IN_PATH.to_owned());
+    assert_eq!(preflight(&fake), []);
+
+    for other in ["/usr/bin/multica", "", "/opt/fogon/stand-ins/multica/x"] {
+        let mut fake = Fake::clean();
+        fake.env.push(STAND_IN_VARIABLE.to_owned());
+        fake.values
+            .insert(STAND_IN_VARIABLE.to_owned(), other.to_owned());
+        assert_eq!(
+            preflight(&fake),
+            [Finding::Variable(STAND_IN_VARIABLE.to_owned())],
+            "value {other:?}"
+        );
+    }
+    for name in ["MULTICA_TOKEN", "MULTICA_SERVER_URL", "MULTICA_CLI_PATH2"] {
+        let mut fake = Fake::clean();
+        fake.env.push(name.to_owned());
+        fake.values
+            .insert(name.to_owned(), STAND_IN_PATH.to_owned());
+        assert_eq!(preflight(&fake), [Finding::Variable(name.to_owned())]);
     }
 }
 
@@ -344,6 +383,32 @@ fn a_mount_is_checked_by_file_system_type_not_only_by_path() {
         fake.mounts[at] = wrong;
         assert_eq!(only(&fake), Finding::Mount(point), "{replaces}");
     }
+}
+
+#[test]
+fn a_tmpfs_under_proc_or_dev_is_only_what_the_engine_mounts() {
+    // AC 84.4 (carried N-2, CISO N1): a host tmpfs directory shows root `/user/1000` or `/`.
+    let tmpfs_at = |point: &str, root: &str| MountFact {
+        root: root.to_owned(),
+        ..mount(point, false, "tmpfs")
+    };
+    for wrong in [
+        tmpfs_at("/proc/x", "/user/1000"),
+        tmpfs_at("/dev/x", "/user/1000"),
+        // Root `/` is a whole file system, but not one the engine mounts there.
+        tmpfs_at("/proc/x", "/"),
+        tmpfs_at("/dev/x", "/"),
+        tmpfs_at("/proc/kcore", "/user/1000"),
+    ] {
+        let mut fake = Fake::clean();
+        let point = wrong.point.clone();
+        fake.mounts.push(wrong);
+        assert_eq!(only(&fake), Finding::Mount(point));
+    }
+    let mut fake = Fake::clean();
+    fake.mounts.push(tmpfs_at("/proc/acpi", "/"));
+    fake.mounts.push(tmpfs_at("/proc/keys", "/null"));
+    assert_eq!(preflight(&fake), []);
 }
 
 #[test]

@@ -79,6 +79,7 @@ impl Home {
             .args(args)
             .env("HOME", self.dir.path())
             .env("MULTICA_API_TOKEN", SECRET)
+            .env("TZ", "UTC")
             .env("FOGON_TEST_CREDENTIAL_STORE", self.keychain.path())
             .env_remove("FOGON_STATE_PATH")
             .stdout(Stdio::piped())
@@ -267,6 +268,89 @@ fn writes_a_private_connection_file_for_the_running_binary() {
     let exe = fs::canonicalize(env!("CARGO_BIN_EXE_fogond")).unwrap();
     assert_eq!(info["exe"], exe.to_str().unwrap());
     assert!(info["started_at"].as_str().unwrap().ends_with('Z'));
+}
+
+/// Every regular file under `dir` (sockets and the like are skipped), with its text.
+fn files_under(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            found.extend(files_under(&path));
+        } else if meta.is_file() {
+            found.push((path.clone(), fs::read_to_string(&path).unwrap_or_default()));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_token_is_staged_only_inside_the_private_directory() {
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    let staging = home.dir.path().join(".fogon/fogond");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&staging), 0o700);
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+    let holders: Vec<_> = files_under(&home.dir.path().join(".fogon"))
+        .into_iter()
+        .filter(|(_, text)| text.contains(&daemon.token))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(holders, vec![home.connection_file()]);
+    daemon.terminate();
+    // A second start reuses the directory and leaves it private and empty.
+    let daemon = home.start(&[]);
+    assert_eq!(mode(&staging), 0o700);
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+    drop(daemon);
+}
+
+#[test]
+fn a_bad_staging_directory_stops_the_start_and_writes_nothing() {
+    let fogon = |home: &Home| home.dir.path().join(".fogon");
+    let assert_refused = |home: &Home| {
+        let output = home.run(&[]);
+        assert_eq!(output.status.code(), Some(1));
+        let message = stderr(&output);
+        assert_eq!(message.trim().lines().count(), 1, "{message}");
+        assert!(
+            message.contains(&fogon(home).join("fogond").display().to_string()),
+            "{message}"
+        );
+        assert!(!home.connection_file().exists());
+        for (path, text) in files_under(&fogon(home)) {
+            assert!(!text.contains("\"token\""), "{}", path.display());
+        }
+    };
+    let prepare = |home: &Home| {
+        fs::create_dir(fogon(home)).unwrap();
+        fs::set_permissions(fogon(home), fs::Permissions::from_mode(0o700)).unwrap();
+    };
+
+    // A regular file.
+    let home = Home::new();
+    prepare(&home);
+    fs::write(fogon(&home).join("fogond"), "").unwrap();
+    assert_refused(&home);
+
+    // A symlink to a writable directory elsewhere.
+    let home = Home::new();
+    prepare(&home);
+    let elsewhere = home.dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fogon(&home).join("fogond")).unwrap();
+    assert_refused(&home);
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+    // A directory open to others.
+    let home = Home::new();
+    prepare(&home);
+    let open = fogon(&home).join("fogond");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_refused(&home);
 }
 
 #[test]
@@ -638,8 +722,11 @@ fn health_reports_the_daemon() {
     assert_eq!(body["pid"], daemon.child.id());
     assert_eq!(body["setup_mode"], false);
     assert_eq!(body["collector"]["poll_interval_seconds"], 30);
+    // This factory points nowhere and the state has no project: no cycle can succeed.
     assert_eq!(body["collector"]["last_success_at"], Value::Null);
-    assert_eq!(body["collector"]["last_error"], Value::Null);
+    assert!(
+        body["collector"]["last_error"].is_null() || body["collector"]["last_error"].is_string()
+    );
 }
 
 #[test]
@@ -727,6 +814,11 @@ fn contract_version() -> String {
 
 /// `(method, path)` of the operations the contract assigns to part C1.
 fn contract_c1_operations() -> BTreeSet<(String, String)> {
+    contract_operations("C1")
+}
+
+/// `(method, path)` of the operations the contract assigns to `part`.
+fn contract_operations(part: &str) -> BTreeSet<(String, String)> {
     let (mut path, mut method) = (String::new(), String::new());
     let mut found = BTreeSet::new();
     for line in contract().lines() {
@@ -736,7 +828,7 @@ fn contract_c1_operations() -> BTreeSet<(String, String)> {
             && ["get", "post", "put", "delete"].contains(&name)
         {
             method = name.to_ascii_uppercase();
-        } else if line.trim() == "x-fogon-part: C1" {
+        } else if line.trim() == format!("x-fogon-part: {part}") {
             found.insert((method.clone(), path.clone()));
         }
     }
@@ -756,4 +848,318 @@ fn the_routes_of_part_c1_are_the_contracts() {
         assert_eq!(daemon.get(path, &[]).status, 200, "{path}");
     }
     assert_eq!(daemon.get("/v1/not-in-the-contract", &[]).status, 404);
+}
+
+// ---- Part C2: the collector and the service board, against the Multica emulator ----
+
+use fogon_core::factory::application::{StateStore, sync_scope};
+use fogon_core::factory::domain::{
+    NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind,
+};
+use fogon_core::shared::domain::{Name, format_rfc3339};
+use fogon_multica_emulator::{Emulator, Seed};
+use fogon_sqlite::SqliteStateStore;
+use serde_json::json;
+
+fn uid(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012x}")
+}
+
+fn at(millis: i64) -> String {
+    format_rfc3339(millis).unwrap()
+}
+
+fn now_millis() -> i64 {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    i64::try_from(elapsed.as_millis()).unwrap() / 1000 * 1000
+}
+
+const SECOND: i64 = 1000;
+const MINUTE: i64 = 60 * SECOND;
+const HOUR: i64 = 60 * MINUTE;
+
+fn issue(n: u32, status: &str, created: i64, title: &str, now: i64) -> Value {
+    json!({
+        "id": uid(0x100 + n), "identifier": format!("FOGO-{n}"), "project_id": uid(0x1e),
+        "status": status, "title": title, "created_at": at(created),
+        "updated_at": at(now), "last_activity_at": at(now),
+    })
+}
+
+fn change(n: u32, serial: u32, from: &str, to: &str, when: i64) -> Value {
+    json!({"id": uid(0x400 + serial), "type": "activity", "action": "status_changed",
+        "created_at": at(when), "details": {"from": from, "to": to}, "issue": n})
+}
+
+/// A Multica with three issues in the rail, one cooking, one at the pass, one blocked and two
+/// that were served or sent back just now.
+fn board_seed(now: i64) -> Value {
+    let hostile = format!("Hostile \u{202e}\u{200b} {}", "x".repeat(300));
+    let timelines = |n: u32, entries: Vec<Value>| (uid(0x100 + n), json!({"entries": entries}));
+    let timelines: serde_json::Map<String, Value> = [
+        timelines(
+            4,
+            vec![change(4, 1, "in_dev", "ready_for_human", now - 10 * MINUTE)],
+        ),
+        timelines(
+            6,
+            vec![change(6, 2, "ready_for_human", "done", now - 2 * SECOND)],
+        ),
+        timelines(
+            7,
+            vec![change(7, 3, "integration", "in_dev", now - 2 * SECOND)],
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let statuses: Vec<Value> = [
+        "backlog",
+        "todo",
+        "in_dev",
+        "integration",
+        "ready_for_human",
+        "blocked",
+        "done",
+        "cancelled",
+    ]
+    .map(|key| json!({"key": key, "name": key, "category": "started"}))
+    .into();
+    json!({
+        "token": SECRET,
+        "workspace": {"id": uid(1), "slug": "fogondev", "role": "owner"},
+        "statuses": statuses,
+        "runtimes": [{"id": uid(0xa1), "daemon_id": uid(0xd1), "name": "Claude (m1)", "provider": "claude",
+            "runtime_mode": "local", "status": "online"}],
+        "agents": [
+            {"id": uid(0xa), "name": "Chief", "runtime_id": uid(0xa1)},
+            {"id": uid(0xc), "name": "Dev", "runtime_id": uid(0xa1)},
+        ],
+        "workflows": [{"id": uid(0x14), "name": "demo flow", "is_default": false, "steps": []}],
+        "projects": [{"id": uid(0x1e), "title": "demo", "workflow_id": uid(0x14)}],
+        "issues": [
+            issue(1, "todo", now - 3 * HOUR, &hostile, now),
+            issue(2, "todo", now - HOUR, "Second", now),
+            issue(3, "in_dev", now - 2 * HOUR, "Cooking", now),
+            issue(4, "ready_for_human", now - 2 * HOUR, "At the pass", now),
+            issue(5, "blocked", now - 2 * HOUR, "Stuck", now),
+            issue(6, "done", now - 2 * HOUR, "Served", now),
+            issue(7, "in_dev", now - 2 * HOUR, "Sent back", now),
+        ],
+        "task_runs": {
+            uid(0x103): [{"id": uid(0x203), "issue_id": uid(0x103), "agent_id": uid(0xc), "status": "running",
+                "created_at": at(now - 2 * MINUTE), "started_at": at(now - 90 * SECOND)}],
+        },
+        "timelines": timelines,
+    })
+}
+
+/// The state `fogon sync --apply` would have written for `board_seed`, for the emulator at `url`.
+fn sync_state(home: &Home, url: &str) {
+    let path = home.dir.path().join(".fogon/state.db");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = SqliteStateStore::open(&path).await.unwrap();
+        let destination = url.trim_start_matches("http://");
+        let scope = sync_scope(destination, "fogondev").unwrap();
+        let remote = |text: String| RemoteId::new(text).unwrap();
+        let name = |text: &str| text.parse::<Name>().unwrap();
+        let local = store
+            .insert_runtime(
+                &scope,
+                NewRuntime {
+                    name: name("local"),
+                    kind: RuntimeKind::Host,
+                    remote_id: remote(uid(0xa1)),
+                },
+            )
+            .await
+            .unwrap();
+        for (agent, role, id) in [
+            ("chief-of-staff", Role::ChiefOfStaff, 0xa),
+            ("developer", Role::Developer, 0xc),
+        ] {
+            store
+                .insert_agent(
+                    &scope,
+                    NewAgent {
+                        name: name(agent),
+                        role,
+                        provider: Provider::ClaudeCode,
+                        runtime: local.id.clone(),
+                        remote_id: remote(uid(id)),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        store
+            .insert_project(
+                &scope,
+                NewProject {
+                    name: name("demo"),
+                    home_repo: "https://github.com/example/demo".into(),
+                    team: vec![],
+                    remote_id: remote(uid(0x1e)),
+                },
+            )
+            .await
+            .unwrap();
+    });
+}
+
+fn board_home(emulator: &Emulator) -> Home {
+    let home = Home::new();
+    let factory = FACTORY.replace("https://multica.example.invalid", emulator.url());
+    fs::write(home.factory(), factory).unwrap();
+    sync_state(&home, emulator.url());
+    home
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn collector(daemon: &Daemon) -> Value {
+    daemon.get("/v1/health", &[]).json()["collector"].clone()
+}
+
+#[test]
+fn ac16_ac20_the_service_board_matches_the_seeded_timeline() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&board_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    // Before the first cycle ends the board may be empty; after it, it is complete.
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let reply = daemon.get("/v1/service", &[]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let board = reply.json();
+    assert_eq!(board["collected_at"], collector(&daemon)["last_success_at"]);
+
+    let rail = board["rail"].as_array().unwrap();
+    let keys: Vec<&str> = rail.iter().map(|r| r["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["FOGO-1", "FOGO-2"]);
+    assert_eq!(rail[1]["fired_at"], at(now - HOUR));
+    assert_eq!(rail[1]["repo"], "https://github.com/example/demo");
+    assert_eq!(rail[1]["project"], "demo");
+    assert_eq!(rail[1]["status"], "todo");
+    // AC20: hidden characters escaped, one line, cut to 200 characters.
+    let title = rail[0]["title"].as_str().unwrap();
+    assert!(title.starts_with("Hostile <U+202E><U+200B> x"), "{title}");
+    assert_eq!(title.chars().count(), 200);
+    assert!(!board.to_string().contains('\u{202e}'));
+
+    let burners = board["burners"].as_array().unwrap();
+    assert_eq!(burners.len(), 2);
+    assert_eq!(burners[0]["agent"], "chief-of-staff");
+    assert_eq!(burners[0]["role"], "chief-of-staff");
+    assert_eq!(burners[0]["state"], "idle");
+    assert_eq!(burners[0]["issue"], Value::Null);
+    assert_eq!(burners[0]["on_burner_seconds"], Value::Null);
+    assert_eq!(burners[1]["agent"], "developer");
+    assert_eq!(burners[1]["state"], "cooking");
+    assert_eq!(burners[1]["issue"]["key"], "FOGO-3");
+    assert!(burners[1]["on_burner_seconds"].as_i64().unwrap() >= 90);
+
+    let pass = board["pass"].as_array().unwrap();
+    assert_eq!(pass.len(), 1);
+    assert_eq!(pass[0]["key"], "FOGO-4");
+    assert_eq!(pass[0]["pr_count"], 0);
+    assert!(pass[0]["waiting_seconds"].as_i64().unwrap() >= 600);
+
+    assert_eq!(
+        board["today"],
+        json!({"served": 1, "sent_back": 1, "burned": 1})
+    );
+
+    // A project filter, an unknown project, and a request without the token.
+    assert_eq!(daemon.get("/v1/service?project=demo", &[]).json(), board);
+    let unknown = daemon.get("/v1/service?project=nope", &[]);
+    assert_eq!(
+        (unknown.status, unknown.code().as_str()),
+        (404, "not_found")
+    );
+    let host = daemon.host();
+    assert_eq!(
+        daemon
+            .send("GET", "/v1/service", &[("Host", &host)], b"")
+            .status,
+        401
+    );
+    // Nothing of the seed's secrets or the API token is in the board.
+    assert!(!board.to_string().contains(SECRET));
+}
+
+#[test]
+fn ac19_the_collector_reports_a_failure_keeps_the_data_and_recovers() {
+    let now = now_millis();
+    let seed = || Seed::from_json(&board_seed(now).to_string()).unwrap();
+    let emulator = Emulator::start(seed()).unwrap();
+    let port = emulator.local_addr().port();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let before = daemon.get("/v1/service", &[]).json();
+
+    drop(emulator);
+    wait_for("the failure", || {
+        collector(&daemon)["last_error"].is_string()
+    });
+    let failed = collector(&daemon);
+    assert!(!failed["last_error"].as_str().unwrap().contains(SECRET));
+    assert!(!failed["last_error"].as_str().unwrap().contains('\n'));
+    // The models keep the last data.
+    let during = daemon.get("/v1/service", &[]).json();
+    assert_eq!(during["rail"], before["rail"]);
+    // (Waiting time keeps growing, so only the issue is compared.)
+    assert_eq!(during["pass"][0]["key"], before["pass"][0]["key"]);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _again = loop {
+        match Emulator::start_on(seed(), port) {
+            Ok(emulator) => break emulator,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "cannot rebind the port: {error}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    wait_for("the recovery", || {
+        collector(&daemon)["last_error"].is_null()
+    });
+    assert!(!collector(&daemon)["last_success_at"].is_null());
+}
+
+#[test]
+fn the_routes_of_part_c2_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [("GET", "/v1/service")]
+        .map(|(m, p)| (m.to_owned(), p.to_owned()))
+        .into_iter()
+        .collect();
+    assert_eq!(contract_operations("C2"), expected);
+}
+
+#[test]
+fn without_a_factory_the_service_board_asks_for_the_setup() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let reply = daemon.get("/v1/service", &[]);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
 }

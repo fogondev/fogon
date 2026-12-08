@@ -66,6 +66,12 @@ impl ContainerEngine for Engine {
         self.calls.borrow_mut().push(format!("present {reference}"));
         Ok(self.present)
     }
+    fn image_info(&self, _: &str) -> Result<ImageInfo, EngineError> {
+        Err(EngineError("not used".into()))
+    }
+    fn running(&self, _: &str) -> Result<Vec<String>, EngineError> {
+        Ok(vec![])
+    }
     fn images(&self, _repository: &str) -> Result<Vec<String>, EngineError> {
         let mut all = self.stale.clone();
         all.push("fogon-eval:abc".into());

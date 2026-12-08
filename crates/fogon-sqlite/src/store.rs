@@ -114,7 +114,13 @@ impl SqliteStateStore {
     pub(crate) async fn write(
         &self,
     ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StateError> {
-        self.pool.begin().await.map_err(|e| driver_error(&e))
+        // Take the write lock at the start: a deferred transaction that reads first and writes
+        // later fails at once with "database is locked" when another process holds the lock,
+        // without ever waiting for the busy timeout (the CLI and the daemon share the file).
+        self.pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| driver_error(&e))
     }
 }
 

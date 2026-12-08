@@ -7,7 +7,8 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use super::{
-    CollectContext, Collected, MetricsError, MetricsStore, UsageSource, collect_usage, usage_total,
+    BoardContext, CollectContext, Collected, MetricsError, MetricsStore, UsageSource,
+    collect_usage, service_board, usage_total,
 };
 use crate::factory::application::test_support::FakeState;
 use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
@@ -15,9 +16,9 @@ use crate::factory::domain::{
     NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    IssueBatch, IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, RemoteIssue,
-    RemoteRun, RunStatus, StatusChange, StatusKey, StoreOutcome, StoredRun, Timeline, TokenCounts,
-    UsageLine,
+    BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey, IssueTimeline, IssueTitle, ModelId,
+    ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey, StoreOutcome,
+    StoredRun, Timeline, TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -32,6 +33,8 @@ fn issue(id: &str, key: &str, updated: i64) -> RemoteIssue {
         status: StatusKey::new("in_dev").expect("status"),
         updated_at: Timestamp(updated),
         last_activity_at: Timestamp(updated),
+        title: None,
+        created_at: None,
     }
 }
 
@@ -161,6 +164,34 @@ impl MetricsStore for FakeMetrics {
                 updated_at: batch.issue.updated_at,
                 last_activity_at: batch.issue.last_activity_at,
                 has_in_flight_run: runs.iter().any(|r| r.run.status.in_flight()),
+                has_title: batch.issue.title.is_some(),
+            })
+            .collect())
+    }
+
+    async fn board(&self, _: &StateScope) -> Result<Vec<BoardIssue>, StateError> {
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(batch, runs)| BoardIssue {
+                id: batch.issue.id.clone(),
+                key: batch.issue.key.clone(),
+                title: batch.issue.title.clone(),
+                created_at: batch.issue.created_at,
+                status: batch.issue.status.clone(),
+                project: batch.project.clone(),
+                runs: runs
+                    .iter()
+                    .map(|s| BoardRun {
+                        agent: s.run.agent.clone(),
+                        status: s.run.status.clone(),
+                        created_at: s.run.created_at,
+                        started_at: s.run.started_at,
+                        completed_at: s.run.completed_at,
+                    })
+                    .collect(),
             })
             .collect())
     }
@@ -618,4 +649,66 @@ async fn an_issue_whose_timeline_is_gone_is_skipped_with_its_runs() {
     let summary = f.collect(false).await.expect("collect");
     assert_eq!(summary.issues_fetched, 1);
     assert!(summary.warnings.iter().any(|w| w.contains("i2")));
+}
+
+fn titled(mut issue: RemoteIssue, title: &str, created: i64) -> RemoteIssue {
+    issue.title = Some(IssueTitle::new(title));
+    issue.created_at = Some(Timestamp(created));
+    issue
+}
+
+#[tokio::test]
+async fn an_issue_stored_without_a_title_is_fetched_again_once_the_orchestrator_sends_one() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues.clone(), runs.clone());
+    f.collect(false).await.expect("collect");
+    assert_eq!(f.collect(false).await.expect("again").issues_fetched, 0);
+    f.serve(
+        vec![titled(issues[0].clone(), "First", 5), issues[1].clone()],
+        runs,
+    );
+    assert_eq!(f.collect(false).await.expect("titles").issues_fetched, 1);
+    // With the title stored, the issue is quiet again.
+    assert_eq!(f.collect(false).await.expect("quiet").issues_fetched, 0);
+}
+
+#[tokio::test]
+async fn ac16_the_service_board_is_built_from_the_collected_state() {
+    let f = Fixture::new(true).await;
+    let mut todo = titled(issue("i2", "FOGO-2", 20), "Second \u{202e}", 7);
+    todo.status = StatusKey::new("todo").unwrap();
+    f.serve(
+        vec![titled(issue("i1", "FOGO-1", 10), "First", 5), todo],
+        vec![run("r1", "i1", (Some("agent-dev"), "running"), 100, 10)],
+    );
+    f.collect(false).await.expect("collect");
+    let ctx = BoardContext {
+        state: &f.state,
+        store: &f.store,
+        scope: &f.scope,
+        gates: &[],
+        now: Timestamp(160_100),
+        day: (Timestamp(0), Timestamp(1_000_000)),
+    };
+    let board = service_board(&ctx, None).await.expect("board");
+    assert_eq!(board.rail.len(), 1);
+    assert_eq!(
+        board.rail[0].issue.title.as_deref(),
+        Some("Second <U+202E>")
+    );
+    assert_eq!(board.rail[0].fired_at, Some(Timestamp(7)));
+    assert_eq!(board.burners.len(), 1);
+    assert_eq!(board.burners[0].state.id(), "cooking");
+    assert_eq!(board.burners[0].on_burner_seconds, Some(160));
+    let named = Name::from_str("fogon").unwrap();
+    assert_eq!(
+        service_board(&ctx, Some(&named)).await.expect("named"),
+        board
+    );
+    let other = Name::from_str("other").unwrap();
+    assert_eq!(
+        service_board(&ctx, Some(&other)).await,
+        Err(MetricsError::UnknownProject)
+    );
 }

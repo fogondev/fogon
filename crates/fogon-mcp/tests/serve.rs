@@ -380,12 +380,11 @@ fn reflected(args: &[&str], event: &str) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(event.as_bytes())
-        .unwrap();
+    // The hook may exit before reading its stdin (it decides from its flags first); a closed pipe
+    // is then expected, anything else is a test failure.
+    if let Err(error) = child.stdin.take().unwrap().write_all(event.as_bytes()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
     child.wait_with_output().unwrap()
 }
 

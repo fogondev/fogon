@@ -214,6 +214,7 @@ mod tests {
                 duration_ms: 3,
                 num_turns: None,
                 usage: vec![],
+                reason: None,
             }
         }
     }

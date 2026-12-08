@@ -27,6 +27,15 @@ pub enum EngineStatus {
     },
 }
 
+/// What the engine says about an image (R3 of FOGO-84).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageInfo {
+    /// The content id, `sha256:` and 64 hex digits.
+    pub id: String,
+    /// The Claude Code version the image's label names; `None` when it is empty or not numeric.
+    pub claude_code_version: Option<String>,
+}
+
 /// A failed engine call; its text is untrusted engine output.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -43,6 +52,21 @@ pub trait ContainerEngine {
     ///
     /// [`EngineError`] when the engine cannot answer.
     fn image_present(&self, reference: &str) -> Result<bool, EngineError>;
+
+    /// The content id and the Claude Code version label of a local image.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError`] when the image is missing, the answer is not a `sha256:` content id, or
+    /// the engine cannot answer.
+    fn image_info(&self, reference: &str) -> Result<ImageInfo, EngineError>;
+
+    /// The names of the running containers whose name starts with `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError`] when the engine cannot answer.
+    fn running(&self, prefix: &str) -> Result<Vec<String>, EngineError>;
 
     /// The local references (`repository:tag`) of a repository.
     ///

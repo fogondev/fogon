@@ -114,7 +114,7 @@ struct SandboxFilesystem {
     /// caches of the toolchains. Never `~/.cargo/bin` or anything under `~/.fogon`.
     allow_write: Vec<&'static str>,
     /// `multica` reads its run's token and server from the environment, not `~/.multica`.
-    deny_read: [&'static str; 4],
+    deny_read: [&'static str; 5],
 }
 
 #[derive(Serialize)]
@@ -151,7 +151,10 @@ pub(super) const QA_ROLE: &str = "qa";
 /// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
 const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
 
-fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>) -> Sandbox {
+/// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
+/// namespaces, which that container forbids on purpose, and the container itself is the boundary.
+/// Only `enabled` and `failIfUnavailable` change; every other field stays as D68 renders it.
+fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>, os_sandbox: bool) -> Sandbox {
     let mut allowed_domains: Vec<String> = ALLOWED_DOMAINS.map(str::to_owned).into();
     allowed_domains.extend(orchestrator_host.map(str::to_owned));
     let mut allow_unix_sockets = vec![SCCACHE_SOCKET];
@@ -165,14 +168,16 @@ fn sandbox(policy: &RolePolicy, orchestrator_host: Option<&str>) -> Sandbox {
         allow_write.push(QA_SOCKETS);
     }
     Sandbox {
-        enabled: true,
-        fail_if_unavailable: true,
+        enabled: os_sandbox,
+        fail_if_unavailable: os_sandbox,
         allow_unsandboxed_commands: false,
         filesystem: SandboxFilesystem {
             allow_write,
-            // CISO B2 (FOGO-138): fogond's bearer token stays out of every role's reach.
+            // CISO B2 (FOGO-138) and N3 (FOGO-139): fogond's bearer token, and the directory
+            // where it is staged, stay out of every role's reach.
             deny_read: [
                 "~/.fogon/brasa",
+                "~/.fogon/fogond",
                 "~/.fogon/fogond.json",
                 "~/.multica",
                 "~/.ssh",
@@ -269,11 +274,12 @@ pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
 
 /// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard, the turn hooks
 /// (clone, and the context pack when the role has an agent) and the sandbox. Of `options` it
-/// reads the attribution, the orchestrator host and the repositories.
+/// reads the attribution, the orchestrator host and the repositories. `os_sandbox` is false only
+/// for the eval container (see [`sandbox`]).
 pub(super) fn settings_json(
     policy: &RolePolicy,
     guard: &str,
-    dir: &str,
+    (dir, os_sandbox): (&str, bool),
     options: &InstallOptions,
     memory: Option<&MemoryHooks>,
 ) -> String {
@@ -317,7 +323,7 @@ pub(super) fn settings_json(
                 }]
             }),
         },
-        sandbox: sandbox(policy, options.orchestrator_host.as_deref()),
+        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
     })

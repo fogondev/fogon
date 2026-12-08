@@ -6,10 +6,12 @@
 
 #![forbid(unsafe_code)]
 
+mod container_install;
 mod guard;
 mod install;
 mod provider;
 
+pub use container_install::{install_from_source, read_source};
 pub use guard::{Verdict, run_guard};
 pub use install::FsPermissionsInstaller;
 pub use provider::{

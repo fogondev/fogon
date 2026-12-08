@@ -104,8 +104,7 @@ Globs use `*` (inside one path segment) and `**` (any number of segments); both 
 ## Real runs: the eval container (setup)
 
 A real run lets a model with a shell act on one case. It runs in a Docker container, never on your machine's
-accounts (FOGO-59 Part E, ADR 0014). `fogon eval run` itself comes with the next part; this part prepares everything
-it needs. **`fogon eval setup` and `fogon eval run` are typed by you, in a plain terminal.** They exit 2 inside an
+accounts (FOGO-59 Part E, ADR 0014). `fogon eval setup` prepares everything `fogon eval run` needs. **`fogon eval setup` and `fogon eval run` are typed by you, in a plain terminal.** They exit 2 inside an
 agent session (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_*`, `FOGON_AGENT_CLI_STATE`) and as the agents' OS
 account (`fogon`). Be honest about what that is: a tripwire against accidental starts, not a barrier against an agent
 that deliberately evades it. For your own assistant, which runs as you, it is only a tripwire.
@@ -181,6 +180,41 @@ before, and the files the installer wrote under `config/roles/<role>/` (the guar
 install the host rendered itself from the same permissions. Any difference, or a missing file, makes the run's effects
 unreadable: the record fails with `tampered: <file> changed`, and git is never run on that repository. Other files
 Claude Code writes under `config/` (sessions, caches) are not compared.
+
+### Run it: `fogon eval run`
+
+```sh
+fogon eval run --baseline roles --candidate ../my-candidate-roles [--case <id>]... [--repeat 2] [--reuse <dir>]
+```
+
+From the repository root, after `fogon eval setup`, typed by you in a plain terminal. Before anything else it refuses,
+with one `error:` line and exit 2, in this order: an agent session or the agents' account; no engine; the image of this
+tree missing (`run: fogon eval setup`); no token in the keychain (`CLAUDE_CODE_OAUTH_TOKEN` in your environment is never
+read); a Claude Code in the image older than 2.1.332 (`run: fogon eval setup --rebuild`). Containers that an earlier
+invocation left behind (`fogon-eval-*`) are listed with `docker kill <name>`; nothing is killed for you.
+
+Then it selects the cases whose inputs differ between the two packs, prints the plan, and asks on the terminal
+(`/dev/tty`): `Spend up to <tokens> tokens (~$<cost> at API prices; cap 5000000) on <n> runs? [y/N]`. Only `y` or `yes`
+goes on; there is no flag to skip it. The cap is 5,000,000 tokens for the whole invocation and cannot be raised.
+
+- **Where things go.** Records are written to `--out` (default `evals/runs/<run id>`), one file per run:
+  `<case>.<baseline|candidate>.<n>.json`. A `--out` that already holds records is refused. Run roots are made under
+  `~/.fogon/eval-runs/<run id>/` (mode 700; Colima shares the home directory with its VM and not the system temporary
+  directory) and removed at the end. `--keep` leaves them and prints their paths: the agent can write anything in them,
+  **the token included**, so delete them yourself.
+- **Ctrl-C, SIGTERM and SIGHUP** stop the running container (`docker kill`, then SIGTERM and SIGKILL to the `docker`
+  client if it ignores that, about 20 seconds at most), record the turn as `crashed` with `(interrupted)` in its line,
+  start nothing more and exit 2. Before you have answered `y` they just exit 2. If `fogon` itself is killed with
+  SIGKILL or crashes, the container keeps running until its own `--max-turns` (the timeout is enforced only by the host's watchdog); the next `eval run` lists it.
+- **A turn that ends badly says why.** For an exit other than 0, the run's line is followed by the reason: the `error`
+  and text of Claude Code's last `result` line, or else the last line the container printed, with the token redacted and
+  cut at 200 characters. The same text is the turn's `reason` in the record. When no run used a single token, the
+  summary says `N runs failed before the model answered; no comparison` instead of a pass rate, and the exit code is 1.
+- **Exit codes.** 0 when no case regressed, 1 when one did or a run did not complete, 2 when refused or interrupted.
+- **The `docker` client** gets an empty environment plus `PATH`, `HOME`, `USER`, `DOCKER_HOST`, `DOCKER_CONTEXT`,
+  `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` and `XDG_RUNTIME_DIR` (the last four and `USER` are what a
+  rootless or TLS engine needs) and the token. `ANTHROPIC_*`, proxy and `NODE_*` variables never reach it.
+- **The candidate's permissions** are rendered from its own `ROLE.md` files, with `cargo` as the stack command.
 
 ### Opt-in tests with a real engine
 

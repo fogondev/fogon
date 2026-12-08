@@ -2,8 +2,9 @@
 //! `listIssueRuns`, `getIssueTimeline`).
 //!
 //! Only the fields the contract lists are deserialized, one record at a time: a record that is
-//! invalid is skipped with a warning naming its ID, and nothing else of it (titles, comments, run
-//! results, attributions) is read, kept or printed.
+//! invalid is skipped with a warning naming its ID, and nothing else of it (descriptions,
+//! comments, run results, attributions) is read, kept or printed. An issue's title is untrusted:
+//! it is escaped and cut to 200 characters as it is read, and never put in a warning.
 
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
@@ -13,8 +14,8 @@ use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
 use fogon_core::metrics::application::{Collected, UsageSource};
 use fogon_core::metrics::domain::{
-    IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey,
-    Timeline, TokenCounts, UsageLine,
+    IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange,
+    StatusKey, Timeline, TokenCounts, UsageLine,
 };
 use fogon_core::shared::domain::{parse_rfc3339, quote};
 use reqwest::Method;
@@ -51,6 +52,8 @@ struct IssueRow {
     status: String,
     updated_at: String,
     last_activity_at: Option<String>,
+    title: Option<String>,
+    created_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +139,9 @@ fn issue_from(row: IssueRow) -> std::result::Result<RemoteIssue, &'static str> {
             .last_activity_at
             .as_deref()
             .map_or(Ok(updated_at), time)?,
+        // Untrusted text: escaped and cut here, before it goes anywhere (contract 1.3.0).
+        title: row.title.as_deref().map(IssueTitle::new),
+        created_at: row.created_at.as_deref().map(time).transpose()?,
     })
 }
 

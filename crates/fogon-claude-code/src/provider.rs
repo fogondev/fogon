@@ -16,6 +16,7 @@ use fogon_core::factory::application::RolePolicy;
 use fogon_core::metrics::domain::TokenCounts;
 use serde_json::Value;
 
+use crate::container_install::Source;
 use crate::install::rendered_files;
 
 /// Where the container's installer writes the roles' files (the run root's `config/`).
@@ -71,6 +72,29 @@ impl AgentProvider for ClaudeCodeProvider {
             }),
             _ => Some(StreamEvent::Other),
         }
+    }
+
+    fn result_text(&self, line: &str) -> Option<String> {
+        Self::result_text_of(line)
+    }
+}
+
+impl ClaudeCodeProvider {
+    /// The `error` and the `result` text of a stream-json `result` line, joined by `: `.
+    fn result_text_of(line: &str) -> Option<String> {
+        if !line.starts_with('{') || !line.contains("\"result\"") {
+            return None;
+        }
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value.get("type")?.as_str()? != "result" {
+            return None;
+        }
+        let parts: Vec<&str> = ["error", "result"]
+            .iter()
+            .filter_map(|key| value.get(*key)?.as_str())
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(": "))
     }
 }
 
@@ -142,12 +166,8 @@ impl ClaudeInstallRenderer {
 
 impl InstallRenderer for ClaudeInstallRenderer {
     fn source(&self, role: &str) -> Result<String, String> {
-        let policy = self.policy(role)?;
-        let file = format!("roles/{role}/policy.json");
-        rendered_files(policy, &self.guard, CONTAINER_CONFIG_DIR, self.attribution)
-            .into_iter()
-            .find_map(|(path, content)| (path == file).then_some(content))
-            .ok_or_else(|| format!("no policy rendered for {role}"))
+        // The policy and the attribution flag: every input of the container's render.
+        Ok(Source::new(self.policy(role)?, self.attribution).to_json())
     }
 
     fn expected(&self, role: &str) -> Result<Vec<(String, String)>, String> {

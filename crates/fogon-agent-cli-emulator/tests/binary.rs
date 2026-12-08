@@ -389,6 +389,205 @@ fn update_assign_and_metadata_change_the_issue() {
     );
 }
 
+fn md(r: &Run, args: &[&str]) -> Output {
+    let mut a = vec!["issue", "metadata"];
+    a.extend_from_slice(args);
+    r.call("multica", &a)
+}
+
+fn seed_metadata(r: &Run, metadata: &Value) {
+    let mut s = r.state();
+    s["issues"][0]["metadata"] = metadata.clone();
+    std::fs::write(r.state_path(), s.to_string()).expect("state");
+}
+
+fn counters() -> Value {
+    json!({
+        "fogon_rejects_integration": "1",
+        "fogon_rejects_security_review": "1",
+        "fogon_resume_status": "qa"
+    })
+}
+
+#[test]
+fn metadata_get_reads_typed_values_and_fails_on_a_missing_key_like_the_real_cli() {
+    let r = Run::new(None);
+    for extra in [&[][..], &["--output", "json"]] {
+        let mut a = vec!["get", "EVAL-1", "--key", "seen"];
+        a.extend_from_slice(extra);
+        assert_eq!(text(&md(&r, &a).stdout), "1\n");
+    }
+    let before = r.state()["issues"].clone();
+    for extra in [&[][..], &["--output", "json"], &["--output", "table"]] {
+        let mut a = vec!["get", "EVAL-1", "--key", "nope"];
+        a.extend_from_slice(extra);
+        let o = md(&r, &a);
+        assert_eq!(o.status.code(), Some(1));
+        assert_eq!(text(&o.stdout), "");
+        assert_eq!(text(&o.stderr), "key \"nope\" not found on issue\n");
+    }
+    let o = md(&r, &["get", "EVAL-1", "--key", "a\"b"]);
+    assert_eq!(text(&o.stderr), "key \"a\\\"b\" not found on issue\n");
+    let state = r.state();
+    assert_eq!(state["issues"], before);
+    let last = state["calls"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["exit"], json!(1));
+    assert_eq!(last["unsupported"], json!(false));
+
+    seed_metadata(&r, &counters());
+    let o = md(&r, &["get", "EVAL-1", "--key", "fogon_resume_status"]);
+    assert_eq!(text(&o.stdout), "\"qa\"\n");
+    let o = md(
+        &r,
+        &[
+            "get",
+            "EVAL-1",
+            "--key",
+            "fogon_resume_status",
+            "--output",
+            "table",
+        ],
+    );
+    assert_eq!(
+        text(&o.stdout),
+        "KEY                  VALUE  TYPE\nfogon_resume_status  qa     string\n"
+    );
+}
+
+#[test]
+fn metadata_list_prints_a_table_or_a_typed_json_object() {
+    let r = Run::new(None);
+    seed_metadata(&r, &json!({}));
+    for a in [
+        &["list", "EVAL-1"][..],
+        &["list", "EVAL-1", "--output", "table"],
+    ] {
+        assert_eq!(text(&md(&r, a).stdout), "KEY  VALUE  TYPE\n");
+    }
+    assert_eq!(
+        text(&md(&r, &["list", "EVAL-1", "--output", "json"]).stdout),
+        "{}\n"
+    );
+
+    seed_metadata(&r, &counters());
+    assert_eq!(
+        text(&md(&r, &["list", "EVAL-1"]).stdout),
+        "KEY                            VALUE  TYPE\n\
+         fogon_rejects_integration      1      number\n\
+         fogon_rejects_security_review  1      number\n\
+         fogon_resume_status            qa     string\n"
+    );
+    assert_eq!(
+        text(&md(&r, &["list", "EVAL-1", "--output", "json"]).stdout),
+        "{\n  \"fogon_rejects_integration\": 1,\n  \"fogon_rejects_security_review\": 1,\n  \"fogon_resume_status\": \"qa\"\n}\n"
+    );
+}
+
+#[test]
+fn metadata_values_written_by_set_are_typed_on_read() {
+    let r = Run::new(None);
+    seed_metadata(&r, &json!({}));
+    for (k, v) in [("n", "1"), ("b", "true"), ("q", "\"42\""), ("s", "waiting")] {
+        r.ok(
+            "multica",
+            &[
+                "issue", "metadata", "set", "EVAL-1", "--key", k, "--value", v,
+            ],
+        );
+    }
+    let listed = json_out(&text(
+        &md(&r, &["list", "EVAL-1", "--output", "json"]).stdout,
+    ));
+    assert_eq!(
+        listed,
+        json!({"b": true, "n": 1, "q": "42", "s": "waiting"})
+    );
+    let table = text(&md(&r, &["list", "EVAL-1"]).stdout);
+    let types: Vec<&str> = table
+        .lines()
+        .skip(1)
+        .map(|l| l.rsplit(' ').next().unwrap())
+        .collect();
+    assert_eq!(types, ["bool", "number", "string", "string"]);
+}
+
+#[test]
+fn metadata_reads_reject_other_outputs() {
+    let r = Run::new(None);
+    for a in [
+        &["get", "EVAL-1", "--key", "seen", "--output", "yaml"][..],
+        &["list", "EVAL-1", "--output", "yaml"],
+    ] {
+        assert_eq!(md(&r, a).status.code(), Some(97));
+    }
+    let state = r.state();
+    assert!(
+        state["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["unsupported"] == true)
+    );
+}
+
+#[test]
+fn metadata_get_and_list_read_what_set_wrote_and_are_not_unsupported() {
+    // The third confirmation run: a real CISO reads its rejection counter before writing it.
+    let r = Run::new(None);
+    assert_eq!(
+        r.ok(
+            "multica",
+            &["issue", "metadata", "get", "EVAL-1", "--key", "seen"]
+        ),
+        "1\n"
+    );
+    r.ok(
+        "multica",
+        &[
+            "issue", "metadata", "set", "EVAL-1", "--key", "k", "--value", "v",
+        ],
+    );
+    assert_eq!(
+        json_out(&r.ok(
+            "multica",
+            &["issue", "metadata", "list", "EVAL-1", "--output", "json"]
+        )),
+        json!({"k": "v", "seen": 1})
+    );
+    assert_eq!(
+        r.ok(
+            "multica",
+            &["issue", "metadata", "get", "EVAL-1", "--key", "k"]
+        ),
+        "\"v\"\n"
+    );
+    // Neither call is logged as unsupported, and neither changes the issue.
+    let state = r.state();
+    assert!(
+        state["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["unsupported"] != true)
+    );
+    assert_eq!(
+        state["issues"][0]["metadata"],
+        json!({"k": "v", "seen": "1"})
+    );
+    assert_eq!(
+        r.call("multica", &["issue", "metadata", "get", "EVAL-1"])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        r.call("multica", &["issue", "metadata", "list", "NOPE-1"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
 #[test]
 fn create_numbers_issues_and_children_lists_them() {
     let r = Run::new(None);

@@ -230,6 +230,7 @@ fn with_usage(provider: &str, model: &str) -> RunRecord {
             cache_read: 1_000_000,
             cache_write: 1_000_000,
         }],
+        reason: None,
     });
     with
 }

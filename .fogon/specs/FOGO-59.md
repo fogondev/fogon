@@ -244,6 +244,8 @@ Supported `multica` subset (the commands the roles and the brief use today):
 - `issue update <id> [--status X] [--assignee X] [--description-file f] [--title X]`
 - `issue assign <id> (--to X | --to-id X | --unassign)`
 - `issue metadata set <id> --key K --value V`
+- `issue metadata get <id> --key K [--output json|table]` and `issue metadata list <id> [--output json|table]`
+  (added by FOGO-84; output, typing and the missing-key error as the real CLI prints them, `.fogon/specs/FOGO-142.md`)
 - `issue create --title X [--description-file f] [--parent P] [--stage N] [--status S] [--assignee X]` (new issues get
   keys `EVAL-101`, `EVAL-102`, ...)
 - `issue children <id> [--output json]`

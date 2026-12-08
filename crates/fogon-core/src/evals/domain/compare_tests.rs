@@ -30,6 +30,7 @@ fn record(case: &str) -> RunRecord {
             duration_ms: 0,
             num_turns: None,
             usage: vec![],
+            reason: None,
         }],
         effects: Effects {
             status_changes: vec![],

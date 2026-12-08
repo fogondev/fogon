@@ -99,11 +99,22 @@ struct Layout {
     files: Vec<(PathBuf, String)>,
 }
 
+/// The files of `fogon permissions install` (D68: Claude Code's OS sandbox on).
 fn layout(
+    policies: &[RolePolicy],
+    guard: &str,
+    dirs: (&Path, &str),
+    options: &InstallOptions,
+) -> Layout {
+    layout_with(policies, guard, dirs, options, true)
+}
+
+fn layout_with(
     policies: &[RolePolicy],
     guard: &str,
     (dir, dir_text): (&Path, &str),
     options: &InstallOptions,
+    os_sandbox: bool,
 ) -> Layout {
     let mcp = options.mcp.as_ref();
     let mut outside: Vec<&str> = policies
@@ -128,7 +139,13 @@ fn layout(
         let hooks = memory.map(|(mcp, agent)| MemoryHooks::new(&policy.role, agent, mcp, &outside));
         files.push((
             claude.join("settings.json"),
-            settings_json(policy, guard, dir_text, options, hooks.as_ref()),
+            settings_json(
+                policy,
+                guard,
+                (dir_text, os_sandbox),
+                options,
+                hooks.as_ref(),
+            ),
         ));
         dirs.push(role_dir);
         dirs.push(claude);
@@ -142,8 +159,10 @@ fn layout(
     Layout { dirs, files }
 }
 
-/// The files an install of one role writes under `dir`, as paths relative to `dir` with their
-/// exact content, without touching the filesystem (the manifest apart).
+/// The files an install of one role writes under `dir` inside the eval container, as paths
+/// relative to `dir` with their exact content, without touching the filesystem. Equal to what
+/// `fogon permissions install` renders (D68) except that Claude Code's OS sandbox is off (D75):
+/// the eval container is the boundary, and the sandbox needs namespaces it forbids.
 pub(crate) fn rendered_files(
     policy: &RolePolicy,
     guard: &str,
@@ -162,7 +181,8 @@ pub(crate) fn rendered_files(
         orchestrator_host: None,
         repos: Vec::new(),
     };
-    layout(std::slice::from_ref(policy), guard, (root, dir), &options)
+    let policies = std::slice::from_ref(policy);
+    layout_with(policies, guard, (root, dir), &options, false)
         .files
         .into_iter()
         .filter_map(|(path, content)| {
