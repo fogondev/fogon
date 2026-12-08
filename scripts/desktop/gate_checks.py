@@ -59,6 +59,10 @@ def check_pnpm_settings(root, policy):
         errors.append("[pnpm-settings] onlyBuiltDependencies must be exactly `[]` (install scripts stay blocked)")
     if top_level(text, "strictDepBuilds") != "true":
         errors.append("[pnpm-settings] strictDepBuilds must be `true`")
+    if top_level(text, "blockExoticSubdeps") != "true":
+        errors.append("[pnpm-settings] blockExoticSubdeps must be `true`")
+    if top_level(text, "trustPolicy") != "no-downgrade":
+        errors.append("[pnpm-settings] trustPolicy must be `no-downgrade`")
     age = top_level(text, "minimumReleaseAge")
     if age is None or not age.isdigit() or int(age) < policy["min_release_age"]:
         errors.append(f"[pnpm-settings] minimumReleaseAge must be at least {policy['min_release_age']}, found {age!r}")

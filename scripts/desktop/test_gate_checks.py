@@ -13,6 +13,8 @@ WORKSPACE = """packages:
 onlyBuiltDependencies: []
 strictDepBuilds: true
 minimumReleaseAge: 1440
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
 """
 
 
@@ -114,6 +116,20 @@ class GateChecksTest(unittest.TestCase):
         files = good_files()
         files["pnpm-workspace.yaml"] = WORKSPACE.replace("strictDepBuilds: true", "strictDepBuilds: false")
         self.assertFails(files, "strictDepBuilds")
+
+    def test_exotic_subdeps_and_trust_policy_cannot_be_dropped(self):
+        for line, rule in (
+            ("blockExoticSubdeps: true\n", "blockExoticSubdeps"),
+            ("trustPolicy: no-downgrade\n", "trustPolicy"),
+        ):
+            files = good_files()
+            files["pnpm-workspace.yaml"] = WORKSPACE.replace(line, "")
+            self.assertFails(files, rule)
+        files = good_files()
+        files["pnpm-workspace.yaml"] = WORKSPACE.replace("blockExoticSubdeps: true", "blockExoticSubdeps: false")
+        self.assertFails(files, "blockExoticSubdeps")
+        files["pnpm-workspace.yaml"] = WORKSPACE.replace("no-downgrade", "off")
+        self.assertFails(files, "trustPolicy")
 
     def test_missing_workspace_file(self):
         self.assertFails(good_files(), "pnpm-workspace.yaml is missing", drop=("pnpm-workspace.yaml",))

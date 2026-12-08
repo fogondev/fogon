@@ -8,5 +8,9 @@ packages:
 onlyBuiltDependencies: []
 strictDepBuilds: true
 
+# No git, tarball or other exotic sources in transitive dependencies, and no downgrade of a package's trust level.
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
+
 # A release must be at least a day old (minutes) before it can be installed.
 minimumReleaseAge: 1440
