@@ -1,0 +1,16 @@
+# Gate file (FOGO-171, ADR 0018, spec FOGO-151 "Gate ownership"): owned by DevOps. App parts never edit it.
+# scripts/desktop/gate_checks.py asserts every setting below on every pull request; loosening one fails CI.
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# Dependency lifecycle scripts stay blocked. Adding a package here needs the CISO.
+onlyBuiltDependencies: []
+strictDepBuilds: true
+
+# No git, tarball or other exotic sources in transitive dependencies, and no downgrade of a package's trust level.
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
+
+# A release must be at least seven days old (minutes) before it can be installed (Andrew, amends D79).
+minimumReleaseAge: 10080
