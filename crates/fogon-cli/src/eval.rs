@@ -99,6 +99,9 @@ pub(crate) enum EvalCommand {
         /// Run the preflight and stop.
         #[arg(long)]
         preflight_only: bool,
+        /// A grader call: no role is installed, and the mount must hold only the grader's config.
+        #[arg(long)]
+        grader: bool,
         /// The arguments of Claude Code's turn, passed on untouched.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -260,8 +263,9 @@ pub(crate) fn run(
         EvalCommand::Run(args) => crate::eval_run::run(out, err, store, &args),
         EvalCommand::ContainerTurn {
             preflight_only,
+            grader,
             args,
-        } => crate::eval_setup::container_turn(out, err, preflight_only, &args),
+        } => crate::eval_setup::container_turn(out, err, preflight_only, grader, &args),
         EvalCommand::Check {
             evals,
             roles,
@@ -604,4 +608,43 @@ pub(crate) fn print_judgments(out: &mut dyn Write, judgments: &[Judgment]) {
             count(Verdict::Ungraded)
         ),
     );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+mod tests {
+    use clap::Parser;
+    use fogon_core::evals::application::ProseGrader;
+
+    use super::EvalCommand;
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(subcommand)]
+        command: EvalCommand,
+    }
+
+    #[test]
+    fn container_turn_passes_the_graders_arguments_on_unchanged() {
+        let prompt = "-judge {x} --max-turns 9 \"quoted\"\n";
+        let given = fogon_claude_code::ClaudeCodeGrader.grader_args(prompt, "claude-sonnet-5-5");
+        let parsed = Wrapper::try_parse_from(
+            ["fogon", "container-turn"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(given.iter().cloned()),
+        )
+        .unwrap();
+        let EvalCommand::ContainerTurn {
+            preflight_only,
+            grader,
+            args,
+        } = parsed.command
+        else {
+            panic!("not container-turn");
+        };
+        assert!(grader && !preflight_only);
+        assert_eq!(args, given[1..]);
+        assert_eq!(args[1], format!(" {prompt}"));
+    }
 }

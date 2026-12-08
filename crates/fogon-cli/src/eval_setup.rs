@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
-use fogon_core::evals::application::AgentProvider;
+use fogon_core::evals::application::{AgentProvider, ProseGrader};
 
 use fogon_core::evals::application::{
     ContainerEngine, SetupPorts, SetupRequest, Terminal, eval_doctor_lines, eval_setup,
@@ -334,6 +334,14 @@ fn install_role(
 /// Step 5 of E16: `claude auth status` says logged in with the stored token. Nothing it prints is
 /// shown.
 fn logged_in_with_token(claude: &Path, args: &[String]) -> bool {
+    logged_in_within(claude, args, PROBE_TIMEOUT)
+}
+
+/// How long after the probe ended its output is waited for: a grandchild that keeps the pipe open
+/// must not hold the entrypoint past its deadline (N-C of FOGO-72).
+const PROBE_DRAIN: Duration = Duration::from_millis(500);
+
+fn logged_in_within(claude: &Path, args: &[String], timeout: Duration) -> bool {
     use std::io::Read;
     use std::process::Stdio;
 
@@ -349,17 +357,19 @@ fn logged_in_with_token(claude: &Path, args: &[String]) -> bool {
     let Some(stdout) = child.stdout.take() else {
         return false;
     };
-    // The reader runs apart, so a probe that prints nothing cannot outlive the deadline.
-    let reader = std::thread::spawn(move || {
+    // The reader runs apart, so a probe that prints nothing cannot outlive the deadline. It is
+    // never joined: it is dropped when its output does not come.
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stdout.take(PROBE_MAX_OUTPUT).read_to_end(&mut bytes);
-        bytes
+        let _ = sender.send(bytes);
     });
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
+            Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
@@ -369,11 +379,43 @@ fn logged_in_with_token(claude: &Path, args: &[String]) -> bool {
             }
         }
     };
-    let bytes = reader.join().unwrap_or_default();
+    let bytes = received.recv_timeout(PROBE_DRAIN).unwrap_or_default();
     status.is_some_and(|status| {
         fogon_host_runtime::logged_in_method(status.code(), &bytes).as_deref()
             == Some("oauth_token")
     })
+}
+
+/// The names under `dir`, sorted; `None` when it cannot be read.
+fn names_in(dir: &Path) -> Option<Vec<String>> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<Option<_>>()?;
+    names.sort();
+    Some(names)
+}
+
+/// The grader's mount (G5, G6 step 2, CISO N4): `CLAUDE_CONFIG_DIR` is the grader's, no
+/// permissions source exists, `/eval` holds only `config/`, `run/` and `tmp/`, `config/` holds
+/// exactly `grader/claude/settings.json` (a regular file with the exact bytes of the grader's
+/// settings) and nothing else, and `run/` and `tmp/` are empty.
+fn check_grader_mount(root: &Path, config_dir: Option<&str>, settings: &str) -> Result<(), ()> {
+    let claude = root.join("config/grader/claude");
+    let same = |a: Option<Vec<String>>, b: &[&str]| a.is_some_and(|a| a == b);
+    let regular = std::fs::symlink_metadata(claude.join("settings.json"))
+        .is_ok_and(|m| m.file_type().is_file());
+    let ok = config_dir == claude.to_str()
+        && !root.join("config/permissions-source").exists()
+        && same(names_in(root), &["config", "run", "tmp"])
+        && same(names_in(&root.join("config")), &["grader"])
+        && same(names_in(&root.join("config/grader")), &["claude"])
+        && same(names_in(&claude), &["settings.json"])
+        && regular
+        && std::fs::read(claude.join("settings.json")).is_ok_and(|b| b == settings.as_bytes())
+        && same(names_in(&root.join("run")), &[])
+        && same(names_in(&root.join("tmp")), &[]);
+    if ok { Ok(()) } else { Err(()) }
 }
 
 /// `fogon eval container-turn`: the image's entrypoint (E16). The preflight, then the role's
@@ -383,6 +425,7 @@ pub(crate) fn container_turn(
     out: &mut dyn Write,
     err: &mut dyn Write,
     preflight_only: bool,
+    grader: bool,
     args: &[String],
 ) -> ExitCode {
     if !Path::new("/.dockerenv").exists() {
@@ -402,7 +445,14 @@ pub(crate) fn container_turn(
         return ExitCode::SUCCESS;
     }
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
-    if let Err(line) = install_role(
+    if grader {
+        // A grader call installs no role: its mount holds only its own settings (G6).
+        let settings = fogon_claude_code::ClaudeCodeGrader.settings();
+        if check_grader_mount(Path::new("/eval"), config_dir.as_deref(), &settings).is_err() {
+            say(out, &refused("grader config"));
+            return ExitCode::from(3);
+        }
+    } else if let Err(line) = install_role(
         Path::new(SOURCE_DIR),
         Path::new("/eval/config"),
         GUARD,
@@ -524,5 +574,59 @@ mod turn_tests {
             r#"echo '{"loggedIn":true,"authMethod":"oauth_token"}'; exit 1"#
         ));
         assert!(!logged_in_with_token(&tmp.path().join("missing"), &args));
+    }
+
+    #[test]
+    fn a_probe_whose_child_keeps_the_pipe_open_returns_within_the_deadline_and_a_second() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude = fake_claude(tmp.path(), "sleep 30 &\nsleep 30");
+        let started = Instant::now();
+        let args = vec!["auth".to_owned(), "status".to_owned()];
+        assert!(!logged_in_within(&claude, &args, Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_millis(1300), "{:?}", started.elapsed());
+    }
+
+    const SETTINGS: &str = "{\"x\": 1}\n";
+
+    fn grader_mount(root: &Path) -> String {
+        let claude = root.join("config/grader/claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
+        std::fs::write(claude.join("settings.json"), SETTINGS).unwrap();
+        claude.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_grader_mount_is_accepted_only_exactly_as_it_is_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let config = grader_mount(root);
+        assert!(check_grader_mount(root, Some(&config), SETTINGS).is_ok());
+        // Another config dir, or none, and settings that are not the compiled ones.
+        assert!(check_grader_mount(root, Some("/eval/config/roles/x/claude"), SETTINGS).is_err());
+        assert!(check_grader_mount(root, None, SETTINGS).is_err());
+        assert!(check_grader_mount(root, Some(&config), "{}\n").is_err());
+        let refuses = |change: &dyn Fn(&Path)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = grader_mount(tmp.path());
+            change(tmp.path());
+            assert!(check_grader_mount(tmp.path(), Some(&config), SETTINGS).is_err());
+        };
+        refuses(&|r| std::fs::write(r.join("config/permissions-source"), "").unwrap());
+        refuses(&|r| std::fs::write(r.join("extra"), "").unwrap());
+        refuses(&|r| std::fs::write(r.join("run/file"), "").unwrap());
+        refuses(&|r| std::fs::write(r.join("tmp/file"), "").unwrap());
+        refuses(&|r| std::fs::write(r.join("config/grader/claude/CLAUDE.md"), "").unwrap());
+        refuses(&|r| std::fs::create_dir(r.join("config/grader/claude/skills")).unwrap());
+        refuses(&|r| std::fs::write(r.join("config/other"), "").unwrap());
+        refuses(&|r| {
+            let settings = r.join("config/grader/claude/settings.json");
+            std::fs::remove_file(&settings).unwrap();
+            // The target has the exact bytes: only the link makes it refuse.
+            let target = std::env::temp_dir().join("fogon-grader-link-target.json");
+            std::fs::write(&target, SETTINGS).unwrap();
+            std::os::unix::fs::symlink(&target, settings).unwrap();
+        });
     }
 }
