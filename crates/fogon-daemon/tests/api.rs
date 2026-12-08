@@ -2029,7 +2029,15 @@ fn ac34g_an_unknown_agent_is_not_found_and_two_agents_of_one_role_are_refused() 
             .unwrap()
             .contains("role developer has 2 agents")
     );
-    assert_eq!(daemon.get("/v1/brigade/arch", &[]).status, 200);
+    // Install refuses the whole factory, so no station has a configuration that could be installed.
+    let other = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!((other.status, other.code().as_str()), (409, "refused"));
+    assert!(
+        other.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("role developer has 2 agents")
+    );
 }
 
 #[test]
