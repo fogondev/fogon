@@ -18,6 +18,7 @@ mod wakeups;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::Path;
 use std::sync::{Mutex, Once};
 use std::time::Duration;
 
@@ -65,6 +66,8 @@ pub struct MulticaOrchestrator {
     /// `x-workspace-slug`, or `x-workspace-id` for a run's task token.
     workspace_header_name: HeaderName,
     timeouts: Timeouts,
+    /// Requests go through a Unix socket.
+    socket: bool,
     /// Agents as the latest snapshot saw them, so `update_agent` sends only what differs.
     agents: Mutex<HashMap<String, AgentSpec>>,
     /// The workspace `id`, read once for the issue list of a collection.
@@ -167,7 +170,13 @@ impl MulticaOrchestrator {
         workspace: &str,
         timeouts: Timeouts,
     ) -> Result<Self, ConfigError> {
-        Self::build(base_url, token, workspace, WORKSPACE_HEADER, timeouts)
+        Self::build(
+            base_url,
+            token,
+            workspace,
+            WORKSPACE_HEADER,
+            (timeouts, None),
+        )
     }
 
     /// The adapter of one agent run: it authenticates with the run's task token (`mat_`) and
@@ -182,7 +191,44 @@ impl MulticaOrchestrator {
         workspace_id: &str,
         timeouts: Timeouts,
     ) -> Result<Self, ConfigError> {
-        Self::build(base_url, token, workspace_id, WORKSPACE_ID_HEADER, timeouts)
+        Self::build(
+            base_url,
+            token,
+            workspace_id,
+            WORKSPACE_ID_HEADER,
+            (timeouts, None),
+        )
+    }
+
+    /// Like [`MulticaOrchestrator::new`], but every request goes through the Unix socket at
+    /// `socket` instead of a TCP connection (the emulator of `fogon qa run` in a sandbox that
+    /// cannot bind a port, FOGO-140). The URL still names the host (`http://localhost`).
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::InvalidSocket`], and nothing is sent, unless the URL is plain `http` to a
+    /// loopback host and `socket` is an absolute path. A real (`https`) Multica can never be
+    /// redirected to a socket. The error never contains the URL or the path.
+    #[cfg(unix)]
+    pub fn over_socket(
+        base_url: &str,
+        token: &str,
+        workspace: &str,
+        socket: &Path,
+    ) -> Result<Self, ConfigError> {
+        Self::build(
+            base_url,
+            token,
+            workspace,
+            WORKSPACE_HEADER,
+            (Timeouts::default(), Some(socket)),
+        )
+    }
+
+    /// Whether requests go through a Unix socket (see [`MulticaOrchestrator::over_socket`]).
+    #[must_use]
+    pub fn over_unix_socket(&self) -> bool {
+        self.socket
     }
 
     fn build(
@@ -190,9 +236,12 @@ impl MulticaOrchestrator {
         token: &str,
         workspace: &str,
         workspace_header_name: HeaderName,
-        timeouts: Timeouts,
+        (timeouts, socket): (Timeouts, Option<&Path>),
     ) -> Result<Self, ConfigError> {
         let base_url = config::parse_base_url(base_url).map_err(ConfigError::InvalidUrl)?;
+        if socket.is_some_and(|path| !path.is_absolute() || !config::is_plain_http(&base_url)) {
+            return Err(ConfigError::InvalidSocket);
+        }
         let token = config::header_value(token).ok_or(ConfigError::InvalidToken)?;
         let workspace_header =
             config::header_value(workspace).ok_or(ConfigError::InvalidWorkspace)?;
@@ -215,6 +264,14 @@ impl MulticaOrchestrator {
             // Loopback only: an environment proxy must never see the token in clear.
             builder = builder.no_proxy();
         }
+        #[cfg(unix)]
+        if let Some(path) = socket {
+            builder = builder.unix_socket(path.to_path_buf());
+        }
+        #[cfg(not(unix))]
+        if socket.is_some() {
+            return Err(ConfigError::InvalidSocket);
+        }
         let client = builder
             .build()
             .map_err(|_| ConfigError::InvalidUrl(UrlProblem::NotAnUrl))?;
@@ -227,6 +284,7 @@ impl MulticaOrchestrator {
             workspace_header,
             workspace_header_name,
             timeouts,
+            socket: socket.is_some(),
             agents: Mutex::new(HashMap::new()),
             workspace_id: Mutex::new(None),
         })
