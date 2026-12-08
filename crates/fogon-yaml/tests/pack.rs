@@ -33,24 +33,42 @@ fn every_role_has_a_document_with_its_id_and_a_description() {
     );
 }
 
-/// AC15: the QA role writes only its reports, runs only `fogon qa run` among the `fogon` commands,
-/// has no stack commands and no network.
+/// AC39/AC40: QA automation writes test directories only (a first fence, the CISO checks the diff),
+/// never DevOps-owned files, runs only `fogon qa run` among the `fogon` commands, has no network.
 #[test]
 fn the_qa_role_has_the_permissions_of_the_spec() {
     let doc = EmbeddedBrigadePack.role(Role::Qa).unwrap();
     let permissions = doc.permissions;
-    assert_eq!(permissions.write, [".fogon/reviews/**", ".fogon/tmp/**"]);
+    assert_eq!(
+        permissions.write,
+        [
+            "tests/**",
+            "**/*_tests.rs",
+            "qa/**",
+            ".fogon/reviews/**",
+            ".fogon/tmp/**"
+        ]
+    );
     assert_eq!(
         permissions.commands,
         ["multica", "git", "gh", "fogon qa run"]
     );
-    assert!(!permissions.stack_commands);
+    assert!(permissions.stack_commands);
     assert!(!permissions.network);
-    assert_eq!(permissions.deny_write, Vec::<String>::new());
+    for denied in ["Makefile", ".github/**", "scripts/**", ".cargo/**"] {
+        assert!(
+            permissions.deny_write.iter().any(|d| d == denied),
+            "{denied}"
+        );
+    }
+    assert!(!permissions.write.iter().any(|w| w.starts_with("crates")));
     assert_eq!(
         doc.description,
-        "Tests delivered work the way a human QA would, in the real environment, and rejects what does not meet the spec"
+        "QA automation: writes and keeps the automated behavior and E2E tests CI runs; a specialist invoked by test-suite tasks"
     );
+    let text = doc.instructions;
+    assert!(text.contains("test modules and test directories only"));
+    assert!(!text.contains("fogon_rejects_qa") && !text.contains("gate: qa"));
 }
 
 /// Only the QA policy carries the `fogon qa run` entry.
@@ -75,9 +93,8 @@ fn the_handoff_transitions_go_through_qa() {
         let end = text.find("\n---\n").unwrap();
         text[..end].to_owned()
     };
-    assert!(front(Role::Qa).contains("approve: { qa: security_review }"));
-    assert!(front(Role::Qa).contains("reject:  { qa: in_dev }"));
-    assert!(front(Role::Qa).contains("receives: [qa]"));
+    assert!(front(Role::Qa).contains("done: { test_suite: integration }"));
+    assert!(front(Role::Qa).contains("receives: [test_suite]"));
     assert!(front(Role::DevOps).contains("approve: { integration: qa }"));
     assert!(front(Role::Ciso).contains("security_review: ready_for_human"));
     let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
@@ -87,6 +104,43 @@ fn the_handoff_transitions_go_through_qa() {
         .unwrap()
         .instructions;
     assert!(chief.contains("`NOT RUN`") && chief.contains("fogon_rejects_qa"));
+}
+
+/// AC26: infrastructure has its own entry, handled by DevOps, followed by the CISO.
+#[test]
+fn the_template_has_the_infra_entry() {
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
+    assert_eq!(step("infra").handler, Some(Role::DevOps));
+    assert_eq!(step("infra").status_name.as_deref(), Some("Infrastructure"));
+    assert_eq!(
+        step("infra").next_status_key.as_deref(),
+        Some("security_review")
+    );
+    assert!(
+        step("security_review")
+            .instructions
+            .contains("or to infra when its metadata `fogon_kind` is `infrastructure`")
+    );
+    assert!(!step("integration").instructions.contains("infrastructure"));
+}
+
+/// AC27 and `AC27b`: infrastructure tasks go through `infra`, and the CISO checks every required
+/// check on the head of an infrastructure pull request.
+#[test]
+fn the_roles_route_infrastructure_through_infra() {
+    let text = |role: Role| EmbeddedBrigadePack.role(role).unwrap().instructions;
+    let (chief, devops, ciso) = (
+        text(Role::ChiefOfStaff),
+        text(Role::DevOps),
+        text(Role::Ciso),
+    );
+    assert!(chief.contains("3. Move it to `infra`."));
+    assert!(devops.contains("receives: [infra, integration]"));
+    assert!(devops.contains("`transition: infra -> security_review`"));
+    assert!(!devops.contains("integration -> security_review"));
+    assert!(ciso.contains("gh pr checks <pr> --required"));
+    assert!(ciso.contains("Reject it back to `infra`"));
 }
 
 #[test]
@@ -121,6 +175,8 @@ fn the_template_is_well_formed() {
             "spec_ready",
             "design_review",
             "in_dev",
+            "infra",
+            "test_suite",
             "integration",
             "qa",
             "security_review",
@@ -132,6 +188,16 @@ fn the_template_is_well_formed() {
     );
     // AC16: integration -> qa -> security_review, QA back to in_dev, shown as `QA`.
     let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
+    // AC39: `test_suite` is handled by QA automation and goes to integration.
+    assert_eq!(step("test_suite").handler, Some(Role::Qa));
+    assert_eq!(
+        step("test_suite").status_name.as_deref(),
+        Some("Test suite")
+    );
+    assert_eq!(
+        step("test_suite").next_status_key.as_deref(),
+        Some("integration")
+    );
     assert_eq!(step("integration").next_status_key.as_deref(), Some("qa"));
     assert_eq!(step("qa").handler, Some(Role::Qa));
     assert_eq!(step("qa").status_name.as_deref(), Some("QA"));

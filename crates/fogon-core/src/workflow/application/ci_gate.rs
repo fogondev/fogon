@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
-    Annotation, Case, CheckRun, Decision, Handoff, JobLog, Limits, Observation, Outcome, Pull,
-    REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts, decide,
+    Annotation, Case, CheckRun, Child, Decision, Handoff, JobLog, Limits, Observation, Outcome,
+    Pull, REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts, decide,
     error_note, excerpt, newest_handoff, next_count, no_handoff, rejections_in, verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
@@ -67,6 +67,8 @@ pub trait GateIssues: Send + Sync {
     ) -> Result<IssueRef, OrchestratorError>;
     /// The issue, with its metadata.
     async fn issue(&self, id: &RemoteId) -> Result<GateIssue, OrchestratorError>;
+    /// Its sub-issues.
+    async fn children(&self, id: &RemoteId) -> Result<Vec<Child>, OrchestratorError>;
     /// Its comments, oldest first.
     async fn thread(&self, id: &RemoteId) -> Result<IssueThread, OrchestratorError>;
     /// Posts a top-level comment.
@@ -248,7 +250,7 @@ async fn evaluate(
                 pr,
                 head,
             };
-            match poll(ports, config, &case).await {
+            match poll(ports, config, &case, &issue.id).await {
                 Ok(Decision::Rejected(rejection)) => {
                     Decision::Rejected(with_excerpts(ports, project.repo.as_str(), rejection).await)
                 }
@@ -271,6 +273,7 @@ async fn poll(
     ports: &CiGatePorts<'_>,
     config: &CiGateConfig,
     case: &Case<'_>,
+    issue: &RemoteId,
 ) -> Result<Decision, String> {
     let limits = &config.limits;
     let mut required: Option<Vec<RequiredCheck>> = None;
@@ -282,11 +285,16 @@ async fn poll(
                 if required.is_empty() {
                     return Err(format!("no required checks configured on {}", case.base));
                 }
+                // Read on every poll: an infrastructure sub-issue can be merged during the wait.
+                let Ok(children) = ports.issues.children(issue).await else {
+                    return Err("the sub-issues cannot be read".to_owned());
+                };
                 let seen = Observation {
                     case,
                     pull: &pull,
                     required,
                     runs: &runs,
+                    children: &children,
                 };
                 match decide(&seen, ports.clock.elapsed(), limits) {
                     Decision::Wait => {}

@@ -9,7 +9,7 @@ use super::*;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::{RemoteId, Timestamp};
 use crate::workflow::domain::ci_gate::{
-    Annotation, CheckRun, Limits, Pull, RejectsMetadata, RequiredCheck, Review,
+    Annotation, CheckRun, Child, Limits, Pull, RejectsMetadata, RequiredCheck, Review,
 };
 use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 
@@ -123,6 +123,7 @@ struct FakeIssues {
     comments: Vec<ThreadComment>,
     truncated: bool,
     project: Option<String>,
+    children: Vec<Child>,
     writes: Mutex<Vec<String>>,
 }
 
@@ -166,6 +167,7 @@ impl FakeIssues {
             comments,
             truncated: false,
             project: Some("project-1".into()),
+            children: Vec::new(),
             writes: Mutex::new(Vec::new()),
         }
     }
@@ -202,6 +204,9 @@ impl GateIssues for FakeIssues {
             project_id: self.project.clone(),
             rejects: self.rejects.clone(),
         })
+    }
+    async fn children(&self, _: &RemoteId) -> Result<Vec<Child>, OrchestratorError> {
+        Ok(self.children.clone())
     }
     async fn thread(&self, _: &RemoteId) -> Result<IssueThread, OrchestratorError> {
         Ok(IssueThread {
@@ -334,6 +339,25 @@ async fn a_first_or_second_rejection_saves_the_counter_posts_and_moves_back() {
         assert_eq!(writes[2], "status in_dev");
         assert_eq!(writes.len(), 3);
     }
+}
+
+#[tokio::test]
+async fn an_open_infrastructure_child_rejects_even_when_checks_pass() {
+    let forge = FakeForge::new(passing());
+    let mut issues = FakeIssues::new(vec![handoff(HEAD)]);
+    issues.children = vec![Child {
+        key: "FOGO-9".into(),
+        status: "infra".into(),
+        kind: Some("infrastructure".into()),
+    }];
+    let outcome = evaluate(&forge, &issues, true).await;
+    assert!(matches!(
+        outcome,
+        GateOutcome::Rejected { blocked: false, .. }
+    ));
+    let writes = issues.writes();
+    assert!(writes[1].contains("infrastructure sub-issue FOGO-9 is not merged yet"));
+    assert_eq!(writes[2], "status in_dev");
 }
 
 #[tokio::test]

@@ -75,8 +75,73 @@ fn judge(pull: &Pull, required: &[RequiredCheck], runs: &[CheckRun], secs: u64) 
         pull,
         required,
         runs,
+        children: &[],
     };
     decide(&seen, at(secs), &Limits::default())
+}
+
+fn child(key: &str, status: &str, kind: Option<&str>) -> Child {
+    Child {
+        key: key.to_owned(),
+        status: status.to_owned(),
+        kind: kind.map(str::to_owned),
+    }
+}
+
+fn with_children(children: &[Child]) -> Decision {
+    let case = case();
+    let pull = pull();
+    let required = required();
+    let runs = green();
+    let seen = Observation {
+        case: &case,
+        pull: &pull,
+        required: &required,
+        runs: &runs,
+        children,
+    };
+    decide(&seen, at(0), &Limits::default())
+}
+
+#[test]
+fn an_open_infrastructure_child_is_a_finding_that_names_it() {
+    let found = rejected(with_children(&[child(
+        "FOGO-9",
+        "in_dev",
+        Some("infrastructure"),
+    )]));
+    assert_eq!(
+        issues(&found),
+        ["infrastructure sub-issue FOGO-9 is not merged yet"]
+    );
+    assert!(
+        found.findings[0]
+            .fix
+            .contains("wait for FOGO-9 to be merged")
+    );
+}
+
+#[test]
+fn done_cancelled_and_other_kind_children_do_not_block() {
+    let children = [
+        child("FOGO-1", "done", Some("infrastructure")),
+        child("FOGO-2", "cancelled", Some("infrastructure")),
+        child("FOGO-3", "in_dev", None),
+        child("FOGO-4", "in_dev", Some("test_suite")),
+    ];
+    assert_eq!(
+        with_children(&children),
+        Decision::Approved { ignored: vec![] }
+    );
+}
+
+#[test]
+fn every_open_infrastructure_child_gets_its_own_finding() {
+    let children = [
+        child("FOGO-5", "infra", Some("infrastructure")),
+        child("FOGO-6", "security_review", Some("infrastructure")),
+    ];
+    assert_eq!(issues(&rejected(with_children(&children))).len(), 2);
 }
 
 fn rejected(decision: Decision) -> Rejection {

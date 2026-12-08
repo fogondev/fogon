@@ -33,6 +33,35 @@ fn issue_with(metadata: &str) -> String {
 }
 
 #[tokio::test]
+async fn the_children_are_read_with_their_status_and_kind() {
+    let body = format!(
+        "[{{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-2\",\"status\":\"infra\",\"metadata\":{{\"fogon_kind\":\"infrastructure\"}}}},\
+         {{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-3\",\"status\":\"done\",\"metadata\":null}},\
+         {{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-4\",\"status\":\"todo\",\"metadata\":{{\"fogon_kind\":7}}}}]"
+    );
+    let server = Server::start(move |_| Reply::json(200, &body));
+    let children = adapter(&server.url).children(&id(ISSUE)).await.unwrap();
+    let seen: Vec<_> = children
+        .iter()
+        .map(|c| (c.key.as_str(), c.status.as_str(), c.kind.as_deref()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("FOGO-2", "infra", Some("infrastructure")),
+            ("FOGO-3", "done", None),
+            ("FOGO-4", "todo", None),
+        ]
+    );
+    let request = &server.requests()[0];
+    assert_eq!(
+        (request.method.as_str(), request.path.as_str()),
+        ("GET", format!("/api/issues/{ISSUE}/children").as_str())
+    );
+    assert_eq!(request.header("x-workspace-id"), Some(WS_ID));
+}
+
+#[tokio::test]
 async fn the_issue_is_read_with_its_project_and_rejection_count() {
     for (metadata, expected) in [
         ("null", RejectsMetadata::Missing),
