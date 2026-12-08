@@ -64,6 +64,12 @@ impl ContainerImage {
     pub fn id(&self) -> &str {
         &self.id
     }
+
+    /// The provider CLI's version in the image.
+    #[must_use]
+    pub fn provider_version(&self) -> &str {
+        &self.provider_version
+    }
 }
 
 /// What git reads from a bare repository and a hostile agent could plant a command in (E9).

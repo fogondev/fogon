@@ -39,10 +39,23 @@ impl FsRecordSink {
     }
 }
 
-impl RecordSink for FsRecordSink {
-    fn store(&self, record: &RunRecord) -> Result<(), String> {
-        let name = self.file_name(record);
-        if !relative_inside(&name) || name.contains('/') {
+impl FsRecordSink {
+    /// Stores a judged copy as `<out>/<stem>.judged.json`, where `stem` is the file name of the
+    /// input without its extension (never the record's own text, CISO N5). A name already used is
+    /// refused, so two inputs never overwrite each other.
+    ///
+    /// # Errors
+    /// A one-line reason when the name is unusable or taken, or the file cannot be written.
+    pub fn store_judged(&self, stem: &str, record: &RunRecord) -> Result<(), String> {
+        let name = format!("{stem}.judged.json");
+        if self.out.join(&name).exists() {
+            return Err(format!("{name:?} is used twice: the inputs share a file name"));
+        }
+        self.write(&name, record)
+    }
+
+    fn write(&self, name: &str, record: &RunRecord) -> Result<(), String> {
+        if !relative_inside(name) || name.contains('/') {
             return Err(format!("{name:?} is not a record file name"));
         }
         let fail = |e: std::io::Error| format!("cannot write {}: {}", self.out.display(), e.kind());
@@ -51,6 +64,12 @@ impl RecordSink for FsRecordSink {
         text.push('\n');
         let tmp = self.out.join(format!(".{name}.tmp"));
         std::fs::write(&tmp, text).map_err(fail)?;
-        std::fs::rename(&tmp, self.out.join(&name)).map_err(fail)
+        std::fs::rename(&tmp, self.out.join(name)).map_err(fail)
+    }
+}
+
+impl RecordSink for FsRecordSink {
+    fn store(&self, record: &RunRecord) -> Result<(), String> {
+        self.write(&self.file_name(record), record)
     }
 }

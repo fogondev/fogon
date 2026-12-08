@@ -6,6 +6,7 @@ mod config;
 mod doctor;
 mod doctor_host;
 mod eval;
+mod eval_judge;
 mod eval_run;
 mod eval_setup;
 mod guard;

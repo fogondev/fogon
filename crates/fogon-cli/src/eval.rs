@@ -60,8 +60,24 @@ pub(crate) enum EvalCommand {
         /// Print the grades as JSON.
         #[arg(long)]
         json: bool,
+        /// Grade the rubric's `judge` criteria with the pinned grader model, on real-run records.
+        ///
+        /// Spends tokens: it shows the plan and the most it may spend, and asks on the terminal
+        /// (`/dev/tty`) before it starts. Type it yourself in a plain terminal, from the
+        /// repository root, after `fogon eval setup`: it refuses inside an agent session. The
+        /// records are never changed: judged copies go to `--out`. Judgments are signals and never
+        /// change PASS or FAIL. Exit code 0 when every call answered, 1 when any judgment is
+        /// ungraded, 2 when refused or interrupted.
+        #[arg(long)]
+        judge: bool,
+        /// With `--judge`: where the judged copies go (default `evals/runs/judged-<run id>`).
+        #[arg(long, value_name = "DIR", requires = "judge")]
+        out: Option<PathBuf>,
     },
     /// Compare a baseline and a candidate directory of run records, case by case.
+    ///
+    /// Judgments are compared only like with like: both sides judged by the same grader model,
+    /// rubric version and prompt version, or the comparison is refused.
     ///
     /// Refuses (exit code 2) when the sides differ in a suite input that is not under test. Exit
     /// code 1 when a case's pass rate dropped.
@@ -276,7 +292,23 @@ pub(crate) fn run(
             evals,
             factory,
             json,
+            judge,
+            out: judged_out,
         } => {
+            if judge {
+                return crate::eval_judge::judge(
+                    out,
+                    err,
+                    store,
+                    &crate::eval_judge::JudgeArgs {
+                        records: &records,
+                        evals: &evals,
+                        factory: factory.as_deref(),
+                        json,
+                        out: judged_out.as_deref(),
+                    },
+                );
+            }
             let args = GradeArgs {
                 evals: &evals,
                 records: &records,
@@ -318,6 +350,27 @@ struct GradeArgs<'a> {
     records: &'a [PathBuf],
     factory: Option<&'a Path>,
     json: bool,
+}
+
+/// Grades record files and prints the grades, as `fogon eval grade` does.
+pub(crate) fn grade_files(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    evals: &Path,
+    records: &[PathBuf],
+    factory: Option<&Path>,
+    json: bool,
+) -> ExitCode {
+    grade(
+        out,
+        err,
+        &GradeArgs {
+            evals,
+            records,
+            factory,
+            json,
+        },
+    )
 }
 
 fn check(

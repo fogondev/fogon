@@ -86,8 +86,8 @@ pub(crate) fn run_id() -> String {
 
 /// The confirmation terminal: stdin is a terminal and `/dev/tty` opens; the question and the
 /// answer go through `/dev/tty`, never stdin. Only `y` or `yes` confirms.
-struct ConfirmTty {
-    confirmed: Arc<AtomicBool>,
+pub(crate) struct ConfirmTty {
+    pub(crate) confirmed: Arc<AtomicBool>,
 }
 
 impl Terminal for ConfirmTty {
@@ -121,7 +121,7 @@ impl Terminal for ConfirmTty {
 /// and `run_real` stops the running container through the kill escalation. Before any container
 /// could have started (the plan, the question) the process ends with exit code 2 instead: the
 /// read of `/dev/tty` restarts after a signal and would not end.
-fn watch_signals(
+pub(crate) fn watch_signals(
     interrupt: &Arc<AtomicBool>,
     confirmed: &Arc<AtomicBool>,
     base: PathBuf,
@@ -199,7 +199,7 @@ fn policies_of(roles: &Path) -> Result<Vec<fogon_core::factory::application::Rol
 const CONTAINER_GUARD: &str = "/opt/fogon/bin/fogon";
 
 /// Creates `path` and the directories above it that are missing, each with mode 700.
-fn private_dirs(path: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dirs(path: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
@@ -221,13 +221,13 @@ pub(crate) fn run(
 }
 
 /// What the invocation resolved before it can plan: everything the refusals check.
-struct Prepared {
-    image: ContainerImage,
-    token: fogon_core::shared::domain::Secret,
+pub(crate) struct Prepared {
+    pub(crate) image: ContainerImage,
+    pub(crate) token: fogon_core::shared::domain::Secret,
 }
 
 /// Steps 1 to 6 of the refusals, in order (R2).
-fn prepare(
+pub(crate) fn prepare(
     out: &mut dyn Write,
     store: &dyn CredentialStore,
     docker: &dyn ContainerEngine,
