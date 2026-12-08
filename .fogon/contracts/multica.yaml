@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.8.0
+  version: 1.9.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -96,6 +96,19 @@ info:
     1.8.0 (FOGO-94, part C7 of FOGO-85): `listIssuePullRequests` (the pass, `pr_count`, `pr.shipped`), with
     `x-fogon-verify` on its path (see the operation). Additive. If `develop` holds a newer version when C7 merges, C7
     takes the next free minor and says so in its PR.
+
+    1.9.0 (FOGO-172, ADR 0019; parts FOGO-173 and FOGO-174): the guard's transition rule and routing in `fogond`.
+    Additive. (1) `getIssue` accepts an issue key (`FOGO-172`) in place of the UUID, because roles name issues by key
+    in `multica issue status`; the guard sends it with the run's token. (2) `IssueDetail` gains the optional
+    `assignee_type` and `assignee_id` (read by routing only). (3) `getIssue`, `listIssueComments`, `listIssueRuns`,
+    `updateIssue`, `setIssueMetadata` and `addIssueComment` are also sent by `fogond`'s routing with the human's
+    token and the slug convention, like the collector's reads; nothing else changes in their shapes. (4)
+    `setIssueMetadata` accepts `fogon_rejects_design_review` and `fogon_rejects_security_review` too. Items carrying
+    `x-fogon-verify` for 1.9.0: the key form of `getIssue`, the server's default status for `issue create` without
+    `--status`, and that `addIssueComment` with a `mat_` token records `author_type: agent` and the run's agent id
+    (the authorship every verdict rule rests on). The Developer of FOGO-173 confirms them against the server source
+    (`e1fe10d66`, `server/internal/handler/issue*.go`, `comment*.go`) or with `multica --debug` before coding, and
+    corrects this file in the same PR (a patch version) if one differs.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -721,14 +734,27 @@ paths:
   /api/issues/{id}:
     get:
       operationId: getIssue
-      summary: One issue, for the run that works on it (D71).
+      summary: One issue, for the run that works on it (D71), the guard's transition rule and routing (1.9.0).
       description: |
         Sent with the run's task token and `X-Workspace-ID`. Only `id`, `identifier`, `status`, `creator_type` and
         `creator_id` are read (the creator decides whether the thread is trusted, D66); a missing `status` is read
-        as not finished.
+        as not finished. Since 1.9.0 the path also takes an issue key (guard, FOGO-173), and `fogond`'s routing sends
+        it with the human's token and `X-Workspace-Slug` (FOGO-174), reading also `project_id`, `metadata`,
+        `assignee_type` and `assignee_id`.
+      x-fogon-verify: 1.9.0, the key form of the path (`multica issue get FOGO-172` resolves it; the request was not
+        captured).
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: '#/components/parameters/Id'
+        - name: id
+          in: path
+          required: true
+          description: The issue's UUID, or (1.9.0) its key. The adapter refuses any other value before sending.
+          schema:
+            oneOf:
+              - type: string
+                format: uuid
+              - type: string
+                pattern: '^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,8}$'
       responses:
         '200':
           description: The issue.
@@ -791,8 +817,10 @@ paths:
       summary: Sets one metadata key of an issue (FOGO-143, D76).
       x-fogon-verify: path, method and body of `multica issue metadata set`.
       description: |
-        Sent by the CI gate with the run's task token and `X-Workspace-ID`. `key` is one of exactly
-        `fogon_rejects_integration` and `fogon_resume_status`; the adapter refuses any other key before sending.
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`, and (1.9.0) by `fogond`'s routing with
+        the human's token. `key` is one of exactly the enum; the adapter refuses any other key before sending, and
+        routing also refuses a `fogon_rejects_<gate>` whose gate is not in the issue's workflow (spec FOGO-172,
+        "Write allow-list"). Values: a status key for `fogon_resume_status`, a decimal 0 to 1000 for the counters.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: '#/components/parameters/Id'
@@ -800,7 +828,8 @@ paths:
           in: path
           required: true
           schema:
-            enum: [fogon_rejects_integration, fogon_resume_status]
+            enum: [fogon_rejects_integration, fogon_rejects_design_review, fogon_rejects_security_review,
+                   fogon_resume_status]
       requestBody:
         required: true
         content:
@@ -1665,6 +1694,13 @@ components:
             limit reached, never as 0: CISO F3) and `fogon_kind` (string). Missing or null is an empty map. Both keys
             are writable by other roles: the gate treats them as untrusted (spec FOGO-143, "Rejection count").
           additionalProperties: true
+        assignee_type:
+          type: [string, 'null']
+          description: Since 1.9.0. `agent`, `member` or null. Read by routing only (FOGO-174).
+        assignee_id:
+          type: [string, 'null']
+          format: uuid
+          description: Since 1.9.0. Read by routing only, to see whether the Chief of Staff is assigned.
       additionalProperties: true
     ChatSession:
       type: object
