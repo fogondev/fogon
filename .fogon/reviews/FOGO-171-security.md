@@ -1,5 +1,43 @@
 # FOGO-171 security review (DX1: CI and gates for the desktop app)
 
+# Pass 3 (head `7353650`)
+
+- **Verdict: approved.** 0 blocking findings, 5 non-blocking. Reject counter stays at 2.
+
+## Scanner results (CI, head 7353650)
+
+| Scanner | Run | Outcome |
+| --- | --- | --- |
+| gitleaks | 48133682088 | pass |
+| semgrep (`p/default`) | 48133682088 | pass |
+| trivy | 48133682088 | pass |
+
+`gate` (71 fixtures) and `biome-rules` pass (run 48133682044); `web-*` and `crate` are skipped ("no app yet").
+
+## Pass-2 findings
+
+| Id | Status |
+| --- | --- |
+| B6 | Fixed. Check (c) now fails on any `tauri.<x>.conf.json[5]` or `Tauri.toml` in the crate root, on any capability file other than a top-level `capabilities/*.json` (recursive scan), on non-empty inline `app.security.capabilities`, and on `capabilities_path_pattern` in any `.rs`. It looks for `devtools` in every `Cargo.toml` of the crate. Each case has a fixture. |
+| B7 | Fixed. (d) matches the banned names anywhere in every `Cargo.toml` and `Cargo.lock` of the crate, with boundaries that exclude lookalikes (fixture), and `@tauri-apps/plugin-*` in `pnpm-lock.yaml`. (e) exempts `packages/brand` by path parts (fixture with `packages/brand-kit`). |
+| B8 | Fixed. `--ignore-pnpmfile` is on all six `pnpm install` runs. Check (a) fails on any `.pnpmfile.*`, `pnpmfile.*`, `.npmrc` or nested `pnpm-workspace.yaml`. `pnpm-workspace.yaml` only accepts listed keys, each once: quoted, flow, `?` and `<<` keys land in the not-allowed set. |
+| N5 | Fixed. `deny.toml` is read with a strict TOML reader that fails closed. Only the listed sections and keys are accepted; `licenses.clarify`, `bans.skip` and `advisories.ignore` entries fail. Exceptions are compared as a set, and `confidence-threshold` must be at least 0.9. |
+| N6, N7, N8 | Open, not DevOps' to fix in this PR; restated below. |
+
+## Non-blocking findings
+
+- **N6 (carried).** The Chief of Staff confirms whether the guard matches the Developer `deny_write` pattern `package.json` at any depth. If it does, A1 cannot write `apps/desktop/package.json`. Ask the human, too, for `.pnpmfile.*` and `**/.npmrc` in the Developer `deny_write`. Check (a) already fails on them in CI, so this is defense in depth.
+- **N7 (carried).** `.gitignore` lacks `node_modules/`.
+- **N8 (carried).** Biome 2.6.9 against ADR 0018's 2.6.10 (seven-day rule); note it in the ADR.
+- **N9. Tauri config and capabilities can still come from Rust code or the CLI.** Three routes: `tauri::generate_context!("other.json")` with a custom path; `Manager::add_capability` at runtime; and `tauri build --config <file>` or `TAURI_CONFIG` in a package script. Check (c) cannot see any of them. They are app code, so each app part's security review checks them (I will). Cheap hardening for a later DevOps change: fail on `generate_context!(` with an argument, on `add_capability`, and on `--config`/`-c`/`TAURI_CONFIG` in any `package.json` script.
+- **N10. DevOps' lockfile run reads the branch before CI does.** Under D80, DevOps runs `pnpm install --ignore-scripts --ignore-pnpmfile` on an app part's branch. An `.npmrc` there (for example `registry=`) still applies to that run, and CI's check (a) only sees the file afterwards. Hardening: DevOps runs `python3 scripts/desktop/gate_checks.py` (or at least the (a) file scan) on the branch first and refuses to install when it fails.
+
+## Checked and fine (pass 3)
+
+DX-AC1 to DX-AC6 hold against the code. One exception: making the checks required on `develop` and `master` (DX-AC4) is the human's repository setting after merge: `gate`, `biome-rules`, `web-lint`, `web-test`, `web-bundle`, `web-e2e`, `web-licenses`, `crate` (workflow `desktop`). The `web-*` and `crate` jobs have not run against app code yet. The first real run is A1's PR (FOGO-152), and its security review checks that they ran, not skipped.
+
+---
+
 # Pass 2 (head `0e2aa81d801a35c261caf0d704fbed7450777ee4`)
 
 - **Verdict: rejected** (3 blocking, 4 non-blocking). Reject counter 2 of 3.
