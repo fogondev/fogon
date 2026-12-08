@@ -1,14 +1,14 @@
 # FOGO-95 integration report
 
-Branch `fogon/FOGO-95` at 3153bfd, draft PR #116. Result: **rejected**.
+Branch `fogon/FOGO-95` at 6b35acb (develop merged, includes #110 and #113), draft PR #116. Result: **approved**.
 
 ## Checks (`gh pr checks 116`)
-- gitleaks: FAIL (job 147311355571, 12 s). I could not read the log (the DevOps policy blocks `gh run view --log-failed` and the raw API, and `gitleaks` is not an allowed command).
-- lint, test, coverage: still pending when checked. Not green, so not proven.
-- semgrep, architecture, deny, trivy: pass.
+All pass: gitleaks, lint, test (3m13s), coverage (4m10s), semgrep, architecture, deny, trivy.
+
+The `test` job runs `crates/fogon-daemon/tests/api.rs` (AC39, AC39b, AC39d, AC40 to AC40e), which the Developer could not run locally because of the sandbox.
 
 ## Environment
-The repository has no compose file, so there is no docker environment to start. `fogond` is a local daemon tested through `crates/fogon-daemon/tests/api.rs`; the Developer could not run those tests locally (sandbox forbids port binding) and I did not run them either.
+The repository has no compose file. `fogond` is a local daemon, exercised as a binary by its own API tests in CI. Nothing to start or tear down.
 
-## Verdict
-A required check is red and three are unproven, so I do not approve.
+## History
+Earlier report (rejected at 3153bfd) was for a gitleaks finding in FOGO-96's fixture; fixed by #110. That rejection did not count (counter reset to 0).
