@@ -919,9 +919,14 @@ dependencies = [
 name = "fogon-daemon"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "brasa-core",
+ "brasa-sqlite",
  "clap",
+ "fogon-claude-code",
  "fogon-core",
+ "fogon-host-runtime",
  "fogon-keyring",
  "fogon-multica",
  "fogon-multica-emulator",

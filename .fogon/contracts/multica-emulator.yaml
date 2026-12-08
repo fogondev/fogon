@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: fogon-multica-emulator (inspection endpoints and seed format)
-  version: 1.4.0
+  version: 1.5.0
   description: |
     `fogon-multica-emulator` is a dev/test tool (FOGO-31, spec `.fogon/specs/FOGO-31.md`): a stateful, in-memory
-    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.5.0 with the behavior
+    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.7.0 with the behavior
     described in the spec, plus the two endpoints below, which only the emulator has. Any other request answers 501
     (`not in the contract`) and is recorded in `unexpected`.
 
@@ -43,6 +43,10 @@ info:
     text. `POST /_emulator/chat/sessions/{id}/finish` ends a running turn; `POST /_emulator/runtimes/{id}/owner`
     changes a runtime's owner. `getCurrentUser` answers `{id: current_user_id}`. Additive: every 1.3.0 seed is a
     valid 1.4.0 seed with the same behavior (`current_user_id` defaults to a fixed UUID no runtime owns).
+
+    1.5.0 (FOGO-92, part C5 of FOGO-85; after CH1's 1.4.0): serves `listTaskMessages` of `multica.yaml` 1.7.0 from
+    the seed's new `task_messages`, and returns a seeded run's `work_dir` (an extra field `SeedTaskRun` already kept)
+    from `listIssueRuns`. Additive: every 1.4.0 seed is a valid 1.5.0 seed with the same behavior.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
     line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a
@@ -390,6 +394,32 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/SeedTaskRun'
+        task_messages:
+          type: object
+          default: {}
+          description: |
+            Since 1.5.0. Run ID → its messages (`TaskMessage` of multica.yaml, every field kept, `content` and
+            `output` included so a seed can carry fixture secrets the client must never forward). Served by
+            `listTaskMessages` as a bare array: the messages with `seq` greater than `since` (every message when
+            `since` is absent), sorted by `seq`, no paging. A `since` that is not a non-negative integer answers 400
+            `{"error": "invalid since parameter"}`; a run ID that is in no issue's `task_runs` answers 404
+            `{"error": "task not found"}`; a seeded run without an entry answers `[]`. Keys must be seeded runs;
+            `seq` unique within a run.
+          propertyNames:
+            $ref: '#/components/schemas/Uuid'
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              required: [seq, type]
+              additionalProperties: true
+              properties:
+                seq:
+                  type: integer
+                  minimum: 0
+                type:
+                  type: string
+                  minLength: 1
         comments:
           type: object
           default: {}

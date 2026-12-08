@@ -539,3 +539,82 @@ fn the_clone_hook_carries_the_home_repository_of_each_project() {
         "{command}"
     );
 }
+
+/// Runs `install` with a factory file holding `extra` and the given extra arguments.
+fn install_with_factory(extra: &str, flags: &[&str]) -> Option<(Run, PathBuf)> {
+    let (tmp, home, guard) = setup()?;
+    let config = home.join("factory.yaml");
+    fs::write(
+        &config,
+        format!(
+            "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  workspace: ws\n{extra}"
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["--config", config.to_str().unwrap()])
+        .args(["permissions", "install", "--guard", &guard])
+        .args(["--mcp-server", MCP_SERVER])
+        .args(flags)
+        .env_remove("FOGON_MEMORY_PATH")
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let run = Run {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    std::mem::forget(tmp); // the caller reads the files; the OS cleans the temporary directory
+    Some((run, home))
+}
+
+fn developer_policy(home: &Path) -> String {
+    fs::read_to_string(home.join(".fogon/roles/developer/policy.json")).unwrap()
+}
+
+#[test]
+fn install_takes_stack_commands_from_the_factory_and_the_flag_wins() {
+    if let Some((run, home)) = install_with_factory("stack_commands:\n  - cargo\n  - make\n", &[]) {
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        let policy = developer_policy(&home);
+        assert!(
+            policy.contains("\"cargo\"") && policy.contains("\"make\""),
+            "{policy}"
+        );
+        assert!(
+            run.stdout.contains("stack commands (factory): cargo,make"),
+            "{}",
+            run.stdout
+        );
+        assert!(run.stdout.contains("factory file: "), "{}", run.stdout);
+    }
+    if let Some((run, home)) = install_with_factory(
+        "stack_commands:\n  - cargo\n",
+        &["--stack-commands", "node"],
+    ) {
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        let policy = developer_policy(&home);
+        assert!(
+            policy.contains("\"node\"") && !policy.contains("\"cargo\""),
+            "{policy}"
+        );
+        assert!(
+            run.stdout
+                .contains("stack commands (--stack-commands): node"),
+            "{}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn an_invalid_stack_command_in_the_factory_writes_nothing() {
+    if let Some((run, home)) = install_with_factory("stack_commands:\n  - sudo\n", &[]) {
+        assert_eq!(run.code, Some(1), "{}", run.stdout);
+        assert!(run.stderr.contains("stack_commands[0]"), "{}", run.stderr);
+        assert!(run.stderr.contains("error"), "{}", run.stderr);
+        assert!(!home.join(".fogon/permissions.json").exists());
+        assert!(!home.join(".fogon/roles").exists());
+    }
+}

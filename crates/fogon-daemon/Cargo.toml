@@ -15,8 +15,12 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
+brasa-core = { path = "../brasa/brasa-core" }
+brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
+fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
+fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-sqlite = { path = "../fogon-sqlite" }
@@ -37,6 +41,7 @@ name = "api"
 required-features = ["test-credential-store"]
 
 [dev-dependencies]
+async-trait.workspace = true
 fogon-multica-emulator = { path = "../fogon-multica-emulator" }
 tempfile.workspace = true
 

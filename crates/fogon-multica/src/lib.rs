@@ -12,6 +12,7 @@
 mod chat;
 mod config;
 mod gate;
+mod line;
 mod sync;
 mod threads;
 mod usage;

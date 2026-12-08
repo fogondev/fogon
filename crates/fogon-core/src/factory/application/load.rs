@@ -6,7 +6,7 @@ use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
     Agent, AgentDraft, Billing, Factory, FactoryDraft, Human, LanguageTag, Level, Orchestrator,
     OrchestratorDraft, OrchestratorKind, Price, PriceDraft, Project, ProjectDraft, Provider, Repo,
-    Role, Runtime, RuntimeKind, TokenSource, parse_micro_usd,
+    Role, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource, parse_micro_usd,
 };
 use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote};
 
@@ -91,6 +91,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
     let projects = v.projects(&draft.projects, &declared);
     let human = v.human(draft.human.and_then(|human| human.language));
     let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
+    let stack_commands = v.stack_commands(draft.stack_commands.as_deref());
     match (orchestrator, human) {
         (Some(orchestrator), Some(human)) if v.issues.is_empty() => Ok(Factory {
             orchestrator,
@@ -103,6 +104,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
             human,
             memory_repo,
             attribution: draft.attribution.unwrap_or(true),
+            stack_commands,
             telemetry: draft.telemetry,
         }),
         _ => Err(v.issues),
@@ -444,6 +446,33 @@ impl Validator<'_> {
         const PATH: &str = "memory.repo";
         let raw = raw?;
         (self.plain(PATH, raw) && self.repo_url(PATH, raw)).then(|| raw.to_owned())
+    }
+
+    /// `stack_commands`: each entry is one valid command name (the rules of `--stack-commands`).
+    fn stack_commands(&mut self, raw: Option<&[String]>) -> StackCommands {
+        let mut names: Vec<String> = Vec::new();
+        for (index, item) in raw.unwrap_or_default().iter().enumerate() {
+            let path = format!("stack_commands[{index}]");
+            if !self.plain(&path, item) {
+                continue;
+            }
+            match StackCommands::parse(item) {
+                Ok(parsed) if !item.contains(',') && parsed.names().len() == 1 => {
+                    if !names.contains(item) {
+                        names.push(item.clone());
+                    }
+                }
+                Ok(_) => self.issue(&path, format!("{} is not one command name", quote(item))),
+                Err(error) => {
+                    let reason = match error {
+                        StackCommandsError::Invalid(_) => "is not a valid command name",
+                        StackCommandsError::NotAllowed(_) => "may never be granted to a role",
+                    };
+                    self.issue(&path, format!("{} {reason}", quote(item)));
+                }
+            }
+        }
+        StackCommands::new(names)
     }
 
     fn level(&mut self, path: &str, raw: Option<&str>) -> Option<Level> {

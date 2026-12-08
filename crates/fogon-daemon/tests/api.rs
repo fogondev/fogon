@@ -88,7 +88,13 @@ impl Home {
     }
 
     fn start(&self, args: &[&str]) -> Daemon {
-        let mut child = self.command(args).spawn().unwrap();
+        self.start_with_env(args, &[])
+    }
+
+    fn start_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Daemon {
+        let mut command = self.command(args);
+        command.envs(env.iter().copied());
+        let mut child = command.spawn().unwrap();
         let file = self.connection_file();
         let deadline = Instant::now() + Duration::from_secs(20);
         while !file.exists() {
@@ -1384,7 +1390,11 @@ fn check_payload(kind: &str, data: &Value) {
             ],
         ),
         "collector.failed" => assert!(data["message"].is_string()),
-        other => panic!("an event the contract does not list for C3: {other}"),
+        "station.action" => {
+            has(data, &["agent", "run", "line"]);
+            has(&data["line"], &["seq", "at", "text", "failed"]);
+        }
+        other => panic!("an event the contract does not list for C3 or C5: {other}"),
     }
     assert!(contract().contains(kind));
 }
@@ -1406,8 +1416,12 @@ fn check_block(block: &Block) {
 /// The seeded board, then what changes in it: FOGO-2 goes to `in_dev`, the developer's run ends
 /// and the chief starts one.
 fn change_the_board(emulator: &Emulator, now: i64) {
+    emulator.with_state(|state| change_board_state(state, now));
+}
+
+fn change_board_state(state: &mut Value, now: i64) {
     let later = at(now + MINUTE);
-    emulator.with_state(|state| {
+    {
         for issue in state["issues"].as_array_mut().unwrap() {
             if issue["identifier"] == "FOGO-2" {
                 issue["status"] = json!("in_dev");
@@ -1428,7 +1442,7 @@ fn change_the_board(emulator: &Emulator, now: i64) {
                 "status": "running", "created_at": at(now + 10 * SECOND),
                 "started_at": at(now + 20 * SECOND)}]),
         );
-    });
+    }
 }
 
 #[test]
@@ -3072,4 +3086,1225 @@ fn ac28d_closed_history_stays_out_of_the_events_and_a_reopened_issue_comes_back_
     let board = daemon.get("/v1/service", &[]);
     assert_eq!(board.status, 200);
     assert_eq!(board.json()["rail"].as_array().unwrap().len(), 2);
+}
+
+// ---- Part C5: the line ----
+
+/// Fixture secrets, built at run time so that no secret-shaped literal sits in the source.
+const TOKEN_FIXTURE: &str = concat!("gh", "p_Fixture0123456789abcdefghijklmnopqrstu");
+const KEY_FIXTURE: &str = concat!("-----BEG", "IN PRIVATE KEY-----");
+const DEV_WORK_DIR: &str = "/work/space/fogo-3";
+const CHIEF_WORK_DIR: &str = "/work/space/fogo-2";
+
+/// A run message as Multica sends it, with fixture secrets in `content` (which no client may read),
+/// plus `fields` (`tool`, `input`, `output`).
+fn message(run: u32, seq: u64, kind: &str, fields: &Value) -> Value {
+    let mut body = json!({"task_id": uid(run), "seq": seq, "type": kind, "call_id": format!("c{seq}"),
+        "content": format!("{TOKEN_FIXTURE} {KEY_FIXTURE}")});
+    body.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    body
+}
+
+fn tool_use(run: u32, seq: u64, tool: &str, input: &Value) -> Value {
+    message(run, seq, "tool_use", &json!({"tool": tool, "input": input}))
+}
+
+/// The board seed with a work directory on the developer's run and its first five messages.
+fn line_seed(now: i64) -> Value {
+    let mut seed = board_seed(now);
+    seed["task_runs"][uid(0x103)][0]["work_dir"] = json!(DEV_WORK_DIR);
+    let secret_command = format!("curl -H 'Authorization: {TOKEN_FIXTURE}' https://example.com");
+    seed["task_messages"] = json!({uid(0x203): [
+        tool_use(0x203, 1, "Read", &json!({"file_path": format!("{DEV_WORK_DIR}/src/main.rs")})),
+        tool_use(0x203, 2, "Bash", &json!({"command": secret_command})),
+        message(0x203, 3, "tool_result", &json!({"tool": "Bash",
+            "output": format!("{TOKEN_FIXTURE} {KEY_FIXTURE}")})),
+        tool_use(0x203, 4, "Edit", &json!({"file_path": "/etc/passwd"})),
+        message(0x203, 5, "text", &json!({})),
+    ]});
+    seed
+}
+
+/// What changes after the baseline: the developer writes three more messages and its run ends,
+/// and the chief starts a run (FOGO-2) with two messages.
+fn change_the_line(emulator: &Emulator, now: i64) {
+    // One change: a cycle must never see the board changed but not its messages.
+    emulator.with_state(|state| {
+        change_board_state(state, now);
+        state["task_runs"][uid(0x102)][0]["work_dir"] = json!(CHIEF_WORK_DIR);
+        state["task_messages"][uid(0x203)]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                tool_use(
+                    0x203,
+                    6,
+                    "Write",
+                    &json!({"file_path": format!("{DEV_WORK_DIR}/docs/new.md")}),
+                ),
+                tool_use(0x203, 7, "Grep", &json!({"pattern": TOKEN_FIXTURE})),
+                tool_use(
+                    0x203,
+                    8,
+                    "Edit",
+                    &json!({"file_path": format!("{DEV_WORK_DIR}/src/main.rs")}),
+                ),
+            ]);
+        state["task_messages"][uid(0x202)] = json!([
+            tool_use(0x202, 1, "Read", &json!({"path": "docs/DESIGN.md"})),
+            tool_use(0x202, 2, "mcp__fogon-memory__recall", &json!({})),
+        ]);
+    });
+}
+
+fn texts(card: &Value) -> Vec<String> {
+    card["last_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// After the baseline cycle: the developer's card has the three lines of its five messages.
+fn check_baseline_cards(daemon: &Daemon) -> Reply {
+    let line = daemon.get("/v1/line", &[]);
+    assert_eq!(line.status, 200, "{}", line.body);
+    let cards = line.json()["stations"].as_array().unwrap().clone();
+    assert_eq!(cards[0]["agent"], "chief-of-staff");
+    assert_eq!(
+        (
+            &cards[0]["issue"],
+            &cards[0]["branch"],
+            &cards[0]["last_actions"]
+        ),
+        (&Value::Null, &Value::Null, &json!([]))
+    );
+    let dev = &cards[1];
+    assert_eq!(
+        (dev["agent"].as_str(), dev["state"].as_str()),
+        (Some("developer"), Some("cooking"))
+    );
+    assert_eq!(dev["issue"]["key"], "FOGO-3");
+    assert_eq!(dev["branch"], "fogon/FOGO-3");
+    assert_eq!(
+        texts(dev),
+        ["Read src/main.rs", "Ran a command", "Edited a file"]
+    );
+    assert!(
+        dev["last_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["failed"] == false)
+    );
+    line
+}
+
+/// The events after `change_the_line`: the cycle's own come first, then its lines, each run's in
+/// sequence order, and each line is announced once.
+fn check_line_events(sse: &mut Sse) {
+    let mut blocks: Vec<Block> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while blocks
+        .iter()
+        .filter(|b| b.event.as_deref() == Some("station.action"))
+        .count()
+        < 5
+    {
+        assert!(Instant::now() < deadline, "events so far: {blocks:?}");
+        if let Some(block) = sse.event(Duration::from_secs(1)) {
+            blocks.push(block);
+        }
+    }
+    blocks.extend(sse.settle(QUIET));
+    for block in &blocks {
+        check_block(block);
+    }
+    let kinds: Vec<&str> = blocks.iter().map(|b| b.event.as_deref().unwrap()).collect();
+    let first = kinds.iter().position(|k| *k == "station.action").unwrap();
+    assert!(
+        kinds[first..].iter().all(|k| *k == "station.action"),
+        "{kinds:?}"
+    );
+    assert!(kinds[..first].contains(&"run.started"));
+    let actions: Vec<(String, String, u64)> = blocks[first..]
+        .iter()
+        .map(|b| {
+            let data = b.json();
+            (
+                data["agent"].as_str().unwrap().to_owned(),
+                data["line"]["text"].as_str().unwrap().to_owned(),
+                data["line"]["seq"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let want = |agent: &str, text: &str, seq: u64| (agent.to_owned(), text.to_owned(), seq);
+    assert_eq!(
+        actions,
+        [
+            want("developer", "Wrote docs/new.md", 6),
+            want("developer", "Searched the code", 7),
+            want("developer", "Edited src/main.rs", 8),
+            want("chief-of-staff", "Read docs/DESIGN.md", 1),
+            want("chief-of-staff", "Used fogon-memory recall", 2),
+        ]
+    );
+}
+
+/// The actions endpoint rebuilds the whole run; `files_touched` has only edited files.
+fn check_actions(daemon: &Daemon) -> Reply {
+    let reply = daemon.get("/v1/line/developer/actions", &[]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        (body["run"].as_str(), body["issue"].as_str()),
+        (Some(uid(0x203).as_str()), Some("FOGO-3"))
+    );
+    let all: Vec<&str> = body["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        all,
+        [
+            "Read src/main.rs",
+            "Ran a command",
+            "Edited a file",
+            "Wrote docs/new.md",
+            "Searched the code",
+            "Edited src/main.rs"
+        ]
+    );
+    assert_eq!(body["files_touched"], json!(["docs/new.md", "src/main.rs"]));
+    let by_run = daemon.get(
+        &format!("/v1/line/developer/actions?run={}", uid(0x203)),
+        &[],
+    );
+    assert_eq!(by_run.json(), body);
+    reply
+}
+
+#[test]
+fn ac29_ac31_ac32_ac32b_the_line_shows_summaries_and_never_raw_input() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&line_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+
+    // The baseline cycle stored three lines and announced none.
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    assert!(
+        sse.next(QUIET).is_none(),
+        "the baseline cycle emitted events"
+    );
+    let line = check_baseline_cards(&daemon);
+
+    change_the_line(&emulator, now);
+    check_line_events(&mut sse);
+
+    // The cards: the chief's run is in flight; the developer's ended, so its latest run shows.
+    let cards = daemon.get("/v1/line", &[]).json()["stations"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        texts(&cards[0]),
+        ["Read docs/DESIGN.md", "Used fogon-memory recall"]
+    );
+    assert_eq!(
+        texts(&cards[1]),
+        [
+            "Wrote docs/new.md",
+            "Searched the code",
+            "Edited src/main.rs"
+        ]
+    );
+
+    let reply = check_actions(&daemon);
+
+    // AC31: nothing raw and no work directory in any response or event.
+    let everything = format!(
+        "{}{}{}{}",
+        line.body,
+        reply.body,
+        daemon.get("/v1/line", &[]).body,
+        sse.raw
+    );
+    for forbidden in [TOKEN_FIXTURE, KEY_FIXTURE, "/etc/passwd", "/work/space"] {
+        assert!(!everything.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn ac32c_the_actions_endpoint_answers_its_errors() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&line_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let code = |path: &str| {
+        let reply = daemon.get(path, &[]);
+        (
+            reply.status,
+            reply.json()["error"]["code"].as_str().map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        code("/v1/line/nobody/actions"),
+        (404, Some("not_found".into()))
+    );
+    // A run of another agent.
+    let other = format!("/v1/line/chief-of-staff/actions?run={}", uid(0x203));
+    assert_eq!(code(&other), (404, Some("not_found".into())));
+    assert_eq!(
+        code("/v1/line/developer/actions?run=x"),
+        (400, Some("invalid_query".into()))
+    );
+    // An agent with no runs.
+    let none = daemon.get("/v1/line/chief-of-staff/actions", &[]);
+    assert_eq!(none.status, 200);
+    assert_eq!(
+        none.json(),
+        json!({"agent": "chief-of-staff", "run": null, "issue": null,
+        "actions": [], "files_touched": []})
+    );
+    // A run Multica no longer shows.
+    emulator.with_state(|state| {
+        state["task_runs"][uid(0x103)] = json!([]);
+        state["task_messages"] = json!({});
+    });
+    let gone = daemon.get(
+        &format!("/v1/line/developer/actions?run={}", uid(0x203)),
+        &[],
+    );
+    assert_eq!(gone.status, 404, "{}", gone.body);
+    // No orchestrator at all: a fixed 502.
+    drop(emulator);
+    let down = daemon.get("/v1/line/developer/actions", &[]);
+    assert!(matches!(down.status, 404 | 502), "{}", down.body);
+}
+
+#[test]
+fn ac32c_the_line_routes_ask_for_the_setup_without_a_factory() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for path in ["/v1/line", "/v1/line/developer/actions"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_line_routes_are_the_c5_operations_of_the_contract() {
+    let expected: BTreeSet<(String, String)> =
+        [("GET", "/v1/line"), ("GET", "/v1/line/{agent}/actions")]
+            .map(|(m, p)| (m.to_owned(), p.to_owned()))
+            .into();
+    assert_eq!(contract_operations("C5"), expected);
+}
+
+/// A TCP proxy in front of the emulator that holds every read of run messages for `delay` while
+/// `slow` is set, and counts how many of them are open at once.
+struct SlowProxy {
+    url: String,
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    open: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    most: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl SlowProxy {
+    fn start(upstream: std::net::SocketAddr, delay: Duration) -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let slow = Arc::new(AtomicBool::new(false));
+        let open = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let (flag, now, peak) = (slow.clone(), open.clone(), most.clone());
+        std::thread::spawn(move || {
+            for mut client in listener.incoming().flatten() {
+                let (flag, now, peak) = (flag.clone(), now.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    let mut request = Vec::new();
+                    let mut byte = [0_u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        if client.read(&mut byte).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        request.push(byte[0]);
+                    }
+                    let held = flag.load(Ordering::SeqCst)
+                        && String::from_utf8_lossy(&request).contains("/messages");
+                    if held {
+                        peak.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::sleep(delay);
+                    }
+                    if let Ok(mut server) = TcpStream::connect(upstream) {
+                        let _ = server.write_all(&request);
+                        let mut answer = Vec::new();
+                        let _ = server.read_to_end(&mut answer);
+                        let _ = client.write_all(&answer);
+                    }
+                    if held {
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        Self {
+            url,
+            slow,
+            open,
+            most,
+        }
+    }
+}
+
+#[test]
+fn ac31c_at_most_two_reads_run_at_once_and_a_request_waits_a_bounded_time() {
+    use std::sync::atomic::Ordering;
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&line_seed(now).to_string()).unwrap()).unwrap();
+    let proxy = SlowProxy::start(emulator.local_addr(), Duration::from_secs(4));
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        FACTORY.replace("https://multica.example.invalid", &proxy.url),
+    )
+    .unwrap();
+    sync_state(&home, &proxy.url);
+    // One long cycle: the tracker reads once at the start and not again during the test.
+    let daemon = home.start_with_env(
+        &["--poll-interval", "600"],
+        &[("FOGON_TEST_LINE_SLOT_WAIT_MS", "1500")],
+    );
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    // The collector's own reads of this first cycle come right after its success is recorded.
+    std::thread::sleep(Duration::from_secs(2));
+    proxy.slow.store(true, Ordering::SeqCst);
+    let statuses: Vec<(u16, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    let reply = daemon.get("/v1/line/developer/actions", &[]);
+                    (reply.status, reply.body)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut codes: Vec<u16> = statuses.iter().map(|(status, _)| *status).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 200, 502], "{statuses:?}");
+    let busy = statuses.iter().find(|(status, _)| *status == 502).unwrap();
+    assert!(busy.1.contains("orchestrator_unavailable"), "{}", busy.1);
+    assert_eq!(proxy.most.load(Ordering::SeqCst), 2);
+    assert_eq!(proxy.open.load(Ordering::SeqCst), 0);
+}
+
+// ---- Part C6: the brigade view (read-only) ----
+
+use brasa_core::application::ports::MemoryStore;
+use brasa_core::domain::{
+    AgentId, NewEntry, ProfileId, Provenance, SpaceId, TaskId, Tier, Timestamp,
+};
+use fogon_claude_code::FsPermissionsInstaller;
+use fogon_core::factory::application::{
+    BrigadePack, Environment, MachinePaths, install_inputs, load_factory, station_config,
+};
+use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
+
+/// Three agents (one with a display name), two stack commands, and free text that must stay in.
+fn brigade_factory() -> String {
+    let personality = concat!("private ", "prose for the agent");
+    FACTORY.split("agents:").next().unwrap().to_owned()
+        + &format!(
+            "stack_commands: [cargo, make]
+agents:
+  - name: chief-of-staff
+    display_name: Chief
+    role: chief-of-staff
+    provider: claude-code
+    runtime: local
+  - name: arch
+    role: architect
+    provider: claude-code
+    runtime: local
+    autonomy: low
+  - name: developer
+    role: developer
+    provider: claude-code
+    runtime: local
+    verbosity: high
+    personality: {personality}
+projects:
+  - name: demo
+    repos:
+      - url: https://github.com/example/demo
+        home: true
+    team: [chief-of-staff, arch, developer]
+"
+        )
+}
+
+struct Token;
+
+impl Environment for Token {
+    fn var(&self, _: &str) -> Option<String> {
+        Some(SECRET.to_owned())
+    }
+}
+
+fn entry(profile: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
+    NewEntry {
+        space: SpaceId::new("default").unwrap(),
+        profile: ProfileId::new(profile).unwrap(),
+        tier,
+        text: text.to_owned(),
+        provenance: Provenance {
+            agent: Some(AgentId::new("arch").unwrap()),
+            task: Some(TaskId::new("FOGO-1").unwrap()),
+            tainted: false,
+        },
+        evidence: Vec::new(),
+        supersedes: Vec::new(),
+        created_at: Timestamp::from_unix(at),
+        valid_until: None,
+    }
+}
+
+/// A closed Brasa database: the architect's entries and one of the developer's.
+fn seed_memory(path: &Path) {
+    let hidden = format!("title \u{202E}x\nbody {}", "y".repeat(3000));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let store = brasa_sqlite::SqliteStore::open(path).await.unwrap();
+        for new in [
+            entry(
+                "architect",
+                Tier::Semantic,
+                "first rule\nwith a second line",
+                100,
+            ),
+            entry("architect", Tier::Semantic, "newer rule", 200),
+            entry("architect", Tier::Episodic, "an episode", 150),
+            entry("architect", Tier::Episodic, &hidden, 10),
+            entry("architect", Tier::Working, "a working note", 300),
+            entry("developer", Tier::Semantic, "developer rule", 400),
+        ] {
+            store.insert(new).await.unwrap();
+        }
+        store.close().await;
+    });
+}
+
+struct Brigade {
+    home: Home,
+    memory_dir: tempfile::TempDir,
+}
+
+impl Brigade {
+    fn new(factory: &str) -> Self {
+        let home = Home::new();
+        fs::write(home.factory(), factory).unwrap();
+        Self {
+            home,
+            memory_dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn memory(&self) -> PathBuf {
+        self.memory_dir.path().join("memory.db")
+    }
+
+    fn start(&self) -> Daemon {
+        let memory = self.memory();
+        self.home.start(&["--memory", memory.to_str().unwrap()])
+    }
+}
+
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|file| {
+            let file = file.unwrap();
+            (
+                file.file_name().to_string_lossy().into_owned(),
+                fs::read(file.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn ac33_the_brigade_lists_the_stations_in_file_order_with_the_roles_tagline() {
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade", &[]);
+    assert_eq!(reply.status, 200);
+    let stations = reply.json()["stations"].as_array().unwrap().clone();
+    let names: Vec<&str> = stations
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["chief-of-staff", "arch", "developer"]);
+    assert_eq!(stations[0]["display_name"], "Chief");
+    assert_eq!(stations[1]["display_name"], Value::Null);
+    let roles = [Role::ChiefOfStaff, Role::Architect, Role::Developer];
+    for (station, role) in stations.iter().zip(roles) {
+        assert_eq!(station["role"], role.id());
+        assert_eq!(station["provider"], "claude-code");
+        assert_eq!(station["runtime"], "local");
+        let description = EmbeddedBrigadePack.role(role).unwrap().description;
+        assert_eq!(station["tagline"], description.as_str());
+        assert_ne!(description, "");
+    }
+    assert!(!reply.body.contains("prose for the agent"));
+}
+
+#[test]
+fn ac33_without_a_factory_the_brigade_asks_for_the_setup() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for path in ["/v1/brigade", "/v1/brigade/developer"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required")
+        );
+    }
+}
+
+#[test]
+fn ac34d_the_station_detail_is_what_install_would_generate() {
+    let brigade = Brigade::new(&brigade_factory());
+    seed_memory(&brigade.memory());
+    let factory = load_factory(&YamlFactoryFile::new(brigade.home.factory()), &Token).unwrap();
+    let options = install_inputs(&factory, MachinePaths::placeholders(), None).unwrap();
+    let daemon = brigade.start();
+    for agent in factory.agents() {
+        let reply = daemon.get(&format!("/v1/brigade/{}", agent.name.as_str()), &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let body = reply.json();
+        let config = station_config(
+            &EmbeddedBrigadePack,
+            &FsPermissionsInstaller,
+            &options,
+            agent.role,
+        )
+        .unwrap();
+        let mut settings: Value = serde_json::from_str(&config.settings).unwrap();
+        settings.as_object_mut().unwrap().remove("env");
+        assert_eq!(body["provider_config"], settings);
+        let rules: Vec<Value> = config
+            .rules
+            .iter()
+            .map(|rule| serde_json::json!({"rule": rule.rule, "source": rule.source.id()}))
+            .collect();
+        assert_eq!(body["permissions"], Value::Array(rules));
+        let pack = EmbeddedBrigadePack.role(agent.role).unwrap();
+        assert_eq!(body["recipe"], pack.instructions.as_str());
+        assert_eq!(
+            (&body["skills"], &body["subagents"]),
+            (&serde_json::json!([]), &serde_json::json!([]))
+        );
+        let from_stack = body["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["source"] == "stack_commands");
+        assert_eq!(
+            from_stack,
+            pack.permissions.stack_commands,
+            "{}",
+            agent.name.as_str()
+        );
+        assert!(
+            !reply.body.contains("GIT_CONFIG"),
+            "{}",
+            agent.name.as_str()
+        );
+        assert!(!reply.body.contains("prose for the agent"));
+        assert!(
+            reply.body.contains("<agents-home>/.fogon"),
+            "placeholders are shown"
+        );
+    }
+    let developer = daemon.get("/v1/brigade/developer", &[]).json();
+    assert_eq!(
+        developer["personality"],
+        serde_json::json!({"autonomy": "medium", "verbosity": "high", "strictness": null})
+    );
+    let rules = developer["permissions"].as_array().unwrap();
+    for program in ["cargo", "make"] {
+        let rule =
+            serde_json::json!({"rule": format!("command: {program}"), "source": "stack_commands"});
+        assert!(rules.contains(&rule), "{program}");
+    }
+    let arch = daemon.get("/v1/brigade/arch", &[]).json();
+    assert_eq!(arch["personality"]["autonomy"], "low");
+}
+
+#[test]
+fn ac34e_the_memory_of_a_role_is_read_escaped_cut_and_never_changed() {
+    let brigade = Brigade::new(&brigade_factory());
+    seed_memory(&brigade.memory());
+    let before = snapshot(brigade.memory_dir.path());
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!(reply.status, 200);
+    let body = reply.json();
+    assert_eq!(body["memory_status"], "available");
+    let memory = body["memory"].as_array().unwrap();
+    let titles: Vec<&str> = memory
+        .iter()
+        .map(|m| m["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["newer rule", "first rule", "an episode", "title <U+202E>x"]
+    );
+    let tiers: Vec<&str> = memory.iter().map(|m| m["tier"].as_str().unwrap()).collect();
+    assert_eq!(tiers, ["semantic", "semantic", "episodic", "episodic"]);
+    assert_eq!(memory[1]["body"], "first rule\nwith a second line");
+    assert_eq!(memory[0]["agent"], "arch");
+    assert_eq!(memory[0]["task"], "FOGO-1");
+    assert_eq!(memory[0]["date"], "1970-01-01T00:03:20Z");
+    assert!(memory[0]["ref"].as_str().unwrap().starts_with('e'));
+    let long = memory[3]["body"].as_str().unwrap();
+    assert_eq!(long.chars().count(), 2000);
+    assert!(long.starts_with("title <U+202E>x\nbody yyy"));
+    assert!(!reply.body.contains("working note") && !reply.body.contains("developer rule"));
+    assert!(!reply.body.contains('\u{202E}'));
+    drop(daemon);
+    assert_eq!(snapshot(brigade.memory_dir.path()), before);
+}
+
+#[test]
+fn ac34f_a_missing_or_unreadable_memory_is_reported_and_creates_nothing() {
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    let body = daemon.get("/v1/brigade/arch", &[]).json();
+    assert_eq!(
+        (
+            body["memory_status"].as_str(),
+            body["memory"].as_array().map(Vec::len)
+        ),
+        (Some("missing"), Some(0))
+    );
+    assert!(!brigade.memory().exists());
+    assert_eq!(fs::read_dir(brigade.memory_dir.path()).unwrap().count(), 0);
+    // A clean stop removes the connection file; a kill would leave the dead daemon's port behind.
+    assert!(daemon.terminate().status.success());
+
+    // An unknown migration: the schema version (bytes 60 to 63 of the header) is not this build's.
+    seed_memory(&brigade.memory());
+    let mut bytes = fs::read(brigade.memory()).unwrap();
+    bytes[60..64].copy_from_slice(&99_u32.to_be_bytes());
+    fs::write(brigade.memory(), bytes).unwrap();
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.json()["memory_status"], "unreadable");
+    assert_eq!(reply.json()["memory"], serde_json::json!([]));
+    assert!(daemon.terminate().status.success());
+
+    // A file nobody may read.
+    fs::set_permissions(brigade.memory(), fs::Permissions::from_mode(0o000)).unwrap();
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!(reply.status, 200);
+    let readable_by_root = fs::read(brigade.memory()).is_ok();
+    if !readable_by_root {
+        assert_eq!(reply.json()["memory_status"], "unreadable");
+    }
+    let output = daemon.terminate();
+    assert!(stderr(&output).contains("memory.db: unreadable") || readable_by_root);
+}
+
+#[test]
+fn ac34g_an_unknown_agent_is_not_found_and_two_agents_of_one_role_are_refused() {
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/nobody", &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (404, "not_found"));
+    assert!(daemon.terminate().status.success());
+
+    let two = brigade_factory().replace(
+        "  - name: developer\n",
+        "  - name: dev2\n    role: developer\n    provider: claude-code\n    runtime: local\n  - name: developer\n",
+    );
+    let brigade = Brigade::new(&two);
+    let daemon = brigade.start();
+    assert_eq!(daemon.get("/v1/brigade", &[]).status, 200);
+    let reply = daemon.get("/v1/brigade/developer", &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (409, "refused"));
+    assert!(
+        reply.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("role developer has 2 agents")
+    );
+    // Install refuses the whole factory, so no station has a configuration that could be installed.
+    let other = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!((other.status, other.code().as_str()), (409, "refused"));
+    assert!(
+        other.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("role developer has 2 agents")
+    );
+}
+
+#[test]
+fn the_routes_of_part_c6_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> =
+        [("GET", "/v1/brigade"), ("GET", "/v1/brigade/{agent}")]
+            .map(|(m, p)| (m.to_owned(), p.to_owned()))
+            .into_iter()
+            .collect();
+    assert_eq!(contract_operations("C6"), expected);
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    assert_eq!(daemon.get("/v1/brigade", &[]).status, 200);
+    assert_eq!(daemon.get("/v1/brigade/developer", &[]).status, 200);
+    assert_eq!(daemon.health_contract(), contract_version());
+}
+
+// ---- Part C8: the setup reads and the doctor ----
+
+impl Daemon {
+    fn inspect(&self, path: &str) -> Reply {
+        self.post(
+            "/v1/setup/projects/inspect",
+            &json!({"path": path}).to_string(),
+        )
+    }
+}
+
+/// A fake credential, built at run time so no literal looks like one.
+fn fake_token() -> String {
+    format!("{}{}", "ghp_", "FakeTokenForTestsOnly0123")
+}
+
+fn stub(dir: &Path, name: &str, exit_code: i32) {
+    let path = dir.join(name);
+    let token = fake_token();
+    fs::write(
+        &path,
+        format!("#!/bin/sh\necho {token}\necho {token} >&2\nexit {exit_code}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn everything(replies: &[&Reply], output: &Output) -> String {
+    let mut text: String = replies.iter().map(|reply| reply.body.clone()).collect();
+    text += &String::from_utf8_lossy(&output.stdout);
+    text += &stderr(output);
+    text
+}
+
+#[test]
+fn ac39_the_setup_check_reads_the_machine_and_never_a_token() {
+    let home = Home::new();
+    let bin = tempfile::tempdir().unwrap();
+    for name in ["claude", "gemini"] {
+        stub(bin.path(), name, 0);
+    }
+    stub(bin.path(), "gh", 0);
+    fs::create_dir_all(home.dir.path().join(".claude")).unwrap();
+    fs::write(home.dir.path().join(".claude/.credentials.json"), "x").unwrap();
+    let daemon = home.start_with_env(&[], &[("PATH", bin.path().to_str().unwrap())]);
+    let signed_in = daemon.get("/v1/setup/check", &[]);
+    assert_eq!(signed_in.status, 200, "{}", signed_in.body);
+    assert_eq!(
+        signed_in.json(),
+        json!({
+            "providers": [
+                {"name": "claude", "installed": true, "signed_in": true},
+                {"name": "codex", "installed": false, "signed_in": false},
+                {"name": "gemini", "installed": true, "signed_in": null},
+            ],
+            "gh": {"installed": true, "signed_in": true},
+        })
+    );
+    stub(bin.path(), "gh", 1);
+    let signed_out = daemon.get("/v1/setup/check", &[]);
+    assert_eq!(
+        signed_out.json()["gh"],
+        json!({"installed": true, "signed_in": false})
+    );
+    let output = daemon.terminate();
+    let text = everything(&[&signed_in, &signed_out], &output);
+    assert!(!text.contains(&fake_token()), "{text}");
+    assert!(!text.contains("github\""));
+
+    // No `gh` at all, and the same answer in setup mode.
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let daemon = home.start_with_env(&[], &[("PATH", empty.path().to_str().unwrap())]);
+    assert_eq!(
+        daemon.get("/v1/setup/check", &[]).json(),
+        json!({
+            "providers": [
+                {"name": "claude", "installed": false, "signed_in": cfg!(not(target_os = "macos")).then_some(false)},
+                {"name": "codex", "installed": false, "signed_in": false},
+                {"name": "gemini", "installed": false, "signed_in": null},
+            ],
+            "gh": {"installed": false, "signed_in": false},
+        })
+    );
+}
+
+#[test]
+fn ac39b_the_doctor_reports_what_the_orchestrator_says() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&board_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let reply = daemon.get("/v1/doctor", &[]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = reply.json();
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["name"], "orchestrator connection");
+    assert_eq!(checks[0]["status"], "passed");
+    assert!(
+        checks[0]["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("version ")
+    );
+    assert_eq!(
+        report["healthy"],
+        checks.iter().all(|check| check["status"] != "failed")
+    );
+    assert_eq!(report["notes"].as_array().unwrap().len(), 1);
+    assert!(
+        report["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("host checks: skipped")
+    );
+    assert!(!reply.body.contains(SECRET));
+
+    drop(emulator);
+    let down = daemon.get("/v1/doctor", &[]);
+    assert_eq!(down.status, 200, "{}", down.body);
+    assert_eq!(down.json()["healthy"], false);
+    assert_eq!(down.json()["checks"][0]["status"], "failed");
+    assert!(!down.body.contains(SECRET));
+
+    let setup = Home::new();
+    fs::remove_file(setup.factory()).unwrap();
+    let daemon = setup.start(&[]);
+    let reply = daemon.get("/v1/doctor", &[]);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn ac39d_the_orchestrator_read_says_if_a_token_is_stored_never_which() {
+    let by_variable = Home::new();
+    let by_keychain = Home::new();
+    let without_token = FACTORY.replace("  token: ${MULTICA_API_TOKEN}\n", "");
+    fs::write(by_keychain.factory(), without_token).unwrap();
+    let key = CredentialKey::orchestrator("https://multica.example.invalid");
+    let entry = key.account().bytes().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    fs::write(
+        by_keychain.keychain.path().join(format!("entry-{entry}")),
+        SECRET,
+    )
+    .unwrap();
+
+    for (home, stored) in [(&by_variable, false), (&by_keychain, true)] {
+        let daemon = home.start(&[]);
+        let reply = daemon.get("/v1/setup/orchestrator", &[]);
+        assert_eq!(
+            reply.json(),
+            json!({"url": "https://multica.example.invalid", "workspace": "fogondev", "token_stored": stored})
+        );
+        let output = daemon.terminate();
+        assert!(!everything(&[&reply], &output).contains(SECRET));
+    }
+
+    let setup = Home::new();
+    fs::remove_file(setup.factory()).unwrap();
+    let daemon = setup.start(&[]);
+    assert_eq!(
+        daemon.get("/v1/setup/orchestrator", &[]).json(),
+        json!({"url": null, "workspace": null, "token_stored": false})
+    );
+}
+
+/// A folder `name` under `parent` with a git repo whose `origin` is `url`, and a `.fogon` with
+/// `adr`, `specs` and `scope.md` (no `contracts`).
+fn repo(parent: &Path, name: &str, url: &str) -> PathBuf {
+    let folder = parent.join(name);
+    fs::create_dir_all(folder.join(".git")).unwrap();
+    fs::write(
+        folder.join(".git/config"),
+        format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {url}\n"),
+    )
+    .unwrap();
+    fs::create_dir_all(folder.join(".fogon/adr")).unwrap();
+    fs::create_dir_all(folder.join(".fogon/specs")).unwrap();
+    fs::write(folder.join(".fogon/scope.md"), "scope").unwrap();
+    folder
+}
+
+fn inspect_home() -> (Home, PathBuf) {
+    let home = Home::new();
+    let factory = FACTORY.replace(
+        "        home: true\n",
+        "        home: true\n      - url: https://github.com/example/demo-web\n",
+    );
+    fs::write(home.factory(), factory).unwrap();
+    let canonical = home.dir.path().canonicalize().unwrap();
+    (home, canonical)
+}
+
+#[test]
+fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
+    let (home, root) = inspect_home();
+    let secret = format!("{}{}", "tok_", "NeverShownToTheApp9");
+    let hosted = repo(
+        &root,
+        "demo",
+        &format!("https://user:{secret}@github.com/example/demo.git?a=b#c"),
+    );
+    let other = repo(&root, "other", "git@github.com:someone/else.git");
+    let plain = root.join("plain");
+    fs::create_dir(&plain).unwrap();
+    let daemon = home.start(&[]);
+
+    let reply = daemon.inspect(hosted.to_str().unwrap());
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        json!({
+            "path": hosted.to_str().unwrap(),
+            "git_root": true,
+            "fogon": {"present": true, "adr": true, "contracts": false, "specs": true, "scope": true},
+            "home_repo": "https://github.com/example/demo.git",
+            "linked_repos": ["https://github.com/example/demo-web"],
+            "project": "demo",
+            "station_count": 2,
+        })
+    );
+    let unknown = daemon.inspect(other.to_str().unwrap()).json();
+    assert_eq!(unknown["home_repo"], "git@github.com:someone/else.git");
+    assert_eq!(
+        (
+            &unknown["project"],
+            &unknown["linked_repos"],
+            &unknown["station_count"]
+        ),
+        (&Value::Null, &json!([]), &json!(0))
+    );
+    let bare = daemon.inspect(plain.to_str().unwrap()).json();
+    assert_eq!(bare["git_root"], false);
+    assert_eq!(bare["home_repo"], Value::Null);
+    assert_eq!(bare["fogon"]["present"], false);
+    let output = daemon.terminate();
+    let text = everything(&[&reply], &output);
+    assert!(!text.contains(&secret) && !text.contains("user:"), "{text}");
+
+    // Setup mode: the folder is read, no project is matched.
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let setup = daemon.inspect(hosted.to_str().unwrap()).json();
+    assert_eq!(setup["git_root"], true);
+    assert_eq!(setup["home_repo"], "https://github.com/example/demo.git");
+    assert_eq!(
+        (
+            &setup["project"],
+            &setup["linked_repos"],
+            &setup["station_count"]
+        ),
+        (&Value::Null, &json!([]), &json!(0))
+    );
+}
+
+#[test]
+fn ac40a_the_inspect_refuses_what_is_not_a_canonical_folder_in_the_home() {
+    let (home, root) = inspect_home();
+    let folder = repo(&root, "shop", "https://github.com/o/shop");
+    let file = root.join("file.txt");
+    fs::write(&file, "x").unwrap();
+    std::os::unix::fs::symlink(&folder, root.join("link")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_path = outside.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(&outside_path, root.join("out")).unwrap();
+    let daemon = home.start(&[]);
+    let text = folder.to_str().unwrap();
+    let cases = [
+        "shop".to_owned(),
+        "/etc".to_owned(),
+        root.to_str().unwrap().to_owned(),
+        format!("{text}/../shop"),
+        format!("{text}/"),
+        format!("{}//shop", root.display()),
+        root.join("link").to_str().unwrap().to_owned(),
+        format!("{}/link/.fogon", root.display()),
+        format!("{}/missing", root.display()),
+        file.to_str().unwrap().to_owned(),
+        outside_path.to_str().unwrap().to_owned(),
+        format!("{}/out", root.display()),
+        format!("{}/{}", root.display(), "a".repeat(1025)),
+        String::new(),
+    ];
+    for path in cases {
+        let reply = daemon.inspect(&path);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_path"),
+            "{path}"
+        );
+        let message = reply.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            !path.is_empty() && !message.contains(&path) || path.is_empty(),
+            "{message}"
+        );
+    }
+    for body in [
+        r#"{"path":"/a","other":1}"#,
+        r"{}",
+        r#"{"path":7}"#,
+        r#"["/a"]"#,
+        "not json",
+    ] {
+        let reply = daemon.post("/v1/setup/projects/inspect", body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    let host = daemon.host();
+    let bearer = format!("Bearer {}", daemon.token);
+    let reply = daemon.send(
+        "POST",
+        "/v1/setup/projects/inspect",
+        &[
+            ("Host", &host),
+            ("Authorization", &bearer),
+            ("Content-Type", "text/plain"),
+        ],
+        b"{}",
+    );
+    assert_eq!(reply.status, 415);
+}
+
+#[test]
+fn ac40b_only_the_git_config_is_read() {
+    let (home, root) = inspect_home();
+    let folder = repo(&root, "shop", "https://github.com/o/shop");
+    for path in [folder.join(".git/HEAD"), folder.join(".fogon/scope.md")] {
+        let _ = fs::remove_file(&path);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let daemon = home.start(&[]);
+    let started = Instant::now();
+    let reply = daemon.inspect(folder.to_str().unwrap());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(reply.json()["fogon"]["scope"], false);
+    assert_eq!(reply.json()["home_repo"], "https://github.com/o/shop");
+
+    let config = folder.join(".git/config");
+    for make in [
+        (|config: &Path| {
+            fs::remove_file(config).unwrap();
+            std::os::unix::fs::symlink("/etc/hosts", config).unwrap();
+        }) as fn(&Path),
+        |config| {
+            fs::remove_file(config).unwrap();
+            assert!(
+                Command::new("mkfifo")
+                    .arg(config)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        },
+        |config| {
+            fs::remove_file(config).unwrap();
+            fs::write(
+                config,
+                format!(
+                    "[remote \"origin\"]\n\turl = https://h/o/r\n#{}\n",
+                    "x".repeat(70_000)
+                ),
+            )
+            .unwrap();
+        },
+    ] {
+        make(&config);
+        let reply = daemon.inspect(folder.to_str().unwrap());
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json()["home_repo"], Value::Null);
+    }
+}
+
+#[test]
+fn the_routes_of_part_c8_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [
+        ("GET", "/v1/doctor"),
+        ("GET", "/v1/setup/check"),
+        ("GET", "/v1/setup/orchestrator"),
+        ("POST", "/v1/setup/projects/inspect"),
+    ]
+    .map(|(m, p)| (m.to_owned(), p.to_owned()))
+    .into_iter()
+    .collect();
+    assert_eq!(contract_operations("C8"), expected);
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    for (method, path) in &expected {
+        let reply = if method == "GET" {
+            daemon.get(path, &[])
+        } else {
+            daemon.post(path, "{}")
+        };
+        assert_ne!(reply.status, 404, "{method} {path}");
+    }
 }

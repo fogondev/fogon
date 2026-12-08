@@ -141,6 +141,14 @@ key: the generated settings then carry no Fogón attribution and Claude Code use
 (or `--config`) when it exists, and records the choice so `permissions check` regenerates the same files. Reinstall
 after changing the key.
 
+### Stack commands
+
+The project's toolchain commands (`cargo`, `make`, ...) that the Developer and DevOps roles may run come from the
+optional top-level `stack_commands` list of `factory.yaml`; `--stack-commands a,b` still overrides it for one install.
+Install the permissions with `fogon --config <absolute path to factory.yaml> permissions install`, with no
+`--stack-commands`, so that what the desktop app's brigade screen shows (`fogond` computes it from the same file with the
+same code) is what gets installed. The install prints the factory file it used and where the stack list came from.
+
 ## Making Multica match `factory.yaml`: `fogon sync`
 
 ```sh

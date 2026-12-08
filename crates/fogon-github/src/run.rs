@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 /// Most bytes of a response.
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+/// Most bytes of a job log kept.
+const MAX_LOG: usize = 4 * 1024 * 1024;
 /// Most bytes of `gh`'s stderr read to look for a 404 (never copied anywhere).
 const MAX_STDERR: usize = 64 * 1024;
 /// How long one call may run.
@@ -43,6 +45,15 @@ impl Gh {
 
     /// `gh api --method GET <path>`.
     pub(crate) fn get(&self, path: &str) -> Result<Vec<u8>, Call> {
+        self.fetch(path, MAX_RESPONSE, false)
+    }
+
+    /// The same, for a log: the first 4 MiB are kept and the rest is dropped.
+    pub(crate) fn get_log(&self, path: &str) -> Result<Vec<u8>, Call> {
+        self.fetch(path, MAX_LOG, true)
+    }
+
+    fn fetch(&self, path: &str, cap: usize, keep_cut: bool) -> Result<Vec<u8>, Call> {
         let mut command = Command::new(&self.path);
         command
             .args(["api", "--method", "GET", path])
@@ -60,7 +71,7 @@ impl Gh {
         let mut child = command.spawn().map_err(|_| Call::Failed)?;
         let stdout = child.stdout.take().ok_or(Call::Failed)?;
         let stderr = child.stderr.take().ok_or(Call::Failed)?;
-        let out = thread::spawn(move || read_capped(stdout, MAX_RESPONSE));
+        let out = thread::spawn(move || read_capped(stdout, cap));
         let err = thread::spawn(move || read_capped(stderr, MAX_STDERR));
         let started = Instant::now();
         let status = loop {
@@ -80,6 +91,8 @@ impl Gh {
         let (body, too_big) = out.join().map_err(|_| Call::Failed)?;
         let (stderr, _) = err.join().map_err(|_| Call::Failed)?;
         match status {
+            // A cut log is closed early, so `gh` may exit with an error: the part read is kept.
+            _ if keep_cut && too_big && status.is_some() => Ok(body),
             Some(status) if status.success() && !too_big => Ok(body),
             Some(status) if !status.success() && has_404(&stderr) => Err(Call::NotFound),
             _ => Err(Call::Failed),
