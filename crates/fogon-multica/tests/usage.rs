@@ -250,6 +250,55 @@ async fn an_issue_with_a_control_character_in_its_key_is_skipped() {
 }
 
 #[tokio::test]
+async fn ac20_titles_are_escaped_and_cut_and_creation_times_are_read() {
+    let hostile = format!("a\\u202eb\\u200bc{}", "x".repeat(300));
+    let line = |issue: &str, key: &str, title: &str, created: &str| {
+        format!(
+            "{{\"id\":\"{issue}\",\"identifier\":\"{key}\",\"project_id\":\"{PROJECT}\",\"status\":\"todo\",\
+             \"title\":{title},\"created_at\":{created},\"updated_at\":\"2026-12-06T10:00:00Z\"}}"
+        )
+    };
+    let server = Server::start(move |request| match request.path.as_str() {
+        "/api/workspaces" => workspaces(),
+        _ => Reply::json(
+            200,
+            &format!(
+                "{{\"issues\":[{},{},{}],\"has_more\":false}}",
+                line(
+                    ISSUE_1,
+                    "FOGO-1",
+                    &format!("\"{hostile}\""),
+                    "\"2026-12-06T09:00:00Z\""
+                ),
+                line(ISSUE_2, "FOGO-2", "null", "null"),
+                line(
+                    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                    "FOGO-3",
+                    "\"t\"",
+                    "\"yesterday\""
+                )
+            ),
+        ),
+    });
+    let issues = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect("issues");
+    let title = issues.items[0].title.as_ref().expect("title").as_str();
+    assert!(title.starts_with("a<U+202E>b<U+200B>c"));
+    assert_eq!(title.chars().count(), 200);
+    assert_eq!(
+        issues.items[0].created_at,
+        Some(Timestamp(1_796_547_600_000))
+    );
+    assert!(issues.items[1].title.is_none() && issues.items[1].created_at.is_none());
+    // A malformed creation time skips that one issue, by its ID, without its title.
+    assert_eq!(issues.items.len(), 2);
+    assert_eq!(issues.skipped.len(), 1);
+    assert!(!issues.skipped[0].contains("\"t\""));
+}
+
+#[tokio::test]
 async fn repeated_provider_and_model_lines_are_summed() {
     let twice = "[{\"provider\":\"claude\",\"model\":\"m\",\"input_tokens\":1,\"output_tokens\":2,\"cache_read_tokens\":3,\"cache_write_tokens\":4},\
                   {\"provider\":\"claude\",\"model\":\"m\",\"input_tokens\":10,\"output_tokens\":20,\"cache_read_tokens\":30,\"cache_write_tokens\":40}]";

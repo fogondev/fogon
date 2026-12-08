@@ -24,7 +24,7 @@ fogon-yaml = { path = "../fogon-yaml" }
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "signal", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "signal", "macros", "process"] }
 
 [features]
 # A directory-backed keychain for the tests of the binary. Compiled in only together with
@@ -36,6 +36,7 @@ name = "api"
 required-features = ["test-credential-store"]
 
 [dev-dependencies]
+fogon-multica-emulator = { path = "../fogon-multica-emulator" }
 tempfile.workspace = true
 
 [lints]

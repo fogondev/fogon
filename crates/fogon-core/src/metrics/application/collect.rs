@@ -50,6 +50,9 @@ pub enum MetricsError {
     /// The state failed.
     #[error("{0}")]
     State(#[from] StateError),
+    /// The board was asked for a project the factory does not have.
+    #[error("no such project")]
+    UnknownProject,
     /// A token sum does not fit in 64 bits.
     #[error("token totals overflow")]
     Overflow,
@@ -111,6 +114,7 @@ pub async fn collect_usage(
                 cursor.updated_at == issue.updated_at
                     && cursor.last_activity_at == issue.last_activity_at
                     && !cursor.has_in_flight_run
+                    && (cursor.has_title || issue.title.is_none())
             });
             if unchanged && !full {
                 continue;

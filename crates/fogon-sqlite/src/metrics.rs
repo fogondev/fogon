@@ -7,8 +7,9 @@ use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, RemoteRun, RunStatus,
-    StatusChange, StatusKey, StoreOutcome, StoredRun, TokenCounts, UsageLine,
+    BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey, IssueTimeline, IssueTitle, ModelId,
+    ProviderName, RemoteRun, RunStatus, StatusChange, StatusKey, StoreOutcome, StoredRun,
+    TokenCounts, UsageLine,
 };
 use sea_query::{Expr, ExprTrait, Func, Query};
 use sqlx::Row;
@@ -136,6 +137,47 @@ async fn insert_usage(
     Ok(())
 }
 
+async fn insert_issue_row(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    batch: &IssueBatch,
+) -> Result<(), StateError> {
+    let issue = &batch.issue;
+    let mut insert = Query::insert();
+    insert
+        .into_table(MetricIssues::Table)
+        .columns([
+            MetricIssues::Id,
+            MetricIssues::Scope,
+            MetricIssues::RemoteId,
+            MetricIssues::IssueKey,
+            MetricIssues::RemoteProjectId,
+            MetricIssues::Status,
+            MetricIssues::UpdatedAt,
+            MetricIssues::LastActivityAt,
+            MetricIssues::CollectedAt,
+            MetricIssues::TimelineTruncated,
+            MetricIssues::Title,
+            MetricIssues::CreatedAt,
+        ])
+        .values_panic([
+            new_id()?.as_str().into(),
+            scope.as_str().into(),
+            issue.id.as_str().into(),
+            issue.key.as_str().into(),
+            batch.project.as_str().into(),
+            issue.status.as_str().into(),
+            issue.updated_at.0.into(),
+            issue.last_activity_at.0.into(),
+            batch.collected_at.0.into(),
+            batch.timeline_truncated.into(),
+            issue.title.as_ref().map(ToString::to_string).into(),
+            issue.created_at.map(|at| at.0).into(),
+        ]);
+    exec(conn, &insert).await?;
+    Ok(())
+}
+
 async fn store_issue_row(
     conn: &mut SqliteConnection,
     scope: &StateScope,
@@ -152,48 +194,26 @@ async fn store_issue_row(
             MetricIssues::UpdatedAt,
             MetricIssues::LastActivityAt,
             MetricIssues::TimelineTruncated,
+            MetricIssues::Title,
+            MetricIssues::CreatedAt,
         ])
         .from(MetricIssues::Table)
         .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
         .and_where(Expr::col(MetricIssues::RemoteId).eq(issue.id.as_str()));
     let existing = fetch(conn, &select).await?;
+    let title = issue.title.as_ref().map(ToString::to_string);
+    let created_at = issue.created_at.map(|at| at.0);
     let Some(row) = existing.first() else {
-        let mut insert = Query::insert();
-        insert
-            .into_table(MetricIssues::Table)
-            .columns([
-                MetricIssues::Id,
-                MetricIssues::Scope,
-                MetricIssues::RemoteId,
-                MetricIssues::IssueKey,
-                MetricIssues::RemoteProjectId,
-                MetricIssues::Status,
-                MetricIssues::UpdatedAt,
-                MetricIssues::LastActivityAt,
-                MetricIssues::CollectedAt,
-                MetricIssues::TimelineTruncated,
-            ])
-            .values_panic([
-                new_id()?.as_str().into(),
-                scope.as_str().into(),
-                issue.id.as_str().into(),
-                issue.key.as_str().into(),
-                batch.project.as_str().into(),
-                issue.status.as_str().into(),
-                issue.updated_at.0.into(),
-                issue.last_activity_at.0.into(),
-                batch.collected_at.0.into(),
-                batch.timeline_truncated.into(),
-            ]);
-        exec(conn, &insert).await?;
-        return Ok(());
+        return insert_issue_row(conn, scope, batch).await;
     };
     let same = text(row, "issue_key")? == issue.key.as_str()
         && text(row, "remote_project_id")? == batch.project.as_str()
         && text(row, "status")? == issue.status.as_str()
         && int(row, "updated_at")? == issue.updated_at.0
         && int(row, "last_activity_at")? == issue.last_activity_at.0
-        && flag(row, "timeline_truncated")? == batch.timeline_truncated;
+        && flag(row, "timeline_truncated")? == batch.timeline_truncated
+        && opt_text(row, "title")? == title
+        && opt_int(row, "created_at")? == created_at;
     if !same {
         let mut update = Query::update();
         update
@@ -212,6 +232,8 @@ async fn store_issue_row(
                     MetricIssues::TimelineTruncated,
                     batch.timeline_truncated.into(),
                 ),
+                (MetricIssues::Title, title.into()),
+                (MetricIssues::CreatedAt, created_at.into()),
             ])
             .and_where(Expr::col(MetricIssues::Id).eq(text(row, "id")?));
         exec(conn, &update).await?;
@@ -416,6 +438,7 @@ impl MetricsStore for SqliteStateStore {
                 MetricIssues::RemoteId,
                 MetricIssues::UpdatedAt,
                 MetricIssues::LastActivityAt,
+                MetricIssues::Title,
             ])
             .from(MetricIssues::Table)
             .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()));
@@ -428,6 +451,7 @@ impl MetricsStore for SqliteStateStore {
                     updated_at: Timestamp(int(row, "updated_at")?),
                     last_activity_at: Timestamp(int(row, "last_activity_at")?),
                     has_in_flight_run: open.contains(&remote),
+                    has_title: opt_text(row, "title")?.is_some(),
                     issue: read_remote(&remote)?,
                 })
             })
@@ -510,6 +534,73 @@ impl MetricsStore for SqliteStateStore {
             found[*at].changes.push(change);
         }
         Ok(found)
+    }
+
+    async fn board(&self, scope: &StateScope) -> Result<Vec<BoardIssue>, StateError> {
+        let mut conn = self.read().await?;
+        let mut runs = Query::select();
+        runs.columns([
+            MetricRuns::RemoteIssueId,
+            MetricRuns::RemoteAgentId,
+            MetricRuns::Status,
+            MetricRuns::CreatedAt,
+            MetricRuns::StartedAt,
+            MetricRuns::CompletedAt,
+        ])
+        .from(MetricRuns::Table)
+        .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()));
+        let mut by_issue: BTreeMap<String, Vec<BoardRun>> = BTreeMap::new();
+        for row in fetch(&mut conn, &runs).await? {
+            let status = text(&row, "status")?;
+            by_issue
+                .entry(text(&row, "remote_issue_id")?)
+                .or_default()
+                .push(BoardRun {
+                    agent: opt_text(&row, "remote_agent_id")?
+                        .map(|id| read_remote(&id))
+                        .transpose()?,
+                    status: RunStatus::new(&status)
+                        .map_err(|_| corrupt("run status", &status, "not valid"))?,
+                    created_at: Timestamp(int(&row, "created_at")?),
+                    started_at: opt_int(&row, "started_at")?.map(Timestamp),
+                    completed_at: opt_int(&row, "completed_at")?.map(Timestamp),
+                });
+        }
+        let mut issues = Query::select();
+        issues
+            .columns([
+                MetricIssues::RemoteId,
+                MetricIssues::IssueKey,
+                MetricIssues::RemoteProjectId,
+                MetricIssues::Status,
+                MetricIssues::Title,
+                MetricIssues::CreatedAt,
+            ])
+            .from(MetricIssues::Table)
+            .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
+            .order_by(MetricIssues::RemoteId, sea_query::Order::Asc);
+        fetch(&mut conn, &issues)
+            .await?
+            .iter()
+            .map(|row| {
+                let remote = text(row, "remote_id")?;
+                let key = text(row, "issue_key")?;
+                let status = text(row, "status")?;
+                Ok(BoardIssue {
+                    runs: by_issue.remove(&remote).unwrap_or_default(),
+                    id: read_remote(&remote)?,
+                    key: IssueKey::new(&key)
+                        .map_err(|_| corrupt("issue key", &key, "not valid"))?,
+                    // Kept escaped, and escaped again on the way out: a row edited by hand is no
+                    // way around the rule.
+                    title: opt_text(row, "title")?.map(|t| IssueTitle::new(&t)),
+                    created_at: opt_int(row, "created_at")?.map(Timestamp),
+                    status: StatusKey::new(&status)
+                        .map_err(|_| corrupt("status", &status, "not valid"))?,
+                    project: read_remote(&text(row, "remote_project_id")?)?,
+                })
+            })
+            .collect()
     }
 
     async fn assign_role(

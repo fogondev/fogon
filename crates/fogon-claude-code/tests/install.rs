@@ -688,7 +688,12 @@ fn every_role_runs_bash_in_the_os_sandbox() {
         assert_eq!(sandbox["allowUnsandboxedCommands"], false, "{role}");
         assert!(sandbox.get("excludedCommands").is_none(), "{role}");
         let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
-        for path in ["~/.fogon/brasa", "~/.multica", "~/.ssh"] {
+        for path in [
+            "~/.fogon/brasa",
+            "~/.fogon/fogond.json",
+            "~/.multica",
+            "~/.ssh",
+        ] {
             assert!(deny_read.contains(&Value::from(path)), "{role}: {path}");
         }
         let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
@@ -701,6 +706,13 @@ fn every_role_runs_bash_in_the_os_sandbox() {
         assert_eq!(network["strictAllowlist"], true, "{role}");
         let domains = network["allowedDomains"].as_array().unwrap();
         assert!(domains.contains(&Value::from("github.com")), "{role}");
+        // CI logs, so a role can read why a check failed.
+        assert!(
+            domains.contains(&Value::from(
+                "results-receiver.actions.githubusercontent.com"
+            )),
+            "{role}"
+        );
         assert!(domains.contains(&Value::from("multica.example")), "{role}");
         let lookups = network["allowMachLookup"].as_array().unwrap();
         assert!(lookups.contains(&Value::from("com.apple.trustd.agent")));
