@@ -625,8 +625,7 @@ Production code only (tests, emulators, docs and lockfiles do not count). No rev
 | A3 | The CI gate checks the criteria-to-test mapping (D77) | 3 | about 170: mapping parsing and validation 60, nextest line parsing 40, rule and verdict table 70 |
 | B | The one workflow migration: Fogón projects run the CI gate, the `qa` step leaves (role, `factory.yaml`, sync, install, roles and docs, D76 and D77, live check) | 4 | about 440: role and pack `when` 90, factory key and validation 80, sync rendering and agent 90, `qa` removal and the sync blocker 60, install settings 120 |
 
-Sub-issues: A1 is FOGO-144, C is FOGO-145, A2 is FOGO-146, B is FOGO-147; D and A3 were added for D77 (keys in the
-issue's children). A1 and C can run in parallel; A2 and D after A1; A3 after A2 (it reads the job logs A2 adds).
+Sub-issues: A1 is FOGO-144, C is FOGO-145, A2 is FOGO-146, D is FOGO-148, A3 is FOGO-149, B is FOGO-147. A1 and C can run in parallel; A2 and D after A1; A3 after A2 (it reads the job logs A2 adds).
 B goes last: it depends on A1, A3, C and D, because switching the workflow before `infra` and `test_suite` exist
 would strand infrastructure and test-suite tasks, and removing `qa` before A3 would drop QA's one check without its
 replacement. The migration (D76 and D77 at once) happens when B is synced and installed (rollout below), after
