@@ -41,20 +41,20 @@ jobs:
         run: python3 -m unittest discover -s scripts/desktop -v
 
   # DX-AC2: each rule of biome.json bites on a fixture. Not path-filtered and independent of the app, so the config is
-  # exercised on every pull request. Biome is installed from the exact version root package.json pins, with install
-  # scripts off; once the lockfile exists (first app PR) this becomes `pnpm install --frozen-lockfile`.
+  # exercised on every pull request. Biome comes from the frozen lockfile, with install scripts off.
   biome-rules:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.11.0
-      - name: Install Biome (pinned, no scripts)
-        run: npm install --prefix "$RUNNER_TEMP/biome" --ignore-scripts --no-audit --no-fund @biomejs/biome@2.6.10
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Biome fixtures
         env:
-          BIOME_BIN: ${{ runner.temp }}/biome/node_modules/.bin/biome
+          BIOME_BIN: ${{ github.workspace }}/node_modules/.bin/biome
           REQUIRE_BIOME: "1"
         run: python3 -m unittest scripts/desktop/test_biome_rules.py -v
 

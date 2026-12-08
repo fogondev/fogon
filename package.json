@@ -12,6 +12,6 @@
     "bundle-size": "pnpm --filter @fogon/design-rules bundle-size"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10"
+    "@biomejs/biome": "2.6.9"
   }
 }
