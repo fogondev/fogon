@@ -1,4 +1,6 @@
-//! `fogon doctor` as a user runs it, against a simulated Multica and a `factory.yaml`.
+//! `fogon doctor` as a user runs it, against a simulated Multica and a `factory.yaml`. Every run uses
+//! the directory-backed test keychain (`test-credential-store`), never the system's: the doctor reads
+//! the eval token, and on a developer's Mac the real keychain would ask for their password.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
@@ -15,6 +17,16 @@ use support::{Reply, Server, dead_url};
 const TOKEN: &str = "mul_s3cr3t_t0k3n";
 /// The last line of every run that gets to print a report.
 const SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runtime>' on the runtime's machine as the agents' user)";
+
+/// The stderr of a run without the test keychain's warning line, which every command but
+/// `--help` prints first.
+fn without_keychain_warning(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| !line.starts_with("warning: using the test keychain"))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
 
 struct Run {
     code: Option<i32>,
@@ -52,10 +64,13 @@ fn file_with_url(url: &str) -> String {
 
 /// Runs `fogon <args>` in `cwd` with exactly the given `MULTICA_*` variables.
 fn fogon_in(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    let keychain = tempfile::tempdir().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
     command
         .current_dir(cwd)
         .args(args)
+        .env("FOGON_TEST_CREDENTIAL_STORE", keychain.path())
+        .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
         // No real Docker: the eval lines of the doctor must not depend on this machine.
         .env("FOGON_DOCKER", "/nonexistent/docker")
         .env_remove("MULTICA_URL")
@@ -68,7 +83,7 @@ fn fogon_in(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
     let run = Run {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stderr: without_keychain_warning(&output.stderr),
     };
     // AC9: the token is in neither stream, whatever happened.
     assert!(!run.stdout.contains(TOKEN), "stdout: {}", run.stdout);
@@ -564,9 +579,12 @@ fn an_environment_proxy_never_sees_a_loopback_http_request() {
     let proxy = Server::start(|_| Reply::status(500));
     let server = Server::healthy("fogondev", "{\"server_version\":\"1.0.0\"}");
     let workspace = Workspace::with_file(FILE);
+    let keychain = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .current_dir(workspace.path())
         .arg("doctor")
+        .env("FOGON_TEST_CREDENTIAL_STORE", keychain.path())
+        .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
         .env("MULTICA_URL", &server.url)
         .env("MULTICA_API_TOKEN", TOKEN)
         .env("MULTICA_WORKSPACE", "fogondev")

@@ -1,5 +1,6 @@
 //! `fogon doctor` and the runtimes of `factory.yaml`: the real binary, a temporary
-//! `factory.yaml` and state file, and the Multica emulator (D48). Never a real Multica.
+//! `factory.yaml` and state file, and the Multica emulator (D48). Never a real Multica, and never
+//! the system keychain: every run uses the directory-backed test keychain (`test-credential-store`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
@@ -26,6 +27,17 @@ fn claude(id: &str, daemon: &str, name: &str, status: &str) -> Value {
 struct World {
     multica: Emulator,
     dir: tempfile::TempDir,
+    keychain: tempfile::TempDir,
+}
+
+/// The stderr of a run without the test keychain's warning line, which every command but
+/// `--help` prints first.
+fn without_keychain_warning(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| !line.starts_with("warning: using the test keychain"))
+        .map(|line| format!("{line}\n"))
+        .collect()
 }
 
 struct Run {
@@ -46,6 +58,7 @@ impl World {
         let world = Self {
             multica: Emulator::start(seed).expect("the emulator starts"),
             dir: tempfile::tempdir().unwrap(),
+            keychain: tempfile::tempdir().unwrap(),
         };
         std::fs::write(
             world.dir.path().join("factory.yaml"),
@@ -62,6 +75,8 @@ impl World {
     fn fogon(&self, args: &[&str]) -> Run {
         let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
             .env("FOGON_DOCKER", "/nonexistent/docker")
+            .env("FOGON_TEST_CREDENTIAL_STORE", self.keychain.path())
+            .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
             .current_dir(self.dir.path())
             .args(args)
             .args([
@@ -77,7 +92,7 @@ impl World {
         let run = Run {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stderr: without_keychain_warning(&output.stderr),
         };
         assert!(!run.stdout.contains(TOKEN) && !run.stderr.contains(TOKEN));
         assert_eq!(self.multica.log()["unexpected"], json!([]));
@@ -239,6 +254,8 @@ fn when_the_connection_fails_no_runtime_line_is_printed_and_none_is_requested() 
     let world = World::new();
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .env("FOGON_DOCKER", "/nonexistent/docker")
+        .env("FOGON_TEST_CREDENTIAL_STORE", world.keychain.path())
+        .env_remove("FOGON_TEST_CREDENTIAL_STORE_FAIL")
         .current_dir(world.dir.path())
         .args([
             "doctor",
