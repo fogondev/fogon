@@ -1683,3 +1683,186 @@ impl Daemon {
             .to_owned()
     }
 }
+
+// ---- Part CH1: the chat thread, read side (the poller and the N3 guard) ----
+
+const HUMAN: &str = "00000000-0000-4000-8000-000000000001";
+const OTHER_OWNER: &str = "00000000-0000-4000-8000-0000000e0002";
+
+impl Daemon {
+    fn post(&self, path: &str, body: &str) -> Reply {
+        let bearer = format!("Bearer {}", self.token);
+        let host = self.host();
+        self.send(
+            "POST",
+            path,
+            &[
+                ("Host", &host),
+                ("Authorization", &bearer),
+                ("Content-Type", "application/json"),
+            ],
+            body.as_bytes(),
+        )
+    }
+
+    fn refused(&self) -> Value {
+        self.get("/v1/health", &[]).json()["chat"]["refused"].clone()
+    }
+}
+
+/// The board seed with its runtime owned by `owner` (a user other than the human, or the human).
+fn chat_seed(owner: &str) -> Seed {
+    let mut seed = board_seed(now_millis());
+    seed["runtimes"][0]["owner_id"] = json!(owner);
+    Seed::from_json(&seed.to_string()).unwrap()
+}
+
+#[test]
+fn ac52_the_chat_is_refused_until_no_runtime_is_the_humans() {
+    let emulator = Emulator::start(chat_seed(HUMAN)).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the guard's verdict", || {
+        daemon.refused().is_string()
+            && daemon.refused() != json!(fogon_core::chat::domain::UNCHECKED)
+    });
+    let message = daemon.refused();
+    for (method, path) in [
+        ("GET", "/v1/chat/demo"),
+        ("POST", "/v1/chat/demo/session"),
+        ("GET", "/v1/chat/demo/messages"),
+    ] {
+        let reply = if method == "GET" {
+            daemon.get(path, &[])
+        } else {
+            daemon.post(path, "{}")
+        };
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "not_allowed"),
+            "{path}"
+        );
+        assert_eq!(reply.json()["error"]["message"], message);
+    }
+    // The owner changes: the next check lets the chat through.
+    emulator.with_state(|state| state["runtimes"][0]["owner_id"] = json!(OTHER_OWNER));
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    assert_eq!(daemon.get("/v1/chat/demo", &[]).status, 200);
+}
+
+#[test]
+fn ac53_the_session_is_created_once_and_the_thread_pages_from_the_newest() {
+    let emulator = Emulator::start(chat_seed(OTHER_OWNER)).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+
+    assert_eq!(daemon.get("/v1/chat/nope", &[]).status, 404);
+    let before = daemon.get("/v1/chat/demo", &[]).json();
+    assert_eq!(before["session"], Value::Null);
+    assert_eq!(before["cos_agent"], "chief-of-staff");
+    assert_eq!(before["cos_state"], "idle");
+    let empty = daemon.get("/v1/chat/demo/messages", &[]).json();
+    assert_eq!(empty["next_cursor"], Value::Null);
+
+    // The body must be exactly an empty object.
+    for body in ["", "[]", r#"{"a":1}"#] {
+        let bad = daemon.post("/v1/chat/demo/session", body);
+        assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_body"));
+    }
+    let created = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(created.status, 200, "{}", created.body);
+    let session = created.json();
+    let id = session["session"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(daemon.post("/v1/chat/demo/session", "{}").json(), session);
+    assert_eq!(daemon.get("/v1/chat/demo", &[]).json(), session);
+
+    emulator.with_state(|state| {
+        let messages: Vec<Value> = (1..=5)
+            .map(|n| {
+                json!({"id": uid(0xb00 + n), "role": if n % 2 == 1 { "user" } else { "assistant" },
+                    "content": format!("message {n}"),
+                    "created_at": format!("2026-12-08T10:00:0{n}Z")})
+            })
+            .collect();
+        let sessions = state["chat_sessions"].as_array_mut().unwrap();
+        let found = sessions
+            .iter_mut()
+            .find(|s| s["id"] == id.as_str())
+            .unwrap();
+        found["messages"] = json!(messages);
+    });
+    let first = daemon.get("/v1/chat/demo/messages?limit=2", &[]);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let first = first.json();
+    let texts = |page: &Value| -> Vec<String> {
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(texts(&first), ["message 4", "message 5"]);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let second = daemon
+        .get(
+            &format!("/v1/chat/demo/messages?limit=2&cursor={cursor}"),
+            &[],
+        )
+        .json();
+    assert_eq!(texts(&second), ["message 2", "message 3"]);
+
+    // Bad queries: a cursor of another shape, an unknown one, a limit out of range.
+    for query in [
+        "cursor=nope",
+        "cursor=00000000-c1",
+        "limit=0",
+        "limit=101",
+        "limit=x",
+    ] {
+        let reply = daemon.get(&format!("/v1/chat/demo/messages?{query}"), &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_query"),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn ac54_in_setup_mode_the_chat_asks_for_the_setup_and_health_has_no_chat() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for path in ["/v1/chat/demo", "/v1/chat/demo/messages"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required")
+        );
+    }
+    let reply = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+    assert!(daemon.get("/v1/health", &[]).json().get("chat").is_none());
+}
+
+#[test]
+fn the_routes_of_part_ch1_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [
+        ("GET", "/v1/chat/{project}"),
+        ("POST", "/v1/chat/{project}/session"),
+        ("GET", "/v1/chat/{project}/messages"),
+    ]
+    .map(|(m, p)| (m.to_owned(), p.to_owned()))
+    .into_iter()
+    .collect();
+    assert_eq!(contract_operations("CH1"), expected);
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.health_contract(), contract_version());
+    assert_eq!(contract_version(), "1.2.0");
+}
