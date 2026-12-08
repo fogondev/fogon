@@ -25,7 +25,7 @@ test("every base-component fixture renders in both themes", async ({ page }) => 
       await page.goto(`/dev/gallery/components?theme=${theme}&fixture=${name}`);
       await expect(page.locator(`[data-fixture-name="${name}"]`)).toBeVisible();
       if (name === "toast") {
-        await expect(page.getByText("Order up!")).toBeVisible();
+        await expect(page.getByText("Order up!", { exact: true })).toBeVisible();
       }
       if (name.endsWith("dialog")) {
         await expect(page.getByRole("dialog")).toBeVisible();
