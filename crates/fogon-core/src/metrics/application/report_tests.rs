@@ -562,3 +562,45 @@ async fn changes_with_the_same_time_are_ordered_by_activity_id() {
     assert_eq!(stage(&report, "b").time.millis, 0);
     assert_eq!(stage(&report, "c").time.millis, 1_000);
 }
+
+#[tokio::test]
+async fn the_stats_document_has_sorted_keys_and_the_collection_counters() {
+    use super::{CollectSummary, StatsDocument};
+    let report = report(vec![stored(
+        "FOGO-1",
+        Some(Role::Developer),
+        150,
+        vec![line("claude-sonnet-5-5", 10)],
+    )])
+    .await
+    .expect("report");
+    let period = (Timestamp(100), Timestamp(200));
+    let summary = CollectSummary {
+        issues_seen: 4,
+        issues_fetched: 3,
+        runs_added: 2,
+        runs_updated: 1,
+        changes_added: 5,
+        ..CollectSummary::default()
+    };
+    let json =
+        serde_json::to_string(&StatsDocument::new(period, Some(&summary), &report)).expect("json");
+    let value: serde_json::Value = serde_json::from_str(&json).expect("parse");
+    assert_eq!(
+        value["collection"],
+        serde_json::json!({"issues_seen": 4, "issues_fetched": 3, "runs_added": 2,
+                           "runs_updated": 1, "status_changes_added": 5, "skipped": false})
+    );
+    assert_eq!(value["schema"], "fogon.stats/v1");
+    assert_eq!(value["period"]["since"], "1970-01-01T00:00:00Z");
+    assert_eq!(value["by_role"][0]["role"], "developer");
+    // Keys come out sorted, whatever the order they were built in.
+    assert!(
+        json.starts_with("{\"by_issue\":[{\"cache_read_tokens\":2,"),
+        "{json}"
+    );
+    assert!(json.contains("\"collection\":{\"issues_fetched\":3,\"issues_seen\":4,"));
+    let skipped = serde_json::to_value(StatsDocument::new(period, None, &report)).expect("value");
+    assert_eq!(skipped["collection"]["skipped"], true);
+    assert_eq!(skipped["collection"]["runs_added"], 0);
+}

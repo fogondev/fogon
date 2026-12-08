@@ -104,9 +104,23 @@ async fn seed(path: &Path) {
     let store = SqliteStateStore::open(path).await.unwrap();
     let scope = StateScope::new(format!("multica:127.0.0.1:9/{WORKSPACE}")).unwrap();
     let first = vec![
-        run("r1", "FOGO-1", Some(Role::Developer), 2, 100, "claude-sonnet-5-5"),
+        run(
+            "r1",
+            "FOGO-1",
+            Some(Role::Developer),
+            2,
+            100,
+            "claude-sonnet-5-5",
+        ),
         run("r2", "FOGO-1", None, 3, 200, "claude-sonnet-5-5"),
-        run("r3", "FOGO-1", Some(Role::Architect), 3, 50, "mystery-model"),
+        run(
+            "r3",
+            "FOGO-1",
+            Some(Role::Architect),
+            3,
+            50,
+            "mystery-model",
+        ),
     ];
     let first_changes = vec![
         change("a1", 2, 8, "todo", "spec_ready"),
@@ -114,7 +128,14 @@ async fn seed(path: &Path) {
         change("a3", 2, 14, "design_review", "spec_ready"),
         change("a4", 3, 9, "spec_ready", "in_dev"),
     ];
-    let second = vec![run("r4", "FOGO-2", Some(Role::Developer), 4, 300, "claude-sonnet-5-5")];
+    let second = vec![run(
+        "r4",
+        "FOGO-2",
+        Some(Role::Developer),
+        4,
+        300,
+        "claude-sonnet-5-5",
+    )];
     let second_changes = vec![
         change("b1", 4, 8, "security_review", "ready_for_human"),
         change("b2", 4, 12, "ready_for_human", "done"),
@@ -166,12 +187,18 @@ fn ac28b_the_json_document_is_byte_identical_to_the_recorded_goldens() {
     let config_path = dir.path().join("factory.yaml");
     std::fs::write(&config_path, config()).unwrap();
     let empty_state = dir.path().join("empty.db");
-    check("stats_empty.json", &stats(dir.path(), &config_path, &empty_state));
+    check(
+        "stats_empty.json",
+        &stats(dir.path(), &config_path, &empty_state),
+    );
     let state = dir.path().join("state.db");
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(seed(&state));
-    check("stats_seeded.json", &stats(dir.path(), &config_path, &state));
+    check(
+        "stats_seeded.json",
+        &stats(dir.path(), &config_path, &state),
+    );
 }
