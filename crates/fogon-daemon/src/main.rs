@@ -7,6 +7,7 @@ mod app;
 mod connection;
 mod engine;
 mod events;
+mod setup;
 mod sse;
 mod store;
 
@@ -284,6 +285,10 @@ async fn run(cli: Cli) -> Result<(), String> {
         engine: engine.clone(),
         events,
         stop: stop_rx,
+        factory: factory.map(Arc::new),
+        home: std::fs::canonicalize(&home).ok(),
+        doctor_lock: tokio::sync::Mutex::new(()),
+        check_lock: tokio::sync::Mutex::new(()),
     });
     let collector = engine.map(|engine| {
         tokio::spawn(engine.collect_forever(Duration::from_secs(u64::from(poll_interval))))

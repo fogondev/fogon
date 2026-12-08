@@ -4,8 +4,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fogon_core::factory::application::Clock;
-use fogon_core::factory::domain::{Role, StateScope, Timestamp};
+use fogon_core::factory::application::{
+    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, run_doctor,
+};
+use fogon_core::factory::domain::{Factory, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::{
     BoardContext, CollectContext, MetricsError, collect_usage, service_board, service_snapshot,
 };
@@ -92,6 +94,21 @@ impl Engine {
             now,
             day: local_day(now).await,
         }
+    }
+
+    /// The doctor checks against the orchestrator now (reads only, no host checks).
+    pub(crate) async fn doctor(&self, factory: &Factory) -> DoctorReport {
+        let state = match self.store.runtimes(&self.scope).await {
+            Ok(rows) => DoctorState::Known(rows),
+            Err(error) => DoctorState::Unreadable(error.to_string()),
+        };
+        run_doctor(
+            OrchestratorAccess::Connect(&self.orchestrator),
+            factory,
+            &state,
+            None,
+        )
+        .await
     }
 
     /// `last_success_at` and `last_error` of `GET /v1/health`.

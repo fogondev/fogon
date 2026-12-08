@@ -1,6 +1,7 @@
 //! Shared value objects.
 
 mod format_char;
+mod git_config;
 mod name;
 mod quote;
 mod repo_url;
@@ -8,8 +9,12 @@ mod rfc3339;
 mod secret;
 
 pub use format_char::is_cf;
+pub use git_config::origin_url;
 pub use name::{InvalidName, Name};
 pub use quote::quote;
-pub use repo_url::{check_repo_url, normalize_repo_url, redact_userinfo, ssh_to_https};
+pub use repo_url::{
+    check_repo_url, normalize_repo_url, redact_userinfo, same_repository, ssh_to_https,
+    strip_remote_url,
+};
 pub use rfc3339::{format_rfc3339, parse_date, parse_rfc3339};
 pub use secret::Secret;
