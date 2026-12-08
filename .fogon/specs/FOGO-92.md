@@ -23,7 +23,7 @@ output to the human's screen: agents read secrets (`.env`, keys, tokens) in the 
   path rule with work-directory containment (CISO N4), the line pipeline (scrub, escape, cut) and the port
   `RunMessageSource`. Pure, tested with fixtures. Plus `shared::domain::untrusted` copied from CH1 (see
   "Prerequisite").
-- `fogon-multica`: the run messages read and the run's work directory read, both in `multica.yaml` (1.6.0).
+- `fogon-multica`: the run messages read and the run's work directory read, both in `multica.yaml` (1.7.0).
 - `fogon-multica-emulator`: serves the run messages from the seed (`multica-emulator.yaml` 1.5.0).
 - `fogon-daemon`: the line tracker in the collector cycle, `GET /v1/line`, `GET /v1/line/{agent}/actions`, and the
   `station.action` event.
@@ -55,9 +55,11 @@ output to the human's screen: agents read secrets (`.env`, keys, tokens) in the 
 **Prerequisite: CH1's redaction file (decided by the human, 2026-12-08: fallback).** CH1 (PR #111) is not merged.
 C5 adds `crates/fogon-core/src/shared/domain/untrusted.rs`, its tests and its `mod`/`pub use` lines **byte-identical
 to `fogon/FOGO-96`'s head**: copied, never reworked, so whichever of the two PRs merges second gets a no-op for that
-file. If CH1 changes the file before C5 merges, C5 copies the new version. Contract versions below assume CH1's
-contract changes merge first (`multica.yaml` 1.5.x, `multica-emulator.yaml` 1.4.0); if C5 merges first, it takes the
-next free numbers at merge time and says so in the PR.
+file. If CH1 changes the file before C5 merges, C5 copies the new version. Since CH1 merged (PR #111 on `develop`,
+2026-12-08), C5 takes `develop`'s `untrusted.rs` when it merges `develop`. Contract versions follow what is on
+`develop` at that merge: FOGO-143 took `multica.yaml` 1.5.0 and CH1 1.6.0 and 1.6.1, so C5's changes are **1.7.0**;
+CH1 took `multica-emulator.yaml` 1.4.0, so C5's stay **1.5.0**. If `develop` moves again before C5 merges, C5 takes
+the next free numbers and says so in the PR.
 
 ## The run-messages API (confirmed by the human in Multica's source, `e1fe10d6694848e35dd1aa00e08cd11d93e545ac`)
 
@@ -174,7 +176,7 @@ failure.
 
 `fogon-multica` implements it with the human's token and the workspace slug, as the other reads:
 
-- `listTaskMessages` (`multica.yaml` 1.6.0): `GET /api/tasks/{id}/messages?since=<after>`; deserializes only the
+- `listTaskMessages` (`multica.yaml` 1.7.0): `GET /api/tasks/{id}/messages?since=<after>`; deserializes only the
   fields listed in "The run-messages API", each text field cut to its first 256 bytes. Everything else is skipped by
   the parser and never kept, logged or returned. The adapter sorts by `seq` and drops duplicates and any `seq` not
   greater than `after` (defense against a server change). **Cap while streaming (N5, P4):** the body is read chunk by
@@ -236,7 +238,7 @@ Both answer `409 setup_required` in setup mode and `500 internal` when the state
 - **`fogond.yaml`:** descriptions only (the C5 operations' errors, `files_touched`, `ActionLine.failed` always
   false). Version stays 1.1.0 (CH1 moves it to 1.2.0): no field, code or route is added or removed, and the daemon's
   contract test compares `info.version` with `CONTRACT_VERSION`.
-- **`multica.yaml` 1.6.0:** `listTaskMessages` as confirmed (no `x-fogon-verify`), `TaskMessage`, and
+- **`multica.yaml` 1.7.0:** `listTaskMessages` as confirmed (no `x-fogon-verify`), `TaskMessage`, and
   `TaskRun.work_dir`. Additive.
 - **`multica-emulator.yaml` 1.5.0:** the seed gains `task_messages` (run id → messages, served by `listTaskMessages`
   with `since`, `400` for a non-integer `since`, `404` for an unknown run). Additive.
@@ -261,7 +263,7 @@ FOGO-85's AC29 to AC32 hold, with the changes below. Server criteria QA cannot r
 tests.
 
 - **AC29a (done by the human, 2026-12-08).** `listTaskMessages` was confirmed in Multica's source (see "The
-  run-messages API"). The Developer encodes it: `multica.yaml` 1.6.0 without `x-fogon-verify` (in this spec's PR), the
+  run-messages API"). The Developer encodes it: `multica.yaml` 1.7.0 without `x-fogon-verify` (in this spec's PR), the
   emulator, and an adapter test that parses a response with every field of `TaskMessagePayload` (including
   `call_id`, `output_truncated`, `issue_id`, a `text` and an `error` message, and nanosecond `created_at`) and keeps
   only the listed ones.
