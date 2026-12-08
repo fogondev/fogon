@@ -16,6 +16,9 @@
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
+# C6 (FOGO-93, spec .fogon/specs/FOGO-93.md) changes `StationDetail` in place, as no daemon serves the brigade routes
+# yet: memory entries gain `tier`, the station gains `memory_status`, and the descriptions say how permissions and
+# `provider_config` are computed (placeholders for the agents' machine paths). No version change by itself.
 #
 # `x-fogon-untrusted: true` marks text that comes from Multica, GitHub or files agents write. Clients render it as
 # text, or as markdown with raw HTML disabled; the daemon already shows hidden and format characters as `<U+XXXX>`.
@@ -1412,34 +1415,64 @@ components:
         tagline: { type: [string, "null"], description: The `description` of the role's `ROLE.md`. }
 
     StationDetail:
+      description: >-
+        Read-only (D59). Permissions and `provider_config` are computed by the same code as `fogon permissions install`
+        from the embedded pack and `factory.yaml` (including its optional `stack_commands`), never read from the
+        agents' home. The agents' machine paths are shown as fixed placeholders: `<agents-home>/.fogon` (install
+        dir), `<fogon>` (guard), `<fogon-mcp>` (memory server) and `<agents-home>/.fogon/brasa/memory.db`. A role
+        with two or more agents makes every agent's detail `409 refused` (install refuses the whole factory); an
+        agent not in `factory.yaml` is `404 not_found`.
       allOf:
         - $ref: "#/components/schemas/Station"
         - type: object
-          required: [personality, memory, recipe, permissions, skills, subagents, provider_config]
+          required: [personality, memory, memory_status, recipe, permissions, skills, subagents, provider_config]
           properties:
             personality:
               type: object
               additionalProperties: false
               required: [autonomy, verbosity, strictness]
               properties:
-                autonomy: { type: string }
-                verbosity: { type: string }
-                strictness: { type: "null", description: Not in the factory model yet. }
+                autonomy: { type: string, enum: [low, medium, high] }
+                verbosity: { type: string, enum: [low, medium, high] }
+                strictness:
+                  type: "null"
+                  description: Not shown in v1 (FOGO-93 Decision 3); showing it is a later minor change.
             memory:
               type: array
+              maxItems: 200
+              description: >-
+                The role's Brasa entries, semantic first, then episodic, each newest first; never working notes.
+                Empty unless `memory_status` is `available`.
               items:
                 type: object
-                required: [ref, title, body, agent, task, date]
+                required: [ref, tier, title, body, agent, task, date]
                 properties:
-                  ref: { type: string }
-                  title: { type: string, x-fogon-untrusted: true }
-                  body: { type: string, x-fogon-untrusted: true }
+                  ref: { type: string, description: The Brasa entry id. }
+                  tier: { type: string, enum: [semantic, episodic] }
+                  title:
+                    type: string
+                    maxLength: 80
+                    description: The first line of the text, escaped.
+                    x-fogon-untrusted: true
+                  body: { type: string, maxLength: 2000, x-fogon-untrusted: true }
                   agent: { type: [string, "null"], x-fogon-untrusted: true }
                   task: { type: [string, "null"], x-fogon-untrusted: true }
-                  date: { type: [string, "null"], x-fogon-untrusted: true }
+                  date: { type: [string, "null"], description: RFC 3339 UTC, when the entry was written. }
+            memory_status:
+              type: string
+              enum: [available, missing, unreadable]
+              description: >-
+                Brasa's database (`fogond --memory`), opened read-only per request and never created or migrated:
+                `missing` when there is no file, `unreadable` when it cannot be opened read-only or its migrations are
+                not the ones this build knows.
             recipe: { type: string, description: The role's `ROLE.md` from the embedded pack. }
             permissions:
               type: array
+              description: >-
+                One rule per entry of the role's generated `policy.json`, in its field and list order:
+                `write: <glob>`, `deny_write: <glob>`, `command: <program>`, `multica: <words>`,
+                `network: true|false`, then `git_scope: workdir` and `gh: <words>` when the role has them. A command
+                appended from the stack list has source `stack_commands`. `factory` comes with AP2 (`agents[].allow`).
               items:
                 type: object
                 required: [rule, source]
@@ -1450,7 +1483,9 @@ components:
             subagents: { type: array, maxItems: 0, items: { type: string } }
             provider_config:
               type: object
-              description: The generated provider settings (Claude Code `settings.json`), without environment values.
+              description: >-
+                The role's generated Claude Code `settings.json`, as rendered for install with the placeholders above,
+                without its top-level `env` object (no environment values).
 
     PullRequest:
       type: object

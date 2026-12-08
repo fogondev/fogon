@@ -28,6 +28,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::brigade::{Brigade, StationError};
 use crate::chat::{Chat, ChatFailure};
 use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
@@ -59,6 +60,8 @@ pub(crate) struct App {
     pub(crate) health: Value,
     /// `GET /v1/kitchen` body; `None` in setup mode.
     pub(crate) kitchen: Option<Value>,
+    /// The brigade view; `None` in setup mode.
+    pub(crate) brigade: Option<Brigade>,
     /// The collector and the board; `None` in setup mode.
     pub(crate) engine: Option<Arc<Engine>>,
     /// The event log, in every mode.
@@ -88,6 +91,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/line", get(line))
         .route("/v1/line/{agent}/actions", get(line_actions))
         .route("/v1/events", get(events))
+        .route("/v1/brigade", get(stations))
+        .route("/v1/brigade/{agent}", get(station))
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
@@ -211,12 +216,47 @@ fn line_response(result: Result<Value, LineFailure>) -> Response {
     }
 }
 
+/// The answer when there is no `factory.yaml`.
 fn setup_required() -> Response {
     failure(
         StatusCode::CONFLICT,
         "setup_required",
         "there is no factory.yaml yet: finish the setup first",
     )
+}
+
+/// `GET /v1/brigade`: the stations, read-only.
+async fn stations(State(app): State<Arc<App>>) -> Response {
+    let Some(brigade) = &app.brigade else {
+        return setup_required();
+    };
+    match brigade.stations() {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => station_failure(error),
+    }
+}
+
+/// `GET /v1/brigade/{agent}`: one station in detail, read-only.
+async fn station(State(app): State<Arc<App>>, Path(agent): Path<String>) -> Response {
+    let Some(brigade) = &app.brigade else {
+        return setup_required();
+    };
+    match brigade.detail(&agent).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => station_failure(error),
+    }
+}
+
+fn station_failure(error: StationError) -> Response {
+    match error {
+        StationError::NotFound => failure(StatusCode::NOT_FOUND, "not_found", "no such agent"),
+        StationError::Refused(message) => failure(StatusCode::CONFLICT, "refused", &message),
+        StationError::Internal => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the station could not be built",
+        ),
+    }
 }
 
 fn unreadable() -> Response {

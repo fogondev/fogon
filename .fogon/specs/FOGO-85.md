@@ -572,6 +572,9 @@ output. It builds each line from a fixed template and a few allow-listed fields:
   - `skills: []`, `subagents: []`;
   - `provider_config`: the generated provider settings (Claude Code `settings.json` content) as computed by the same
     use case, with any environment value removed.
+- C6's details, checked against `develop` (FOGO-93, `.fogon/specs/FOGO-93.md`, newer than this section): memory is
+  Brasa (D62), read-only from `fogond --memory`, with `memory_status`; `factory.yaml` gains optional
+  `stack_commands`; the agents' machine paths are placeholders; `strictness` stays `null`.
 
 ### 7. The pass (per issue)
 
@@ -818,7 +821,7 @@ and temporary directories.
 - AC34. `GET /v1/brigade/{agent}` returns personality (`autonomy`, `verbosity`, `strictness: null`), memory entries
   with source, the recipe, permissions with sources, empty skills and subagents, and the provider config, and these
   equal what `fogon permissions install` would generate for that role; no environment value and no free-text
-  personality appears.
+  personality appears. (Made precise as AC34a–AC34i in `.fogon/specs/FOGO-93.md`.)
 
 **C7 — the pass**
 
