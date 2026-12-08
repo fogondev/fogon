@@ -452,6 +452,7 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
             "design_review",
             "in_dev",
             "infra",
+            "test_suite",
             "integration",
             "qa",
             "security_review",

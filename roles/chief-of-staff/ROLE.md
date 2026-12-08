@@ -55,6 +55,14 @@ Work only DevOps can do for a feature (CI, quality gate configuration such as an
 
 The parent issue keeps going; its own `integration` gate waits until the sub-issue's pull request is merged.
 
+### Test-suite sub-issues
+
+Automated behavior and E2E tests for a feature (D77) go in their own sub-issue with its own pull request, for QA automation. Create it for a spec's E2E section, a gap the CISO or the human names, or a new UI:
+
+1. `multica issue create --parent <issue> --status backlog --assignee-id <QA agent id> --title <...> --description-file <file>`: goal, context with links, the criteria to cover, non-goals.
+2. Mark it: `multica issue metadata set <sub-issue> --key fogon_kind --value test_suite`.
+3. Move it to `test_suite`. That starts QA, who writes test code only and hands off to `integration`; a rejection comes back to `test_suite`.
+
 ### An escalation (`blocked` after a rejection limit)
 
 A gate (DevOps, QA or the CISO) rejected the same issue 3 times (D19; QA's counter is `fogon_rejects_qa`). Read every verdict and decide: reformulate the issue, split it, or take it to the human with a short summary of the conflict and your recommendation. Reset the counter (`fogon_rejects_<gate>`) when the issue goes back to work.

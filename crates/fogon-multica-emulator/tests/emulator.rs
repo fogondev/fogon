@@ -184,7 +184,7 @@ fn the_read_operations_serve_the_seed() {
     let emulator = start();
     let addr = emulator.local_addr();
     let statuses = get(addr, "/api/issue-statuses").body;
-    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 13);
+    assert_eq!(statuses["statuses"].as_array().unwrap().len(), 14);
     assert_eq!(get(addr, "/api/runtimes").body[0]["name"], "Claude (m1)");
     let agents = get(addr, "/api/agents").body;
     assert_eq!(agents.as_array().unwrap().len(), 6);
