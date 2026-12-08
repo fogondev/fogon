@@ -161,10 +161,15 @@ mod tests {
 
     #[test]
     fn redacts_a_block_with_and_without_its_end_line() {
-        let with_end = "a -----BEGIN PRIVATE KEY-----\nMIIB\nxyz\n-----END PRIVATE KEY----- b";
-        assert_eq!(scrub(with_end), "a [redacted] b");
-        assert_eq!(scrub("a -----BEGIN KEY-----\nMIIB secret"), "a [redacted]");
-        assert_eq!(scrub("a -----BEGIN X-----\n-----END X"), "a [redacted]");
+        // The markers are built at run time so that no key block sits in the source.
+        let (begin, end) = ("-----BEG".to_owned() + "IN", "-----EN".to_owned() + "D");
+        let with_end = format!("a {begin} PRIVATE KEY-----\nMIIB\nxyz\n{end} PRIVATE KEY----- b");
+        assert_eq!(scrub(&with_end), "a [redacted] b");
+        assert_eq!(
+            scrub(&format!("a {begin} KEY-----\nMIIB secret")),
+            "a [redacted]"
+        );
+        assert_eq!(scrub(&format!("a {begin} X-----\n{end} X")), "a [redacted]");
     }
 
     #[test]
@@ -197,18 +202,21 @@ mod tests {
 
     #[test]
     fn a_fixture_secret_never_survives_scrub_then_one_line() {
-        let secrets = [
-            "ghp_Secret1234",
-            "gho_Secret1234",
-            "github_pat_Secret1234",
-            "sk-ant-Secret1234",
-            "xoxb-Secret1234",
-            "AKIASecret1234",
-            "mul_Secret1234",
-            "mat_Secret1234",
-            "eyJSecret1234",
-            "0123456789abcdef0123456789abcdef0123456789",
-        ];
+        // Built from halves so that no secret-shaped literal sits in the source (secret scanners).
+        let secrets: Vec<String> = [
+            ("gh", "p_Secret1234"),
+            ("gh", "o_Secret1234"),
+            ("github", "_pat_Secret1234"),
+            ("sk", "-ant-Secret1234"),
+            ("xo", "xb-Secret1234"),
+            ("AK", "IASecret1234"),
+            ("mu", "l_Secret1234"),
+            ("ma", "t_Secret1234"),
+            ("ey", "JSecret1234"),
+            ("0123456789abcdef", "0123456789abcdef0123456789"),
+        ]
+        .map(|(head, tail)| format!("{head}{tail}"))
+        .into();
         let alphabet: Vec<char> = "ab \n\t.,:;é-_/\u{202e}\x1b".chars().collect();
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = move || {
@@ -217,7 +225,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for secret in secrets {
+        for secret in &secrets {
             for _ in 0..200 {
                 let mut pick = |n: u64| -> String {
                     (0..next() % n)
