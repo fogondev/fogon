@@ -1,8 +1,15 @@
 openapi: 3.1.0
 info:
   title: GitHub REST API (subset consumed by fogon-github)
-  version: 1.0.0
+  version: 1.1.0
   description: |
+    1.1.0 (FOGO-94, part C7 of FOGO-85, the pass): `listPullReviews` and the `title` of `Pull`. Additive: every
+    1.0.0 operation and field is unchanged. In `fogond` the same `gh api` transport runs as the human (the daemon's
+    OS user, the human's own `gh` session), never as the agents' user; `gh` is found as C8 finds it (the first
+    executable `gh` in an absolute `PATH` entry), it runs in its own process group (killed with it at the
+    deadline), and a call may run 10 s, not 60 s. The REST backend of G2 (FOGO-101) reads these same operations with
+    the device-flow token, so the pass is the same with either backend.
+
     The part of GitHub's REST API that the `fogon-github` adapter reads. Fogón does not serve these endpoints:
     GitHub does. This contract is what the adapter is coded against and what its GitHub stand-in in tests
     implements (the `gh api` subset of `fogon-agent-cli-emulator`, D48). Only the fields listed here are read; any
@@ -57,6 +64,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Pull'
+        '404':
+          description: No such pull request.
+  /repos/{owner}/{repo}/pulls/{number}/reviews:
+    get:
+      operationId: listPullReviews
+      summary: The reviews of one pull request, oldest first (FOGO-94, the pass's review decision).
+      description: |
+        Paged with `per_page=100` and `page=1..`; the adapter stops at the first page with fewer than 100 reviews, and
+        more than 10 pages (1000 reviews) is an error, never a silent cut (the newest reviews are on the last page).
+        Only `id`, `user.id` and `state` are read; `body`, `commit_id`, `html_url` and every other field are never
+        read. The review decision is computed by `fogon-core` (spec FOGO-94): GraphQL's `reviewDecision` is not read,
+        so the decision never says `review_required` (that needs the branch's rules).
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: number
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: per_page
+          in: query
+          required: true
+          schema:
+            const: 100
+        - name: page
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+      responses:
+        '200':
+          description: One page of reviews, a bare array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Review'
         '404':
           description: No such pull request.
   /repos/{owner}/{repo}/rules/branches/{branch}:
@@ -245,6 +294,10 @@ components:
           description: Not read; a draft pull request is gated like any other.
         html_url:
           type: string
+          description: Not read; the daemon builds the URL from owner, repository and number.
+        title:
+          type: string
+          description: Since 1.1.0, read by the pass only. Untrusted text, escaped and cut to 200 characters by the daemon.
         mergeable:
           type: [boolean, 'null']
           description: Null while GitHub computes it.
@@ -324,6 +377,23 @@ components:
             slug:
               type: string
           additionalProperties: true
+      additionalProperties: true
+    Review:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          type: integer
+        user:
+          type: [object, 'null']
+          description: Null for a deleted account; such a review is skipped.
+          properties:
+            id:
+              type: integer
+          additionalProperties: true
+        state:
+          type: string
+          description: '`APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, `COMMENTED` or `PENDING`; only the first three are read.'
       additionalProperties: true
     Annotation:
       type: object

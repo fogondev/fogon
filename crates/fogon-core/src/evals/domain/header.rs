@@ -19,6 +19,8 @@ pub struct MessageHeader {
     pub result: Option<String>,
     /// `artifacts:` as an inline list.
     pub artifacts: Vec<String>,
+    /// `head:` the commit a verdict judged, kept only as 7 to 40 lowercase hex characters.
+    pub head: Option<String>,
 }
 
 impl MessageHeader {
@@ -74,11 +76,21 @@ impl MessageHeader {
                 "gate" => header.gate = Some(value.to_owned()),
                 "result" => header.result = Some(value.to_owned()),
                 "artifacts" => header.artifacts = list(value),
+                "head" => header.head = hex_head(value),
                 _ => {}
             }
         }
         found.then_some(header)
     }
+}
+
+/// The value when it is 7 to 40 lowercase hex characters (a commit id), else `None`.
+fn hex_head(value: &str) -> Option<String> {
+    let ok = (7..=40).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then(|| value.to_owned())
 }
 
 fn list(value: &str) -> Vec<String> {
@@ -112,6 +124,24 @@ mod tests {
             MessageHeader::parse("```yaml\nfogon: verdict\ngate: security_review  # gate\n```")
                 .unwrap();
         assert_eq!(gated.gate.as_deref(), Some("security_review"));
+    }
+
+    #[test]
+    fn keeps_a_head_only_when_it_is_lowercase_hex() {
+        let head = |value: &str| {
+            MessageHeader::parse(&format!("fogon: verdict\nhead: {value}\n"))
+                .unwrap()
+                .head
+        };
+        assert_eq!(head("8230cb1").as_deref(), Some("8230cb1"));
+        assert_eq!(
+            head(&"a".repeat(40)).as_deref(),
+            Some("a".repeat(40).as_str())
+        );
+        for bad in ["XYZ", "8230cb", "8230CB1", &"a".repeat(41), "8230cb1; rm"] {
+            assert_eq!(head(bad), None, "{bad}");
+        }
+        assert_eq!(MessageHeader::parse("fogon: note").unwrap().head, None);
     }
 
     #[test]

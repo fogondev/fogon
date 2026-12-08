@@ -104,6 +104,11 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/api/issues/{}/wakeups", "listIssueWakeups"),
     ("POST", "/api/issues/{}/wakeups", "createIssueWakeup"),
     ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
+    (
+        "GET",
+        "/api/issues/{}/pull-requests",
+        "listIssuePullRequests",
+    ),
     ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
     ("GET", "/api/tasks/{}/messages", "listTaskMessages"),
     ("GET", "/api/me", "getCurrentUser"),
@@ -685,6 +690,7 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 ok!(self.issue_data("task_runs", id, json!([]))?)
             }
+            "listIssuePullRequests" => self.pull_requests(ids.first().copied().unwrap_or_default()),
             "getIssueTimeline" => self.timeline(ids.first().copied().unwrap_or_default()),
             "listTaskMessages" => self.task_messages(ids.first().copied().unwrap_or(""), query),
             "listRuntimes" => ok!(self.doc["runtimes"].clone()),
@@ -750,6 +756,12 @@ impl State {
     }
 
     /// The per-issue data of the seed under `key`, or `empty` for a seeded issue without any.
+    /// `listIssuePullRequests`: the seeded rows of the issue, as seeded; 404 for an unseeded issue.
+    fn pull_requests(&self, issue: &str) -> Outcome {
+        let rows = self.issue_data("pull_requests", issue, json!([]))?;
+        ok!(json!({"pull_requests": rows}))
+    }
+
     fn issue_data(&self, key: &str, id: &str, empty: Value) -> Result<Value, Failure> {
         if !self.has("issues", id) {
             return Err(refuse(404, "issue not found"));
@@ -1528,7 +1540,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 40);
+        assert_eq!(operations.len(), 41);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),

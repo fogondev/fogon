@@ -29,6 +29,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::line::{Live, Tracker, fetch};
+use crate::pass::{PassFailure, PassHub, PassSetup, Round, Tuning};
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// Actions-endpoint reads that run at once, and how long a request waits for one.
@@ -124,6 +125,8 @@ pub(crate) struct Engine {
     slots: Arc<Semaphore>,
     slot_wait: Duration,
     chat: Arc<Chat>,
+    /// The pass: linked pull requests, GitHub facts and what the gates checked.
+    pass: PassHub,
 }
 
 impl Engine {
@@ -131,10 +134,25 @@ impl Engine {
         store: SqliteStateStore,
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
-        (stages, costing, roster): (StageRules, CostRules, Vec<(String, Option<String>)>),
+        (stages, costing, roster, setup): (
+            StageRules,
+            CostRules,
+            Vec<(String, Option<String>)>,
+            PassSetup,
+        ),
         events: Arc<EventLog>,
     ) -> Self {
         let orchestrator = Arc::new(orchestrator);
+        let pass = PassHub::new(
+            (
+                orchestrator.clone(),
+                store.clone(),
+                scope.clone(),
+                events.clone(),
+            ),
+            setup,
+            Tuning::from_env(),
+        );
         let chat = Arc::new(Chat::new(
             store.clone(),
             orchestrator.clone(),
@@ -154,6 +172,7 @@ impl Engine {
             slots: Arc::new(Semaphore::new(ON_DEMAND_READS)),
             slot_wait: slot_wait(),
             chat,
+            pass,
         }
     }
 
@@ -237,16 +256,22 @@ impl Engine {
                     }
                     let previous = status.snapshot.replace(next.clone());
                     let baseline = previous.is_none();
+                    let mut done = Vec::new();
                     if let Some(previous) = previous {
                         for payload in diff(&previous, &next) {
                             if let Some(issue) = reached_the_pass(&payload) {
                                 self.chat.notice(issue, SystemClock.now());
                             }
+                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload
+                                && issue.status == "done"
+                            {
+                                done.push(issue.clone());
+                            }
                             let (kind, data) = payload_json(&payload);
                             self.events.append(kind, &data);
                         }
                     }
-                    Some((next, baseline))
+                    Some((next, baseline, done))
                 }
                 Err(message) => {
                     if !std::mem::replace(&mut status.failing, true) {
@@ -258,9 +283,38 @@ impl Engine {
                 }
             }
         };
-        if let Some((next, baseline)) = tracked {
+        if let Some((next, baseline, done)) = tracked {
             self.track(&next, baseline).await;
+            if !baseline {
+                self.track_pass(&next, done).await;
+            }
         }
+    }
+
+    /// The pass's part of a successful cycle that is not the baseline: refreshes the pull requests
+    /// of the first 20 issues at the pass (oldest first) and ships the issues that reached `done`.
+    async fn track_pass(&self, snapshot: &Snapshot, done: Vec<IssueRef>) {
+        let pass_keys = service_board(&self.context().await, None)
+            .await
+            .map_or_else(
+                |_| Vec::new(),
+                |board| board.pass.into_iter().map(|item| item.issue.key).collect(),
+            );
+        self.pass
+            .cycle(&Round {
+                snapshot,
+                pass_keys,
+                done,
+            })
+            .await;
+    }
+
+    /// The body of `GET /v1/issues/{key}/pass`.
+    pub(crate) async fn pass(&self, key: &str) -> Result<Value, PassFailure> {
+        let snapshot = service_snapshot(&self.context().await)
+            .await
+            .map_err(|_| PassFailure::State)?;
+        self.pass.pass(&snapshot, key).await
     }
 
     /// The line's part of a successful cycle: reads the new messages of the runs in flight and
@@ -500,12 +554,15 @@ impl Engine {
                     .map_err(|_| ServiceError::UnknownProject)
             })
             .transpose()?;
-        let board = service_board(&self.context().await, project.as_ref())
+        let mut board = service_board(&self.context().await, project.as_ref())
             .await
             .map_err(|error| match error {
                 MetricsError::UnknownProject => ServiceError::UnknownProject,
                 _ => ServiceError::State,
             })?;
+        for item in &mut board.pass {
+            item.pr_count = self.pass.pr_count(&item.issue.key);
+        }
         let collected_at = self
             .status
             .lock()

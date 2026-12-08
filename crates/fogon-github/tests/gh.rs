@@ -260,3 +260,132 @@ async fn a_job_log_is_read_cut_at_4_mib_and_a_404_means_not_available() {
     assert!(broken.job_log("o/r", 5).await.is_err());
     assert!(broken.job_log("o/r", 0).await.is_err());
 }
+
+/// A `gh` that serves `pages` pages of `per_page` reviews (ids count up), 100 on all but the last.
+fn reviews_gh(dir: &Path, full_pages: u64, last: u64) -> GhForge {
+    let mut page = 0;
+    let mut id = 1;
+    while page < full_pages + u64::from(last > 0) {
+        page += 1;
+        let count = if page <= full_pages { 100 } else { last };
+        let rows: Vec<String> = (0..count)
+            .map(|_| {
+                id += 1;
+                format!(r#"{{"id":{id},"user":{{"id":{id}}},"state":"APPROVED","body":"x"}}"#)
+            })
+            .collect();
+        std::fs::write(
+            dir.join(format!("page{page}")),
+            format!("[{}]", rows.join(",")),
+        )
+        .unwrap();
+    }
+    let script = format!(
+        "echo \"$4\" >> {log}\nf={dir}/page${{4##*page=}}\nif [ -f \"$f\" ]; then cat \"$f\"; else echo '[]'; fi",
+        log = dir.join("log").display(),
+        dir = dir.display()
+    );
+    gh(dir, &script)
+}
+
+#[tokio::test]
+async fn reviews_are_read_page_by_page_until_a_short_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = reviews_gh(dir.path(), 2, 5);
+    let reviews = forge.reviews("o/r", 7).await.unwrap();
+    assert_eq!(reviews.len(), 205);
+    assert_eq!(reviews[0].user_id, Some(2));
+    assert_eq!(reviews[0].state, "APPROVED");
+    let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+    let paths: Vec<_> = log.lines().collect();
+    assert_eq!(
+        paths,
+        [
+            "repos/o/r/pulls/7/reviews?per_page=100&page=1",
+            "repos/o/r/pulls/7/reviews?per_page=100&page=2",
+            "repos/o/r/pulls/7/reviews?per_page=100&page=3",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_page_of_exactly_100_is_followed_by_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = reviews_gh(dir.path(), 1, 0);
+    assert_eq!(forge.reviews("o/r", 7).await.unwrap().len(), 100);
+}
+
+#[tokio::test]
+async fn eleven_full_pages_of_reviews_are_an_error_and_never_a_cut_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = reviews_gh(dir.path(), 11, 0);
+    assert!(forge.reviews("o/r", 7).await.is_err());
+    let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+    assert_eq!(log.lines().count(), 10, "no page 11 is asked");
+}
+
+#[tokio::test]
+async fn reviews_refuse_invalid_values_and_a_missing_pull_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = gh(dir.path(), "echo 'gh: Not Found (HTTP 404)' >&2; exit 1");
+    assert!(forge.reviews("o/r", 7).await.is_err());
+    assert!(forge.reviews("o/r", 0).await.is_err());
+    assert!(forge.reviews("../r", 7).await.is_err());
+}
+
+#[tokio::test]
+async fn a_review_of_a_deleted_user_has_no_user_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = gh(
+        dir.path(),
+        r#"echo '[{"id":1,"user":null,"state":"APPROVED"}]'"#,
+    );
+    let reviews = forge.reviews("o/r", 7).await.unwrap();
+    assert_eq!(reviews[0].user_id, None);
+}
+
+#[tokio::test]
+async fn the_title_of_a_pull_request_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let titled = PULL.replace(r#""number":7,"#, r#""number":7,"title":"feat: the pass","#);
+    let forge = gh(dir.path(), &format!("cat <<'EOF'\n{titled}\nEOF"));
+    let pull = forge.pull("o/r", 7).await.unwrap().unwrap();
+    assert_eq!(pull.title.as_deref(), Some("feat: the pass"));
+    let plain = gh(dir.path(), &format!("cat <<'EOF'\n{PULL}\nEOF"));
+    assert_eq!(plain.pull("o/r", 7).await.unwrap().unwrap().title, None);
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[tokio::test]
+async fn a_call_past_its_deadline_is_killed_with_its_whole_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!(
+        "sleep 30 &\necho $! > {d}/background\necho $$ > {d}/foreground\nwait",
+        d = dir.path().display()
+    );
+    let forge = gh(dir.path(), &script).with_timeout(Duration::from_secs(2));
+    let started = Instant::now();
+    assert!(forge.pull("o/r", 7).await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(15));
+    for file in ["background", "foreground"] {
+        let pid = std::fs::read_to_string(dir.path().join(file)).unwrap();
+        let pid = pid.trim();
+        let mut gone = false;
+        for _ in 0..100 {
+            if !alive(pid) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone, "{file} ({pid}) is still alive");
+    }
+}

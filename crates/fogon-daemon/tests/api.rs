@@ -891,6 +891,7 @@ fn issue(n: u32, status: &str, created: i64, title: &str, now: i64) -> Value {
         "id": uid(0x100 + n), "identifier": format!("FOGO-{n}"), "project_id": uid(0x1e),
         "status": status, "title": title, "created_at": at(created),
         "updated_at": at(now), "last_activity_at": at(now),
+        "creator_type": "member", "creator_id": uid(0xc0),
     })
 }
 
@@ -963,6 +964,11 @@ fn board_seed(now: i64) -> Value {
 
 /// The state `fogon sync --apply` would have written for `board_seed`, for the emulator at `url`.
 fn sync_state(home: &Home, url: &str) {
+    sync_state_with(home, url, &[]);
+}
+
+/// `sync_state` plus more agents (name, role, seeded id) in the project's state.
+fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, Role, u32)]) {
     let path = home.dir.path().join(".fogon/state.db");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -985,10 +991,13 @@ fn sync_state(home: &Home, url: &str) {
             )
             .await
             .unwrap();
-        for (agent, role, id) in [
+        let agents = [
             ("chief-of-staff", Role::ChiefOfStaff, 0xa),
             ("developer", Role::Developer, 0xc),
-        ] {
+        ]
+        .into_iter()
+        .chain(extra.iter().copied());
+        for (agent, role, id) in agents {
             store
                 .insert_agent(
                     &scope,
@@ -1903,7 +1912,8 @@ fn the_routes_of_part_ch1_are_the_contracts() {
     let home = Home::new();
     let daemon = home.start(&[]);
     assert_eq!(daemon.health_contract(), contract_version());
-    assert_eq!(contract_version(), "1.2.0");
+    // C7 (FOGO-94) made the contract 1.3.0; the daemon answers the version the file declares.
+    assert_eq!(contract_version(), "1.3.0");
 }
 
 // ---- Part CH1, daemon level: the poller, the guard, the notices and the secrets ----
@@ -4307,4 +4317,480 @@ fn the_routes_of_part_c8_are_the_contracts() {
         };
         assert_ne!(reply.status, 404, "{method} {path}");
     }
+}
+
+// ---- Part C7 (FOGO-94): the pass ----------------------------------------------------------------
+//
+// These tests need local ports (the Multica emulator and `fogond`) and the `gh` stand-in binary.
+
+const PASS_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const PASS_ISSUE: u32 = 0x104;
+const DEVOPS: u32 = 0xd0;
+const CISO: u32 = 0xc1;
+
+fn gh_stand_in() -> PathBuf {
+    let beside = Path::new(env!("CARGO_BIN_EXE_fogond"))
+        .parent()
+        .unwrap()
+        .join("fogon-agent-cli-emulator");
+    if !beside.is_file() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let built = Command::new(cargo)
+            .args(["build", "-q", "-p", "fogon-agent-cli-emulator"])
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(built.success());
+    }
+    beside
+}
+
+/// A row of Multica's linked pull requests, for `repo_owner/repo_name`.
+fn linked_row(owner: &str, name: &str, number: u32, state: &str) -> Value {
+    json!({"provider": "github", "repo_owner": owner, "repo_name": name, "number": number,
+        "state": state, "html_url": format!("https://github.com/{owner}/{name}/pull/{number}")})
+}
+
+fn home_row(number: u32, state: &str) -> Value {
+    linked_row("example", "demo", number, state)
+}
+
+fn check_run_of(status: &str, conclusion: Option<&str>) -> Value {
+    json!({"id": 1, "name": "test", "status": status, "conclusion": conclusion,
+        "details_url": "https://github.com/example/demo/actions/runs/55/job/1",
+        "app": {"id": 15368, "slug": "github-actions"}})
+}
+
+/// What GitHub answers for pull request `number` of `example/demo`: its pull, its check runs and
+/// its reviews. `from` is the head repository, `runs` the check runs.
+fn github_pr(number: u32, merged: bool, from: &str, runs: &[Value]) -> Vec<Value> {
+    let state = if merged { "closed" } else { "open" };
+    let pull = json!({"number": number, "title": format!("Pull {number}"), "state": state,
+        "merged": merged, "mergeable": null, "mergeable_state": "clean",
+        "head": {"ref": "fogon/FOGO-4", "sha": PASS_SHA, "repo": {"full_name": from}},
+        "base": {"ref": "develop", "sha": "b", "repo": {"full_name": "example/demo"}}});
+    vec![
+        json!({"path": format!("repos/example/demo/pulls/{number}"), "body": pull}),
+        json!({"path": format!("repos/example/demo/pulls/{number}/reviews?per_page=100&page=1"),
+            "body": []}),
+        json!({"path": format!("repos/example/demo/commits/{PASS_SHA}/check-runs?per_page=100&page=1"),
+            "body": {"total_count": runs.len(), "check_runs": runs}}),
+    ]
+}
+
+fn open_pr(number: u32) -> Vec<Value> {
+    github_pr(
+        number,
+        false,
+        "example/demo",
+        &[check_run_of("completed", Some("success"))],
+    )
+}
+
+fn verdict_comment(n: u32, author: (&str, u32), body: &str) -> Value {
+    let (author_type, author_id) = author;
+    json!({"id": uid(0x900 + n), "issue_id": uid(PASS_ISSUE), "author_type": author_type,
+        "author_id": uid(author_id),
+        "created_at": at(now_millis() - 5 * MINUTE + i64::from(n) * SECOND),
+        "attachments": [],
+        "content": format!("```yaml\nfogon: verdict\n{body}\n```\nText")})
+}
+
+/// One world: a Multica emulator with FOGO-4 at the pass, a home, a `gh` stand-in directory.
+struct PassWorld {
+    emulator: Emulator,
+    home: Home,
+    bin: tempfile::TempDir,
+}
+
+impl PassWorld {
+    /// `rows`: what Multica links to FOGO-4; `api`: what GitHub answers; `comments`: FOGO-4's thread.
+    #[allow(clippy::needless_pass_by_value)] // call sites build the lists inline
+    fn new(rows: Vec<Value>, api: Vec<Value>, comments: Vec<Value>) -> Self {
+        Self::build(rows, api, comments, (true, false))
+    }
+
+    /// `gh`: (installed, signed out).
+    #[allow(clippy::needless_pass_by_value)] // call sites build the lists inline
+    fn build(rows: Vec<Value>, api: Vec<Value>, comments: Vec<Value>, gh: (bool, bool)) -> Self {
+        let mut seed = board_seed(now_millis());
+        seed["pull_requests"] = json!({uid(PASS_ISSUE): rows});
+        seed["comments"] = json!({uid(PASS_ISSUE): comments});
+        let emulator = Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap();
+        let home = Home::new();
+        let factory = FACTORY.replace("https://multica.example.invalid", emulator.url());
+        fs::write(home.factory(), factory).unwrap();
+        sync_state_with(
+            &home,
+            emulator.url(),
+            &[("devops", Role::DevOps, DEVOPS), ("ciso", Role::Ciso, CISO)],
+        );
+        let bin = tempfile::tempdir().unwrap();
+        if gh.0 {
+            std::os::unix::fs::symlink(gh_stand_in(), bin.path().join("gh")).unwrap();
+        }
+        let state = json!({"version": 1, "workflow": [], "issues": [], "api": api,
+            "gh_signed_out": gh.1});
+        fs::write(bin.path().join("agent-cli-state.json"), state.to_string()).unwrap();
+        Self {
+            emulator,
+            home,
+            bin,
+        }
+    }
+
+    /// `fogond` with only the stand-in on its `PATH`, then the first collection done.
+    fn start(&self, knobs: &[(&str, &str)]) -> Daemon {
+        let path = self.bin.path().to_str().unwrap();
+        let mut env = vec![("PATH", path)];
+        env.extend_from_slice(knobs);
+        let daemon = self.home.start_with_env(&["--poll-interval", "5"], &env);
+        wait_for("the first collection", || {
+            !collector(&daemon)["last_success_at"].is_null()
+        });
+        daemon
+    }
+
+    /// The `gh` calls recorded so far, as argument lists.
+    fn calls(&self) -> Vec<Vec<String>> {
+        let text = fs::read_to_string(self.bin.path().join("agent-cli-state.json")).unwrap();
+        let state: Value = serde_json::from_str(&text).unwrap();
+        state["calls"].as_array().map_or_default(|calls| {
+            calls
+                .iter()
+                .map(|call| {
+                    call["args"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|a| a.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    /// How many times `gh api` read exactly this path.
+    fn reads_of(&self, path: &str) -> usize {
+        self.calls()
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == path))
+            .count()
+    }
+
+    fn finish(&self, state: &str) {
+        self.emulator.with_state(|doc| {
+            for issue in doc["issues"].as_array_mut().unwrap() {
+                if issue["identifier"] == "FOGO-4" {
+                    issue["status"] = json!(state);
+                    issue["updated_at"] = json!(at(now_millis() + MINUTE));
+                }
+            }
+        });
+    }
+}
+
+fn pass_of(daemon: &Daemon) -> Reply {
+    daemon.get("/v1/issues/FOGO-4/pass", &[])
+}
+
+fn numbers(pass: &Value) -> Vec<u64> {
+    pass["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pr| pr["number"].as_u64().unwrap())
+        .collect()
+}
+
+/// The first event of `kind` within `within`, skipping the others.
+fn event_of(sse: &mut Sse, kind: &str, within: Duration) -> Option<Value> {
+    let deadline = Instant::now() + within;
+    while let Some(block) = sse.event(deadline.saturating_duration_since(Instant::now())) {
+        if block.event.as_deref() == Some(kind) {
+            return Some(block.json());
+        }
+    }
+    None
+}
+
+#[test]
+fn the_routes_of_part_c7_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> =
+        std::iter::once(("GET".to_owned(), "/v1/issues/{key}/pass".to_owned())).collect();
+    assert_eq!(contract_operations("C7"), expected);
+    assert_eq!(contract_version(), "1.3.0");
+    let world = PassWorld::new(vec![], vec![], vec![]);
+    let daemon = world.start(&[]);
+    assert_eq!(pass_of(&daemon).status, 200);
+    let host = daemon.host();
+    let bare = daemon.send("GET", "/v1/issues/FOGO-4/pass", &[("Host", &host)], b"");
+    assert_eq!(bare.status, 401);
+    let unknown = daemon.get("/v1/issues/FOGO-99/pass", &[]);
+    assert_eq!(
+        (unknown.status, unknown.code().as_str()),
+        (404, "not_found")
+    );
+}
+
+#[test]
+fn ac35_the_pass_lists_the_linked_pull_requests_in_order_and_the_board_counts_them() {
+    let mut api = open_pr(7);
+    api.extend(open_pr(9));
+    let world = PassWorld::new(vec![home_row(9, "open"), home_row(7, "open")], api, vec![]);
+    let daemon = world.start(&[]);
+    let reply = pass_of(&daemon);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let pass = reply.json();
+    assert_eq!(pass["github"], "available");
+    assert_eq!(pass["github_reason"], Value::Null);
+    assert_eq!(numbers(&pass), [7, 9]);
+    let first = &pass["prs"][0];
+    assert_eq!(first["url"], "https://github.com/example/demo/pull/7");
+    assert_eq!(first["repo"], "example/demo");
+    assert_eq!(first["state"], "open");
+    assert_eq!(first["head_sha"], PASS_SHA);
+    assert_eq!(first["ci"], "passing");
+    assert_eq!(pass["prs_ignored"], 0);
+    assert_eq!(pass["issue"]["key"], "FOGO-4");
+    wait_for("the count", || {
+        daemon.get("/v1/service", &[]).json()["pass"][0]["pr_count"] == 2
+    });
+}
+
+#[test]
+fn ac35c_only_pull_requests_of_the_linked_repository_are_shown_and_capped_at_20() {
+    let mut rows: Vec<Value> = (1..=22).map(|n| home_row(n, "open")).collect();
+    for row in &mut rows {
+        row["html_url"] = json!("https://evil.example/x");
+    }
+    rows.push(
+        json!({"provider": "gitlab", "repo_owner": "example", "repo_name": "demo",
+        "number": 40, "state": "open"}),
+    );
+    rows.push(linked_row("other", "repo", 41, "open"));
+    rows.push(linked_row("../x", "demo", 42, "open"));
+    // Number 1 is a fork: its head is another repository.
+    let mut api = github_pr(1, false, "attacker/demo", &[]);
+    for n in 2..=22 {
+        api.extend(open_pr(n));
+    }
+    let world = PassWorld::new(rows, api, vec![]);
+    let daemon = world.start(&[]);
+    let reply = pass_of(&daemon);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let pass = reply.json();
+    assert_eq!(numbers(&pass), (2..=21).collect::<Vec<u64>>());
+    // The fork, the 22nd (beyond 20) and the three rows Multica's reader or the filter dropped.
+    assert_eq!(pass["prs_ignored"], 5, "{pass}");
+    let seen = format!("{} {:?}", reply.body, world.calls());
+    for banned in ["evil.example", "other/repo", "../x", "gitlab"] {
+        assert!(!seen.contains(banned), "{banned} leaked: {seen}");
+    }
+}
+
+#[test]
+fn ac35c_an_issue_with_only_forks_has_no_pull_requests_and_ships_nothing() {
+    let api = github_pr(7, true, "attacker/demo", &[]);
+    let world = PassWorld::new(vec![home_row(7, "merged")], api, vec![]);
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    world.finish("done");
+    assert!(event_of(&mut sse, "pr.shipped", Duration::from_secs(14)).is_none());
+    let pass = pass_of(&daemon).json();
+    assert_eq!(numbers(&pass), Vec::<u64>::new());
+    assert_eq!(pass["prs_ignored"], 1);
+}
+
+#[test]
+fn ac35d_a_changed_check_run_announces_pass_changed_once() {
+    let runs = format!("repos/example/demo/commits/{PASS_SHA}/check-runs?per_page=100&page=1");
+    let mut api = github_pr(7, false, "example/demo", &[]);
+    api.retain(|entry| entry["path"] != json!(runs));
+    api.push(json!({"path": runs, "visible_after_calls": 0,
+        "body": {"total_count": 1, "check_runs": [check_run_of("in_progress", None)]}}));
+    api.push(json!({"path": runs, "visible_after_calls": 1,
+        "body": {"total_count": 1, "check_runs": [check_run_of("completed", Some("success"))]}}));
+    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let daemon = world.start(&[("FOGON_TEST_PASS_WINDOW_MS", "3000")]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    let changed =
+        event_of(&mut sse, "pass.changed", Duration::from_secs(60)).expect("pass.changed");
+    assert_eq!(changed["issue"]["key"], "FOGO-4");
+    assert!(event_of(&mut sse, "pass.changed", Duration::from_secs(8)).is_none());
+}
+
+#[test]
+fn ac35e_a_cycle_reads_at_most_ten_pull_requests_per_window_and_none_twice() {
+    let mut api = Vec::new();
+    for n in 1..=12 {
+        api.extend(open_pr(n));
+    }
+    let rows = (1..=12).map(|n| home_row(n, "open")).collect();
+    let world = PassWorld::new(rows, api, vec![]);
+    let daemon = world.start(&[]);
+    // Several cycles of the 5 s poll, all inside the 60 s window.
+    std::thread::sleep(Duration::from_secs(16));
+    let mut total = 0;
+    for n in 1..=12 {
+        let reads = world.reads_of(&format!("repos/example/demo/pulls/{n}"));
+        assert!(reads <= 1, "pull {n} read {reads} times in one window");
+        total += reads;
+    }
+    assert!(total <= 10, "{total} pull requests read in one window");
+    assert!(total > 0, "the collector never refreshed");
+    drop(daemon);
+}
+
+#[test]
+fn ac36_the_checks_are_the_verdicts_of_the_gate_stations_only() {
+    let header = |task: &str, result: &str| {
+        format!(
+            "gate: integration\ntask: {task}\nresult: {result}\nhead: {PASS_SHA}\ntransition: integration -> ready_for_human"
+        )
+    };
+    let comments = vec![
+        verdict_comment(1, ("agent", DEVOPS), &header("FOGO-4", "rejected")),
+        verdict_comment(2, ("agent", DEVOPS), &header("FOGO-4", "approved")),
+        // The wrong role (the developer), a member, another task.
+        verdict_comment(3, ("agent", 0xc), &header("FOGO-4", "rejected")),
+        verdict_comment(4, ("member", DEVOPS), &header("FOGO-4", "rejected")),
+        verdict_comment(5, ("agent", DEVOPS), &header("FOGO-5", "rejected")),
+    ];
+    let world = PassWorld::new(vec![], vec![], comments);
+    let daemon = world.start(&[]);
+    let pass = pass_of(&daemon).json();
+    assert_eq!(pass["checks_truncated"], false);
+    let checks = pass["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{pass}");
+    let check = &checks[0];
+    assert_eq!(check["gate"], "integration");
+    assert_eq!(check["verdict"], "approved");
+    assert_eq!(check["pass"], 2);
+    assert_eq!(check["head"], PASS_SHA);
+    assert_eq!(check["station"], "devops");
+    assert!(!pass.to_string().contains("Text"));
+}
+
+#[test]
+fn ac38_without_gh_or_signed_out_the_pass_says_why_and_asks_gh_once_per_window() {
+    let missing = PassWorld::build(
+        vec![home_row(7, "open")],
+        open_pr(7),
+        vec![],
+        (false, false),
+    );
+    let daemon = missing.start(&[]);
+    let pass = pass_of(&daemon).json();
+    assert_eq!(pass["github"], "unavailable");
+    assert_eq!(pass["github_reason"], "gh_missing");
+    assert_eq!(numbers(&pass), Vec::<u64>::new());
+    drop(daemon);
+
+    let out = PassWorld::build(vec![home_row(7, "open")], open_pr(7), vec![], (true, true));
+    let daemon = out.start(&[]);
+    for _ in 0..3 {
+        let pass = pass_of(&daemon).json();
+        assert_eq!(pass["github_reason"], "gh_signed_out");
+        assert_eq!(numbers(&pass), Vec::<u64>::new());
+    }
+    let asks = out
+        .calls()
+        .iter()
+        .filter(|args| args.first().map(String::as_str) == Some("auth"))
+        .count();
+    assert_eq!(asks, 1, "gh auth status ran {asks} times in one window");
+    assert_eq!(out.reads_of("repos/example/demo/pulls/7"), 0);
+}
+
+#[test]
+fn ac38_a_failed_read_stops_the_request_and_leaks_nothing() {
+    let mut api = open_pr(8);
+    api.push(json!({"path": "repos/example/demo/pulls/7", "status": 500,
+        "body": format!("boom {TOKEN_FIXTURE}")}));
+    let world = PassWorld::new(vec![home_row(7, "open"), home_row(8, "open")], api, vec![]);
+    let daemon = world.start(&[]);
+    let reply = pass_of(&daemon);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let pass = reply.json();
+    assert_eq!(pass["github"], "unavailable");
+    assert_eq!(pass["github_reason"], "github_failed");
+    assert_eq!(numbers(&pass), Vec::<u64>::new());
+    // Stopped at the first failure: the second pull request was never read.
+    assert_eq!(world.reads_of("repos/example/demo/pulls/8"), 0);
+    assert!(!reply.body.contains(TOKEN_FIXTURE));
+    let output = daemon.terminate();
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(TOKEN_FIXTURE));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(TOKEN_FIXTURE));
+}
+
+#[test]
+fn ac38b_a_merged_pull_request_of_the_repository_ships_once_when_the_issue_is_done() {
+    let api = github_pr(7, true, "example/demo", &[]);
+    let world = PassWorld::new(vec![home_row(7, "merged")], api, vec![]);
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    world.finish("done");
+    let shipped = event_of(&mut sse, "pr.shipped", Duration::from_secs(60)).expect("pr.shipped");
+    assert_eq!(shipped["issue"]["key"], "FOGO-4");
+    assert_eq!(
+        shipped["prs"],
+        json!(["https://github.com/example/demo/pull/7"])
+    );
+    assert!(event_of(&mut sse, "pr.shipped", Duration::from_secs(12)).is_none());
+}
+
+#[test]
+fn ac38b_a_pull_request_still_open_never_ships_even_when_multica_says_merged() {
+    let world = PassWorld::new(vec![home_row(7, "merged")], open_pr(7), vec![]);
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    world.finish("done");
+    assert!(event_of(&mut sse, "pr.shipped", Duration::from_secs(14)).is_none());
+}
+
+#[test]
+fn ac38c_a_busy_pass_gives_502_while_the_daemon_keeps_answering() {
+    let mut api = open_pr(7);
+    api[0]["delay_ms"] = json!(4000);
+    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let daemon = world.start(&[
+        ("FOGON_TEST_PASS_SLOT_WAIT_MS", "500"),
+        ("FOGON_TEST_PASS_WINDOW_MS", "1"),
+    ]);
+    std::thread::scope(|scope| {
+        let holders: Vec<_> = (0..2).map(|_| scope.spawn(|| pass_of(&daemon))).collect();
+        std::thread::sleep(Duration::from_millis(1000));
+        let third = pass_of(&daemon);
+        assert_eq!(third.status, 502, "{}", third.body);
+        assert_eq!(third.code(), "orchestrator_unavailable");
+        let started = Instant::now();
+        assert_eq!(daemon.get("/v1/health", &[]).status, 200);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        for holder in holders {
+            assert_eq!(holder.join().unwrap().status, 200);
+        }
+    });
+}
+
+#[test]
+fn ac38c_the_github_deadline_ends_a_slow_request_as_github_failed() {
+    let mut api = open_pr(7);
+    api[0]["delay_ms"] = json!(30_000);
+    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let daemon = world.start(&[("FOGON_TEST_PASS_DEADLINE_MS", "1000")]);
+    let started = Instant::now();
+    let reply = pass_of(&daemon);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["github_reason"], "github_failed");
 }

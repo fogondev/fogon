@@ -10,6 +10,7 @@ mod connection;
 mod engine;
 mod events;
 mod line;
+mod pass;
 mod query;
 mod setup;
 mod sse;
@@ -23,11 +24,12 @@ use std::time::Duration;
 
 use clap::Parser;
 use fogon_core::factory::application::{
-    BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError, load_factory,
-    resolve_token, sync_scope,
+    BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError,
+    WorkflowTemplate, load_factory, resolve_token, sync_scope,
 };
 use fogon_core::factory::domain::{Factory, Role, Timestamp};
 use fogon_core::metrics::domain::{CostRules, StageRules};
+use fogon_core::pass::domain::{Gate, github_repo};
 use fogon_core::shared::domain::{Name, Secret};
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
@@ -42,6 +44,7 @@ use crate::brigade::Brigade;
 use crate::connection::{Connection, remove};
 use crate::engine::Engine;
 use crate::events::EventLog;
+use crate::pass::PassSetup;
 
 /// How long the daemon waits for the server to drain after the stop signal.
 const STOP_BACKSTOP: Duration = Duration::from_secs(5);
@@ -178,13 +181,43 @@ fn engine(
         .map_err(|error| error.to_string())?;
     let stages = StageRules::from_template(&template, Timestamp(0));
     let costing = CostRules::from_factory(factory);
+    let setup = pass_setup(factory, &template);
     Ok(Engine::new(
         state,
         orchestrator,
         scope,
-        (stages, costing, roster(factory)),
+        (stages, costing, roster(factory), setup),
         events,
     ))
+}
+
+/// What the pass needs of the factory: the gate steps of the workflow (a step with a return
+/// status and a handler) and each project's repositories on GitHub as `owner/name`.
+fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
+    let gates = template
+        .steps
+        .iter()
+        .filter(|step| step.back_status_key.is_some())
+        .filter_map(|step| {
+            Some(Gate {
+                status_key: step.status_key.clone(),
+                role: step.handler?,
+            })
+        })
+        .collect();
+    let repos = factory
+        .projects()
+        .iter()
+        .map(|project| {
+            let repos = project
+                .repos
+                .iter()
+                .filter_map(|repo| github_repo(&repo.url))
+                .collect();
+            (project.name.as_str().to_owned(), repos)
+        })
+        .collect();
+    PassSetup { gates, repos }
 }
 
 /// Each project with the name of its Chief of Staff agent: the first of its team with that role.

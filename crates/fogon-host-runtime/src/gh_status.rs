@@ -30,6 +30,13 @@ impl CliProbe {
         find("gemini", &self.search_path).is_some()
     }
 
+    /// The absolute path of the `gh` that [`Self::gh_status`] would run, so a caller that reads
+    /// GitHub through `gh` uses the very binary that was checked. `None` when there is none.
+    #[must_use]
+    pub fn gh_path(&self) -> Option<std::path::PathBuf> {
+        find("gh", &self.search_path)
+    }
+
     /// Whether `gh` is installed and signed in to github.com. Runs `gh` only when it is found
     /// by an absolute path, with a clean environment, and gives up at `deadline`.
     #[must_use]
