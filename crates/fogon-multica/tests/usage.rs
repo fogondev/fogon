@@ -63,33 +63,24 @@ async fn ac3_issues_are_read_page_after_page_with_the_documented_query() {
         if request.path == "/api/workspaces" {
             return workspaces();
         }
-        let page = |issues: Vec<String>, more: bool| {
+        let page = |issues: Vec<String>| {
             Reply::json(
                 200,
-                &format!(
-                    "{{\"issues\":[{}],\"has_more\":{more},\"total\":3}}",
-                    issues.join(",")
-                ),
+                &format!("{{\"issues\":[{}],\"total\":3}}", issues.join(",")),
             )
         };
         let query =
             format!("/api/issues?workspace_id={WS_ID}&project_id={PROJECT}&limit=100&offset=");
         match request.path.strip_prefix(query.as_str()) {
-            Some("0") => page(
-                vec![
-                    issue_json(ISSUE_1, "FOGO-1", PROJECT),
-                    issue_json(ISSUE_2, "FOGO-2", PROJECT),
-                ],
-                true,
-            ),
-            Some("2") => page(
-                vec![issue_json(
-                    "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                    "FOGO-3",
-                    "99999999-9999-4999-8999-999999999999",
-                )],
-                false,
-            ),
+            Some("0") => page(vec![
+                issue_json(ISSUE_1, "FOGO-1", PROJECT),
+                issue_json(ISSUE_2, "FOGO-2", PROJECT),
+            ]),
+            Some("2") => page(vec![issue_json(
+                "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                "FOGO-3",
+                "99999999-9999-4999-8999-999999999999",
+            )]),
             _ => Reply::status(404),
         }
     });
@@ -125,11 +116,91 @@ async fn ac3_issues_are_read_page_after_page_with_the_documented_query() {
     );
 }
 
+/// Multica's `GET /api/issues` answers `{"issues": [...], "total": N}` and no `has_more`: only its
+/// CLI adds `has_more`, `limit` and `offset` to what it prints (FOGO-147 rollout, 2026-12-08).
+#[tokio::test]
+async fn issues_are_read_from_the_server_shape_without_has_more() {
+    let server = Server::start(|request| {
+        if request.path == "/api/workspaces" {
+            return workspaces();
+        }
+        let query =
+            format!("/api/issues?workspace_id={WS_ID}&project_id={PROJECT}&limit=100&offset=");
+        let full: Vec<String> = (0..100)
+            .map(|n| {
+                issue_json(
+                    &format!("aaaaaaaa-aaaa-4aaa-8aaa-{n:012}"),
+                    &format!("FOGO-{n}"),
+                    PROJECT,
+                )
+            })
+            .collect();
+        match request.path.strip_prefix(query.as_str()) {
+            // A full first page whose total is larger: more pages follow.
+            Some("0") => Reply::json(
+                200,
+                &format!(
+                    "{{\"created_by_user_id\":\"\",\"issues\":[{}],\"total\":150}}",
+                    full.join(",")
+                ),
+            ),
+            // The total is trusted only when it is larger than the page, so a full page whose total
+            // equals its own length (a failed count) still asks for the next one.
+            Some("100") => Reply::json(
+                200,
+                &format!("{{\"issues\":[{}],\"total\":100}}", full.join(",")),
+            ),
+            // An empty page ends the walk.
+            Some("200") => Reply::json(200, "{\"issues\":[],\"total\":0}"),
+            _ => Reply::status(404),
+        }
+    });
+    let issues = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect("issues");
+    assert_eq!(issues.items.len(), 200);
+    assert!(issues.skipped.is_empty());
+    let offsets: Vec<String> = server
+        .requests()
+        .iter()
+        .filter_map(|r| r.path.split("offset=").nth(1).map(str::to_owned))
+        .collect();
+    assert_eq!(offsets, ["0", "100", "200"]);
+}
+
+#[tokio::test]
+async fn a_short_page_without_a_total_ends_the_walk() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/api/workspaces" => workspaces(),
+        _ => Reply::json(
+            200,
+            &format!(
+                "{{\"issues\":[{}]}}",
+                issue_json(ISSUE_1, "FOGO-1", PROJECT)
+            ),
+        ),
+    });
+    let issues = adapter(&server.url)
+        .issues(&id(PROJECT))
+        .await
+        .expect("issues");
+    assert_eq!(issues.items.len(), 1);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path.starts_with("/api/issues"))
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn ac3_a_project_without_issues_is_not_an_error() {
     let server = Server::start(|request| match request.path.as_str() {
         "/api/workspaces" => workspaces(),
-        _ => Reply::json(200, "{\"issues\":[],\"has_more\":false}"),
+        _ => Reply::json(200, "{\"issues\":[],\"total\":0}"),
     });
     let issues = adapter(&server.url)
         .issues(&id(PROJECT))
@@ -145,7 +216,7 @@ async fn more_than_a_thousand_pages_is_an_error() {
         _ => Reply::json(
             200,
             &format!(
-                "{{\"issues\":[{}],\"has_more\":true}}",
+                "{{\"issues\":[{}],\"total\":1000000000}}",
                 issue_json(ISSUE_1, "FOGO-1", PROJECT)
             ),
         ),
@@ -234,7 +305,7 @@ async fn an_issue_with_a_control_character_in_its_key_is_skipped() {
         _ => Reply::json(
             200,
             &format!(
-                "{{\"issues\":[{},{}],\"has_more\":false}}",
+                "{{\"issues\":[{},{}],\"total\":2}}",
                 issue_json(ISSUE_1, "FOGO-1\\u001b[2J", PROJECT),
                 issue_json(ISSUE_2, "FOGO-2", PROJECT)
             ),
@@ -263,7 +334,7 @@ async fn ac20_titles_are_escaped_and_cut_and_creation_times_are_read() {
         _ => Reply::json(
             200,
             &format!(
-                "{{\"issues\":[{},{},{}],\"has_more\":false}}",
+                "{{\"issues\":[{},{},{}],\"total\":3}}",
                 line(
                     ISSUE_1,
                     "FOGO-1",

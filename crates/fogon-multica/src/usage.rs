@@ -41,7 +41,23 @@ const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Deserialize)]
 struct IssuePage {
     issues: Vec<Box<RawValue>>,
-    has_more: bool,
+    /// The server sends no `has_more` (only Multica's CLI adds it), and `total` is the row count
+    /// of this page when its count query fails, so it may be missing or too small.
+    #[serde(default)]
+    total: Option<u64>,
+}
+
+impl IssuePage {
+    /// Whether another page may follow, as Multica's CLI decides it: an empty page ends the walk;
+    /// a total larger than this page is trusted; otherwise only a full page asks for the next one.
+    fn has_more(&self, offset: usize) -> bool {
+        let returned = self.issues.len();
+        match self.total.and_then(|total| usize::try_from(total).ok()) {
+            _ if returned == 0 => false,
+            Some(total) if total > returned => offset + returned < total,
+            _ => returned == PAGE_SIZE,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -281,8 +297,9 @@ impl UsageSource for MulticaOrchestrator {
                     Err(why) => collected.skipped.push(skipped(&name, why)),
                 }
             }
+            let more = page.has_more(offset);
             offset += page.issues.len();
-            if !page.has_more || page.issues.is_empty() {
+            if !more {
                 return Ok(collected);
             }
         }

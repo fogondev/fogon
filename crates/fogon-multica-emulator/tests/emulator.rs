@@ -474,21 +474,19 @@ fn e2_issues_are_paged_in_seed_order_by_project() {
     assert_eq!(first["issues"].as_array().unwrap().len(), 100);
     assert_eq!(first["issues"][0]["identifier"], "MANY-0");
     assert_eq!(first["issues"][0]["title"], "kept");
-    assert_eq!(
-        (&first["has_more"], &first["total"], &first["offset"]),
-        (&json!(true), &json!(150), &json!(0))
-    );
+    // Multica's server sends the total and no `has_more` (only its CLI adds that).
+    assert_eq!(first["total"], json!(150));
+    assert!(first.get("has_more").is_none());
     let second = get(addr, &issues_path(WORKSPACE_ID, PROJECT_ID, "100")).body;
     assert_eq!(second["issues"].as_array().unwrap().len(), 50);
     assert_eq!(second["issues"][0]["identifier"], "MANY-100");
-    assert_eq!(second["has_more"], false);
     let unknown = get(
         addr,
         &issues_path(WORKSPACE_ID, "00000000-0000-4000-8000-0000000000bb", "0"),
     )
     .body;
     assert_eq!(unknown["issues"], json!([]));
-    assert_eq!(unknown["has_more"], false);
+    assert_eq!(unknown["total"], 0);
     // An offset past the end, or the biggest allowed, is an empty page and never a panic.
     for offset in ["150", "9999999999"] {
         let past = get(addr, &issues_path(WORKSPACE_ID, PROJECT_ID, offset)).body;
