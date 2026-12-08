@@ -2,7 +2,45 @@
 
 Gate: design_review. Reviewer: CISO. Date: 2026-12-08.
 
-# Pass 2: approved
+# Pass 3: approved
+
+Reviewed `fogon/FOGO-92` at `ad7086f` (spec revision 3, plus the diffs to `fogond.yaml`, `multica.yaml` 1.6.0 and
+`multica-emulator.yaml` 1.5.0). Revision 3 follows two inputs from the human, which came after pass 2:
+`listTaskMessages` as read in Multica's source at `e1fe10d6`, and the CH1 fallback.
+
+## What changed and its security effect
+
+| Change | Effect | Verdict |
+| --- | --- | --- |
+| The user-facing route `GET /api/tasks/{id}/messages` with the human's token and workspace slug; the daemon-auth route is never used | Multica scopes access to the workspace (404 outside it) and run IDs still come only from the snapshot | ok |
+| No paging: `since` always sent; the adapter sorts, removes duplicate `seq` values and drops any `seq` not after `since` | Incremental reads stay small. The 32 MiB streaming cap still bounds a first read | ok |
+| No tool-error mark, so `failed` is always `false` and pairing, open calls and the re-emit are removed | Less state and no reads of tool output. `call_id`, `content` and `output` are not even parsed | ok |
+| CH1 fallback: `untrusted.rs` copied byte-identical from `fogon/FOGO-96` (AC30c) | CH1 has not passed security review yet, so this file is part of C5's diff and I review it at C5's security_review | ok (note Q1) |
+| P1: `-` and `_` count as opaque characters | Base64url split secrets become `a file` (AC29c, AC30). The examples in the spec (`fogon-core`, `fogon-multica-emulator`, `FOGO-92.md`) stay shown | fixed |
+| P2: a run that leaves the snapshot is dropped, a failed read moves to the back, a run is given up after 3 failed cycles or a 404, and at most 500 given-up IDs are kept | No starvation. The tracked set is bounded by the in-flight runs in the snapshot. A given-up ID evicted from the 500 can come back for at most 3 more cycles: bounded | fixed |
+| P3: a request waits at most 10 s for an on-demand slot, then gets `502` | No pile-up of waiting connections (AC31c) | fixed |
+| P4: page-sized reads | Not possible, because Multica has no paging. Accepted: incremental `since` plus the 32 MiB cap | closed |
+
+The threat model of pass 2 still holds: no new input, boundary or stored data. The bounds in "Inputs, trust
+boundaries and secrets" match the tracker and adapter sections.
+
+## Blocking findings
+
+None.
+
+## Non-blocking findings
+
+- **Q1. Review the copied `untrusted.rs` as new code.** At C5's security_review I will read it and its tests as part of
+  C5's diff, and confirm AC30c against the CH1 commit named in the PR. If CH1 changes the file after a CISO finding,
+  C5 must copy the new version before it merges.
+- **Q2. AP1 (FOGO-98) has a stale premise.** FOGO-98's description (backlog) still says detection step 1 needs "the
+  whole error result of a `Bash` tool call", and that mark does not exist in Multica. The Architect recorded this in
+  the spec's "Notes for later parts". Before FOGO-98 starts, its description and its CISO design check must use
+  `call_id` pairing plus a match of the anchored text in `output`. That text is now forgeable by any `Bash` output, so
+  step 3 (the guard's re-evaluation of the command of the same `call_id`) becomes the main control. This is not C5's
+  scope: it is for the Chief of Staff and the Architect, and I will check it at FOGO-98's design review.
+
+# Pass 2: approved (superseded by pass 3 after the spec changed)
 
 Reviewed `fogon/FOGO-92` at `eac2718`. Artifacts: `.fogon/specs/FOGO-92.md` (revision 2) and the diffs to
 `fogond.yaml` (descriptions only, 1.1.0), `multica.yaml` 1.6.0 (`listTaskMessages`, `TaskRun.work_dir`) and
