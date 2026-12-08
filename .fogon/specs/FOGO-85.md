@@ -1,5 +1,8 @@
 # FOGO-85: `fogond` local API v1 for the desktop app
 
+Revision 7 (2026-12-08): the CISO's security review pass 2 (F1): the deferred design findings N7 and N8 (AP1,
+AC59c), N9 (CH1, AC53b) and N10 (CH4, AC58e) are now acceptance criteria of their parts; AP1 and CH1 get a CISO
+design check before code; the contract's `ApprovalCard` gains `runs_code_reason` and `affects_workflow`.
 Revision 6 (2026-12-07): D60, the Chief of Staff chat runs on Multica's native chat (7B; the desk issue is the
 fallback); the thread merges the session with the CoS's `to: [human]` notes from issue runs (new part CH4); how fogond
 learns of new chat messages is ADR 0015 Decision 10, decided by Andrew: polling only in v1 (D61).
@@ -217,7 +220,8 @@ held with that project's Chief of Staff agent:
   small seeds). Each Multica message gives `id`, role (the human or the assistant), `content`, `message_kind`,
   `quick_actions`, `failure_reason`, `elapsed_ms` and its time. The adapter keeps only these fields.
 - **CoS state:** `GET /api/chat/sessions/{id}/pending-task`: a pending or running task is `thinking`, none is `idle`.
-  An assistant message with a `failure_reason` is shown with `failure` (one line, escaped, cut to 300) and the state
+  An assistant message with a `failure_reason` is shown with `failure` (scrubbed as the line is, then one line,
+  escaped, cut to 300; it is runtime text that can hold tokens or paths, CISO N9) and the state
   goes back to `idle`.
 - **The reply** is the CoS turn's final text, one `assistant` message per turn. No partial replies in v1 (Multica's
   `chat:done` marks a whole reply; token streaming is not verified).
@@ -240,8 +244,11 @@ chat` works only inside a chat turn). So the app's thread merges two sources:
 - **(b) `source: "issue"`:** comments by the project's CoS agent (by agent id, whatever the header says) on any issue
   of the project, whose first block is a valid D16 header with `human` in `to:`. Each carries `issue: {key, title}`
   for a link, and may carry a card. Found by the collector: for each project issue whose `updated_at` moved since
-  the last cycle, it lists comments since the last seen comment of that issue (`--since` style). It stores only the
-  reference (`chat_issue_notes`: comment id, issue, time); the text is read from Multica when shown.
+  the last cycle, it lists comments since the last seen comment of that issue (`--since` style); at most 20 moved
+  issues per cycle, oldest `updated_at` first, the rest in the next cycles (CISO N10, as C2 caps runs). It stores only
+  the reference (`chat_issue_notes`: comment id, issue, time); the text is read from Multica when shown and kept in a
+  bounded in-memory cache per comment id (500 entries, least recently used evicted), so paging does not repeat
+  upstream reads.
 - **Ordering:** by `at` (Multica's creation time), then `source` (`chat` first), then `id`. The thread is paged by an
   opaque cursor over that order.
 - **De-duplication:** ids are `chat:<Multica message id>`, `issue:<comment id>` and `fogond:<n>`; a message appears
@@ -371,12 +378,18 @@ used by the guard, by the approval parser and by `fogon permissions install`:
   `FORBIDDEN_COMMANDS` (launchers, privilege escalation, dynamic execution, reading the environment) and
   `INTERPRETERS` (`bash`, `sh`, `zsh`, `python`, `python3`, `node`, `ruby`, `perl`). The guard imports them from
   there; its behavior does not change.
+- **Version suffixes (CISO N7).** Before any list is matched, a trailing version is removed from the program name:
+  `-?[0-9][0-9.]*$`. So `python3.12` and `python3` match `python`, `node22` matches `node`, `perl5.34` matches
+  `perl`, `ruby3.3` matches `ruby`, `pip3` matches `pip`, and `gcc-14` matches `gcc`. A name that becomes empty is an
+  unknown program. The card's `subject` keeps the name as refused; only the matching uses the stripped name.
 - `HARD_DENY` adds the programs that run arbitrary code, reach the network, or change the machine:
   - shells and code runners: `fish`, `dash`, `ksh`, `csh`, `tcsh`, `awk`, `gawk`, `mawk`, `nawk`, `sed`, `lua`,
     `luajit`, `php`, `tclsh`, `wish`, `expect`, `deno`, `bun`, `bunx`, `npx`, `pnpx`, `irb`, `jshell`, `R`,
     `Rscript`, `julia`, `swift`, `osascript`, `gdb`, `lldb`, `vi`, `vim`, `nvim`, `emacs`, `less`, `more`, `find`,
-    `open`, `docker`, `podman`, `colima`, `crontab`, `at`;
-  - network: `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget`, `nc`, `ncat`, `socat`, `telnet`, `ftp`;
+    `open`, `docker`, `podman`, `colima`, `crontab`, `at`, and (CISO N7) the Python launchers and installers `uv`,
+    `uvx`, `pipx`, `pip`, `poetry`;
+  - network: `ssh`, `scp`, `sftp`, `rsync`, `curl`, `wget`, `nc`, `ncat`, `socat`, `telnet`, `ftp`, and (CISO N7)
+    `openssl`, `dig`, `nslookup`;
   - the machine and its secrets: `security`, `launchctl`, `defaults`, `chmod`, `chown`, `chflags`, `rm`, `dd`,
     `kill`, `pkill`, `killall`, `fogon`.
 - **Multica allow-list** (anything else is hard-denied, so role separation holds): `issue get`, `issue list`,
@@ -385,13 +398,25 @@ used by the guard, by the approval parser and by `fogon permissions install`:
   `issue update`, `repo checkout`, `version`. Nothing under `agent`, `auth`, `login`, `config`, `daemon`, `workspace`,
   `member`, `runtime`, `squad`, `autopilot`, `skill`, `project`, `workflow`, `chat` or `env` can be allowed.
 - **Code runners of the project** (`cargo`, `make`, `just`, `npm`, `pnpm`, `yarn`, `go`, `rustc`, `gcc`, `cc`,
-  `clang`, `pytest`, `tox`, `gradle`, `mvn`) are allowable but the card has `runs_code: true` and the app shows a
-  warning: allowing one lets the station run whatever the repository's build scripts contain.
+  `clang`, `pytest`, `tox`, `gradle`, `mvn`) are allowable but the card has `runs_code: true`,
+  `runs_code_reason: project_runner`, and the app shows a warning: allowing one lets the station run whatever the
+  repository's build scripts contain.
+- **Unknown programs (CISO N7).** The safe default does not depend on the deny-list being complete. Only a small
+  `KNOWN_SAFE` list of read-only tools is allowable without a warning: `ls`, `cat`, `head`, `tail`, `wc`, `grep`,
+  `rg`, `diff`, `jq`, `tree`, `stat`, `file`, `sort`, `uniq`, `cut`, `tr`, `echo`, `printf`, `pwd`, `basename`,
+  `dirname`, `realpath`, `date`, `which`, matched on the exact name only (no version stripping, so `cat2` is
+  unknown). Any other allowable program gets `runs_code: true`,
+  `runs_code_reason: unknown_program`, and the app warns "unknown program, it may run code".
+- **Multica words that affect the workflow (CISO N8).** `issue status`, `issue assign`, `issue metadata set` and
+  `issue update` stay allowable (the human decides), but the card has `affects_workflow: true` and the app warns that
+  the station could move issues between gates or reset their review counters. Every other allowed multica word has
+  `affects_workflow: false`, and so does every `command` card.
 
 **The card.** `fogond` generates an `approval` card (author `fogond`, like `order_up`) with: `station` (the agent of
 the run), `role`, `issue`, `run`, `kind`, `subject` (the program or the multica words; nothing else of the command),
 `reason` (one of the fixed strings above, never the guard's full text, which holds paths), `allowable`,
-`runs_code`, `refused_at`. One card per (station, kind, subject) and day; repeats increase `count`. Nothing the agent
+`runs_code`, `runs_code_reason` (`project_runner`, `unknown_program` or null), `affects_workflow`, `refused_at`. One
+card per (station, kind, subject) and day; repeats increase `count`. Nothing the agent
 wrote reaches the card: the subject is re-parsed and allow-listed; the rest of the command, its output and the hook's
 paths are dropped (same rule as the line).
 
@@ -647,7 +672,8 @@ uses each one confirms the path and payload against the Multica server version i
   and status changes since a time (today's service). A busy timeout of 5 seconds on the state's connections, so the
   CLI and the daemon can use it together.
 - In daemon memory only: the event ring buffer, the last action lines per station (50), linked PRs of
-  `ready_for_human` issues, idempotency results (24 h), the last run-message sequence per run.
+  `ready_for_human` issues, idempotency results (24 h), the last run-message sequence per run, the text of `issue`
+  notes per comment id (500 entries, least recently used evicted; CH4).
 
 ## Inputs, trust boundaries and secrets (for the threat model)
 
@@ -824,7 +850,10 @@ and temporary directories.
   collector has seen the same message in three cycles.
 - AC53b. Quick actions: the newest CoS message of the session carries its `quick_actions` labels (escaped, at most 6,
   labels over 80 characters or empty dropped); older messages and `issue` messages carry `[]`. A message with a
-  `failure_reason` carries `failure` (one line, escaped, cut to 300).
+  `failure_reason` carries `failure`: first the `scrub` of the line (C5, the same secret prefixes and 24-character
+  runs), then escaped, one line, cut to 300 (CISO N9). With a fixture `failure_reason` holding a fake Multica token, a
+  fake `ghp_` token and a `-----BEGIN` block, none of them appears in `GET .../messages` or in any `chat.message`
+  event.
 - AC54. With polling only: a CoS reply that arrives in the session emits `chat.message` within 4 seconds of the
   emulator's turn ending while the CoS was `thinking` (or within two collector cycles otherwise); the pending task
   emits `chat.cos_state` `thinking` then `idle`; when an issue enters `ready_for_human`, an
@@ -856,7 +885,10 @@ and temporary directories.
   header. Paging over a seed of 120 mixed messages returns each id exactly once, in order.
 - AC58e. A new `to: [human]` CoS comment emits `chat.message` with `source: "issue"` within two collector cycles;
   only issues whose `updated_at` moved are read, and only their comments since the stored anchor (the emulator
-  counts the requests); a restart does not emit old notes again.
+  counts the requests); a restart does not emit old notes again. (CISO N10) With 45 moved issues, one cycle reads
+  exactly 20 (oldest `updated_at` first), the next 20, the next 5, and no note is lost. Paging the thread twice over
+  the same 30 notes makes one upstream comment read per comment, not two (the in-memory text cache, at most 500
+  entries, least recently used evicted first).
 - AC58f. Answering a card of a `source: "issue"` message posts one comment by the token's user on that issue, in the
   thread of the CoS comment, with fogond's header; nothing is sent to the session; `steer: true` with it is
   `400 invalid_body`; answering it twice is `409 conflict`.
@@ -871,7 +903,15 @@ and temporary directories.
   `auth login`, `login`, `config set`, `daemon start`, `workspace list`, `member add`, `runtime list`, `squad create`,
   `autopilot create`, `skill import`, `issue delete`. `runs_code: true` for `cargo`, `make` and `pnpm`. The guard's
   existing tests pass unchanged after its lists move to `fogon-core`.
-- AC60. Against emulator run messages with a refused `pnpm add zod`, the Chief of Staff thread gets one `approval`
+- AC59c. (Core, CISO N7 and N8)
+  - Version suffixes: `python3.12`, `python3`, `node22`, `perl5.34`, `ruby3.3` and `bash5` are `allowable: false`
+    (matched as `python`, `node`, `perl`, `ruby`, `bash`); `pip3` and `uv0.4` are `allowable: false` (`HARD_DENY`);
+    `gcc-14` is allowable with `runs_code_reason: project_runner`; the card's `subject` is the name as refused.
+  - `uv`, `uvx`, `pipx`, `pip`, `poetry`, `openssl`, `dig` and `nslookup` are `allowable: false`.
+  - `cat`, `jq` and `rg` are allowable with `runs_code: false`; `terraform`, `kubectl` and `2to3` are allowable with
+    `runs_code: true` and `runs_code_reason: unknown_program`.
+  - The multica words `issue status`, `issue assign`, `issue metadata set` and `issue update` give
+    `affects_workflow: true`; `issue comment add` and `issue get` give `false`; every `command` card gives `false`.- AC60. Against emulator run messages with a refused `pnpm add zod`, the Chief of Staff thread gets one `approval`
   card from `fogond` with station, role, issue, run, `kind: command`, `subject: pnpm`, `allowable: true`; the card
   holds neither `add zod`, nor the hook's path, nor the guard's full text; a second refusal of `pnpm` the same day
   increases `count` instead of adding a card; the card survives a daemon restart.
@@ -897,7 +937,8 @@ and temporary directories.
   `409 not_allowed`, and `factory.yaml` is unchanged (same bytes); the request cannot name the rule (an extra field is
   `400 invalid_body`).
 - AC63b. `fogon permissions install` with a hand-edited `factory.yaml` whose `allow` holds `{command: awk}`,
-  `{command: bash}` or `{multica: agent update}` exits 1 naming each bad entry and writes nothing.
+  `{command: bash}`, `{command: python3.12}` (version suffix stripped, CISO N7) or `{multica: agent update}` exits 1
+  naming each bad entry and writes nothing.
 
 **G1 — "Continue with GitHub"**
 
@@ -1003,10 +1044,12 @@ Dev-dependencies: `reqwest` (workspace) for the binary tests.
 
 ## Split
 
-One behavior per part; production lines only. No review findings carried yet. Order: after the QA parts (FOGO-80
-is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are independent of each other. Each part's
-sub-issue is created in `backlog`; the Chief of Staff promotes them after the design review. Every write (W1 to W6,
-CH2, CH4, AP2, G1) has its own CISO design check before code.
+One behavior per part; production lines only, including the lines of the review findings each part carries:
+design pass 1 (F1, F2, N1–N6), pass 2 (N7, N8 in AP1) and pass 3 (N9 in CH1, N10 in CH4), each with its AC in the
+part. Order: after the QA parts (FOGO-80 is merged; FOGO-76, FOGO-77), the stages below; parts in the same stage are
+independent of each other. Each part's sub-issue is created in `backlog`; the Chief of Staff promotes them after the
+design review. Every write (W1 to W6, CH2, CH4, AP2, G1), AP1 (it decides what can be allowed) and CH1 (it shows
+runtime text on the human's screen) has its own CISO design check before code.
 
 Sub-issues (all children of FOGO-85, in `backlog`): C1 FOGO-88, C2 FOGO-89, C3 FOGO-90, C4 FOGO-91, C5 FOGO-92,
 C6 FOGO-93, C7 FOGO-94, C8 FOGO-95, CH1 FOGO-96, CH2 FOGO-97, AP1 FOGO-98, AP2 FOGO-99, G1 FOGO-100, G2 FOGO-101,
@@ -1020,7 +1063,7 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | Stage | Part | Behavior | ACs | Size estimate |
 | --- | --- | --- | --- | --- |
 | 0 | D0 = FOGO-87 (DevOps) | `deny.toml` exception for `matchit` | `cargo deny check licenses` passes with C1's tree | about 2 lines (config) |
-| 5 | AP1 | Approval cards after a guard refusal | AC59–AC61 (with AC60b) | about 410: core refusal parser, shared command lists (guard lists moved to `fogon-core` unchanged, `HARD_DENY`, multica allow-list, `runs_code`) 150, collector detection with the anchored form, same-call subject and guard re-evaluation 100, `fogon-sqlite` `approval_cards` 60, card in the CoS thread 40, list and dismiss endpoints 60. CISO design check before code (F1, F2) |
+| 5 | AP1 | Approval cards after a guard refusal | AC59–AC61 (with AC59c, AC60b) | about 450: core refusal parser, shared command lists (guard lists moved to `fogon-core` unchanged, `HARD_DENY`, multica allow-list, `runs_code`) 150, version-suffix normalization, `KNOWN_SAFE` and unknown programs, `affects_workflow` (CISO N7, N8) 40, collector detection with the anchored form, same-call subject and guard re-evaluation 100, `fogon-sqlite` `approval_cards` 60, card in the CoS thread 40, list and dismiss endpoints 60. Above the 400 target, under 800: detection and the lists it applies are one behavior. CISO design check before code (F1, F2, N7, N8) |
 | 6 | AP2 | "Always allow" from an approval card | AC62–AC63 (with AC63b) | about 290: core `agents[].allow` model and validation against the shared lists 70, `fogon-yaml` load and render of `allow` 40, `fogon permissions install` reads and re-checks `allow` 80, allow and installed endpoints 80, reinstall command text 20 |
 | 5 | G1 | "Continue with GitHub" sign-in (device flow) | AC64, AC66, AC66b | about 280: `fogon-github` device flow client 120, keychain entry per issuing host 50, three endpoints 80, `github_method` setting 30 |
 | 6 | G2 | GitHub REST backend for the pass and merge | AC65 | about 220: REST pulls, check runs, contents, merge with `sha`, user 180, backend selection 40 |
@@ -1040,9 +1083,9 @@ that lands and reused by the rest (about 100 lines, counted in W2's estimate). T
 | 6 | W6 | Bring a project | AC50 | about 150: endpoint over `fogon init project` and the shared `factory.yaml` write |
 | — | X0 = FOGO-108 (done) | Multica native chat verified from source and measured | answered: D60 | — |
 | — | X1 = FOGO-109 (Andrew, D46; not a brigade sub-issue) | The Chief of Staff role learns the chat: answer in the session, cards in the reply's header, `relayed_question`, `to: [human]` notes from issue runs, `approval` and `order_up` come from fogond, issue status over PR checks, chat wakeups; `chat history`, `chat thread`, `chat wakeup *` in its allow-list | an eval case (D48) where the CoS answers a chat message with a valid `question` card | role files, not production code |
-| 4 | CH1 | Chat session thread (read), cards, quick actions, CoS state, order up | AC51–AC55 (with AC53b) | about 515: core card schema and parser (fogond-only types refused) 155, `ChatPort` and the thread use cases (order, de-duplication, quick actions, failure) 90, `fogon-multica` sessions, message page, pending task 110, `fogon-sqlite` `chat_sessions` 30, collector session polling with the fast cadence and events 70, three endpoints 60; the emulator's chat and scripted CoS are not counted (dev tool). Above the 400 target, under 800; the parser and the thread that shows it are one behavior, and the session reads are what the thread is. First of stage 4 (D57: the app's primary view) |
+| 4 | CH1 | Chat session thread (read), cards, quick actions, CoS state, order up | AC51–AC55 (with AC53b) | about 520: core card schema and parser (fogond-only types refused) 155, `ChatPort` and the thread use cases (order, de-duplication, quick actions, `failure` through `scrub`, CISO N9) 95, `fogon-multica` sessions, message page, pending task 110, `fogon-sqlite` `chat_sessions` 30, collector session polling with the fast cadence and events 70, three endpoints 60; the emulator's chat and scripted CoS are not counted (dev tool). Above the 400 target, under 800; the parser and the thread that shows it are one behavior, and the session reads are what the thread is. First of stage 4 (D57: the app's primary view) |
 | 5 | CH2 | Sending to the Chief of Staff in the session | AC56–AC58 (with AC56b) | about 250: core message header builder and answer validation 80, `fogon-sqlite` `chat_answers` 30, endpoint with the shared write rules, `steer` and `submission_id` 100, `fogon-multica` send message 40 |
-| 6 | CH4 | Notes from issue runs in the thread, and answering them | AC58d–AC58f | about 280: core note selection (CoS agent id, `to: [human]`) and merge into the thread 70, `fogon-multica` comments since an anchor 50, `fogon-sqlite` `chat_issue_notes` and anchors 50, collector reads of changed issues 60, answer routing to an issue comment (reuses CH2's header and W2's add-comment) 50. After CH2 and W2 |
+| 6 | CH4 | Notes from issue runs in the thread, and answering them | AC58d–AC58f | about 310: core note selection (CoS agent id, `to: [human]`) and merge into the thread 70, `fogon-multica` comments since an anchor 50, `fogon-sqlite` `chat_issue_notes` and anchors 50, collector reads of changed issues with the 20-per-cycle cap 70, bounded note-text cache 20 (CISO N10), answer routing to an issue comment (reuses CH2's header and W2's add-comment) 50. After CH2 and W2 |
 
 Each write (W1 to W6) has its own CISO design check on its sub-issue before code, as asked.
 
