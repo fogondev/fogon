@@ -19,6 +19,7 @@ use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 use tokio::time::{MissedTickBehavior, interval};
 
+use crate::chat::Chat;
 use crate::events::EventLog;
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
@@ -57,11 +58,12 @@ struct Status {
 /// The orchestrator, the state and what they need to answer the board.
 pub(crate) struct Engine {
     store: SqliteStateStore,
-    orchestrator: MulticaOrchestrator,
+    orchestrator: Arc<MulticaOrchestrator>,
     scope: StateScope,
     gates: Vec<Gate>,
     events: Arc<EventLog>,
     status: Mutex<Status>,
+    chat: Arc<Chat>,
 }
 
 impl Engine {
@@ -69,9 +71,17 @@ impl Engine {
         store: SqliteStateStore,
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
-        gates: Vec<Gate>,
+        (gates, roster): (Vec<Gate>, Vec<(String, Option<String>)>),
         events: Arc<EventLog>,
     ) -> Self {
+        let orchestrator = Arc::new(orchestrator);
+        let chat = Arc::new(Chat::new(
+            store.clone(),
+            orchestrator.clone(),
+            scope.clone(),
+            events.clone(),
+            roster,
+        ));
         Self {
             store,
             orchestrator,
@@ -79,7 +89,13 @@ impl Engine {
             gates,
             events,
             status: Mutex::new(Status::default()),
+            chat,
         }
+    }
+
+    /// The chat of the Chief of Staff.
+    pub(crate) fn chat(&self) -> &Arc<Chat> {
+        &self.chat
     }
 
     async fn context(&self) -> BoardContext<'_> {
@@ -113,7 +129,7 @@ impl Engine {
     async fn cycle(&self) {
         let ctx = CollectContext {
             state: &self.store,
-            source: &self.orchestrator,
+            source: &*self.orchestrator,
             store: &self.store,
             scope: &self.scope,
             clock: &SystemClock,
@@ -134,6 +150,9 @@ impl Engine {
                 }
                 if let Some(previous) = status.snapshot.replace(next.clone()) {
                     for payload in diff(&previous, &next) {
+                        if let Some(issue) = reached_the_pass(&payload) {
+                            self.chat.notice(issue, SystemClock.now());
+                        }
                         let (kind, data) = payload_json(&payload);
                         self.events.append(kind, &data);
                     }
@@ -305,6 +324,18 @@ fn run_json(run: &RunView) -> Value {
 }
 
 /// The `type` and the `data` of the event a payload becomes.
+/// The issue of an event that put it on The Pass (`ready_for_human`).
+fn reached_the_pass(payload: &EventPayload) -> Option<&IssueRef> {
+    match payload {
+        EventPayload::IssueAdded(issue) | EventPayload::IssueStatusChanged { issue, .. }
+            if issue.status == "ready_for_human" =>
+        {
+            Some(issue)
+        }
+        _ => None,
+    }
+}
+
 fn payload_json(payload: &EventPayload) -> (&'static str, Value) {
     match payload {
         EventPayload::IssueAdded(issue) => ("issue.added", json!({"issue": issue_json(issue)})),

@@ -8,7 +8,7 @@ mod window;
 pub use card::{Card, CardOption, Raw};
 pub use guard::{AgentRuntime, UNCHECKED, Verdict, judge, refusal};
 pub use thread::{
-    Answer, Author, ChatMessage, Context, Key, RemoteMessage, RemoteRole, Source, build, chips,
-    split_header,
+    Answer, Author, ChatMessage, Context, IssueNote, Key, RemoteMessage, RemoteRole, Source, build,
+    chips, split_header,
 };
 pub use window::{Window, merge};

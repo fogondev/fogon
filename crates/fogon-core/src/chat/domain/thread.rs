@@ -76,6 +76,15 @@ pub enum Source {
     Fogond,
 }
 
+/// The issue a note of the thread is on (part CH4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IssueNote {
+    /// The issue key.
+    pub key: String,
+    /// The escaped and cut title.
+    pub title: Option<String>,
+}
+
 /// A message of the thread, in the contract's `ChatMessage` shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChatMessage {
@@ -86,7 +95,7 @@ pub struct ChatMessage {
     /// Where it comes from.
     pub source: Source,
     /// For `source: issue`, the issue key and title; otherwise `None`.
-    pub issue: Option<(String, Option<String>)>,
+    pub issue: Option<IssueNote>,
     /// Who wrote it.
     pub author: Author,
     /// The text without the header, escaped and cut.
