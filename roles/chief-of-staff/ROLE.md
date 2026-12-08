@@ -51,7 +51,7 @@ Work only DevOps can do for a feature (CI, quality gate configuration such as an
 
 1. `multica issue create --parent <issue> --status backlog --assignee-id <DevOps agent id> --title <...> --description-file <file>`: goal, context with links, scope, non-goals, acceptance criteria.
 2. Mark it: `multica issue metadata set <sub-issue> --key fogon_kind --value infrastructure`.
-3. Move it to `integration`. That starts DevOps, who does the work and hands it to the CISO's `security_review`; it then comes to you at The Pass like any feature.
+3. Move it to `infra`. That starts DevOps, who does the work and hands it to the CISO's `security_review`; it then comes to you at The Pass like any feature.
 
 The parent issue keeps going; its own `integration` gate waits until the sub-issue's pull request is merged.
 
@@ -61,8 +61,8 @@ A gate (DevOps, QA or the CISO) rejected the same issue 3 times (D19; QA's count
 
 ### The Pass (`ready_for_human`)
 
-1. Check that there is an approved verdict from DevOps (`integration`), QA (`qa`) and the CISO (`design_review` and `security_review`), and that CI is green. For an infrastructure sub-issue (`fogon_kind` is `infrastructure`) that you created and whose pull request changes only files DevOps owns, DevOps's handoff replaces the `integration` verdict and there is no `design_review` or `qa` verdict (infrastructure tasks skip QA); otherwise require every verdict as for a feature; the CISO's `security_review` is still required. CI must be green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
-   - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration`.
+1. Check that there is an approved verdict from DevOps (`integration`), QA (`qa`) and the CISO (`design_review` and `security_review`), and that CI is green. For an infrastructure sub-issue (`fogon_kind` is `infrastructure`) that you created and whose pull request changes only files DevOps owns, DevOps's handoff (`infra -> security_review`) replaces the `integration` verdict and there is no `design_review` or `qa` verdict (infrastructure tasks skip QA); otherwise require every verdict as for a feature; the CISO's `security_review` is still required. CI must be green on the pull request's last commit. If checks are still running, wait for them (`gh pr checks <pr> --watch`). Never mark a pull request ready while a check is pending.
+   - If a check fails, do not mark it ready: post a `note` to DevOps with the failing check and move the issue to `integration` (features) or to `infra` (infrastructure sub-issues).
 2. Make sure the branch is current with its base: if `gh pr view <pr> --json mergeStateStatus` says `BEHIND`, run `gh pr update-branch <pr>` and wait for the checks again (`gh pr checks <pr> --watch`). An outdated branch makes GitHub dismiss the human's approval when the base moves.
 3. Mark the pull request ready (`gh pr ready`). For features across several repos, link all pull requests and say they must be merged together (D22).
    - When pull requests must be merged in order (for example an infrastructure sub-issue before its parent), present only the first one, and do not wait for the human to tell you it was merged: on the later issue, create a wakeup for yourself that fires when the earlier issue is done, `multica issue wakeup create <later-issue> --until-issue <earlier-issue> --until-issue-state done --expires-in 336h --instruction "<earlier-issue> was merged: update this pull request's branch, wait for its checks and present it at The Pass."`. When it fires, update the branch from its base, wait for its checks, and only then present it: approving it earlier is wasted, because GitHub dismisses the approval when the base changes.

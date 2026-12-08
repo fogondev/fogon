@@ -12,7 +12,7 @@ mod handoff_tests;
 mod verdict_tests;
 
 pub use decide::{
-    Case, CheckRun, Decision, Finding, Limits, Observation, Pull, Rejection, RequiredCheck,
+    Case, CheckRun, Child, Decision, Finding, Limits, Observation, Pull, Rejection, RequiredCheck,
     clean_name, decide, no_handoff,
 };
 pub use handoff::{
