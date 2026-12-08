@@ -1,5 +1,5 @@
-//! GitHub adapter: implements the CI gate's [`Forge`] port with the `gh` CLI, coded against
-//! `.fogon/contracts/github.yaml` 1.0.0.
+//! GitHub adapter: implements the [`Forge`] port (the CI gate's reads and the pass's) with the
+//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.1.0.
 //!
 //! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
 //! (never a shell), with a clean environment, at the absolute path recorded at install. Fogón never
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::workflow::application::{Forge, ForgeError};
-use fogon_core::workflow::domain::ci_gate::{Annotation, CheckRun, Pull, RequiredCheck};
+use fogon_core::workflow::domain::ci_gate::{Annotation, CheckRun, Pull, RequiredCheck, Review};
 use serde::Deserialize;
 
 use run::{Call, Gh};
@@ -123,8 +123,21 @@ struct PullRow {
     merged: bool,
     mergeable: Option<bool>,
     mergeable_state: Option<String>,
+    title: Option<String>,
     head: RefRow,
     base: RefRow,
+}
+
+#[derive(Deserialize)]
+struct ReviewRow {
+    id: u64,
+    user: Option<UserRow>,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct UserRow {
+    id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -204,7 +217,35 @@ impl Forge for GhForge {
             base_repo: row.base.repo.map(|r| r.full_name),
             mergeable: row.mergeable,
             mergeable_state: row.mergeable_state,
+            title: row.title,
         }))
+    }
+
+    async fn reviews(&self, repo: &str, number: u64) -> Result<Vec<Review>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        if !(1..MAX_ID).contains(&number) {
+            return Err(ForgeError);
+        }
+        let mut reviews = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let path = format!(
+                "repos/{owner}/{name}/pulls/{number}/reviews?per_page=100&page={page}"
+            );
+            let Some(rows): Option<Vec<ReviewRow>> = self.read(&path)? else {
+                return Err(ForgeError);
+            };
+            let last = rows.len() < 100;
+            reviews.extend(rows.into_iter().map(|row| Review {
+                id: row.id,
+                user_id: row.user.and_then(|user| user.id),
+                state: row.state,
+            }));
+            if last {
+                return Ok(reviews);
+            }
+        }
+        // Ten full pages: the newest reviews are on a page never read, so nothing is decided.
+        Err(ForgeError)
     }
 
     async fn required_checks(

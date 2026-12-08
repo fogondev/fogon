@@ -2,8 +2,9 @@
 
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -62,7 +63,8 @@ impl Gh {
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .process_group(0);
         for name in ["HOME", "PATH"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -82,8 +84,7 @@ impl Gh {
                 }
                 // Over time, or the wait itself failed: the process is killed either way.
                 _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_group(&mut child);
                     break None;
                 }
             }
@@ -98,6 +99,22 @@ impl Gh {
             _ => Err(Call::Failed),
         }
     }
+}
+
+/// Kills `child` with its whole process group (on macOS `gh`'s keyring helper may outlive it), or
+/// the child alone when the group kill fails, and reaps it.
+fn kill_group(child: &mut Child) {
+    let killed = Command::new("/bin/kill")
+        .args(["-KILL", &format!("-{}", child.id())])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !killed {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
 /// Reads up to `cap` bytes; the flag says there was more (the rest is dropped by closing the pipe).
