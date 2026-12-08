@@ -143,6 +143,11 @@ Accepted by the human on 2026-12-08:
    listed above. A new decision row records it.
 4. A forward handoff the agent posted but did not apply is applied by routing, like an approved verdict.
 
+Refinement after the CISO's design review 1 (2026-12-08, no change to the options chosen): the rule and routing read
+the issue's server-written status history (Multica's timeline) in addition to the status and comments, and trust it,
+never issue metadata, for where an issue was (`blocked`'s origin, the D19 reset point, the current visit of a status).
+The guard also restricts writes of the `fogon_*` metadata keys. Details: spec FOGO-172, "Design principle".
+
 ## Consequences
 
 - A new decision row replaces the trigger of D73 (the Chief of Staff applies it to `docs/DESIGN.md`, human's

@@ -103,10 +103,15 @@ info:
     `assignee_type` and `assignee_id` (read by routing only). (3) `getIssue`, `listIssueComments`, `listIssueRuns`,
     `updateIssue`, `setIssueMetadata` and `addIssueComment` are also sent by `fogond`'s routing with the human's
     token and the slug convention, like the collector's reads; nothing else changes in their shapes. (4)
-    `setIssueMetadata` accepts `fogon_rejects_design_review` and `fogon_rejects_security_review` too. Items carrying
-    `x-fogon-verify` for 1.9.0: the key form of `getIssue`, the server's default status for `issue create` without
-    `--status`, and that `addIssueComment` with a `mat_` token records `author_type: agent` and the run's agent id
-    (the authorship every verdict rule rests on). The Developer of FOGO-173 confirms them against the server source
+    `setIssueMetadata` accepts `fogon_rejects_design_review` and `fogon_rejects_security_review` too. (5) After the
+    CISO's design review 1 (F1, F2): `getIssueTimeline` is also sent by the guard with the run's token and
+    `X-Workspace-ID`, takes an issue key like `getIssue`, and reads the optional `actor_type` and `actor_id` of
+    `status_changed` activities; `IssueDetail` gains the optional `created_at`. The status history is the source the
+    workflow rule trusts for where an issue was (spec FOGO-172, "Facts"). Items carrying `x-fogon-verify` for 1.9.0:
+    the key form of `getIssue` and `getIssueTimeline`, the timeline's actor fields and that the run's token may read
+    the timeline, the server's default status for `issue create` without `--status`, that no `issue wakeup create`
+    flag sets a status, and that `addIssueComment` with a `mat_` token records `author_type: agent` and the run's
+    agent id (the authorship every verdict rule rests on). The Developer of FOGO-173 confirms them against the server source
     (`e1fe10d66`, `server/internal/handler/issue*.go`, `comment*.go`) or with `multica --debug` before coding, and
     corrects this file in the same PR (a patch version) if one differs.
 servers:
@@ -1064,9 +1069,25 @@ paths:
         The server keeps at most 2 000 comments and 2 000 activities per issue, each list cut independently to its
         newest entries, and names the cut lists in the `X-Timeline-Truncated` response header. The adapter treats
         the timeline as incomplete when that header lists `activity`, so the report can list the issue.
+
+        Since 1.9.0 (FOGO-172): also sent by the guard with the run's task token and `X-Workspace-ID` (in place of
+        the slug), and by `fogond`'s routing with the human's token. Both also read `actor_type` and `actor_id` of
+        `status_changed` activities when present. An incomplete timeline is never decided on: the guard refuses the
+        move, routing decides nothing for that issue in that cycle.
+      x-fogon-verify: 1.9.0, the key form of the path, that a `mat_` run token may read it, and the names of the
+        actor fields of an activity.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
-        - $ref: '#/components/parameters/Id'
+        - name: id
+          in: path
+          required: true
+          description: The issue's UUID, or (1.9.0) its key.
+          schema:
+            oneOf:
+              - type: string
+                format: uuid
+              - type: string
+                pattern: '^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,8}$'
       responses:
         '200':
           description: Every entry of the issue (comments and activities merged), oldest first.
@@ -1694,6 +1715,10 @@ components:
             limit reached, never as 0: CISO F3) and `fogon_kind` (string). Missing or null is an empty map. Both keys
             are writable by other roles: the gate treats them as untrusted (spec FOGO-143, "Rejection count").
           additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+          description: Since 1.9.0. Read by the workflow rule as `entered(S)` when the history has no move into `S`.
         assignee_type:
           type: [string, 'null']
           description: Since 1.9.0. `agent`, `member` or null. Read by routing only (FOGO-174).
@@ -2031,6 +2056,14 @@ components:
         created_at:
           type: string
           format: date-time
+        actor_type:
+          type: [string, 'null']
+          description: |
+            Since 1.9.0, `x-fogon-verify` (name and values). `member` or `agent`; read only on `status_changed` by the
+            guard and routing (FOGO-172). Missing: unknown actor.
+        actor_id:
+          type: [string, 'null']
+          description: Since 1.9.0, `x-fogon-verify`. The member's or agent's UUID; read with `actor_type`.
         details:
           type: object
           description: For `status_changed`, `from` and `to` are status keys; every other key is ignored.
