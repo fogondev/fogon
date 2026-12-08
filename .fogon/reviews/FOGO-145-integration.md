@@ -11,3 +11,8 @@ Head: 026bd45b9c24a1266b3d912d149452cc34ac8306 (PR #117, base develop).
 ## Re-run on d4bb27b
 - Checks: lint, deny, architecture, semgrep, gitleaks and trivy pass. `test` (3m47s) and `coverage` (3m25s) still FAIL (run 48092531910).
 - Neither the Developer nor DevOps can read the job logs, so the failing test is unknown.
+
+## Re-run on 8465e22
+- `test` (3m28s) and `coverage` (3m31s) still FAIL (run 48094119237); the other six checks pass.
+- The Developer could not reproduce locally either (sandbox denies port binding). The failing test is unknown without the job log.
+- Rejection limit reached (3 of 3): escalated to the Chief of Staff.
