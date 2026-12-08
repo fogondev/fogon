@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.7.0
+  version: 1.8.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -92,6 +92,10 @@ info:
     249-266, `pkg/db/queries/task_message.sql` 88-96, `pkg/agent/claude.go` 631-642). Additive: a 1.6.x response is
     a valid 1.7.0 response. Numbered 1.6.0 on the FOGO-92 branch; renumbered 1.7.0 when merged after FOGO-96's
     1.6.x.
+
+    1.8.0 (FOGO-94, part C7 of FOGO-85): `listIssuePullRequests` (the pass, `pr_count`, `pr.shipped`), with
+    `x-fogon-verify` on its path (see the operation). Additive. If `develop` holds a newer version when C7 merges, C7
+    takes the next free minor and says so in its PR.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -934,6 +938,44 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/TaskRun'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/issues/{id}/pull-requests:
+    get:
+      operationId: listIssuePullRequests
+      summary: The pull requests linked to one issue (FOGO-94, part C7 of FOGO-85, read only).
+      description: |
+        What `multica issue pull-requests <id> --output json` reads. No query parameter. Response capped at 1 MiB.
+        Only the fields of `LinkedPullRequest` are read; `auto_complete`, the checks counters, `checks_rollup`,
+        `mergeable*`, author fields, `branch` and every other field are never read (CI and review state come from
+        GitHub through the `Forge` port, never from Multica's snapshot). Rows whose `provider` is not `github`, or
+        whose `repo_owner`, `repo_name` or `number` fail the patterns below, are dropped by the adapter (counted, not
+        an error). The adapter never returns `html_url`: the daemon builds the URL from owner, name and number
+        (spec FOGO-94, "Linked pull requests"). A 404 means the issue does not exist: not found.
+      x-fogon-verify: >-
+        The path comes from the `multica` 0.11.1 CLI binary (the literal `/pull-requests` appended to
+        `/api/issues/<id>`) and the response shape from `multica issue pull-requests FOGO-92 --output json`
+        (2026-12-08); the request itself was not captured (`multica --debug` is outside the Architect's allow-list).
+        The Developer confirms the path with `multica --debug issue pull-requests <key>` or against the server
+        source (`e1fe10d66`, `server/cmd/server/router.go`) before coding, and corrects this file in the same PR (a
+        patch version) if it differs.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The linked pull requests, in no relied-on order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pull_requests]
+                properties:
+                  pull_requests:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LinkedPullRequest'
+                additionalProperties: true
         '404':
           $ref: '#/components/responses/Error'
   /api/tasks/{id}/messages:
@@ -1841,6 +1883,35 @@ components:
             dispatched (also while `running`). Read only by the line's work-directory read (FOGO-92), only to show
             tool paths relative to it; kept in memory, never stored, logged or returned. `collect_usage` does not read
             it. Null, missing, not absolute or with a `.`/`..` segment → unknown.
+      additionalProperties: true
+    LinkedPullRequest:
+      type: object
+      description: |
+        Since 1.8.0. One pull request linked to an issue (FOGO-94). Multica links a PR by its title, branch or by hand
+        (`link_source`), so a linked PR may belong to any repository: the daemon keeps only those of the project's
+        repositories in `factory.yaml` (spec FOGO-94). Observed with `multica issue pull-requests FOGO-92 --output
+        json` (0.11.1, 2026-12-08).
+      required: [provider, repo_owner, repo_name, number, state]
+      properties:
+        provider:
+          type: string
+          description: '`github`; any other value drops the row.'
+        repo_owner:
+          type: string
+          pattern: '^[A-Za-z0-9._-]{1,100}$'
+        repo_name:
+          type: string
+          pattern: '^[A-Za-z0-9._-]{1,100}$'
+        number:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        state:
+          type: string
+          description: |
+            Multica's snapshot: `open`, `merged`, `closed` (or `draft`, read as `open`). Used only to pick the PRs
+            `pr.shipped` asks GitHub about and to refresh a closed PR when it changes; nothing is shown, counted or
+            shipped on this value alone (GitHub confirms state and that the PR is not from a fork; spec FOGO-94).
       additionalProperties: true
     TaskMessage:
       type: object

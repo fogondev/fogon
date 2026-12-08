@@ -9,7 +9,7 @@ use super::*;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::{RemoteId, Timestamp};
 use crate::workflow::domain::ci_gate::{
-    Annotation, CheckRun, Child, Limits, Pull, RejectsMetadata, RequiredCheck,
+    Annotation, CheckRun, Child, Limits, Pull, RejectsMetadata, RequiredCheck, Review,
 };
 use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 
@@ -30,6 +30,7 @@ fn pull() -> Pull {
         base_repo: Some("o/r".into()),
         mergeable: Some(true),
         mergeable_state: Some("clean".into()),
+        title: None,
     }
 }
 
@@ -107,6 +108,9 @@ impl Forge for FakeForge {
     async fn job_log(&self, _: &str, job: u64) -> Result<Option<String>, ForgeError> {
         self.logs_asked.lock().unwrap().push(job);
         self.log.clone()
+    }
+    async fn reviews(&self, _: &str, _: u64) -> Result<Vec<Review>, ForgeError> {
+        Ok(Vec::new())
     }
 }
 

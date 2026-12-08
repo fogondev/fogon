@@ -17,6 +17,15 @@ pub(crate) fn run(
 ) -> Result<String, Fail> {
     match words {
         ["api", "--method", "GET", path] => crate::gh_api::run(state, path),
+        ["auth", "status", "--hostname", "github.com"] => {
+            if state.gh_signed_out {
+                Err(Fail::Bare(
+                    "You are not logged into any GitHub hosts.".to_owned(),
+                ))
+            } else {
+                Ok("github.com\n  Logged in\n".to_owned())
+            }
+        }
         ["pr", "create", rest @ ..] => create(state, rest, cwd, root),
         ["pr", "edit", rest @ ..] => edit(state, rest, cwd, root),
         ["pr", "ready", rest @ ..] => {

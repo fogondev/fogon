@@ -76,8 +76,9 @@ impl Seed {
 /// The user behind the token when a seed names none; no seeded runtime owns it.
 pub(crate) const DEFAULT_USER: &str = "00000000-0000-4000-8000-000000000001";
 
-const TOP_LEVEL: [&str; 20] = [
+const TOP_LEVEL: [&str; 21] = [
     "chat_scripts",
+    "pull_requests",
     "chat_sessions",
     "current_user_id",
     "comments",
@@ -215,6 +216,10 @@ impl Check {
         let (issues, issue_ids) = self.issues(root, &statuses.0, &project_ids);
         doc.insert("issues".to_owned(), issues);
         doc.insert("task_runs".to_owned(), self.task_runs(root, &issue_ids));
+        doc.insert(
+            "pull_requests".to_owned(),
+            self.pull_requests(root, &issue_ids),
+        );
         let messages = self.task_messages(root, &doc["task_runs"]);
         doc.insert("task_messages".to_owned(), messages);
         doc.insert("timelines".to_owned(), self.timelines(root, &issue_ids));
@@ -666,6 +671,21 @@ impl Check {
             Some(_) => self.bad(key, "not an object"),
         }
         Value::Object(out)
+    }
+
+    /// `pull_requests` (since 1.6.0): linked pull requests by issue ID, every field kept as seeded.
+    fn pull_requests(&mut self, root: &Object, issues: &HashSet<String>) -> Value {
+        self.by_issue(root, "pull_requests", issues, |check, path, _, value| {
+            let Some(rows) = value.as_array() else {
+                check.bad(path, "not an array");
+                return;
+            };
+            for (at, row) in rows.iter().enumerate() {
+                if !row.is_object() {
+                    check.bad(&format!("{path}[{at}]"), "not an object");
+                }
+            }
+        })
     }
 
     /// `task_runs`: runs (`SeedTaskRun`) by issue ID.

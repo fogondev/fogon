@@ -25,6 +25,7 @@ fn pull() -> Pull {
         base_repo: Some("o/r".into()),
         mergeable: Some(true),
         mergeable_state: Some("clean".into()),
+        title: None,
     }
 }
 

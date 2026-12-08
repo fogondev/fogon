@@ -13,6 +13,10 @@
 # session thread (spec `.fogon/specs/FOGO-96.md`, "Decisions taken here"). FOGO-96 revision 2, still 1.2.0 since
 # nothing is served yet: `listChatMessages` `limit` at most 100 (Multica's bound), the N3 guard's `409 not_allowed`
 # on the CH1 chat routes, and `Health.chat`.
+# C7 (FOGO-94) makes it 1.3.0: `Pass` loses `memory` (D63: memory is Brasa, with no pending proposals for the human)
+# and gains `github_reason`, `prs_ignored` and `checks_truncated`; no fork PRs (CISO F1); `checks` come from the gates' verdict comments, with `station` and `at`,
+# and the gate pattern allows `_`. Changed in place: no daemon served `getPass` yet. If `develop` holds 1.3.0 when C7
+# merges, C7 takes the next free minor.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -26,7 +30,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -632,7 +636,16 @@ paths:
       tags: [pass]
       operationId: getPass
       x-fogon-part: C7
-      summary: The pass of one issue (screen 7) - linked PRs with CI, what each station checked, its memory proposals.
+      summary: The pass of one issue (screen 7) - linked PRs with CI and reviews, and what each station checked.
+      description: |
+        Spec `.fogon/specs/FOGO-94.md`. Read on demand: Multica's linked PRs, the issue's comments (for `checks`) and,
+        per PR of the project's repositories, GitHub's pull, reviews and check runs through the human's `gh`.
+        At most 2 pass reads run at once. Errors: `404 not_found` (a key the state does not hold, or an issue of a
+        project outside the factory), `409 setup_required`, `502 orchestrator_unavailable` (Multica failed, or no read
+        slot within 10 seconds, as the line's actions endpoint). A GitHub failure is not an error:
+        `github: unavailable` with its reason, `prs: []`, and `checks` still served. Since 1.3.0 (C7): no `memory`
+        member (D63: memory is Brasa and has no pending proposals for the human); `github_reason`, `prs_ignored`, and
+        `checks` from verdict comments.
       parameters:
         - $ref: "#/components/parameters/IssueKey"
       responses:
@@ -1533,11 +1546,18 @@ components:
 
     PullRequest:
       type: object
+      description: >-
+        One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's
+        `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by
+        the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is
+        `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest
+        review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later).
+        `ci` rolls up the check runs of `head_sha` (commit statuses are not read).
       required: [url, number, repo, title, state, head_sha, review_decision, ci]
       properties:
-        url: { type: string, x-fogon-untrusted: true }
-        number: { type: integer }
-        repo: { type: string, x-fogon-untrusted: true }
+        url: { type: string, pattern: "^https://github\\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,15}$" }
+        number: { type: integer, minimum: 1 }
+        repo: { type: string, pattern: "^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$" }
         title: { type: [string, "null"], maxLength: 200, x-fogon-untrusted: true }
         state: { type: string, enum: [open, merged, closed] }
         head_sha: { type: [string, "null"], pattern: "^[0-9a-f]{40}$" }
@@ -1546,22 +1566,52 @@ components:
 
     Pass:
       type: object
-      required: [issue, github, prs, checks, memory]
+      required: [issue, github, github_reason, prs, prs_ignored, checks_truncated, checks]
       properties:
         issue: { $ref: "#/components/schemas/IssueRef" }
         github: { type: string, enum: [available, unavailable] }
-        prs: { type: array, items: { $ref: "#/components/schemas/PullRequest" } }
+        github_reason:
+          type: [string, "null"]
+          enum: [gh_missing, gh_signed_out, github_failed, null]
+          description: >-
+            Null when `github` is `available`. `gh_missing`: no executable `gh` in an absolute `PATH` entry;
+            `gh_signed_out`: `gh auth status --hostname github.com` did not exit 0 within 10 s; `github_failed`: a
+            GitHub read failed (one line in the daemon's log, never `gh` output). `GET /v1/setup/check` reports the
+            same `gh` facts (C8). G1 adds the `oauth` method and its reasons.
+        prs:
+          type: array
+          maxItems: 20
+          description: Empty when `github` is `unavailable`. Ordered by `repo`, then `number`.
+          items: { $ref: "#/components/schemas/PullRequest" }
+        prs_ignored:
+          type: integer
+          minimum: 0
+          description: >-
+            Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or
+            number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a
+            fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20.
+        checks_truncated:
+          type: boolean
+          description: >-
+            Multica returned the issue's comments truncated. Then a newer verdict may be missing, so every entry of
+            `checks` has `verdict: unknown` (CISO N1 on FOGO-94).
         checks:
           type: array
+          description: >-
+            What each station checked: one entry per gate step of the workflow (a step with a return status) that has
+            at least one verdict, in workflow order. Read from the issue's `fogon: verdict` comments in Multica, counted
+            only when the comment's author is an agent of the factory whose role handles that gate step (spec FOGO-94,
+            "What each station checked"). Served even when `github` is `unavailable`.
           items:
             type: object
-            required: [gate, verdict, pass, head]
+            required: [gate, verdict, pass, head, station, at]
             properties:
-              gate: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$" }
-              verdict: { type: string, enum: [approved, rejected, unknown] }
-              pass: { type: [integer, "null"], minimum: 1 }
-              head: { type: [string, "null"], pattern: "^[0-9a-f]{7,40}$" }
-        memory: { type: array, items: { $ref: "#/components/schemas/Proposal" } }
+              gate: { type: string, pattern: "^[a-z][a-z0-9_-]{0,31}$", description: "The gate step's status key, e.g. `design_review`, `integration`, `qa`, `security_review`." }
+              verdict: { type: string, enum: [approved, rejected, unknown], description: "The newest counted verdict's `result`; any other value is `unknown`." }
+              pass: { type: integer, minimum: 1, description: "How many counted verdicts the gate has on this issue." }
+              head: { type: [string, "null"], pattern: "^[0-9a-f]{7,40}$", description: "The newest verdict's `head` header value when it is 7 to 40 lowercase hex characters, else null." }
+              station: { type: string, description: "The factory name of the agent that wrote the newest verdict." }
+              at: { $ref: "#/components/schemas/Timestamp" }
 
     MergeResult:
       type: object
@@ -1914,12 +1964,25 @@ components:
             - title: kitchen.changed
               allOf: [{ $ref: "#/components/schemas/KitchenState" }]
             - title: pr.shipped
+              description: >-
+                Once per issue per daemon run (C7, spec FOGO-94): the collector saw the issue move to `done` and at
+                least one linked PR of the project's repositories is `merged` on GitHub and not from a fork (GitHub's
+                `head.repo` equals `base.repo` and the linked repository; Multica's list alone never ships a PR).
+                `prs` are those PRs' URLs, built as in `PullRequest.url`. W4's merge emits it through the same
+                de-duplication.
               type: object
               required: [issue, prs]
               properties:
                 issue: { $ref: "#/components/schemas/IssueRef" }
-                prs: { type: array, items: { type: string } }
+                prs:
+                  type: array
+                  minItems: 1
+                  items: { type: string, pattern: "^https://github\\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,15}$" }
             - title: pass.changed
+              description: >-
+                An issue in `ready_for_human` whose linked PRs changed since the collector last refreshed them: the set
+                of PRs, or a PR's `state`, `head_sha`, `ci` or `review_decision` (spec FOGO-94). Not sent for an issue's
+                first refresh. The client refetches `GET /v1/issues/{key}/pass` and `GET /v1/service`.
               type: object
               required: [issue]
               properties:

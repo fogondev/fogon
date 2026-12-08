@@ -19,6 +19,11 @@ fn in_contract(path: &str) -> bool {
     let name = |text: &str| !text.is_empty() && !text.contains(['?', '&', ' ']);
     match parts.as_slice() {
         ["repos", o, r, "pulls", n] => name(o) && name(r) && number(n) && query.is_empty(),
+        ["repos", o, r, "pulls", n, "reviews"] => {
+            let page = query.strip_prefix("per_page=100&page=").unwrap_or("");
+            let page_ok = number(page) && page.parse::<u32>().is_ok_and(|p| (1..=10).contains(&p));
+            name(o) && name(r) && number(n) && page_ok
+        }
         ["repos", o, r, "rules", "branches", b] => {
             name(o) && name(r) && name(b) && query == "per_page=100"
         }
@@ -83,6 +88,7 @@ mod tests {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         for ok in [
             "repos/o/r/pulls/7".to_owned(),
+            "repos/o/r/pulls/7/reviews?per_page=100&page=10".to_owned(),
             "repos/o/r/rules/branches/fogon%2Fx?per_page=100".to_owned(),
             format!("repos/o/r/commits/{sha}/check-runs?per_page=100&page=3"),
             "repos/o/r/check-runs/9/annotations?per_page=50".to_owned(),
@@ -93,6 +99,9 @@ mod tests {
         for bad in [
             "repos/o/r/pulls/x".to_owned(),
             "repos/o/r/pulls/7?x=1".to_owned(),
+            "repos/o/r/pulls/7/reviews".to_owned(),
+            "repos/o/r/pulls/7/reviews?per_page=100&page=11".to_owned(),
+            "repos/o/r/pulls/7/reviews?per_page=30&page=1".to_owned(),
             "repos/o/r/rules/branches/b".to_owned(),
             format!("repos/o/r/commits/{sha}/status"),
             format!("repos/o/r/commits/{sha}/check-runs?per_page=100&page=11"),

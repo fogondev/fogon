@@ -30,6 +30,9 @@ pub struct State {
     /// What `gh api --method GET <path>` answers (FOGO-143), by path.
     #[serde(default)]
     pub api: Vec<ApiEntry>,
+    /// When true, `gh auth status` fails as it does when nobody is signed in (FOGO-94).
+    #[serde(default)]
+    pub gh_signed_out: bool,
     /// Every status change made during the run, in order.
     #[serde(default)]
     pub status_changes: Vec<StatusChange>,

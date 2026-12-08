@@ -24,6 +24,19 @@ pub struct Pull {
     pub mergeable: Option<bool>,
     /// `dirty` means a conflict.
     pub mergeable_state: Option<String>,
+    /// The title, as GitHub has it (untrusted text); `None` when absent.
+    pub title: Option<String>,
+}
+
+/// One review of a pull request, as far as the pass reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// GitHub's id; a later review has a greater one.
+    pub id: u64,
+    /// The reviewer's id; `None` for a deleted user.
+    pub user_id: Option<u64>,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, `COMMENTED`, ...
+    pub state: String,
 }
 
 /// A required check: its name and, when the rule pins one, the GitHub App that must report it.

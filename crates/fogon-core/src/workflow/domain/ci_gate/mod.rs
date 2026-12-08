@@ -22,7 +22,7 @@ pub use criteria::{
 };
 pub use decide::{
     Case, CheckRun, Child, Decision, FailedCheck, Finding, Limits, Observation, Pull, Rejection,
-    RequiredCheck, clean_name, decide, no_handoff, no_mapping, rejection_of,
+    RequiredCheck, Review, clean_name, decide, no_handoff, no_mapping, rejection_of,
 };
 pub use excerpt::{Annotation, JobLog, clean_line, excerpt, fenced};
 pub use handoff::{

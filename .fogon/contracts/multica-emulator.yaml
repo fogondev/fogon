@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: fogon-multica-emulator (inspection endpoints and seed format)
-  version: 1.5.0
+  version: 1.6.0
   description: |
     `fogon-multica-emulator` is a dev/test tool (FOGO-31, spec `.fogon/specs/FOGO-31.md`): a stateful, in-memory
-    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.7.0 with the behavior
+    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.8.0 with the behavior
     described in the spec, plus the two endpoints below, which only the emulator has. Any other request answers 501
     (`not in the contract`) and is recorded in `unexpected`.
 
@@ -47,6 +47,10 @@ info:
     1.5.0 (FOGO-92, part C5 of FOGO-85; after CH1's 1.4.0): serves `listTaskMessages` of `multica.yaml` 1.7.0 from
     the seed's new `task_messages`, and returns a seeded run's `work_dir` (an extra field `SeedTaskRun` already kept)
     from `listIssueRuns`. Additive: every 1.4.0 seed is a valid 1.5.0 seed with the same behavior.
+
+    1.6.0 (FOGO-94, part C7 of FOGO-85): serves `listIssuePullRequests` of `multica.yaml` 1.8.0 from the seed's new
+    `pull_requests`. Additive: every 1.5.0 seed is a valid 1.6.0 seed with the same behavior. If `develop` holds a
+    newer version when C7 merges, C7 takes the next free minor.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
     line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a
@@ -394,6 +398,24 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/SeedTaskRun'
+        pull_requests:
+          type: object
+          default: {}
+          description: |
+            Since 1.6.0. Issue ID → its linked pull requests (`LinkedPullRequest` of multica.yaml, every field kept as
+            seeded, so a seed can carry an `html_url` that does not match its owner, name and number, a `provider`
+            other than `github`, or a repository outside the project). Served by `listIssuePullRequests` as
+            `{"pull_requests": [...]}` in seed order; a seeded issue without an entry answers `{"pull_requests": []}`;
+            an issue ID that is not seeded answers 404 `{"error": "issue not found"}`. Keys must be seeded issues.
+            `POST /_emulator/issues/{id}/status` does not change them; a test that needs a PR to become `merged`
+            reseeds or uses a second emulator.
+          propertyNames:
+            $ref: '#/components/schemas/Uuid'
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
         task_messages:
           type: object
           default: {}
