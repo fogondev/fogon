@@ -44,7 +44,12 @@ test("the working state flickers and the idle state breathes, with the kit's key
   await page.goto("/dev/gallery/brand?theme=dark&fixture=state-working");
   const working = page.locator('svg[data-state="working"]');
   await expect(working).toBeVisible();
-  await expect(working.locator(".fe-t").first()).toHaveCSS("animation-name", "fe-tA");
+  // Each tongue keeps the kit's own loop: the plain one fe-tA, the second fe-tB.
+  await expect(working.locator(".fe-t:not(.fe-t2):not(.fe-t3)").first()).toHaveCSS(
+    "animation-name",
+    "fe-tA",
+  );
+  await expect(working.locator(".fe-t2").first()).toHaveCSS("animation-name", "fe-tB");
   await expect(working.locator(".fe-h").first()).toHaveCSS("animation-name", "fe-hv");
 
   await page.goto("/dev/gallery/brand?theme=dark&fixture=state-idle");
