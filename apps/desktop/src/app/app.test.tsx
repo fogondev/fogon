@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it } from "vitest";
+import { appRoutes } from "./routes.tsx";
+
+afterEach(cleanup);
+
+function renderAt(path: string, gallery = false) {
+  const router = createMemoryRouter(appRoutes({ gallery }), { initialEntries: [path] });
+  return render(<RouterProvider router={router} />);
+}
+
+describe("the shell", () => {
+  it("renders the sidebar with the five sections", () => {
+    renderAt("/service");
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    for (const label of ["Chat", "Service", "The line", "Activity", "Brigade"]) {
+      expect(within(nav).getByRole("link", { name: label })).toBeTruthy();
+    }
+  });
+
+  it("opens on the welcome screen", () => {
+    renderAt("/");
+    expect(screen.getByRole("heading", { level: 1, name: "Welcome to Fogón" })).toBeTruthy();
+  });
+});
+
+describe("routes", () => {
+  const screens: [string, string][] = [
+    ["/welcome", "Welcome to Fogón"],
+    ["/chat/fogon", "Chat"],
+    ["/service", "Service"],
+    ["/line", "The line"],
+    ["/line/developer", "The line"],
+    ["/activity", "Activity"],
+    ["/brigade", "Brigade"],
+    ["/brigade/architect", "Brigade"],
+    ["/pass/FOGO-152", "The pass"],
+  ];
+
+  for (const [path, title] of screens) {
+    it(`${path} renders its screen`, () => {
+      renderAt(path);
+      expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy();
+    });
+  }
+
+  it("renders not-found for an unknown route", () => {
+    renderAt("/nope");
+    expect(screen.getByTestId("not-found")).toBeTruthy();
+  });
+
+  it("renders not-found for a route parameter that fails validation", () => {
+    for (const path of [
+      "/chat/Bad_Name",
+      "/line/-x",
+      "/brigade/a..b",
+      "/pass/fogo-1",
+      "/pass/FOGO-1%2F2",
+    ]) {
+      cleanup();
+      renderAt(path);
+      expect(screen.getByTestId("not-found"), path).toBeTruthy();
+    }
+  });
+
+  it("has no gallery route unless it is enabled", () => {
+    renderAt("/dev/gallery");
+    expect(screen.getByTestId("not-found")).toBeTruthy();
+  });
+});
+
+describe("/dev/gallery", () => {
+  it("renders the tokens page with swatches, the type scale and the control heights, with no daemon", async () => {
+    renderAt("/dev/gallery", true);
+    const gallery = await screen.findByTestId("gallery");
+    expect(within(gallery).getByText("surface-background")).toBeTruthy();
+    expect(within(gallery).getByText("#0E0B09")).toBeTruthy();
+    expect(within(gallery).getByRole("heading", { name: "Type scale" })).toBeTruthy();
+    expect(within(gallery).getByText("body · 14px")).toBeTruthy();
+    expect(within(gallery).getByText("default · 32px")).toBeTruthy();
+  });
+
+  it("shows the light palette for ?theme=light and passes ?fixture through", async () => {
+    renderAt("/dev/gallery/tokens?theme=light&fixture=base", true);
+    const gallery = await screen.findByTestId("gallery");
+    expect(within(gallery).getByText("#FAF7F4")).toBeTruthy();
+    expect(gallery.getAttribute("data-fixture")).toBe("base");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+  });
+
+  it("renders not-found for an unknown section", async () => {
+    renderAt("/dev/gallery/unknown", true);
+    expect(await screen.findByTestId("not-found")).toBeTruthy();
+  });
+});

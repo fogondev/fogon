@@ -24,7 +24,8 @@
     {"crate": "cssparser-macros", "license": "MPL-2.0"},
     {"crate": "dtoa-short", "license": "MPL-2.0"},
     {"crate": "selectors", "license": "MPL-2.0"},
-    {"crate": "target-lexicon", "license": "Apache-2.0 WITH LLVM-exception"}
+    {"crate": "target-lexicon", "license": "Apache-2.0 WITH LLVM-exception"},
+    {"crate": "foldhash", "license": "Zlib"}
   ],
   "cargo_deny": {
     "keys": {

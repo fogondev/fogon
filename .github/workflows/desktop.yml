@@ -216,4 +216,4 @@ jobs:
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - run: cargo nextest run --all-features --locked
       - run: cargo test --doc --locked
-      - run: cargo deny check --config deny.toml
+      - run: cargo deny --config deny.toml check

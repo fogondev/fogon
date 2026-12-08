@@ -1,0 +1,35 @@
+[package]
+name = "fogon-desktop"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Fogón desktop app: the Tauri side (desktop concerns only)."
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own Cargo workspace: the root workspace excludes this directory (ADR 0018, Decision 3).
+[workspace]
+
+[lib]
+name = "fogon_desktop"
+path = "src/lib.rs"
+
+[build-dependencies]
+tauri-build = "=2.8.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Default features minus `compression`: it pulls brotli (BSD-3-Clause) into the build, a license outside the allow-list.
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus"] }
+tauri-plugin-notification = "=2.8.1"
+tauri-plugin-opener = "=2.7.3"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
