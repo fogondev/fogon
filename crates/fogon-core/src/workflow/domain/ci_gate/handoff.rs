@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use super::criteria::{Criterion, parse_mapping};
 use crate::evals::domain::MessageHeader;
 use crate::factory::domain::Timestamp;
 use crate::workflow::domain::{AuthorKind, ThreadComment};
@@ -29,8 +30,23 @@ enum Field {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StrictHeader {
     fields: BTreeMap<String, Field>,
-    /// How many `- ac:` entries the `criteria:` list has (checked by part A3).
+    /// How many `- ac:` entries the `criteria:` list has.
     pub criteria: usize,
+    /// The entries themselves, as written (validated by [`parse_mapping`]).
+    pub entries: Vec<RawCriterion>,
+}
+
+/// One `- ac:` item of the `criteria:` list, before its values are checked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RawCriterion {
+    /// The `ac:` value.
+    pub ac: String,
+    /// The `test:` value.
+    pub test: Option<String>,
+    /// The `not_run:` value.
+    pub not_run: Option<String>,
+    /// A `test:` or `not_run:` key written twice in the item.
+    pub repeated: bool,
 }
 
 impl StrictHeader {
@@ -79,7 +95,6 @@ pub fn read_header(body: &str) -> HeaderRead {
 fn parse_block(block: &str) -> Option<StrictHeader> {
     let mut header = StrictHeader::default();
     let mut in_criteria = false;
-    let mut item_open = false;
     for line in block.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -92,10 +107,8 @@ fn parse_block(block: &str) -> Option<StrictHeader> {
             if !in_criteria {
                 return None;
             }
-            item_open = criteria_line(trimmed, item_open)?;
-            if trimmed.starts_with("- ") {
-                header.criteria += 1;
-            }
+            criteria_line(trimmed, &mut header.entries)?;
+            header.criteria = header.entries.len();
             continue;
         }
         in_criteria = false;
@@ -113,7 +126,6 @@ fn parse_block(block: &str) -> Option<StrictHeader> {
                 return None;
             }
             in_criteria = true;
-            item_open = false;
             header
                 .fields
                 .insert(key.to_owned(), Field::List(Vec::new()));
@@ -125,15 +137,31 @@ fn parse_block(block: &str) -> Option<StrictHeader> {
 }
 
 /// One line of the `criteria:` block: a new `- ac: X` item, or the `test:`/`not_run:` of the open
-/// one. Returns whether an item is open.
-fn criteria_line(trimmed: &str, item_open: bool) -> Option<bool> {
+/// one.
+fn criteria_line(trimmed: &str, entries: &mut Vec<RawCriterion>) -> Option<()> {
     if let Some(entry) = trimmed.strip_prefix("- ") {
         let (key, value) = entry.split_once(':')?;
-        return (key.trim() == "ac" && scalar(value.trim())?.len() <= 16).then_some(true);
+        let ac = scalar(value.trim()).filter(|ac| ac.len() <= 16)?;
+        if key.trim() != "ac" {
+            return None;
+        }
+        entries.push(RawCriterion {
+            ac,
+            ..RawCriterion::default()
+        });
+        return Some(());
     }
     let (key, value) = trimmed.split_once(':')?;
-    (item_open && matches!(key, "test" | "not_run") && scalar(value.trim()).is_some())
-        .then_some(true)
+    let value = scalar(value.trim())?;
+    let open = entries.last_mut()?;
+    let slot = match key {
+        "test" => &mut open.test,
+        "not_run" => &mut open.not_run,
+        _ => return None,
+    };
+    open.repeated |= slot.is_some();
+    *slot = Some(value);
+    Some(())
 }
 
 fn field(value: &str) -> Option<Field> {
@@ -203,6 +231,8 @@ pub struct Handoff {
     pub head: Option<String>,
     /// The pull request number; `None` when the header has no valid `pr`.
     pub pr: Option<u64>,
+    /// The criteria mapping (part A3); `None` when it is missing or invalid.
+    pub criteria: Option<Vec<Criterion>>,
 }
 
 impl Handoff {
@@ -261,6 +291,7 @@ fn handoff_of(comment: &ThreadComment, key: &str) -> Option<Handoff> {
                 transition,
                 head,
                 pr,
+                criteria: parse_mapping(&header.entries),
             })
         }
         HeaderRead::Invalid => {
@@ -273,6 +304,7 @@ fn handoff_of(comment: &ThreadComment, key: &str) -> Option<Handoff> {
                 transition: transition(plain.transition.as_deref())?,
                 head: None,
                 pr: None,
+                criteria: None,
             })
         }
     }
