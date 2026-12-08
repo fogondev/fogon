@@ -1709,6 +1709,943 @@ impl Daemon {
     }
 }
 
+// ---- Part CH1: the chat thread, read side (the poller and the N3 guard) ----
+
+const HUMAN: &str = "00000000-0000-4000-8000-000000000001";
+const OTHER_OWNER: &str = "00000000-0000-4000-8000-0000000e0002";
+
+impl Daemon {
+    fn post(&self, path: &str, body: &str) -> Reply {
+        let bearer = format!("Bearer {}", self.token);
+        let host = self.host();
+        self.send(
+            "POST",
+            path,
+            &[
+                ("Host", &host),
+                ("Authorization", &bearer),
+                ("Content-Type", "application/json"),
+            ],
+            body.as_bytes(),
+        )
+    }
+
+    fn refused(&self) -> Value {
+        self.get("/v1/health", &[]).json()["chat"]["refused"].clone()
+    }
+}
+
+/// The board seed with its runtime owned by `owner` (a user other than the human, or the human).
+fn chat_seed(owner: &str) -> Seed {
+    let mut seed = board_seed(now_millis());
+    seed["runtimes"][0]["owner_id"] = json!(owner);
+    Seed::from_json(&seed.to_string()).unwrap()
+}
+
+#[test]
+fn ac52_the_chat_is_refused_until_no_runtime_is_the_humans() {
+    let emulator = Emulator::start(chat_seed(HUMAN)).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the guard's verdict", || {
+        daemon.refused().is_string()
+            && daemon.refused() != json!(fogon_core::chat::domain::UNCHECKED)
+    });
+    let message = daemon.refused();
+    for (method, path) in [
+        ("GET", "/v1/chat/demo"),
+        ("POST", "/v1/chat/demo/session"),
+        ("GET", "/v1/chat/demo/messages"),
+    ] {
+        let reply = if method == "GET" {
+            daemon.get(path, &[])
+        } else {
+            daemon.post(path, "{}")
+        };
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "not_allowed"),
+            "{path}"
+        );
+        assert_eq!(reply.json()["error"]["message"], message);
+    }
+    // The owner changes: the next check lets the chat through.
+    emulator.with_state(|state| state["runtimes"][0]["owner_id"] = json!(OTHER_OWNER));
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    assert_eq!(daemon.get("/v1/chat/demo", &[]).status, 200);
+}
+
+#[test]
+fn ac53_the_session_is_created_once_and_the_thread_pages_from_the_newest() {
+    let emulator = Emulator::start(chat_seed(OTHER_OWNER)).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+
+    assert_eq!(daemon.get("/v1/chat/nope", &[]).status, 404);
+    let before = daemon.get("/v1/chat/demo", &[]).json();
+    assert_eq!(before["session"], Value::Null);
+    assert_eq!(before["cos_agent"], "chief-of-staff");
+    assert_eq!(before["cos_state"], "idle");
+    let empty = daemon.get("/v1/chat/demo/messages", &[]).json();
+    assert_eq!(empty["next_cursor"], Value::Null);
+
+    // The body must be exactly an empty object.
+    for body in ["", "[]", r#"{"a":1}"#] {
+        let bad = daemon.post("/v1/chat/demo/session", body);
+        assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_body"));
+    }
+    let created = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(created.status, 200, "{}", created.body);
+    let session = created.json();
+    let id = session["session"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(daemon.post("/v1/chat/demo/session", "{}").json(), session);
+    assert_eq!(daemon.get("/v1/chat/demo", &[]).json(), session);
+
+    emulator.with_state(|state| {
+        let messages: Vec<Value> = (1..=5)
+            .map(|n| {
+                json!({"id": uid(0xb00 + n), "role": if n % 2 == 1 { "user" } else { "assistant" },
+                    "content": format!("message {n}"),
+                    "created_at": format!("2026-12-08T10:00:0{n}Z")})
+            })
+            .collect();
+        let sessions = state["chat_sessions"].as_array_mut().unwrap();
+        let found = sessions
+            .iter_mut()
+            .find(|s| s["id"] == id.as_str())
+            .unwrap();
+        found["messages"] = json!(messages);
+    });
+    let first = daemon.get("/v1/chat/demo/messages?limit=2", &[]);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let first = first.json();
+    let texts = |page: &Value| -> Vec<String> {
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(texts(&first), ["message 4", "message 5"]);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let second = daemon
+        .get(
+            &format!("/v1/chat/demo/messages?limit=2&cursor={cursor}"),
+            &[],
+        )
+        .json();
+    assert_eq!(texts(&second), ["message 2", "message 3"]);
+
+    // Bad queries: a cursor of another shape, an unknown one, a limit out of range.
+    for query in [
+        "cursor=nope",
+        "cursor=00000000-c1",
+        "limit=0",
+        "limit=101",
+        "limit=x",
+    ] {
+        let reply = daemon.get(&format!("/v1/chat/demo/messages?{query}"), &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_query"),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn ac54_in_setup_mode_the_chat_asks_for_the_setup_and_health_has_no_chat() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for path in ["/v1/chat/demo", "/v1/chat/demo/messages"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required")
+        );
+    }
+    let reply = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+    assert!(daemon.get("/v1/health", &[]).json().get("chat").is_none());
+}
+
+#[test]
+fn the_routes_of_part_ch1_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [
+        ("GET", "/v1/chat/{project}"),
+        ("POST", "/v1/chat/{project}/session"),
+        ("GET", "/v1/chat/{project}/messages"),
+    ]
+    .map(|(m, p)| (m.to_owned(), p.to_owned()))
+    .into_iter()
+    .collect();
+    assert_eq!(contract_operations("CH1"), expected);
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.health_contract(), contract_version());
+    assert_eq!(contract_version(), "1.2.0");
+}
+
+// ---- Part CH1, daemon level: the poller, the guard, the notices and the secrets ----
+
+use fogon_core::chat::application::{ChatSessionStore, StoredSession};
+
+const CHAT_SESSION: u32 = 0xc0;
+
+/// A request to the Multica emulator (a client the daemon tests need for what only Multica does).
+fn emu(emulator: &Emulator, method: &str, path: &str, body: &Value) -> (u16, Value) {
+    let text = body.to_string();
+    let mut stream = TcpStream::connect(emulator.local_addr()).unwrap();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: emulator\r\nAuthorization: Bearer {SECRET}\r\nX-Workspace-Slug: fogondev\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+/// The seed of the chat tests: `owner` owns the runtime; with `messages` the project's session
+/// already exists (and `chat_home` stores it in fogond's state); `scripts` is the Chief of Staff's.
+fn chat_seed_with(
+    owner: Option<&str>,
+    messages: Option<Vec<Value>>,
+    scripts: Option<Value>,
+) -> Seed {
+    let now = now_millis();
+    let mut seed = board_seed(now);
+    seed["clock"] = json!(at(now));
+    if let Some(owner) = owner {
+        seed["runtimes"][0]["owner_id"] = json!(owner);
+    }
+    if let Some(messages) = messages {
+        seed["chat_sessions"] = json!([{"id": uid(CHAT_SESSION), "agent_id": uid(0xa),
+            "project_id": uid(0x1e), "title": "t", "created_at": at(now - 5 * HOUR),
+            "messages": messages}]);
+    }
+    if let Some(scripts) = scripts {
+        seed["chat_scripts"] = json!({uid(0xa): scripts});
+    }
+    Seed::from_json(&seed.to_string()).unwrap()
+}
+
+/// `board_home` that also stores the seeded session as the project's chat session.
+fn chat_home(emulator: &Emulator, stored: bool) -> Home {
+    let home = board_home(emulator);
+    if stored {
+        store_chat_session(&home, emulator);
+    }
+    home
+}
+
+/// Stores the seeded session as the project's chat session in the home's state.
+fn store_chat_session(home: &Home, emulator: &Emulator) {
+    {
+        let path = home.dir.path().join(".fogon/state.db");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let store = SqliteStateStore::open(&path).await.unwrap();
+            let scope =
+                sync_scope(emulator.url().trim_start_matches("http://"), "fogondev").unwrap();
+            store
+                .put_chat_session(
+                    &scope,
+                    &StoredSession {
+                        project: "demo".to_owned(),
+                        session: RemoteId::new(uid(CHAT_SESSION)).unwrap(),
+                        cos_agent: RemoteId::new(uid(0xa)).unwrap(),
+                        created_at: now_millis() - 5 * HOUR,
+                    },
+                )
+                .await
+                .unwrap();
+        });
+    }
+}
+
+fn old_messages(count: u32) -> Vec<Value> {
+    let base = now_millis() - 4 * HOUR;
+    (1..=count)
+        .map(|n| {
+            // Two messages share each time: ties across a page boundary.
+            json!({"id": uid(0xb000 + n), "role": if n % 2 == 1 { "user" } else { "assistant" },
+                "content": format!("message {n}"), "created_at": at(base + i64::from(n / 2) * SECOND)})
+        })
+        .collect()
+}
+
+/// Secret-shaped strings, built at run time so the source holds none.
+fn fixture_secrets() -> Vec<String> {
+    vec![
+        format!("{}{}", "mu", "l_Tok3nAAAA1111"),
+        format!("{}{}", "ma", "t_Tok3nBBBB2222"),
+        format!("{}{}", "gh", "p_Tok3nCCCC3333"),
+        format!(
+            "{}{}{}",
+            "-----BEG", "IN PRIVATE KEY-----\nMIIBsecretbody\n-----EN", "D PRIVATE KEY-----"
+        ),
+    ]
+}
+
+fn requests(emulator: &Emulator) -> Vec<Value> {
+    emulator.log()["requests"].as_array().unwrap().clone()
+}
+
+fn path_has(request: &Value, part: &str) -> bool {
+    request["path"].as_str().is_some_and(|p| p.contains(part))
+}
+
+fn chat_kinds(seen: &[Block], kind: &str) -> Vec<Value> {
+    seen.iter()
+        .filter(|b| b.event.as_deref() == Some(kind))
+        .map(Block::json)
+        .collect()
+}
+
+fn gather(
+    sse: &mut Sse,
+    seen: &mut Vec<Block>,
+    what: &str,
+    mut done: impl FnMut(&[Block]) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done(seen) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {seen:?}"
+        );
+        if let Some(block) = sse.event(Duration::from_secs(1)) {
+            seen.push(block);
+        }
+    }
+}
+
+/// The checks of the contract's `ChatMessage` that a client relies on.
+fn check_message(message: &Value) {
+    for key in [
+        "id",
+        "at",
+        "source",
+        "issue",
+        "author",
+        "text",
+        "card",
+        "card_error",
+        "quick_actions",
+        "failure",
+        "in_reply_to",
+        "answer",
+    ] {
+        assert!(message.get(key).is_some(), "no {key} in {message}");
+    }
+    let id = message["id"].as_str().unwrap();
+    let (kind, rest) = id.split_once(':').unwrap();
+    assert!(["chat", "issue", "fogond"].contains(&kind), "{id}");
+    assert!(!rest.is_empty() && rest.len() <= 64, "{id}");
+    assert!(
+        rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "{id}"
+    );
+    assert_eq!(message["source"], kind);
+    assert!(
+        ["human", "chief_of_staff", "fogond", "other"]
+            .contains(&message["author"].as_str().unwrap())
+    );
+    assert!(message["at"].as_str().unwrap().ends_with('Z'));
+    let chips = message["quick_actions"].as_array().unwrap();
+    assert!(chips.len() <= 6);
+    for chip in chips {
+        assert_eq!(
+            chip.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["label"]
+        );
+    }
+}
+
+fn check_chat_frame(block: &Block) {
+    let kind = block.event.as_deref().unwrap();
+    let data = block.json();
+    assert!(contract().contains(kind), "{kind}");
+    assert_eq!(data["project"], "demo");
+    match kind {
+        "chat.message" => check_message(&data["message"]),
+        "chat.cos_state" => {
+            assert!(["thinking", "idle"].contains(&data["cos_state"].as_str().unwrap()));
+        }
+        "chat.quick_actions" => {
+            assert!(data["message_id"].as_str().unwrap().starts_with("chat:"));
+            assert!(data["quick_actions"].is_array());
+        }
+        other => panic!("a chat event the contract does not list for CH1: {other}"),
+    }
+}
+
+/// Nothing secret in what was served, sent or logged.
+fn assert_no_secrets(api_token: &str, text: &str, secrets: &[String]) {
+    let forbidden = secrets
+        .iter()
+        .map(|s| s[4..s.len().min(14)].to_owned())
+        .chain([
+            "SECRET-PROMPT".to_owned(),
+            "MIIBsecretbody".to_owned(),
+            SECRET.to_owned(),
+            api_token.to_owned(),
+        ]);
+    for needle in forbidden {
+        assert!(!text.contains(&needle), "{needle} leaked");
+    }
+}
+
+#[test]
+fn ac52_one_session_for_concurrent_calls_and_a_new_one_after_it_is_archived() {
+    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, None)).unwrap();
+    let home = chat_home(&emulator, false);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+
+    let replies: Vec<Reply> = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..10)
+            .map(|_| scope.spawn(|| daemon.post("/v1/chat/demo/session", "{}")))
+            .collect();
+        calls.into_iter().map(|call| call.join().unwrap()).collect()
+    });
+    assert!(replies.iter().all(|r| r.status == 200));
+    let first = replies[0].json();
+    assert!(replies.iter().all(|r| r.json() == first));
+    assert_eq!(
+        emulator.state()["chat_sessions"].as_array().unwrap().len(),
+        1
+    );
+    let created: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] == "POST" && r["path"] == "/api/chat/sessions")
+        .collect();
+    assert_eq!(created.len(), 1);
+    let body = created[0]["body"].to_string();
+    assert!(
+        body.contains(&uid(0xa)) && body.contains(&uid(0x1e)) && body.contains("demo"),
+        "{body}"
+    );
+    wait_for("the sessions to be listed with status=all", || {
+        requests(&emulator)
+            .iter()
+            .any(|r| path_has(r, "/api/chat/sessions?status=all"))
+    });
+
+    // Archived in Multica: `session` is null, then a call creates a new one.
+    emulator.with_state(|state| state["chat_sessions"][0]["status"] = json!("archived"));
+    wait_for("the session to be gone", || {
+        daemon.get("/v1/chat/demo", &[]).json()["session"].is_null()
+    });
+    let second = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert_ne!(second.json()["session"]["id"], first["session"]["id"]);
+
+    // Multica refuses a create (the agent is gone): 409, nothing stored.
+    emulator.with_state(|state| {
+        state["chat_sessions"] = json!([]);
+        state["agents"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|a| a["id"] != uid(0xa).as_str());
+    });
+    wait_for("the session to be gone again", || {
+        daemon.get("/v1/chat/demo", &[]).json()["session"].is_null()
+    });
+    let sessions_before = emulator.state()["chat_sessions"].as_array().unwrap().len();
+    let refused = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (409, "not_allowed")
+    );
+    assert_eq!(
+        emulator.state()["chat_sessions"].as_array().unwrap().len(),
+        sessions_before
+    );
+    assert!(daemon.get("/v1/chat/demo", &[]).json()["session"].is_null());
+}
+
+#[test]
+fn ac52_an_unreachable_orchestrator_is_a_502_and_nothing_is_stored() {
+    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, None)).unwrap();
+    let home = chat_home(&emulator, false);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    drop(emulator);
+    let reply = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (502, "orchestrator_unavailable")
+    );
+    assert!(daemon.get("/v1/chat/demo", &[]).json()["session"].is_null());
+}
+
+#[test]
+fn ac52_a_project_without_a_chief_of_staff_cannot_open_a_chat() {
+    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, None)).unwrap();
+    let home = Home::new();
+    let factory = FACTORY
+        .replace("https://multica.example.invalid", emulator.url())
+        .replace("team: [chief-of-staff, developer]", "team: [developer]");
+    fs::write(home.factory(), factory).unwrap();
+    sync_state(&home, emulator.url());
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    assert_eq!(
+        daemon.get("/v1/chat/demo", &[]).json()["cos_agent"],
+        Value::Null
+    );
+    let reply = daemon.post("/v1/chat/demo/session", "{}");
+    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
+    assert!(
+        emulator.state()["chat_sessions"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+}
+
+#[test]
+fn ac52b_a_refused_chat_makes_no_chat_call_and_the_guard_fails_closed() {
+    // A runtime owned by the human.
+    let emulator =
+        Emulator::start(chat_seed_with(Some(HUMAN), Some(old_messages(4)), None)).unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    wait_for("the guard's verdict", || {
+        daemon
+            .refused()
+            .as_str()
+            .is_some_and(|text| text != fogon_core::chat::domain::UNCHECKED)
+    });
+    assert!(daemon.refused().as_str().unwrap().contains("agent "));
+    // New messages arrive while it is refused.
+    emu(
+        &emulator,
+        "POST",
+        &format!("/api/chat/sessions/{}/messages", uid(CHAT_SESSION)),
+        &json!({"content": "hello", "submission_id": uid(0xd1), "steer": false}),
+    );
+    // Only what comes after the test's own request counts: the daemon makes no chat call.
+    let own = requests(&emulator).len();
+    std::thread::sleep(Duration::from_secs(7));
+    let later = requests(&emulator).split_off(own);
+    assert!(later.iter().all(|r| !path_has(r, "/api/chat")), "{later:?}");
+    let events = sse.settle(QUIET);
+    assert!(
+        events
+            .iter()
+            .all(|b| !b.event.as_deref().unwrap().starts_with("chat."))
+    );
+
+    // The owner changes: the chat opens and what came meanwhile is a baseline, not events.
+    emulator.with_state(|state| state["runtimes"][0]["owner_id"] = json!(OTHER_OWNER));
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    let events = sse.settle(Duration::from_secs(8));
+    assert!(
+        events
+            .iter()
+            .all(|b| !b.event.as_deref().unwrap().starts_with("chat.")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn ac52b_an_unknown_owner_and_an_unreachable_orchestrator_refuse_the_chat() {
+    // A runtime that names no owner.
+    let emulator = Emulator::start(chat_seed_with(None, None, None)).unwrap();
+    let home = chat_home(&emulator, false);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the guard's verdict", || {
+        daemon
+            .refused()
+            .as_str()
+            .is_some_and(|text| text != fogon_core::chat::domain::UNCHECKED)
+    });
+    assert_eq!(daemon.get("/v1/chat/demo", &[]).status, 409);
+
+    // The orchestrator is down at start: "could not be checked".
+    let down = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, None)).unwrap();
+    let home = chat_home(&down, false);
+    drop(down);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(daemon.refused(), json!(fogon_core::chat::domain::UNCHECKED));
+    let reply = daemon.get("/v1/chat/demo/messages", &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+fn ac53_a_long_thread_pages_each_message_once_and_cursors_belong_to_their_project() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(120)),
+        None,
+    ))
+    .unwrap();
+    let home = Home::new();
+    let other = "  - name: other\n    repos:\n      - url: https://github.com/example/other\n        home: true\n    team: [chief-of-staff, developer]\n";
+    fs::write(
+        home.factory(),
+        format!(
+            "{}{other}",
+            FACTORY.replace("https://multica.example.invalid", emulator.url())
+        ),
+    )
+    .unwrap();
+    sync_state(&home, emulator.url());
+    store_chat_session(&home, &emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    // The first collection only sets the baseline: a change made before it ends gives no event.
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    // Three issues reach The Pass: three notices.
+    // (Their `updated_at` moves too: the collector re-reads only the issues that changed.)
+    let later = at(now_millis() + MINUTE);
+    emulator.with_state(|state| {
+        for issue in state["issues"].as_array_mut().unwrap() {
+            if ["FOGO-1", "FOGO-2", "FOGO-3"].contains(&issue["identifier"].as_str().unwrap()) {
+                issue["status"] = json!("ready_for_human");
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
+            }
+        }
+    });
+    wait_for("the three notices", || {
+        let page = daemon.get("/v1/chat/demo/messages?limit=100", &[]).json();
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["source"] == "fogond")
+            .count()
+            == 3
+    });
+
+    let mut ids = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut first_cursor = None;
+    loop {
+        let path = cursor.as_ref().map_or_else(
+            || "/v1/chat/demo/messages?limit=50".to_owned(),
+            |c| format!("/v1/chat/demo/messages?limit=50&cursor={c}"),
+        );
+        let reply = daemon.get(&path, &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let page = reply.json();
+        let messages = page["messages"].as_array().unwrap();
+        messages.iter().for_each(check_message);
+        let times: Vec<&str> = messages.iter().map(|m| m["at"].as_str().unwrap()).collect();
+        assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+        ids.extend(
+            messages
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_owned()),
+        );
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        first_cursor = first_cursor.or_else(|| cursor.clone());
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let unique: BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(ids.len(), 123, "each id once, 120 messages and 3 notices");
+    assert_eq!(unique.len(), 123);
+    assert_eq!(ids.iter().filter(|id| id.starts_with("chat:")).count(), 120);
+    assert_eq!(ids.iter().filter(|id| id.starts_with("fogond:")).count(), 3);
+    // Older pages were asked of Multica with both halves of its cursor.
+    let older: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| path_has(r, "before_created_at="))
+        .collect();
+    assert!(older.len() >= 2, "{older:?}");
+    assert!(older.iter().all(|r| path_has(r, "before_id=")));
+
+    // A cursor is valid for its own project and this daemon run only (F2).
+    let cursor = first_cursor.unwrap();
+    for (path, why) in [
+        (
+            format!("/v1/chat/other/messages?cursor={cursor}"),
+            "another project's cursor",
+        ),
+        (
+            "/v1/chat/demo/messages?cursor=deadbeef-c1".to_owned(),
+            "a cursor of another run",
+        ),
+    ] {
+        let reply = daemon.get(&path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_query"),
+            "{why}"
+        );
+    }
+    assert_eq!(
+        daemon
+            .get(&format!("/v1/chat/demo/messages?cursor={cursor}"), &[])
+            .status,
+        200
+    );
+}
+
+/// One turn of the scripted Chief of Staff, held running until the daemon sees it thinking, then
+/// finished: waits for the human message, the reply and the return to idle on the stream.
+fn turn(
+    emulator: &Emulator,
+    sse: &mut Sse,
+    seen: &mut Vec<Block>,
+    human: (&str, u32),
+    reply: &str,
+) {
+    let session = uid(CHAT_SESSION);
+    let (status, _) = emu(
+        emulator,
+        "POST",
+        &format!("/api/chat/sessions/{session}/messages"),
+        &json!({"content": human.0, "submission_id": uid(0xd0 + human.1), "steer": false}),
+    );
+    assert_eq!(status, 201);
+    emu(
+        emulator,
+        "GET",
+        &format!("/api/chat/sessions/{session}/pending-task"),
+        &json!({}),
+    );
+    let before = chat_kinds(seen, "chat.cos_state").len();
+    gather(sse, seen, "thinking", |s| {
+        chat_kinds(s, "chat.cos_state")
+            .iter()
+            .skip(before)
+            .any(|d| d["cos_state"] == "thinking")
+    });
+    let finish = format!("/_emulator/chat/sessions/{session}/finish");
+    assert_eq!(emu(emulator, "POST", &finish, &json!({})).0, 200);
+    let finished = Instant::now();
+    gather(sse, seen, reply, |s| {
+        chat_kinds(s, "chat.message")
+            .iter()
+            .any(|d| d["message"]["text"] == reply)
+    });
+    // AC54: while the Chief of Staff is thinking the poller is fast: the reply shows within 4 s.
+    assert!(
+        finished.elapsed() < Duration::from_secs(4),
+        "the reply took {:?}",
+        finished.elapsed()
+    );
+    gather(sse, seen, "idle", |s| {
+        chat_kinds(s, "chat.cos_state")
+            .last()
+            .is_some_and(|d| d["cos_state"] == "idle")
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
+    let secrets = fixture_secrets();
+    let failure = format!(
+        "boom {} {} {} {}\nnext line",
+        secrets[0], secrets[1], secrets[2], secrets[3]
+    );
+    let scripts = json!([
+        {"content": "first reply", "quick_actions": [{"label": "Yes", "prompt": "SECRET-PROMPT"}]},
+        {"content": "second reply", "failure_reason": failure},
+    ]);
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        Some(scripts),
+    ))
+    .unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    // The first poll is a baseline: the seeded messages are not events.
+    let mut seen = sse.settle(Duration::from_secs(7));
+    assert!(chat_kinds(&seen, "chat.message").is_empty(), "{seen:?}");
+
+    // An issue reaches The Pass: one `order_up` notice, once.
+    let later = at(now_millis() + MINUTE);
+    emulator.with_state(|state| {
+        for issue in state["issues"].as_array_mut().unwrap() {
+            if issue["identifier"] == "FOGO-3" {
+                issue["status"] = json!("ready_for_human");
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
+            }
+        }
+    });
+    gather(&mut sse, &mut seen, "the order_up notice", |s| {
+        chat_kinds(s, "chat.message")
+            .iter()
+            .any(|d| d["message"]["card"]["type"] == "order_up")
+    });
+    seen.extend(sse.settle(Duration::from_secs(11)));
+    let notices: Vec<Value> = chat_kinds(&seen, "chat.message")
+        .into_iter()
+        .filter(|d| d["message"]["card"]["type"] == "order_up")
+        .collect();
+    assert_eq!(notices.len(), 1, "once per issue per run");
+    let card = &notices[0]["message"]["card"];
+    assert_eq!(
+        (card["issue"]["key"].as_str(), card["pr_count"].as_i64()),
+        (Some("FOGO-3"), Some(0))
+    );
+    assert!(
+        notices[0]["message"]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("fogond:")
+    );
+
+    // Two turns of the scripted Chief of Staff, each held running until the daemon sees it.
+    turn(&emulator, &mut sse, &mut seen, ("one", 1), "first reply");
+    turn(&emulator, &mut sse, &mut seen, ("two", 2), "second reply");
+
+    // AC54b: chips that Multica sets on the newest reply after the daemon read it give exactly
+    // one `chat.quick_actions`, with the escaped labels and no prompt.
+    emulator.with_state(|state| {
+        let messages = state["chat_sessions"][0]["messages"]
+            .as_array_mut()
+            .unwrap();
+        let reply = messages
+            .iter_mut()
+            .find(|m| m["content"] == "second reply")
+            .unwrap();
+        reply["quick_actions"] = json!([{"label": "Next\u{202e}one", "prompt": "SECRET-PROMPT"}]);
+    });
+    gather(&mut sse, &mut seen, "the late chips", |s| {
+        !chat_kinds(s, "chat.quick_actions").is_empty()
+    });
+    seen.extend(sse.settle(Duration::from_secs(11)));
+
+    let messages = chat_kinds(&seen, "chat.message");
+    let mut message_ids: Vec<&str> = messages
+        .iter()
+        .map(|d| d["message"]["id"].as_str().unwrap())
+        .collect();
+    let total = message_ids.len();
+    message_ids.sort_unstable();
+    message_ids.dedup();
+    assert_eq!(message_ids.len(), total, "no message id repeats");
+    let find = |text: &str| {
+        messages
+            .iter()
+            .find(|d| d["message"]["text"] == text)
+            .unwrap()["message"]
+            .clone()
+    };
+    assert_eq!(find("one")["author"], "human");
+    assert_eq!(find("first reply")["author"], "chief_of_staff");
+    assert_eq!(find("first reply")["source"], "chat");
+    assert_eq!(
+        find("first reply")["quick_actions"],
+        json!([{"label": "Yes"}])
+    );
+    let line = find("second reply")["failure"].as_str().unwrap().to_owned();
+    assert!(
+        line.contains("[redacted]") && !line.contains('\n'),
+        "{line}"
+    );
+    let states: Vec<String> = chat_kinds(&seen, "chat.cos_state")
+        .iter()
+        .map(|d| d["cos_state"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        states.windows(2).all(|w| w[0] != w[1]),
+        "a state is announced when it changes: {states:?}"
+    );
+    let chips = chat_kinds(&seen, "chat.quick_actions");
+    assert_eq!(chips.len(), 1, "exactly one chips event: {chips:?}");
+    let second_id = find("second reply")["id"].clone();
+    assert_eq!(chips[0]["message_id"], second_id);
+    assert_eq!(
+        chips[0]["quick_actions"],
+        json!([{"label": "Next<U+202E>one"}])
+    );
+
+    // AC55b: every frame and body follows the contract; nothing secret came out anywhere.
+    seen.iter()
+        .filter(|b| b.event.as_deref().is_some_and(|e| e.starts_with("chat.")))
+        .for_each(check_chat_frame);
+    let mut served = String::new();
+    for path in [
+        "/v1/chat/demo",
+        "/v1/chat/demo/messages?limit=100",
+        "/v1/health",
+    ] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(reply.status, 200, "{path}");
+        served.push_str(&reply.body);
+        if path.ends_with("limit=100") {
+            reply.json()["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .for_each(check_message);
+        }
+    }
+    let raw = sse.raw.clone();
+    let token = daemon.token.clone();
+    let output = daemon.terminate();
+    let everything = format!(
+        "{served}{raw}{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    assert_no_secrets(&token, &everything, &secrets);
+}
+
+#[test]
+fn ac53_a_session_held_with_another_agent_has_no_chief_of_staff_author() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(4)),
+        None,
+    ))
+    .unwrap();
+    // Multica holds the session with the developer, not with the project's Chief of Staff.
+    emulator.with_state(|state| state["chat_sessions"][0]["agent_id"] = json!(uid(0xc)));
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    wait_for("the sessions to be listed", || {
+        requests(&emulator)
+            .iter()
+            .any(|r| path_has(r, "/api/chat/sessions?status=all"))
+    });
+    let page = daemon.get("/v1/chat/demo/messages", &[]).json();
+    let authors: Vec<&str> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["author"].as_str().unwrap())
+        .collect();
+    assert_eq!(authors, ["human", "other", "human", "other"]);
+}
+
 // ---- Part C4: activity, stats and the bounded board read ----
 
 use fogon_core::shared::domain::parse_rfc3339;

@@ -16,8 +16,9 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects,
-    RegistryRepos, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    Agents, ChatSessions, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage,
+    ProjectMembers, Projects, RegistryRepos, Runtimes, SchemaMigrations, SyncChanges, SyncRuns,
+    Workflows,
 };
 
 /// One schema statement of a migration.
@@ -154,6 +155,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_status_change_tables(),
         add_issue_title_columns(),
         add_activity_indexes(),
+        add_chat_sessions(),
     ]
 }
 
@@ -184,6 +186,29 @@ fn add_activity_indexes() -> Migration {
                     .take(),
             ),
         ],
+    }
+}
+
+/// Migration 7: the chat session of each project (FOGO-96). No message text is stored.
+fn add_chat_sessions() -> Migration {
+    Migration {
+        version: 7,
+        name: "add_chat_sessions",
+        statements: vec![create_table(
+            Table::create()
+                .table(ChatSessions::Table)
+                .col(text_col(ChatSessions::Scope))
+                .col(text_col(ChatSessions::Project))
+                .col(text_col(ChatSessions::RemoteSessionId))
+                .col(text_col(ChatSessions::CosAgentId))
+                .col(big_col(ChatSessions::CreatedAt))
+                .primary_key(
+                    Index::create()
+                        .col(ChatSessions::Scope)
+                        .col(ChatSessions::Project),
+                )
+                .take(),
+        )],
     }
 }
 

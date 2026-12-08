@@ -4,6 +4,7 @@
 //! and `kitchen` (ADR 0015).
 
 mod app;
+mod chat;
 mod connection;
 mod engine;
 mod events;
@@ -22,7 +23,7 @@ use fogon_core::factory::application::{
     BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError, load_factory,
     resolve_token, sync_scope,
 };
-use fogon_core::factory::domain::{Factory, Timestamp};
+use fogon_core::factory::domain::{Factory, Role, Timestamp};
 use fogon_core::metrics::domain::{CostRules, StageRules};
 use fogon_core::shared::domain::{Name, Secret};
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
@@ -176,9 +177,30 @@ fn engine(
         state,
         orchestrator,
         scope,
-        (stages, costing),
+        (stages, costing, roster(factory)),
         events,
     ))
+}
+
+/// Each project with the name of its Chief of Staff agent: the first of its team with that role.
+fn roster(factory: &Factory) -> Vec<(String, Option<String>)> {
+    factory
+        .projects()
+        .iter()
+        .map(|project| {
+            let cos = project
+                .team
+                .iter()
+                .find(|member| {
+                    factory
+                        .agents()
+                        .iter()
+                        .any(|agent| agent.name == **member && agent.role == Role::ChiefOfStaff)
+                })
+                .map(|member| member.as_str().to_owned());
+            (project.name.as_str().to_owned(), cos)
+        })
+        .collect()
 }
 
 /// The body of `GET /v1/kitchen`, in file order.
@@ -293,11 +315,16 @@ async fn run(cli: Cli) -> Result<(), String> {
         events,
         stop: stop_rx,
     });
-    let collector = engine.map(|engine| {
-        tokio::spawn(engine.collect_forever(Duration::from_secs(u64::from(poll_interval))))
+    let every = Duration::from_secs(u64::from(poll_interval));
+    let tasks = engine.map(|engine| {
+        (
+            tokio::spawn(engine.chat().clone().run(every)),
+            tokio::spawn(engine.collect_forever(every)),
+        )
     });
     let served = serve(listener, app, stop, stop_tx).await;
-    if let Some(collector) = collector {
+    if let Some((poller, collector)) = tasks {
+        poller.abort();
         collector.abort();
     }
     remove(&file, &connection.token);
