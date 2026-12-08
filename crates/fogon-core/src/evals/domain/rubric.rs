@@ -303,7 +303,7 @@ pub fn criterion_applies(criterion: &Criterion, effects: &Effects, index: usize)
     })
 }
 
-fn applies(to:&AppliesTo, message: &Message<'_>) -> bool {
+fn applies(to: &AppliesTo, message: &Message<'_>) -> bool {
     let kind = message.header.as_ref().map(|h| h.kind.as_str());
     if let (Some(kinds), Some(kind)) = (&to.kinds, kind)
         && !kinds.iter().any(|k| k == kind)

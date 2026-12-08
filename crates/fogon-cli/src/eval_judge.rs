@@ -74,6 +74,34 @@ fn read_records_to_judge(paths: &[PathBuf]) -> Result<Vec<(String, RunRecord)>, 
     Ok(records)
 }
 
+/// The prices of the question's estimate: the factory file's, or the defaults.
+fn prices(factory: Option<&Path>) -> Result<CostRules, String> {
+    let Some(path) = factory else {
+        return Ok(CostRules::default());
+    };
+    let mut sink = Vec::new();
+    let factory = crate::config::load(&mut sink, path, &crate::ProcessEnvironment)
+        .ok_or_else(|| String::from_utf8_lossy(&sink).trim().to_owned())?;
+    Ok(CostRules::from_factory(&factory))
+}
+
+/// `--out`, or `evals/runs/judged-<run id>`; it must not already hold a record.
+fn destination(out: Option<&Path>, run_id: &str) -> Result<PathBuf, String> {
+    let dir = out.map_or_else(
+        || PathBuf::from("evals/runs").join(format!("judged-{run_id}")),
+        Path::to_path_buf,
+    );
+    if std::fs::read_dir(&dir).is_ok_and(|mut d| {
+        d.any(|e| e.is_ok_and(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json")))
+    }) {
+        return Err(format!(
+            "{} already holds records: choose another --out",
+            printable(&dir.to_string_lossy())
+        ));
+    }
+    Ok(dir)
+}
+
 fn judge_inner(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -93,33 +121,16 @@ fn judge_inner(
         .clone()
         .filter(|_| rubric.judge_criteria().next().is_some())
         .ok_or("the rubric has no grader or no judge criterion")?;
-    let rules = match args.factory {
-        None => CostRules::default(),
-        Some(path) => {
-            let mut sink = Vec::new();
-            let factory = crate::config::load(&mut sink, path, &crate::ProcessEnvironment)
-                .ok_or_else(|| String::from_utf8_lossy(&sink).trim().to_owned())?;
-            CostRules::from_factory(&factory)
-        }
-    };
+    let rules = prices(args.factory)?;
     let run_id = run_id();
     // 3. The destination.
-    let out_dir = args
-        .out
-        .map_or_else(|| PathBuf::from("evals/runs").join(format!("judged-{run_id}")), Path::to_path_buf);
-    if std::fs::read_dir(&out_dir).is_ok_and(|mut d| {
-        d.any(|e| e.is_ok_and(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json")))
-    }) {
-        return Err(format!(
-            "{} already holds records: choose another --out",
-            printable(&out_dir.to_string_lossy())
-        ));
-    }
+    let out_dir = destination(args.out, &run_id)?;
     let template = read_confined(args.evals, &args.evals.join("harness/grader.md"))?;
     // 4. The engine, the image, the token and the version.
     let docker = engine();
     let Prepared { image, token } = prepare(out, store, &docker)?;
-    private_dirs(&out_dir).map_err(|e| format!("cannot create {}: {}", out_dir.display(), e.kind()))?;
+    private_dirs(&out_dir)
+        .map_err(|e| format!("cannot create {}: {}", out_dir.display(), e.kind()))?;
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     let base = PathBuf::from(home).join(".fogon/eval-runs").join(&run_id);
     let user = (
@@ -195,7 +206,7 @@ fn finish(
         )),
     );
     // The grade of a record whose case is not in the suite is an error line; the judging stands.
-    let _ = crate::eval::grade_files(out, err, args.evals, &files, args.factory, args.json);
+    let _ = crate::eval::grade_files(out, err, args, &files);
     if report.interrupted {
         return Ok(ExitCode::from(2));
     }

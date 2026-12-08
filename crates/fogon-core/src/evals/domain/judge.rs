@@ -79,10 +79,12 @@ pub struct Asked<'a> {
 /// Makes hidden characters visible, except newline and tab, as `\u{<hex>}`.
 #[must_use]
 pub fn visible(text: &str) -> String {
+    use std::fmt::Write as _;
+
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if is_hidden(c) && c != '\n' && c != '\t' {
-            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
         } else {
             out.push(c);
         }
@@ -95,15 +97,16 @@ pub fn visible(text: &str) -> String {
 /// made visible first.
 #[must_use]
 pub fn render_prompt(template: &str, asked: &[Asked<'_>], nonce: &str, message: &str) -> String {
-    let criteria: String = asked
-        .iter()
-        .map(|a| {
-            format!(
-                "- id: {}\n  question: {}\n  passes when: {}\n",
-                a.id, a.question, a.pass_when
-            )
-        })
-        .collect();
+    use std::fmt::Write as _;
+
+    let mut criteria = String::new();
+    for a in asked {
+        let _ = writeln!(
+            criteria,
+            "- id: {}\n  question: {}\n  passes when: {}",
+            a.id, a.question, a.pass_when
+        );
+    }
     let message = visible(message);
     let mut out = String::with_capacity(template.len() + message.len());
     let mut rest = template;
@@ -149,7 +152,8 @@ pub fn call_estimate(criteria: usize) -> u64 {
 mod tests {
     use super::*;
 
-    const TEMPLATE: &str = "C:\n{criteria}\nBEGIN MESSAGE {nonce}\n{message}\nEND MESSAGE {nonce}\n";
+    const TEMPLATE: &str =
+        "C:\n{criteria}\nBEGIN MESSAGE {nonce}\n{message}\nEND MESSAGE {nonce}\n";
 
     fn asked() -> Vec<Asked<'static>> {
         vec![Asked {
@@ -161,7 +165,12 @@ mod tests {
 
     #[test]
     fn hidden_characters_are_shown_as_escapes_and_the_body_sits_between_the_nonce_lines() {
-        let out = render_prompt(TEMPLATE, &asked(), "N1", "x\u{e0041}\u{202e}\u{200b}\x1b\ty\n");
+        let out = render_prompt(
+            TEMPLATE,
+            &asked(),
+            "N1",
+            "x\u{e0041}\u{202e}\u{200b}\x1b\ty\n",
+        );
         for shown in ["\\u{e0041}", "\\u{202e}", "\\u{200b}", "\\u{1b}"] {
             assert!(out.contains(shown), "{out}");
         }

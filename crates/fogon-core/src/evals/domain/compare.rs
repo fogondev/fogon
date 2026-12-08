@@ -250,16 +250,19 @@ fn judge_rates(base: &[&RunRecord], cand: &[&RunRecord]) -> Vec<JudgeRate> {
 /// When both sides are judged they must have been judged the same way: one grader model, rubric
 /// version and prompt version across all their judgments.
 fn refuse_mixed_judges(base: &[&RunRecord], cand: &[&RunRecord]) -> Result<(), String> {
+    type Field = (&'static str, fn(&Judgment) -> String);
     let judgments = || base.iter().chain(cand).flat_map(|r| &r.judgments);
-    if !base.iter().any(|r| !r.judgments.is_empty()) || !cand.iter().any(|r| !r.judgments.is_empty())
+    if !base.iter().any(|r| !r.judgments.is_empty())
+        || !cand.iter().any(|r| !r.judgments.is_empty())
     {
         return Ok(());
     }
-    type Field = (&'static str, fn(&Judgment) -> String);
     let fields: [Field; 3] = [
         ("grader.model", |j| j.grader.model.clone()),
         ("rubric_version", |j| j.rubric_version.to_string()),
-        ("grader_prompt_version", |j| j.grader_prompt_version.to_string()),
+        ("grader_prompt_version", |j| {
+            j.grader_prompt_version.to_string()
+        }),
     ];
     for (name, value) in fields {
         let set: BTreeSet<String> = judgments().map(value).collect();

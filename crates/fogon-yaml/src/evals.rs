@@ -180,7 +180,10 @@ mod tests {
         let long = "x".repeat(501);
         for (bad, reason) in [
             (
-                V2.replace("grader: {provider: claude-code, model: claude-sonnet-5-5}\n", ""),
+                V2.replace(
+                    "grader: {provider: claude-code, model: claude-sonnet-5-5}\n",
+                    "",
+                ),
                 "need a grader block",
             ),
             (
@@ -199,7 +202,8 @@ mod tests {
             (V2.replace("Is it clear?", &long), "over 500"),
             (V2.replace("Is it clear?", "a\\u200bb"), "control or format"),
             (
-                "version: 2\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\n".to_owned(),
+                "version: 2\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\n"
+                    .to_owned(),
                 "needs a judge criterion",
             ),
         ] {

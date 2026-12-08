@@ -120,7 +120,11 @@ mod tests {
     const ID: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
     fn workspace(base: &Path) -> FsGraderWorkspace {
-        FsGraderWorkspace::new(base, ContainerImage::new(ID, "claude", "2.1.332").unwrap(), (1000, 1000))
+        FsGraderWorkspace::new(
+            base,
+            ContainerImage::new(ID, "claude", "2.1.332").unwrap(),
+            (1000, 1000),
+        )
     }
 
     fn listing(root: &Path) -> Vec<String> {
@@ -146,9 +150,22 @@ mod tests {
         let run = ws.make(1, "{}\n").unwrap();
         assert_eq!(
             listing(run.root()),
-            ["config", "config/grader", "config/grader/claude", "config/grader/claude/settings.json", "run", "tmp"]
+            [
+                "config",
+                "config/grader",
+                "config/grader/claude",
+                "config/grader/claude/settings.json",
+                "run",
+                "tmp"
+            ]
         );
-        let mode = |p: &str| std::fs::metadata(run.root().join(p)).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &str| {
+            std::fs::metadata(run.root().join(p))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
         assert_eq!(mode("."), 0o700);
         assert_eq!(mode("config/grader/claude/settings.json"), 0o600);
         assert_eq!(
@@ -166,7 +183,9 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let ws = workspace(base.path());
         let run = ws.make(2, "{}").unwrap();
-        let spec = ws.container_spec(&run, "fogon-eval-r-g2", &["--grader".to_owned()]).unwrap();
+        let spec = ws
+            .container_spec(&run, "fogon-eval-r-g2", &["--grader".to_owned()])
+            .unwrap();
         let mut names: Vec<&str> = spec.env.iter().map(|(k, _)| k.as_str()).collect();
         names.sort_unstable();
         // The first five come from `ContainerSpec::new` (E12); the grader adds the other four.
@@ -184,7 +203,11 @@ mod tests {
                 "TMPDIR"
             ]
         );
-        assert!(!names.iter().any(|n| n.starts_with("GIT_") || n.contains("MULTICA")));
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("GIT_") || n.contains("MULTICA"))
+        );
         assert!(spec.env.contains(&(
             "CLAUDE_CONFIG_DIR".to_owned(),
             "/eval/config/grader/claude".to_owned()

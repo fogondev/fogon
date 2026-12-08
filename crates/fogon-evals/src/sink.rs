@@ -49,7 +49,9 @@ impl FsRecordSink {
     pub fn store_judged(&self, stem: &str, record: &RunRecord) -> Result<(), String> {
         let name = format!("{stem}.judged.json");
         if self.out.join(&name).exists() {
-            return Err(format!("{name:?} is used twice: the inputs share a file name"));
+            return Err(format!(
+                "{name:?} is used twice: the inputs share a file name"
+            ));
         }
         self.write(&name, record)
     }

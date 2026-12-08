@@ -47,7 +47,7 @@
       "devops": "<blob>",
       "qa": "<blob>"
     },
-    "rubric_version": 1,
+    "rubric_version": 2,
     "runner": "scripted",
     "workflow": "<blob>"
   },

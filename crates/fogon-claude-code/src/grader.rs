@@ -64,7 +64,7 @@ pub const GRADER_DENIED_TOOLS: [&str; 37] = [
 pub struct ClaudeCodeGrader;
 
 impl ProseGrader for ClaudeCodeGrader {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "claude"
     }
 
@@ -94,7 +94,10 @@ impl ProseGrader for ClaudeCodeGrader {
             "disableAllHooks": true,
             "enableAllProjectMcpServers": false,
         });
-        format!("{}\n", serde_json::to_string_pretty(&settings).unwrap_or_default())
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&settings).unwrap_or_default()
+        )
     }
 
     fn parse_line(&self, line: &str) -> Option<StreamEvent> {
@@ -115,9 +118,11 @@ impl ProseGrader for ClaudeCodeGrader {
                 continue;
             };
             match value.get("type").and_then(Value::as_str) {
-                Some("assistant") => tool_uses += blocks(&value, |kind| {
-                    kind != "text" && kind != "thinking" && kind != "redacted_thinking"
-                }),
+                Some("assistant") => {
+                    tool_uses += blocks(&value, |kind| {
+                        kind != "text" && kind != "thinking" && kind != "redacted_thinking"
+                    });
+                }
                 Some("user") => tool_uses += blocks(&value, |kind| kind == "tool_result"),
                 Some("result") => result = Some(value),
                 _ => {}
@@ -235,17 +240,41 @@ mod tests {
         assert_eq!(
             args[..11],
             [
-                "--grader", "-p", " -hello", "--output-format", "stream-json", "--verbose",
-                "--model", "claude-sonnet-5-5", "--max-turns", "1", "--permission-mode",
+                "--grader",
+                "-p",
+                " -hello",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--model",
+                "claude-sonnet-5-5",
+                "--max-turns",
+                "1",
+                "--permission-mode",
             ]
         );
-        assert_eq!(args[11..15], ["default", "--tools", "", "--disallowedTools"]);
+        assert_eq!(
+            args[11..15],
+            ["default", "--tools", "", "--disallowedTools"]
+        );
         assert_eq!(args[15], GRADER_DENIED_TOOLS.join(","));
         assert_eq!(args.len(), 16);
         for tool in [
-            "Bash", "Read", "Write", "Edit", "WebFetch", "Agent", "ToolSearch", "Monitor",
-            "CronCreate", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "EnterWorktree",
-            "ListMcpResourcesTool", "NotebookRead",
+            "Bash",
+            "Read",
+            "Write",
+            "Edit",
+            "WebFetch",
+            "Agent",
+            "ToolSearch",
+            "Monitor",
+            "CronCreate",
+            "ScheduleWakeup",
+            "RemoteTrigger",
+            "PushNotification",
+            "EnterWorktree",
+            "ListMcpResourcesTool",
+            "NotebookRead",
         ] {
             assert!(GRADER_DENIED_TOOLS.contains(&tool), "{tool}");
         }
@@ -285,7 +314,10 @@ mod tests {
             format!("{{\"verdicts\":[{}]}}", ONE.replace("\"a\"", "\"z\"")),
             format!("{{\"verdicts\":[{}]}}", ONE.replace("pass", "maybe")),
             format!("{{\"verdicts\":[{}]}}", ONE.replace('}', ",\"x\":1}")),
-            format!("{{\"verdicts\":[{}]}}", ONE.replace("\"r\"", &format!("\"{long}\""))),
+            format!(
+                "{{\"verdicts\":[{}]}}",
+                ONE.replace("\"r\"", &format!("\"{long}\""))
+            ),
             format!("{{\"verdicts\":[{ONE}],\"extra\":1}}"),
             "not json".to_owned(),
         ] {
@@ -327,8 +359,9 @@ mod tests {
         assert_eq!(counted(vec![assistant("text"), assistant("thinking")]), 0);
         assert_eq!(counted(vec![assistant("tool_use")]), 1);
         assert_eq!(counted(vec![assistant("server_tool_use")]), 1);
-        let user = serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result"}]}})
-            .to_string();
+        let user =
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result"}]}})
+                .to_string();
         assert_eq!(counted(vec![user]), 1);
     }
 }

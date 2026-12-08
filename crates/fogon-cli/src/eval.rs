@@ -20,6 +20,7 @@ use fogon_evals::{
 };
 use fogon_yaml::YamlCaseParser;
 
+use crate::eval_judge::JudgeArgs;
 use crate::say;
 
 /// The `fogon eval` subcommands.
@@ -356,19 +357,17 @@ struct GradeArgs<'a> {
 pub(crate) fn grade_files(
     out: &mut dyn Write,
     err: &mut dyn Write,
-    evals: &Path,
+    args: &JudgeArgs<'_>,
     records: &[PathBuf],
-    factory: Option<&Path>,
-    json: bool,
 ) -> ExitCode {
     grade(
         out,
         err,
         &GradeArgs {
-            evals,
+            evals: args.evals,
             records,
-            factory,
-            json,
+            factory: args.factory,
+            json: args.json,
         },
     )
 }

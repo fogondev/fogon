@@ -582,8 +582,16 @@ mod turn_tests {
         let claude = fake_claude(tmp.path(), "sleep 30 &\nsleep 30");
         let started = Instant::now();
         let args = vec!["auth".to_owned(), "status".to_owned()];
-        assert!(!logged_in_within(&claude, &args, Duration::from_millis(300)));
-        assert!(started.elapsed() < Duration::from_millis(1300), "{:?}", started.elapsed());
+        assert!(!logged_in_within(
+            &claude,
+            &args,
+            Duration::from_millis(300)
+        ));
+        assert!(
+            started.elapsed() < Duration::from_millis(1300),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     const SETTINGS: &str = "{\"x\": 1}\n";

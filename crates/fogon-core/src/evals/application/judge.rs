@@ -6,12 +6,12 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::real::{StreamJob, StopTiming, stream_container};
+use super::real::{StopTiming, StreamJob, Streamed, stream_container};
 use super::{ContainerEngine, Terminal};
 use crate::evals::domain::{
     Asked, ContainerSpec, Criterion, CriterionKind, EVAL_TOKEN_CAP, GRADER_PROMPT_VERSION,
-    Judgment, JudgmentGrader, MAX_MESSAGE_CHARS, RunRecord, StreamEvent, TurnMeter, Verdict,
-    call_estimate, clean_reason, criterion_applies, printable, render_prompt,
+    Judgment, JudgmentGrader, MAX_MESSAGE_CHARS, RunRecord, StreamEvent, TurnMeter, UsageEntry,
+    Verdict, call_estimate, clean_reason, criterion_applies, printable, render_prompt,
 };
 use crate::shared::domain::Secret;
 
@@ -177,24 +177,72 @@ fn plan(request: &JudgeRequest<'_>) -> Vec<Call> {
     calls
 }
 
-fn judgment(
+/// A call as the judgments of its criteria are stored.
+struct Numbered<'a> {
+    request: &'a JudgeRequest<'a>,
+    call: &'a Call,
+    number: u32,
+}
+
+impl Numbered<'_> {
+    fn judgment(
+        &self,
+        criterion: usize,
+        verdict: (Verdict, String),
+        usage: &[UsageEntry],
+    ) -> Judgment {
+        Judgment {
+            message: self.call.message,
+            criterion: self.request.rubric.criteria[criterion].id.clone(),
+            verdict: verdict.0,
+            reason: verdict.1,
+            grader: self.request.grader.clone(),
+            rubric_version: self.request.rubric.version,
+            grader_prompt_version: GRADER_PROMPT_VERSION,
+            call: self.number,
+            usage: usage.to_vec(),
+        }
+    }
+
+    /// Stores the call's judgments on its record.
+    fn store(
+        &self,
+        report: &mut JudgeReport,
+        verdicts: Vec<(Verdict, String)>,
+        usage: &[UsageEntry],
+    ) {
+        for (criterion, verdict) in self.call.criteria.iter().zip(verdicts) {
+            let judgment = self.judgment(*criterion, verdict, usage);
+            report.judged[self.call.record].1.judgments.push(judgment);
+        }
+    }
+}
+
+/// Shows the plan and asks, once, for the whole spending.
+fn confirm(
+    terminal: &mut dyn Terminal,
     request: &JudgeRequest<'_>,
-    call: &Call,
-    index: u32,
-    criterion: usize,
-    verdict: (Verdict, String),
-    usage: &[crate::evals::domain::UsageEntry],
-) -> Judgment {
-    Judgment {
-        message: call.message,
-        criterion: request.rubric.criteria[criterion].id.clone(),
-        verdict: verdict.0,
-        reason: verdict.1,
-        grader: request.grader.clone(),
-        rubric_version: request.rubric.version,
-        grader_prompt_version: GRADER_PROMPT_VERSION,
-        call: index,
-        usage: usage.to_vec(),
+    runnable: usize,
+    estimate: u64,
+) -> Result<(), JudgeError> {
+    if !terminal.available() {
+        return Err(JudgeError(
+            "eval grade --judge needs an interactive terminal to confirm spending".to_owned(),
+        ));
+    }
+    let micro = u128::from(estimate) * u128::from(request.price_micro_usd_per_mtok) / 1_000_000;
+    let question = format!(
+        "Spend up to {estimate} tokens (~${}.{:02} at API prices; cap {EVAL_TOKEN_CAP}) on {runnable} grader calls? [y/N]",
+        micro / 1_000_000,
+        micro % 1_000_000 / 10_000,
+    );
+    match terminal.confirm(&question) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(JudgeError("not confirmed: nothing was run".to_owned())),
+        Err(error) => Err(JudgeError(format!(
+            "cannot read the answer: {}",
+            error.kind()
+        ))),
     }
 }
 
@@ -236,29 +284,7 @@ where
         request.records.len()
     );
     if !runnable.is_empty() {
-        if !terminal.available() {
-            return Err(JudgeError(
-                "eval grade --judge needs an interactive terminal to confirm spending".to_owned(),
-            ));
-        }
-        let micro =
-            u128::from(estimate) * u128::from(request.price_micro_usd_per_mtok) / 1_000_000;
-        let question = format!(
-            "Spend up to {estimate} tokens (~${}.{:02} at API prices; cap {EVAL_TOKEN_CAP}) on {} grader calls? [y/N]",
-            micro / 1_000_000,
-            micro % 1_000_000 / 10_000,
-            runnable.len()
-        );
-        match terminal.confirm(&question) {
-            Ok(true) => {}
-            Ok(false) => return Err(JudgeError("not confirmed: nothing was run".to_owned())),
-            Err(error) => {
-                return Err(JudgeError(format!(
-                    "cannot read the answer: {}",
-                    error.kind()
-                )));
-            }
-        }
+        confirm(terminal, request, runnable.len(), estimate)?;
     }
     let mut report = JudgeReport {
         judged: request.records.to_vec(),
@@ -268,51 +294,39 @@ where
     let mut number = 0u32;
     for call in &calls {
         number += 1;
-        let results = if let Some(reason) = call.skip {
-            ungraded_all(call, reason)
+        let at = Numbered {
+            request,
+            call,
+            number,
+        };
+        let not_run = if let Some(reason) = call.skip {
+            Some(reason)
         } else if request.interrupt.load(Ordering::SeqCst) {
             report.interrupted = true;
-            ungraded_all(call, "not run (interrupted)")
-        } else if let Some(reason) = stopped.or((report.tokens >= EVAL_TOKEN_CAP).then_some("not run (budget)")) {
-            ungraded_all(call, reason)
+            Some("not run (interrupted)")
         } else {
-            report.calls += 1;
-            let done = run_call(
-                (workspace, engine, grader),
-                request,
-                call,
-                number,
-                report.tokens,
-            )?;
-            report.tokens = report.tokens.saturating_add(done.tokens);
-            let _ = writeln!(
-                out,
-                "call {number}: {} verdicts, {} tool uses, {} tokens (total {})",
-                done.verdicts.as_ref().map_or(0, Vec::len),
-                done.tool_uses,
-                done.tokens,
-                report.tokens
-            );
-            if done.interrupted {
-                report.interrupted = true;
-            }
-            if done.refused {
-                stopped = Some("not run (stopped after a refused call)");
-            }
-            for (criterion, verdict) in call.criteria.iter().zip(done.pairs(call.criteria.len())) {
-                report.judged[call.record]
-                    .1
-                    .judgments
-                    .push(judgment(request, call, number, *criterion, verdict, &done.usage));
-            }
-            continue;
+            stopped.or((report.tokens >= EVAL_TOKEN_CAP).then_some("not run (budget)"))
         };
-        for (criterion, verdict) in call.criteria.iter().zip(results) {
-            report.judged[call.record]
-                .1
-                .judgments
-                .push(judgment(request, call, number, *criterion, verdict, &[]));
+        if let Some(reason) = not_run {
+            at.store(&mut report, ungraded_all(call, reason), &[]);
+            continue;
         }
+        report.calls += 1;
+        let done = run_call((workspace, engine, grader), &at, report.tokens)?;
+        report.tokens = report.tokens.saturating_add(done.tokens);
+        let _ = writeln!(
+            out,
+            "call {number}: {} verdicts, {} tool uses, {} tokens (total {})",
+            done.verdicts.as_ref().map_or(0, Vec::len),
+            done.tool_uses,
+            done.tokens,
+            report.tokens
+        );
+        report.interrupted |= done.interrupted;
+        if done.refused {
+            stopped = Some("not run (stopped after a refused call)");
+        }
+        at.store(&mut report, done.pairs(call.criteria.len()), &done.usage);
     }
     report.ungraded = report
         .judged
@@ -347,29 +361,18 @@ impl Done {
     }
 }
 
-fn run_call<W, E, G>(
-    (workspace, engine, grader): (&W, &E, &G),
-    request: &JudgeRequest<'_>,
-    call: &Call,
-    number: u32,
-    spent_before: u64,
-) -> Result<Done, JudgeError>
-where
-    W: GraderWorkspace,
-    E: ContainerEngine + Sync,
-    G: ProseGrader,
-{
-    let rubric = request.rubric;
-    let asked: Vec<Asked<'_>> = call
-        .criteria
+/// The criteria of a call as the prompt shows them.
+fn asked_of<'a>(request: &'a JudgeRequest<'_>, call: &Call) -> Vec<Asked<'a>> {
+    call.criteria
         .iter()
-        .filter_map(|i| match &rubric.criteria[*i] {
+        .filter_map(|i| match &request.rubric.criteria[*i] {
             Criterion {
                 id,
-                kind: CriterionKind::Judge {
-                    question,
-                    pass_when,
-                },
+                kind:
+                    CriterionKind::Judge {
+                        question,
+                        pass_when,
+                    },
                 ..
             } => Some(Asked {
                 id,
@@ -378,7 +381,35 @@ where
             }),
             Criterion { .. } => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Why a stream that ended is `ungraded` whatever it said, when it is.
+fn failure_of(streamed: &Streamed) -> Option<String> {
+    match streamed.result {
+        _ if streamed.stops.over_cap => Some("budget".to_owned()),
+        _ if streamed.timed_out => Some("timeout".to_owned()),
+        _ if streamed.interrupted => Some("interrupted".to_owned()),
+        _ if streamed.stops.oversize || streamed.stops.disk => Some("stream refused".to_owned()),
+        Ok(3) => Some("container refused".to_owned()),
+        Ok(0) => None,
+        Ok(code) => Some(format!("exit code {code}")),
+        Err(_) => Some("container failed".to_owned()),
+    }
+}
+
+fn run_call<W, E, G>(
+    (workspace, engine, grader): (&W, &E, &G),
+    at: &Numbered<'_>,
+    spent_before: u64,
+) -> Result<Done, JudgeError>
+where
+    W: GraderWorkspace,
+    E: ContainerEngine + Sync,
+    G: ProseGrader,
+{
+    let (request, call, number) = (at.request, at.call, at.number);
+    let asked = asked_of(request, call);
     let ids: Vec<&str> = asked.iter().map(|a| a.id).collect();
     let body = &request.records[call.record].1.effects.comments[call.message].body;
     let prompt = render_prompt(request.template, &asked, &call.nonce, body);
@@ -422,17 +453,7 @@ where
     let secrets = [request.token.expose().to_owned()];
     let reading = grader.read(&lines, &ids);
     let refused = matches!(streamed.result, Ok(3));
-    let why = match streamed.result {
-        _ if streamed.stops.over_cap => Some("budget".to_owned()),
-        _ if streamed.timed_out => Some("timeout".to_owned()),
-        _ if streamed.interrupted => Some("interrupted".to_owned()),
-        _ if streamed.stops.oversize || streamed.stops.disk => Some("stream refused".to_owned()),
-        Ok(3) => Some("container refused".to_owned()),
-        Ok(0) => None,
-        Ok(code) => Some(format!("exit code {code}")),
-        Err(_) => Some("container failed".to_owned()),
-    };
-    let verdicts = match (why, reading.tool_uses, reading.verdicts) {
+    let verdicts = match (failure_of(&streamed), reading.tool_uses, reading.verdicts) {
         (Some(reason), _, _) => Err(reason),
         (None, uses, _) if uses > 0 => Err("tool use".to_owned()),
         (None, _, other) => other,
