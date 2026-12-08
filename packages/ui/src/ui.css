@@ -1,0 +1,15 @@
+/* UI transitions are fades of 200 ms (design/ui-design.md, "Motion"); prefers-reduced-motion shortens them. */
+@keyframes fogon-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.fogon-fade,
+.fogon-overlay[data-state="open"],
+.fogon-dialog[data-state="open"] {
+  animation: fogon-fade-in 200ms ease-out;
+}
