@@ -2287,6 +2287,10 @@ fn ac53_a_long_thread_pages_each_message_once_and_cursors_belong_to_their_projec
     store_chat_session(&home, &emulator);
     let daemon = home.start(&["--poll-interval", "5"]);
     wait_for("the chat to be allowed", || daemon.refused().is_null());
+    // The first collection only sets the baseline: a change made before it ends gives no event.
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
     // Three issues reach The Pass: three notices.
     // (Their `updated_at` moves too: the collector re-reads only the issues that changed.)
     let later = at(now_millis() + MINUTE);
@@ -2443,6 +2447,9 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
     wait_for("the chat to be allowed", || daemon.refused().is_null());
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
     // The first poll is a baseline: the seeded messages are not events.
     let mut seen = sse.settle(Duration::from_secs(7));
     assert!(chat_kinds(&seen, "chat.message").is_empty(), "{seen:?}");
