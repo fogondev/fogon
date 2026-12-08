@@ -56,6 +56,16 @@ fn part_ok(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// `owner/name` of a `factory.yaml` repository URL on github.com (`https://github.com/o/r`, with
+/// or without `.git` or a trailing `/`); `None` for any other host, shape or characters.
+#[must_use]
+pub fn github_repo(url: &str) -> Option<String> {
+    let url = crate::shared::domain::normalize_repo_url(url);
+    let path = url.strip_prefix("https://github.com/")?;
+    let (owner, name) = path.split_once('/')?;
+    (part_ok(owner) && part_ok(name)).then(|| format!("{owner}/{name}"))
+}
+
 /// Keeps the rows that are GitHub pull requests of one of the project's `repos` (`owner/name`,
 /// compared case-insensitively), valid and not repeated, ordered by repository then number.
 #[must_use]

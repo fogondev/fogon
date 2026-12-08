@@ -1903,7 +1903,8 @@ fn the_routes_of_part_ch1_are_the_contracts() {
     let home = Home::new();
     let daemon = home.start(&[]);
     assert_eq!(daemon.health_contract(), contract_version());
-    assert_eq!(contract_version(), "1.2.0");
+    // C7 (FOGO-94) made the contract 1.3.0; the daemon answers the version the file declares.
+    assert_eq!(contract_version(), "1.3.0");
 }
 
 // ---- Part CH1, daemon level: the poller, the guard, the notices and the secrets ----

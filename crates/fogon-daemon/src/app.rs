@@ -34,12 +34,13 @@ use crate::brigade::{Brigade, StationError};
 use crate::chat::{Chat, ChatFailure};
 use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
+use crate::pass::PassFailure;
 use crate::query::{self, Pairs};
 use crate::setup;
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "1.2.0";
+pub(crate) const CONTRACT_VERSION: &str = "1.3.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -101,6 +102,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/kitchen/state", get(kitchen_state))
         .route("/v1/line", get(line))
         .route("/v1/line/{agent}/actions", get(line_actions))
+        .route("/v1/issues/{key}/pass", get(pass))
         .route("/v1/events", get(events))
         .route("/v1/brigade", get(stations))
         .route("/v1/brigade/{agent}", get(station))
@@ -228,6 +230,21 @@ fn line_response(result: Result<Value, LineFailure>) -> Response {
             "internal",
             "the state could not be read",
         ),
+    }
+}
+
+/// `GET /v1/issues/{key}/pass`: the pull requests of one issue and what each station checked.
+async fn pass(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    match engine.pass(&key).await {
+        Ok(body) => Json(body).into_response(),
+        Err(PassFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such issue"),
+        Err(PassFailure::Upstream(message)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
+        }
+        Err(PassFailure::State) => unreadable(),
     }
 }
 

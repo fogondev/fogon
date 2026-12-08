@@ -70,6 +70,8 @@ pub struct Snapshot {
     runs: BTreeMap<String, (IssueRef, RunView)>,
     /// Run ID → the orchestrator ID of its issue (the line reads a run's work directory from it).
     run_issues: BTreeMap<String, RemoteId>,
+    /// Issue key → the orchestrator ID of the issue (the pass reads its pull requests from it).
+    issue_ids: BTreeMap<String, RemoteId>,
     kitchen: KitchenState,
 }
 
@@ -91,6 +93,7 @@ impl Snapshot {
         let mut issues = BTreeMap::new();
         let mut runs = BTreeMap::new();
         let mut run_issues = BTreeMap::new();
+        let mut issue_ids = BTreeMap::new();
         for issue in input.issues {
             let Some(project) = names.get(&issue.project) else {
                 continue;
@@ -103,12 +106,14 @@ impl Snapshot {
                 );
                 run_issues.insert(run.id.to_string(), issue.id.clone());
             }
+            issue_ids.insert(reference.key.clone(), issue.id.clone());
             issues.insert(reference.key.clone(), reference);
         }
         Self {
             issues,
             runs,
             run_issues,
+            issue_ids,
             kitchen: KitchenState::from_board(board),
         }
     }
@@ -120,6 +125,19 @@ impl Snapshot {
                 .get(id)
                 .map(|issue_id| (run, issue_id, issue))
         })
+    }
+
+    /// Every issue the board shows, with its orchestrator ID, in key order.
+    pub fn issues(&self) -> impl Iterator<Item = (&IssueRef, &RemoteId)> {
+        self.issues
+            .iter()
+            .filter_map(|(key, issue)| self.issue_ids.get(key).map(|id| (issue, id)))
+    }
+
+    /// The issue with this key and its orchestrator ID.
+    #[must_use]
+    pub fn issue(&self, key: &str) -> Option<(&IssueRef, &RemoteId)> {
+        Some((self.issues.get(key)?, self.issue_ids.get(key)?))
     }
 
     /// The kitchen state of this snapshot.

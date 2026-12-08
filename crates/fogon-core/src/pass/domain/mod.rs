@@ -20,5 +20,7 @@ mod reviews_tests;
 pub use change::{PassTracker, PrFacts};
 pub use checks::{Check, Checks, Gate, Station, Verdict, select_checks};
 pub use ci::{Ci, ci_rollup};
-pub use prs::{Candidate, Candidates, LinkedRow, MAX_SHOWN, filter_linked, is_same_repo, pull_url};
+pub use prs::{
+    Candidate, Candidates, LinkedRow, MAX_SHOWN, filter_linked, github_repo, is_same_repo, pull_url,
+};
 pub use reviews::{ReviewDecision, review_decision};

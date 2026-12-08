@@ -113,3 +113,22 @@ fn the_url_is_built_from_validated_parts() {
         "https://github.com/fogondev/fogon/pull/130"
     );
 }
+
+#[test]
+fn a_project_repository_url_gives_its_owner_and_name() {
+    for (url, repo) in [
+        ("https://github.com/fogondev/fogon", Some("fogondev/fogon")),
+        (
+            "https://github.com/fogondev/fogon.git",
+            Some("fogondev/fogon"),
+        ),
+        ("https://GitHub.com/fogondev/fogon/", Some("fogondev/fogon")),
+        ("https://gitlab.com/fogondev/fogon", None),
+        ("https://github.com/fogondev", None),
+        ("https://github.com/fogondev/fogon/tree/x", None),
+        ("https://github.com/../fogon", None),
+        ("ssh://github.com/fogondev/fogon", None),
+    ] {
+        assert_eq!(github_repo(url).as_deref(), repo, "{url}");
+    }
+}

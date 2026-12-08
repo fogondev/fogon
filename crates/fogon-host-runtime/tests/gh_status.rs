@@ -150,3 +150,17 @@ fn a_gh_only_in_a_relative_entry_is_not_found_and_gemini_follows_the_path() {
     assert!(!machine.gemini_installed());
     assert!(!marker.exists(), "gemini was run");
 }
+
+#[test]
+fn gh_path_is_the_absolute_gh_that_gh_status_would_run() {
+    let (bin, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let machine = probe(bin.path(), home.path());
+    assert_eq!(machine.gh_path(), None);
+    stub(bin.path(), "gh", "exit 0");
+    assert_eq!(machine.gh_path(), Some(bin.path().join("gh")));
+    let relative = CliProbe {
+        search_path: "relative/dir".into(),
+        ..CliProbe::default()
+    };
+    assert_eq!(relative.gh_path(), None);
+}
