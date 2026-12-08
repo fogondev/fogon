@@ -174,3 +174,60 @@ evidence goes to `.fogon/reviews/FOGO-84-qa/pass-12-eval-run.evidence.md`, next 
 What I caught: B-1, a conflict between two lists that each part built correctly on its own (the preflight's prefix in
 E3b-1, the run environment in E3b-2). No fake-based test could see it. Next time, at the part that first joins a
 security check with the real input it checks, ask for a test that feeds the real producer's output into the check.
+
+---
+
+# Third pass (head `8b4cb61`, fix in `7ffbe53`, after the human's confirmation run)
+
+**Result: approved.** Zero blocking findings, one non-blocking note. Rejection count for this gate stays at 1.
+
+The human's confirmation run failed: both turns exited 1 in about 1 s, with 0 tokens and no reason shown. `7ffbe53`
+makes a failed turn say why, and stops a run that never reached the model from printing a comparison. It is the only
+code change since my approval on `720118e`. `8b4cb61` adds only the integration report.
+
+## Scanners and checks (head `8b4cb61`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 147091958238 | pass |
+| semgrep (`p/default`) | 147091957954 | pass |
+| trivy | 147091958253 | pass |
+
+Security workflow run 47951925237. Run 47951925267 (architecture, coverage, deny, lint and test) also passes, so all
+8 checks are green on this head. No high or critical result.
+
+## Review of `7ffbe53`
+
+The new surface is text the agent can write, because the container's stream reaches the host's terminal and the
+record. The agent can write to Claude Code's stdout through `/proc/<pid>/fd/1`, so a `result` line can be forged.
+
+| Item | Where | Verdict |
+| --- | --- | --- |
+| Token in `reason` | `real.rs` `reason_of` | OK. The token is replaced first, then the text is cut to 200 characters, then passed through `printable`. That order fixes the earlier cut-then-redact order. `redact()` also scrubs `Turn::reason` before the record is written. Tests cover a token in a `result` line and a token across the 200-character cut. |
+| Terminal injection | `real.rs` (finding line), `eval_run.rs` | OK. The finding goes through `printable` before it is printed. |
+| Memory and CPU | `real.rs` `on_line` | OK. `last_line` now keeps the whole line instead of 200 characters, but the adapter's `read_bounded_line` caps a line at `MAX_LINE_BYTES` + 1 (1 MiB). `result_text` parses JSON only for lines that start with `{` and contain `"result"`, and keeps only the last one. |
+| A forged `result` line | `provider.rs` `result_text_of` | OK. It changes only the shown reason. It cannot change the outcome, the usage count, the cap or `failed_before_model`, which comes from the recorded usage and exit code, not from this text. |
+| "No comparison" summary | `eval_run.rs` `summarize` | OK. Exit code 1, as for any incomplete run. A partial case prints a warning before the comparison. |
+| Record format | `record.rs` `Turn::reason` | Optional field, `skip_serializing_if` and `default`, so older records still load. Reuse compares `inputs`, not turns. The human asked for the reason in the record. |
+
+### N-D (non-blocking): the fallback reason is redacted only by exact match
+
+- **Where:** `reason_of` when there is no `result` line (`last_line`, raw).
+- **Issue:** the `result` path is JSON-decoded, so a token inside it matches and is redacted. The raw fallback line is
+  not decoded, so an agent that prints the token with JSON `\u` escapes, or split, would not be matched. This is the
+  same limit `redact()` has on every field. The agent already holds the token, and the record stays on the human's
+  machine.
+- **Fix:** none required now. If records are ever shared outside the human's machine, redact the token's encoded
+  forms too.
+
+## QA's files
+
+One report, `FOGO-84-qa.md` (3351 bytes), and one evidence file, `pass-13-eval-run.evidence.md` (12428 bytes). Both are
+UTF-8 text, and their names match the required patterns. The report replaces the second-pass report; the evidence is
+imported next to passes 11 and 12.
+
+## For the human (`ready_for_human`)
+
+- Re-run the same confirmation run. If it fails again, its line should now say why, for example `authentication_failed`.
+  A rejected token is fixed with `fogon eval setup --rebuild`, which asks whether to replace the token.
+- Last time, the `test` failure on `720118e` did not repeat on later heads.

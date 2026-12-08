@@ -1,38 +1,39 @@
-# FOGO-84 QA report (second pass, after the security review fix B-1)
+# FOGO-84 QA report (third pass, after the human's confirmation run)
 
-- Head: 720118e45c6b42cc3ecd4e7f988f6c415be5421b (pull request #94; code head d7fd39d, the last commit only edits `.fogon/reviews/FOGO-84-integration.md`) · Base: develop d2bc4be78c3299146bdaaad5d4cb3197e22a8d9c
-- Environment: macOS (Darwin 25.2.0) arm64, the agents' user, runner `fogon` as installed (PRs #100, #101)
+- Head: 8b4cb616dc2d9bcacffe6e5f207354713b730ed3 (pull request #94; code head 7ffbe53, the last commit only edits `.fogon/reviews/FOGO-84-integration.md`) · Base: develop 992d4673a9ea95a75f3ce240b7885d8a385fc3b6
+- Environment: macOS (Darwin 25.2.0) arm64, the agents' user, runner `fogon` as installed
 - Budget: 5 steps in one scenario file, head and base
-- First pass (head 8d88f6c, approved) is in `FOGO-84-qa/pass-11-eval-run.evidence.md`. Changes since: `preflight.rs`, `preflight_tests.rs`, `domain/mod.rs`, `fogon-evals/src/container.rs` and its tests, `eval_setup.rs`, `evals/README.md` (B-1, N-B).
+- Changes since the second pass (d7fd39d): a failed turn now records and prints why (`reason`: the last stream-json `result` line, or the last line; redacted before the 200-character cut); a run that exited badly with no tokens is "failed before the model answered", not a comparison; files `provider.rs`, `real.rs`, `run.rs`, `record.rs`, `redact.rs`, `runner.rs`, `eval_run.rs`, `evals/README.md` and their tests.
 
-Decision in force (human, 2026-12-07 21:45): criteria that need an emulator or a pseudo-terminal are `PASS (CI)`. The sandbox denies `openpty`, so `tty: true` steps are not run.
+Decision in force (human): criteria needing an emulator, a terminal or a container are `PASS (CI)`; the sandbox denies `openpty`.
 
 ## Acceptance criteria
 
-CI: run 47930193343 and run 47930193298 on d7fd39d completed successfully (all 8 checks). On 720118e, run 47930810383 (gitleaks, semgrep, trivy) succeeded and lint, architecture and deny pass; `test` and `coverage` (run 47930810636) were still running, but 720118e differs from d7fd39d only in a review document.
+CI: runs 47951251274 and 47951251431 on 7ffbe53 completed successfully (all 8 checks). On 8b4cb61 the runs (47951925267, 47951925237) were still in progress; 8b4cb61 differs from 7ffbe53 only in a review document.
 
 | AC | Result | Evidence |
 | --- | --- | --- |
-| 34, 37, 55, 65, 67, 78, 79, 84.1–84.6 | PASS (CI) | unchanged from the first pass; the test names are in that report; run 47930193343 |
-| 40 (agents' account refuses) | PASS | live on head: `eval-run-live/head/04-the-agents-account-is-refused-before-an.txt`, exit 2, no plan printed; markers themselves PASS (CI), `each_agent_marker_refuses_run_before_any_engine_call` |
-| B-1 (preflight accepts only `MULTICA_CLI_PATH=/opt/fogon/stand-ins/multica`) | PASS (CI) | `the_stand_in_path_is_the_one_multica_variable_a_run_may_set` (stand-in value passes; other values, `MULTICA_TOKEN`, `MULTICA_SERVER_URL`, `MULTICA_CLI_PATH2` are findings) and `the_environment_of_a_run_passes_the_preflights_variable_rules` (`crates/fogon-evals/tests/container.rs`). Needs a container, so not runnable live |
-| The human's real confirmation run | NOT RUN | E10: no agent performs a real run; for the human at ready_for_human. Note for the human: B-1 was exactly the kind of failure only a real run shows, so the confirmation run is the real test of the container turn |
+| 34, 37, 55, 65, 67, 78, 79, 84.1–84.6, B-1 | PASS (CI) | unchanged from earlier passes; tests as in the first and second reports; run 47951251274 |
+| 40 (agents' account refuses) | PASS | live on head: `eval-run-live/head/04-the-agents-account-is-refused-before-an.txt`, exit 2, no plan printed |
+| Confirmation-run defect 1: a failed turn shows why, token redacted | PASS (CI) | `a_failed_turn_says_why_from_the_result_line_with_the_token_redacted`, `a_failed_turn_without_a_result_line_gives_its_last_line_and_a_clean_one_gives_none`, `a_token_cut_by_the_length_bound_is_redacted_before_the_cut` (`real_tests.rs`), `a_result_line_says_how_the_turn_ended_and_other_lines_say_nothing` (`provider.rs`) |
+| Confirmation-run defect 2: a run that never reached the model is not a comparison | PASS (CI) | `a_run_that_ended_badly_without_a_token_failed_before_the_model_answered` |
+| The human's confirmation run on this head | NOT RUN | E10: no agent performs a real run. The previous real run failed (both turns exit 1, rejected token or similar); this pass cannot tell whether the cause was the token or the container, so the human's re-run is the real test, and the new `reason` line should now say why |
 
 ## Before and after
 
-`eval-run-live` on head and base: `--help` differs (base exit 2, no `eval run`; head exit 0 with the flags), which the spec asks for. Usage errors, `--repeat 0`, the agents'-account refusal and a second run of the same command (`--out work-out`) give the same exit 2 on both. No unrequested difference. Evidence: `eval-run-live/diff.txt`.
+`eval-run-live` on head and base: `--help` differs (base exit 2, no `eval run`; head exit 0 with the flags), as the spec asks. Usage errors, `--repeat 0`, the agents'-account refusal and a second run give exit 2 on both. No unrequested difference. Evidence: `eval-run-live/diff.txt`.
 
 ## Reproduced bugs
 
-B-1 (from the CISO verdict): needs a container run, not reproducible here; covered by the CI tests above.
+The confirmation run's silent failure (exit 1, 0 tokens, no reason): needs a real token and a container, not reproducible in this sandbox; covered by the fake-engine tests above.
 
 ## Exploratory
 
-Wrong input (no arguments, `--repeat 0`), second run of the same command, nonexistent packs. Not tried: terminal steps (`openpty` is denied), Ctrl-C at the prompt, unwritable `--out`, two runtimes.
+Wrong input, a second run of the same command, nonexistent packs. Not tried: terminal steps (`openpty` denied), Ctrl-C at the prompt, unwritable `--out`, two runtimes.
 
 ## Repository hygiene
 
-Files the pull request adds beyond the first pass: none. No generated or binary artifacts. No changes to `qa/scenarios/**` or `qa/seeds/**`.
+Files added beyond the earlier passes: none outside `.fogon/`. No generated or binary artifacts. No changes to `qa/scenarios/**` or `qa/seeds/**`.
 
 ## Findings
 
