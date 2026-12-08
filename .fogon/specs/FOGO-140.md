@@ -1,7 +1,6 @@
 # FOGO-140: QA emulators over Unix sockets
 
-Status: **draft, blocked on ADR 0016 (proposed)**. This spec is written for the recommended Option A + 2a. If the
-human picks B, only "Socket location" changes. If they pick C, this spec is replaced by a DevOps issue.
+Status: ready for design review. ADR 0016 is accepted (Option A + 2a, Andrew, 2026-12-08).
 
 ## Problem
 
@@ -12,7 +11,7 @@ QA's sandbox. The QA scenarios that start it (`doctor`, `init-machine`, `init-ss
 The issue's premise that Unix sockets in the run directory are already allowed does not hold. ADR 0016 shows why:
 the sandbox allows Unix sockets only under listed paths, and the run directory is longer than the 104-byte
 socket path limit of macOS. The feature therefore includes one narrow change to QA's sandbox, subject to the
-human's decision.
+human's decision. The human approved it in ADR 0016.
 
 ## Scope
 
@@ -23,6 +22,9 @@ human's decision.
    the base URL is loopback `http`.
 4. `fogon install` lists `~/.fogon/run/qa-sockets` in QA's `network.allowUnixSockets` and
    `filesystem.allowWrite`, and in no other role's.
+5. `docs/DESIGN.md`: the D74 row gets an amendment in the same pull request. It says that QA's sandbox gets
+   `~/.fogon/run/qa-sockets` for Unix sockets only, still with no TCP, loopback or LAN opening. The reason column
+   cites the human's answer on FOGO-140 (ADR 0016, "a-2a", 2026-12-08). No other decision row changes.
 
 "The other emulators": `fogon-provider-emulator` and `fogon-agent-cli-emulator` are command-line programs on
 stdin/stdout, and `fogon qa run` does not start them as servers. The Multica emulator is the only one that
@@ -32,7 +34,7 @@ reuses it.
 ## Non-goals
 
 - `allowLocalBinding` or `allowAllUnixSockets` for any role.
-- Any sandbox change beyond the one directory in scope item 4 (and that one only once ADR 0016 is accepted).
+- Any sandbox change beyond the one directory in scope item 4.
 - A Unix socket option in `factory.yaml`, in `--url` or in the prompts (ADR 0016, option 2b rejected).
 - Windows: socket mode is Unix-only; on other platforms `fogon qa run` keeps TCP.
 - Unix sockets for `fogond` or any real Multica.
@@ -69,8 +71,9 @@ reuses it.
   whose recorded runner pid is no longer alive. It never follows symlinks and never deletes outside that
   directory.
 - Scenario validation refuses a scenario whose `env` sets `FOGON_MULTICA_SOCKET`; only the runner sets it.
-- Evidence keeps the placeholders: the socket path is shown as `{multica.socket}` in transcripts, as the token is
-  shown as `{multica.token}`.
+- Evidence does not show the socket path. Wherever the path appears in a transcript, the runner writes
+  `{multica.socket}` instead, as it writes `{multica.token}` for the token today. `{multica.socket}` is only
+  this redaction marker: scenarios cannot use it as a placeholder.
 
 ### Client (`fogon-multica`)
 
@@ -117,7 +120,8 @@ reuses it.
     tests run over the socket.
 12. The rendered `settings.json` of QA lists `~/.fogon/run/qa-sockets` in `allowUnixSockets` and `allowWrite`. No
     other role's does. The `fogon-claude-code` install tests pin this.
-13. `make check` is green.
+13. `docs/DESIGN.md` D74 carries the amendment of scope item 5 (checked in review).
+14. `make check` is green.
 
 ## Data model
 

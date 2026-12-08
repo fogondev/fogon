@@ -1,6 +1,6 @@
 # ADR 0016: Where QA's emulators listen, and how `fogon` reaches them
 
-Status: proposed
+Status: accepted (2026-12-08, by Andrew on FOGO-140, card `q-fogo140-qa-sockets`: "a-2a")
 Date: 2026-12-07
 Issue: FOGO-140 (spec: `.fogon/specs/FOGO-140.md`)
 Deciders: the human. Option A or B changes the sandbox of a role, and only the human changes what a role may do
@@ -131,11 +131,21 @@ emulator, `reqwest`'s `unix_socket` in the adapter).
 
 ## Decision
 
-Pending: the human chooses an option for Decision 1, and for Decision 2 if A or B is chosen.
+**Option A with 2a**, chosen by the human (Andrew, 2026-12-08, answer "a-2a"):
+
+1. QA's sandbox, and only QA's, gets `~/.fogon/run/qa-sockets` in `network.allowUnixSockets` and
+   `filesystem.allowWrite`. No TCP, loopback or LAN opening. `fogon qa run` uses a random `0700` subdirectory per
+   run there and removes it afterwards.
+2. `fogon` sends Multica requests over the socket named by `FOGON_MULTICA_SOCKET`, honored only for a loopback
+   `http` base URL. Only the QA runner sets it.
+
+The human approved this change to QA's sandbox. It amends D74.
 
 ## Consequences
 
-- With A or B: `crates/fogon-claude-code/src/install/render.rs` changes QA's sandbox. The human approves it in the
-  pull request and runs `fogon install` again. `docs/DESIGN.md` D74 gets an amendment through the Chief of Staff.
-- With C: FOGO-140 is closed in favor of a DevOps issue for the CI job; no code changes in `fogon`.
-- No new production dependency in any option.
+- `crates/fogon-claude-code/src/install/render.rs` changes QA's sandbox. The human reviews it in the pull request
+  and runs `fogon install` again on the agent machine before QA can use socket mode.
+- `docs/DESIGN.md` D74 gets an amendment in the same pull request, with the human's answer as the reason. The
+  Architect cannot write `docs/`, so the Developer adds it (spec, scope item 5).
+- No new production dependency.
+- Options B, C and 2b are not built.
