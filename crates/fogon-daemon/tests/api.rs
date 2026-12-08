@@ -891,6 +891,7 @@ fn issue(n: u32, status: &str, created: i64, title: &str, now: i64) -> Value {
         "id": uid(0x100 + n), "identifier": format!("FOGO-{n}"), "project_id": uid(0x1e),
         "status": status, "title": title, "created_at": at(created),
         "updated_at": at(now), "last_activity_at": at(now),
+        "creator_type": "member", "creator_id": uid(0xc0),
     })
 }
 
@@ -4550,7 +4551,7 @@ fn ac35_the_pass_lists_the_linked_pull_requests_in_order_and_the_board_counts_th
     assert_eq!(first["repo"], "example/demo");
     assert_eq!(first["state"], "open");
     assert_eq!(first["head_sha"], PASS_SHA);
-    assert_eq!(first["ci"], "success");
+    assert_eq!(first["ci"], "passing");
     assert_eq!(pass["prs_ignored"], 0);
     assert_eq!(pass["issue"]["key"], "FOGO-4");
     wait_for("the count", || {
