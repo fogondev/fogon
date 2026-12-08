@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -27,6 +28,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
+use crate::query::{self, Pairs};
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
@@ -81,6 +83,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
         .route("/v1/events", get(events))
+        .route("/v1/activity", get(activity))
+        .route("/v1/stats", get(stats))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -143,6 +147,62 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
             "internal",
             "the state could not be read",
         ),
+    }
+}
+
+/// The query string as decoded pairs. A string the extractor cannot read is as invalid as any
+/// other bad value, and answers in the contract's error shape, not the extractor's plain text.
+type Params = Result<Query<Pairs>, QueryRejection>;
+
+fn setup_required() -> Response {
+    failure(
+        StatusCode::CONFLICT,
+        "setup_required",
+        "there is no factory.yaml yet: finish the setup first",
+    )
+}
+
+fn unreadable() -> Response {
+    failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "the state could not be read",
+    )
+}
+
+/// `GET /v1/activity`: one page of the stored runs, newest first.
+async fn activity(State(app): State<Arc<App>>, params: Params) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let filter = match params {
+        Ok(Query(pairs)) => query::activity(&pairs),
+        Err(_) => Err("the query is not valid"),
+    };
+    match filter {
+        Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+        Ok(filter) => match engine.activity(&filter).await {
+            Ok(body) => Json(body).into_response(),
+            Err(_) => unreadable(),
+        },
+    }
+}
+
+/// `GET /v1/stats`: the `fogon.stats/v1` document of a period.
+async fn stats(State(app): State<Arc<App>>, params: Params) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let period = match params {
+        Ok(Query(pairs)) => query::period(&pairs, Engine::now()),
+        Err(_) => Err("the period is not valid"),
+    };
+    match period {
+        Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_period", message),
+        Ok((since, until)) => match engine.stats(since, until).await {
+            Ok(document) => Json(document).into_response(),
+            Err(_) => unreadable(),
+        },
     }
 }
 
