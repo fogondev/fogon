@@ -8,7 +8,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::thread;
 
-use fogon_core::factory::application::Orchestrator;
+use fogon_core::factory::application::{Orchestrator, OrchestratorError};
 use fogon_multica::{ConfigError, MulticaOrchestrator};
 
 const TOKEN: &str = "mul_s3cr3t_t0k3n";
@@ -66,22 +66,32 @@ async fn requests_reach_a_server_on_the_socket_with_the_credentials() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut raw = [0_u8; 4096];
         let n = stream.read(&mut raw).unwrap();
-        let body = r#"{"server_version":"0.11.1"}"#;
+        // The first call of `version` checks the credentials; refusing them is enough to prove
+        // that the request travelled over the socket and carried them.
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
         .unwrap();
         String::from_utf8_lossy(&raw[..n]).into_owned()
     });
     let adapter = over("http://localhost", path.to_str().unwrap()).unwrap();
     let version = adapter.version().await;
-    let request = server.join().unwrap();
-    assert!(request.starts_with("GET /api/config HTTP/1.1"), "{request}");
+    let request = server.join().unwrap().to_ascii_lowercase();
     assert!(
-        request.to_ascii_lowercase().contains("host: localhost"),
+        request.starts_with("get /api/workspaces http/1.1"),
         "{request}"
     );
-    assert!(version.is_ok(), "{version:?}");
+    assert!(request.contains("host: localhost"), "{request}");
+    assert!(
+        request.contains(&format!(
+            "authorization: bearer {}",
+            TOKEN.to_ascii_lowercase()
+        )),
+        "{request}"
+    );
+    assert!(
+        matches!(version, Err(OrchestratorError::Unauthorized)),
+        "{version:?}"
+    );
 }
