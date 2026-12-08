@@ -76,6 +76,7 @@ fn draft(text: &str) -> FactoryDraft {
         }),
         memory_repo: Some(text.to_owned()),
         attribution: Some(false),
+        stack_commands: Some(vec![text.to_owned()]),
         telemetry: Some(true),
     }
 }

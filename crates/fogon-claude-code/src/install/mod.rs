@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
     Drift, InstallOptions, InstallReport, McpSettings, PermissionsError, PermissionsInstaller,
-    RolePolicy,
+    RenderedFile, RolePolicy,
 };
 use fogon_core::factory::domain::StackCommands;
 
@@ -469,6 +469,26 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             problems.push(format!("unsafe guard {why}"));
         }
         Ok(problems.into_iter().map(Drift).collect())
+    }
+
+    fn render(&self, policies: &[RolePolicy], options: &InstallOptions) -> Vec<RenderedFile> {
+        let dir_text = options.dir.to_string_lossy();
+        let guard_text = options.guard.to_string_lossy();
+        let roles = options.dir.join("roles");
+        layout(policies, &guard_text, (&options.dir, &dir_text), options)
+            .files
+            .into_iter()
+            .filter_map(|(path, content)| {
+                let relative = path.strip_prefix(&roles).ok()?;
+                let role = relative.components().next()?.as_os_str().to_str()?;
+                let name = path.file_name()?.to_str()?;
+                Some(RenderedFile {
+                    role: role.to_owned(),
+                    name: name.to_owned(),
+                    content,
+                })
+            })
+            .collect()
     }
 }
 

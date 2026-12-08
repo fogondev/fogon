@@ -4,6 +4,7 @@
 //! and `kitchen` (ADR 0015).
 
 mod app;
+mod brigade;
 mod connection;
 mod engine;
 mod events;
@@ -33,6 +34,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, watch};
 
 use crate::app::{App, CONTRACT_VERSION, router};
+use crate::brigade::Brigade;
 use crate::connection::{Connection, remove};
 use crate::engine::Engine;
 use crate::events::EventLog;
@@ -50,7 +52,8 @@ struct Cli {
     /// The state database (default `$FOGON_STATE_PATH`, then `~/.fogon/state.db`).
     #[arg(long)]
     state: Option<PathBuf>,
-    /// The memory repo working copy (read by later parts).
+    /// Brasa's memory database, read-only (default `$FOGON_MEMORY_PATH`, then
+    /// `~/.fogon/brasa/memory.db`).
     #[arg(long)]
     memory: Option<PathBuf>,
     /// The port to listen on; `0` lets the system pick one.
@@ -232,7 +235,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     let Cli {
         config,
         state,
-        memory: _,
+        memory,
         port,
         poll_interval,
         allow_origins,
@@ -255,6 +258,13 @@ async fn run(cli: Cli) -> Result<(), String> {
         .transpose()?
         .map(Arc::new);
     let factory = loaded.map(|(factory, _)| factory);
+    let memory = memory
+        .or_else(|| {
+            std::env::var_os("FOGON_MEMORY_PATH")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| home.join(".fogon/brasa/memory.db"));
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -281,6 +291,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             },
         }),
         kitchen: factory.as_ref().map(kitchen),
+        brigade: factory.map(|factory| Brigade::new(factory, memory)),
         engine: engine.clone(),
         events,
         stop: stop_rx,

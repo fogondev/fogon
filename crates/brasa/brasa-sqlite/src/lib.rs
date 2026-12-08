@@ -26,4 +26,4 @@ mod rows;
 mod schema;
 mod store;
 
-pub use store::SqliteStore;
+pub use store::{EntryRow, SqliteStore};

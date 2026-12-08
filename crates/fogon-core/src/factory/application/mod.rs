@@ -2,6 +2,7 @@
 
 mod adopt;
 mod apply;
+mod brigade;
 mod desired;
 mod doctor;
 mod doctor_host;
@@ -36,6 +37,10 @@ pub(crate) mod test_support;
 
 pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
 pub use apply::{ApplyReport, apply_sync};
+pub use brigade::{
+    MachinePaths, PermissionRule, RenderedFile, RuleSource, StationConfig, host_of, install_inputs,
+    permission_rules, station_config,
+};
 pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
     personality_block, placeholders, render_preamble,

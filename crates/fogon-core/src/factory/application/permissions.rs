@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::factory::domain::{Agent, Role, StackCommands};
 
+use super::brigade::RenderedFile;
 use super::pack::{BrigadePack, PackError};
 use super::role_policy::{RolePolicy, role_policy};
 
@@ -129,9 +130,14 @@ pub trait PermissionsInstaller {
         policies: &[RolePolicy],
         options: &InstallOptions,
     ) -> Result<Vec<Drift>, PermissionsError>;
+
+    /// The files `install` would write for `policies` and `options`, without touching the
+    /// filesystem and without validating the options (the brigade view renders with
+    /// placeholder paths).
+    fn render(&self, policies: &[RolePolicy], options: &InstallOptions) -> Vec<RenderedFile>;
 }
 
-fn policies(
+pub(super) fn policies(
     pack: &dyn BrigadePack,
     stack: &StackCommands,
 ) -> Result<Vec<RolePolicy>, PermissionsError> {
@@ -216,6 +222,10 @@ mod tests {
                 policies.len(),
                 options.stack_commands.names()
             ))])
+        }
+
+        fn render(&self, _: &[RolePolicy], _: &InstallOptions) -> Vec<RenderedFile> {
+            Vec::new()
         }
     }
 

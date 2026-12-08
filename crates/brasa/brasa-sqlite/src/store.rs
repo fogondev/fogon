@@ -7,17 +7,35 @@ use async_trait::async_trait;
 use brasa_core::application::ports::{EventQuery, MemoryStore, Quarantined, Query, StoreError};
 use brasa_core::domain::{
     AgentId, ArchiveReason, Archived, Entry, EntryId, Event, NewEntry, NewEvent, ProfileId,
-    SpaceId, TaskId, Timestamp,
+    SpaceId, TaskId, Tier, Timestamp,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 // Every `AssertSqlSafe` below wraps SQL built only from constants of this crate and numbers it
 // computed; values always go through binds.
-use sqlx::{AssertSqlSafe, ConnectOptions, QueryBuilder, Sqlite};
+use sqlx::{AssertSqlSafe, ConnectOptions, QueryBuilder, Row, Sqlite};
 
 use crate::rows::{self, ENTRY_COLUMNS, db, to_json};
 use crate::schema::{MIGRATIONS, current_version};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a read-only open waits for a writer.
+const READ_ONLY_BUSY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// One live entry as the person's view of memory reads it: cut text, no other column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryRow {
+    /// The entry id.
+    pub id: String,
+    /// The text, cut by the query.
+    pub text: String,
+    /// The agent that wrote it, cut by the query.
+    pub agent: Option<String>,
+    /// The task it was written for, cut by the query.
+    pub task: Option<String>,
+    /// When it was written, in Unix seconds.
+    pub created_at: i64,
+}
 
 /// Brasa's memory in a SQLite database.
 #[derive(Clone)]
@@ -41,6 +59,81 @@ impl SqliteStore {
             .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(BUSY_TIMEOUT);
         Self::connect(options).await
+    }
+
+    /// Open an existing database for reading only: never created, never migrated, never written.
+    /// When no `-wal` file exists the database is opened `immutable`, so SQLite creates neither
+    /// `-wal` nor `-shm` next to it; when one exists the open uses it as it is.
+    ///
+    /// # Errors
+    /// When the file is missing or cannot be read, is not a SQLite database, or its schema
+    /// version is not exactly the one this build knows (older or newer).
+    pub async fn open_read_only(path: &Path) -> Result<Self, StoreError> {
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .create_if_missing(false)
+            .immutable(!Path::new(&wal).exists())
+            .pragma("trusted_schema", "OFF")
+            .busy_timeout(READ_ONLY_BUSY_TIMEOUT);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.disable_statement_logging())
+            .await
+            .map_err(|e| db(&e))?;
+        let store = Self { pool };
+        let applied = store.schema_version().await?;
+        let known = current_version();
+        if applied != known {
+            return Err(StoreError(format!(
+                "memory.db has schema version {applied}, this Brasa knows {known}"
+            )));
+        }
+        Ok(store)
+    }
+
+    /// The live entries of `profile` in one tier, newest first, at most `max`, each text cut to
+    /// `text_chars` characters and each agent and task to `id_chars` in the query itself, so a
+    /// huge entry is never loaded whole.
+    ///
+    /// # Errors
+    /// A storage error.
+    pub async fn recent_entries(
+        &self,
+        (space, profile): (&SpaceId, &ProfileId),
+        tier: Tier,
+        max: usize,
+        (text_chars, id_chars): (usize, usize),
+    ) -> Result<Vec<EntryRow>, StoreError> {
+        let found = sqlx::query(
+            "SELECT id, substr(text, 1, ?) AS text, substr(agent, 1, ?) AS agent, \
+             substr(task, 1, ?) AS task, created_at FROM entries \
+             WHERE space = ? AND profile = ? AND tier = ? ORDER BY created_at DESC, seq DESC LIMIT ?",
+        )
+        .bind(limit(text_chars))
+        .bind(limit(id_chars))
+        .bind(limit(id_chars))
+        .bind(space.as_str())
+        .bind(profile.as_str())
+        .bind(tier.as_str())
+        .bind(limit(max))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| db(&e))?;
+        found
+            .iter()
+            .map(|row| {
+                Ok(EntryRow {
+                    id: row.try_get("id").map_err(|e| db(&e))?,
+                    text: row.try_get("text").map_err(|e| db(&e))?,
+                    agent: row.try_get("agent").map_err(|e| db(&e))?,
+                    task: row.try_get("task").map_err(|e| db(&e))?,
+                    created_at: row.try_get("created_at").map_err(|e| db(&e))?,
+                })
+            })
+            .collect()
     }
 
     /// A private database in memory, gone when the store is dropped. For tests and short-lived
@@ -101,6 +194,12 @@ impl SqliteStore {
             .map_err(|e| db(&e))?;
         }
         tx.commit().await.map_err(|e| db(&e))
+    }
+
+    /// Close the connection, waiting until the database file is settled (a WAL checkpoint may
+    /// write to it while the connection goes away).
+    pub async fn close(&self) {
+        self.pool.close().await;
     }
 
     /// The schema version of the open database.

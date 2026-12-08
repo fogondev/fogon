@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN, VARY,
@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::brigade::{Brigade, StationError};
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
 use crate::sse::{Stream, pump};
@@ -54,6 +55,8 @@ pub(crate) struct App {
     pub(crate) health: Value,
     /// `GET /v1/kitchen` body; `None` in setup mode.
     pub(crate) kitchen: Option<Value>,
+    /// The brigade view; `None` in setup mode.
+    pub(crate) brigade: Option<Brigade>,
     /// The collector and the board; `None` in setup mode.
     pub(crate) engine: Option<Arc<Engine>>,
     /// The event log, in every mode.
@@ -81,6 +84,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
         .route("/v1/events", get(events))
+        .route("/v1/brigade", get(stations))
+        .route("/v1/brigade/{agent}", get(station))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -142,6 +147,49 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             "the state could not be read",
+        ),
+    }
+}
+
+/// The answer when there is no `factory.yaml`.
+fn setup_required() -> Response {
+    failure(
+        StatusCode::CONFLICT,
+        "setup_required",
+        "there is no factory.yaml yet: finish the setup first",
+    )
+}
+
+/// `GET /v1/brigade`: the stations, read-only.
+async fn stations(State(app): State<Arc<App>>) -> Response {
+    let Some(brigade) = &app.brigade else {
+        return setup_required();
+    };
+    match brigade.stations() {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => station_failure(error),
+    }
+}
+
+/// `GET /v1/brigade/{agent}`: one station in detail, read-only.
+async fn station(State(app): State<Arc<App>>, Path(agent): Path<String>) -> Response {
+    let Some(brigade) = &app.brigade else {
+        return setup_required();
+    };
+    match brigade.detail(&agent).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => station_failure(error),
+    }
+}
+
+fn station_failure(error: StationError) -> Response {
+    match error {
+        StationError::NotFound => failure(StatusCode::NOT_FOUND, "not_found", "no such agent"),
+        StationError::Refused(message) => failure(StatusCode::CONFLICT, "refused", &message),
+        StationError::Internal => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the station could not be built",
         ),
     }
 }

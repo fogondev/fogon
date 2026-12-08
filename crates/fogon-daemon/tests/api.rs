@@ -1683,3 +1683,365 @@ impl Daemon {
             .to_owned()
     }
 }
+
+// ---- Part C6: the brigade view (read-only) ----
+
+use brasa_core::application::ports::MemoryStore;
+use brasa_core::domain::{
+    AgentId, NewEntry, ProfileId, Provenance, SpaceId, TaskId, Tier, Timestamp,
+};
+use fogon_claude_code::FsPermissionsInstaller;
+use fogon_core::factory::application::{
+    BrigadePack, Environment, MachinePaths, install_inputs, load_factory, station_config,
+};
+use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
+
+/// Three agents (one with a display name), two stack commands, and free text that must stay in.
+fn brigade_factory() -> String {
+    let personality = concat!("secret ", "personality text");
+    FACTORY.split("agents:").next().unwrap().to_owned()
+        + &format!(
+            "stack_commands: [cargo, make]
+agents:
+  - name: chief-of-staff
+    display_name: Chief
+    role: chief-of-staff
+    provider: claude-code
+    runtime: local
+  - name: arch
+    role: architect
+    provider: claude-code
+    runtime: local
+    autonomy: low
+  - name: developer
+    role: developer
+    provider: claude-code
+    runtime: local
+    verbosity: high
+    personality: {personality}
+projects:
+  - name: demo
+    repos:
+      - url: https://github.com/example/demo
+        home: true
+    team: [chief-of-staff, arch, developer]
+"
+        )
+}
+
+struct Token;
+
+impl Environment for Token {
+    fn var(&self, _: &str) -> Option<String> {
+        Some(SECRET.to_owned())
+    }
+}
+
+fn entry(profile: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
+    NewEntry {
+        space: SpaceId::new("default").unwrap(),
+        profile: ProfileId::new(profile).unwrap(),
+        tier,
+        text: text.to_owned(),
+        provenance: Provenance {
+            agent: Some(AgentId::new("arch").unwrap()),
+            task: Some(TaskId::new("FOGO-1").unwrap()),
+            tainted: false,
+        },
+        evidence: Vec::new(),
+        supersedes: Vec::new(),
+        created_at: Timestamp::from_unix(at),
+        valid_until: None,
+    }
+}
+
+/// A closed Brasa database: the architect's entries and one of the developer's.
+fn seed_memory(path: &Path) {
+    let hidden = format!("title \u{202E}x\nbody {}", "y".repeat(3000));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let store = brasa_sqlite::SqliteStore::open(path).await.unwrap();
+        for new in [
+            entry(
+                "architect",
+                Tier::Semantic,
+                "first rule\nwith a second line",
+                100,
+            ),
+            entry("architect", Tier::Semantic, "newer rule", 200),
+            entry("architect", Tier::Episodic, "an episode", 150),
+            entry("architect", Tier::Episodic, &hidden, 10),
+            entry("architect", Tier::Working, "a working note", 300),
+            entry("developer", Tier::Semantic, "developer rule", 400),
+        ] {
+            store.insert(new).await.unwrap();
+        }
+        store.close().await;
+    });
+}
+
+struct Brigade {
+    home: Home,
+    memory_dir: tempfile::TempDir,
+}
+
+impl Brigade {
+    fn new(factory: &str) -> Self {
+        let home = Home::new();
+        fs::write(home.factory(), factory).unwrap();
+        Self {
+            home,
+            memory_dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn memory(&self) -> PathBuf {
+        self.memory_dir.path().join("memory.db")
+    }
+
+    fn start(&self) -> Daemon {
+        let memory = self.memory();
+        self.home.start(&["--memory", memory.to_str().unwrap()])
+    }
+}
+
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|file| {
+            let file = file.unwrap();
+            (
+                file.file_name().to_string_lossy().into_owned(),
+                fs::read(file.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn ac33_the_brigade_lists_the_stations_in_file_order_with_the_roles_tagline() {
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade", &[]);
+    assert_eq!(reply.status, 200);
+    let stations = reply.json()["stations"].as_array().unwrap().clone();
+    let names: Vec<&str> = stations
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["chief-of-staff", "arch", "developer"]);
+    assert_eq!(stations[0]["display_name"], "Chief");
+    assert_eq!(stations[1]["display_name"], Value::Null);
+    let roles = [Role::ChiefOfStaff, Role::Architect, Role::Developer];
+    for (station, role) in stations.iter().zip(roles) {
+        assert_eq!(station["role"], role.id());
+        assert_eq!(station["provider"], "claude-code");
+        assert_eq!(station["runtime"], "local");
+        let description = EmbeddedBrigadePack.role(role).unwrap().description;
+        assert_eq!(station["tagline"], description.as_str());
+        assert_ne!(description, "");
+    }
+    assert!(!reply.body.contains("secret personality"));
+}
+
+#[test]
+fn ac33_without_a_factory_the_brigade_asks_for_the_setup() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for path in ["/v1/brigade", "/v1/brigade/developer"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required")
+        );
+    }
+}
+
+#[test]
+fn ac34d_the_station_detail_is_what_install_would_generate() {
+    let brigade = Brigade::new(&brigade_factory());
+    seed_memory(&brigade.memory());
+    let factory = load_factory(&YamlFactoryFile::new(brigade.home.factory()), &Token).unwrap();
+    let options = install_inputs(&factory, MachinePaths::placeholders(), None).unwrap();
+    let daemon = brigade.start();
+    for agent in factory.agents() {
+        let reply = daemon.get(&format!("/v1/brigade/{}", agent.name.as_str()), &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let body = reply.json();
+        let config = station_config(
+            &EmbeddedBrigadePack,
+            &FsPermissionsInstaller,
+            &options,
+            agent.role,
+        )
+        .unwrap();
+        let mut settings: Value = serde_json::from_str(&config.settings).unwrap();
+        settings.as_object_mut().unwrap().remove("env");
+        assert_eq!(body["provider_config"], settings);
+        let rules: Vec<Value> = config
+            .rules
+            .iter()
+            .map(|rule| serde_json::json!({"rule": rule.rule, "source": rule.source.id()}))
+            .collect();
+        assert_eq!(body["permissions"], Value::Array(rules));
+        let pack = EmbeddedBrigadePack.role(agent.role).unwrap();
+        assert_eq!(body["recipe"], pack.instructions.as_str());
+        assert_eq!(
+            (&body["skills"], &body["subagents"]),
+            (&serde_json::json!([]), &serde_json::json!([]))
+        );
+        let from_stack = body["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["source"] == "stack_commands");
+        assert_eq!(
+            from_stack,
+            pack.permissions.stack_commands,
+            "{}",
+            agent.name.as_str()
+        );
+        assert!(
+            !reply.body.contains("GIT_CONFIG"),
+            "{}",
+            agent.name.as_str()
+        );
+        assert!(!reply.body.contains("secret personality"));
+        assert!(
+            reply.body.contains("<agents-home>/.fogon"),
+            "placeholders are shown"
+        );
+    }
+    let developer = daemon.get("/v1/brigade/developer", &[]).json();
+    assert_eq!(
+        developer["personality"],
+        serde_json::json!({"autonomy": "medium", "verbosity": "high", "strictness": null})
+    );
+    let rules = developer["permissions"].as_array().unwrap();
+    for program in ["cargo", "make"] {
+        let rule =
+            serde_json::json!({"rule": format!("command: {program}"), "source": "stack_commands"});
+        assert!(rules.contains(&rule), "{program}");
+    }
+    let arch = daemon.get("/v1/brigade/arch", &[]).json();
+    assert_eq!(arch["personality"]["autonomy"], "low");
+}
+
+#[test]
+fn ac34e_the_memory_of_a_role_is_read_escaped_cut_and_never_changed() {
+    let brigade = Brigade::new(&brigade_factory());
+    seed_memory(&brigade.memory());
+    let before = snapshot(brigade.memory_dir.path());
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!(reply.status, 200);
+    let body = reply.json();
+    assert_eq!(body["memory_status"], "available");
+    let memory = body["memory"].as_array().unwrap();
+    let titles: Vec<&str> = memory
+        .iter()
+        .map(|m| m["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["newer rule", "first rule", "an episode", "title <U+202E>x"]
+    );
+    let tiers: Vec<&str> = memory.iter().map(|m| m["tier"].as_str().unwrap()).collect();
+    assert_eq!(tiers, ["semantic", "semantic", "episodic", "episodic"]);
+    assert_eq!(memory[1]["body"], "first rule\nwith a second line");
+    assert_eq!(memory[0]["agent"], "arch");
+    assert_eq!(memory[0]["task"], "FOGO-1");
+    assert_eq!(memory[0]["date"], "1970-01-01T00:03:20Z");
+    assert!(memory[0]["ref"].as_str().unwrap().starts_with('e'));
+    let long = memory[3]["body"].as_str().unwrap();
+    assert_eq!(long.chars().count(), 2000);
+    assert!(long.starts_with("title <U+202E>x\nbody yyy"));
+    assert!(!reply.body.contains("working note") && !reply.body.contains("developer rule"));
+    assert!(!reply.body.contains('\u{202E}'));
+    drop(daemon);
+    assert_eq!(snapshot(brigade.memory_dir.path()), before);
+}
+
+#[test]
+fn ac34f_a_missing_or_unreadable_memory_is_reported_and_creates_nothing() {
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    let body = daemon.get("/v1/brigade/arch", &[]).json();
+    assert_eq!(
+        (
+            body["memory_status"].as_str(),
+            body["memory"].as_array().map(Vec::len)
+        ),
+        (Some("missing"), Some(0))
+    );
+    assert!(!brigade.memory().exists());
+    assert_eq!(fs::read_dir(brigade.memory_dir.path()).unwrap().count(), 0);
+    drop(daemon);
+
+    // An unknown migration: the schema version (bytes 60 to 63 of the header) is not this build's.
+    seed_memory(&brigade.memory());
+    let mut bytes = fs::read(brigade.memory()).unwrap();
+    bytes[60..64].copy_from_slice(&99_u32.to_be_bytes());
+    fs::write(brigade.memory(), bytes).unwrap();
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.json()["memory_status"], "unreadable");
+    assert_eq!(reply.json()["memory"], serde_json::json!([]));
+    drop(daemon);
+
+    // A file nobody may read.
+    fs::set_permissions(brigade.memory(), fs::Permissions::from_mode(0o000)).unwrap();
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/arch", &[]);
+    assert_eq!(reply.status, 200);
+    let readable_by_root = fs::read(brigade.memory()).is_ok();
+    if !readable_by_root {
+        assert_eq!(reply.json()["memory_status"], "unreadable");
+    }
+    let output = daemon.terminate();
+    assert!(stderr(&output).contains("memory.db: unreadable") || readable_by_root);
+}
+
+#[test]
+fn ac34g_an_unknown_agent_is_not_found_and_two_agents_of_one_role_are_refused() {
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    let reply = daemon.get("/v1/brigade/nobody", &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (404, "not_found"));
+    drop(daemon);
+
+    let two = brigade_factory().replace(
+        "  - name: developer\n",
+        "  - name: dev2\n    role: developer\n    provider: claude-code\n    runtime: local\n  - name: developer\n",
+    );
+    let brigade = Brigade::new(&two);
+    let daemon = brigade.start();
+    assert_eq!(daemon.get("/v1/brigade", &[]).status, 200);
+    let reply = daemon.get("/v1/brigade/developer", &[]);
+    assert_eq!((reply.status, reply.code().as_str()), (409, "refused"));
+    assert!(
+        reply.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("role developer has 2 agents")
+    );
+    assert_eq!(daemon.get("/v1/brigade/arch", &[]).status, 200);
+}
+
+#[test]
+fn the_routes_of_part_c6_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> =
+        [("GET", "/v1/brigade"), ("GET", "/v1/brigade/{agent}")]
+            .map(|(m, p)| (m.to_owned(), p.to_owned()))
+            .into_iter()
+            .collect();
+    assert_eq!(contract_operations("C6"), expected);
+    let brigade = Brigade::new(&brigade_factory());
+    let daemon = brigade.start();
+    assert_eq!(daemon.get("/v1/brigade", &[]).status, 200);
+    assert_eq!(daemon.get("/v1/brigade/developer", &[]).status, 200);
+    assert_eq!(daemon.health_contract(), contract_version());
+}
