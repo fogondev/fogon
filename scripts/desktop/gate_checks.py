@@ -14,6 +14,8 @@ import re
 import sys
 from pathlib import Path
 
+import mini_toml
+
 POLICY_PATH = Path(__file__).with_name("gate-policy.json")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 DEP_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
@@ -69,10 +71,19 @@ def check_pnpm_settings(root, policy):
     for glob in policy["workspace_globs"]:
         if not re.search(rf"^\s*-\s*['\"]?{re.escape(glob)}['\"]?\s*$", text, re.MULTILINE):
             errors.append(f"[pnpm-settings] workspace globs must include {glob}")
-    for key in ("catalog", "catalogs", "overrides", "packageExtensions", "patchedDependencies", "onlyBuiltDependenciesFile",
-                "neverBuiltDependencies", "dangerouslyAllowAllBuilds", "ignoredBuiltDependencies"):
-        if top_level(text, key) is not None or re.search(rf"^{key}:", text, re.MULTILINE):
+    # Fail closed: only the keys below may appear, each once (catalog, overrides, pnpmfile, patches, ... are refused).
+    seen = re.findall(r"^([^\s#-][^:\n]*):", text, re.MULTILINE)
+    for key in sorted(set(seen)):
+        if key not in policy["pnpm_workspace_keys"]:
             errors.append(f"[pnpm-settings] `{key}` is not allowed in pnpm-workspace.yaml (ask DevOps)")
+    for key in sorted({k for k in seen if seen.count(k) > 1}):
+        errors.append(f"[pnpm-settings] `{key}` appears more than once in pnpm-workspace.yaml")
+    # B8: a pnpmfile or an .npmrc runs code or changes settings at install time, despite --ignore-scripts.
+    for pattern in (".pnpmfile.*", "pnpmfile.*", ".npmrc", "pnpm-workspace.yaml"):
+        for found in walk(root, pattern):
+            rel = found.relative_to(root)
+            if rel != Path("pnpm-workspace.yaml"):
+                errors.append(f"[pnpm-settings] {rel} is not allowed (install hooks and registry settings are DevOps-only)")
     return errors
 
 
@@ -136,11 +147,29 @@ def check_tauri_config(root, policy):
             errors.append("[tauri-config] dangerousDisableAssetCspModification must be absent")
         if re.search(r'"devtools"\s*:\s*true', json.dumps(conf)):
             errors.append("[tauri-config] devtools must not be enabled")
-    cargo = tauri_dir / "Cargo.toml"
-    if cargo.is_file() and re.search(r"\bdevtools\b", cargo.read_text()):
-        errors.append("[tauri-config] the tauri `devtools` feature must not be enabled in release builds")
+        inline = (app.get("security") or {}).get("capabilities")
+        if inline:
+            errors.append("[tauri-capabilities] inline app.security.capabilities are not allowed")
+    # B6: Tauri merges platform configs (tauri.<platform>.conf.json[5], Tauri.toml) over tauri.conf.json, so any
+    # config file other than the one asserted above would let a part change the CSP or devtools unseen.
+    if tauri_dir.is_dir():
+        for file in sorted(tauri_dir.iterdir()):
+            lower = file.name.lower()
+            if file.name != "tauri.conf.json" and re.fullmatch(r"tauri(\.[\w-]+)?\.(conf\.json5?|toml)", lower):
+                errors.append(f"[tauri-config] {file.name}: alternate or platform Tauri config files are not allowed")
+        for file in sorted(tauri_dir.rglob("*.rs")):
+            if not SKIP_DIRS.intersection(file.relative_to(tauri_dir).parts) and "capabilities_path_pattern" in file.read_text(errors="replace"):
+                errors.append(f"[tauri-capabilities] {file.relative_to(root)}: a custom capabilities path is not allowed")
+        for cargo in sorted(tauri_dir.rglob("Cargo.toml")):
+            if not SKIP_DIRS.intersection(cargo.relative_to(tauri_dir).parts) and re.search(r"\bdevtools\b", cargo.read_text()):
+                errors.append("[tauri-config] the tauri `devtools` feature must not be enabled in release builds")
     cap_dir = tauri_dir / "capabilities"
     files = sorted(cap_dir.glob("*.json")) if cap_dir.is_dir() else []
+    if cap_dir.is_dir():
+        # Tauri loads capabilities/** with any suffix (json, json5, toml), recursively.
+        for other in sorted(cap_dir.rglob("*")):
+            if other.is_file() and (other.parent != cap_dir or other.suffix != ".json"):
+                errors.append(f"[tauri-capabilities] {other.relative_to(root)}: only capabilities/*.json files are allowed")
     if not files:
         errors.append("[tauri-capabilities] no capability file in apps/desktop/src-tauri/capabilities")
     granted = set()
@@ -166,12 +195,20 @@ def check_tauri_config(root, policy):
 def check_banned_plugins(root, policy):
     names = "|".join(re.escape(p) for p in policy["banned_plugins"])
     errors = []
-    cargo = root / "apps/desktop/src-tauri/Cargo.toml"
-    if cargo.is_file():
-        for match in re.finditer(rf"^\s*(?:\"?)tauri-plugin-({names})(?:\"?)\s*[=\.]", cargo.read_text(), re.MULTILINE):
-            errors.append(f"[banned-plugins] Cargo.toml: tauri-plugin-{match.group(1)} is not allowed")
-        for match in re.finditer(rf"^\s*\[[\w.\-]*tauri-plugin-({names})\]", cargo.read_text(), re.MULTILINE):
-            errors.append(f"[banned-plugins] Cargo.toml: tauri-plugin-{match.group(1)} is not allowed")
+    # B7: any mention of a banned crate in a manifest or lockfile counts: a plain dependency, a table, a renamed
+    # dependency (`files = { package = "tauri-plugin-fs" }`) or a package of Cargo.lock.
+    crate = re.compile(rf"(?<![\w-])tauri-plugin-({names})(?![\w-])")
+    tauri_dir = root / "apps/desktop/src-tauri"
+    for pattern in ("Cargo.toml", "Cargo.lock"):
+        for cargo in sorted(tauri_dir.rglob(pattern)) if tauri_dir.is_dir() else []:
+            if SKIP_DIRS.intersection(cargo.relative_to(tauri_dir).parts):
+                continue
+            for match in crate.finditer(cargo.read_text()):
+                errors.append(f"[banned-plugins] {cargo.relative_to(root)}: tauri-plugin-{match.group(1)} is not allowed")
+    lock = root / "pnpm-lock.yaml"
+    if lock.is_file():
+        for match in re.finditer(rf"@tauri-apps/plugin-({names})(?![\w-])", lock.read_text()):
+            errors.append(f"[banned-plugins] pnpm-lock.yaml: @tauri-apps/plugin-{match.group(1)} is not allowed")
     for path in walk(root, "package.json"):
         manifest = read_json(path, errors, "banned-plugins") or {}
         for section in DEP_SECTIONS:
@@ -192,7 +229,8 @@ def check_raw_html(root, policy):
                 if name in policy["banned_packages"]:
                     errors.append(f"[raw-html] {path.relative_to(root)}: {name} is not allowed")
     sinks = re.compile("|".join(re.escape(s) for s in policy["html_sinks"]))
-    exempt = tuple(policy["html_sink_exempt"])
+    # Exempt by whole path components: packages/brand/, never packages/brand-kit/.
+    exempt = [Path(p).parts for p in policy["html_sink_exempt"]]
     dirs = []
     for pattern in policy["source_dirs"]:
         dirs.extend(sorted(root.glob(pattern)))
@@ -201,7 +239,8 @@ def check_raw_html(root, policy):
             rel = file.relative_to(root).as_posix()
             if not file.is_file() or file.suffix not in policy["source_suffixes"]:
                 continue
-            if SKIP_DIRS.intersection(file.relative_to(root).parts) or rel.startswith(exempt):
+            parts = file.relative_to(root).parts
+            if SKIP_DIRS.intersection(parts) or any(parts[: len(e)] == e for e in exempt):
                 continue
             for number, line in enumerate(file.read_text(errors="replace").splitlines(), 1):
                 found = sinks.search(line)
@@ -221,18 +260,33 @@ def check_gate_files(root, policy):
     if not deny.is_file():
         errors.append("[gate-files] apps/desktop/src-tauri/deny.toml is missing")
         return errors
-    text = deny.read_text()
-    found = sorted(
-        (m.group(1), m.group(2))
-        for m in re.finditer(r'\{\s*allow\s*=\s*\["([^"]+)"\],\s*crate\s*=\s*"([^"]+)"\s*\}', text)
-    )
-    expected = sorted((e["license"], e["crate"]) for e in policy["cargo_exceptions"])
+    try:
+        data = mini_toml.loads(deny.read_text())
+    except ValueError as exc:
+        errors.append(f"[gate-files] deny.toml does not parse: {exc}")
+        return errors
+    spec = policy["cargo_deny"]
+    # Fail closed: only the sections and keys below may appear (no licenses.clarify, bans.skip, advisories ignore...).
+    for section, keys in data.items():
+        if section not in spec["keys"]:
+            errors.append(f"[gate-files] deny.toml: section [{section}] is not allowed")
+            continue
+        for key in keys:
+            if key not in spec["keys"][section]:
+                errors.append(f"[gate-files] deny.toml: [{section}] `{key}` is not allowed")
+    for section, expected in spec["values"].items():
+        for key, value in expected.items():
+            if (data.get(section) or {}).get(key) != value:
+                errors.append(f"[gate-files] deny.toml: [{section}] {key} must be {value!r}, found {(data.get(section) or {}).get(key)!r}")
+    licenses = data.get("licenses") or {}
+    if sorted(licenses.get("allow", [])) != sorted(policy["cargo_allow"]):
+        errors.append(f"[gate-files] deny.toml allow-list must be exactly {sorted(policy['cargo_allow'])}, found {licenses.get('allow')}")
+    found = sorted((sorted(e.get("allow", [])), e.get("crate")) for e in licenses.get("exceptions", []))
+    expected = sorted(([e["license"]], e["crate"]) for e in policy["cargo_exceptions"])
     if found != expected:
         errors.append(f"[gate-files] deny.toml exceptions must be exactly the approved ones, found {found}")
-    allow = re.search(r"^allow\s*=\s*\[([^\]]*)\]", text, re.MULTILINE)
-    licenses = sorted(re.findall(r'"([^"]+)"', allow.group(1))) if allow else None
-    if licenses != sorted(policy["cargo_allow"]):
-        errors.append(f"[gate-files] deny.toml allow-list must be exactly {sorted(policy['cargo_allow'])}, found {licenses}")
+    if licenses.get("confidence-threshold", 0) < 0.9:
+        errors.append("[gate-files] deny.toml confidence-threshold must be at least 0.9")
     return errors
 
 

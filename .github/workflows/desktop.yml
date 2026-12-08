@@ -51,7 +51,7 @@ jobs:
         with:
           node-version: 24.11.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - name: Biome fixtures
         env:
           BIOME_BIN: ${{ github.workspace }}/node_modules/.bin/biome
@@ -102,7 +102,7 @@ jobs:
         with:
           node-version: 24.11.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - run: pnpm lint
       - run: pnpm -r typecheck
       - name: Generated files are up to date
@@ -121,7 +121,7 @@ jobs:
         with:
           node-version: 24.11.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       # Unit, component and design-rule tests (packages/design-rules runs here).
       - run: pnpm -r test
 
@@ -136,7 +136,7 @@ jobs:
         with:
           node-version: 24.11.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       - run: pnpm --filter desktop build
       # Gzipped startup set against bundle-size.budget.json (350 KB); prints the largest files.
       - run: pnpm run bundle-size
@@ -153,7 +153,7 @@ jobs:
         with:
           node-version: 24.11.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       # The E2E harness starts a real fogond and the emulators from these binaries.
       - run: cargo build --locked -p fogon-daemon -p fogon-multica-emulator
       - run: pnpm --filter desktop exec playwright install --with-deps chromium
@@ -178,7 +178,7 @@ jobs:
         with:
           node-version: 24.11.0
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
       # Two scopes: what ships (production tree) and the whole tree (dev tooling). See scripts/desktop/license-policy.json.
       - name: License gate, production tree
         run: |

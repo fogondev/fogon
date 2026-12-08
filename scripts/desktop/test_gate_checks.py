@@ -243,6 +243,110 @@ class GateChecksTest(unittest.TestCase):
         files["apps/desktop/package.json"] = json.dumps({"name": "desktop", "dependencies": {"@tauri-apps/plugin-shell": "2.0.0"}})
         self.assertFails(files, "@tauri-apps/plugin-shell")
 
+    # B6: files Tauri merges or loads besides tauri.conf.json and capabilities/*.json
+    def test_platform_and_alternate_config_files_are_refused(self):
+        for name in ("tauri.linux.conf.json", "tauri.macos.conf.json", "tauri.windows.conf.json", "tauri.conf.json5", "Tauri.toml", "tauri.android.conf.json"):
+            files = good_files()
+            files[f"apps/desktop/src-tauri/{name}"] = "{}"
+            self.assertFails(files, "alternate or platform Tauri config")
+
+    def test_capability_files_other_than_top_level_json_are_refused(self):
+        for name in ("extra.toml", "extra.json5", "nested/extra.json", "extra"):
+            files = good_files()
+            files[f"apps/desktop/src-tauri/capabilities/{name}"] = "x"
+            self.assertFails(files, "only capabilities/*.json files are allowed")
+
+    def test_inline_capabilities_are_refused(self):
+        files = good_files()
+        conf = {"app": {"security": {"csp": POLICY["csp"], "capabilities": [{"identifier": "x", "windows": ["main"], "permissions": ["core:default"]}]}}}
+        files["apps/desktop/src-tauri/tauri.conf.json"] = json.dumps(conf)
+        self.assertFails(files, "inline app.security.capabilities")
+
+    def test_empty_inline_capabilities_are_fine(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/tauri.conf.json"] = json.dumps({"app": {"security": {"csp": POLICY["csp"], "capabilities": []}}})
+        self.assertEqual(self.run_files(files), [])
+
+    def test_custom_capabilities_path_in_rust_is_refused(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/build.rs"] = 'fn main() { Attributes::new().capabilities_path_pattern("x/*"); }\n'
+        self.assertFails(files, "custom capabilities path")
+
+    # B7: renamed dependency, lockfile, brand lookalike
+    def test_renamed_banned_plugin_dependency(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/Cargo.toml"] = '[dependencies]\nfiles = { package = "tauri-plugin-fs", version = "2" }\n'
+        self.assertFails(files, "tauri-plugin-fs")
+
+    def test_banned_plugin_in_cargo_lock_and_pnpm_lock(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/Cargo.lock"] = '[[package]]\nname = "tauri-plugin-shell"\nversion = "2.0.0"\n'
+        self.assertFails(files, "tauri-plugin-shell")
+        files = good_files()
+        files["pnpm-lock.yaml"] = "packages:\n  '@tauri-apps/plugin-http@2.0.0':\n    resolution: {}\n"
+        self.assertFails(files, "@tauri-apps/plugin-http")
+
+    def test_similarly_named_crate_is_not_a_banned_plugin(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/Cargo.toml"] = '[dependencies]\ntauri-plugin-notification = "2"\ntauri-plugin-fsx = "1"\n'
+        self.assertEqual(self.run_files(files), [])
+
+    def test_brand_lookalike_directory_is_not_exempt(self):
+        files = good_files()
+        files["packages/brand-kit/src/x.tsx"] = "el.innerHTML = x;\n"
+        self.assertFails(files, "packages/brand-kit/src/x.tsx:1")
+
+    # B8: install-time code and settings
+    def test_pnpmfile_and_npmrc_are_refused(self):
+        for name in (".pnpmfile.cjs", ".pnpmfile.mjs", "apps/desktop/.pnpmfile.cjs", ".npmrc", "packages/ui/.npmrc"):
+            files = good_files()
+            files[name] = "module.exports = {};\n"
+            self.assertFails(files, "is not allowed (install hooks")
+
+    def test_pnpmfile_settings_and_unknown_keys_are_refused(self):
+        for extra in ("pnpmfile: .pnpmfile.cjs\n", "globalPnpmfile: x.cjs\n", "patchedDependencies:\n  a: p.patch\n", "registry: https://evil.example\n"):
+            files = good_files()
+            files["pnpm-workspace.yaml"] = WORKSPACE + extra
+            self.assertFails(files, "is not allowed in pnpm-workspace.yaml")
+
+    def test_duplicate_setting_is_refused(self):
+        files = good_files()
+        files["pnpm-workspace.yaml"] = WORKSPACE + "minimumReleaseAge: 1\n"
+        self.assertFails(files, "appears more than once")
+
+    def test_nested_pnpm_workspace_file_is_refused(self):
+        files = good_files()
+        files["apps/desktop/pnpm-workspace.yaml"] = WORKSPACE
+        self.assertFails(files, "apps/desktop/pnpm-workspace.yaml is not allowed")
+
+    # N5: deny.toml is parsed as TOML and closed against extra keys
+    def test_deny_toml_clarify_skip_ignore_are_refused(self):
+        for extra, rule in (
+            ('\n[licenses.clarify]\n', "clarify"),
+            ('\n[bans]\nskip = ["x"]\nwildcards = "deny"\n', "skip"),
+        ):
+            files = good_files()
+            files["apps/desktop/src-tauri/deny.toml"] = DENY + extra
+            errors = self.run_files(files)
+            self.assertTrue(errors, rule)
+        files = good_files()
+        files["apps/desktop/src-tauri/deny.toml"] = DENY.replace("ignore = []", 'ignore = ["RUSTSEC-2020-0001"]')
+        self.assertFails(files, "ignore must be")
+        files["apps/desktop/src-tauri/deny.toml"] = DENY.replace('unknown-git = "deny"', 'unknown-git = "allow"')
+        self.assertFails(files, "unknown-git must be")
+
+    def test_deny_toml_exception_order_and_spacing_do_not_matter(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/deny.toml"] = DENY.replace("{ allow", "{allow").replace("]  }", "] }")
+        self.assertEqual(self.run_files(files), [])
+        # The exception list in another order is the same set.
+        start = DENY.index("exceptions = [")
+        end = DENY.index("]\n", DENY.index("target-lexicon")) + 2
+        block = DENY[start:end].splitlines()
+        reordered = "\n".join([block[0], *reversed(block[1:-1]), block[-1]]) + "\n"
+        files["apps/desktop/src-tauri/deny.toml"] = DENY[:start] + reordered + DENY[end:]
+        self.assertEqual(self.run_files(files), [])
+
     def test_notification_plugin_is_allowed(self):
         self.assertEqual(self.run_files(good_files()), [])
 

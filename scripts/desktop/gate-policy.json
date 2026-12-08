@@ -26,6 +26,32 @@
     {"crate": "selectors", "license": "MPL-2.0"},
     {"crate": "target-lexicon", "license": "Apache-2.0 WITH LLVM-exception"}
   ],
+  "cargo_deny": {
+    "keys": {
+      "graph": ["all-features"],
+      "advisories": ["yanked", "ignore"],
+      "licenses": ["allow", "confidence-threshold", "exceptions"],
+      "bans": ["multiple-versions", "wildcards", "allow-wildcard-paths"],
+      "sources": ["unknown-registry", "unknown-git", "allow-registry"]
+    },
+    "values": {
+      "advisories": {"yanked": "deny", "ignore": []},
+      "bans": {"wildcards": "deny"},
+      "sources": {
+        "unknown-registry": "deny",
+        "unknown-git": "deny",
+        "allow-registry": ["https://github.com/rust-lang/crates.io-index"]
+      }
+    }
+  },
+  "pnpm_workspace_keys": [
+    "packages",
+    "onlyBuiltDependencies",
+    "strictDepBuilds",
+    "blockExoticSubdeps",
+    "trustPolicy",
+    "minimumReleaseAge"
+  ],
   "banned_plugins": ["fs", "shell", "http", "process", "updater", "log"],
   "banned_packages": ["rehype-raw"],
   "html_sinks": ["dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML"],
