@@ -1,5 +1,38 @@
 # FOGO-94 design review (CISO)
 
+## Pass 2: head `9d2de90` (spec revision 2): **approved**
+
+Reviewed `git diff 5adc458 9d2de90`: `.fogon/specs/FOGO-94.md`, `fogond.yaml` and `multica.yaml`. No ADR, no new
+dependency.
+
+| Finding | Where it is now | Verdict |
+| --- | --- | --- |
+| F1: fork PRs | Decision 5 "No forks". A PR is shown, counted or shipped only after a GitHub `pull` read in which `head.repo` and `base.repo` both equal the linked `owner/name` (case-insensitive). A null `head.repo` fails. `pr_count` counts only confirmed PRs. `pr.shipped` (Decision 10) needs GitHub's `merged` state and the same-repository check; it uses cached facts or one `pull` read inside the budget, and a pending issue is dropped after 10 minutes without an event when `gh` is unavailable. AC35c has a fork case and a null-head case, `pr_count: 0`, and no `pr.shipped`. The W4 note re-reads `pull` and refuses a fork with `409`. Contract `PullRequest`, `prs_ignored`, `pr.shipped` and `LinkedPullRequest.state` match. | fixed |
+| N1: truncated thread | Decision 3 (d): `checks_truncated: true` and every `verdict: unknown`; in the contract's `Pass` and in AC36. | fixed |
+| N2: role source | Decision 3: role from the factory state (`factory.yaml` role and the stored `remote_id`), never `agent_role`. AC36 has the case where Multica says `ciso` but the factory says `developer`. | fixed |
+| N3: `head` and `task` | `MessageHeader` gains `head` (7–40 lowercase hex); a verdict counts only when `task` equals the issue key. Both are in AC36. | fixed |
+| N4: request bound | Decision 8: the request stops at the first failed read, and the GitHub part has a 30 s deadline that kills the running `gh` group. Both are in AC38c. | fixed |
+| N5: `pr.shipped.prs` pattern | In the contract. | fixed |
+
+### Non-blocking note for the Developer
+
+- **N6.** Decision 9 drops an issue's facts when it leaves `ready_for_human`, and Decision 10 wants "cached facts
+  kept while the issue was in `ready_for_human`" for `pr.shipped`. Keep the facts of an issue that moves to `done`
+  until the pending check has used them, or read `pull` (the spec allows that fallback). Either way the fork check
+  must run before shipping. I check this at security_review.
+
+### What I will check at security_review (lesson: each bound in the code, not only in the tests)
+
+- Where the code applies the fork check before `prs`, `pr_count` and `pr.shipped`.
+- The 10-per-minute budget and the once-a-minute limit per PR.
+- The `gh auth status` cache (60 s), the 30 s request deadline with the group kill, and stop-at-first-failure.
+- The 20-issue cap, the 4,096 caps on the pending and shipped sets, and the 10-minute pending drop.
+- That roles come from the factory state, the `task` equality check, and `truncated` turning verdicts into `unknown`.
+
+### Scanners
+
+Not applicable at design review.
+
 ## Pass 1: head `f6afe29` (spec revision 1): **rejected**
 
 Reviewed: `.fogon/specs/FOGO-94.md`, the diffs of `fogond.yaml` 1.3.0, `github.yaml` 1.1.0, `multica.yaml` 1.8.0,
