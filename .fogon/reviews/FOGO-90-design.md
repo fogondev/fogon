@@ -1,5 +1,51 @@
 # FOGO-90 design review (CISO)
 
+## Pass 2: head `c880cf9` (`fogon/FOGO-90`): **approved**
+
+Reviewed `git diff 0520a35 c880cf9`: `.fogon/specs/FOGO-90.md`, `.fogon/specs/FOGO-85.md` (the C3 and C4 rows) and
+`.fogon/contracts/fogond.yaml` (`1.1.0`, `503 too_many_streams`, the header comment). I also read the descriptions
+of the sibling issues that these changes touch: FOGO-91 (C4), FOGO-96 (CH1) and FOGO-113 (C1 hardening).
+
+### Pass 1 findings
+
+| Finding | Where it is now | Verdict |
+| --- | --- | --- |
+| F1: an open stream blocks shutdown | "GET /v1/events", Shutdown. A `watch` stop channel is sent after `SIGINT`/`SIGTERM` and before graceful shutdown waits. Every stream selects on it, and a stream opened after the stop ends at once. If `serve` has not returned 5 s after the stop, a backstop aborts the collector, removes the connection file and exits. AC25b is a binary test: an idle stream, plus setup mode, exits 0 within 5 s, the file is gone and the client sees end of stream | fixed |
+| N1: AC14 extended to the stream | AC25 now scans every frame for both tokens, `collector.failed` included. "Testing" says so too | fixed |
+| N2: no cap on open streams | At most 32 streams, counted by a guard while the body lives. The 33rd gets `503 too_many_streams` before any replay (AC25c). Contract `1.1.0`: adding an error code is minor under the contract's versioning rule | fixed |
+| N3: token-sum overflow and negative values | One grouped read, negatives count as 0, saturating at `i64::MAX`; AC21c has both rows | fixed |
+| N4: read cost grows with history | "Notes for later parts" and FOGO-85's C4 row | noted (P5) |
+
+### New threats from the changes
+
+- **The backstop exits with tasks still running.** That is acceptable here. The file is removed and the collector
+  aborted on both paths, and the token dies with the process. Exiting 0 hides the forced path from a supervisor, but
+  that is availability, not security.
+- **The cap's `503`** is answered after the envelope, so only a token holder can see it. It leaks nothing beyond the
+  number of open streams.
+- **The contract bump** keeps C1's version test meaningful: the code and the contract move together in the C3 PR.
+
+### Non-blocking notes (I will check P1 to P3 at `security_review`)
+
+- **P1 (F1, code).** A `watch` receiver's `changed()` fires only on a new value. A stream opened after the stop has
+  to check the current value (`borrow()`) first, or it waits for a stop that has already been sent. The 5-second
+  backstop must run on its own timer, started when the signal arrives, so it cannot depend on `serve`. I will find
+  both lines in the diff.
+- **P2 (N2, code).** Check and take a stream slot in one atomic step (`fetch_update`, or a `Semaphore` with
+  `try_acquire_owned`), never a load followed by an add. Release the slot in `Drop` of the body, so a client that
+  disconnects mid-replay frees its slot. AC25c should include a client that disconnects without reading.
+- **P3 (FOGO-113).** C1 hardening adds a cap on concurrent connections and read timeouts. That connection cap must
+  stay above 32 streams plus room for normal requests. The timeouts must not cut a streaming body. FOGO-113 already
+  says "values that SSE's long-lived streams survive". Its design check should also name the 32-stream cap.
+- **P4 (FOGO-96, hygiene).** CH1's description still says it bumps `info.version` to `1.1.0`. After C3 that is
+  `1.2.0`, as the contract's header now says. Update the description before CH1 starts.
+- **P5 (FOGO-91, hygiene).** C4's description does not mention N4. It is in FOGO-85's C4 row, which FOGO-91 points
+  to. Add a line to FOGO-91's scope so the note cannot be lost.
+
+### Scanners
+
+Not applicable at design review; the `security` workflow runs on the implementation pull request.
+
 ## Pass 1: head `c4eda9b` (`fogon/FOGO-90`): **rejected**
 
 Reviewed `git diff origin/develop...c4eda9b`: `.fogon/specs/FOGO-90.md` (new), `.fogon/specs/FOGO-85.md` (AC26, AC38b,
