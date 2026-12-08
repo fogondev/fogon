@@ -1,0 +1,288 @@
+# ADR 0018: Desktop app v1 — front-end libraries, package manager, monorepo layout, connection to `fogond`
+
+Status: proposed
+Date: 2026-12-08
+Issue: FOGO-151 (spec: `.fogon/specs/FOGO-151.md`)
+Deciders: the human (D39: new framework, new production dependencies, license exceptions). The Architect
+recommends; the Chief of Staff presents the options.
+
+## Context
+
+D30 fixes Tauri 2 + React for the desktop app. D47 and ADR 0015 fix how it talks to `fogond`: HTTP and an SSE
+stream read with `fetch`, a per-start bearer token from `~/.fogon/fogond.json` (mode `0600`), `Host` and `Origin`
+allow-lists (`tauri://localhost`, `http(s)://tauri.localhost`, plus `--allow-origin`), no custom Tauri commands for
+the API; Tauri APIs only for desktop things. FOGO-85's spec adds requirements for this app: the Rust side reads the
+connection file and checks the daemon process before sending anything (CISO N5); a strict CSP, `https:`-only links,
+no remote images, the token kept out of web storage (CISO N3); agent text rendered as text or as markdown with raw
+HTML disabled (`x-fogon-untrusted` in the contract). `docs/DESIGN.md` already places the app in `apps/desktop/`
+"Tauri 2 + React (pnpm)". The design kit (`design/README.md`) suggests `packages/ui-tokens`, `packages/ui`
+(shadcn/ui + Radix), `packages/brand`, `packages/chat-ui`, Tailwind, Motion, Lucide icons, bundled Inter and
+JetBrains Mono.
+
+Nothing in the repository is JavaScript today: every choice below adds a new ecosystem to the delivery surface, so the
+CISO reviews the npm dependency policy (spec, "Dependency policy") and DevOps adds the checks.
+
+**How the trees were resolved.** In a scratch worktree of `develop` at `62e3023` (`.fogon/tmp/deps`, never
+committed): `npm install --ignore-scripts` of the candidate runtime packages, then `npm ls --all` and `npm query '*'`
+for licenses; for the Rust side a standalone scratch crate with `cargo add`, `cargo tree` and
+`cargo deny check licenses --config deny.toml` (the project's `deny.toml`). Nothing was built, tested or run. pnpm
+is not runnable by the Architect, so the npm resolution stands in for pnpm's; versions are what the registry served on
+2026-12-08 and the Developer pins them exactly.
+
+This ADR has six decisions. Decisions 1, 4 and 5 add production dependencies; Decision 2 adds a tool that runs on the
+developer's machine and in CI; Decision 3 is the layout; Decision 6 is a product choice. The license exceptions are
+listed at the end.
+
+## Decision 1: front-end libraries
+
+### Option A (recommended): the design kit's stack
+
+Runtime packages (exact versions to pin):
+
+| Package | Version | License | Why |
+| --- | --- | --- | --- |
+| `react`, `react-dom` | 19.3.1 | MIT | D30 |
+| `react-router` | 8.5.3 | MIT | about 10 routes, `/dev/gallery`, deep links from notifications |
+| `@tanstack/react-query` | 5.108.7 | MIT | read-model cache; SSE events invalidate or patch queries; `resync` refetches all |
+| `radix-ui` | 1.8.4 | MIT | accessible primitives under the shadcn/ui components (dialog, tabs, tooltip, toast, popover, scroll area) |
+| `class-variance-authority` | 0.7.1 | Apache-2.0 | component variants (shadcn/ui convention) |
+| `clsx` | 2.1.1 | MIT | class names |
+| `tailwind-merge` | 3.7.3 | MIT | class conflicts in variants |
+| `lucide-react` | 1.89.0 | ISC | icons (kit: Lucide 16 px, stroke 1.75) |
+| `motion` | 15.0.2 | MIT | UI transitions; honors `prefers-reduced-motion` (mascot loops stay CSS keyframes) |
+| `@fontsource-variable/inter` | 5.3.1 | **OFL-1.1** | bundled font, no CDN |
+| `@fontsource-variable/jetbrains-mono` | 5.3.1 | **OFL-1.1** | bundled font, no CDN |
+| `@tauri-apps/api` | 2.13.0 | Apache-2.0 OR MIT | the one Tauri command (connection), window and event APIs |
+| `@tauri-apps/plugin-notification` | 2.8.1 | MIT OR Apache-2.0 | system notifications |
+| `@tauri-apps/plugin-opener` | 2.7.3 | MIT OR Apache-2.0 | opens `https:` links (PRs, issues) in the system browser |
+
+(`react-markdown` is Decision 4.) Tree without `react-markdown`: about 94 packages; `radix-ui` brings 57
+`@radix-ui/*` packages plus its helpers (`react-remove-scroll`, `aria-hidden`, `@floating-ui/*`, `tslib`). Licenses:
+MIT except `class-variance-authority` (Apache-2.0), `lucide-react` (ISC), `@tauri-apps/*` (MIT/Apache-2.0), the two
+fonts (OFL-1.1) and `tslib` 2.9.1 (**0BSD**, through Radix's `react-remove-scroll` helpers).
+
+shadcn/ui is not a dependency: its components are copied into `packages/ui` as source (MIT) and restyled with the
+tokens. Tailwind CSS 4 runs at build time only and emits a stylesheet: a development tool (spec, "Development tools").
+
+- Pros: what the kit was designed with, so the gallery can match it quickly; Radix gives keyboard and screen-reader
+  behavior the kit's accessibility rules require (focus, 4.5:1, labelled icon buttons) without writing it; TanStack
+  Query is the simplest correct way to keep read models in sync with a resumable event stream; the largest React
+  ecosystem, familiar to any front-end contributor.
+- Cons: about 94 packages for the CISO to accept; `radix-ui` is the bulk. Two OFL fonts and one 0BSD helper need
+  exceptions in the npm license gate.
+
+### Option B: lean — CSS Modules, Radix primitives only where needed, no query library, no router
+
+- Only `react`, `react-dom`, the needed `@radix-ui/react-*` packages one by one (dialog, tabs, tooltip, toast:
+  about 25 packages with helpers), `lucide-react`, the fonts and the Tauri packages. Hand-written: a small route
+  switch, a store over `useSyncExternalStore` fed by the SSE stream, CSS Modules with the token variables.
+- Pros: about 45 packages; less to review.
+- Cons: about 400 more production lines (router, cache, invalidation, retries) to write, test and review; diverges
+  from the kit's shadcn/Tailwind source, so the gallery work is slower; transitions by hand.
+
+### Option C: a complete component library (Mantine 8 or Chakra 3)
+
+- Pros: most components ready, including notifications and data tables.
+- Cons: its own theme system fights the token pipeline and the kit's look; a larger tree (Emotion or its own CSS
+  runtime); harder to keep a strict CSP. Not resolved further; listed so the choice is visible.
+
+### Recommendation
+
+Option A. The trade-off is tree size against code Fogón would otherwise write and secure itself; the policy in the
+spec (exact pins, frozen lockfile, no install scripts, release-age delay, license gate, audit) bounds the risk.
+
+## Decision 2: package manager
+
+### Option A (recommended): pnpm workspaces, pinned through `packageManager`
+
+- One `pnpm-workspace.yaml` at the repository root with `apps/desktop` and `packages/*`; `pnpm-lock.yaml`
+  committed; `pnpm install --frozen-lockfile` in CI.
+- Pros: already written in `docs/DESIGN.md`'s layout ("Tauri 2 + React (pnpm)"); dependency lifecycle scripts are
+  blocked unless listed in `onlyBuiltDependencies` (none are needed by Decision 1's tree); a strict `node_modules`
+  (a package sees only what it declares); `minimumReleaseAge` refuses versions published less than a set time ago
+  (a supply-chain delay); fast and disk-efficient.
+- Cons: one more tool to install (Corepack or `npm i -g pnpm` on the developer's machine and in CI).
+
+### Option B: npm workspaces
+
+- Pros: ships with Node; nothing to install.
+- Cons: runs install scripts unless every install passes `--ignore-scripts` (easy to forget locally); hoisted
+  `node_modules` lets code import undeclared packages; no release-age delay.
+
+### Option C: Bun
+
+- Pros: fast; built-in test runner.
+- Cons: a second JavaScript runtime next to Node (Vite and Tauri's CLI expect Node); younger lockfile format;
+  rejected for v1.
+
+### Recommendation
+
+Option A, with `onlyBuiltDependencies: []` and `minimumReleaseAge: 1440` (one day) in `pnpm-workspace.yaml`.
+
+## Decision 3: monorepo layout and where the Tauri Rust code lives
+
+The JavaScript layout follows the kit:
+
+```
+apps/desktop/                 # Vite + React app (the webview)
+apps/desktop/src-tauri/       # Tauri's Rust side: window, tray, notifications, the connection command
+packages/ui-tokens/           # tokens.json -> CSS variables + Tailwind theme (generated, checked in CI)
+packages/ui/                  # shadcn/ui components restyled with the tokens
+packages/brand/               # <FogonMark/>, <Wordmark/>, <Ember face station state/> and the SVG assets
+packages/chat-ui/             # message, card (question, plan, relayed question, order up), quick-action chips
+packages/fogond-client/       # typed HTTP client and SSE reader for fogond (types generated from fogond.yaml)
+```
+
+The open question is the Rust side.
+
+### Option A (recommended): `apps/desktop/src-tauri` is its own Cargo workspace
+
+- `apps/desktop/src-tauri/Cargo.toml` has its own `[workspace]`, its own `Cargo.lock`, and is listed in the root
+  workspace's `exclude`. CI runs `fmt`, `clippy -D warnings`, tests and `cargo deny` for it as a separate job, with
+  the same `deny.toml` rules plus its own exceptions (below).
+- Pros: Tauri's tree (about 280 crates on macOS, about 390 on Linux with GTK/WebKit) does not enter the root
+  `Cargo.lock`, so `make check`, coverage and mutation testing of the core stay as they are and do not need
+  WebKitGTK system libraries on every CI job; the app depends on `fogond` only through HTTP (D47), so it needs no
+  workspace crate.
+- Cons: two lockfiles and two `cargo deny` runs; the connection file's schema (`fogon.daemon/v1`) is read by a small
+  struct in the app rather than shared from `fogon-core` (about 15 lines, covered by a contract test against a file
+  the real `fogond` wrote).
+
+### Option B: a member of the root workspace (`crates/fogon-desktop` or `apps/desktop/src-tauri`)
+
+- Pros: one lockfile, one `cargo deny`; could share types with `fogon-core`.
+- Cons: every `make check`, coverage and `cargo-mutants` run compiles Tauri; Linux CI needs WebKitGTK everywhere;
+  `scripts/check_architecture.py` would need a rule for a fourth entry point that must not use the core directly
+  (D47).
+
+### Recommendation
+
+Option A.
+
+## Decision 4: rendering the Chief of Staff's text (markdown)
+
+Chief of Staff messages and card prompts are untrusted text (`x-fogon-untrusted`). The contract allows text or
+markdown with raw HTML disabled.
+
+### Option A (recommended): `react-markdown` 10.1.0, no raw HTML, `https:` links only, no images
+
+- `react-markdown` (MIT) builds React elements from the markdown syntax tree; it never uses `innerHTML`. Raw HTML
+  in the source is shown as text (`skipHtml` off, no `rehype-raw`); `urlTransform` keeps only `https:` URLs (others
+  become plain text); the `img` element is replaced by its alt text; links open through the opener plugin, never in
+  the webview. No GFM plugin in v1.
+- Tree: 81 packages of the unified/micromark ecosystem, all MIT except `@ungap/structured-clone` (ISC).
+- Pros: lists, emphasis and code blocks in CoS replies read as intended; the renderer is widely used and has no
+  HTML sink.
+- Cons: 81 more packages; markdown parsing is attack surface (bounded: text is at most 8,000 characters per message).
+
+### Option B: plain text in v1
+
+- Text with preserved line breaks; `https:` URLs turned into links by a small in-house matcher. No dependency.
+- Pros: the smallest surface.
+- Cons: CoS replies with lists or code show their raw `*` and backticks; markdown later is a second change to every
+  chat surface.
+
+### Recommendation
+
+Option A.
+
+## Decision 5: the desktop side's Rust dependencies, and the daemon process check (CISO N5)
+
+The Rust side reads `~/.fogon/fogond.json` and, before giving the URL and token to the webview, checks that `pid` is
+alive, owned by the current user, runs the file's `exe` (an executable named `fogond`) and started at or before
+`started_at`.
+
+`apps/desktop/src-tauri` production dependencies (exact):
+
+```toml
+tauri = { version = "2.13.0", default-features = false, features = ["wry", "x11", "common-controls-v6", "dynamic-acl", "tray-icon", "image-png"] }
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-opener = "2.7.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }   # Option A below
+# build-dependencies
+tauri-build = "2.8.0"
+```
+
+`tauri`'s default `compression` feature is turned off on purpose: it pulls `brotli`, `alloc-no-stdlib` and
+`alloc-stdlib` (BSD-3-Clause), which the gate would reject, for asset compression the app does not need.
+
+### Option A (recommended): `sysinfo` 0.40.5 (MIT), `system` feature only
+
+- Gives pid, owner uid, executable path and start time on macOS, Linux and Windows through one API.
+- Pros: correct on every platform Tauri targets; the check is about 40 lines.
+- Cons: two new crates: `sysinfo` (MIT) and, on macOS only, `objc2-io-kit` 0.3.2 (Zlib OR Apache-2.0 OR MIT, passes
+  the gate through Apache-2.0/MIT); the rest of what it uses (`libc`, the `objc2` family) is already in Tauri's tree.
+
+### Option B: platform calls by hand through `libc` (already in Tauri's tree)
+
+- `proc_pidinfo`/`proc_pidpath` on macOS, `/proc/<pid>` on Linux; Windows unsupported in v1.
+- Pros: no new crate.
+- Cons: about 150 lines of `unsafe` FFI for the CISO to review; Windows would need a third path.
+
+### Recommendation
+
+Option A.
+
+## Decision 6: who starts `fogond` (onboarding "connect to the local fogond")
+
+### Option A (recommended for v1): the app does not start the daemon
+
+- If no live daemon is found (no file, a stale file, a failed process check), the welcome screen says so, shows the
+  command to start it (`fogond`) and retries every 2 seconds and on focus. The app never runs a program.
+- Pros: no process-spawning capability in the app at all (no shell or sidecar plugin; nothing an XSS could reach);
+  packaging `fogond` inside the app bundle (signing, notarization, updates) stays a separate decision; matches
+  FOGO-85's non-goal "running as a service".
+- Cons: one extra step for the human on first run.
+
+### Option B: the app starts `fogond` as a Tauri sidecar
+
+- The `fogond` binary is bundled; the Rust side starts it when absent and stops it on quit.
+- Pros: one-click start.
+- Cons: needs `tauri-plugin-shell` (a new dependency with a process-spawn capability), bundling and signing a second
+  binary per platform, and a decision on whether quitting the app stops the kitchen. Better as its own ADR with
+  packaging.
+
+### Recommendation
+
+Option A for v1; Option B with the packaging ADR.
+
+## License exceptions the gates would reject (human approval needed)
+
+**npm license gate (new; DevOps builds it with the same allow-list as `deny.toml`: MIT, Apache-2.0, ISC,
+Unicode-3.0):** per-package exceptions, not global allows:
+
+- `@fontsource-variable/inter` 5.3.1 and `@fontsource-variable/jetbrains-mono` 5.3.1: **OFL-1.1** (font files;
+  the kit requires bundled Inter and JetBrains Mono).
+- `tslib` 2.9.1: **0BSD** (a public-domain-equivalent license; via Radix helpers).
+
+**`cargo deny` for `apps/desktop/src-tauri`** (same allow-list as the root `deny.toml`; per-crate exceptions):
+
+- `option-ext` 0.2.0: **MPL-2.0** (in the app binary, through `tauri` → `dirs` → `dirs-sys`; file-level copyleft,
+  the crate is used unmodified).
+- `cssparser` 0.38.0, `cssparser-macros` 0.7.1, `dtoa-short` 0.3.5, `selectors` 0.41.0: **MPL-2.0** (compile time
+  only: `tauri-macros` → `tauri-codegen` → `tauri-utils` → `dom_query` parses `index.html` at build time; not
+  linked into the app).
+- `target-lexicon` 0.13.5: **Apache-2.0 WITH LLVM-exception** (build time only, `tauri-build`).
+
+## Decision
+
+Pending the human's choice (D39). On acceptance this section records the chosen options, the approved dependency
+list and the approved license exceptions, and the decision is added to `docs/DESIGN.md` as the next D# (D79 at the
+time of writing).
+
+## Consequences (if the recommendations are accepted)
+
+- New root files: `package.json` (workspace scripts only, `private`), `pnpm-workspace.yaml`, `pnpm-lock.yaml`
+  (pnpm settings live in `pnpm-workspace.yaml`; no `.npmrc`). The root `Cargo.toml` gets
+  `exclude = ["apps/desktop/src-tauri"]`.
+- DevOps (an infrastructure sub-issue requested through the Chief of Staff): CI jobs for front-end lint, typecheck,
+  unit and component tests, E2E against the emulators, the npm license gate and `pnpm audit`, and the desktop crate's
+  `fmt`/`clippy`/tests/`cargo deny`; all become required checks on `develop` and `master`. `deny.toml` exceptions
+  for the desktop crate live in `apps/desktop/src-tauri/deny.toml` (DevOps-owned like the root one). Dependabot
+  gains the `npm` and the second `cargo` ecosystem.
+- No `fogond` endpoint changes: the app is a client of `fogond.yaml` 1.x; it refuses a daemon whose
+  `contract_version` major differs.
+- Rive, a light theme, packaging/signing/auto-update, a sidecar `fogond`, server mode and live approval cards stay
+  out of v1.
