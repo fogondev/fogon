@@ -473,7 +473,7 @@ Production code only (tests, emulators, docs and lockfiles do not count). No rev
 | A2 | Failure details in the verdict | 2 | about 200: extraction and sanitizing 130, annotations and job logs reads 70 |
 | B | Fogón projects run the CI gate (role, `factory.yaml`, sync, install, roles and docs, D76, live check) | 3 | about 380: role and pack `when` 90, factory key and validation 80, sync rendering and agent 90, install settings 120 |
 
-A1 and C can run in parallel. B depends on A1 and C (switching on the gate before `infra` exists would send
+Sub-issues: A1 is FOGO-144, C is FOGO-145, A2 is FOGO-146, B is FOGO-147. A1 and C can run in parallel. B depends on A1 and C (switching on the gate before `infra` exists would send
 infrastructure tasks to the `ci-gate`). A2 can land before or after B. The switch for the fogon project happens when B
 is synced and installed (rollout below), after FOGO-90 and FOGO-140 are done.
 
