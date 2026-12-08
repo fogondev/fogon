@@ -1289,8 +1289,9 @@ components:
           type: [object, 'null']
           description: |
             Since 1.5.0. Free key/value metadata. The CI gate reads only `fogon_rejects_integration` (a JSON
-            number or a decimal string; anything else, or a value above 1000, is read as 0 with a warning) and
-            `fogon_kind` (string). Missing or null is an empty map.
+            number or a decimal string from 0 to 1000; anything else is unreadable, which the gate counts as the D19
+            limit reached, never as 0: CISO F3) and `fogon_kind` (string). Missing or null is an empty map. Both keys
+            are writable by other roles: the gate treats them as untrusted (spec FOGO-143, "Rejection count").
           additionalProperties: true
       additionalProperties: true
     IssueUpdate:
