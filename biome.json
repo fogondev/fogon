@@ -1,0 +1,182 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
+  "root": true,
+  "files": {
+    "includes": [
+      "apps/**",
+      "packages/**",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/target",
+      "!**/coverage",
+      "!**/test-results",
+      "!**/src/generated",
+      "!apps/desktop/src-tauri/gen",
+      "!apps/desktop/e2e/screenshots",
+      "!scripts/desktop/fixtures"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  },
+  "assist": {
+    "enabled": true,
+    "actions": { "source": { "organizeImports": "on" } }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true,
+      "a11y": "error",
+      "security": {
+        "noDangerouslySetInnerHtml": "error",
+        "noDangerouslySetInnerHtmlWithChildren": "error"
+      },
+      "correctness": {
+        "useExhaustiveDependencies": "error",
+        "useHookAtTopLevel": "error"
+      },
+      "suspicious": {
+        "noConsole": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/brand/**"],
+      "linter": { "rules": { "security": { "noDangerouslySetInnerHtml": "off" } } }
+    },
+    {
+      "includes": ["**/*.test.ts", "**/*.test.tsx", "apps/desktop/e2e/**", "scripts/**"],
+      "linter": { "rules": { "suspicious": { "noConsole": "off" } } }
+    },
+    {
+      "includes": ["packages/ui-tokens/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@fogon/ui",
+                      "@fogon/ui/**",
+                      "@fogon/brand",
+                      "@fogon/brand/**",
+                      "@fogon/chat-ui",
+                      "@fogon/chat-ui/**",
+                      "@fogon/fogond-client",
+                      "@fogon/fogond-client/**",
+                      "desktop",
+                      "desktop/**"
+                    ],
+                    "message": "ui-tokens is the bottom of the package graph: it imports nothing of the app."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/ui/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@fogon/brand",
+                      "@fogon/brand/**",
+                      "@fogon/chat-ui",
+                      "@fogon/chat-ui/**",
+                      "@fogon/fogond-client",
+                      "@fogon/fogond-client/**",
+                      "desktop",
+                      "desktop/**"
+                    ],
+                    "message": "ui may import only ui-tokens: packages depend downwards."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/brand/**", "packages/chat-ui/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@fogon/brand",
+                      "@fogon/brand/**",
+                      "@fogon/chat-ui",
+                      "@fogon/chat-ui/**",
+                      "desktop",
+                      "desktop/**"
+                    ],
+                    "message": "brand and chat-ui import only ui and ui-tokens (and fogond-client for chat-ui), never each other or the app."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/fogond-client/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "@fogon/ui",
+                      "@fogon/ui/**",
+                      "@fogon/ui-tokens",
+                      "@fogon/ui-tokens/**",
+                      "@fogon/brand",
+                      "@fogon/brand/**",
+                      "@fogon/chat-ui",
+                      "@fogon/chat-ui/**",
+                      "desktop",
+                      "desktop/**"
+                    ],
+                    "message": "fogond-client depends on nothing of the UI."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

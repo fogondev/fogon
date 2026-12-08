@@ -1,7 +1,8 @@
 # Checks for the desktop app (ADR 0018, FOGO-171): the pnpm workspace (apps/desktop, packages/*) and the Tauri
 # crate in apps/desktop/src-tauri (its own Cargo workspace). Every job reports on every pull request, so each one can
 # be a required check: when the change does not touch the app, the jobs are skipped, and a skipped job counts as
-# passing. While the app does not exist yet (no package.json), `changes` reports false and everything is skipped.
+# passing. While the app does not exist yet (nothing under apps/ or packages/ but the gate file deny.toml),
+# `changes` reports false and everything but `gate` and `biome-rules` is skipped.
 #
 # Contract the app parts must provide (root package.json scripts, ADR 0018 Decision 7):
 #   lint (biome ci), typecheck, test, build, generate (regenerates packages/fogond-client/src/generated),
@@ -39,6 +40,24 @@ jobs:
       - name: Gate fixtures must fail
         run: python3 -m unittest discover -s scripts/desktop -v
 
+  # DX-AC2: each rule of biome.json bites on a fixture. Not path-filtered and independent of the app, so the config is
+  # exercised on every pull request. Biome is installed from the exact version root package.json pins, with install
+  # scripts off; once the lockfile exists (first app PR) this becomes `pnpm install --frozen-lockfile`.
+  biome-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.11.0
+      - name: Install Biome (pinned, no scripts)
+        run: npm install --prefix "$RUNNER_TEMP/biome" --ignore-scripts --no-audit --no-fund @biomejs/biome@2.6.10
+      - name: Biome fixtures
+        env:
+          BIOME_BIN: ${{ runner.temp }}/biome/node_modules/.bin/biome
+          REQUIRE_BIOME: "1"
+        run: python3 -m unittest scripts/desktop/test_biome_rules.py -v
+
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -56,7 +75,8 @@ jobs:
           set -euo pipefail
           web=false
           crate=false
-          if [ -f package.json ]; then
+          # "No app yet": nothing under apps/ or packages/ except the gate file apps/desktop/src-tauri/deny.toml.
+          if [ -n "$(find apps packages -type f ! -path apps/desktop/src-tauri/deny.toml -not -path '*/node_modules/*' -print -quit 2>/dev/null)" ]; then
             if [ "$EVENT" = pull_request ]; then
               changed=$(git diff --name-only "$BASE_SHA"...HEAD)
               # DX-AC4 paths, plus every file a gate depends on: a PR that edits a gate must run the jobs.
@@ -196,4 +216,4 @@ jobs:
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - run: cargo nextest run --all-features --locked
       - run: cargo test --doc --locked
-      - run: cargo deny check --config ../../../scripts/desktop/deny.toml
+      - run: cargo deny check --config deny.toml

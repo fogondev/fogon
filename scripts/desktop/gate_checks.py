@@ -206,7 +206,34 @@ def check_raw_html(root, policy):
     return errors
 
 
+# (g) the gate files themselves ---------------------------------------------------------------------------------------
+
+def check_gate_files(root, policy):
+    errors = []
+    for name in ("biome.json", "pnpm-workspace.yaml", "package.json"):
+        if not (root / name).is_file():
+            errors.append(f"[gate-files] {name} is missing (DevOps-owned gate file)")
+    deny = root / "apps/desktop/src-tauri/deny.toml"
+    if not deny.is_file():
+        errors.append("[gate-files] apps/desktop/src-tauri/deny.toml is missing")
+        return errors
+    text = deny.read_text()
+    found = sorted(
+        (m.group(1), m.group(2))
+        for m in re.finditer(r'\{\s*allow\s*=\s*\["([^"]+)"\],\s*crate\s*=\s*"([^"]+)"\s*\}', text)
+    )
+    expected = sorted((e["license"], e["crate"]) for e in policy["cargo_exceptions"])
+    if found != expected:
+        errors.append(f"[gate-files] deny.toml exceptions must be exactly the approved ones, found {found}")
+    allow = re.search(r"^allow\s*=\s*\[([^\]]*)\]", text, re.MULTILINE)
+    licenses = sorted(re.findall(r'"([^"]+)"', allow.group(1))) if allow else None
+    if licenses != sorted(policy["cargo_allow"]):
+        errors.append(f"[gate-files] deny.toml allow-list must be exactly {sorted(policy['cargo_allow'])}, found {licenses}")
+    return errors
+
+
 CHECKS = (
+    check_gate_files,
     check_pnpm_settings,
     check_exact_versions,
     check_tauri_config,
@@ -215,10 +242,24 @@ CHECKS = (
 )
 
 
+def app_exists(root):
+    """True once anything of the app is in the tree. The gate file apps/desktop/src-tauri/deny.toml does not count,
+    and removing a single file (package.json, tauri.conf.json) cannot make the app disappear."""
+    gate_files = {Path("apps/desktop/src-tauri/deny.toml")}
+    for directory in (root / "apps", root / "packages"):
+        if not directory.is_dir():
+            continue
+        for file in directory.rglob("*"):
+            rel = file.relative_to(root)
+            if file.is_file() and rel not in gate_files and not SKIP_DIRS.intersection(rel.parts):
+                return True
+    return False
+
+
 def run(root, policy=None):
     """Returns the list of failures; empty when the app is absent or every assertion holds."""
     policy = policy or load_policy()
-    if not (root / "apps/desktop").is_dir():
+    if not app_exists(root):
         return None
     errors = []
     for check in CHECKS:

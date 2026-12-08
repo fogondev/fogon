@@ -16,8 +16,14 @@ minimumReleaseAge: 1440
 """
 
 
+REPO = Path(__file__).resolve().parents[2]
+DENY = (REPO / "apps/desktop/src-tauri/deny.toml").read_text()
+
+
 def good_files():
     return {
+        "biome.json": "{}",
+        "apps/desktop/src-tauri/deny.toml": DENY,
         "pnpm-workspace.yaml": WORKSPACE,
         "package.json": json.dumps({"name": "fogon-app", "private": True, "packageManager": "pnpm@10.1.0+sha512.abc123"}),
         "apps/desktop/package.json": json.dumps(
@@ -59,6 +65,34 @@ class GateChecksTest(unittest.TestCase):
     def test_no_app_yet_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(gate.run(Path(tmp), POLICY))
+
+    def test_the_real_gate_files_satisfy_the_checks(self):
+        files = good_files()
+        for name in ("pnpm-workspace.yaml", "package.json", "biome.json"):
+            files[name] = (REPO / name).read_text()
+        self.assertEqual(self.run_files(files), [])
+
+    def test_only_the_gate_files_is_still_no_app_yet(self):
+        files = {k: v for k, v in good_files().items() if k in ("biome.json", "pnpm-workspace.yaml", "package.json", "apps/desktop/src-tauri/deny.toml")}
+        self.assertIsNone(self.run_files(files))
+
+    def test_deleting_package_json_does_not_hide_the_app(self):
+        files = good_files()
+        errors = self.run_files(files, drop=("apps/desktop/package.json", "pnpm-workspace.yaml"))
+        self.assertTrue(errors and any("pnpm-workspace.yaml is missing" in e for e in errors), errors)
+
+    def test_missing_gate_files(self):
+        self.assertFails(good_files(), "biome.json is missing", drop=("biome.json",))
+        self.assertFails(good_files(), "deny.toml is missing", drop=("apps/desktop/src-tauri/deny.toml",))
+
+    def test_deny_toml_extra_exception_or_license(self):
+        files = good_files()
+        files["apps/desktop/src-tauri/deny.toml"] = DENY.replace(
+            "exceptions = [", 'exceptions = [\n    { allow = ["GPL-3.0"], crate = "evil" },'
+        )
+        self.assertFails(files, "exceptions must be exactly")
+        files["apps/desktop/src-tauri/deny.toml"] = DENY.replace('allow = ["MIT",', 'allow = ["GPL-3.0", "MIT",', 1)
+        self.assertFails(files, "allow-list must be exactly")
 
     def test_loosened_minimum_release_age(self):
         files = good_files()
