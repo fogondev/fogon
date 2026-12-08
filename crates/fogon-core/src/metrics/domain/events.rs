@@ -124,7 +124,9 @@ fn issue_ref(issue: &BoardIssue, project: &str) -> IssueRef {
     }
 }
 
-fn run_view(run: &BoardRun, agents: &HashMap<&RemoteId, &str>) -> RunView {
+/// A run as the contract's `Run` shows it; `agents` maps orchestrator agent IDs to factory names.
+#[must_use]
+pub fn run_view(run: &BoardRun, agents: &HashMap<&RemoteId, &str>) -> RunView {
     RunView {
         id: run.id.to_string(),
         agent: run

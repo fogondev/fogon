@@ -1,5 +1,6 @@
 //! Use cases of the metrics context and the ports they need.
 
+mod activity;
 mod collect;
 mod ports;
 mod report;
@@ -11,6 +12,7 @@ mod collect_tests;
 #[cfg(test)]
 mod report_tests;
 
+pub use activity::{ActivityContext, ActivityFilter, ActivityPage, ActivityRun, activity_page};
 pub use collect::{CollectContext, CollectSummary, MetricsError, collect_usage, usage_total};
 pub use ports::{Collected, MetricsStore, UsageSource};
 pub use report::{Group, ModelKey, ReportRules, Stage, UNMAPPED_ROLE, UsageReport, usage_report};
