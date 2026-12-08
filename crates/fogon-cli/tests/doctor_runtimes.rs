@@ -36,7 +36,7 @@ fn without_keychain_warning(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .lines()
         .filter(|line| !line.starts_with("warning: using the test keychain"))
-        .map(|line| format!("{line}\n"))
+        .flat_map(|line| [line, "\n"])
         .collect()
 }
 
