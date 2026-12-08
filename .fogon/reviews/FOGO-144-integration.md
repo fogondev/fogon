@@ -1,21 +1,16 @@
-# FOGO-144 integration report
+# FOGO-144 integration report (round 2)
 
-Branch `fogon/FOGO-144`, head d3257a5, PR #109 (draft, base `develop`, mergeable).
-
-## CI on the pull request (`gh pr checks 109`)
+Branch `fogon/FOGO-144`, head c27d1af, PR #109 (draft, base `develop`, mergeable).
 
 | check | result |
 |---|---|
-| architecture | pass |
-| deny | pass |
-| lint | pass |
-| semgrep | pass |
-| trivy | pass |
-| **test** | **fail** (run 47993549425, job 147231299136) |
-| **coverage** | **fail** (run 47993549425, job 147231299099) |
-| **gitleaks** | **fail** (run 47993549431, job 147231298603) |
+| architecture, deny, lint, semgrep, trivy | pass |
+| test (run 47996479852) | pass |
+| coverage (run 47996479852) | pass |
+| gitleaks (run 47996479869, job 147240940275) | fail, not caused by this PR |
 
-The failure logs could not be read from this sandbox (`gh run view --log-failed` cannot write its cache, and raw API access is denied by policy), so the causes are not diagnosed here. The developer's handoff names the likely suspects: the loopback tests (`fogon-multica/tests/gate.rs`, `fogon-multica-emulator/tests/gate_writes.rs`, `fogon-cli/tests/gate.rs`), never run locally, and coverage.
+Round 1 rejected on test, coverage and gitleaks. The developer fixed the gate tests (runtime `enable_io`, matching emulator token): test and coverage are green.
 
-## Not run
-`docker compose` and E2E: not run, since CI already fails.
+gitleaks: per the human's note on the issue, the finding is commit c65a9f1 on `fogon/FOGO-96` (fake PEM in the `scrub` tests). `security.yml` scans full history of every branch, so every open PR fails until PR #110 (`.gitleaksignore` for that one fingerprint) merges. I read the human's note, not the gitleaks log: my sandbox cannot read job logs. No gate was loosened.
+
+`docker compose` and E2E were not run: the project's integration is this CI.
