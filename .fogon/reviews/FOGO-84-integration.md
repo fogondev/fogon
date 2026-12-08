@@ -54,3 +54,8 @@ trivy all pass. No compose environment exists in this repository (Rust CLI); E2E
 
 Branch up to date with `develop`. CI on 8c75c5a: lint, test, coverage, architecture, deny, gitleaks, semgrep and
 trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
+
+## Update 7: head 3a9cc7d (clone remote resolves in the container; stand-in reads issue metadata) — approved
+
+Branch up to date with `develop`. CI on 3a9cc7d: lint, test, coverage, architecture, deny, gitleaks, semgrep and
+trivy all pass. No compose environment exists in this repository (Rust CLI); E2E runs inside `test`.
