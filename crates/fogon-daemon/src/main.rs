@@ -5,9 +5,11 @@
 
 mod app;
 mod brigade;
+mod chat;
 mod connection;
 mod engine;
 mod events;
+mod query;
 mod sse;
 mod store;
 
@@ -22,8 +24,8 @@ use fogon_core::factory::application::{
     BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError, load_factory,
     resolve_token, sync_scope,
 };
-use fogon_core::factory::domain::{Factory, Timestamp};
-use fogon_core::metrics::domain::StageRules;
+use fogon_core::factory::domain::{Factory, Role, Timestamp};
+use fogon_core::metrics::domain::{CostRules, StageRules};
 use fogon_core::shared::domain::{Name, Secret};
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
@@ -172,8 +174,36 @@ fn engine(
     let template = EmbeddedBrigadePack
         .workflow_template()
         .map_err(|error| error.to_string())?;
-    let gates = StageRules::from_template(&template, Timestamp(0)).gates;
-    Ok(Engine::new(state, orchestrator, scope, gates, events))
+    let stages = StageRules::from_template(&template, Timestamp(0));
+    let costing = CostRules::from_factory(factory);
+    Ok(Engine::new(
+        state,
+        orchestrator,
+        scope,
+        (stages, costing, roster(factory)),
+        events,
+    ))
+}
+
+/// Each project with the name of its Chief of Staff agent: the first of its team with that role.
+fn roster(factory: &Factory) -> Vec<(String, Option<String>)> {
+    factory
+        .projects()
+        .iter()
+        .map(|project| {
+            let cos = project
+                .team
+                .iter()
+                .find(|member| {
+                    factory
+                        .agents()
+                        .iter()
+                        .any(|agent| agent.name == **member && agent.role == Role::ChiefOfStaff)
+                })
+                .map(|member| member.as_str().to_owned());
+            (project.name.as_str().to_owned(), cos)
+        })
+        .collect()
 }
 
 /// The body of `GET /v1/kitchen`, in file order.
@@ -227,6 +257,17 @@ fn stop_signal() -> impl std::future::Future<Output = ()> {
     }
 }
 
+/// Brasa's database: `--memory`, else `$FOGON_MEMORY_PATH`, else `~/.fogon/brasa/memory.db`.
+fn memory_path(chosen: Option<PathBuf>, home: &Path) -> PathBuf {
+    chosen
+        .or_else(|| {
+            std::env::var_os("FOGON_MEMORY_PATH")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| home.join(".fogon/brasa/memory.db"))
+}
+
 /// Starts in the order of the spec: options, factory, token, state, bind, connection file, serve.
 async fn run(cli: Cli) -> Result<(), String> {
     let home = std::env::var_os("HOME")
@@ -258,13 +299,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         .transpose()?
         .map(Arc::new);
     let factory = loaded.map(|(factory, _)| factory);
-    let memory = memory
-        .or_else(|| {
-            std::env::var_os("FOGON_MEMORY_PATH")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| home.join(".fogon/brasa/memory.db"));
+    let memory = memory_path(memory, &home);
 
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
@@ -296,11 +331,16 @@ async fn run(cli: Cli) -> Result<(), String> {
         events,
         stop: stop_rx,
     });
-    let collector = engine.map(|engine| {
-        tokio::spawn(engine.collect_forever(Duration::from_secs(u64::from(poll_interval))))
+    let every = Duration::from_secs(u64::from(poll_interval));
+    let tasks = engine.map(|engine| {
+        (
+            tokio::spawn(engine.chat().clone().run(every)),
+            tokio::spawn(engine.collect_forever(every)),
+        )
     });
     let served = serve(listener, app, stop, stop_tx).await;
-    if let Some(collector) = collector {
+    if let Some((poller, collector)) = tasks {
+        poller.abort();
         collector.abort();
     }
     remove(&file, &connection.token);

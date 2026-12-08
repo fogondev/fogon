@@ -1,6 +1,8 @@
 //! The emulated Multica: routing, authentication, strictness and the read operations of
 //! `.fogon/contracts/multica.yaml` 1.1.0, plus the `/_emulator/` inspection endpoints.
 
+mod chat;
+
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -94,11 +96,39 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ),
     ("GET", "/api/agents/{}/tasks", "listAgentTasks"),
     ("GET", "/api/issues/{}", "getIssue"),
+    ("PUT", "/api/issues/{}", "updateIssue"),
+    ("GET", "/api/issues/{}/children", "listIssueChildren"),
+    ("PUT", "/api/issues/{}/metadata/{}", "setIssueMetadata"),
     ("GET", "/api/issues/{}/comments", "listIssueComments"),
+    ("POST", "/api/issues/{}/comments", "addIssueComment"),
     ("GET", "/api/issues/{}/wakeups", "listIssueWakeups"),
     ("POST", "/api/issues/{}/wakeups", "createIssueWakeup"),
     ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
     ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
+    ("GET", "/api/me", "getCurrentUser"),
+    ("GET", "/api/chat/sessions", "listChatSessions"),
+    ("POST", "/api/chat/sessions", "createChatSession"),
+    ("POST", "/api/chat/sessions/{}/messages", "sendChatMessage"),
+    (
+        "GET",
+        "/api/chat/sessions/{}/messages/page",
+        "listChatMessagesPage",
+    ),
+    (
+        "GET",
+        "/api/chat/sessions/{}/pending-task",
+        "getChatPendingTask",
+    ),
+    (
+        "POST",
+        "/_emulator/chat/sessions/{}/finish",
+        "finishEmulatorChatTurn",
+    ),
+    (
+        "POST",
+        "/_emulator/runtimes/{}/owner",
+        "setEmulatorRuntimeOwner",
+    ),
     ("GET", "/api/runtimes", "listRuntimes"),
     ("GET", "/api/agents", "listAgents"),
     ("POST", "/api/agents", "createAgent"),
@@ -330,6 +360,34 @@ static ISSUE_STATUS: ObjectSchema = ObjectSchema {
     min_props: 0,
 };
 
+/// `CommentWrite` (1.5.0).
+static COMMENT_WRITE: ObjectSchema = ObjectSchema {
+    required: &["content"],
+    fields: &[("content", Schema::Str(1, 65_536))],
+    closed: true,
+    min_props: 0,
+};
+/// `IssueUpdate` (1.5.0): `{status}` or `{assignee_type, assignee_id}` (checked in `update_issue`).
+static ISSUE_UPDATE: ObjectSchema = ObjectSchema {
+    required: &[],
+    fields: &[
+        ("status", Schema::Matches(is_status_key)),
+        ("assignee_type", Schema::Is("agent")),
+        ("assignee_id", Schema::Uuid),
+    ],
+    closed: true,
+    min_props: 1,
+};
+/// `MetadataWrite` (1.5.0).
+static METADATA_WRITE: ObjectSchema = ObjectSchema {
+    required: &["value"],
+    fields: &[("value", Schema::Str(0, 256))],
+    closed: true,
+    min_props: 0,
+};
+/// The metadata keys the CI gate may write.
+const WRITABLE_METADATA: [&str; 2] = ["fogon_rejects_integration", "fogon_resume_status"];
+
 /// `^#[0-9a-f]{6}$`.
 fn is_color(text: &str) -> bool {
     text.strip_prefix('#').is_some_and(|hex| {
@@ -354,6 +412,9 @@ fn body_schema(operation: &str) -> Option<&'static ObjectSchema> {
         "addProjectRepo" => &GITHUB_REPO,
         "createIssueWakeup" => &WAKEUP,
         "setEmulatorIssueStatus" => &ISSUE_STATUS,
+        "addIssueComment" => &COMMENT_WRITE,
+        "updateIssue" => &ISSUE_UPDATE,
+        "setIssueMetadata" => &METADATA_WRITE,
         _ => return None,
     })
 }
@@ -369,6 +430,57 @@ pub(crate) struct State {
     unexpected: Vec<String>,
     /// The `X-Timeline-Truncated` value of the answer being built (taken by `handle`).
     truncated: Option<String>,
+    /// Chat turns in progress (not part of the seed's document).
+    chat: chat::ChatRuntime,
+    /// Comments written so far: each one is a second later than the one before.
+    writes: u64,
+}
+
+/// `clock` (`YYYY-MM-DDTHH:MM:SSZ`) plus `secs` seconds; `clock` itself when it has another shape.
+fn later(clock: &str, secs: u64) -> String {
+    match epoch_seconds(clock) {
+        Some(at) => rfc3339(at + i64::try_from(secs).unwrap_or(0)),
+        None => clock.to_owned(),
+    }
+}
+
+/// Seconds since the Unix epoch of `YYYY-MM-DDTHH:MM:SSZ`.
+fn epoch_seconds(text: &str) -> Option<i64> {
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    if text.len() != 20 || !text.ends_with('Z') {
+        return None;
+    }
+    let (month, day) = (number(5..7)?, number(8..10)?);
+    let year = number(0..4)? - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let in_era = year - era * 400;
+    let in_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468;
+    let clock = number(11..13)? * 3600 + number(14..16)? * 60 + number(17..19)?;
+    Some(days * 86_400 + clock)
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` of a number of seconds since the Unix epoch.
+fn rfc3339(epoch: i64) -> String {
+    let shifted = epoch.div_euclid(86_400) + 719_468;
+    let (since_midnight, era) = (epoch.rem_euclid(86_400), shifted.div_euclid(146_097));
+    let in_era = shifted - era * 146_097;
+    let year_of_era = (in_era - in_era / 1460 + in_era / 36_524 - in_era / 146_096) / 365;
+    let in_year = in_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * in_year + 2) / 153;
+    let day = in_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        since_midnight / 3600,
+        since_midnight % 3600 / 60,
+        since_midnight % 60
+    )
 }
 
 /// The four parameters of `listIssues`, once validated.
@@ -422,6 +534,8 @@ impl State {
             log: Vec::new(),
             unexpected: Vec::new(),
             truncated: None,
+            chat: chat::ChatRuntime::default(),
+            writes: 0,
         }
     }
 
@@ -438,6 +552,7 @@ impl State {
         self.ids.reserve(taken);
         self.token = seed.token;
         self.doc = seed.doc;
+        self.chat = chat::ChatRuntime::default();
     }
 
     /// The whole state in the seed format, with the token redacted.
@@ -472,7 +587,11 @@ impl State {
             query.is_none()
                 || matches!(
                     *operation,
-                    "listIssues" | "listAgentTasks" | "listIssueComments"
+                    "listIssues"
+                        | "listAgentTasks"
+                        | "listIssueComments"
+                        | "listChatSessions"
+                        | "listChatMessagesPage"
                 )
         });
         let inspection = matches!(found, Some(("getEmulatorState" | "getEmulatorLog", _)));
@@ -534,6 +653,12 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 return self.set_issue_status(id, text(&body, "status"));
             }
+            "finishEmulatorChatTurn" => {
+                return self.finish_chat_turn(ids.first().copied().unwrap_or_default());
+            }
+            "setEmulatorRuntimeOwner" => {
+                return self.set_runtime_owner(ids.first().copied().unwrap_or_default(), request);
+            }
             _ => {}
         }
         // A run names the workspace by ID (D71); everything else by slug.
@@ -569,6 +694,7 @@ impl State {
                 query.unwrap_or_default(),
             ),
             "getIssue" => self.issue(ids.first().copied().unwrap_or_default()),
+            "listIssueChildren" => self.children(ids.first().copied().unwrap_or_default()),
             "listIssueComments" => {
                 if query != Some("fold=false") {
                     return Err(unexpected(
@@ -583,6 +709,12 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 ok!(self.issue_data("wakeups", id, json!([]))?)
             }
+            "getCurrentUser"
+            | "createChatSession"
+            | "listChatSessions"
+            | "sendChatMessage"
+            | "listChatMessagesPage"
+            | "getChatPendingTask" => self.chat_op(operation, ids, query, request),
             _ => self.write(operation, ids, request),
         }
     }
@@ -658,6 +790,98 @@ impl State {
             .find(|issue| issue["id"] == id)
             .cloned()
             .map_or_else(|| Err(refuse(404, "issue not found")), |issue| ok!(issue))
+    }
+
+    /// `listIssueChildren`: the issues whose `parent_issue_id` is this issue, in seed order.
+    fn children(&self, id: &str) -> Outcome {
+        if !self.has("issues", id) {
+            return Err(refuse(404, "issue not found"));
+        }
+        let rows = self.doc["issues"].as_array().into_iter().flatten();
+        ok!(Value::Array(
+            rows.filter(|issue| issue["parent_issue_id"] == id)
+                .cloned()
+                .collect()
+        ))
+    }
+
+    /// `addIssueComment`: a top-level comment. Its author is the agent of the issue's latest run
+    /// (the run whose token wrote it), and its time moves on from the clock by one second per write.
+    fn add_comment(&mut self, issue: &str, body: &Map<String, Value>) -> Outcome {
+        if !self.has("issues", issue) {
+            return Err(refuse(404, "issue not found"));
+        }
+        self.writes += 1;
+        let author = self
+            .issue_rows("task_runs", issue)
+            .iter()
+            .rev()
+            .find_map(|run| run["agent_id"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "00000000-0000-4000-8000-000000000000".to_owned());
+        let at = later(self.doc["clock"].as_str().unwrap_or_default(), self.writes);
+        let comment = json!({"id": self.ids.next_id(), "issue_id": issue, "author_type": "agent",
+            "author_id": author, "content": text(body, "content"), "created_at": at,
+            "attachments": []});
+        self.issue_rows("comments", issue).push(comment.clone());
+        Ok((201, comment))
+    }
+
+    /// `updateIssue`: `{status}` moves the issue (and fires the wakeups it now meets);
+    /// `{assignee_type, assignee_id}` assigns it to a live agent.
+    fn update_issue(&mut self, issue: &str, body: &Map<String, Value>) -> Outcome {
+        if !self.has("issues", issue) {
+            return Err(refuse(404, "issue not found"));
+        }
+        if body.contains_key("status") {
+            if body.len() != 1 {
+                return Err(unexpected(
+                    400,
+                    "send {status} or an assignee, not both".to_owned(),
+                ));
+            }
+            let status = text(body, "status");
+            if !self.status_keys().contains(status) {
+                return Err(refuse(422, "status not in the catalog"));
+            }
+            self.set_issue_status(issue, status)?;
+        } else {
+            if body.len() != 2
+                || !body.contains_key("assignee_type")
+                || !body.contains_key("assignee_id")
+            {
+                return Err(unexpected(
+                    400,
+                    "an assignee needs assignee_type and assignee_id".to_owned(),
+                ));
+            }
+            let agent = text(body, "assignee_id");
+            if !self.live_agent(&json!(agent)) {
+                return Err(refuse(422, "agent not found"));
+            }
+            if let Some(row) = self.row("issues", issue) {
+                row["assignee_type"] = json!("agent");
+                row["assignee_id"] = json!(agent);
+            }
+        }
+        self.issue(issue)
+    }
+
+    /// `setIssueMetadata`: one of the two keys the CI gate writes, as a string.
+    fn set_metadata(&mut self, issue: &str, key: &str, body: &Map<String, Value>) -> Outcome {
+        if !WRITABLE_METADATA.contains(&key) {
+            return Err(unexpected(
+                400,
+                "a metadata key the contract does not allow".to_owned(),
+            ));
+        }
+        let Some(row) = self.row("issues", issue) else {
+            return Err(refuse(404, "issue not found"));
+        };
+        if !row["metadata"].is_object() {
+            row["metadata"] = json!({});
+        }
+        row["metadata"][key] = body["value"].clone();
+        self.issue(issue)
     }
 
     /// `createIssueWakeup`: adds a live `once` wakeup (Multica never deduplicates), and fires it at
@@ -823,6 +1047,11 @@ impl State {
                 self.remove_resource(id, ids.get(1).copied().unwrap_or_default())
             }
             "createIssueWakeup" => self.create_wakeup(id, body),
+            "addIssueComment" => self.add_comment(id, &body),
+            "updateIssue" => self.update_issue(id, &body),
+            "setIssueMetadata" => {
+                self.set_metadata(id, ids.get(1).copied().unwrap_or_default(), &body)
+            }
             _ => Err(unexpected(501, format!("not implemented: {operation}"))),
         }
     }
@@ -1257,13 +1486,21 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 29);
+        assert_eq!(operations.len(), 39);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),
                 "{operation} has no route"
             );
         }
+    }
+
+    #[test]
+    fn written_comments_move_the_clock_on_second_by_second() {
+        assert_eq!(later("2026-01-01T00:00:00Z", 1), "2026-01-01T00:00:01Z");
+        assert_eq!(later("2026-12-31T23:59:59Z", 2), "2027-01-01T00:00:01Z");
+        assert_eq!(later("2028-02-28T23:59:59Z", 1), "2028-02-29T00:00:00Z");
+        assert_eq!(later("not a time", 5), "not a time");
     }
 
     #[test]

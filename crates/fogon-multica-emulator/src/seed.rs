@@ -73,7 +73,13 @@ impl Seed {
     }
 }
 
-const TOP_LEVEL: [&str; 16] = [
+/// The user behind the token when a seed names none; no seeded runtime owns it.
+pub(crate) const DEFAULT_USER: &str = "00000000-0000-4000-8000-000000000001";
+
+const TOP_LEVEL: [&str; 19] = [
+    "chat_scripts",
+    "chat_sessions",
+    "current_user_id",
     "comments",
     "issues",
     "task_runs",
@@ -218,7 +224,185 @@ impl Check {
         doc.insert("workflows".to_owned(), workflows);
         doc.insert("projects".to_owned(), projects);
         doc.insert("resources".to_owned(), resources);
+        let (user, sessions, scripts) = self.chat(root, &agent_ids, &project_ids);
+        doc.insert("current_user_id".to_owned(), user);
+        doc.insert("chat_sessions".to_owned(), sessions);
+        doc.insert("chat_scripts".to_owned(), scripts);
         doc
+    }
+
+    /// An object whose keys are all in `allowed`.
+    fn only_keys(&mut self, path: &str, item: &Object, allowed: &[&str]) {
+        for key in item.keys().filter(|key| !allowed.contains(&key.as_str())) {
+            self.bad(
+                &format!("{path}.{}", crate::ids::escape(key.as_bytes())),
+                "unknown field",
+            );
+        }
+    }
+
+    /// A list of `{label, prompt, primary?}` (absent is empty).
+    fn chips(&mut self, path: &str, item: &Object, key: &str) {
+        let at = format!("{path}.{key}");
+        match item.get(key) {
+            None => {}
+            Some(Value::Array(list)) => {
+                for (n, chip) in list.iter().enumerate() {
+                    let here = format!("{at}[{n}]");
+                    let Some(chip) = chip.as_object() else {
+                        self.bad(&here, "not an object");
+                        continue;
+                    };
+                    self.only_keys(&here, chip, &["label", "prompt", "primary"]);
+                    self.text(&here, chip, "label");
+                    self.text(&here, chip, "prompt");
+                    if chip.get("primary").is_some_and(|p| !p.is_boolean()) {
+                        self.bad(&format!("{here}.primary"), "must be a boolean");
+                    }
+                }
+            }
+            Some(_) => self.bad(&at, "not an array"),
+        }
+    }
+
+    /// The messages of a seeded chat session, normalized.
+    fn chat_messages(&mut self, path: &str, session: &Object) -> Vec<Value> {
+        let mut normal = Vec::new();
+        for (here, message) in self.objects(session, "messages") {
+            let here = format!("{path}.{here}");
+            self.id(&here, message);
+            self.only_keys(
+                &here,
+                message,
+                &[
+                    "id",
+                    "role",
+                    "content",
+                    "quick_actions",
+                    "failure_reason",
+                    "created_at",
+                ],
+            );
+            self.text(&here, message, "role");
+            self.text(&here, message, "content");
+            self.time(&here, message, "created_at");
+            self.chips(&here, message, "quick_actions");
+            if message
+                .get("failure_reason")
+                .is_some_and(|f| !f.is_null() && !f.is_string())
+            {
+                self.bad(
+                    &format!("{here}.failure_reason"),
+                    "must be a string or null",
+                );
+            }
+            let mut message = message.clone();
+            message.entry("quick_actions").or_insert_with(|| json!([]));
+            message.entry("failure_reason").or_insert(Value::Null);
+            normal.push(Value::Object(message));
+        }
+        normal
+    }
+
+    /// `current_user_id`, `chat_sessions` and `chat_scripts` (since 1.4.0), normalized.
+    fn chat(
+        &mut self,
+        root: &Object,
+        agents: &HashSet<String>,
+        projects: &HashSet<String>,
+    ) -> (Value, Value, Value) {
+        let user = match root.get("current_user_id") {
+            None => json!(DEFAULT_USER),
+            Some(Value::String(id)) if is_uuid(id) => json!(id),
+            Some(_) => {
+                self.bad("current_user_id", "not a UUID");
+                json!(DEFAULT_USER)
+            }
+        };
+        let mut sessions = Vec::new();
+        for (path, item) in self.objects(root, "chat_sessions") {
+            self.id(&path, item);
+            self.only_keys(
+                &path,
+                item,
+                &[
+                    "id",
+                    "agent_id",
+                    "project_id",
+                    "title",
+                    "created_at",
+                    "status",
+                    "messages",
+                ],
+            );
+            for (key, set) in [("agent_id", agents), ("project_id", projects)] {
+                if !item
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| set.contains(id))
+                {
+                    self.bad(&format!("{path}.{key}"), "not seeded");
+                }
+            }
+            self.text(&path, item, "title");
+            self.time(&path, item, "created_at");
+            match item.get("status") {
+                None => {}
+                Some(Value::String(status)) if matches!(status.as_str(), "active" | "archived") => {
+                }
+                Some(_) => self.bad(&format!("{path}.status"), "must be active or archived"),
+            }
+            let mut session = item.clone();
+            session.entry("status").or_insert_with(|| json!("active"));
+            let messages = self.chat_messages(&path, item);
+            session.insert("messages".to_owned(), Value::Array(messages));
+            sessions.push(Value::Object(session));
+        }
+        let scripts = self.chat_scripts(root, agents);
+        (user, Value::Array(sessions), scripts)
+    }
+
+    /// `chat_scripts`: seeded agent ID → its replies.
+    fn chat_scripts(&mut self, root: &Object, agents: &HashSet<String>) -> Value {
+        let mut scripts = Object::new();
+        match root.get("chat_scripts") {
+            None => {}
+            Some(Value::Object(map)) => {
+                for (agent, steps) in map {
+                    let path = format!("chat_scripts.{}", crate::ids::escape(agent.as_bytes()));
+                    if !agents.contains(agent) {
+                        self.bad(&path, "not a seeded agent");
+                    }
+                    let Some(steps) = steps.as_array() else {
+                        self.bad(&path, "not an array");
+                        continue;
+                    };
+                    for (n, step) in steps.iter().enumerate() {
+                        let here = format!("{path}[{n}]");
+                        let Some(step) = step.as_object() else {
+                            self.bad(&here, "not an object");
+                            continue;
+                        };
+                        self.only_keys(
+                            &here,
+                            step,
+                            &[
+                                "content",
+                                "quick_actions",
+                                "quick_actions_after",
+                                "failure_reason",
+                            ],
+                        );
+                        self.text(&here, step, "content");
+                        self.chips(&here, step, "quick_actions");
+                        self.chips(&here, step, "quick_actions_after");
+                    }
+                    scripts.insert(agent.clone(), Value::Array(steps.clone()));
+                }
+            }
+            Some(_) => self.bad("chat_scripts", "not an object"),
+        }
+        Value::Object(scripts)
     }
 
     /// Workflows (without `project_ids`, which the emulator derives), projects and the project IDs.

@@ -1,0 +1,104 @@
+//! Running `gh api`: a clean environment, a kill timeout and capped output.
+
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Most bytes of a response.
+const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+/// Most bytes of `gh`'s stderr read to look for a 404 (never copied anywhere).
+const MAX_STDERR: usize = 64 * 1024;
+/// How long one call may run.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Why a call gave no body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Call {
+    /// GitHub answered 404.
+    NotFound,
+    /// Anything else: a failure, the timeout, an oversized or unreadable answer.
+    Failed,
+}
+
+/// The `gh` executable.
+#[derive(Debug, Clone)]
+pub(crate) struct Gh {
+    path: PathBuf,
+    pub(crate) timeout: Duration,
+}
+
+impl Gh {
+    /// `None` unless `path` is absolute and an executable file.
+    pub(crate) fn new(path: PathBuf) -> Option<Self> {
+        let meta = std::fs::metadata(&path).ok()?;
+        let usable = path.is_absolute() && meta.is_file() && meta.permissions().mode() & 0o111 != 0;
+        usable.then_some(Self {
+            path,
+            timeout: TIMEOUT,
+        })
+    }
+
+    /// `gh api --method GET <path>`.
+    pub(crate) fn get(&self, path: &str) -> Result<Vec<u8>, Call> {
+        let mut command = Command::new(&self.path);
+        command
+            .args(["api", "--method", "GET", path])
+            .env_clear()
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in ["HOME", "PATH"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        let mut child = command.spawn().map_err(|_| Call::Failed)?;
+        let stdout = child.stdout.take().ok_or(Call::Failed)?;
+        let stderr = child.stderr.take().ok_or(Call::Failed)?;
+        let out = thread::spawn(move || read_capped(stdout, MAX_RESPONSE));
+        let err = thread::spawn(move || read_capped(stderr, MAX_STDERR));
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if started.elapsed() < self.timeout => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                // Over time, or the wait itself failed: the process is killed either way.
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let (body, too_big) = out.join().map_err(|_| Call::Failed)?;
+        let (stderr, _) = err.join().map_err(|_| Call::Failed)?;
+        match status {
+            Some(status) if status.success() && !too_big => Ok(body),
+            Some(status) if !status.success() && has_404(&stderr) => Err(Call::NotFound),
+            _ => Err(Call::Failed),
+        }
+    }
+}
+
+/// Reads up to `cap` bytes; the flag says there was more (the rest is dropped by closing the pipe).
+fn read_capped(mut pipe: impl Read, cap: usize) -> (Vec<u8>, bool) {
+    let mut body = Vec::new();
+    let mut limited = (&mut pipe).take(cap as u64 + 1);
+    if limited.read_to_end(&mut body).is_err() {
+        return (Vec::new(), true);
+    }
+    let over = body.len() > cap;
+    body.truncate(cap);
+    (body, over)
+}
+
+fn has_404(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).contains("HTTP 404")
+}

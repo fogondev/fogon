@@ -968,3 +968,50 @@ fn ac42_a_file_flag_outside_the_run_is_refused_and_a_file_inside_is_read() {
         );
     }
 }
+
+#[test]
+fn gh_api_answers_the_contract_paths_from_the_state_beside_the_binary() {
+    let run = Run::new(None);
+    let bin = run.dir.path().join("bin");
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let runs = format!("repos/o/r/commits/{sha}/check-runs?per_page=100&page=1");
+    let mut state = run.state();
+    state["api"] = json!([
+        {"path": "repos/o/r/pulls/7", "body": {"number": 7}},
+        {"path": runs, "body": {"total_count": 0, "check_runs": []}},
+        {"path": runs, "visible_after_calls": 1,
+         "body": {"total_count": 1, "check_runs": [{"id": 1}]}},
+        {"path": "repos/o/r/actions/jobs/9/logs", "body": "plain log\n"},
+        {"path": "repos/o/r/rules/branches/develop?per_page=100", "status": 502},
+    ]);
+    std::fs::write(bin.join("agent-cli-state.json"), state.to_string()).unwrap();
+    // Cleared environment, as the CI gate runs gh: the state is found beside argv0.
+    let gh = |path: &str| {
+        Command::new(bin.join("gh"))
+            .args(["api", "--method", "GET", path])
+            .env_clear()
+            .output()
+            .expect("runs")
+    };
+    let out = |o: &Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(out(&gh("repos/o/r/pulls/7")).trim(), r#"{"number":7}"#);
+    assert!(out(&gh(&runs)).contains(r#""total_count":0"#));
+    assert!(
+        out(&gh(&runs)).contains(r#""total_count":1"#),
+        "visible after one call"
+    );
+    assert_eq!(out(&gh("repos/o/r/actions/jobs/9/logs")), "plain log\n");
+    let missing = gh("repos/o/r/pulls/8");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("HTTP 404"));
+    let broken = gh("repos/o/r/rules/branches/develop?per_page=100");
+    assert!(String::from_utf8_lossy(&broken.stderr).contains("HTTP 502"));
+    // Anything else under `api` is unsupported.
+    assert_eq!(gh("repos/o/r/git/refs").status.code(), Some(97));
+    let status = Command::new(bin.join("gh"))
+        .args(["api", "--method", "POST", "repos/o/r/pulls/7"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(status.status.code(), Some(97));
+}

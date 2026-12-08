@@ -1,0 +1,519 @@
+//! The gate's use case with fake ports: waits cost no time.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use super::*;
+use crate::factory::application::OrchestratorError;
+use crate::factory::domain::{RemoteId, Timestamp};
+use crate::workflow::domain::ci_gate::{CheckRun, Limits, Pull, RejectsMetadata, RequiredCheck};
+use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn id(text: &str) -> RemoteId {
+    RemoteId::new(text).unwrap()
+}
+
+fn pull() -> Pull {
+    Pull {
+        state: "open".into(),
+        merged: false,
+        head_ref: "fogon/FOGO-1".into(),
+        head_sha: HEAD.into(),
+        head_repo: Some("o/r".into()),
+        base_ref: "develop".into(),
+        base_repo: Some("o/r".into()),
+        mergeable: Some(true),
+        mergeable_state: Some("clean".into()),
+    }
+}
+
+fn run(name: &str, status: &str, conclusion: Option<&str>) -> CheckRun {
+    CheckRun {
+        id: 1,
+        name: name.into(),
+        status: status.into(),
+        conclusion: conclusion.map(Into::into),
+        details_url: None,
+        app_id: Some(15368),
+        app_slug: Some("github-actions".into()),
+    }
+}
+
+/// GitHub: the `n`th read of check runs answers `runs[n]` (the last one repeats).
+struct FakeForge {
+    pull: Mutex<Option<Pull>>,
+    required: Vec<RequiredCheck>,
+    runs: Vec<Option<Vec<CheckRun>>>,
+    reads: Mutex<usize>,
+    base_asked: Mutex<Vec<String>>,
+}
+
+impl FakeForge {
+    fn new(runs: Vec<Option<Vec<CheckRun>>>) -> Self {
+        Self {
+            pull: Mutex::new(Some(pull())),
+            required: vec![RequiredCheck {
+                context: "test".into(),
+                integration_id: None,
+            }],
+            runs,
+            reads: Mutex::new(0),
+            base_asked: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl Forge for FakeForge {
+    async fn pull(&self, _: &str, _: u64) -> Result<Option<Pull>, ForgeError> {
+        Ok(self.pull.lock().unwrap().clone())
+    }
+    async fn required_checks(
+        &self,
+        _: &str,
+        branch: &str,
+    ) -> Result<Vec<RequiredCheck>, ForgeError> {
+        self.base_asked.lock().unwrap().push(branch.to_owned());
+        Ok(self.required.clone())
+    }
+    async fn check_runs(&self, _: &str, _: &str) -> Result<Vec<CheckRun>, ForgeError> {
+        let mut reads = self.reads.lock().unwrap();
+        let at = (*reads).min(self.runs.len() - 1);
+        *reads += 1;
+        self.runs[at].clone().ok_or(ForgeError)
+    }
+}
+
+struct FakeIssues {
+    status: Mutex<String>,
+    /// The status the issue has when it is read for the second time.
+    moves_to: Option<String>,
+    reads: Mutex<usize>,
+    rejects: RejectsMetadata,
+    comments: Vec<ThreadComment>,
+    truncated: bool,
+    project: Option<String>,
+    writes: Mutex<Vec<String>>,
+}
+
+fn comment(agent: &str, body: &str, at: i64) -> ThreadComment {
+    ThreadComment {
+        author: Author {
+            kind: AuthorKind::Agent,
+            id: id(agent),
+        },
+        body: body.to_owned(),
+        at: Timestamp(at),
+        attachments: 0,
+    }
+}
+
+fn handoff(head: &str) -> ThreadComment {
+    comment(
+        "dev",
+        &format!(
+            "```yaml\nfogon: handoff\ntask: FOGO-1\ntransition: in_dev -> integration\nhead: {head}\npr: 7\n```\n"
+        ),
+        10,
+    )
+}
+
+fn rejected_verdict(at: i64) -> ThreadComment {
+    comment(
+        "gate",
+        "```yaml\nfogon: verdict\ngate: integration\nresult: rejected\ntransition: integration -> in_dev\n```\n",
+        at,
+    )
+}
+
+impl FakeIssues {
+    fn new(comments: Vec<ThreadComment>) -> Self {
+        Self {
+            status: Mutex::new("integration".into()),
+            moves_to: None,
+            reads: Mutex::new(0),
+            rejects: RejectsMetadata::Missing,
+            comments,
+            truncated: false,
+            project: Some("project-1".into()),
+            writes: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    fn note(&self, line: String) {
+        self.writes.lock().unwrap().push(line);
+    }
+}
+
+#[async_trait]
+impl GateIssues for FakeIssues {
+    async fn run_issue(&self, _: &RemoteId, _: &RemoteId) -> Result<IssueRef, OrchestratorError> {
+        Ok(IssueRef {
+            id: id("issue-1"),
+            key: "FOGO-1".into(),
+            status: "integration".into(),
+        })
+    }
+    async fn issue(&self, _: &RemoteId) -> Result<GateIssue, OrchestratorError> {
+        let mut reads = self.reads.lock().unwrap();
+        *reads += 1;
+        let status = match (&self.moves_to, *reads) {
+            (Some(to), n) if n >= 2 => to.clone(),
+            _ => self.status.lock().unwrap().clone(),
+        };
+        Ok(GateIssue {
+            id: id("issue-1"),
+            key: "FOGO-1".into(),
+            status,
+            project_id: self.project.clone(),
+            rejects: self.rejects.clone(),
+        })
+    }
+    async fn thread(&self, _: &RemoteId) -> Result<IssueThread, OrchestratorError> {
+        Ok(IssueThread {
+            issue: IssueRef {
+                id: id("issue-1"),
+                key: "FOGO-1".into(),
+                status: "integration".into(),
+            },
+            creator: Author {
+                kind: AuthorKind::Member,
+                id: id("human"),
+            },
+            comments: self.comments.clone(),
+            truncated: self.truncated,
+        })
+    }
+    async fn post_comment(&self, _: &RemoteId, text: &str) -> Result<(), OrchestratorError> {
+        self.note(format!("comment {text}"));
+        Ok(())
+    }
+    async fn set_status(&self, _: &RemoteId, status: &str) -> Result<(), OrchestratorError> {
+        self.note(format!("status {status}"));
+        Ok(())
+    }
+    async fn set_metadata(
+        &self,
+        _: &RemoteId,
+        key: &str,
+        value: &str,
+    ) -> Result<(), OrchestratorError> {
+        self.note(format!("meta {key}={value}"));
+        Ok(())
+    }
+    async fn assign_agent(&self, _: &RemoteId, agent: &RemoteId) -> Result<(), OrchestratorError> {
+        self.note(format!("assign {agent}"));
+        Ok(())
+    }
+}
+
+struct FakeClock(Mutex<Duration>);
+
+#[async_trait]
+impl Clock for FakeClock {
+    fn elapsed(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+    async fn sleep(&self, wait: Duration) {
+        *self.0.lock().unwrap() += wait;
+    }
+}
+
+struct FakeLock(bool);
+
+impl GateLock for FakeLock {
+    fn try_lock(&self, _: &RemoteId) -> Result<Option<Box<dyn Send>>, String> {
+        Ok(self.0.then(|| Box::new(()) as Box<dyn Send>))
+    }
+}
+
+fn config() -> CiGateConfig {
+    CiGateConfig {
+        projects: vec![PinnedProject {
+            project_id: "project-1".into(),
+            repo: "o/r".into(),
+            base: "develop".into(),
+        }],
+        chief_of_staff: id("chief"),
+        limits: Limits::default(),
+    }
+}
+
+async fn evaluate(forge: &FakeForge, issues: &FakeIssues, free: bool) -> GateOutcome {
+    let clock = FakeClock(Mutex::new(Duration::ZERO));
+    let lock = FakeLock(free);
+    let log = |_: &str| {};
+    let ports = CiGatePorts {
+        forge,
+        issues,
+        clock: &clock,
+        lock: &lock,
+        log: &log,
+    };
+    run_integration_gate(&ports, &config(), &id("gate"), &id("task")).await
+}
+
+fn passing() -> Vec<Option<Vec<CheckRun>>> {
+    vec![Some(vec![run("test", "completed", Some("success"))])]
+}
+
+fn failing() -> Vec<Option<Vec<CheckRun>>> {
+    vec![Some(vec![run("test", "completed", Some("failure"))])]
+}
+
+#[tokio::test]
+async fn approved_posts_the_verdict_then_moves_to_security_review() {
+    let forge = FakeForge::new(vec![
+        Some(vec![]),
+        Some(vec![run("test", "queued", None)]),
+        passing().remove(0),
+    ]);
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert_eq!(evaluate(&forge, &issues, true).await, GateOutcome::Approved);
+    let writes = issues.writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(writes[0].starts_with("comment ```yaml\nfogon: verdict"));
+    assert!(writes[0].contains("to: [ciso]") && writes[0].contains("result: approved"));
+    assert_eq!(writes[1], "status security_review");
+    assert_eq!(forge.base_asked.lock().unwrap().as_slice(), ["develop"]);
+}
+
+#[tokio::test]
+async fn a_first_or_second_rejection_saves_the_counter_posts_and_moves_back() {
+    let forge = FakeForge::new(failing());
+    for (prior, expected) in [(0, "1"), (1, "2")] {
+        let comments = std::iter::once(handoff(HEAD))
+            .chain((0..prior).map(|n| rejected_verdict(20 + n)))
+            .collect();
+        let issues = FakeIssues::new(comments);
+        let outcome = evaluate(&forge, &issues, true).await;
+        assert!(matches!(
+            outcome,
+            GateOutcome::Rejected { blocked: false, .. }
+        ));
+        let writes = issues.writes();
+        assert_eq!(
+            writes[0],
+            format!("meta fogon_rejects_integration={expected}")
+        );
+        assert!(writes[1].contains("result: rejected") && writes[1].contains("check test"));
+        assert_eq!(writes[2], "status in_dev");
+        assert_eq!(writes.len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn the_third_rejection_blocks_and_assigns_the_chief_of_staff() {
+    let forge = FakeForge::new(failing());
+    let comments = vec![handoff(HEAD), rejected_verdict(20), rejected_verdict(21)];
+    let issues = FakeIssues::new(comments);
+    let outcome = evaluate(&forge, &issues, true).await;
+    assert_eq!(
+        outcome,
+        GateOutcome::Rejected {
+            rejections: 3,
+            blocked: true
+        }
+    );
+    let writes = issues.writes();
+    assert_eq!(writes[0], "meta fogon_rejects_integration=3");
+    assert!(writes[1].contains("limit (3) was reached"));
+    assert_eq!(
+        writes[2..],
+        [
+            "meta fogon_resume_status=in_dev",
+            "status blocked",
+            "assign chief"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unreadable_metadata_or_reset_metadata_cannot_lower_the_count() {
+    let forge = FakeForge::new(failing());
+    for rejects in [
+        RejectsMetadata::Text("abc".into()),
+        RejectsMetadata::Number(1001),
+        RejectsMetadata::Other,
+    ] {
+        let mut issues = FakeIssues::new(vec![handoff(HEAD)]);
+        issues.rejects = rejects;
+        let outcome = evaluate(&forge, &issues, true).await;
+        assert!(matches!(
+            outcome,
+            GateOutcome::Rejected { blocked: true, .. }
+        ));
+    }
+    // Two verdicts in the thread, the metadata reset to 0 by someone else.
+    let mut issues = FakeIssues::new(vec![
+        handoff(HEAD),
+        rejected_verdict(20),
+        rejected_verdict(21),
+    ]);
+    issues.rejects = RejectsMetadata::Number(0);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::Rejected { blocked: true, .. }
+    ));
+    // After a blocked verdict only later rejections count.
+    let blocked = comment(
+        "gate",
+        "```yaml\nfogon: verdict\ngate: integration\nresult: rejected\ntransition: integration -> blocked\n```\n",
+        22,
+    );
+    let issues = FakeIssues::new(vec![handoff(HEAD), rejected_verdict(20), blocked]);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::Rejected {
+            rejections: 1,
+            blocked: false
+        }
+    ));
+}
+
+#[tokio::test]
+async fn a_cut_comment_list_is_a_gate_error_and_never_a_count() {
+    let forge = FakeForge::new(failing());
+    let mut issues = FakeIssues::new(vec![handoff(HEAD)]);
+    issues.truncated = true;
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::GateError(_)
+    ));
+    let writes = issues.writes();
+    assert!(writes.iter().all(|w| !w.starts_with("meta fogon_rejects")));
+    assert!(writes.contains(&"status blocked".to_owned()));
+}
+
+#[tokio::test]
+async fn a_base_with_no_required_checks_is_a_gate_error_for_the_chief_of_staff() {
+    let mut forge = FakeForge::new(passing());
+    forge.required.clear();
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    let outcome = evaluate(&forge, &issues, true).await;
+    assert_eq!(
+        outcome,
+        GateOutcome::GateError("no required checks configured on develop".into())
+    );
+    let writes = issues.writes();
+    assert!(writes[0].starts_with("comment ```yaml\nfogon: note"));
+    assert_eq!(
+        writes[1..],
+        [
+            "meta fogon_resume_status=integration",
+            "status blocked",
+            "assign chief"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pull_request_aimed_at_another_base_is_rejected_and_rules_are_read_for_the_pinned_base() {
+    let forge = FakeForge::new(passing());
+    forge.pull.lock().unwrap().as_mut().unwrap().base_ref = "main".into();
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    let outcome = evaluate(&forge, &issues, true).await;
+    assert!(matches!(outcome, GateOutcome::Rejected { .. }));
+    assert!(issues.writes()[1].contains("targets main, not develop"));
+    assert_eq!(forge.base_asked.lock().unwrap().as_slice(), ["develop"]);
+}
+
+#[tokio::test]
+async fn no_handoff_is_a_rejection_without_reading_github() {
+    let forge = FakeForge::new(passing());
+    let issues = FakeIssues::new(vec![]);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::Rejected { .. }
+    ));
+    assert!(issues.writes()[1].contains("the handoff has no valid `head` and `pr`"));
+    assert_eq!(*forge.reads.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_test_suite_handoff_goes_back_to_test_suite() {
+    let forge = FakeForge::new(failing());
+    let suite = comment(
+        "qa",
+        &format!(
+            "```yaml\nfogon: handoff\ntask: FOGO-1\ntransition: test_suite -> integration\nhead: {HEAD}\npr: 7\n```\n"
+        ),
+        10,
+    );
+    let issues = FakeIssues::new(vec![suite]);
+    evaluate(&forge, &issues, true).await;
+    let writes = issues.writes();
+    assert!(writes[1].contains("to: [qa]"));
+    assert_eq!(writes[2], "status test_suite");
+}
+
+#[tokio::test]
+async fn nothing_is_written_when_the_issue_is_elsewhere_moved_or_busy() {
+    let forge = FakeForge::new(passing());
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    *issues.status.lock().unwrap() = "in_dev".into();
+    assert_eq!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::NotInIntegration
+    );
+    assert_eq!(issues.writes().len(), 0);
+
+    let mut moved = FakeIssues::new(vec![handoff(HEAD)]);
+    moved.moves_to = Some("security_review".into());
+    assert_eq!(evaluate(&forge, &moved, true).await, GateOutcome::Moved);
+    assert_eq!(moved.writes().len(), 0);
+
+    let busy = FakeIssues::new(vec![handoff(HEAD)]);
+    assert_eq!(evaluate(&forge, &busy, false).await, GateOutcome::Busy);
+    assert_eq!(busy.writes().len(), 0);
+}
+
+#[tokio::test]
+async fn github_failing_until_the_wait_ends_blocks_for_the_chief_without_counting() {
+    let forge = FakeForge::new(vec![None]);
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    let outcome = evaluate(&forge, &issues, true).await;
+    assert!(matches!(outcome, GateOutcome::GateError(_)));
+    let writes = issues.writes();
+    assert!(
+        writes
+            .iter()
+            .all(|w| !w.contains("rejects_integration") && !w.contains("approved"))
+    );
+    assert_eq!(
+        writes[1..],
+        [
+            "meta fogon_resume_status=integration",
+            "status blocked",
+            "assign chief"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_project_is_a_gate_error() {
+    let forge = FakeForge::new(passing());
+    let mut issues = FakeIssues::new(vec![handoff(HEAD)]);
+    issues.project = Some("other".into());
+    assert_eq!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::GateError("project not set up for the CI gate".into())
+    );
+}
+
+#[tokio::test]
+async fn a_head_that_moved_during_the_wait_is_a_head_mismatch() {
+    let forge = FakeForge::new(vec![Some(vec![])]);
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    forge.pull.lock().unwrap().as_mut().unwrap().head_sha = "a".repeat(40);
+    evaluate(&forge, &issues, true).await;
+    assert!(issues.writes()[1].contains("head mismatch"));
+}

@@ -881,12 +881,15 @@ dependencies = [
 name = "fogon-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "brasa-cli",
  "clap",
+ "fogon-brasa",
  "fogon-claude-code",
  "fogon-core",
  "fogon-docker",
  "fogon-evals",
+ "fogon-github",
  "fogon-host-runtime",
  "fogon-keyring",
  "fogon-multica",
@@ -951,6 +954,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "fogon-github"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "fogon-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

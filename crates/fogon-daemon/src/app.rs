@@ -1,12 +1,15 @@
 //! The HTTP application: the request checks every request goes through, the error model and the
 //! routes of part C1 (`GET /v1/health`, `GET /v1/kitchen`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::body::{Body, to_bytes};
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -17,7 +20,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,12 +29,14 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::brigade::{Brigade, StationError};
+use crate::chat::{Chat, ChatFailure};
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
+use crate::query::{self, Pairs};
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "1.1.0";
+pub(crate) const CONTRACT_VERSION: &str = "1.2.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -86,6 +91,11 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/brigade", get(stations))
         .route("/v1/brigade/{agent}", get(station))
+        .route("/v1/activity", get(activity))
+        .route("/v1/stats", get(stats))
+        .route("/v1/chat/{project}", get(chat_get))
+        .route("/v1/chat/{project}/session", post(chat_create))
+        .route("/v1/chat/{project}/messages", get(chat_messages))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -100,6 +110,9 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
         && let Value::Object(last) = engine.collector()
     {
         collector.extend(last);
+    }
+    if let Some(engine) = &app.engine {
+        body["chat"] = json!({"refused": engine.chat().refused()});
     }
     Json(body)
 }
@@ -151,6 +164,10 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
     }
 }
 
+/// The query string as decoded pairs. A string the extractor cannot read is as invalid as any
+/// other bad value, and answers in the contract's error shape, not the extractor's plain text.
+type Params = Result<Query<Pairs>, QueryRejection>;
+
 /// The answer when there is no `factory.yaml`.
 fn setup_required() -> Response {
     failure(
@@ -191,6 +208,50 @@ fn station_failure(error: StationError) -> Response {
             "internal",
             "the station could not be built",
         ),
+    }
+}
+
+fn unreadable() -> Response {
+    failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "the state could not be read",
+    )
+}
+
+/// `GET /v1/activity`: one page of the stored runs, newest first.
+async fn activity(State(app): State<Arc<App>>, params: Params) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let filter = match params {
+        Ok(Query(pairs)) => query::activity(&pairs),
+        Err(_) => Err("the query is not valid"),
+    };
+    match filter {
+        Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+        Ok(filter) => match engine.activity(&filter).await {
+            Ok(body) => Json(body).into_response(),
+            Err(_) => unreadable(),
+        },
+    }
+}
+
+/// `GET /v1/stats`: the `fogon.stats/v1` document of a period.
+async fn stats(State(app): State<Arc<App>>, params: Params) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let period = match params {
+        Ok(Query(pairs)) => query::period(&pairs, Engine::now()),
+        Err(_) => Err("the period is not valid"),
+    };
+    match period {
+        Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_period", message),
+        Ok((since, until)) => match engine.stats(since, until).await {
+            Ok(document) => Json(document).into_response(),
+            Err(_) => unreadable(),
+        },
     }
 }
 
@@ -382,9 +443,127 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     difference == 0
 }
 
+/// The chat engine, or the `setup_required` answer in setup mode.
+fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
+    app.engine
+        .as_ref()
+        .map(|engine| engine.chat())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::CONFLICT,
+                "setup_required",
+                "there is no factory.yaml yet: finish the setup first",
+            )
+        })
+}
+
+fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(ChatFailure::Unknown) => failure(StatusCode::NOT_FOUND, "not_found", "no such project"),
+        Err(ChatFailure::NotAllowed(text)) => failure(StatusCode::CONFLICT, "not_allowed", &text),
+        Err(ChatFailure::Unavailable) => failure(
+            StatusCode::BAD_GATEWAY,
+            "orchestrator_unavailable",
+            "the orchestrator could not be reached",
+        ),
+        Err(ChatFailure::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+        Err(ChatFailure::InvalidQuery) => failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the cursor or the limit is not valid",
+        ),
+    }
+}
+
+/// `GET /v1/chat/{project}`.
+async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> Response {
+    match chat_of(&app) {
+        Ok(chat) => chat_answer(chat.get(&project).await),
+        Err(response) => response,
+    }
+}
+
+/// `POST /v1/chat/{project}/session`: the body must be exactly `{}`.
+async fn chat_create(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    body: Bytes,
+) -> Response {
+    let chat = match chat_of(&app) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let empty = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|value| value.as_object().map(serde_json::Map::is_empty))
+        == Some(true);
+    if !empty {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the body must be an empty JSON object",
+        );
+    }
+    chat_answer(chat.create_session(&project).await)
+}
+
+/// `GET /v1/chat/{project}/messages?cursor=&limit=`.
+async fn chat_messages(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let chat = match chat_of(&app) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let limit = match query.get("limit") {
+        None => Some(50),
+        Some(text) => text
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (1..=100).contains(n) && text.bytes().all(|b| b.is_ascii_digit())),
+    };
+    let Some(limit) = limit else {
+        return chat_answer(Err(ChatFailure::InvalidQuery));
+    };
+    chat_answer(
+        chat.messages(&project, query.get("cursor").map(String::as_str), limit)
+            .await,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_query_is_decoded_once_into_ordered_pairs() {
+        let uri: axum::http::Uri =
+            "/v1/activity?limit=1&limit=2&since=2026-12-01T00:00:00%2B03:00&a=%41+b"
+                .parse()
+                .unwrap();
+        let Query(pairs) = Query::<Pairs>::try_from_uri(&uri).unwrap();
+        let get = |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("limit"), Some("1"));
+        assert_eq!(pairs.iter().filter(|(k, _)| k == "limit").count(), 2);
+        // `%2B` is a plus sign; a bare `+` is a space; `%41` is decoded once.
+        assert_eq!(get("since"), Some("2026-12-01T00:00:00+03:00"));
+        assert_eq!(get("a"), Some("A b"));
+        let double: axum::http::Uri = "/v1/activity?issue=%2546OGO-1".parse().unwrap();
+        let Query(pairs) = Query::<Pairs>::try_from_uri(&double).unwrap();
+        assert_eq!(pairs[0].1, "%46OGO-1");
+    }
 
     #[test]
     fn compares_tokens_of_any_length() {
