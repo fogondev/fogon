@@ -811,7 +811,8 @@ paths:
       description: |
         What `multica issue run-messages <task-id> --since <n>` reads. Path, the `since` parameter, the response
         wrapper and paging are assumptions to confirm (FOGO-92 AC29a). The adapter sends the run ID (a UUID) and
-        `since` (the last sequence number it read; 0 for the whole run). Response capped at 32 MiB: `content`,
+        `since` (the last sequence number it read; 0 for the whole run). Response capped at 32 MiB, enforced while
+        the body streams (the read stops at the cap; FOGO-92 N5): `content`,
         `output` and every field not listed in `TaskMessage` are skipped by the parser, never kept, logged or
         returned. A 404 means the run is unknown.
       parameters:

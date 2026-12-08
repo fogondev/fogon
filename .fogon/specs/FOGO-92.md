@@ -64,12 +64,24 @@ the next free numbers at merge time and says so in the PR.
    would be redacted whole if the finished line went through `scrub` as one string. C5 therefore:
    - adds a rule to the path check: **every segment of a shown path is left unchanged by `scrub`** (no secret
      prefix, shorter than 24 characters, no `-----BEGIN`), else the path is `a file`;
+   - adds a rule against **secrets split by `/`** (CISO pass 1, N1): a base64 secret such as an AWS-style secret key
+     splits into pieces shorter than 24 characters, and each piece passes `scrub`. A segment is *opaque* when it is
+     only `[A-Za-z0-9]` and contains a digit or an uppercase letter after its first character (base64 pieces almost
+     always are; `crates`, `fogon-core`, `FOGO-92.md`, `src` are not). When the concatenation, without `/`, of any
+     run of consecutive opaque segments is 16 characters or more, the path is `a file`. So
+     `wJalrXUtnFEMI/K7MDENG/bPxRfiCY` (28) is `a file`, and so is `a/wJalrXUtnFEMI/K7MDENG/x.rs` (20);
+     `src/components/UserProfile/index.ts` is shown (one opaque segment of 11);
    - runs the defense-in-depth pass over the finished line as `scrub` of each `/`-separated piece, joined with `/`.
-     Every `/` in a line comes from a path that passed the rule (program, server and tool names cannot contain one),
-     so this is `scrub` over everything else and a no-op over checked segments.
 
-   Trade-off: a path with a segment of 24 or more characters shows as `a file`. Accepted: the line is a glance, not
-   an audit, and a false `a file` costs nothing.
+   **Invariant (N2): only the path slot can put a `/` in a line.** The other slots are a program from the allow-list,
+   a server or tool name matching `[a-z0-9_-]{1,32}` or `[A-Za-z]{1,32}`, and fixed text; none can hold `/`. So the
+   per-piece pass is `scrub` over everything but the checked path, and a no-op over the path's checked segments. The
+   code keeps the shown path in its own type (the only one the template accepts where a `/` may appear), and AC30b
+   tests the invariant.
+
+   Trade-off: a path with a segment of 24 or more characters, or with a run of mixed-case or digit-bearing segments
+   (`src/Foo/BarBaz/QuxQuux`), shows as `a file`. Accepted: the line is a glance, not an audit, and a false `a file`
+   costs nothing.
 3. **Failure arrives later.** A `tool_result` with its error flag set marks the line of its call `failed`. The call's
    line was usually emitted in an earlier cycle, so the daemon emits `station.action` again for the same `run` and
    `seq` with `failed: true`; a client replaces a line with the same `(run, seq)`. This is written in the contract's
@@ -89,17 +101,22 @@ message `kind` other than `tool_use` gives no line. A `tool_use` without `tool` 
 is the first whitespace-separated word of `command`, compared exactly with the allow-list (so `FOO=1 cargo`,
 `/usr/bin/git` and `"$X"` give `Ran a command`).
 
-**Path rule** (`shown_path(raw, work_dir) -> Option<String>`; `None` is `a file`), lexical only (fogond never touches
-the agents' filesystem):
+**Path rule** (`shown_path(raw, work_dir) -> Option<String>`; `None` is `a file`). **Lexical only (N3):** it is a pure
+function of two strings in `fogon-core`, which has no I/O (`scripts/check_architecture.py`). No `canonicalize`, no
+metadata, no symlink is followed, and nothing an agent writes ever makes fogond touch the disk. A `..` segment is
+refused, never resolved.
 
-1. The work directory is unknown, is not absolute, or has an empty, `.` or `..` segment → `None`.
+1. **Degenerate work directories are unknown (N4)** → `None` for every path: missing, empty, not starting with `/`,
+   ending with `/`, longer than 512 bytes, with an empty, `.` or `..` segment, or with fewer than 3 segments (so `/`,
+   `/Users`, `/Users/<name>`, `/home/<name>`, `/root` and `/var/root` are unknown: a home directory or anything above
+   it never counts as a work directory).
 2. `raw` was cut by the adapter (longer than 256 bytes) → `None`.
 3. `raw` is absolute: it must start with the work directory followed by `/`; the rest is the relative path. Equal
    to the work directory, or outside it → `None`.
 4. `raw` is relative: it is the relative path as is.
 5. The relative path matches `[A-Za-z0-9._/-]{1,160}`, does not start or end with `/`, has no empty, `.` or `..`
-   segment, no segment on FOGO-85's deny-list, and every segment is unchanged by `scrub` → `Some(relative)`; else
-   `None`.
+   segment, no segment on FOGO-85's deny-list, every segment is unchanged by `scrub`, and no run of consecutive
+   opaque segments reaches 16 characters (Decision 2) → `Some(relative)`; else `None`.
 
 `~/.ssh/id_ed25519` fails 5 (`~`); `/w/r/../s/x` with work directory `/w/r` fails 5 (`..`); `/w/rx/a` fails 3 (not
 `/w/r/`).
@@ -110,7 +127,9 @@ field, so no `(failed)` suffix is added to the text, and FOGO-85's "`… (failed
 
 **Pairing results with calls.** A `tool_result` (or `error`) message applies to the nearest earlier `tool_use` of the
 same run that has no result yet; when the adapter can read a call id from Multica (see AC29a), it pairs by that id
-instead. The tracker keeps at most 50 open calls per run; older ones are dropped (they stay not failed).
+instead. **Eviction (N5):** the tracker keeps at most 50 open calls per run, in sequence order; when a 51st call
+opens, the oldest open call is evicted and its line stays not failed. A result whose call was evicted, was never
+seen, or already has a result changes nothing: no line, no event, no error.
 
 ## The port and the adapter
 
@@ -131,8 +150,11 @@ pub trait RunMessageSource: Send + Sync {
 - `listTaskMessages` (new in `multica.yaml` 1.6.0, every shape `x-fogon-verify`, see AC29a): deserializes only `seq`,
   `type`, `tool`, `created_at`, from `input` only `file_path`, `notebook_path`, `path` and `command` (each its first
   256 bytes), and the result's error flag. `content`, `output` and every other field are skipped by the parser and
-  never kept, logged or returned. Response capped at 32 MiB (tool outputs are skipped, not held); over the cap, or
-  any other failure, is an error the caller handles (below).
+  never kept, logged or returned. **Cap while streaming (N5):** the body is read chunk by chunk with a running byte
+  count; the read stops (and the connection is dropped) at the first chunk that takes it past 32 MiB, so at most 32
+  MiB is ever held, then it is parsed with every unlisted field skipped. Over the cap, or any other failure, is an
+  error the caller handles (below). At most 2 on-demand reads (the actions endpoint) run at once; further requests
+  wait for a slot, so concurrent clients cannot multiply the held bytes. The tracker's reads are sequential.
 - `run_work_dir`: `listIssueRuns` of the issue; reads only `id` and `work_dir` of the matching run.
 
 ## The line tracker (`fogon-daemon`, in `Engine`)
@@ -207,21 +229,35 @@ tests.
   `input`, `created_at`, how a failed tool result is marked, and whether a result carries its call's id. The answers
   go into `multica.yaml` (removing `x-fogon-verify`) in the same PR. If there is no way to read a run's messages
   incrementally, or no error mark on tool results, the Developer stops and sends the issue back to `spec_ready`.
+  This stays the Developer's first step (CISO pass 1, N6); no adapter, emulator or tracker code is written before it.
 - **AC29.** As FOGO-85, plus: `NotebookEdit` with `notebook_path` gives `Edited <path>`; with work directory `/w/r`,
   `/w/rx/a` and `/w/r` give `a file`; a path with a segment of 24 characters, or a segment starting with `ghp_`,
   gives `a file`; a 300-byte path gives `a file`; `FOO=1 cargo test` and `/usr/bin/git status` give `Ran a command`.
+- **AC29c.** (Core, N1) With work directory `/w/r/x`: a `Read` of `/w/r/x/` followed by a 40-character fixture secret
+  of the AWS secret-key shape split by `/` into 3 pieces, and of `a/<two opaque pieces of 10>/x.rs`, gives `Read a
+  file`; `src/components/UserProfile/index.ts` and `fogon/crates/fogon-core/src/shared/domain/untrusted.rs` are shown.
+- **AC29d.** (Core, N4) Each of these work directories makes `/w/r/x/src/a.rs` and `src/a.rs` give `Read a file`:
+  missing, `""`, `w/r/x`, `/`, `/Users`, `/Users/someone`, `/home/someone`, `/root`, `/var/root`, `/w/r/x/`,
+  `/w//x`, `/w/./x`, `/w/r/../x`, and one of 513 bytes. (N3) The path rule is a function of two strings in
+  `fogon-core` and is tested with paths that do not exist on the machine.
 - **AC29b.** (Core) Pairing: a `tool_result` with the error flag marks the nearest earlier open call `failed` (or the
   call with the same id when ids exist); a line's text never contains `(failed)`; with 60 open calls only the newest
-  50 can be marked.
+  50 can be marked; (N5) a result for an evicted call, for a call never seen, or a second result for the same call
+  changes no line and returns no error.
 - **AC30.** (Core) As FOGO-85, on the line pipeline built on CH1's `scrub`: every line of a run whose inputs embed
   fixture secrets of every CH1 prefix and a `-----BEGIN` block contains none of them; the property test feeds random
-  tool names, commands and paths with an embedded fixture secret and the secret never appears in any line or in
+  tool names, commands and paths with an embedded fixture secret (also, N1, a base64 fixture secret with `/` inside
+  it placed in a path slot) and the secret, and every 16-character piece of it, never appears in any line or in
   `touched`; every line is at most 120 characters and has no control or format character.
+- **AC30b.** (Core, N2) The invariant: a property test with random tool names, MCP names and commands that contain
+  `/`, and every path input made `a file` (unknown work directory), never produces a line with `/`; with a known work
+  directory, every `/` of a line lies inside the shown path.
 - **AC31.** As FOGO-85 (emulator seeded with a fake Multica token, a fake GitHub token and a `-----BEGIN` block in
   tool inputs and outputs), plus: the run's absolute work directory appears in no response and no event.
 - **AC31b.** The adapter, against the emulator, returns only the listed fields: a seeded message whose `content` and
-  `output` are 4 MiB each is read within the cap and neither text is held in the result; a response over 32 MiB is
-  an error.
+  `output` are 4 MiB each is read within the cap and neither text is held in the result; (N5) a response that never
+  ends (a test HTTP server in the adapter's tests that streams without limit; no emulator change) is an error once 32 MiB have been read, and the read returns
+  without waiting for the end of the body; three concurrent actions requests run at most two upstream reads at once.
 - **AC32.** As FOGO-85, plus: `GET /v1/line` cards follow the burner order, `branch` is `fogon/<key>` or `null`;
   `files_touched` has no duplicates, no failed edits and no `Read` paths.
 - **AC32b.** Tracker: the baseline cycle emits no `station.action`; a run that writes 3 messages between cycles
@@ -241,15 +277,30 @@ tests.
 - **Emulator:** `task_messages` served with `since`, in sequence order.
 - **Binary (`fogon-daemon/tests`):** the routes, events and tracker bounds against the emulator (AC31, AC32, AC32b,
   AC32c), the seed built in the test.
-- Fixture secrets are built at run time with `concat!` (gitleaks scans every branch), as CH1's tests do.
+- Fixture secrets are built at run time with `concat!` (gitleaks scans every branch), as CH1's tests do (N6). That
+  includes the emulator seeds of the daemon tests: they are built in the test code, never committed as JSON with a
+  secret-shaped value.
 
 ## Size estimate
 
-About 490 lines of production code: core summarizer, path rule, pairing and pipeline 200; port and `fogon-multica`
-reads 80; the tracker in the engine 100; two endpoints and the event JSON 110. The emulator is a dev tool and is not
+About 520 lines of production code: core summarizer, path rule (with the opaque-run and work-directory checks of N1
+and N4), pairing with eviction and pipeline 220; port and `fogon-multica` reads with the streaming cap 90; the
+tracker in the engine 100; two endpoints with the on-demand read limit and the event JSON 110. The emulator is a dev tool and is not
 counted. Above the 400 target and under the 800 guideline: the summarizer and its only consumer are one behavior.
 Carried findings: CISO N4 (FOGO-85 design pass 1), counted in the path rule. No other finding of the FOGO-85 or
 FOGO-90 reviews is assigned to C5.
+
+## Revision 2 (2026-12-08): design review pass 1
+
+| Finding | Where it is addressed |
+| --- | --- |
+| F1: artifacts not on the branch | Revision 1 is now on `fogon/FOGO-92` on top of the review commit, checked with `git ls-remote` before the handoff |
+| N1: secrets split by `/` | Decision 2 (opaque-segment runs of 16 or more → `a file`), path rule step 5; AC29c, AC30 |
+| N2: only the path slot holds `/` | Decision 2, "Invariant"; AC30b |
+| N3: lexical containment | Path rule (pure function, no I/O, `..` refused); AC29d |
+| N4: degenerate work directories | Path rule step 1 (incl. fewer than 3 segments for home directories); AC29d |
+| N5: eviction and streaming cap | "Pairing results with calls"; adapter cap and at most 2 on-demand reads; AC29b, AC31b |
+| N6: AC29a first, `concat!` fixtures | AC29a; "Testing" |
 
 ## Notes for later parts
 
