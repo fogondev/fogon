@@ -1698,7 +1698,7 @@ use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
 
 /// Three agents (one with a display name), two stack commands, and free text that must stay in.
 fn brigade_factory() -> String {
-    let personality = concat!("secret ", "personality text");
+    let personality = concat!("private ", "prose for the agent");
     FACTORY.split("agents:").next().unwrap().to_owned()
         + &format!(
             "stack_commands: [cargo, make]
@@ -1842,7 +1842,7 @@ fn ac33_the_brigade_lists_the_stations_in_file_order_with_the_roles_tagline() {
         assert_eq!(station["tagline"], description.as_str());
         assert_ne!(description, "");
     }
-    assert!(!reply.body.contains("secret personality"));
+    assert!(!reply.body.contains("prose for the agent"));
 }
 
 #[test]
@@ -1908,7 +1908,7 @@ fn ac34d_the_station_detail_is_what_install_would_generate() {
             "{}",
             agent.name.as_str()
         );
-        assert!(!reply.body.contains("secret personality"));
+        assert!(!reply.body.contains("prose for the agent"));
         assert!(
             reply.body.contains("<agents-home>/.fogon"),
             "placeholders are shown"
