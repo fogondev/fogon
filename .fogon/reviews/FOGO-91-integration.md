@@ -31,3 +31,13 @@ while CI is red.
 - No docker compose in the repository; CI is the environment.
 
 Verdict: approved.
+
+## Re-run on `58bccfd` (after QA F1)
+- test: pass (3m43s). lint, architecture, deny, semgrep, trivy: pass.
+- coverage: FAIL (3m18s), same commit where `test` passed. The `coverage` job runs the same tests under
+  instrumentation, so a load-dependent daemon test is the likely cause, but the log cannot be read from this
+  sandbox (gh cannot write its cache), so the failing test is not identified.
+- gitleaks: FOGO-96 fixture (PR #110), not counted.
+- Not retried: a flaky result is a rejection, not a retry until green.
+
+Verdict: rejected.
