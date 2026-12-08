@@ -30,7 +30,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::brigade::{Brigade, StationError};
 use crate::chat::{Chat, ChatFailure};
-use crate::engine::{Engine, ServiceError};
+use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
 use crate::query::{self, Pairs};
 use crate::sse::{Stream, pump};
@@ -88,6 +88,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/kitchen", get(kitchen))
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
+        .route("/v1/line", get(line))
+        .route("/v1/line/{agent}/actions", get(line_actions))
         .route("/v1/events", get(events))
         .route("/v1/brigade", get(stations))
         .route("/v1/brigade/{agent}", get(station))
@@ -167,6 +169,52 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
 /// The query string as decoded pairs. A string the extractor cannot read is as invalid as any
 /// other bad value, and answers in the contract's error shape, not the extractor's plain text.
 type Params = Result<Query<Pairs>, QueryRejection>;
+
+/// `GET /v1/line`: one card per station with its last action lines.
+async fn line(State(app): State<Arc<App>>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    line_response(engine.line().await)
+}
+
+/// The query of `GET /v1/line/{agent}/actions`.
+#[derive(Deserialize)]
+struct ActionsQuery {
+    run: Option<String>,
+}
+
+/// `GET /v1/line/{agent}/actions?run=<id>`: the summarized action log of one run.
+async fn line_actions(
+    State(app): State<Arc<App>>,
+    Path(agent): Path<String>,
+    Query(query): Query<ActionsQuery>,
+) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    line_response(engine.actions(&agent, query.run.as_deref()).await)
+}
+
+fn line_response(result: Result<Value, LineFailure>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(LineFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such run"),
+        Err(LineFailure::InvalidQuery) => failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "run must be a UUID",
+        ),
+        Err(LineFailure::Upstream(message)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
+        }
+        Err(LineFailure::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
 
 /// The answer when there is no `factory.yaml`.
 fn setup_required() -> Response {

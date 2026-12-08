@@ -88,7 +88,13 @@ impl Home {
     }
 
     fn start(&self, args: &[&str]) -> Daemon {
-        let mut child = self.command(args).spawn().unwrap();
+        self.start_with_env(args, &[])
+    }
+
+    fn start_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Daemon {
+        let mut command = self.command(args);
+        command.envs(env.iter().copied());
+        let mut child = command.spawn().unwrap();
         let file = self.connection_file();
         let deadline = Instant::now() + Duration::from_secs(20);
         while !file.exists() {
@@ -1384,7 +1390,11 @@ fn check_payload(kind: &str, data: &Value) {
             ],
         ),
         "collector.failed" => assert!(data["message"].is_string()),
-        other => panic!("an event the contract does not list for C3: {other}"),
+        "station.action" => {
+            has(data, &["agent", "run", "line"]);
+            has(&data["line"], &["seq", "at", "text", "failed"]);
+        }
+        other => panic!("an event the contract does not list for C3 or C5: {other}"),
     }
     assert!(contract().contains(kind));
 }
@@ -1406,8 +1416,12 @@ fn check_block(block: &Block) {
 /// The seeded board, then what changes in it: FOGO-2 goes to `in_dev`, the developer's run ends
 /// and the chief starts one.
 fn change_the_board(emulator: &Emulator, now: i64) {
+    emulator.with_state(|state| change_board_state(state, now));
+}
+
+fn change_board_state(state: &mut Value, now: i64) {
     let later = at(now + MINUTE);
-    emulator.with_state(|state| {
+    {
         for issue in state["issues"].as_array_mut().unwrap() {
             if issue["identifier"] == "FOGO-2" {
                 issue["status"] = json!("in_dev");
@@ -1428,7 +1442,7 @@ fn change_the_board(emulator: &Emulator, now: i64) {
                 "status": "running", "created_at": at(now + 10 * SECOND),
                 "started_at": at(now + 20 * SECOND)}]),
         );
-    });
+    }
 }
 
 #[test]
@@ -3072,6 +3086,439 @@ fn ac28d_closed_history_stays_out_of_the_events_and_a_reopened_issue_comes_back_
     let board = daemon.get("/v1/service", &[]);
     assert_eq!(board.status, 200);
     assert_eq!(board.json()["rail"].as_array().unwrap().len(), 2);
+}
+
+// ---- Part C5: the line ----
+
+/// Fixture secrets, built at run time so that no secret-shaped literal sits in the source.
+const TOKEN_FIXTURE: &str = concat!("gh", "p_Fixture0123456789abcdefghijklmnopqrstu");
+const KEY_FIXTURE: &str = concat!("-----BEG", "IN PRIVATE KEY-----");
+const DEV_WORK_DIR: &str = "/work/space/fogo-3";
+const CHIEF_WORK_DIR: &str = "/work/space/fogo-2";
+
+/// A run message as Multica sends it, with fixture secrets in `content` (which no client may read),
+/// plus `fields` (`tool`, `input`, `output`).
+fn message(run: u32, seq: u64, kind: &str, fields: &Value) -> Value {
+    let mut body = json!({"task_id": uid(run), "seq": seq, "type": kind, "call_id": format!("c{seq}"),
+        "content": format!("{TOKEN_FIXTURE} {KEY_FIXTURE}")});
+    body.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    body
+}
+
+fn tool_use(run: u32, seq: u64, tool: &str, input: &Value) -> Value {
+    message(run, seq, "tool_use", &json!({"tool": tool, "input": input}))
+}
+
+/// The board seed with a work directory on the developer's run and its first five messages.
+fn line_seed(now: i64) -> Value {
+    let mut seed = board_seed(now);
+    seed["task_runs"][uid(0x103)][0]["work_dir"] = json!(DEV_WORK_DIR);
+    let secret_command = format!("curl -H 'Authorization: {TOKEN_FIXTURE}' https://example.com");
+    seed["task_messages"] = json!({uid(0x203): [
+        tool_use(0x203, 1, "Read", &json!({"file_path": format!("{DEV_WORK_DIR}/src/main.rs")})),
+        tool_use(0x203, 2, "Bash", &json!({"command": secret_command})),
+        message(0x203, 3, "tool_result", &json!({"tool": "Bash",
+            "output": format!("{TOKEN_FIXTURE} {KEY_FIXTURE}")})),
+        tool_use(0x203, 4, "Edit", &json!({"file_path": "/etc/passwd"})),
+        message(0x203, 5, "text", &json!({})),
+    ]});
+    seed
+}
+
+/// What changes after the baseline: the developer writes three more messages and its run ends,
+/// and the chief starts a run (FOGO-2) with two messages.
+fn change_the_line(emulator: &Emulator, now: i64) {
+    // One change: a cycle must never see the board changed but not its messages.
+    emulator.with_state(|state| {
+        change_board_state(state, now);
+        state["task_runs"][uid(0x102)][0]["work_dir"] = json!(CHIEF_WORK_DIR);
+        state["task_messages"][uid(0x203)]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                tool_use(
+                    0x203,
+                    6,
+                    "Write",
+                    &json!({"file_path": format!("{DEV_WORK_DIR}/docs/new.md")}),
+                ),
+                tool_use(0x203, 7, "Grep", &json!({"pattern": TOKEN_FIXTURE})),
+                tool_use(
+                    0x203,
+                    8,
+                    "Edit",
+                    &json!({"file_path": format!("{DEV_WORK_DIR}/src/main.rs")}),
+                ),
+            ]);
+        state["task_messages"][uid(0x202)] = json!([
+            tool_use(0x202, 1, "Read", &json!({"path": "docs/DESIGN.md"})),
+            tool_use(0x202, 2, "mcp__fogon-memory__recall", &json!({})),
+        ]);
+    });
+}
+
+fn texts(card: &Value) -> Vec<String> {
+    card["last_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// After the baseline cycle: the developer's card has the three lines of its five messages.
+fn check_baseline_cards(daemon: &Daemon) -> Reply {
+    let line = daemon.get("/v1/line", &[]);
+    assert_eq!(line.status, 200, "{}", line.body);
+    let cards = line.json()["stations"].as_array().unwrap().clone();
+    assert_eq!(cards[0]["agent"], "chief-of-staff");
+    assert_eq!(
+        (
+            &cards[0]["issue"],
+            &cards[0]["branch"],
+            &cards[0]["last_actions"]
+        ),
+        (&Value::Null, &Value::Null, &json!([]))
+    );
+    let dev = &cards[1];
+    assert_eq!(
+        (dev["agent"].as_str(), dev["state"].as_str()),
+        (Some("developer"), Some("cooking"))
+    );
+    assert_eq!(dev["issue"]["key"], "FOGO-3");
+    assert_eq!(dev["branch"], "fogon/FOGO-3");
+    assert_eq!(
+        texts(dev),
+        ["Read src/main.rs", "Ran a command", "Edited a file"]
+    );
+    assert!(
+        dev["last_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["failed"] == false)
+    );
+    line
+}
+
+/// The events after `change_the_line`: the cycle's own come first, then its lines, each run's in
+/// sequence order, and each line is announced once.
+fn check_line_events(sse: &mut Sse) {
+    let mut blocks: Vec<Block> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while blocks
+        .iter()
+        .filter(|b| b.event.as_deref() == Some("station.action"))
+        .count()
+        < 5
+    {
+        assert!(Instant::now() < deadline, "events so far: {blocks:?}");
+        if let Some(block) = sse.event(Duration::from_secs(1)) {
+            blocks.push(block);
+        }
+    }
+    blocks.extend(sse.settle(QUIET));
+    for block in &blocks {
+        check_block(block);
+    }
+    let kinds: Vec<&str> = blocks.iter().map(|b| b.event.as_deref().unwrap()).collect();
+    let first = kinds.iter().position(|k| *k == "station.action").unwrap();
+    assert!(
+        kinds[first..].iter().all(|k| *k == "station.action"),
+        "{kinds:?}"
+    );
+    assert!(kinds[..first].contains(&"run.started"));
+    let actions: Vec<(String, String, u64)> = blocks[first..]
+        .iter()
+        .map(|b| {
+            let data = b.json();
+            (
+                data["agent"].as_str().unwrap().to_owned(),
+                data["line"]["text"].as_str().unwrap().to_owned(),
+                data["line"]["seq"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let want = |agent: &str, text: &str, seq: u64| (agent.to_owned(), text.to_owned(), seq);
+    assert_eq!(
+        actions,
+        [
+            want("developer", "Wrote docs/new.md", 6),
+            want("developer", "Searched the code", 7),
+            want("developer", "Edited src/main.rs", 8),
+            want("chief-of-staff", "Read docs/DESIGN.md", 1),
+            want("chief-of-staff", "Used fogon-memory recall", 2),
+        ]
+    );
+}
+
+/// The actions endpoint rebuilds the whole run; `files_touched` has only edited files.
+fn check_actions(daemon: &Daemon) -> Reply {
+    let reply = daemon.get("/v1/line/developer/actions", &[]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let body = reply.json();
+    assert_eq!(
+        (body["run"].as_str(), body["issue"].as_str()),
+        (Some(uid(0x203).as_str()), Some("FOGO-3"))
+    );
+    let all: Vec<&str> = body["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        all,
+        [
+            "Read src/main.rs",
+            "Ran a command",
+            "Edited a file",
+            "Wrote docs/new.md",
+            "Searched the code",
+            "Edited src/main.rs"
+        ]
+    );
+    assert_eq!(body["files_touched"], json!(["docs/new.md", "src/main.rs"]));
+    let by_run = daemon.get(
+        &format!("/v1/line/developer/actions?run={}", uid(0x203)),
+        &[],
+    );
+    assert_eq!(by_run.json(), body);
+    reply
+}
+
+#[test]
+fn ac29_ac31_ac32_ac32b_the_line_shows_summaries_and_never_raw_input() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&line_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+
+    // The baseline cycle stored three lines and announced none.
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    assert!(
+        sse.next(QUIET).is_none(),
+        "the baseline cycle emitted events"
+    );
+    let line = check_baseline_cards(&daemon);
+
+    change_the_line(&emulator, now);
+    check_line_events(&mut sse);
+
+    // The cards: the chief's run is in flight; the developer's ended, so its latest run shows.
+    let cards = daemon.get("/v1/line", &[]).json()["stations"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        texts(&cards[0]),
+        ["Read docs/DESIGN.md", "Used fogon-memory recall"]
+    );
+    assert_eq!(
+        texts(&cards[1]),
+        [
+            "Wrote docs/new.md",
+            "Searched the code",
+            "Edited src/main.rs"
+        ]
+    );
+
+    let reply = check_actions(&daemon);
+
+    // AC31: nothing raw and no work directory in any response or event.
+    let everything = format!(
+        "{}{}{}{}",
+        line.body,
+        reply.body,
+        daemon.get("/v1/line", &[]).body,
+        sse.raw
+    );
+    for forbidden in [TOKEN_FIXTURE, KEY_FIXTURE, "/etc/passwd", "/work/space"] {
+        assert!(!everything.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn ac32c_the_actions_endpoint_answers_its_errors() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&line_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let code = |path: &str| {
+        let reply = daemon.get(path, &[]);
+        (
+            reply.status,
+            reply.json()["error"]["code"].as_str().map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        code("/v1/line/nobody/actions"),
+        (404, Some("not_found".into()))
+    );
+    // A run of another agent.
+    let other = format!("/v1/line/chief-of-staff/actions?run={}", uid(0x203));
+    assert_eq!(code(&other), (404, Some("not_found".into())));
+    assert_eq!(
+        code("/v1/line/developer/actions?run=x"),
+        (400, Some("invalid_query".into()))
+    );
+    // An agent with no runs.
+    let none = daemon.get("/v1/line/chief-of-staff/actions", &[]);
+    assert_eq!(none.status, 200);
+    assert_eq!(
+        none.json(),
+        json!({"agent": "chief-of-staff", "run": null, "issue": null,
+        "actions": [], "files_touched": []})
+    );
+    // A run Multica no longer shows.
+    emulator.with_state(|state| {
+        state["task_runs"][uid(0x103)] = json!([]);
+        state["task_messages"] = json!({});
+    });
+    let gone = daemon.get(
+        &format!("/v1/line/developer/actions?run={}", uid(0x203)),
+        &[],
+    );
+    assert_eq!(gone.status, 404, "{}", gone.body);
+    // No orchestrator at all: a fixed 502.
+    drop(emulator);
+    let down = daemon.get("/v1/line/developer/actions", &[]);
+    assert!(matches!(down.status, 404 | 502), "{}", down.body);
+}
+
+#[test]
+fn ac32c_the_line_routes_ask_for_the_setup_without_a_factory() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    for path in ["/v1/line", "/v1/line/developer/actions"] {
+        let reply = daemon.get(path, &[]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "setup_required"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_line_routes_are_the_c5_operations_of_the_contract() {
+    let expected: BTreeSet<(String, String)> =
+        [("GET", "/v1/line"), ("GET", "/v1/line/{agent}/actions")]
+            .map(|(m, p)| (m.to_owned(), p.to_owned()))
+            .into();
+    assert_eq!(contract_operations("C5"), expected);
+}
+
+/// A TCP proxy in front of the emulator that holds every read of run messages for `delay` while
+/// `slow` is set, and counts how many of them are open at once.
+struct SlowProxy {
+    url: String,
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    open: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    most: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl SlowProxy {
+    fn start(upstream: std::net::SocketAddr, delay: Duration) -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let slow = Arc::new(AtomicBool::new(false));
+        let open = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let (flag, now, peak) = (slow.clone(), open.clone(), most.clone());
+        std::thread::spawn(move || {
+            for mut client in listener.incoming().flatten() {
+                let (flag, now, peak) = (flag.clone(), now.clone(), peak.clone());
+                std::thread::spawn(move || {
+                    let mut request = Vec::new();
+                    let mut byte = [0_u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        if client.read(&mut byte).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        request.push(byte[0]);
+                    }
+                    let held = flag.load(Ordering::SeqCst)
+                        && String::from_utf8_lossy(&request).contains("/messages");
+                    if held {
+                        peak.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::sleep(delay);
+                    }
+                    if let Ok(mut server) = TcpStream::connect(upstream) {
+                        let _ = server.write_all(&request);
+                        let mut answer = Vec::new();
+                        let _ = server.read_to_end(&mut answer);
+                        let _ = client.write_all(&answer);
+                    }
+                    if held {
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        Self {
+            url,
+            slow,
+            open,
+            most,
+        }
+    }
+}
+
+#[test]
+fn ac31c_at_most_two_reads_run_at_once_and_a_request_waits_a_bounded_time() {
+    use std::sync::atomic::Ordering;
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&line_seed(now).to_string()).unwrap()).unwrap();
+    let proxy = SlowProxy::start(emulator.local_addr(), Duration::from_secs(4));
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        FACTORY.replace("https://multica.example.invalid", &proxy.url),
+    )
+    .unwrap();
+    sync_state(&home, &proxy.url);
+    // One long cycle: the tracker reads once at the start and not again during the test.
+    let daemon = home.start_with_env(
+        &["--poll-interval", "600"],
+        &[("FOGON_TEST_LINE_SLOT_WAIT_MS", "1500")],
+    );
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    // The collector's own reads of this first cycle come right after its success is recorded.
+    std::thread::sleep(Duration::from_secs(2));
+    proxy.slow.store(true, Ordering::SeqCst);
+    let statuses: Vec<(u16, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    let reply = daemon.get("/v1/line/developer/actions", &[]);
+                    (reply.status, reply.body)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut codes: Vec<u16> = statuses.iter().map(|(status, _)| *status).collect();
+    codes.sort_unstable();
+    assert_eq!(codes, [200, 200, 502], "{statuses:?}");
+    let busy = statuses.iter().find(|(status, _)| *status == 502).unwrap();
+    assert!(busy.1.contains("orchestrator_unavailable"), "{}", busy.1);
+    assert_eq!(proxy.most.load(Ordering::SeqCst), 2);
+    assert_eq!(proxy.open.load(Ordering::SeqCst), 0);
 }
 
 // ---- Part C6: the brigade view (read-only) ----

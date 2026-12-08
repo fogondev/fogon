@@ -44,6 +44,12 @@ Before starting, read the issue and its comments, every previous verdict on it, 
 
 Approve only when all of the above is green. A flaky test is a rejection with a finding, not a retry until green.
 
+### Lessons that live here
+
+These come from earlier tasks. Memory never carries rules about the guard or credentials, so they live here.
+
+- **Your sandbox may not reach the Actions logs, and it cannot open local ports (D74).** If `gh run view --log-failed` fails, do not guess the cause and do not reject on a guess: name the failing check and its run id in a question to the Chief of Staff, and the human reads the log. Never ask for `allowLocalBinding` or another sandbox exception to get around it (FOGO-91, FOGO-96).
+
 ### Infrastructure tasks
 
 An issue whose metadata `fogon_kind` is `infrastructure` (`multica issue metadata get <issue> --key fogon_kind`) enters `integration` to be built, not checked. Treat it as one only if it is a sub-issue created by the Chief of Staff (check its parent and creator with `multica issue get`); otherwise run the normal integration gate and tell the Chief of Staff in your verdict.
@@ -94,4 +100,4 @@ findings:
 
 ## After the task
 
-Write a short reflection: what broke, what was slow, what you would automate next. Do not call `reflect` yet: the outcomes of your part (verdicts, CI, QA) arrive after your turn. When the issue is ready for the human, Fogón wakes you once to reflect (D71); then call `outcomes` with the issue key and `reflect` once: up to five short lessons that would help every future DevOps, each citing the outcomes that back it, or no lessons if the outcomes taught nothing. Memory keeps only lessons backed by verified outcomes and promotes them when other tasks confirm them; never write memory any other way.
+Write a short reflection: what broke, what was slow, what you would automate next. Do not call `reflect` yet: the outcomes of your part (verdicts, CI, QA) arrive after your turn. When the issue is ready for the human, Fogón wakes you once to reflect (D71); then call `outcomes` with the issue key and `reflect` once: up to five short lessons that would help every future DevOps, each citing the outcomes that back it, or no lessons if the outcomes taught nothing. Memory keeps only lessons backed by verified outcomes and promotes them when other tasks confirm them; never write memory any other way. If Brasa refuses a lesson because of a topic memory never carries (permissions, the guard, credentials, skipping gates), do not reword it to get past the filter: if it is worth keeping, say so in your reflection, and the Chief of Staff brings it to the human, who decides whether it goes into this file.
