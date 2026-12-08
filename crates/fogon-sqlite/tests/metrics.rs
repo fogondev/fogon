@@ -355,6 +355,82 @@ async fn ac2_assign_role_fills_only_runs_without_one() {
 }
 
 #[tokio::test]
+async fn ac21c_the_board_read_has_each_runs_id_role_and_saturating_token_sums() {
+    let f = fixture().await;
+    let mut big = run("r-big", Some("a1"), "completed", 100, i64::MAX as u64);
+    big.role = Some(Role::Developer);
+    let mut second = big.run.usage[0].clone();
+    second.model = ModelId::new("other-model").expect("model");
+    big.run.usage.push(second);
+    let mut plain = run("r-plain", Some("a1"), "completed", 101, 10);
+    plain.run.usage.clear();
+    let counted = run("r-counted", Some("a1"), "completed", 102, 10);
+    f.store
+        .store_issue(&scope(), batch(10, vec![big, plain, counted]))
+        .await
+        .expect("store");
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&f.path)
+        .connect()
+        .await
+        .expect("connect");
+    sqlx::query(
+        "UPDATE metric_usage SET output_tokens = -5 WHERE run_id IN \
+         (SELECT id FROM metric_runs WHERE remote_id = 'r-counted')",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("negative");
+
+    let board = f.store.board(&scope()).await.expect("board");
+    let by_id = |id: &str| {
+        board[0]
+            .runs
+            .iter()
+            .find(|run| run.id == remote(id))
+            .expect("run")
+    };
+    let big = by_id("r-big");
+    assert_eq!(big.role, Some(Role::Developer));
+    assert_eq!(big.tokens.input, i64::MAX as u64);
+    assert_eq!(big.tokens.output, 4);
+    assert_eq!(big.tokens.total, Some(i64::MAX as u64));
+    let plain = by_id("r-plain");
+    assert_eq!((plain.tokens.input, plain.tokens.total), (0, None));
+    assert_eq!(plain.role, None);
+    let counted = by_id("r-counted");
+    assert_eq!(
+        (
+            counted.tokens.input,
+            counted.tokens.output,
+            counted.tokens.total
+        ),
+        (10, 0, Some(10 + 3 + 4))
+    );
+}
+
+#[tokio::test]
+async fn ac21c_sums_that_overflow_u64_saturate_and_the_read_succeeds() {
+    let f = fixture().await;
+    let mut huge = run("r-huge", None, "completed", 100, i64::MAX as u64);
+    for model in ["m2", "m3", "m4"] {
+        let mut line = huge.run.usage[0].clone();
+        line.model = ModelId::new(model).expect("model");
+        huge.run.usage.push(line);
+    }
+    f.store
+        .store_issue(&scope(), batch(10, vec![huge]))
+        .await
+        .expect("store");
+    let board = f.store.board(&scope()).await.expect("board");
+    let tokens = board[0].runs[0].tokens;
+    assert_eq!(
+        (tokens.input, tokens.total),
+        (i64::MAX as u64, Some(i64::MAX as u64))
+    );
+}
+
+#[tokio::test]
 async fn a_token_count_above_i64_max_is_refused_and_nothing_is_stored() {
     let f = fixture().await;
     let error = f

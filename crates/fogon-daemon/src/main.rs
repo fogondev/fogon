@@ -6,6 +6,8 @@
 mod app;
 mod connection;
 mod engine;
+mod events;
+mod sse;
 mod store;
 
 use std::io::Write;
@@ -28,10 +30,15 @@ use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Notify, watch};
 
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::connection::{Connection, remove};
 use crate::engine::Engine;
+use crate::events::EventLog;
+
+/// How long the daemon waits for the server to drain after the stop signal.
+const STOP_BACKSTOP: Duration = Duration::from_secs(5);
 
 /// Fogón daemon: the local API the CLI and the desktop app will use.
 #[derive(Debug, Parser)]
@@ -146,7 +153,12 @@ fn load(config: &Path) -> Result<Option<(Factory, Secret)>, String> {
 }
 
 /// The collector's engine: the adapter for the file's orchestrator, on the state.
-fn engine(factory: &Factory, token: &Secret, state: SqliteStateStore) -> Result<Engine, String> {
+fn engine(
+    factory: &Factory,
+    token: &Secret,
+    state: SqliteStateStore,
+    events: Arc<EventLog>,
+) -> Result<Engine, String> {
     let settings = factory.orchestrator();
     let base_url = normalize_base_url(settings.url())
         .map_err(|problem| format!("orchestrator.url is invalid: {problem}"))?;
@@ -158,7 +170,7 @@ fn engine(factory: &Factory, token: &Secret, state: SqliteStateStore) -> Result<
         .workflow_template()
         .map_err(|error| error.to_string())?;
     let gates = StageRules::from_template(&template, Timestamp(0)).gates;
-    Ok(Engine::new(state, orchestrator, scope, gates))
+    Ok(Engine::new(state, orchestrator, scope, gates, events))
 }
 
 /// The body of `GET /v1/kitchen`, in file order.
@@ -235,9 +247,11 @@ async fn run(cli: Cli) -> Result<(), String> {
     let state = SqliteStateStore::open(&state_path)
         .await
         .map_err(|error| error.to_string())?;
+    let events = Arc::new(EventLog::new()?);
+    let (stop_tx, stop_rx) = watch::channel(false);
     let engine = loaded
         .as_ref()
-        .map(|(factory, token)| engine(factory, token, state))
+        .map(|(factory, token)| engine(factory, token, state, events.clone()))
         .transpose()?
         .map(Arc::new);
     let factory = loaded.map(|(factory, _)| factory);
@@ -268,16 +282,44 @@ async fn run(cli: Cli) -> Result<(), String> {
         }),
         kitchen: factory.as_ref().map(kitchen),
         engine: engine.clone(),
+        events,
+        stop: stop_rx,
     });
     let collector = engine.map(|engine| {
         tokio::spawn(engine.collect_forever(Duration::from_secs(u64::from(poll_interval))))
     });
-    let served = axum::serve(listener, router(app))
-        .with_graceful_shutdown(stop)
-        .await;
+    let served = serve(listener, app, stop, stop_tx).await;
     if let Some(collector) = collector {
         collector.abort();
     }
     remove(&file, &connection.token);
     served.map_err(|error| error.to_string())
+}
+
+/// Serves until `stop` resolves. Then it tells every open stream to end and lets the server
+/// drain. A stream that does not end must not keep the daemon (and the token in its file)
+/// alive: `STOP_BACKSTOP` after the signal the daemon stops waiting.
+async fn serve(
+    listener: TcpListener,
+    app: Arc<App>,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+    streams: watch::Sender<bool>,
+) -> std::io::Result<()> {
+    let signalled = Arc::new(Notify::new());
+    let announce = signalled.clone();
+    let shutdown = async move {
+        stop.await;
+        let _ = streams.send(true);
+        announce.notify_one();
+    };
+    let server = std::future::IntoFuture::into_future(
+        axum::serve(listener, router(app)).with_graceful_shutdown(shutdown),
+    );
+    tokio::select! {
+        result = server => result,
+        () = async {
+            signalled.notified().await;
+            tokio::time::sleep(STOP_BACKSTOP).await;
+        } => Ok(()),
+    }
 }

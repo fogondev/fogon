@@ -1163,3 +1163,523 @@ fn without_a_factory_the_service_board_asks_for_the_setup() {
         (409, "setup_required")
     );
 }
+
+// ---- Part C3: the event stream and the kitchen state ----
+
+/// One block of a Server-Sent Events stream.
+#[derive(Debug, Default)]
+struct Block {
+    id: Option<String>,
+    event: Option<String>,
+    data: Option<String>,
+    comment: Option<String>,
+}
+
+impl Block {
+    fn json(&self) -> Value {
+        serde_json::from_str(self.data.as_ref().unwrap()).unwrap()
+    }
+
+    fn seq(&self) -> u64 {
+        self.id
+            .as_ref()
+            .unwrap()
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+}
+
+/// An open `GET /v1/events`, read by hand. HTTP/1.0, so the body is not chunked.
+struct Sse {
+    stream: TcpStream,
+    buf: Vec<u8>,
+    raw: String,
+    status: u16,
+    eof: bool,
+}
+
+impl Sse {
+    fn open(daemon: &Daemon, path: &str, extra: &[(&str, &str)]) -> Self {
+        let mut stream = TcpStream::connect(("127.0.0.1", daemon.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut head = format!(
+            "GET {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\n",
+            daemon.host(),
+            daemon.token
+        );
+        for (name, value) in extra {
+            let _ = write!(head, "{name}: {value}\r\n");
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut sse = Self {
+            stream,
+            buf: Vec::new(),
+            raw: String::new(),
+            status: 0,
+            eof: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(end) = sse.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&sse.buf[..end]).into_owned();
+                sse.status = head.split(' ').nth(1).unwrap().parse().unwrap();
+                sse.buf.drain(..end + 4);
+                return sse;
+            }
+            assert!(Instant::now() < deadline && !sse.eof, "no response head");
+            sse.fill();
+        }
+    }
+
+    fn fill(&mut self) {
+        let mut chunk = [0_u8; 4096];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => self.eof = true,
+            Ok(n) => {
+                self.buf.extend_from_slice(&chunk[..n]);
+                self.raw.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => self.eof = true,
+            Err(_) => {}
+        }
+    }
+
+    /// The next block, or `None` when none comes within `within` or the stream ended.
+    fn next(&mut self, within: Duration) -> Option<Block> {
+        let deadline = Instant::now() + within;
+        loop {
+            let text = String::from_utf8_lossy(&self.buf).into_owned();
+            if let Some(end) = text.find("\n\n") {
+                self.buf.drain(..end + 2);
+                let mut block = Block::default();
+                for line in text[..end].lines() {
+                    if let Some(value) = line.strip_prefix("id: ") {
+                        block.id = Some(value.to_owned());
+                    } else if let Some(value) = line.strip_prefix("event: ") {
+                        block.event = Some(value.to_owned());
+                    } else if let Some(value) = line.strip_prefix("data: ") {
+                        block.data = Some(value.to_owned());
+                    } else if let Some(value) = line.strip_prefix(": ") {
+                        block.comment = Some(value.to_owned());
+                    }
+                }
+                return Some(block);
+            }
+            if self.eof || Instant::now() >= deadline {
+                return None;
+            }
+            self.fill();
+        }
+    }
+
+    /// Every block that arrives until none comes for `quiet`. Keep-alives are skipped.
+    fn settle(&mut self, quiet: Duration) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        while let Some(block) = self.next(quiet) {
+            if block.comment.is_none() {
+                blocks.push(block);
+            }
+        }
+        blocks
+    }
+
+    /// The next block that is not a keep-alive.
+    fn event(&mut self, within: Duration) -> Option<Block> {
+        let deadline = Instant::now() + within;
+        loop {
+            let block = self.next(deadline.saturating_duration_since(Instant::now()))?;
+            if block.comment.is_none() {
+                return Some(block);
+            }
+        }
+    }
+}
+
+const QUIET: Duration = Duration::from_millis(600);
+
+fn hello(sse: &mut Sse) -> Block {
+    let block = sse.event(Duration::from_secs(5)).expect("hello");
+    assert_eq!(block.event.as_deref(), Some("hello"));
+    block
+}
+
+/// The checks of the contract's `Event` payloads that a client relies on.
+fn check_payload(kind: &str, data: &Value) {
+    let has = |value: &Value, keys: &[&str]| {
+        for key in keys {
+            assert!(value.get(key).is_some(), "{kind}: no {key} in {value}");
+        }
+    };
+    let issue = |value: &Value| has(value, &["key", "title", "project", "status"]);
+    match kind {
+        "hello" => has(
+            data,
+            &["epoch", "last_event_id", "started_at", "contract_version"],
+        ),
+        "resync" | "collector.recovered" => assert_eq!(data, &json!({})),
+        "issue.added" => issue(&data["issue"]),
+        "issue.status_changed" => {
+            issue(&data["issue"]);
+            has(data, &["from", "to"]);
+        }
+        "run.started" | "run.finished" => {
+            issue(&data["issue"]);
+            has(
+                &data["run"],
+                &[
+                    "id",
+                    "agent",
+                    "role",
+                    "status",
+                    "in_flight",
+                    "created_at",
+                    "started_at",
+                    "completed_at",
+                    "tokens",
+                ],
+            );
+            has(
+                &data["run"]["tokens"],
+                &["input", "output", "cache_read", "cache_write", "total"],
+            );
+            assert_eq!(data["run"]["in_flight"], kind == "run.started");
+        }
+        "station.changed" => has(data, &["agent", "from", "to"]),
+        "kitchen.changed" => has(
+            data,
+            &[
+                "agents_active",
+                "waiting_at_pass",
+                "task_blocked",
+                "stations",
+            ],
+        ),
+        "collector.failed" => assert!(data["message"].is_string()),
+        other => panic!("an event the contract does not list for C3: {other}"),
+    }
+    assert!(contract().contains(kind));
+}
+
+fn check_block(block: &Block) {
+    let kind = block.event.as_deref().unwrap();
+    check_payload(kind, &block.json());
+    let id = block.id.as_ref().unwrap();
+    let (epoch, seq) = id.split_once('-').unwrap();
+    assert!(
+        epoch.len() == 8
+            && epoch
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert!(seq.parse::<u64>().is_ok());
+}
+
+/// The seeded board, then what changes in it: FOGO-2 goes to `in_dev`, the developer's run ends
+/// and the chief starts one.
+fn change_the_board(emulator: &Emulator, now: i64) {
+    let later = at(now + MINUTE);
+    emulator.with_state(|state| {
+        for issue in state["issues"].as_array_mut().unwrap() {
+            if issue["identifier"] == "FOGO-2" {
+                issue["status"] = json!("in_dev");
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
+            }
+            if issue["identifier"] == "FOGO-3" {
+                issue["updated_at"] = json!(later);
+                issue["last_activity_at"] = json!(later);
+            }
+        }
+        let runs = state["task_runs"].as_object_mut().unwrap();
+        runs[&uid(0x103)][0]["status"] = json!("completed");
+        runs[&uid(0x103)][0]["completed_at"] = json!(at(now + 30 * SECOND));
+        runs.insert(
+            uid(0x102),
+            json!([{"id": uid(0x202), "issue_id": uid(0x102), "agent_id": uid(0xa),
+                "status": "running", "created_at": at(now + 10 * SECOND),
+                "started_at": at(now + 20 * SECOND)}]),
+        );
+    });
+}
+
+#[test]
+fn ac22_ac23_ac26_the_stream_follows_the_board_and_resumes_exactly() {
+    let now = now_millis();
+    let emulator = Emulator::start(Seed::from_json(&board_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+
+    // AC26: the state of the seeded timeline.
+    let state = daemon.get("/v1/kitchen/state", &[]);
+    assert_eq!(state.status, 200, "{}", state.body);
+    assert_eq!(
+        state.json(),
+        json!({"agents_active": 1, "waiting_at_pass": true, "task_blocked": true,
+            "stations": [{"agent": "chief-of-staff", "state": "idle"},
+                         {"agent": "developer", "state": "cooking"}]})
+    );
+
+    // AC22: `hello` first; the first cycle emitted nothing.
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    assert_eq!(sse.status, 200);
+    let first = hello(&mut sse);
+    let data = first.json();
+    assert_eq!(data["last_event_id"], Value::Null);
+    assert_eq!(data["contract_version"], contract_version());
+    assert_eq!(data["epoch"].as_str().unwrap().len(), 8);
+    assert_eq!(
+        first.id.as_deref(),
+        Some(format!("{}-0", data["epoch"].as_str().unwrap()).as_str())
+    );
+    assert_eq!(data["started_at"], daemon.info["started_at"]);
+    assert!(
+        sse.next(QUIET).is_none(),
+        "the baseline cycle emitted events"
+    );
+
+    change_the_board(&emulator, now);
+    let mut seen: Vec<Block> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let wanted = [
+        "issue.status_changed",
+        "run.started",
+        "run.finished",
+        "station.changed",
+        "kitchen.changed",
+    ];
+    while !wanted
+        .iter()
+        .all(|kind| seen.iter().any(|b| b.event.as_deref() == Some(kind)))
+    {
+        assert!(Instant::now() < deadline, "events so far: {seen:?}");
+        if let Some(block) = sse.event(Duration::from_secs(1)) {
+            seen.push(block);
+        }
+    }
+    seen.extend(sse.settle(QUIET));
+    let seqs: Vec<u64> = seen.iter().map(Block::seq).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    seen.iter().for_each(check_block);
+    let kitchen = seen
+        .iter()
+        .rev()
+        .find(|b| b.event.as_deref() == Some("kitchen.changed"))
+        .unwrap();
+    // The event carries the whole state, as the read does.
+    assert_eq!(kitchen.json(), daemon.get("/v1/kitchen/state", &[]).json());
+    let changed = seen
+        .iter()
+        .find(|b| b.event.as_deref() == Some("issue.status_changed"))
+        .unwrap()
+        .json();
+    assert_eq!(
+        (
+            changed["issue"]["key"].as_str(),
+            changed["from"].as_str(),
+            changed["to"].as_str()
+        ),
+        (Some("FOGO-2"), Some("todo"), Some("in_dev"))
+    );
+    let everything = format!("{}{}", sse.raw, serde_json::to_string(&data).unwrap());
+    assert!(!everything.contains(SECRET) && !everything.contains(&daemon.token));
+
+    check_resume(&daemon, data["epoch"].as_str().unwrap(), &seen);
+}
+
+/// AC23: reconnect after the first event and get exactly the rest, in order.
+fn check_resume(daemon: &Daemon, epoch: &str, seen: &[Block]) {
+    let after = seen[0].id.clone().unwrap();
+    let mut resumed = Sse::open(daemon, "/v1/events", &[("Last-Event-ID", &after)]);
+    let replay: Vec<Block> = resumed.settle(QUIET);
+    let ids = |blocks: &[Block]| {
+        blocks
+            .iter()
+            .map(|b| b.id.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&replay), ids(&seen[1..]));
+    // The query behaves the same, and the header wins over it.
+    let mut by_query = Sse::open(daemon, &format!("/v1/events?last_event_id={after}"), &[]);
+    assert_eq!(ids(&by_query.settle(QUIET)), ids(&seen[1..]));
+    let mut header_wins = Sse::open(
+        daemon,
+        "/v1/events?last_event_id=nonsense",
+        &[("Last-Event-ID", &after)],
+    );
+    assert_eq!(ids(&header_wins.settle(QUIET)), ids(&seen[1..]));
+    let mut header_bad = Sse::open(
+        daemon,
+        &format!("/v1/events?last_event_id={after}"),
+        &[("Last-Event-ID", "nonsense")],
+    );
+    assert_eq!(
+        header_bad
+            .event(Duration::from_secs(5))
+            .unwrap()
+            .event
+            .as_deref(),
+        Some("resync")
+    );
+    // Another epoch, an id newer than the last event, a malformed one: `resync` first.
+    let newest = seen.last().unwrap().seq();
+    for bad in [
+        "deadbeef-1".to_owned(),
+        format!("{epoch}-{}", newest + 1),
+        format!("{epoch}-99999999999999999999"),
+        format!("{epoch}-x"),
+    ] {
+        let mut sse = Sse::open(daemon, "/v1/events", &[("Last-Event-ID", &bad)]);
+        let block = sse.event(Duration::from_secs(5)).unwrap();
+        assert_eq!(block.event.as_deref(), Some("resync"), "{bad}");
+        assert_eq!(block.json(), json!({}));
+        assert_eq!(block.id, seen.last().unwrap().id, "{bad}");
+    }
+}
+
+#[test]
+fn ac25_the_collector_events_come_once_per_streak_and_carry_no_secret() {
+    let now = now_millis();
+    let seed = || Seed::from_json(&board_seed(now).to_string()).unwrap();
+    let emulator = Emulator::start(seed()).unwrap();
+    let port = emulator.local_addr().port();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    assert!(sse.next(QUIET).is_none(), "the first cycle emitted events");
+
+    drop(emulator);
+    let failed = sse
+        .event(Duration::from_secs(20))
+        .expect("collector.failed");
+    assert_eq!(failed.event.as_deref(), Some("collector.failed"));
+    check_block(&failed);
+    let message = failed.json()["message"].as_str().unwrap().to_owned();
+    assert_eq!(collector(&daemon)["last_error"], json!(message));
+    // Two more failing cycles: no second event for the streak.
+    assert!(
+        sse.event(Duration::from_secs(11)).is_none(),
+        "a second collector.failed"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _again = loop {
+        match Emulator::start_on(seed(), port) {
+            Ok(emulator) => break emulator,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "cannot rebind the port: {error}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    let recovered = sse
+        .event(Duration::from_secs(20))
+        .expect("collector.recovered");
+    assert_eq!(recovered.event.as_deref(), Some("collector.recovered"));
+    check_block(&recovered);
+    assert!(
+        sse.settle(Duration::from_secs(6)).is_empty(),
+        "nothing else changed"
+    );
+    assert!(!sse.raw.contains(SECRET) && !sse.raw.contains(&daemon.token));
+}
+
+#[test]
+fn ac25_an_idle_stream_gets_a_keep_alive_and_setup_mode_still_streams() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    assert_eq!(sse.status, 200);
+    hello(&mut sse);
+    let block = sse
+        .next(Duration::from_secs(16))
+        .expect("a keep-alive within 16 seconds");
+    assert_eq!(block.comment.as_deref(), Some("keep-alive"));
+    // AC26: the state read needs the setup first.
+    let reply = daemon.get("/v1/kitchen/state", &[]);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn ac25b_sigterm_ends_open_streams_and_the_daemon_exits_in_time() {
+    for setup in [false, true] {
+        let home = Home::new();
+        if setup {
+            fs::remove_file(home.factory()).unwrap();
+        }
+        let daemon = home.start(&[]);
+        let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+        hello(&mut sse);
+        let started = Instant::now();
+        let output = daemon.terminate();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(started.elapsed() < Duration::from_secs(5), "setup={setup}");
+        assert!(!home.connection_file().exists());
+        assert!(sse.next(Duration::from_secs(3)).is_none());
+        assert!(sse.eof, "the stream ended (setup={setup})");
+    }
+}
+
+#[test]
+fn ac25c_a_33rd_stream_is_refused_until_one_closes() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let mut open: Vec<Sse> = (0..32)
+        .map(|_| {
+            let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+            assert_eq!(sse.status, 200);
+            hello(&mut sse);
+            sse
+        })
+        .collect();
+    let refused = daemon.get("/v1/events", &[]);
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (503, "too_many_streams")
+    );
+    assert!(refused.body.len() < 200);
+    drop(open.pop());
+    wait_for("a free place", || {
+        Sse::open(&daemon, "/v1/events", &[]).status == 200
+    });
+}
+
+#[test]
+fn the_routes_of_part_c3_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> =
+        [("GET", "/v1/events"), ("GET", "/v1/kitchen/state")]
+            .map(|(m, p)| (m.to_owned(), p.to_owned()))
+            .into_iter()
+            .collect();
+    assert_eq!(contract_operations("C3"), expected);
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.get("/v1/kitchen/state", &[]).status, 200);
+    assert_eq!(daemon.health_contract(), contract_version());
+}
+
+impl Daemon {
+    fn health_contract(&self) -> String {
+        self.get("/v1/health", &[]).json()["contract_version"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}

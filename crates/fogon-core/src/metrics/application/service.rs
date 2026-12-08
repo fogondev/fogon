@@ -2,7 +2,7 @@ use super::collect::MetricsError;
 use super::ports::MetricsStore;
 use crate::factory::application::StateStore;
 use crate::factory::domain::{StateScope, Timestamp};
-use crate::metrics::domain::{Board, BoardInput, Gate, build_board};
+use crate::metrics::domain::{Board, BoardInput, Gate, Snapshot, build_board};
 use crate::shared::domain::Name;
 
 /// What [`service_board`] reads besides the ports.
@@ -55,4 +55,28 @@ pub async fn service_board(
         day: ctx.day,
         project: wanted.as_ref(),
     }))
+}
+
+/// The snapshot of the board as last collected, over every project: what the event stream diffs
+/// from one collector cycle to the next.
+///
+/// # Errors
+/// A state error when the state cannot be read.
+pub async fn service_snapshot(ctx: &BoardContext<'_>) -> Result<Snapshot, MetricsError> {
+    let projects = ctx.state.projects(ctx.scope).await?;
+    let agents = ctx.state.agents(ctx.scope).await?;
+    let issues = ctx.store.board(ctx.scope).await?;
+    let timelines = ctx.store.timelines(ctx.scope).await?;
+    let input = BoardInput {
+        projects: &projects,
+        agents: &agents,
+        issues: &issues,
+        timelines: &timelines,
+        gates: ctx.gates,
+        now: ctx.now,
+        day: ctx.day,
+        project: None,
+    };
+    let board = build_board(&input);
+    Ok(Snapshot::build(&input, &board))
 }

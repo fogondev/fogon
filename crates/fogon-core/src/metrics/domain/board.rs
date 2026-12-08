@@ -76,9 +76,52 @@ impl StationState {
     }
 }
 
+/// The token sums of one run (the contract's `Tokens`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunTokens {
+    /// Input tokens.
+    pub input: u64,
+    /// Output tokens.
+    pub output: u64,
+    /// Cache read tokens.
+    pub cache_read: u64,
+    /// Cache write tokens.
+    pub cache_write: u64,
+    /// The sum of the four (saturating), or none when the run has no usage row yet.
+    pub total: Option<u64>,
+}
+
+impl RunTokens {
+    /// The largest count served: `i64::MAX`, what the contract's integers and the state hold.
+    pub const MAX: u64 = i64::MAX as u64;
+
+    /// The sums of a run that has usage rows. Every count and the total saturate at
+    /// [`RunTokens::MAX`].
+    #[must_use]
+    pub fn counted(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Self {
+        let cap = |value: u64| value.min(Self::MAX);
+        Self {
+            input: cap(input),
+            output: cap(output),
+            cache_read: cap(cache_read),
+            cache_write: cap(cache_write),
+            total: Some(cap(input
+                .saturating_add(output)
+                .saturating_add(cache_read)
+                .saturating_add(cache_write))),
+        }
+    }
+}
+
 /// A run, as the board needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardRun {
+    /// ID in the orchestrator.
+    pub id: RemoteId,
+    /// The role it ran as, when known.
+    pub role: Option<Role>,
+    /// The tokens it used.
+    pub tokens: RunTokens,
     /// The agent that ran it, when known.
     pub agent: Option<RemoteId>,
     /// Status.

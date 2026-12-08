@@ -26,6 +26,9 @@ fn run(
     ended: Option<i64>,
 ) -> BoardRun {
     BoardRun {
+        id: remote(&format!("run-{agent}-{created}")),
+        role: None,
+        tokens: RunTokens::default(),
         agent: Some(remote(agent)),
         status: RunStatus::new(state).expect("run status"),
         created_at: Timestamp(created),
