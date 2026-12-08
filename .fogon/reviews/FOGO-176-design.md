@@ -1,5 +1,46 @@
 # FOGO-176 design review (CISO)
 
+## Round 2: spec revision 3 at `625577c`. Result: **approved** (0 blocking, 3 non-blocking)
+
+### Earlier findings
+
+- **F1: resolved.** The human's host check (V1–V5) shows that the rules rendered today never fenced sandboxed shell
+  writes in the checkout (V1, V5a). `Edit(*/g)` refuses both the Edit tool and a shell `git checkout` at the checkout
+  root, and allows nested files (V3, V4, V5b). The decision renders `Edit(*/g)`/`Write(*/g)` for every `deny_write`
+  glob. Nothing loosens at the root, subprocess writes gain a fence, and the guard and `policy.json` are unchanged.
+  AC 1–4 pin the rendered list.
+- **N1: resolved** (Security, residual risks).
+- **N2: resolved** (code comment says only `Edit(...)` is known to take effect).
+- **N3: resolved** (AC 5 reads the names from the embedded pack, not a hand-written list).
+- **Replacing `Edit(g)` instead of adding next to it: agreed.** V5a shows `Edit(g)` adds nothing at the root, and
+  keeping it would keep the any-depth over-match this issue removes.
+
+### New non-blocking findings
+
+- **N4: the sandbox fence covers depth-1 checkouts only.** A checkout or worktree the agent creates deeper, for example
+  `git worktree add .fogon/tmp/wt <branch>` inside the clone, holds root gate files at depth 3. `*/g` doesn't reach
+  them, so a subprocess write there is not fenced by the sandbox. A file-tool write is still blocked:
+  `repo_relative` picks the deepest `.git`. A full-git role can also build commits through plumbing without writing
+  any file. This is pre-existing and not a regression: today no subprocess write is fenced at all. Add it to the
+  residual risks in the Security section. The final control for gate files stays the pull request diff, reviewed at
+  security_review and by the human.
+- **N5: the anchor assumption is checked only in a comment.** A test on `render.rs` can't see the runtime layout. If
+  practical, `prepare-run` (it runs outside the sandbox with the run directory and the repository list) could warn when
+  a clone is not directly under the session's working directory. Follow-up; not required here.
+- **N6: the session's working directory.** The rule anchors to the directory the session started in, not to the
+  shell's current `cd`. The host check started the session in `R` and ran `git -C repo`, which matches. The
+  Developer's post-merge reinstall check should also run a shell `git checkout -- Makefile` from inside the clone
+  (after a `cd`) and confirm it is still refused.
+
+### What I'll check at security_review
+
+- The loop renders exactly `Edit(*/{glob})` then `Write(*/{glob})` in `deny_write` order. No bare `Edit(g)` remains in
+  any role's rendered settings.
+- AC 5 reads the names from the embedded pack, and `policy.json` is byte-for-byte unchanged in its `deny_write`.
+- The doc comment states the D70 anchor assumption.
+
+## Round 1
+
 Spec: `.fogon/specs/FOGO-176.md` at `db59f3f`. Result: **rejected** (1 blocking, 3 non-blocking).
 
 ## Threat model
