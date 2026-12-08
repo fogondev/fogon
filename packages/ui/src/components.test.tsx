@@ -191,6 +191,22 @@ function Fire() {
   );
 }
 
+function Twice() {
+  const toast = useToast();
+  return (
+    <Button
+      onClick={() => {
+        toast({ id: "shipped", title: "Order up!" });
+        toast({ id: "shipped", title: "Order up!" });
+        toast({ title: "No id" });
+        toast({ title: "No id" });
+      }}
+    >
+      Fire twice
+    </Button>
+  );
+}
+
 describe("AC9b: feedback and headings", () => {
   it("shows a toast for a finished action, which can be dismissed", async () => {
     const user = userEvent.setup();
@@ -203,6 +219,18 @@ describe("AC9b: feedback and headings", () => {
     expect(await screen.findByText("Order up!")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(screen.queryByText("Order up!")).toBeNull());
+  });
+
+  it("replaces a toast that has the same id instead of stacking a copy", async () => {
+    const user = userEvent.setup();
+    render(
+      <ToastProvider>
+        <Twice />
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Fire twice" }));
+    expect(await screen.findAllByText("Order up!")).toHaveLength(1);
+    expect(screen.getAllByText("No id")).toHaveLength(2);
   });
 
   it("needs a provider to toast", () => {

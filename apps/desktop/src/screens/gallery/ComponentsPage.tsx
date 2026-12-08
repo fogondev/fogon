@@ -38,11 +38,16 @@ function Row({ children }: { children: ReactNode }) {
 
 function ToastOnMount() {
   const toast = useToast();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the fixture fires once, when it mounts.
+  // Stable ids: React StrictMode runs this effect twice in dev, and the second call replaces the first.
   useEffect(() => {
-    toast({ title: "Order up!", description: "FOGO-154 shipped" });
-    toast({ title: "The pass is closed", description: "Try again in a minute.", tone: "failure" });
-  }, []);
+    toast({ id: "shipped", title: "Order up!", description: "FOGO-154 shipped" });
+    toast({
+      id: "closed",
+      title: "The pass is closed",
+      description: "Try again in a minute.",
+      tone: "failure",
+    });
+  }, [toast]);
   return <p className="text-body-sm text-ink-muted">Toasts appear in the bottom-right corner.</p>;
 }
 

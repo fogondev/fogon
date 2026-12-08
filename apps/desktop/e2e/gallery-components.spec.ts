@@ -38,15 +38,26 @@ test("every base-component fixture renders in both themes", async ({ page }) => 
 test("the destructive button is neutral on the page and destructive in the confirm dialog", async ({
   page,
 }) => {
-  await page.goto("/dev/gallery/components?theme=dark&fixture=buttons");
-  const background = (locator: ReturnType<typeof page.locator>) =>
-    locator.evaluate((node) => getComputedStyle(node).backgroundColor);
-  const secondary = await background(page.getByRole("button", { name: "secondary · default" }));
-  expect(await background(page.getByRole("button", { name: "destructive · default" }))).toBe(
+  // `?theme=` is applied after the first render and buttons fade their colors: wait for the theme, and
+  // turn transitions off, so the colors read are the final ones and not a moment of the fade.
+  const open = async (fixture: string) => {
+    await page.goto(`/dev/gallery/components?theme=dark&fixture=${fixture}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.addStyleTag({
+      content: "*,*::before,*::after{transition:none!important;animation:none!important}",
+    });
+  };
+
+  await open("buttons");
+  const secondary = await page
+    .getByRole("button", { name: "secondary · default" })
+    .evaluate((node) => getComputedStyle(node).backgroundColor);
+  await expect(page.getByRole("button", { name: "destructive · default" })).toHaveCSS(
+    "background-color",
     secondary,
   );
 
-  await page.goto("/dev/gallery/components?theme=dark&fixture=confirm-dialog");
+  await open("confirm-dialog");
   const remove = page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true });
-  expect(await background(remove)).toBe("rgb(255, 107, 107)");
+  await expect(remove).toHaveCSS("background-color", "rgb(255, 107, 107)");
 });

@@ -9,11 +9,18 @@ export interface ToastMessage {
   title: string;
   description?: string;
   tone?: "success" | "failure";
+  /**
+   * A stable name for this toast. Showing a toast whose `id` is already on screen replaces it instead of adding
+   * a second one, so a double effect (React StrictMode) or a repeated event does not stack copies.
+   */
+  id?: string;
 }
 
 interface Entry extends ToastMessage {
-  id: number;
+  key: number;
 }
+
+let nextKey = 0;
 
 const ToastContext = createContext<((message: ToastMessage) => void) | null>(null);
 
@@ -37,10 +44,20 @@ export interface ToastProviderProps {
 export function ToastProvider({ children, duration = 5000 }: ToastProviderProps) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const show = useCallback((message: ToastMessage) => {
-    setEntries((current) => [...current, { ...message, id: Date.now() + current.length }]);
+    setEntries((current) => {
+      const same =
+        message.id === undefined ? -1 : current.findIndex((entry) => entry.id === message.id);
+      if (same === -1) {
+        nextKey += 1;
+        return [...current, { ...message, key: nextKey }];
+      }
+      return current.map((entry, index) =>
+        index === same ? { ...message, key: entry.key } : entry,
+      );
+    });
   }, []);
-  const remove = useCallback((id: number) => {
-    setEntries((current) => current.filter((entry) => entry.id !== id));
+  const remove = useCallback((key: number) => {
+    setEntries((current) => current.filter((entry) => entry.key !== key));
   }, []);
   const context = useMemo(() => show, [show]);
   return (
@@ -49,10 +66,10 @@ export function ToastProvider({ children, duration = 5000 }: ToastProviderProps)
         {children}
         {entries.map((entry) => (
           <Primitive.Root
-            key={entry.id}
+            key={entry.key}
             onOpenChange={(open) => {
               if (!open) {
-                remove(entry.id);
+                remove(entry.key);
               }
             }}
             className={cn(
