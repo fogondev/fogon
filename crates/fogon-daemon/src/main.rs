@@ -7,6 +7,7 @@ mod app;
 mod connection;
 mod engine;
 mod events;
+mod query;
 mod sse;
 mod store;
 
@@ -22,7 +23,7 @@ use fogon_core::factory::application::{
     resolve_token, sync_scope,
 };
 use fogon_core::factory::domain::{Factory, Timestamp};
-use fogon_core::metrics::domain::StageRules;
+use fogon_core::metrics::domain::{CostRules, StageRules};
 use fogon_core::shared::domain::{Name, Secret};
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
@@ -169,8 +170,15 @@ fn engine(
     let template = EmbeddedBrigadePack
         .workflow_template()
         .map_err(|error| error.to_string())?;
-    let gates = StageRules::from_template(&template, Timestamp(0)).gates;
-    Ok(Engine::new(state, orchestrator, scope, gates, events))
+    let stages = StageRules::from_template(&template, Timestamp(0));
+    let costing = CostRules::from_factory(factory);
+    Ok(Engine::new(
+        state,
+        orchestrator,
+        scope,
+        (stages, costing),
+        events,
+    ))
 }
 
 /// The body of `GET /v1/kitchen`, in file order.

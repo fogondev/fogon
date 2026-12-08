@@ -124,7 +124,7 @@ async fn ac20_titles_and_creation_times_are_kept_and_old_rows_read_as_unknown() 
         )
         .await
         .expect("store");
-    let board = f.store.board(&scope()).await.expect("board");
+    let board = f.store.board(&scope(), Timestamp(0)).await.expect("board");
     assert_eq!(board.len(), 1);
     assert!(board[0].title.is_none() && board[0].created_at.is_none());
     assert_eq!(board[0].runs.len(), 1);
@@ -135,7 +135,7 @@ async fn ac20_titles_and_creation_times_are_kept_and_old_rows_read_as_unknown() 
     titled.issue.title = Some(IssueTitle::new("A \u{202e} title"));
     titled.issue.created_at = Some(Timestamp(5));
     f.store.store_issue(&scope(), titled).await.expect("again");
-    let board = f.store.board(&scope()).await.expect("board");
+    let board = f.store.board(&scope(), Timestamp(0)).await.expect("board");
     assert_eq!(
         board[0].title.as_ref().map(IssueTitle::as_str),
         Some("A <U+202E> title")
@@ -382,7 +382,7 @@ async fn ac21c_the_board_read_has_each_runs_id_role_and_saturating_token_sums() 
     .await
     .expect("negative");
 
-    let board = f.store.board(&scope()).await.expect("board");
+    let board = f.store.board(&scope(), Timestamp(0)).await.expect("board");
     let by_id = |id: &str| {
         board[0]
             .runs
@@ -422,7 +422,7 @@ async fn ac21c_sums_that_overflow_u64_saturate_and_the_read_succeeds() {
         .store_issue(&scope(), batch(10, vec![huge]))
         .await
         .expect("store");
-    let board = f.store.board(&scope()).await.expect("board");
+    let board = f.store.board(&scope(), Timestamp(0)).await.expect("board");
     let tokens = board[0].runs[0].tokens;
     assert_eq!(
         (tokens.input, tokens.total),
