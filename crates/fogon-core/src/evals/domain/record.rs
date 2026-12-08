@@ -72,6 +72,10 @@ pub struct Turn {
     pub num_turns: Option<u32>,
     /// Token usage per provider and model; empty without a provider.
     pub usage: Vec<UsageEntry>,
+    /// Why a turn that did not end well ended: the provider's `result` line (its error and text)
+    /// or the container's last line, redacted and bounded. Absent in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Tokens of one provider and model, as the metrics domain's `UsageLine`.

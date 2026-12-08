@@ -446,6 +446,12 @@ fn run_inner(
     summarize(out, &suite, &rules, &report, &out_dir)
 }
 
+/// What replaces the comparison when no run reached the model.
+fn no_comparison_line(runs: usize) -> String {
+    let noun = if runs == 1 { "run" } else { "runs" };
+    format!("{runs} {noun} failed before the model answered; no comparison")
+}
+
 /// Step 4: the comparison of this invocation's records, what was not run, the totals; the exit code.
 fn summarize(
     out: &mut dyn Write,
@@ -466,7 +472,24 @@ fn summarize(
         }
     }
     let mut regressed = false;
-    if !report.runs.is_empty() {
+    let early = report
+        .runs
+        .iter()
+        .filter(|run| run.failed_before_model())
+        .count();
+    if early > 0 && early == report.runs.len() {
+        // `pass 0/1 -> 0/1` would read as a result; no turn reached the model (exit code 1 below).
+        say(out, &no_comparison_line(early));
+    } else if !report.runs.is_empty() {
+        if early > 0 {
+            say(
+                out,
+                &format!(
+                    "warning: {early} of {} runs failed before the model answered; the comparison counts them as failures",
+                    report.runs.len()
+                ),
+            );
+        }
         let comparison = compare_records(suite, baseline, candidate, rules)?;
         regressed = comparison.regressions > 0;
         crate::eval::print_comparison(out, &comparison);
@@ -497,6 +520,18 @@ fn summarize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_without_a_comparison_names_the_failed_runs() {
+        assert_eq!(
+            no_comparison_line(2),
+            "2 runs failed before the model answered; no comparison"
+        );
+        assert_eq!(
+            no_comparison_line(1),
+            "1 run failed before the model answered; no comparison"
+        );
+    }
 
     #[test]
     fn a_run_id_is_sixteen_hex_digits_and_never_repeats() {

@@ -73,6 +73,29 @@ impl AgentProvider for ClaudeCodeProvider {
             _ => Some(StreamEvent::Other),
         }
     }
+
+    fn result_text(&self, line: &str) -> Option<String> {
+        Self::result_text_of(line)
+    }
+}
+
+impl ClaudeCodeProvider {
+    /// The `error` and the `result` text of a stream-json `result` line, joined by `: `.
+    fn result_text_of(line: &str) -> Option<String> {
+        if !line.starts_with('{') || !line.contains("\"result\"") {
+            return None;
+        }
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value.get("type")?.as_str()? != "result" {
+            return None;
+        }
+        let parts: Vec<&str> = ["error", "result"]
+            .iter()
+            .filter_map(|key| value.get(*key)?.as_str())
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(": "))
+    }
 }
 
 /// An assistant message: its id (`msg_` and ASCII alphanumerics, `_` or `-`; anything else is not

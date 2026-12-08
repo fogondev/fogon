@@ -60,6 +60,9 @@ pub trait AgentProvider {
     fn login_probe_args(&self) -> Vec<String>;
     /// One line of the stream; `None` when it is not a line of the provider's format.
     fn parse_line(&self, line: &str) -> Option<StreamEvent>;
+    /// What a line of the stream says about how the turn ended (its error and text), when the line
+    /// is the provider's final result. Shown to the user and stored, after redaction.
+    fn result_text(&self, line: &str) -> Option<String>;
 }
 
 /// What the agent is given, on one side of the change.
@@ -190,6 +193,17 @@ pub struct RealRunReport {
     pub finding: Option<String>,
     /// Stream lines the provider could not parse.
     pub unparsed: u32,
+}
+
+impl RealRunReport {
+    /// The turn ended badly and used no tokens: the model never answered, so the run says nothing
+    /// about the roles it was meant to compare.
+    #[must_use]
+    pub fn failed_before_model(&self) -> bool {
+        self.record.turns.first().is_none_or(|t| {
+            t.usage.is_empty() && !(t.outcome == "exited" && t.exit_code == Some(0))
+        })
+    }
 }
 
 /// What an invocation did.
@@ -560,6 +574,7 @@ where
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             num_turns: None,
             usage: meter.usage(),
+            reason: None,
         };
         let mut meter = TurnMeter::new(self.provider.name());
         let spec = self
@@ -585,6 +600,7 @@ where
             timed_out,
             interrupted,
             last_line,
+            last_result,
         } = self.stream(&spec, handle, limit, &mut meter);
         let (outcome, exit_code) = match result {
             _ if stops.over_cap => ("budget", None),
@@ -598,11 +614,32 @@ where
         notes.interrupted = interrupted;
         notes.tokens = meter.total();
         notes.unparsed = meter.unparsed();
-        if outcome == "refused" {
-            notes.finding = Some(printable(&last_line.replace(self.token.expose(), REDACTED)));
+        // A turn that ends badly says why: the provider's `result` line when it printed one, the
+        // last line otherwise. A clean exit has nothing to say.
+        let failed = outcome == "refused" || (outcome == "exited" && exit_code != Some(0));
+        let mut ended = turn(outcome, exit_code, &meter);
+        if failed {
+            let reason = reason_of(self.token.expose(), last_result, &last_line);
+            notes.finding = Some(reason.clone());
+            ended.reason = Some(reason);
         }
-        turn(outcome, exit_code, &meter)
+        ended
     }
+}
+
+/// The longest reason kept, in characters.
+const REASON_CHARS: usize = 200;
+
+/// Why a turn failed, for the record and the terminal: redacted first and bounded after, so that
+/// a token the bound would cut in two is not left half visible.
+fn reason_of(token: &str, last_result: Option<String>, last_line: &str) -> String {
+    let text = last_result.unwrap_or_else(|| last_line.to_owned());
+    let text = if token.is_empty() {
+        text
+    } else {
+        text.replace(token, REDACTED)
+    };
+    printable(&text.chars().take(REASON_CHARS).collect::<String>())
 }
 
 /// How a container's stream ended.
@@ -611,7 +648,10 @@ struct Streamed {
     stops: Stops,
     timed_out: bool,
     interrupted: bool,
+    /// The last line that was not blank, as it came.
     last_line: String,
+    /// The text of the last `result` line, when the provider printed one.
+    last_result: Option<String>,
 }
 
 /// The thread that stops a container from outside the stream: it kills at the turn's deadline
@@ -725,6 +765,7 @@ where
         let interrupted = AtomicBool::new(false);
         let mut stops = Stops::default();
         let mut last_line = String::new();
+        let mut last_result: Option<String> = None;
         let mut killed = false;
         let mut guard = KillOnDrop {
             engine,
@@ -748,7 +789,10 @@ where
             scope.spawn(move || watchdog.watch(&stopped));
             let mut on_line = |line: &str| {
                 if !line.trim().is_empty() {
-                    last_line = line.chars().take(200).collect();
+                    line.clone_into(&mut last_line);
+                    if let Some(text) = self.provider.result_text(line) {
+                        last_result = Some(text);
+                    }
                 }
                 if killed {
                     return;
@@ -786,6 +830,7 @@ where
             timed_out: timed_out.load(Ordering::SeqCst),
             interrupted: interrupted.load(Ordering::SeqCst),
             last_line,
+            last_result,
         }
     }
 }

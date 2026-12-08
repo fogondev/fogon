@@ -635,6 +635,8 @@ fn a_run_that_does_not_complete_exits_1_and_the_records_hold_no_token() {
     assert_eq!(code, Some(1), "{output}");
     assert!(output.contains("eval run: 2 runs"), "{output}");
     assert!(!output.contains(TOKEN), "{output}");
+    // A turn that exited badly says why, with the token redacted (the last line it printed).
+    assert!(output.contains("the token is [redacted]"), "{output}");
     let out = world.out_dir();
     let mut files = 0;
     for entry in std::fs::read_dir(&out).unwrap().flatten() {

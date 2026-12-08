@@ -80,6 +80,30 @@ fn the_login_probe_is_the_auth_status_the_script_answers() {
 }
 
 #[test]
+fn a_result_line_says_how_the_turn_ended_and_other_lines_say_nothing() {
+    // The shape of a rejected login: no usage, an error and a text.
+    let failed = r#"{"type":"result","subtype":"success","is_error":true,"error":"authentication_failed","result":"Invalid API key","usage":{}}"#;
+    assert_eq!(
+        ClaudeCodeProvider.result_text(failed).as_deref(),
+        Some("authentication_failed: Invalid API key")
+    );
+    let only_text = r#"{"type":"result","is_error":false,"result":"done"}"#;
+    assert_eq!(
+        ClaudeCodeProvider.result_text(only_text).as_deref(),
+        Some("done")
+    );
+    for line in [
+        r#"{"type":"assistant","message":{"result":"x"}}"#,
+        r#"{"type":"result","is_error":false}"#,
+        r#"{"type":"result","result":7}"#,
+        "not json at all, but it says \"result\"",
+        "",
+    ] {
+        assert_eq!(ClaudeCodeProvider.result_text(line), None, "{line}");
+    }
+}
+
+#[test]
 fn the_script_stream_is_counted_once_per_message_and_matches_the_result_total() {
     let rule = rules()
         .into_iter()

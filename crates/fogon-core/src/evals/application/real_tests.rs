@@ -158,6 +158,7 @@ impl ContainerEngine for Engine {
 }
 
 /// Lines: `u <id> <model> <input> <output>`, `r <total>`, `o`; `panic` panics; the rest is unparsed.
+/// `F <text>` is a final result that says how the turn ended.
 struct Provider;
 
 impl AgentProvider for Provider {
@@ -190,6 +191,9 @@ impl AgentProvider for Provider {
             }),
             _ => None,
         }
+    }
+    fn result_text(&self, line: &str) -> Option<String> {
+        line.strip_prefix("F ").map(str::to_owned)
     }
 }
 
@@ -762,6 +766,64 @@ fn a_refused_container_records_the_finding_and_stops_the_invocation() {
     );
     assert_eq!(report.not_run.len(), 3);
     assert!(report.not_run[0].ends_with("not run (stopped after a refused run)"));
+}
+
+#[test]
+fn a_failed_turn_says_why_from_the_result_line_with_the_token_redacted() {
+    // The confirmation run: exit 1, no tokens, and nothing said why.
+    let result = format!("F authentication_failed: bad key {TOKEN}");
+    let failed = script(&["starting", result.as_str()], 1);
+    let mut world = ciso_changed(Engine::with(vec![failed]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let turn = &report.runs[0].record.turns[0];
+    assert_eq!(turn.outcome, "exited");
+    assert_eq!(turn.exit_code, Some(1));
+    let reason = turn.reason.as_deref().unwrap();
+    assert!(reason.contains("authentication_failed"), "{reason}");
+    assert!(reason.contains("bad key [redacted]"), "{reason}");
+    assert!(!reason.contains(TOKEN));
+    assert_eq!(report.runs[0].finding.as_deref(), Some(reason));
+}
+
+#[test]
+fn a_failed_turn_without_a_result_line_gives_its_last_line_and_a_clean_one_gives_none() {
+    let failed = script(&["first", &format!("died with {TOKEN} in it")], 2);
+    let clean = script(&["done"], 0);
+    let mut world = ciso_changed(Engine::with(vec![failed, clean]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(
+        report.runs[0].record.turns[0].reason.as_deref(),
+        Some("died with [redacted] in it")
+    );
+    assert_eq!(report.runs[1].record.turns[0].reason, None);
+    assert_eq!(report.runs[1].finding, None);
+}
+
+#[test]
+fn a_run_that_ended_badly_without_a_token_failed_before_the_model_answered() {
+    let early = script(&["boom"], 1);
+    let spent_then_failed = script(&["u a m 10 0"], 1);
+    let clean = script(&["u b m 10 0"], 0);
+    let mut world = ciso_changed(Engine::with(vec![early, spent_then_failed, clean]));
+    let cases = [case("c1", "ciso", Some(100)), case("c2", "ciso", Some(100))];
+    let report = world.run(&cases, &[], &[]).unwrap();
+    let early: Vec<bool> = report
+        .runs
+        .iter()
+        .map(super::real::RealRunReport::failed_before_model)
+        .collect();
+    assert_eq!(early[..3], [true, false, false]);
+}
+
+#[test]
+fn a_token_cut_by_the_length_bound_is_redacted_before_the_cut() {
+    let long = format!("{}{TOKEN}", "x".repeat(190));
+    let failed = script(&[long.as_str()], 1);
+    let mut world = ciso_changed(Engine::with(vec![failed]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let reason = report.runs[0].record.turns[0].reason.as_deref().unwrap();
+    assert!(reason.chars().count() <= 200, "{reason}");
+    assert!(!reason.contains("sk-ant"), "{reason}");
 }
 
 #[test]

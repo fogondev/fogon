@@ -206,6 +206,10 @@ goes on; there is no flag to skip it. The cap is 5,000,000 tokens for the whole 
   client if it ignores that, about 20 seconds at most), record the turn as `crashed` with `(interrupted)` in its line,
   start nothing more and exit 2. Before you have answered `y` they just exit 2. If `fogon` itself is killed with
   SIGKILL or crashes, the container keeps running until its own `--max-turns` (the timeout is enforced only by the host's watchdog); the next `eval run` lists it.
+- **A turn that ends badly says why.** For an exit other than 0, the run's line is followed by the reason: the `error`
+  and text of Claude Code's last `result` line, or else the last line the container printed, with the token redacted and
+  cut at 200 characters. The same text is the turn's `reason` in the record. When no run used a single token, the
+  summary says `N runs failed before the model answered; no comparison` instead of a pass rate, and the exit code is 1.
 - **Exit codes.** 0 when no case regressed, 1 when one did or a run did not complete, 2 when refused or interrupted.
 - **The `docker` client** gets an empty environment plus `PATH`, `HOME`, `USER`, `DOCKER_HOST`, `DOCKER_CONTEXT`,
   `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` and `XDG_RUNTIME_DIR` (the last four and `USER` are what a
