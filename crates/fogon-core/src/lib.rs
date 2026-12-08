@@ -5,15 +5,19 @@
 //! `fogon-sqlite`, ...) implement them. The binaries wire both together.
 //!
 //! Contexts:
+//! - [`chat`]: the chat with the Chief of Staff (D57): cards, authors, answers and the thread.
 //! - [`evals`]: brigade evals, cases graded by the effects of a role's turn (D48).
 //! - [`factory`]: configuration as code (agents, roles, runtimes, projects), `sync` and `doctor`.
+//! - [`mod@line`]: the action lines of the stations, summarized from run messages, never raw (FOGO-92).
 //! - [`metrics`]: token usage of the brigade's runs, collected from the orchestrator (D48, D50).
 //! - [`qa`]: the QA runner's scenarios and the confinement of their inputs (D53).
 //! - [`workflow`]: gates, tasks and the structured messages between agents (D16).
 //! - [`shared`]: value objects used by more than one context.
 
+pub mod chat;
 pub mod evals;
 pub mod factory;
+pub mod line;
 pub mod metrics;
 pub mod qa;
 pub mod shared;

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::{Billing, Price};
+use super::{Billing, Price, StackCommands};
 use crate::shared::domain::{Name, Secret};
 
 /// The validated configuration of a factory. It can only be built by `load_factory`.
@@ -16,6 +16,7 @@ pub struct Factory {
     pub(crate) human: Human,
     pub(crate) memory_repo: Option<String>,
     pub(crate) attribution: bool,
+    pub(crate) stack_commands: StackCommands,
     pub(crate) telemetry: Option<bool>,
 }
 
@@ -84,6 +85,12 @@ impl Factory {
     #[must_use]
     pub fn attribution(&self) -> bool {
         self.attribution
+    }
+
+    /// The project's toolchain commands (`stack_commands` of the file); none when absent.
+    #[must_use]
+    pub fn stack_commands(&self) -> &StackCommands {
+        &self.stack_commands
     }
 
     /// The answer to the usage-data question (D50), when the file has one. Nothing is sent in this

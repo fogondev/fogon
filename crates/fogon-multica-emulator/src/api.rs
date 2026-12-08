@@ -1,6 +1,8 @@
 //! The emulated Multica: routing, authentication, strictness and the read operations of
 //! `.fogon/contracts/multica.yaml` 1.1.0, plus the `/_emulator/` inspection endpoints.
 
+mod chat;
+
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -103,6 +105,31 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/issues/{}/wakeups", "createIssueWakeup"),
     ("GET", "/api/issues/{}/task-runs", "listIssueRuns"),
     ("GET", "/api/issues/{}/timeline", "getIssueTimeline"),
+    ("GET", "/api/tasks/{}/messages", "listTaskMessages"),
+    ("GET", "/api/me", "getCurrentUser"),
+    ("GET", "/api/chat/sessions", "listChatSessions"),
+    ("POST", "/api/chat/sessions", "createChatSession"),
+    ("POST", "/api/chat/sessions/{}/messages", "sendChatMessage"),
+    (
+        "GET",
+        "/api/chat/sessions/{}/messages/page",
+        "listChatMessagesPage",
+    ),
+    (
+        "GET",
+        "/api/chat/sessions/{}/pending-task",
+        "getChatPendingTask",
+    ),
+    (
+        "POST",
+        "/_emulator/chat/sessions/{}/finish",
+        "finishEmulatorChatTurn",
+    ),
+    (
+        "POST",
+        "/_emulator/runtimes/{}/owner",
+        "setEmulatorRuntimeOwner",
+    ),
     ("GET", "/api/runtimes", "listRuntimes"),
     ("GET", "/api/agents", "listAgents"),
     ("POST", "/api/agents", "createAgent"),
@@ -404,6 +431,8 @@ pub(crate) struct State {
     unexpected: Vec<String>,
     /// The `X-Timeline-Truncated` value of the answer being built (taken by `handle`).
     truncated: Option<String>,
+    /// Chat turns in progress (not part of the seed's document).
+    chat: chat::ChatRuntime,
     /// Comments written so far: each one is a second later than the one before.
     writes: u64,
 }
@@ -506,6 +535,7 @@ impl State {
             log: Vec::new(),
             unexpected: Vec::new(),
             truncated: None,
+            chat: chat::ChatRuntime::default(),
             writes: 0,
         }
     }
@@ -523,6 +553,7 @@ impl State {
         self.ids.reserve(taken);
         self.token = seed.token;
         self.doc = seed.doc;
+        self.chat = chat::ChatRuntime::default();
     }
 
     /// The whole state in the seed format, with the token redacted.
@@ -547,8 +578,8 @@ impl State {
     /// Answers one request; returns the status, the JSON body and the value of the
     /// `X-Timeline-Truncated` header when the answer has one.
     pub(crate) fn handle(&mut self, request: &Request) -> (u16, Value, Option<String>) {
-        // Only `listIssues`, `listAgentTasks` and `listIssueComments` take a query string; on any
-        // other route it is outside the contract.
+        // Only `listIssues`, `listAgentTasks`, `listIssueComments` and `listTaskMessages` take a
+        // query string; on any other route it is outside the contract.
         let (bare, query) = match request.path.split_once('?') {
             Some((path, query)) => (path, Some(query)),
             None => (request.path.as_str(), None),
@@ -557,7 +588,12 @@ impl State {
             query.is_none()
                 || matches!(
                     *operation,
-                    "listIssues" | "listAgentTasks" | "listIssueComments"
+                    "listIssues"
+                        | "listAgentTasks"
+                        | "listIssueComments"
+                        | "listTaskMessages"
+                        | "listChatSessions"
+                        | "listChatMessagesPage"
                 )
         });
         let inspection = matches!(found, Some(("getEmulatorState" | "getEmulatorLog", _)));
@@ -619,6 +655,12 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 return self.set_issue_status(id, text(&body, "status"));
             }
+            "finishEmulatorChatTurn" => {
+                return self.finish_chat_turn(ids.first().copied().unwrap_or_default());
+            }
+            "setEmulatorRuntimeOwner" => {
+                return self.set_runtime_owner(ids.first().copied().unwrap_or_default(), request);
+            }
             _ => {}
         }
         // A run names the workspace by ID (D71); everything else by slug.
@@ -644,6 +686,7 @@ impl State {
                 ok!(self.issue_data("task_runs", id, json!([]))?)
             }
             "getIssueTimeline" => self.timeline(ids.first().copied().unwrap_or_default()),
+            "listTaskMessages" => self.task_messages(ids.first().copied().unwrap_or(""), query),
             "listRuntimes" => ok!(self.doc["runtimes"].clone()),
             "listAgents" => ok!(self.live("agents")),
             "listWorkflows" => ok!(json!({"workflows": self.workflows()})),
@@ -669,6 +712,12 @@ impl State {
                 let id = ids.first().copied().unwrap_or_default();
                 ok!(self.issue_data("wakeups", id, json!([]))?)
             }
+            "getCurrentUser"
+            | "createChatSession"
+            | "listChatSessions"
+            | "sendChatMessage"
+            | "listChatMessagesPage"
+            | "getChatPendingTask" => self.chat_op(operation, ids, query, request),
             _ => self.write(operation, ids, request),
         }
     }
@@ -706,6 +755,45 @@ impl State {
             return Err(refuse(404, "issue not found"));
         }
         Ok(self.doc[key].get(id).cloned().unwrap_or(empty))
+    }
+
+    /// `listTaskMessages`: the seeded messages of a run with `seq` greater than `since`, sorted, as
+    /// a bare array (Multica has no paging). A run in no issue's `task_runs` is `404`; a `since`
+    /// that is not a non-negative integer is `400`.
+    fn task_messages(&self, run: &str, query: Option<&str>) -> Outcome {
+        let since = match query {
+            None => None,
+            Some(query) => match query
+                .strip_prefix("since=")
+                .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                Some(n) => Some(n),
+                None => {
+                    return Err(unexpected(400, "invalid since parameter".to_owned()));
+                }
+            },
+        };
+        let known = self.doc["task_runs"]
+            .as_object()
+            .into_iter()
+            .flat_map(|by_issue| by_issue.values())
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|seeded| seeded["id"] == run);
+        if !known {
+            return Err(refuse(404, "task not found"));
+        }
+        let mut messages: Vec<Value> = self.doc["task_messages"]
+            .get(run)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|message| since.is_none_or(|since| message["seq"].as_u64() > Some(since)))
+            .cloned()
+            .collect();
+        messages.sort_by_key(|message| message["seq"].as_u64());
+        ok!(Value::Array(messages))
     }
 
     /// `listAgentTasks`: the agent's runs across every issue, newest first, at most `limit=20`.
@@ -1440,7 +1528,7 @@ mod tests {
             .lines()
             .filter_map(|l| l.trim().strip_prefix("operationId: "))
             .collect();
-        assert_eq!(operations.len(), 33);
+        assert_eq!(operations.len(), 40);
         for operation in operations {
             assert!(
                 ROUTES.iter().any(|(_, _, op)| *op == operation),

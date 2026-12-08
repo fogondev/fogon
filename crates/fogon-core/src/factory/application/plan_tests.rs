@@ -96,6 +96,7 @@ pub(super) fn draft() -> FactoryDraft {
         }),
         memory_repo: Some(MEMORY.into()),
         attribution: None,
+        stack_commands: None,
         telemetry: None,
     }
 }

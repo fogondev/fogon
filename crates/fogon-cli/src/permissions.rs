@@ -1,6 +1,7 @@
 //! `fogon permissions install` and `fogon permissions check`: the role permissions of the agent
 //! user, generated from the embedded pack.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -8,9 +9,10 @@ use std::process::ExitCode;
 
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    InstallOptions, McpSettings, check_role_permissions, install_role_permissions, role_agents,
+    InstallOptions, MachinePaths, McpSettings, check_role_permissions, install_inputs,
+    install_role_permissions,
 };
-use fogon_core::factory::domain::StackCommands;
+use fogon_core::factory::domain::{Factory, StackCommands};
 use fogon_yaml::EmbeddedBrigadePack;
 
 use crate::say;
@@ -34,49 +36,16 @@ fn target_dir(dir: Option<PathBuf>, home: Option<&str>) -> Result<PathBuf, Strin
     }
 }
 
-/// The `attribution` key of the factory file (D49) and the agent of each role: attribution is on
-/// when there is no file, or no key, and then no role has an agent. A file that exists but does
-/// not load is an error, so a typo never turns attribution on silently.
-fn factory_settings(err: &mut dyn Write, config: &Path) -> Option<FactorySettings> {
+/// The factory file, when there is one. A file that exists but does not load is an error, so a
+/// typo never turns attribution on silently. Without a file: attribution on, no agents, no stack
+/// commands.
+fn factory_file(err: &mut dyn Write, config: &Path) -> Result<Option<Factory>, ()> {
     if !config.exists() {
-        return Some(FactorySettings {
-            attribution: true,
-            agents: Vec::new(),
-            orchestrator_host: None,
-            repos: Vec::new(),
-        });
+        return Ok(None);
     }
-    crate::config::load(err, config, &crate::ProcessEnvironment).map(|factory| FactorySettings {
-        attribution: factory.attribution(),
-        agents: factory.agents().to_vec(),
-        orchestrator_host: host_of(factory.orchestrator().url()),
-        repos: factory
-            .projects()
-            .iter()
-            .flat_map(|project| project.repos.iter().filter(|repo| repo.home))
-            .map(|repo| repo.url.clone())
-            .collect(),
-    })
-}
-
-/// What an install takes from the factory file.
-struct FactorySettings {
-    attribution: bool,
-    agents: Vec<fogon_core::factory::domain::Agent>,
-    /// The orchestrator's host, for the roles' sandbox (D68).
-    orchestrator_host: Option<String>,
-    /// Each project's home repository, cloned before every turn (D70).
-    repos: Vec<String>,
-}
-
-/// The host of an `http(s)://host[:port]/...` URL; `None` for anything else.
-fn host_of(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?.split(':').next()?;
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    crate::config::load(err, config, &crate::ProcessEnvironment)
+        .map(Some)
+        .ok_or(())
 }
 
 /// Brasa's database the servers get: under the canonical `<home>/.fogon/` (C1 and D68: the guard
@@ -143,7 +112,54 @@ fn mcp_server_path(chosen: Option<PathBuf>) -> Result<PathBuf, String> {
         .map_err(|error| format!("--mcp-server {}: {error}", path.display()))
 }
 
-/// Installs; returns the exit code. `config` is the factory file, read for `attribution`.
+/// The inputs of an install: the factory's (when there is one) and the machine's, with the
+/// `--stack-commands` flag over the factory's list.
+fn install_options(
+    args: InstallArgs,
+    factory: Option<&Factory>,
+    home: Option<&str>,
+) -> Result<InstallOptions, String> {
+    let dir = target_dir(args.dir, home)?;
+    let stack = args
+        .stack_commands
+        .as_deref()
+        .map(StackCommands::parse)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let guard = match args.guard {
+        Some(guard) => guard,
+        None => std::env::current_exe()
+            .and_then(|path| path.canonicalize())
+            .map_err(|error| format!("cannot find the running executable: {error}"))?,
+    };
+    let machine = MachinePaths {
+        dir,
+        guard,
+        mcp_server: mcp_server_path(args.mcp_server)?,
+        memory: memory_path(args.memory, std::env::var("FOGON_MEMORY_PATH").ok(), home)?,
+        allow_group_writable_guard: args.allow_group_writable_guard,
+    };
+    match factory {
+        Some(factory) => install_inputs(factory, machine, stack).map_err(|error| error.to_string()),
+        None => Ok(InstallOptions {
+            dir: machine.dir,
+            guard: machine.guard,
+            stack_commands: stack.unwrap_or_default(),
+            allow_group_writable_guard: machine.allow_group_writable_guard,
+            attribution: true,
+            mcp: Some(McpSettings {
+                server: machine.mcp_server,
+                memory: machine.memory,
+                agents: BTreeMap::new(),
+            }),
+            orchestrator_host: None,
+            repos: Vec::new(),
+        }),
+    }
+}
+
+/// Installs; returns the exit code. `config` is the factory file, read for `attribution`, the
+/// agents and the stack commands.
 pub(crate) fn install(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -151,41 +167,11 @@ pub(crate) fn install(
     config: &Path,
     home: Option<&str>,
 ) -> ExitCode {
-    let Some(FactorySettings {
-        attribution,
-        agents,
-        orchestrator_host,
-        repos,
-    }) = factory_settings(err, config)
-    else {
+    let Ok(factory) = factory_file(err, config) else {
         return ExitCode::FAILURE;
     };
-    let options = (|| {
-        let dir = target_dir(args.dir, home)?;
-        let stack = StackCommands::parse(args.stack_commands.as_deref().unwrap_or(""))
-            .map_err(|error| error.to_string())?;
-        let guard = match args.guard {
-            Some(guard) => guard,
-            None => std::env::current_exe()
-                .and_then(|path| path.canonicalize())
-                .map_err(|error| format!("cannot find the running executable: {error}"))?,
-        };
-        let mcp = McpSettings {
-            server: mcp_server_path(args.mcp_server)?,
-            memory: memory_path(args.memory, std::env::var("FOGON_MEMORY_PATH").ok(), home)?,
-            agents: role_agents(&agents).map_err(|error| error.to_string())?,
-        };
-        Ok::<_, String>(InstallOptions {
-            dir,
-            guard,
-            stack_commands: stack,
-            allow_group_writable_guard: args.allow_group_writable_guard,
-            attribution,
-            mcp: Some(mcp),
-            orchestrator_host,
-            repos,
-        })
-    })();
+    let from_flag = args.stack_commands.is_some();
+    let options = install_options(args, factory.as_ref(), home);
     let options = match options {
         Ok(options) => options,
         Err(message) => {
@@ -200,6 +186,23 @@ pub(crate) fn install(
                 say(out, &format!("wrote {}", path.display()));
             }
             say(out, &format!("hook: {}", report.hook_command));
+            let source = match (from_flag, factory.is_some()) {
+                (true, _) => "--stack-commands",
+                (false, true) => "factory",
+                (false, false) => "none",
+            };
+            let used = if factory.is_some() {
+                config.display().to_string()
+            } else {
+                "none".to_owned()
+            };
+            say(
+                out,
+                &format!(
+                    "factory file: {used}; stack commands ({source}): {}",
+                    options.stack_commands.names().join(",")
+                ),
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -240,24 +243,6 @@ pub(crate) fn check(
         Err(error) => {
             say(err, &format!("error: {error}"));
             ExitCode::FAILURE
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::host_of;
-
-    #[test]
-    fn the_host_of_an_orchestrator_url() {
-        for (url, host) in [
-            ("https://m.example.com", Some("m.example.com")),
-            ("https://M.Example.com:8443/api?x=1", Some("m.example.com")),
-            ("http://user@10.0.0.5:8090/", Some("10.0.0.5")),
-            ("ftp://m.example.com", None),
-            ("https://", None),
-        ] {
-            assert_eq!(host_of(url).as_deref(), host, "{url}");
         }
     }
 }

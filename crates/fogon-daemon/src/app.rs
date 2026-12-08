@@ -1,14 +1,17 @@
 //! The HTTP application: the request checks every request goes through, the error model and the
 //! routes of part C1 (`GET /v1/health`, `GET /v1/kitchen`).
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::body::{Body, to_bytes};
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN, VARY,
@@ -18,21 +21,25 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use fogon_core::factory::domain::Factory;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::engine::{Engine, ServiceError};
+use crate::brigade::{Brigade, StationError};
+use crate::chat::{Chat, ChatFailure};
+use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
 use crate::query::{self, Pairs};
+use crate::setup;
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "1.1.0";
+pub(crate) const CONTRACT_VERSION: &str = "1.2.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [
@@ -56,12 +63,22 @@ pub(crate) struct App {
     pub(crate) health: Value,
     /// `GET /v1/kitchen` body; `None` in setup mode.
     pub(crate) kitchen: Option<Value>,
+    /// The brigade view; `None` in setup mode.
+    pub(crate) brigade: Option<Brigade>,
     /// The collector and the board; `None` in setup mode.
     pub(crate) engine: Option<Arc<Engine>>,
     /// The event log, in every mode.
     pub(crate) events: Arc<EventLog>,
     /// Becomes `true` when the daemon is stopping: every stream ends.
     pub(crate) stop: watch::Receiver<bool>,
+    /// The factory; `None` in setup mode.
+    pub(crate) factory: Option<Arc<Factory>>,
+    /// The canonical `$HOME`, or `None` when it cannot be resolved (every inspect then fails).
+    pub(crate) home: Option<PathBuf>,
+    /// One doctor run at a time.
+    pub(crate) doctor_lock: Mutex<()>,
+    /// One setup check at a time.
+    pub(crate) check_lock: Mutex<()>,
 }
 
 impl App {
@@ -82,9 +99,20 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/kitchen", get(kitchen))
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
+        .route("/v1/line", get(line))
+        .route("/v1/line/{agent}/actions", get(line_actions))
         .route("/v1/events", get(events))
+        .route("/v1/brigade", get(stations))
+        .route("/v1/brigade/{agent}", get(station))
+        .route("/v1/doctor", get(setup::doctor))
+        .route("/v1/setup/check", get(setup::setup_check))
+        .route("/v1/setup/orchestrator", get(setup::setup_orchestrator))
+        .route("/v1/setup/projects/inspect", post(setup::inspect))
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
+        .route("/v1/chat/{project}", get(chat_get))
+        .route("/v1/chat/{project}/session", post(chat_create))
+        .route("/v1/chat/{project}/messages", get(chat_messages))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -99,6 +127,9 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
         && let Value::Object(last) = engine.collector()
     {
         collector.extend(last);
+    }
+    if let Some(engine) = &app.engine {
+        body["chat"] = json!({"refused": engine.chat().refused()});
     }
     Json(body)
 }
@@ -154,12 +185,93 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
 /// other bad value, and answers in the contract's error shape, not the extractor's plain text.
 type Params = Result<Query<Pairs>, QueryRejection>;
 
-fn setup_required() -> Response {
+/// `GET /v1/line`: one card per station with its last action lines.
+async fn line(State(app): State<Arc<App>>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    line_response(engine.line().await)
+}
+
+/// The query of `GET /v1/line/{agent}/actions`.
+#[derive(Deserialize)]
+struct ActionsQuery {
+    run: Option<String>,
+}
+
+/// `GET /v1/line/{agent}/actions?run=<id>`: the summarized action log of one run.
+async fn line_actions(
+    State(app): State<Arc<App>>,
+    Path(agent): Path<String>,
+    Query(query): Query<ActionsQuery>,
+) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    line_response(engine.actions(&agent, query.run.as_deref()).await)
+}
+
+fn line_response(result: Result<Value, LineFailure>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(LineFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such run"),
+        Err(LineFailure::InvalidQuery) => failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "run must be a UUID",
+        ),
+        Err(LineFailure::Upstream(message)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
+        }
+        Err(LineFailure::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+/// `409 setup_required`: there is no `factory.yaml` yet.
+pub(crate) fn setup_required() -> Response {
     failure(
         StatusCode::CONFLICT,
         "setup_required",
         "there is no factory.yaml yet: finish the setup first",
     )
+}
+
+/// `GET /v1/brigade`: the stations, read-only.
+async fn stations(State(app): State<Arc<App>>) -> Response {
+    let Some(brigade) = &app.brigade else {
+        return setup_required();
+    };
+    match brigade.stations() {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => station_failure(error),
+    }
+}
+
+/// `GET /v1/brigade/{agent}`: one station in detail, read-only.
+async fn station(State(app): State<Arc<App>>, Path(agent): Path<String>) -> Response {
+    let Some(brigade) = &app.brigade else {
+        return setup_required();
+    };
+    match brigade.detail(&agent).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => station_failure(error),
+    }
+}
+
+fn station_failure(error: StationError) -> Response {
+    match error {
+        StationError::NotFound => failure(StatusCode::NOT_FOUND, "not_found", "no such agent"),
+        StationError::Refused(message) => failure(StatusCode::CONFLICT, "refused", &message),
+        StationError::Internal => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the station could not be built",
+        ),
+    }
 }
 
 fn unreadable() -> Response {
@@ -275,7 +387,7 @@ async fn kitchen(State(app): State<Arc<App>>) -> Response {
 }
 
 /// An error response in the contract's shape.
-fn failure(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     let body = json!({"error": {"code": code, "message": message}});
     (status, Json(body)).into_response()
 }
@@ -392,6 +504,101 @@ fn same(a: &[u8], b: &[u8]) -> bool {
         difference |= usize::from(x ^ y);
     }
     difference == 0
+}
+
+/// The chat engine, or the `setup_required` answer in setup mode.
+fn chat_of(app: &App) -> Result<&Arc<Chat>, Response> {
+    app.engine
+        .as_ref()
+        .map(|engine| engine.chat())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::CONFLICT,
+                "setup_required",
+                "there is no factory.yaml yet: finish the setup first",
+            )
+        })
+}
+
+fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(ChatFailure::Unknown) => failure(StatusCode::NOT_FOUND, "not_found", "no such project"),
+        Err(ChatFailure::NotAllowed(text)) => failure(StatusCode::CONFLICT, "not_allowed", &text),
+        Err(ChatFailure::Unavailable) => failure(
+            StatusCode::BAD_GATEWAY,
+            "orchestrator_unavailable",
+            "the orchestrator could not be reached",
+        ),
+        Err(ChatFailure::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+        Err(ChatFailure::InvalidQuery) => failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the cursor or the limit is not valid",
+        ),
+    }
+}
+
+/// `GET /v1/chat/{project}`.
+async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> Response {
+    match chat_of(&app) {
+        Ok(chat) => chat_answer(chat.get(&project).await),
+        Err(response) => response,
+    }
+}
+
+/// `POST /v1/chat/{project}/session`: the body must be exactly `{}`.
+async fn chat_create(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    body: Bytes,
+) -> Response {
+    let chat = match chat_of(&app) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let empty = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|value| value.as_object().map(serde_json::Map::is_empty))
+        == Some(true);
+    if !empty {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the body must be an empty JSON object",
+        );
+    }
+    chat_answer(chat.create_session(&project).await)
+}
+
+/// `GET /v1/chat/{project}/messages?cursor=&limit=`.
+async fn chat_messages(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let chat = match chat_of(&app) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let limit = match query.get("limit") {
+        None => Some(50),
+        Some(text) => text
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (1..=100).contains(n) && text.bytes().all(|b| b.is_ascii_digit())),
+    };
+    let Some(limit) = limit else {
+        return chat_answer(Err(ChatFailure::InvalidQuery));
+    };
+    chat_answer(
+        chat.messages(&project, query.get("cursor").map(String::as_str), limit)
+            .await,
+    )
 }
 
 #[cfg(test)]
