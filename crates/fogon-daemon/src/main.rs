@@ -7,6 +7,7 @@ mod app;
 mod connection;
 mod engine;
 mod events;
+mod line;
 mod sse;
 mod store;
 

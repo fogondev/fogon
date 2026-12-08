@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN, VARY,
@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::engine::{Engine, ServiceError};
+use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
 use crate::sse::{Stream, pump};
 
@@ -80,6 +80,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/kitchen", get(kitchen))
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
+        .route("/v1/line", get(line))
+        .route("/v1/line/{agent}/actions", get(line_actions))
         .route("/v1/events", get(events))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
@@ -144,6 +146,60 @@ async fn kitchen_state(State(app): State<Arc<App>>) -> Response {
             "the state could not be read",
         ),
     }
+}
+
+/// `GET /v1/line`: one card per station with its last action lines.
+async fn line(State(app): State<Arc<App>>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    line_response(engine.line().await)
+}
+
+/// The query of `GET /v1/line/{agent}/actions`.
+#[derive(Deserialize)]
+struct ActionsQuery {
+    run: Option<String>,
+}
+
+/// `GET /v1/line/{agent}/actions?run=<id>`: the summarized action log of one run.
+async fn line_actions(
+    State(app): State<Arc<App>>,
+    Path(agent): Path<String>,
+    Query(query): Query<ActionsQuery>,
+) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    line_response(engine.actions(&agent, query.run.as_deref()).await)
+}
+
+fn line_response(result: Result<Value, LineFailure>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(LineFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such run"),
+        Err(LineFailure::InvalidQuery) => failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "run must be a UUID",
+        ),
+        Err(LineFailure::Upstream(message)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
+        }
+        Err(LineFailure::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+fn setup_required() -> Response {
+    failure(
+        StatusCode::CONFLICT,
+        "setup_required",
+        "there is no factory.yaml yet: finish the setup first",
+    )
 }
 
 /// The query of `GET /v1/events`.
