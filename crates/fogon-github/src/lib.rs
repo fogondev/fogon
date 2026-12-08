@@ -1,0 +1,259 @@
+//! GitHub adapter: implements the CI gate's [`Forge`] port with the `gh` CLI, coded against
+//! `.fogon/contracts/github.yaml` 1.0.0.
+//!
+//! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
+//! (never a shell), with a clean environment, at the absolute path recorded at install. Fogón never
+//! reads the GitHub token: `gh` uses its own session. Owner, repository, SHA and ids are checked
+//! before `gh` runs; a call is killed after 60 seconds; a response is read up to 8 MiB; `gh`'s
+//! stderr and the response body never reach an error.
+
+mod run;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use fogon_core::workflow::application::{Forge, ForgeError};
+use fogon_core::workflow::domain::ci_gate::{CheckRun, Pull, RequiredCheck};
+use serde::Deserialize;
+
+use run::{Call, Gh};
+
+/// Most rules read for a branch; more is an error, never a silent cut.
+const MAX_RULES: usize = 100;
+/// Pages of check runs read (100 each).
+const MAX_PAGES: u32 = 10;
+/// The largest id GitHub returns as a JSON number.
+const MAX_ID: u64 = 1 << 53;
+
+/// Why the adapter cannot be built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GhError {
+    /// The `gh` path is not absolute, does not exist or is not executable.
+    #[error("gh must be an absolute path to an executable file")]
+    NotUsable,
+}
+
+/// The `gh` backend of the [`Forge`] port.
+#[derive(Debug, Clone)]
+pub struct GhForge {
+    gh: Gh,
+}
+
+impl GhForge {
+    /// An adapter that runs the `gh` at `path`.
+    ///
+    /// # Errors
+    /// [`GhError::NotUsable`] when `path` is not an absolute path to an executable file.
+    pub fn new(path: PathBuf) -> Result<Self, GhError> {
+        Gh::new(path)
+            .map(|gh| Self { gh })
+            .ok_or(GhError::NotUsable)
+    }
+
+    /// The same adapter with another per-call timeout (tests use a short one).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.gh.timeout = timeout;
+        self
+    }
+
+    fn call(&self, path: &str) -> Result<Vec<u8>, Call> {
+        self.gh.get(path)
+    }
+
+    fn read<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Option<T>, ForgeError> {
+        match self.call(path) {
+            Ok(body) => serde_json::from_slice(&body)
+                .map(Some)
+                .map_err(|_| ForgeError),
+            Err(Call::NotFound) => Ok(None),
+            Err(_) => Err(ForgeError),
+        }
+    }
+}
+
+fn name_ok(text: &str) -> bool {
+    (1..=100).contains(&text.len())
+        && text != "."
+        && text != ".."
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// `owner/repo` as `(owner, repo)`, each `[A-Za-z0-9._-]{1,100}`.
+fn split_repo(repo: &str) -> Result<(&str, &str), ForgeError> {
+    match repo.split_once('/') {
+        Some((owner, name)) if name_ok(owner) && name_ok(name) => Ok((owner, name)),
+        _ => Err(ForgeError),
+    }
+}
+
+fn sha_ok(sha: &str) -> bool {
+    sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// A branch name as one path segment: every byte outside the unreserved set is `%XX`.
+fn encode_branch(branch: &str) -> Result<String, ForgeError> {
+    if branch.is_empty() || branch.len() > 255 || branch == "." || branch == ".." {
+        return Err(ForgeError);
+    }
+    let mut out = String::new();
+    for b in branch.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 15)]));
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct PullRow {
+    state: String,
+    #[serde(default)]
+    merged: bool,
+    mergeable: Option<bool>,
+    mergeable_state: Option<String>,
+    head: RefRow,
+    base: RefRow,
+}
+
+#[derive(Deserialize)]
+struct RefRow {
+    r#ref: String,
+    sha: String,
+    repo: Option<RepoRow>,
+}
+
+#[derive(Deserialize)]
+struct RepoRow {
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct RuleRow {
+    r#type: String,
+    parameters: Option<RuleParameters>,
+}
+
+#[derive(Deserialize)]
+struct RuleParameters {
+    required_status_checks: Option<Vec<RequiredRow>>,
+}
+
+#[derive(Deserialize)]
+struct RequiredRow {
+    context: String,
+    integration_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct CheckRunsPage {
+    total_count: u64,
+    check_runs: Vec<CheckRunRow>,
+}
+
+#[derive(Deserialize)]
+struct CheckRunRow {
+    id: u64,
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    details_url: Option<String>,
+    app: Option<AppRow>,
+}
+
+#[derive(Deserialize)]
+struct AppRow {
+    id: Option<u64>,
+    slug: Option<String>,
+}
+
+#[async_trait]
+impl Forge for GhForge {
+    async fn pull(&self, repo: &str, number: u64) -> Result<Option<Pull>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        if !(1..MAX_ID).contains(&number) {
+            return Err(ForgeError);
+        }
+        let row: Option<PullRow> = self.read(&format!("repos/{owner}/{name}/pulls/{number}"))?;
+        Ok(row.map(|row| Pull {
+            state: row.state,
+            merged: row.merged,
+            head_ref: row.head.r#ref,
+            head_sha: row.head.sha,
+            head_repo: row.head.repo.map(|r| r.full_name),
+            base_ref: row.base.r#ref,
+            base_repo: row.base.repo.map(|r| r.full_name),
+            mergeable: row.mergeable,
+            mergeable_state: row.mergeable_state,
+        }))
+    }
+
+    async fn required_checks(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Vec<RequiredCheck>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        let branch = encode_branch(branch)?;
+        let path = format!("repos/{owner}/{name}/rules/branches/{branch}?per_page=100");
+        let rules: Vec<RuleRow> = self.read(&path)?.unwrap_or_default();
+        if rules.len() > MAX_RULES {
+            return Err(ForgeError);
+        }
+        let mut required: Vec<RequiredCheck> = Vec::new();
+        let checks = rules
+            .into_iter()
+            .filter(|rule| rule.r#type == "required_status_checks")
+            .filter_map(|rule| rule.parameters?.required_status_checks)
+            .flatten();
+        for check in checks {
+            let check = RequiredCheck {
+                context: check.context,
+                integration_id: check.integration_id,
+            };
+            if !required.contains(&check) {
+                required.push(check);
+            }
+        }
+        Ok(required)
+    }
+
+    async fn check_runs(&self, repo: &str, sha: &str) -> Result<Vec<CheckRun>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        if !sha_ok(sha) {
+            return Err(ForgeError);
+        }
+        let mut runs = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let path =
+                format!("repos/{owner}/{name}/commits/{sha}/check-runs?per_page=100&page={page}");
+            let Some(body): Option<CheckRunsPage> = self.read(&path)? else {
+                return Err(ForgeError);
+            };
+            let empty = body.check_runs.is_empty();
+            runs.extend(body.check_runs.into_iter().map(|row| CheckRun {
+                id: row.id,
+                name: row.name,
+                status: row.status,
+                conclusion: row.conclusion,
+                details_url: row.details_url,
+                app_id: row.app.as_ref().and_then(|a| a.id),
+                app_slug: row.app.and_then(|a| a.slug),
+            }));
+            if empty || runs.len() as u64 >= body.total_count {
+                return Ok(runs);
+            }
+        }
+        // Cut after 1000 runs: a required check could be among the rest, so nothing is decided.
+        Err(ForgeError)
+    }
+}

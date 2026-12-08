@@ -1,5 +1,6 @@
 //! Workflow domain.
 
+pub mod ci_gate;
 mod message_kind;
 mod thread;
 

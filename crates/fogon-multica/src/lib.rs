@@ -10,6 +10,7 @@
 //! - Response bodies are capped at 1 MiB while they are read and never copied into errors.
 
 mod config;
+mod gate;
 mod sync;
 mod threads;
 mod usage;
