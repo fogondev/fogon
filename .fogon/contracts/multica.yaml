@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.4.0
+  version: 1.5.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -51,6 +51,14 @@ info:
     field names and types from `multica issue get --output json` (multica 0.11.1) on the brigade's workspace,
     2026-12-07: an issue carries `title` (string) and `created_at` (RFC 3339). Additive: both are optional, so a
     1.3.0 response is a valid 1.4.0 response.
+
+    1.5.0 (FOGO-96, part CH1 of FOGO-85; D60): the native chat. `createChatSession`, `listChatSessions`,
+    `listChatMessagesPage`, `getChatPendingTask` (read by `fogon-multica` in CH1) and `sendChatMessage` (served by
+    the emulator in CH1, sent by the adapter in CH2). Sources: FOGO-108's reading of Multica's source at
+    `e1fe10d66` (0.11.1): `server/cmd/server/router.go:2660-2704` for the paths, `internal/handler/chat.go:2104-2120`
+    for the message fields. Request and response shapes beyond those names were not seen, so every chat item carries
+    `x-fogon-verify`: the Developer confirms them against that source before coding and corrects this file in the
+    same PR (a patch version) if any differs. Additive.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -828,6 +836,173 @@ paths:
                 $ref: '#/components/schemas/Timeline'
         '404':
           $ref: '#/components/responses/Error'
+  /api/chat/sessions:
+    post:
+      operationId: createChatSession
+      x-fogon-verify: true
+      summary: Creates a chat session owned by the token's user, with one agent (FOGO-96, D60).
+      description: |
+        Sent with the human's token and `X-Workspace-Slug`. `title` is `Fogón · <project>`. Response capped at
+        256 KiB; only `ChatSession` fields are read.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id, title, project_id]
+              additionalProperties: false
+              properties:
+                agent_id:
+                  type: string
+                  format: uuid
+                title:
+                  type: string
+                  maxLength: 200
+                project_id:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatSession'
+        '422':
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: listChatSessions
+      x-fogon-verify: true
+      summary: The token user's chat sessions, with whether each is archived (FOGO-96).
+      description: |
+        Response capped at 256 KiB. Only `id`, `agent_id`, `created_at` and `archived_at` are read. If the server
+        hides archived sessions by default, a session missing from the list counts as gone, the same as archived.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+      responses:
+        '200':
+          description: The sessions (the Developer confirms whether the body is a bare array or wrapped).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChatSession'
+  /api/chat/sessions/{id}/messages:
+    post:
+      operationId: sendChatMessage
+      x-fogon-verify: true
+      summary: Sends one message as the token's user (implemented by the emulator in CH1, used by the adapter in CH2).
+      description: |
+        `attachment_ids` is never sent. A repeated `submission_id` returns the first message and creates nothing.
+        `steer` redirects the running turn instead of queuing for the next one.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              additionalProperties: false
+              properties:
+                content:
+                  type: string
+                steer:
+                  type: boolean
+                submission_id:
+                  type: string
+      responses:
+        '201':
+          description: The message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessage'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/chat/sessions/{id}/messages/page:
+    get:
+      operationId: listChatMessagesPage
+      x-fogon-verify: true
+      summary: One page of a session's messages, newest first (FOGO-96).
+      description: |
+        Response capped at 4 MiB. The adapter reads pages from the newest backwards: the first without `before`,
+        the next with the cursor the previous page gave. Order within a page: `created_at`, then `id`, newest first.
+        The Developer confirms the parameter names, the order and where the next cursor is (body field or header,
+        as `X-Multica-Next-Before` is for comments) against `server/internal/handler/chat.go` at `e1fe10d66`. If
+        the server cannot page backwards from the newest message, stop and ask (spec FOGO-96, "ChatPort").
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+        - name: before
+          in: query
+          required: false
+          description: The cursor of the previous (newer) page; omitted for the newest page.
+          schema:
+            type: string
+            maxLength: 256
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: The page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ChatMessage'
+                  next_before:
+                    type: [string, 'null']
+                    description: Cursor of the next older page; null or absent on the oldest page.
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/chat/sessions/{id}/pending-task:
+    get:
+      operationId: getChatPendingTask
+      x-fogon-verify: true
+      summary: The session's queued or running task, if any (FOGO-96, `cos_state`).
+      description: |
+        Response capped at 256 KiB. Only the presence of a task and its `status` are read: a task that is queued,
+        dispatched or running is `thinking`; no task (an empty body, `null` or 404 on the task only, as the source
+        says) is `idle`. A 404 on the session itself means the session is gone.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceSlug'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The pending task, or none.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: 'null'
+                  - type: object
+                    required: [id, status]
+                    properties:
+                      id:
+                        type: string
+                      status:
+                        type: string
+                    additionalProperties: true
+        '404':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -1166,6 +1341,50 @@ components:
         creator_id:
           type: string
           format: uuid
+      additionalProperties: true
+    ChatSession:
+      type: object
+      x-fogon-verify: true
+      required: [id, agent_id, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: [string, 'null']
+          format: date-time
+          description: Set when the session is archived; the Developer confirms the name (`archived_at` or `archived`).
+      additionalProperties: true
+    ChatMessage:
+      type: object
+      x-fogon-verify: true
+      description: |
+        Only these fields are read. `message_kind`, `elapsed_ms`, attachments and every other field are ignored.
+        `content`, `quick_actions` and `failure_reason` are untrusted text.
+      required: [id, role, content, created_at]
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          description: '`user` (the session owner) or `assistant` (the session agent); anything else is `other`.'
+        content:
+          type: string
+        quick_actions:
+          type: [array, 'null']
+          description: The Developer confirms the item shape (a label string, or an object with `label`).
+          items: {}
+        failure_reason:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
       additionalProperties: true
     Comment:
       type: object

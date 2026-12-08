@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: fogon-multica-emulator (inspection endpoints and seed format)
-  version: 1.3.0
+  version: 1.4.0
   description: |
     `fogon-multica-emulator` is a dev/test tool (FOGO-31, spec `.fogon/specs/FOGO-31.md`): a stateful, in-memory
-    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.4.0 with the behavior
+    Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.5.0 with the behavior
     described in the spec, plus the two endpoints below, which only the emulator has. Any other request answers 501
     (`not in the contract`) and is recorded in `unexpected`.
 
@@ -28,6 +28,15 @@ info:
     1.4.0, served by `listIssues` exactly as seeded. Additive for every seed that used them as Multica writes them:
     a seed whose issue has a `created_at` that is neither a `DateTime` nor null, or a `title` that is neither a
     string nor null, is now rejected.
+
+    1.4.0 (FOGO-96, part CH1 of FOGO-85): the chat operations of `multica.yaml` 1.5.0 and a scripted Chief of
+    Staff. The seed gains `chat_sessions` and `chat_scripts`. `sendChatMessage` stores a `user` message (a repeated
+    `submission_id` returns the first and creates nothing); user messages sent while no task is pending form one
+    input batch and queue one task (`queued`, then `running` at the next request); a `steer` message during a
+    running turn ends that turn with the current step and queues the next with the steer text. `POST
+    /_emulator/chat/sessions/{id}/finish` ends a running turn. `listChatMessagesPage` serves newest first by
+    (`created_at`, `id`) with `before` and `limit`. An archived or unknown session answers 404 on its paths.
+    Additive: every 1.3.0 seed is a valid 1.4.0 seed with the same behavior.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
     line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a
@@ -110,6 +119,35 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '404':
+          $ref: '#/components/responses/Error'
+  /_emulator/chat/sessions/{id}/finish:
+    post:
+      operationId: finishEmulatorChatTurn
+      summary: Ends the running turn of a chat session with the agent's next scripted reply (1.4.0).
+      description: |
+        Needs the seed token; does not need a workspace header. Recorded in the request log. No body. The
+        session's task must be running (a queued task becomes running at the first request after it is queued);
+        the next step of `chat_scripts` for the session's agent is appended as an `assistant` message stamped with
+        the emulator's clock, and the pending task is cleared. Messages that arrived during the turn form the next
+        input batch and queue the next task. `409` when no task is running.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: The appended message (`ChatMessage` of multica.yaml).
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
           $ref: '#/components/responses/Error'
   /_emulator/log:
     get:
@@ -345,6 +383,90 @@ components:
             $ref: '#/components/schemas/Uuid'
           additionalProperties:
             $ref: '#/components/schemas/SeedTimeline'
+        chat_sessions:
+          type: array
+          default: []
+          description: |
+            Since 1.4.0. The chat sessions of the token's user, served by `listChatSessions` (with `archived_at`),
+            `listChatMessagesPage` and `getChatPendingTask`; `createChatSession` appends one. `agent_id` and
+            `project_id` must be seeded.
+          items:
+            $ref: '#/components/schemas/SeedChatSession'
+        chat_scripts:
+          type: object
+          default: {}
+          description: |
+            Since 1.4.0. Agent ID → the replies of the scripted Chief of Staff, in order. Each finished turn of a
+            session with that agent appends the next step as an `assistant` message; with no step left, the turn
+            ends with a message whose `failure_reason` is `script exhausted`.
+          propertyNames:
+            $ref: '#/components/schemas/Uuid'
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/SeedChatStep'
+    SeedChatSession:
+      type: object
+      required: [id, agent_id, project_id, title, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        agent_id:
+          $ref: '#/components/schemas/Uuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        title:
+          type: string
+        created_at:
+          $ref: '#/components/schemas/DateTime'
+        archived_at:
+          oneOf:
+            - $ref: '#/components/schemas/DateTime'
+            - type: 'null'
+        messages:
+          type: array
+          default: []
+          description: Oldest first. `ChatMessage` of multica.yaml.
+          items:
+            type: object
+            required: [id, role, content, created_at]
+            additionalProperties: false
+            properties:
+              id:
+                $ref: '#/components/schemas/Uuid'
+              role:
+                type: string
+              content:
+                type: string
+              quick_actions:
+                type: array
+                items:
+                  type: string
+              failure_reason:
+                type: [string, 'null']
+              created_at:
+                $ref: '#/components/schemas/DateTime'
+    SeedChatStep:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          description: The reply, header and card included, as the Chief of Staff would write it.
+        quick_actions:
+          type: array
+          items:
+            type: string
+          description: Set on the reply when it is appended.
+        quick_actions_after:
+          type: array
+          items:
+            type: string
+          description: Set on the reply at the first read after it was appended (chips that arrive late).
+        failure_reason:
+          type: [string, 'null']
     SeedWakeup:
       type: object
       required: [id, agent_id, condition, enabled]
