@@ -318,7 +318,7 @@ fn ac7_a_subscription_provider_shows_tokens_only() {
         )
         .unwrap();
     }
-    yaml.push_str("projects:\n  - name: fogon\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
+    yaml.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
     for role in ROLES {
         writeln!(yaml, "      - {role}").unwrap();
     }

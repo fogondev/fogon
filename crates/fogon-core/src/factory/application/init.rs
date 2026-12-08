@@ -50,6 +50,11 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
         strictness: matches!(role, "architect" | "ciso").then(|| "high".to_owned()),
         ..AgentDraft::default()
     };
+    let ci_gate = answers.provider == "claude-code";
+    let roles: Vec<Role> = Role::ALL
+        .into_iter()
+        .filter(|role| *role != Role::CiGate || ci_gate)
+        .collect();
     FactoryDraft {
         orchestrator: OrchestratorDraft {
             kind: "multica".to_owned(),
@@ -64,7 +69,7 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
             kind: Some("host".to_owned()),
             machine: answers.machine.clone(),
         }],
-        agents: Role::ALL.iter().map(|role| agent(role.id())).collect(),
+        agents: roles.iter().map(|role| agent(role.id())).collect(),
         projects: answers
             .projects
             .iter()
@@ -74,7 +79,10 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
                     url: url.clone(),
                     home: Some(true),
                 }],
-                team: Role::ALL.iter().map(|role| role.id().to_owned()).collect(),
+                team: roles.iter().map(|role| role.id().to_owned()).collect(),
+                // The CI gate's hook is a Claude Code hook: other providers keep DevOps's gate.
+                integration_gate: (!ci_gate).then(|| "devops".to_owned()),
+                base_branch: None,
             })
             .collect(),
         memory_repo: answers.memory_repo.clone(),
@@ -257,8 +265,8 @@ mod tests {
         let draft = default_draft(&answers());
         assert_eq!(draft.orchestrator.token, None);
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
-        assert_eq!(factory.agents().len(), 6);
-        assert_eq!(factory.agents()[5].role, Role::Qa);
+        assert_eq!(factory.agents().len(), 7);
+        assert_eq!(factory.agents()[6].role, Role::CiGate);
         assert_eq!(factory.projects().len(), 1);
         assert_eq!(factory.telemetry(), Some(false));
     }

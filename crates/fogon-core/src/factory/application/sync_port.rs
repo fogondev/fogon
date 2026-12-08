@@ -131,7 +131,14 @@ pub struct LiveWorkspace {
     pub workflows: Vec<LiveWorkflow>,
     /// Projects.
     pub projects: Vec<LiveProject>,
+    /// Issues sitting in a status the brigade's workflow no longer has (`qa`, D77), as
+    /// `(issue key, status key)`: they finish under the old flow before sync changes it.
+    pub retired_status_issues: Vec<(String, String)>,
 }
+
+/// The statuses of the workflow before D77 that the template no longer has. An issue left in one
+/// of them would be stranded by the migration.
+pub const RETIRED_STATUSES: [&str; 1] = ["qa"];
 
 /// A status to create in the catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]

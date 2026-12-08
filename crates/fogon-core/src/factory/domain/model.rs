@@ -241,19 +241,22 @@ pub enum Role {
     DevOps,
     /// CISO.
     Ciso,
-    /// QA (D53).
+    /// QA (D53, D77).
     Qa,
+    /// The mechanical CI gate (D76): a hook decides, no model runs.
+    CiGate,
 }
 
 impl Role {
     /// Every role of the brigade, in the order the pack lists them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ChiefOfStaff,
         Self::Architect,
         Self::Developer,
         Self::DevOps,
         Self::Ciso,
         Self::Qa,
+        Self::CiGate,
     ];
 
     /// Parses the id used in `factory.yaml`.
@@ -266,6 +269,7 @@ impl Role {
             "devops" => Some(Self::DevOps),
             "ciso" => Some(Self::Ciso),
             "qa" => Some(Self::Qa),
+            "ci-gate" => Some(Self::CiGate),
             _ => None,
         }
     }
@@ -280,6 +284,7 @@ impl Role {
             Self::DevOps => "devops",
             Self::Ciso => "ciso",
             Self::Qa => "qa",
+            Self::CiGate => "ci-gate",
         }
     }
 }
@@ -360,6 +365,50 @@ pub struct Project {
     pub repos: Vec<Repo>,
     /// Agents on the team, each one defined in `agents`.
     pub team: Vec<Name>,
+    /// Who decides the `integration` step (D76).
+    pub integration_gate: IntegrationGate,
+    /// The branch the CI gate pins (`develop` unless the file says otherwise).
+    pub base_branch: String,
+}
+
+/// Who runs the `integration` gate of a project (D76).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IntegrationGate {
+    /// The mechanical `ci-gate` agent (the default).
+    #[default]
+    Ci,
+    /// The `devops` agent, for projects with services of their own.
+    DevOps,
+}
+
+impl IntegrationGate {
+    /// Parses `ci` or `devops`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ci" => Some(Self::Ci),
+            "devops" => Some(Self::DevOps),
+            _ => None,
+        }
+    }
+
+    /// The word used in `factory.yaml` and in the workflow template.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Ci => "ci",
+            Self::DevOps => "devops",
+        }
+    }
+
+    /// The role that decides the gate.
+    #[must_use]
+    pub fn role(self) -> Role {
+        match self {
+            Self::Ci => Role::CiGate,
+            Self::DevOps => Role::DevOps,
+        }
+    }
 }
 
 /// A language tag such as `es`, `es-AR` or `en`.
@@ -488,7 +537,7 @@ mod tests {
         ] {
             assert_eq!(Role::parse(id).map(Role::id), Some(id));
         }
-        assert_eq!(Role::ALL.last(), Some(&Role::Qa));
+        assert_eq!(Role::ALL.last(), Some(&Role::CiGate));
         assert_eq!(Provider::parse("x"), None);
         assert_eq!(Role::parse("x"), None);
         assert_eq!(Level::parse("high"), Some(Level::High));

@@ -92,7 +92,7 @@ impl World {
                 "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
             ));
         }
-        text.push_str("projects:\n  - name: fogon\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n");
+        text.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n");
         if other_repo {
             text.push_str("      - url: https://github.com/fogondev/other\n");
         }
@@ -256,6 +256,12 @@ fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
             "",
         )
         .replace("      - qa\n", "");
+    assert_ne!(
+        without,
+        World::config(true, true),
+        "the replace removed nothing"
+    );
+    assert!(!without.contains("role: qa"), "{without}");
     world.write_config(&without);
     let (blocked, _) = world.plan();
     let output = format!("{}{}", blocked.stdout, blocked.stderr);
@@ -271,9 +277,16 @@ fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
     world.write_config(&World::config(true, true));
     let (plan, fingerprint) = world.plan();
     assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
+    // D77: the `qa` status is gone; the `test_suite` status is the one created for the QA step.
+    let status_line = format!(
+        "+ create {:<31}missing from the workspace catalog",
+        "test_suite"
+    );
+    assert!(plan.stdout.contains(&status_line), "{}", plan.stdout);
     assert!(
-        plan.stdout
-            .contains("+ create qa                             missing from the workspace catalog"),
+        !plan
+            .stdout
+            .contains(&format!("+ create {:<31}missing from", "qa")),
         "{}",
         plan.stdout
     );
@@ -312,12 +325,17 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     let state = world.multica_state();
     assert_eq!(list(&state, "agents").len(), 6);
     assert_eq!(list(&state, "workflows").len(), 1);
-    // AC17: the `qa` status is created with the name `QA`, not the derived `Qa`.
-    let qa_status = list(&state, "statuses")
+    // D77: the `qa` status is gone; `test_suite` is created with its template name.
+    let statuses = list(&state, "statuses");
+    assert!(
+        statuses.iter().all(|status| status["key"] != "qa"),
+        "{statuses:?}"
+    );
+    let suite = statuses
         .iter()
-        .find(|status| status["key"] == "qa")
-        .expect("sync created the qa status");
-    assert_eq!(qa_status["name"], "QA");
+        .find(|status| status["key"] == "test_suite")
+        .expect("sync created the test_suite status");
+    assert_eq!(suite["name"], "Test suite");
     assert_eq!(list(&state, "projects").len(), 1);
     assert_eq!(state["workspace"]["repos"].as_array().unwrap().len(), 3);
     assert_eq!(state["agents"][0]["visibility"], "workspace");

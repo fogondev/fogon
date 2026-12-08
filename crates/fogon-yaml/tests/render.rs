@@ -70,6 +70,8 @@ fn draft(text: &str) -> FactoryDraft {
                 },
             ],
             team: vec![text.to_owned()],
+            integration_gate: Some(text.to_owned()),
+            base_branch: Some(text.to_owned()),
         }],
         human: Some(HumanDraft {
             language: Some(text.to_owned()),

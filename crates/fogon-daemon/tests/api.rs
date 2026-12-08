@@ -39,12 +39,16 @@ agents:
     provider: claude-code
     runtime: local
     personality: private text that must not be served
+  - name: ci-gate
+    role: ci-gate
+    provider: claude-code
+    runtime: local
 projects:
   - name: demo
     repos:
       - url: https://github.com/example/demo
         home: true
-    team: [chief-of-staff, developer]
+    team: [chief-of-staff, developer, ci-gate]
 ";
 
 /// A home directory, a keychain and a factory file for one daemon.
@@ -756,7 +760,7 @@ fn kitchen_lists_the_factory_in_file_order_without_personality() {
         .iter()
         .map(|a| a["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["chief-of-staff", "developer"]);
+    assert_eq!(names, ["chief-of-staff", "developer", "ci-gate"]);
     assert_eq!(body["agents"][0]["display_name"], "Chief");
     assert_eq!(body["agents"][1]["role"], "developer");
     assert_eq!(body["runtimes"][0]["machine"], "mac-mini");
@@ -2223,7 +2227,10 @@ fn ac52_a_project_without_a_chief_of_staff_cannot_open_a_chat() {
     let home = Home::new();
     let factory = FACTORY
         .replace("https://multica.example.invalid", emulator.url())
-        .replace("team: [chief-of-staff, developer]", "team: [developer]");
+        .replace(
+            "team: [chief-of-staff, developer, ci-gate]",
+            "team: [developer, ci-gate]",
+        );
     fs::write(home.factory(), factory).unwrap();
     sync_state(&home, emulator.url());
     let daemon = home.start(&["--poll-interval", "5"]);
@@ -2323,7 +2330,7 @@ fn ac53_a_long_thread_pages_each_message_once_and_cursors_belong_to_their_projec
     ))
     .unwrap();
     let home = Home::new();
-    let other = "  - name: other\n    repos:\n      - url: https://github.com/example/other\n        home: true\n    team: [chief-of-staff, developer]\n";
+    let other = "  - name: other\n    repos:\n      - url: https://github.com/example/other\n        home: true\n    team: [chief-of-staff, developer, ci-gate]\n";
     fs::write(
         home.factory(),
         format!(
@@ -3566,12 +3573,16 @@ agents:
     runtime: local
     verbosity: high
     personality: {personality}
+  - name: ci-gate
+    role: ci-gate
+    provider: claude-code
+    runtime: local
 projects:
   - name: demo
     repos:
       - url: https://github.com/example/demo
         home: true
-    team: [chief-of-staff, arch, developer]
+    team: [chief-of-staff, arch, developer, ci-gate]
 "
         )
 }
@@ -3677,10 +3688,15 @@ fn ac33_the_brigade_lists_the_stations_in_file_order_with_the_roles_tagline() {
         .iter()
         .map(|s| s["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["chief-of-staff", "arch", "developer"]);
+    assert_eq!(names, ["chief-of-staff", "arch", "developer", "ci-gate"]);
     assert_eq!(stations[0]["display_name"], "Chief");
     assert_eq!(stations[1]["display_name"], Value::Null);
-    let roles = [Role::ChiefOfStaff, Role::Architect, Role::Developer];
+    let roles = [
+        Role::ChiefOfStaff,
+        Role::Architect,
+        Role::Developer,
+        Role::CiGate,
+    ];
     for (station, role) in stations.iter().zip(roles) {
         assert_eq!(station["role"], role.id());
         assert_eq!(station["provider"], "claude-code");
@@ -4117,6 +4133,12 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
     let plain = root.join("plain");
     fs::create_dir(&plain).unwrap();
     let daemon = home.start(&[]);
+    // The stations of the project are its team in the fixture.
+    let team = FACTORY
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("team: ["))
+        .unwrap();
+    let station_count = team.split(',').count();
 
     let reply = daemon.inspect(hosted.to_str().unwrap());
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -4129,7 +4151,7 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
             "home_repo": "https://github.com/example/demo.git",
             "linked_repos": ["https://github.com/example/demo-web"],
             "project": "demo",
-            "station_count": 2,
+            "station_count": station_count,
         })
     );
     let unknown = daemon.inspect(other.to_str().unwrap()).json();

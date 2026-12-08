@@ -181,7 +181,7 @@ impl World {
                 "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
             ));
         }
-        text.push_str("projects:\n  - name: fogon\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
+        text.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
         for role in ROLES {
             text.push_str(&format!("      - {role}\n"));
         }

@@ -1,5 +1,6 @@
 //! Shared value objects.
 
+mod branch;
 mod format_char;
 mod git_config;
 mod name;
@@ -9,6 +10,7 @@ mod rfc3339;
 mod secret;
 mod untrusted;
 
+pub use branch::valid_branch;
 pub use format_char::is_cf;
 pub use git_config::origin_url;
 pub use name::{InvalidName, Name};

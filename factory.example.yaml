@@ -49,7 +49,7 @@ runtimes:
 # by `fogon permissions install` (unless `--stack-commands` is given) and by the brigade view.
 # stack_commands: [cargo, make]
 
-# The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso, qa.
+# The brigade. Roles of the default pack: chief-of-staff, architect, developer, devops, ciso, qa, ci-gate.
 # `provider` must be listed in `providers`; `runtime` must be a name in `runtimes`.
 # Optional per agent: personality (free text, up to 1000 characters) and the low/medium/high
 # knobs autonomy, verbosity and strictness (default medium).
@@ -83,6 +83,11 @@ agents:
     role: qa
     provider: claude-code
     runtime: local
+  # The mechanical integration gate (D76): a hook decides, no model runs. Needs claude-code.
+  - name: ci-gate
+    role: ci-gate
+    provider: claude-code
+    runtime: local
 
 # Projects the brigade works on.
 projects:
@@ -99,6 +104,12 @@ projects:
       - devops
       - ciso
       - qa
+      - ci-gate
+    # Who decides the `integration` step (D76): `ci` (the default; the team needs a ci-gate agent)
+    # or `devops` (the team needs a devops agent; for projects with services of their own).
+    # integration_gate: ci
+    # The branch pull requests must target and the CI gate pins; default `develop`.
+    # base_branch: develop
 
 # Preferences of the human who runs the factory.
 human:

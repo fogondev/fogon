@@ -1,10 +1,11 @@
 //! The files an install writes: `policy.json`, `settings.json` and the manifest `permissions.json`.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use fogon_core::factory::application::{InstallOptions, McpSettings, RolePolicy};
+use fogon_core::factory::application::{CiGateSettings, InstallOptions, McpSettings, RolePolicy};
 use fogon_core::factory::domain::GitScope;
 
 /// Version of the manifest format.
@@ -147,6 +148,8 @@ const SCCACHE_SOCKET: &str = "~/.fogon/run/sccache.sock";
 const DOCKER_SOCKET: &str = "~/.colima/default/docker.sock";
 /// The role that runs pull-request code and starts the emulators.
 pub(super) const QA_ROLE: &str = "qa";
+/// The mechanical integration gate (D76).
+pub(super) const CI_GATE_ROLE: &str = "ci-gate";
 /// Where QA's emulators listen (FOGO-140, ADR 0016, D74): the only place QA's sandbox may bind or
 /// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
 const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
@@ -283,6 +286,9 @@ pub(super) fn settings_json(
     options: &InstallOptions,
     memory: Option<&MemoryHooks>,
 ) -> String {
+    if policy.role == CI_GATE_ROLE {
+        return ci_gate_settings_json(policy, guard, (dir, os_sandbox), options);
+    }
     let repos = options.repos.as_slice();
     let mut deny: Vec<String> = ALWAYS_DENIED
         .iter()
@@ -326,6 +332,86 @@ pub(super) fn settings_json(
         sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
         env: GIT_ENV.into_iter().collect(),
         attribution: options.attribution.then_some(FOGON_ATTRIBUTION),
+    })
+}
+
+/// The mechanical gate (D76): no tool at all for its model, even when the hook is missing (CISO
+/// N3). Every built-in tool, `Skill`, `Agent` and every MCP tool are denied; no MCP server is
+/// declared; the only hooks are the guard (which refuses every command of the role) and, when the
+/// install has the inputs, the one `UserPromptSubmit` hook that decides.
+const CI_GATE_DENY: [&str; 15] = [
+    "Bash",
+    "Read",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Glob",
+    "Grep",
+    "WebFetch",
+    "WebSearch",
+    "Task",
+    "TodoWrite",
+    "Skill",
+    "Agent",
+    "mcp__*",
+];
+
+/// The bounded wait of the gate (1800 s) plus 300 s for the writes before and after it.
+const CI_GATE_TIMEOUT_SECONDS: u32 = 2100;
+
+/// The command of the `ci-gate` hook (`fogon gate integration`).
+pub(super) fn ci_gate_command(guard: &str, gate: &CiGateSettings) -> String {
+    let mut command = format!(
+        "{guard} gate integration --gh {} --chief-of-staff {}",
+        gate.gh.display(),
+        gate.chief_of_staff
+    );
+    for project in &gate.projects {
+        let _ = write!(
+            command,
+            " --project {}={}@{}",
+            project.id, project.url, project.base
+        );
+    }
+    command
+}
+
+fn ci_gate_settings_json(
+    policy: &RolePolicy,
+    guard: &str,
+    (dir, os_sandbox): (&str, bool),
+    options: &InstallOptions,
+) -> String {
+    let user_prompt_submit = options.ci_gate.as_ref().map_or_else(Vec::new, |gate| {
+        vec![Matcher {
+            matcher: None,
+            hooks: vec![Hook {
+                kind: "command",
+                command: ci_gate_command(guard, gate),
+                timeout: Some(CI_GATE_TIMEOUT_SECONDS),
+            }],
+        }]
+    });
+    pretty(&Settings {
+        permissions: Permissions {
+            deny: CI_GATE_DENY.map(str::to_owned).into(),
+        },
+        hooks: Hooks {
+            pre_tool_use: vec![Matcher {
+                matcher: Some("*"),
+                hooks: vec![Hook {
+                    kind: "command",
+                    command: hook_command(guard, dir, &policy.role),
+                    timeout: None,
+                }],
+            }],
+            user_prompt_submit,
+            stop: Vec::new(),
+        },
+        sandbox: sandbox(policy, options.orchestrator_host.as_deref(), os_sandbox),
+        env: GIT_ENV.into_iter().collect(),
+        attribution: None,
     })
 }
 
@@ -425,6 +511,19 @@ pub(super) struct Manifest {
     /// Absent in manifests written before the clone hook (D70): those installs had none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) repos: Vec<String>,
+    /// Absent in manifests written before the CI gate (D76): those installs had no hook for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ci_gate: Option<CiGateRecord>,
+}
+
+/// The CI gate's inputs of an install, as recorded in the manifest.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CiGateRecord {
+    pub(super) gh: String,
+    pub(super) chief_of_staff: String,
+    /// `<id>=<url>@<base>` per project.
+    pub(super) projects: Vec<(String, String, String)>,
 }
 
 impl Manifest {

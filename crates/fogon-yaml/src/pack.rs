@@ -7,7 +7,9 @@
 use fogon_core::factory::application::{
     BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate,
 };
-use fogon_core::factory::domain::{GhCommands, GitScope, MulticaCommands, Role, RolePermissions};
+use fogon_core::factory::domain::{
+    GhCommands, GitScope, IntegrationGate, MulticaCommands, Role, RolePermissions,
+};
 use serde::Deserialize;
 
 const CHIEF_OF_STAFF: &str = include_str!("../../../roles/chief-of-staff/ROLE.md");
@@ -16,6 +18,7 @@ const DEVELOPER: &str = include_str!("../../../roles/developer/ROLE.md");
 const DEVOPS: &str = include_str!("../../../roles/devops/ROLE.md");
 const CISO: &str = include_str!("../../../roles/ciso/ROLE.md");
 const QA: &str = include_str!("../../../roles/qa/ROLE.md");
+const CI_GATE: &str = include_str!("../../../roles/ci-gate/ROLE.md");
 const WORKFLOW: &str = include_str!("../../../templates/workflow/brigade.json");
 
 /// The pack embedded in this build.
@@ -69,6 +72,14 @@ struct StepDto {
     instructions: Option<String>,
     next_status_key: Option<String>,
     back_status_key: Option<String>,
+    when: Option<WhenDto>,
+}
+
+/// The condition of a step: only `integration_gate` is known (D76).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhenDto {
+    integration_gate: String,
 }
 
 fn invalid(what: &str) -> PackError {
@@ -83,6 +94,7 @@ fn text_of(role: Role) -> &'static str {
         Role::DevOps => DEVOPS,
         Role::Ciso => CISO,
         Role::Qa => QA,
+        Role::CiGate => CI_GATE,
     }
 }
 
@@ -175,37 +187,53 @@ impl BrigadePack for EmbeddedBrigadePack {
         role_doc(role, text_of(role))
     }
     fn workflow_template(&self) -> Result<WorkflowTemplate, PackError> {
-        // JSON is a subset of YAML 1.2: the same parser reads it, so no JSON library is added.
-        let dto: TemplateDto = serde_saphyr::from_str_with_options(WORKFLOW, crate::options())
-            .map_err(|_| invalid("templates/workflow/brigade.json: unreadable"))?;
-        let mut steps: Vec<TemplateStep> = Vec::new();
-        for step in dto.steps {
-            if steps.iter().any(|seen| seen.status_key == step.status_key) {
-                return Err(invalid("brigade.json: a status key is used twice"));
-            }
-            let handler =
-                match step.handler.as_deref() {
-                    None => None,
-                    Some(id) => Some(Role::parse(id).ok_or_else(|| {
-                        invalid("brigade.json: a step has an unknown handler role")
-                    })?),
-                };
-            steps.push(TemplateStep {
-                status_key: step.status_key,
-                status_name: step.status_name,
-                handler,
-                instructions: step.instructions.unwrap_or_default(),
-                next_status_key: step.next_status_key,
-                back_status_key: step.back_status_key,
-            });
-        }
-        Ok(WorkflowTemplate {
-            name: dto.name,
-            description: dto.description,
-            preamble: dto.preamble,
-            steps,
-        })
+        parse_template(WORKFLOW)
     }
+}
+
+/// Reads and validates a workflow template (the embedded one, or a test's).
+fn parse_template(text: &str) -> Result<WorkflowTemplate, PackError> {
+    // JSON is a subset of YAML 1.2: the same parser reads it, so no JSON library is added.
+    let dto: TemplateDto = serde_saphyr::from_str_with_options(text, crate::options())
+        .map_err(|_| invalid("templates/workflow/brigade.json: unreadable"))?;
+    let mut steps: Vec<TemplateStep> = Vec::new();
+    for step in dto.steps {
+        let when_gate = match &step.when {
+            None => None,
+            Some(when) => Some(IntegrationGate::parse(&when.integration_gate).ok_or_else(
+                || invalid("brigade.json: a step has an unknown integration_gate in when"),
+            )?),
+        };
+        // Two steps share a status key only with different `when` values (D76).
+        if steps.iter().any(|seen| {
+            seen.status_key == step.status_key
+                && (seen.when_gate.is_none() || when_gate.is_none() || seen.when_gate == when_gate)
+        }) {
+            return Err(invalid("brigade.json: a status key is used twice"));
+        }
+        let handler = match step.handler.as_deref() {
+            None => None,
+            Some(id) => Some(
+                Role::parse(id)
+                    .ok_or_else(|| invalid("brigade.json: a step has an unknown handler role"))?,
+            ),
+        };
+        steps.push(TemplateStep {
+            status_key: step.status_key,
+            status_name: step.status_name,
+            handler,
+            instructions: step.instructions.unwrap_or_default(),
+            next_status_key: step.next_status_key,
+            back_status_key: step.back_status_key,
+            when_gate,
+        });
+    }
+    Ok(WorkflowTemplate {
+        name: dto.name,
+        description: dto.description,
+        preamble: dto.preamble,
+        steps,
+    })
 }
 
 #[cfg(test)]

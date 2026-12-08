@@ -11,14 +11,15 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
-    Drift, InstallOptions, InstallReport, McpSettings, PermissionsError, PermissionsInstaller,
-    RenderedFile, RolePolicy,
+    CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
+    PermissionsError, PermissionsInstaller, RenderedFile, RolePolicy,
 };
 use fogon_core::factory::domain::StackCommands;
+use fogon_core::shared::domain::valid_branch;
 
 use self::render::{
-    MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, QA_ROLE, hook_command, mcp_json,
-    policy_json, settings_json,
+    CI_GATE_ROLE, CiGateRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, QA_ROLE,
+    hook_command, mcp_json, policy_json, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
@@ -129,7 +130,10 @@ fn layout_with(
         let role_dir = dir.join("roles").join(&policy.role);
         let claude = role_dir.join("claude");
         files.push((role_dir.join("policy.json"), policy_json(policy)));
-        let memory = mcp.and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?)));
+        // The mechanical gate has no memory and no MCP server (CISO N3).
+        let memory = mcp
+            .filter(|_| policy.role != CI_GATE_ROLE)
+            .and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?)));
         if let Some((mcp, agent)) = memory {
             files.push((
                 role_dir.join("mcp.json"),
@@ -180,6 +184,7 @@ pub(crate) fn rendered_files(
         mcp: None,
         orchestrator_host: None,
         repos: Vec::new(),
+        ci_gate: None,
     };
     let policies = std::slice::from_ref(policy);
     layout_with(policies, guard, (root, dir), &options, false)
@@ -329,6 +334,50 @@ fn plain_repo_url(url: &str) -> bool {
     })
 }
 
+/// A word the hook's command line carries unquoted.
+fn plain_word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
+}
+
+/// The `ci-gate` hook's inputs, refused unless the command line can carry them as they are (D76).
+fn check_ci_gate(gate: &CiGateSettings) -> Result<(), PermissionsError> {
+    plain_path(&gate.gh, "gh")?;
+    if !plain_word(&gate.chief_of_staff) {
+        return Err(refused(
+            "the Chief of Staff's id has characters that need quoting",
+        ));
+    }
+    for project in &gate.projects {
+        if !plain_word(&project.id)
+            || !plain_repo_url(&project.url)
+            || !plain_word(&project.base)
+            || !valid_branch(&project.base)
+        {
+            return Err(refused(format!(
+                "the CI gate's project {} has a value the hook cannot carry",
+                project.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What the manifest records of the CI gate hook.
+fn ci_gate_record(gate: &CiGateSettings) -> CiGateRecord {
+    CiGateRecord {
+        gh: gate.gh.display().to_string(),
+        chief_of_staff: gate.chief_of_staff.clone(),
+        projects: gate
+            .projects
+            .iter()
+            .map(|p| (p.id.clone(), p.url.clone(), p.base.clone()))
+            .collect(),
+    }
+}
+
 impl PermissionsInstaller for FsPermissionsInstaller {
     fn install(
         &self,
@@ -352,6 +401,9 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         if let Some(mcp) = &options.mcp {
             plain_path(&mcp.server, "--mcp-server")?;
             plain_path(&mcp.memory, "--memory")?;
+        }
+        if let Some(gate) = &options.ci_gate {
+            check_ci_gate(gate)?;
         }
         let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
         preflight(&layout, &options.dir)?;
@@ -403,6 +455,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             }),
             orchestrator_host: options.orchestrator_host.clone(),
             repos: options.repos.clone(),
+            ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
         };
         let manifest_path = options.dir.join(MANIFEST);
         write_atomic(&manifest_path, &manifest.to_json())?;
@@ -431,6 +484,15 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             }),
             orchestrator_host: manifest.orchestrator_host,
             repos: manifest.repos,
+            ci_gate: manifest.ci_gate.map(|gate| CiGateSettings {
+                gh: PathBuf::from(gate.gh),
+                chief_of_staff: gate.chief_of_staff,
+                projects: gate
+                    .projects
+                    .into_iter()
+                    .map(|(id, url, base)| CiGateProject { id, url, base })
+                    .collect(),
+            }),
         })
     }
 

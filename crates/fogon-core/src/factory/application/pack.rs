@@ -1,4 +1,4 @@
-use crate::factory::domain::{Role, RolePermissions};
+use crate::factory::domain::{IntegrationGate, Role, RolePermissions};
 
 /// The document of one role of the brigade pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,9 @@ pub struct TemplateStep {
     pub next_status_key: Option<String>,
     /// Status the issue goes back to when the work needs changes.
     pub back_status_key: Option<String>,
+    /// When set, the step belongs only to the projects with this integration gate (D76): two
+    /// steps may share a status key when they have different gates.
+    pub when_gate: Option<IntegrationGate>,
 }
 
 /// The workflow template of the brigade (D31).

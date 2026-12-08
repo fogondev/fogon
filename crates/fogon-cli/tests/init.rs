@@ -161,7 +161,7 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     let steps = [
         "2. Orchestrator and token",
         "Token stored in the test keychain.",
-        "3. factory.yaml: the default brigade of six roles",
+        "3. factory.yaml: the default brigade",
         "5. Usage data",
         "6. Plan",
         "  create   ",
@@ -178,10 +178,19 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("token:"), "{text}");
     assert!(text.contains("telemetry: false"), "{text}");
-    assert_eq!(text.matches("  - name: ").count(), 7, "{text}"); // 1 runtime + 6 agents
-    // AC21: the sixth agent is the QA, and it is in every project's team (D53).
+    // 1 runtime + one agent per role.
+    assert_eq!(
+        text.matches("  - name: ").count(),
+        1 + fogon_core::factory::domain::Role::ALL.len(),
+        "{text}"
+    );
+    // AC21: the QA is an agent of the brigade, and it is in every project's team (D53).
     assert!(
         text.contains("  - name: \"qa\"\n    role: \"qa\"\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  - name: \"ci-gate\"\n    role: \"ci-gate\"\n"),
         "{text}"
     );
     assert_eq!(setup.stored(), [TOKEN]);

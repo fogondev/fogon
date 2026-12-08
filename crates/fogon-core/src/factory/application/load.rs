@@ -4,17 +4,18 @@ use std::fmt;
 use super::ports::{Environment, FactorySource, FactorySourceError};
 use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
-    Agent, AgentDraft, Billing, Factory, FactoryDraft, Human, LanguageTag, Level, Orchestrator,
-    OrchestratorDraft, OrchestratorKind, Price, PriceDraft, Project, ProjectDraft, Provider, Repo,
-    Role, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource, parse_micro_usd,
+    Agent, AgentDraft, Billing, Factory, FactoryDraft, Human, IntegrationGate, LanguageTag, Level,
+    Orchestrator, OrchestratorDraft, OrchestratorKind, Price, PriceDraft, Project, ProjectDraft,
+    Provider, Repo, Role, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource,
+    parse_micro_usd,
 };
-use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote};
+use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote, valid_branch};
 
 /// Most characters of an agent's personality.
 const MAX_PERSONALITY: usize = 1000;
 
 const PROVIDERS: &str = "claude-code, codex, gemini";
-const ROLES: &str = "chief-of-staff, architect, developer, devops, ciso, qa";
+const ROLES: &str = "chief-of-staff, architect, developer, devops, ciso, qa, ci-gate";
 
 /// One problem found in the configuration: where, and what.
 ///
@@ -88,7 +89,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
         .iter()
         .map(|agent| agent.name.as_str())
         .collect();
-    let projects = v.projects(&draft.projects, &declared);
+    let projects = v.projects(&draft.projects, &declared, &agents);
     let human = v.human(draft.human.and_then(|human| human.language));
     let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
     let stack_commands = v.stack_commands(draft.stack_commands.as_deref());
@@ -532,6 +533,13 @@ impl Validator<'_> {
             self.display_name_ok(&at("display_name"), raw.display_name.as_deref());
         let role = self.role(&at("role"), &raw.role);
         let provider = self.agent_provider(&at("provider"), &raw.provider, providers);
+        if role == Some(Role::CiGate) && provider.is_some_and(|p| p != Provider::ClaudeCode) {
+            self.issue(
+                &at("provider"),
+                "the ci-gate role needs the claude-code provider (its hook is a Claude Code hook)",
+            );
+            return None;
+        }
         let runtime = self.agent_runtime(&at("runtime"), &raw.runtime, runtimes);
         let personality_ok = self.personality_ok(&at("personality"), raw.personality.as_deref());
         let autonomy = self.level(&at("autonomy"), raw.autonomy.as_deref());
@@ -638,23 +646,89 @@ impl Validator<'_> {
         true
     }
 
-    fn projects(&mut self, raw: &[ProjectDraft], agents: &[&str]) -> Vec<Project> {
+    fn projects(
+        &mut self,
+        raw: &[ProjectDraft],
+        declared: &[&str],
+        agents: &[Agent],
+    ) -> Vec<Project> {
         let mut out: Vec<Project> = Vec::new();
         for (index, project) in raw.iter().enumerate() {
             let name_path = format!("projects[{index}].name");
             let name = self.name(&name_path, &project.name);
             let repos = self.repos(index, project);
-            let team = self.team(index, project, agents);
-            let (Some(name), Some(repos), Some(team)) = (name, repos, team) else {
+            let team = self.team(index, project, declared);
+            let gate = self.integration_gate(index, project);
+            let base_branch = self.base_branch(index, project);
+            let (Some(name), Some(repos), Some(team), Some(integration_gate), Some(base_branch)) =
+                (name, repos, team, gate, base_branch)
+            else {
                 continue;
             };
+            let wanted = integration_gate.role();
+            // Only when everything else is valid: a dropped agent would be reported twice.
+            if self.issues.is_empty()
+                && !team
+                    .iter()
+                    .any(|member| agents.iter().any(|a| a.name == *member && a.role == wanted))
+            {
+                self.issue(
+                    &format!("projects[{index}].team"),
+                    format!(
+                        "integration_gate {} needs an agent with role {} on the team",
+                        integration_gate.id(),
+                        wanted.id()
+                    ),
+                );
+                continue;
+            }
             if out.iter().any(|existing| existing.name == name) {
                 self.issue(&name_path, format!("duplicate project name '{name}'"));
                 continue;
             }
-            out.push(Project { name, repos, team });
+            out.push(Project {
+                name,
+                repos,
+                team,
+                integration_gate,
+                base_branch,
+            });
         }
         out
+    }
+
+    fn integration_gate(
+        &mut self,
+        index: usize,
+        project: &ProjectDraft,
+    ) -> Option<IntegrationGate> {
+        let path = format!("projects[{index}].integration_gate");
+        let Some(raw) = project.integration_gate.as_deref() else {
+            return Some(IntegrationGate::default());
+        };
+        if !self.plain(&path, raw) {
+            return None;
+        }
+        let gate = IntegrationGate::parse(raw);
+        if gate.is_none() {
+            self.issue(&path, format!("{} is not one of: ci, devops", quote(raw)));
+        }
+        gate
+    }
+
+    fn base_branch(&mut self, index: usize, project: &ProjectDraft) -> Option<String> {
+        let path = format!("projects[{index}].base_branch");
+        let Some(raw) = project.base_branch.as_deref() else {
+            return Some("develop".to_owned());
+        };
+        if !self.plain(&path, raw) {
+            return None;
+        }
+        if !valid_branch(raw) {
+            self.issue(&path, format!("{} is not a valid branch name", quote(raw)));
+            return None;
+        }
+        Some(raw.to_owned())
     }
 
     fn repos(&mut self, index: usize, project: &ProjectDraft) -> Option<Vec<Repo>> {

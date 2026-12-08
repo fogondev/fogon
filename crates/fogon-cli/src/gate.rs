@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use fogon_brasa::{EnvRun, RunSource};
 use fogon_core::factory::domain::RemoteId;
+use fogon_core::shared::domain::valid_branch;
 use fogon_core::workflow::application::{
     CiGateConfig, CiGatePorts, Clock, GateLock, PinnedProject, run_integration_gate,
 };
@@ -118,20 +119,6 @@ fn project(text: &str) -> Option<PinnedProject> {
         repo: format!("{owner}/{repo}"),
         base: base.to_owned(),
     })
-}
-
-/// A branch name git accepts (`git check-ref-format --branch`, the cases that matter here).
-fn valid_branch(name: &str) -> bool {
-    let bad_char = |c: char| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c);
-    (1..=255).contains(&name.len())
-        && !name.chars().any(bad_char)
-        && !name.contains("..")
-        && !name.contains("@{")
-        && !name.contains("//")
-        && !name.starts_with(['/', '.', '-'])
-        && !name.ends_with(['/', '.'])
-        && !name.to_ascii_lowercase().ends_with(".lock")
-        && name != "@"
 }
 
 /// The real clock.

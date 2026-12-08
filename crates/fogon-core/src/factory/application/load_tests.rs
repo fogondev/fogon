@@ -9,9 +9,9 @@ use crate::shared::domain::Secret;
 
 use super::*;
 use crate::factory::domain::{
-    AgentDraft, Billing, Factory, FactoryDraft, HumanDraft, Level, OrchestratorDraft,
-    OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, Role, RuntimeDraft,
-    RuntimeKind, TokenSource,
+    AgentDraft, Billing, Factory, FactoryDraft, HumanDraft, IntegrationGate, Level,
+    OrchestratorDraft, OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, Role,
+    RuntimeDraft, RuntimeKind, TokenSource,
 };
 
 const TOKEN: &str = "distinctive-token-value-42";
@@ -85,7 +85,11 @@ fn valid() -> FactoryDraft {
             kind: Some("host".into()),
             machine: None,
         }],
-        agents: vec![agent("architect", "architect"), agent("dev", "developer")],
+        agents: vec![
+            agent("architect", "architect"),
+            agent("dev", "developer"),
+            agent("gate", "ci-gate"),
+        ],
         projects: vec![ProjectDraft {
             name: "fogon".into(),
             repos: vec![
@@ -98,7 +102,9 @@ fn valid() -> FactoryDraft {
                     home: None,
                 },
             ],
-            team: vec!["architect".into(), "dev".into()],
+            team: vec!["architect".into(), "dev".into(), "gate".into()],
+            integration_gate: None,
+            base_branch: None,
         }],
         human: Some(HumanDraft {
             language: Some("es-AR".into()),
@@ -153,7 +159,7 @@ fn a_valid_draft_loads_into_typed_parts() {
     assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
     assert_eq!(factory.runtimes()[0].name.as_str(), "local");
     let agents = factory.agents();
-    assert_eq!(agents.len(), 2);
+    assert_eq!(agents.len(), 3);
     assert_eq!(agents[1].role, Role::Developer);
     assert_eq!(agents[1].runtime.as_str(), "local");
     assert_eq!(
@@ -167,7 +173,9 @@ fn a_valid_draft_loads_into_typed_parts() {
     let project = &factory.projects()[0];
     assert_eq!(project.name.as_str(), "fogon");
     assert!(project.repos[0].home && !project.repos[1].home);
-    assert_eq!(project.team.len(), 2);
+    assert_eq!(project.team.len(), 3);
+    assert_eq!(project.integration_gate, IntegrationGate::Ci);
+    assert_eq!(project.base_branch, "develop");
     assert_eq!(factory.human().language.as_str(), "es-AR");
 }
 
@@ -305,7 +313,7 @@ fn a_broken_reference_to_a_provider_or_team_member_is_reported_once() {
     let mut draft = valid();
     draft.providers = vec!["codex".into()];
     let found = issues(draft, &env);
-    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found.len(), 3, "{found:?}");
     assert!(
         found
             .iter()
@@ -316,8 +324,80 @@ fn a_broken_reference_to_a_provider_or_team_member_is_reported_once() {
     draft.projects[0].team.push("ghost".into());
     assert_eq!(
         only_issue(draft, &env),
-        "projects[0].team[2]: unknown agent \"ghost\""
+        "projects[0].team[3]: unknown agent \"ghost\""
     );
+}
+
+/// AC28: `integration_gate` defaults to `ci`, accepts `devops`, refuses anything else, and the
+/// team must have the agent of the gate it chooses.
+#[test]
+fn the_integration_gate_is_checked_against_the_team() {
+    let env = FakeEnv::standard();
+    let factory = load(valid(), &env).unwrap();
+    assert_eq!(factory.projects()[0].integration_gate, IntegrationGate::Ci);
+
+    let mut draft = valid();
+    draft.projects[0].integration_gate = Some("devops".into());
+    assert_eq!(
+        only_issue(draft.clone(), &env),
+        "projects[0].team: integration_gate devops needs an agent with role devops on the team"
+    );
+    draft.agents.push(agent("ops", "devops"));
+    draft.projects[0].team.push("ops".into());
+    let factory = load(draft, &env).unwrap();
+    assert_eq!(
+        factory.projects()[0].integration_gate,
+        IntegrationGate::DevOps
+    );
+
+    let mut draft = valid();
+    draft.projects[0].integration_gate = Some("none".into());
+    assert_eq!(
+        only_issue(draft, &env),
+        "projects[0].integration_gate: \"none\" is not one of: ci, devops"
+    );
+
+    let mut draft = valid();
+    draft.agents.pop();
+    draft.projects[0].team.pop();
+    assert_eq!(
+        only_issue(draft, &env),
+        "projects[0].team: integration_gate ci needs an agent with role ci-gate on the team"
+    );
+}
+
+/// The hook of the `ci-gate` role is a Claude Code hook: another provider is refused.
+#[test]
+fn a_ci_gate_agent_must_use_claude_code() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.providers.push("codex".into());
+    draft.agents[2].provider = "codex".into();
+    assert_eq!(
+        only_issue(draft, &env),
+        "agents[2].provider: the ci-gate role needs the claude-code provider (its hook is a Claude Code hook)"
+    );
+}
+
+/// AC42: `base_branch` defaults to `develop`, and a bad branch name names the key.
+#[test]
+fn the_base_branch_defaults_and_is_validated() {
+    let env = FakeEnv::standard();
+    let mut draft = valid();
+    draft.projects[0].base_branch = Some("release/1.x".into());
+    assert_eq!(
+        load(draft, &env).unwrap().projects()[0].base_branch,
+        "release/1.x"
+    );
+    for bad in ["a..b", "-x", "x.lock", "a b", ""] {
+        let mut draft = valid();
+        draft.projects[0].base_branch = Some(bad.into());
+        let found = only_issue(draft, &env);
+        assert!(
+            found.starts_with("projects[0].base_branch: "),
+            "{bad:?}: {found}"
+        );
+    }
 }
 
 type Mutation = Box<dyn Fn(&mut FactoryDraft)>;
@@ -367,7 +447,7 @@ fn name_and_kind_rules_fail_with_the_field_path() {
         ),
         (
             Box::new(|d| d.agents[0].role = "wizard".into()),
-            "agents[0].role: unknown role \"wizard\" (known: chief-of-staff, architect, developer, devops, ciso, qa)",
+            "agents[0].role: unknown role \"wizard\" (known: chief-of-staff, architect, developer, devops, ciso, qa, ci-gate)",
         ),
         (
             Box::new(|d| d.agents[0].provider = "gpt".into()),
@@ -410,7 +490,7 @@ fn project_and_setting_rules_fail_with_the_field_path() {
         ),
         (
             Box::new(|d| d.projects[0].team.push("dev".into())),
-            "projects[0].team[2]: duplicate team member 'dev'",
+            "projects[0].team[3]: duplicate team member 'dev'",
         ),
         (
             Box::new(|d| d.agents[0].autonomy = Some("extreme".into())),

@@ -29,6 +29,31 @@ pub struct InstallOptions {
     /// The home repository of each project (`https://`), which the hook before each turn clones
     /// into the run directory (D70). Read from the factory configuration.
     pub repos: Vec<String>,
+    /// What the `ci-gate` role's hook needs (D76); `None` writes that role no hook, so its run
+    /// would only say that the hook is missing.
+    pub ci_gate: Option<CiGateSettings>,
+}
+
+/// The inputs of the `ci-gate` role's `fogon gate integration` hook (D76).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiGateSettings {
+    /// The `gh` executable (an absolute path).
+    pub gh: PathBuf,
+    /// The Chief of Staff's agent id in the orchestrator, who gets the issue when the gate blocks.
+    pub chief_of_staff: String,
+    /// Each project that runs the CI gate.
+    pub projects: Vec<CiGateProject>,
+}
+
+/// A project the CI gate decides for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiGateProject {
+    /// The project's id in the orchestrator.
+    pub id: String,
+    /// The home repository (`https://github.com/<owner>/<repo>`).
+    pub url: String,
+    /// The branch pull requests must target.
+    pub base: String,
 }
 
 /// What the generated `mcp.json` of each role needs.
@@ -239,6 +264,7 @@ mod tests {
             mcp: None,
             orchestrator_host: None,
             repos: Vec::new(),
+            ci_gate: None,
         }
     }
 
@@ -292,7 +318,8 @@ mod tests {
                 "developer",
                 "devops",
                 "ciso",
-                "qa"
+                "qa",
+                "ci-gate"
             ]
         );
         assert_eq!(calls[0].1, ["node"]);
@@ -307,7 +334,7 @@ mod tests {
         let drift = check_role_permissions(&FakePack, &installer, Path::new("/d"));
         assert_eq!(
             drift,
-            Ok(vec![Drift("6 roles, stack [\"cargo\"]".to_owned())])
+            Ok(vec![Drift("7 roles, stack [\"cargo\"]".to_owned())])
         );
     }
 

@@ -20,7 +20,16 @@ use tempfile::TempDir;
 
 pub const HOME: &str = "/Users/fogon";
 
-pub const ROLES: [Role; 6] = Role::ALL;
+/// The roles that run commands. The mechanical `ci-gate` role (D76) has no command at all: its
+/// policy is built too (see [`Harness::with_stack`]) and has its own test in `guard_ci_gate`.
+pub const ROLES: [Role; 6] = [
+    Role::ChiefOfStaff,
+    Role::Architect,
+    Role::Developer,
+    Role::DevOps,
+    Role::Ciso,
+    Role::Qa,
+];
 
 pub struct Harness {
     _tmp: TempDir,
@@ -43,7 +52,7 @@ impl Harness {
         std::fs::create_dir_all(&workdir).unwrap();
         std::fs::create_dir_all(&policies).unwrap();
         let stack = StackCommands::new(stack.iter().map(|name| (*name).to_owned()).collect());
-        for role in ROLES {
+        for role in Role::ALL {
             let doc = EmbeddedBrigadePack.role(role).unwrap();
             let policy = role_policy(role, &doc.permissions, &stack);
             let mut json = json!({

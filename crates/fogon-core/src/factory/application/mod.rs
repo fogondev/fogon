@@ -38,8 +38,8 @@ pub(crate) mod test_support;
 pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
 pub use apply::{ApplyReport, apply_sync};
 pub use brigade::{
-    MachinePaths, PermissionRule, RenderedFile, RuleSource, StationConfig, host_of, install_inputs,
-    permission_rules, station_config,
+    MachinePaths, PermissionRule, RenderedFile, RuleSource, StationConfig, ci_gate_settings,
+    host_of, install_inputs, permission_rules, station_config,
 };
 pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,
@@ -62,8 +62,9 @@ pub use init_projects::{
 pub use load::{ConfigIssue, LoadFactoryError, load_factory};
 pub use pack::{BrigadePack, PackError, RoleDoc, TemplateStep, WorkflowTemplate};
 pub use permissions::{
-    Drift, InstallOptions, InstallReport, McpSettings, PermissionsError, PermissionsInstaller,
-    check_role_permissions, install_role_permissions, role_agents,
+    CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
+    PermissionsError, PermissionsInstaller, check_role_permissions, install_role_permissions,
+    role_agents,
 };
 pub use plan::{
     AgentChange, ChangeData, FieldChange, PlanAction, PlannedChange, ProjectChange, SyncContext,
@@ -79,8 +80,8 @@ pub use runtime_resolution::{Known, RuntimeResolution, resolve_runtime};
 pub use state_store::{StateError, StateStore};
 pub use sync_port::{
     AgentSpec, Clock, LiveAgent, LiveProject, LiveResource, LiveRuntime, LiveWorkflow,
-    LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec, RegistryEntry, RegistryWrite,
-    WorkflowSpec, WorkflowStep,
+    LiveWorkspace, NewStatus, OrchestratorSync, ProjectSpec, RETIRED_STATUSES, RegistryEntry,
+    RegistryWrite, WorkflowSpec, WorkflowStep,
 };
 pub use token::{
     CredentialError, CredentialKey, CredentialStore, ResolvedToken, TokenError, TokenOrigin,
