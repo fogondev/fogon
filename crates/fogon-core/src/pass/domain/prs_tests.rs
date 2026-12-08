@@ -1,4 +1,4 @@
-//! AC35c (core part): the linked-PR filter and the fork rule.
+//! `AC35c` (core part): the linked-PR filter and the fork rule.
 
 use super::*;
 use crate::workflow::domain::ci_gate::Pull;
@@ -28,7 +28,11 @@ fn keeps_github_rows_of_the_project_ordered_by_repo_then_number() {
     let order: Vec<_> = found.list.iter().map(|c| (&*c.repo, c.number)).collect();
     assert_eq!(
         order,
-        [("fogondev/fogon", 3), ("fogondev/fogon", 9), ("fogondev/site", 2)]
+        [
+            ("fogondev/fogon", 3),
+            ("fogondev/fogon", 9),
+            ("fogondev/site", 2)
+        ]
     );
     assert_eq!(found.ignored, 0);
 }
@@ -90,7 +94,10 @@ fn a_pull_request_is_the_projects_only_when_head_and_base_are_its_repository() {
         &pull(Some("FogonDev/Fogon"), Some("fogondev/fogon")),
         repo
     ));
-    assert!(!is_same_repo(&pull(Some("attacker/fogon"), Some(repo)), repo));
+    assert!(!is_same_repo(
+        &pull(Some("attacker/fogon"), Some(repo)),
+        repo
+    ));
     assert!(!is_same_repo(&pull(None, Some(repo)), repo));
     assert!(!is_same_repo(&pull(Some(repo), None), repo));
     assert!(!is_same_repo(

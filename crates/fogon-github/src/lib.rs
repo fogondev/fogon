@@ -228,9 +228,8 @@ impl Forge for GhForge {
         }
         let mut reviews = Vec::new();
         for page in 1..=MAX_PAGES {
-            let path = format!(
-                "repos/{owner}/{name}/pulls/{number}/reviews?per_page=100&page={page}"
-            );
+            let path =
+                format!("repos/{owner}/{name}/pulls/{number}/reviews?per_page=100&page={page}");
             let Some(rows): Option<Vec<ReviewRow>> = self.read(&path)? else {
                 return Err(ForgeError);
             };

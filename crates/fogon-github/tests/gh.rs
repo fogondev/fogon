@@ -274,7 +274,11 @@ fn reviews_gh(dir: &Path, full_pages: u64, last: u64) -> GhForge {
                 format!(r#"{{"id":{id},"user":{{"id":{id}}},"state":"APPROVED","body":"x"}}"#)
             })
             .collect();
-        std::fs::write(dir.join(format!("page{page}")), format!("[{}]", rows.join(","))).unwrap();
+        std::fs::write(
+            dir.join(format!("page{page}")),
+            format!("[{}]", rows.join(",")),
+        )
+        .unwrap();
     }
     let script = format!(
         "echo \"$4\" >> {log}\nf={dir}/page${{4##*page=}}\nif [ -f \"$f\" ]; then cat \"$f\"; else echo '[]'; fi",

@@ -87,7 +87,9 @@ impl MessageHeader {
 /// The value when it is 7 to 40 lowercase hex characters (a commit id), else `None`.
 fn hex_head(value: &str) -> Option<String> {
     let ok = (7..=40).contains(&value.len())
-        && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     ok.then(|| value.to_owned())
 }
 
@@ -132,7 +134,10 @@ mod tests {
                 .head
         };
         assert_eq!(head("8230cb1").as_deref(), Some("8230cb1"));
-        assert_eq!(head(&"a".repeat(40)).as_deref(), Some("a".repeat(40).as_str()));
+        assert_eq!(
+            head(&"a".repeat(40)).as_deref(),
+            Some("a".repeat(40).as_str())
+        );
         for bad in ["XYZ", "8230cb", "8230CB1", &"a".repeat(41), "8230cb1; rm"] {
             assert_eq!(head(bad), None, "{bad}");
         }

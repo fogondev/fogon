@@ -1,4 +1,4 @@
-//! AC35a: the CI roll-up.
+//! `AC35a`: the CI roll-up.
 
 use super::*;
 use crate::workflow::domain::ci_gate::CheckRun;

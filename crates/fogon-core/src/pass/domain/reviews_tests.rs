@@ -1,4 +1,4 @@
-//! AC35b: the review decision.
+//! `AC35b`: the review decision.
 
 use super::*;
 use crate::workflow::domain::ci_gate::Review;
@@ -73,5 +73,8 @@ fn a_review_of_a_deleted_user_is_skipped() {
 #[test]
 fn values_are_the_contract_words() {
     assert_eq!(ReviewDecision::Approved.as_str(), "approved");
-    assert_eq!(ReviewDecision::ChangesRequested.as_str(), "changes_requested");
+    assert_eq!(
+        ReviewDecision::ChangesRequested.as_str(),
+        "changes_requested"
+    );
 }

@@ -94,7 +94,10 @@ pub fn filter_linked(rows: &[LinkedRow], repos: &[String]) -> Candidates {
 /// that repository (no fork, no deleted fork). This is the rule the CI gate applies.
 #[must_use]
 pub fn is_same_repo(pull: &Pull, repo: &str) -> bool {
-    let same = |side: &Option<String>| side.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(repo));
+    let same = |side: &Option<String>| {
+        side.as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+    };
     same(&pull.head_repo) && same(&pull.base_repo)
 }
 

@@ -1,4 +1,4 @@
-//! AC35d (core part): change detection.
+//! `AC35d` (core part): change detection.
 
 use super::*;
 
