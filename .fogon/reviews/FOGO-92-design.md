@@ -1,6 +1,73 @@
-# FOGO-92 design review (pass 1): rejected
+# FOGO-92 design review
 
 Gate: design_review. Reviewer: CISO. Date: 2026-12-08.
+
+# Pass 2: approved
+
+Reviewed `fogon/FOGO-92` at `eac2718`. Artifacts: `.fogon/specs/FOGO-92.md` (revision 2) and the diffs to
+`fogond.yaml` (descriptions only, 1.1.0), `multica.yaml` 1.6.0 (`listTaskMessages`, `TaskRun.work_dir`) and
+`multica-emulator.yaml` 1.5.0 (`task_messages`).
+
+## Pass 1 findings
+
+| Finding | Status |
+| --- | --- |
+| F1: artifacts not on the branch | Fixed: `eac2718` is on origin and has the spec and contract changes |
+| N1: secrets split by `/` | Fixed: opaque-segment runs of 16 or more become `a file` (Decision 2, rule step 5, AC29c, AC30). One gap remains, see P1 |
+| N2: only the path slot holds `/` | Fixed: invariant, its own type, AC30b |
+| N3: lexical containment | Fixed: pure function in `fogon-core`, no I/O, `..` refused (AC29d) |
+| N4: degenerate work directories | Fixed: rule step 1 (fewer than 3 segments, longer than 512 bytes, empty, `.` or `..` segment, relative, trailing `/`). Every case is in AC29d |
+| N5: eviction and streaming cap | Fixed: oldest open call evicted, late results are no-ops (AC29b). Cap counted per chunk, at most 2 on-demand reads (AC31b) |
+| N6: AC29a first, `concat!` fixtures | Fixed: AC29a, "Testing" |
+| Carried: CISO N4 of FOGO-85 (containment) | In AC29 and AC29d |
+
+Earlier deferrals: in the FOGO-85 design and security reviews and the FOGO-90 reviews, no finding is deferred to C5
+apart from N4, which is covered.
+
+## Threat model
+
+| Asset or abuse | Control in the spec | Verdict |
+| --- | --- | --- |
+| Secrets in tool input or output reaching the human's screen | No tool input or output is forwarded. Fixed templates, a program allow-list, narrow name patterns, the path rule, then `scrub` per piece, escaping and the 120-character cut. Property tests AC30 and AC30b, end to end in AC31 | ok (P1) |
+| Host user name or home path (`work_dir`) | Kept in memory only. Paths are shown relative to it. AC31 checks it never appears in a response or event | ok |
+| Agent path makes fogond touch the disk | Lexical rule in `fogon-core` (no I/O, enforced by the architecture check) | ok |
+| Reading another agent's or workspace's runs | `run` must be a UUID and a run of that agent in the state (`404` otherwise). Run IDs come from the snapshot, never straight from the request to Multica | ok |
+| Unauthenticated access | Both routes sit behind C1's envelope and return `409` in setup mode | ok |
+| Large or endless upstream body | 32 MiB counted while streaming, unlisted fields skipped, at most 2 concurrent on-demand reads, sequential tracker reads | ok (P4) |
+| Event or state growth | 50 lines per station, 50 open calls, 50 events per run per cycle, 20 runs and 40 calls per cycle | ok (P2) |
+| Unverified upstream API | AC29a: confirm first, stop and send back if it differs | ok |
+| Errors leaking data | `502` with a fixed one-line message, `404`/`400` with codes | ok |
+| Fixtures tripping gitleaks or looking like real secrets | `concat!` in test code, seeds built in the tests | ok |
+
+## Blocking findings
+
+None.
+
+## Non-blocking findings (checked at security_review)
+
+- **P1. The opaque-segment rule misses base64url and dotted pieces.** "Opaque" needs `[A-Za-z0-9]` only. A base64url
+  secret (alphabet `A-Za-z0-9-_`) split by `/` has pieces with `-` or `_` in them. Those pieces are not opaque, so they
+  break the run, and each one passes `scrub` when it is shorter than 24 characters. Expected: count `-` and `_` as
+  opaque characters too, still requiring a digit or an uppercase letter after the first character. `fogon-core`,
+  `FOGO-92.md` and `src` stay non-opaque. Add a base64url case to AC29c and to the property test. Low impact: the
+  output is the human's own local screen, and secrets inside file paths are rare.
+- **P2. A run that can never be read blocks every newer run.** Runs are read oldest first, at most 20 per cycle, and a
+  failed read is retried forever. Some runs fail on every cycle: a tracked run that leaves the snapshot without ever
+  being reported final (its issue was deleted or left the scope), a final run whose read always fails, or a run with
+  more than 32 MiB of messages after `after`. Twenty such runs would freeze the line for every newer run. The tracked
+  map also never shrinks. Expected:
+  - drop a tracked run that is no longer in the snapshot;
+  - drop a final run after a few failed reads;
+  - move a run whose read failed to the back of the queue;
+  - use AC29a's paging answer, if there is one, so a read stays under the cap.
+  Add one AC32b case for a run that always fails, with newer runs still read.
+- **P3. Unbounded wait for the on-demand read slots.** Requests that wait for one of the 2 slots should have a timeout
+  (and answer `502` or `503`) or a bounded queue, so that a looping client cannot pile up held connections. This is
+  less important if C1 already limits concurrent connections; the Developer should say which.
+- **P4. 32 MiB is a lot for one run's messages.** If AC29a finds paging, prefer page-sized reads with a lower cap per
+  read over a single 32 MiB body. Optional.
+
+# Pass 1: rejected
 
 ## What was reviewed
 
