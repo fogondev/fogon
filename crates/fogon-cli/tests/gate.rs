@@ -12,7 +12,8 @@ use std::process::{Command, Output, Stdio};
 use fogon_multica_emulator::{Emulator, Seed};
 use serde_json::{Value, json};
 
-const TOKEN: &str = "distinctive-cli-run-value";
+/// The token of `handmade-brigade.json`: the only one the emulator accepts.
+const TOKEN: &str = "mul_placeholder_token";
 const WORKSPACE: &str = "00000000-0000-4000-8000-000000000001";
 const ISSUE: &str = "00000000-0000-4000-8000-000000000102";
 const PROJECT: &str = "00000000-0000-4000-8000-00000000001e";
@@ -27,17 +28,15 @@ fn root() -> PathBuf {
 
 fn emulator_binary() -> PathBuf {
     let fogon = Path::new(env!("CARGO_BIN_EXE_fogon"));
-    let beside = fogon.parent().unwrap().join("fogon-agent-cli-emulator");
-    if !beside.is_file() {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let built = Command::new(cargo)
-            .args(["build", "-q", "-p", "fogon-agent-cli-emulator"])
-            .current_dir(root())
-            .status()
-            .unwrap();
-        assert!(built.success());
-    }
-    beside
+    // Always built: a stale binary from an earlier checkout would make every GitHub read fail.
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let built = Command::new(cargo)
+        .args(["build", "-q", "-p", "fogon-agent-cli-emulator"])
+        .current_dir(root())
+        .status()
+        .unwrap();
+    assert!(built.success());
+    fogon.parent().unwrap().join("fogon-agent-cli-emulator")
 }
 
 /// One world: the Multica emulator with the issue in `integration`, a `gh` stand-in and a home.

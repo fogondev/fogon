@@ -246,6 +246,7 @@ fn evaluate(
         limits: settings.limits,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .enable_time()
         .build()
         .map_err(|_| "the runtime cannot start".to_owned())?;
