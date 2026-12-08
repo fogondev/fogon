@@ -1,5 +1,70 @@
 # FOGO-96 design review (CISO)
 
+## Pass 2: head `ac656dc` (spec revision 2, `multica.yaml` 1.5.1): **approved, with one condition**
+
+Reviewed `git diff b5e2057 ac656dc` for the spec and the three contracts, plus the human's source reading of
+Multica at `e1fe10d66` on the issue. The Developer's `c65a9f1` (`scrub` and escapes) is code: I review it at
+security_review.
+
+### Pass-1 findings
+
+| Finding | Where it is now | Verdict |
+| --- | --- | --- |
+| N1: `mat_` prefix | "`scrub`" rule 1; AC53b fixture; AC53c | fixed |
+| N2: `card_error` from fixed strings, duplicate keys, byte check first | "Cards"; AC51 with a distinctive-string no-echo case | fixed |
+| N3: `role: user` is the human only if no agent can post as the human | "The N3 guard", AC52b, decision 6; creator check on create | fixed in design, two reads unverified (condition C1), see G1 |
+| N4: logs | "`ChatPort`" errors; AC53b and AC55b scan stderr | fixed |
+| N5: `sessions()` cap | 1 MiB cap and a stated known limit in "Session" | accepted |
+
+### The N3 guard
+
+The source reading confirms the threat: chat routes accept agent traffic, the only check is `creator_id == user`, a
+`mat_` token acts as its runtime's owner, and a posted message is stored as `role: user`. Today D32 (the brigade's own
+Multica account) is what stops it. The guard makes that visible and fails closed:
+- every workspace agent is checked, not only the CoS;
+- no successful check yet, an agent without a runtime owner, or a runtime missing from the list: refused;
+- a failure never lifts a refusal;
+- the poller makes no chat reads while refused;
+- a new session must have `creator_id` = the token's user.
+
+That is the right shape. The residual risks the spec states are acceptable: up to one poll interval between checks,
+and posts made during an unsafe window are shown after the chat resumes.
+
+### Condition (must hold before the guard is coded; I check it at security_review)
+
+- **C1. The guard's two reads are unverified.** `getCurrentUser` (`/api/me` → `{id}`) and `Runtime.owner_id` are
+  assumptions with `x-fogon-verify`. The spec already says the Developer does not code them until they are
+  confirmed. If Multica's source confirms both, or gives the same facts under other names, the Developer corrects
+  `multica.yaml` and goes on. If either fact is not available, or the owner Multica uses for a `mat_` token is not
+  the runtime field read here (for example, it comes from the daemon token's user), the guard changes in substance
+  and the spec comes back to design_review. At security_review I need the source citation for both reads.
+
+### Non-blocking findings (I check each one at security_review)
+
+- **G1. Check runtimes, not visible agents.** `listAgents` returns "every visible agent" and leaves archived ones
+  out. Multica already hides from a caller the sessions whose agent the caller cannot access, so a private agent
+  of another member may also be missing from the human's agent list. An agent the list does not show is never
+  checked, even when its runtime belongs to the human. The fact that matters is on the runtime: base the verdict
+  on `listRuntimes`, unsafe when **any** runtime of the workspace has `owner_id` equal to the current user,
+  whatever agents the list shows. Keep the agent name only to word the message, and fall back to the runtime's name.
+  This is stricter, needs no agent visibility, and refuses a human-owned runtime before an agent is put on it. In
+  every case, a read that is truncated, capped or partial is a failed check and never a pass. Add both to AC52b: a
+  human-owned runtime with no visible agent refuses the chat; an over-cap runtime list keeps or sets the refusal.
+- **G2. Mark posts from an unsafe window (hardening).** Multica sets `created_at`, so fogond knows the window in which
+  it saw the setup as unsafe in this run. It could show `user` messages created in that window as `other` instead
+  of `human`. This is optional: the spec states the residual risk, and the window is lost on restart.
+
+### Decisions in revision 2
+
+- Decision 6 (every agent, fail closed): accepted, with G1 making it stricter still.
+- CH2 note (fogond generates its own UUID `submission_id` and never forwards the app's key): accepted. I check it
+  at FOGO-97's design review.
+- `limit` maximum lowered to 100 to match Multica: accepted. No daemon serves the route yet.
+
+### Scanners
+
+Not applicable at design review.
+
 ## Pass 1: head `86d30e9` (`fogon/FOGO-96`): **approved**
 
 Reviewed `git diff origin/develop...86d30e9`: `.fogon/specs/FOGO-96.md` (new), `fogond.yaml` 1.2.0, `multica.yaml`
