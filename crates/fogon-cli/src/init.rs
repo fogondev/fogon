@@ -207,10 +207,7 @@ impl Flow<'_, '_, '_> {
             self.args.workspace.clone(),
         )?;
         self.token_step(&target)?;
-        say(
-            self.out,
-            "3. factory.yaml: the default brigade of six roles",
-        );
+        say(self.out, "3. factory.yaml: the default brigade");
         let machine = self.machine_step(&target, exists)?;
         let memory_repo = self.projects_step()?;
         say(self.out, "5. Usage data");

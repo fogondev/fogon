@@ -153,7 +153,7 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
     let logins: Vec<RoleLogin> = Role::ALL.map(login).to_vec();
     let statuses = host.check_logins(&logins);
 
-    assert_eq!(statuses.len(), 6);
+    assert_eq!(statuses.len(), Role::ALL.len());
     for status in &statuses {
         assert!(
             matches!(
@@ -165,7 +165,7 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
         );
     }
     let log = fixture.invocations();
-    assert_eq!(log.len(), 1 + 2 * 6);
+    assert_eq!(log.len(), 1 + 2 * Role::ALL.len());
     assert_eq!(log[0]["args"], serde_json::json!(["--version"]));
     for (i, role) in Role::ALL.into_iter().enumerate() {
         let dir = fixture.role_dir(role);

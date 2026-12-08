@@ -312,12 +312,17 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     let state = world.multica_state();
     assert_eq!(list(&state, "agents").len(), 6);
     assert_eq!(list(&state, "workflows").len(), 1);
-    // AC17: the `qa` status is created with the name `QA`, not the derived `Qa`.
-    let qa_status = list(&state, "statuses")
+    // D77: the `qa` status is gone; `test_suite` is created with its template name.
+    let statuses = list(&state, "statuses");
+    assert!(
+        statuses.iter().all(|status| status["key"] != "qa"),
+        "{statuses:?}"
+    );
+    let suite = statuses
         .iter()
-        .find(|status| status["key"] == "qa")
-        .expect("sync created the qa status");
-    assert_eq!(qa_status["name"], "QA");
+        .find(|status| status["key"] == "test_suite")
+        .expect("sync created the test_suite status");
+    assert_eq!(suite["name"], "Test suite");
     assert_eq!(list(&state, "projects").len(), 1);
     assert_eq!(state["workspace"]["repos"].as_array().unwrap().len(), 3);
     assert_eq!(state["agents"][0]["visibility"], "workspace");
