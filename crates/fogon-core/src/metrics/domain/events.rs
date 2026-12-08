@@ -68,6 +68,8 @@ pub struct RunView {
 pub struct Snapshot {
     issues: BTreeMap<String, IssueRef>,
     runs: BTreeMap<String, (IssueRef, RunView)>,
+    /// Run ID → the orchestrator ID of its issue (the line reads a run's work directory from it).
+    run_issues: BTreeMap<String, RemoteId>,
     kitchen: KitchenState,
 }
 
@@ -88,6 +90,7 @@ impl Snapshot {
             .collect();
         let mut issues = BTreeMap::new();
         let mut runs = BTreeMap::new();
+        let mut run_issues = BTreeMap::new();
         for issue in input.issues {
             let Some(project) = names.get(&issue.project) else {
                 continue;
@@ -98,14 +101,25 @@ impl Snapshot {
                     run.id.to_string(),
                     (reference.clone(), run_view(run, &agents)),
                 );
+                run_issues.insert(run.id.to_string(), issue.id.clone());
             }
             issues.insert(reference.key.clone(), reference);
         }
         Self {
             issues,
             runs,
+            run_issues,
             kitchen: KitchenState::from_board(board),
         }
+    }
+
+    /// Every run with its issue's orchestrator ID and the issue as the board shows it, by run ID.
+    pub fn runs(&self) -> impl Iterator<Item = (&RunView, &RemoteId, &IssueRef)> {
+        self.runs.iter().filter_map(|(id, (issue, run))| {
+            self.run_issues
+                .get(id)
+                .map(|issue_id| (run, issue_id, issue))
+        })
     }
 
     /// The kitchen state of this snapshot.

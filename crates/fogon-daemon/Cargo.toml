@@ -37,6 +37,7 @@ name = "api"
 required-features = ["test-credential-store"]
 
 [dev-dependencies]
+async-trait.workspace = true
 fogon-multica-emulator = { path = "../fogon-multica-emulator" }
 tempfile.workspace = true
 

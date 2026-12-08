@@ -8,6 +8,7 @@ mod chat;
 mod connection;
 mod engine;
 mod events;
+mod line;
 mod query;
 mod sse;
 mod store;
