@@ -125,7 +125,8 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = self.base();
-        command.args(["qa", "run"]);
+        // The stand-in emulator of this fixture listens on TCP and takes no `--socket`.
+        command.args(["qa", "run", "--emulator-transport", "tcp"]);
         command
     }
 

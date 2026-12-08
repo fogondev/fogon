@@ -253,14 +253,35 @@ impl Emulator for Emu {
     }
 }
 
+/// An emulator on a Unix socket.
+struct UnixEmu;
+
+impl Emulator for UnixEmu {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn url(&self) -> &str {
+        "http://localhost"
+    }
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn token(&self) -> &str {
+        "secret-token"
+    }
+    fn socket(&self) -> Option<&Path> {
+        Some(Path::new("/q/0123456789abcdef/multica.sock"))
+    }
+}
+
 #[derive(Default)]
 struct Runner {
     outcomes: RefCell<Vec<StepOutcome>>,
     specs: RefCell<Vec<StepSpec>>,
+    unix: bool,
 }
 
 impl ProcessRunner for Runner {
     fn start_multica(&self, _: &Path, _: &Path, _: &Path) -> Result<Box<dyn Emulator>, String> {
+        if self.unix {
+            return Ok(Box::new(UnixEmu));
+        }
         Ok(Box::new(Emu))
     }
     fn run(&self, step: &StepSpec) -> StepOutcome {
@@ -548,6 +569,45 @@ fn a_step_gets_the_cleared_environment_and_rendered_arguments() {
     assert_eq!(env["FOGON_TEST_CREDENTIAL_STORE"], "/tmp/qa1/keychain");
     assert_eq!(specs[0].args, ["doctor", "http://127.0.0.1:4321"]);
     assert_eq!(specs[0].timeout.as_secs(), 30);
+}
+
+#[test]
+fn an_emulator_on_a_socket_reaches_every_step_through_the_variable_and_the_path_is_not_shown() {
+    let mut world = World::new(
+        vec![step("one", None)],
+        vec![ok_outcome("socket /q/0123456789abcdef/multica.sock\n")],
+    );
+    world.runner.unix = true;
+    let outcome = world.run();
+    assert_eq!(outcome.code, 0, "{:?}", outcome.stdout);
+    let specs = world.runner.specs.borrow();
+    assert_eq!(
+        specs[0].env.last(),
+        Some(&(
+            "FOGON_MULTICA_SOCKET".to_owned(),
+            "/q/0123456789abcdef/multica.sock".to_owned()
+        ))
+    );
+    assert_eq!(specs[0].args, ["doctor", "http://localhost"]);
+    let files = world.store.files.borrow();
+    let text = &files["/run/head/.fogon/tmp/out/alpha/head/01-one.txt"];
+    assert!(
+        text.contains("socket {multica.socket}") && !text.contains("0123456789abcdef"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_tcp_emulator_gets_no_socket_variable() {
+    let world = World::new(vec![step("one", None)], vec![ok_outcome("")]);
+    world.run();
+    let specs = world.runner.specs.borrow();
+    assert!(
+        specs[0]
+            .env
+            .iter()
+            .all(|(key, _)| key != "FOGON_MULTICA_SOCKET")
+    );
 }
 
 #[test]
