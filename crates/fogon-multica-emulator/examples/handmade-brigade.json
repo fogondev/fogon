@@ -24,6 +24,7 @@
     {"key": "spec_ready", "name": "Spec ready", "category": "started"},
     {"key": "design_review", "name": "Design review", "category": "started"},
     {"key": "in_dev", "name": "In dev", "category": "started"},
+    {"key": "infra", "name": "Infrastructure", "category": "started"},
     {"key": "integration", "name": "Integration", "category": "started"},
     {"key": "qa", "name": "QA", "category": "started"},
     {"key": "security_review", "name": "Security review", "category": "started"},
