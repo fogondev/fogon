@@ -54,8 +54,13 @@ Real runs (T3) and model-graded prose (T4) wait for ADR 0011. Nothing in this di
 never compared). A criterion names one built-in check and the messages it looks at (`applies_to`: header `kinds`,
 `addressed_to_human`; a comment with no header is looked at whatever `kinds` says). Checks: `header_valid`,
 `transition_matches`, `artifacts_exist`, `language` (`language: es|en`, `min_ratio`), `no_local_paths`,
-`max_words` (`max`), `one_final_comment`. `judge` criteria are rejected until Part F. A rubric failure fails the
-record and is printed per message by `grade`.
+`max_words` (`max`), `one_final_comment`. A rubric failure fails the record and is printed per message by `grade`.
+
+Rubric v2 adds `judge` criteria, graded by a model (see "Model-graded prose" below): a `judge` question and a
+`pass_when` anchor instead of a `check`, and a `grader: {provider, model}` block. The grader must be one of
+`APPROVED_GRADER_MODELS` (today `claude-code`, `claude-sonnet-5-5`; a new model needs a human decision, ADR 0011, and
+a rubric bump). `check` rejects a `judge` criterion with no `grader`, with no `pass_when`, with a `check` too, or with
+text over 500 characters or holding a hidden character, and a `grader` with no `judge` criterion.
 
 The `real-*` records wrap comments copied from real brigade issues (FOGO-59 and FOGO-60) with the task key
 replaced by the case's issue key (and, in `real-cos-note-es`, a bullet list removed so the Spanish text passes the
@@ -153,6 +158,10 @@ remote context would take the token off it).
   29.5.2, cgroup v2); on rootless Docker or Podman the interface count is what tells a shared network. These are a
   second barrier: the first is the `docker run` flags Fogón builds.
 - `multica` and `gh` are the stand-ins of `fogon-agent-cli-emulator`; `git` and the Rust toolchain are real.
+- **The OS sandbox is off in the container** (D75): Claude Code's own sandbox does not run there, so the role's
+  sandbox network and file-system lists are not enforced inside it. Egress is the container's network (ADR 0014,
+  see "Network"). The guard (`PreToolUse`) and the permission rules still apply, and the container itself (flags,
+  empty mount, preflight) is the boundary.
 
 ### Network
 
@@ -215,6 +224,38 @@ goes on; there is no flag to skip it. The cap is 5,000,000 tokens for the whole 
   `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` and `XDG_RUNTIME_DIR` (the last four and `USER` are what a
   rootless or TLS engine needs) and the token. `ANTHROPIC_*`, proxy and `NODE_*` variables never reach it.
 - **The candidate's permissions** are rendered from its own `ROLE.md` files, with `cargo` as the stack command.
+
+### Model-graded prose: `fogon eval grade --judge`
+
+```
+fogon eval grade <record>... --judge [--evals <dir>] [--out <dir>] [--factory <file>] [--json]
+```
+
+Grades the rubric's `judge` criteria with the pinned grader model (Sonnet 5.5) on **real-run** records, by hand,
+never in `replay`, `run`, `check` or `make check`. Type it yourself in a plain terminal at the repository root after
+`fogon eval setup`; it refuses inside an agent session, and nothing reads `CLAUDE_CODE_OAUTH_TOKEN` from your
+environment.
+
+- **What it costs.** One call per message that has an applicable `judge` criterion, about 4,000 tokens plus 300 per
+  criterion. It prints the plan, then asks `Spend up to <n> tokens (~$<cost>; cap 5000000) on <calls> grader calls?
+  [y/N]` on `/dev/tty`; only `y` or `yes` goes on. A plan over the 5,000,000 cap is refused before the question; the
+  live cap kills the running container and leaves the rest `ungraded` (`not run (budget)`).
+- **What the grader can do.** Answer. Each call runs in the eval container with a mount holding only the grader's
+  settings, no tool offered and every built-in tool denied, one turn, and a check of its stream: any tool call or tool
+  result makes the whole call `ungraded`. The message is quoted between per-call random delimiters with hidden
+  characters shown as `\u{hex}`; a message over 32,768 characters or holding the delimiter is not sent. The answer must
+  be exactly the JSON object of `harness/grader.md`; anything else is `ungraded`.
+- **What it writes.** Judged copies `<out>/<name>.judged.json` (default `evals/runs/judged-<run id>`); the input
+  records are never changed. Each judgment stores the verdict, a reason (redacted, at most 300 characters), the grader
+  model, Claude Code version and image, the rubric version, the prompt version and the call's tokens.
+- **Judgments never change PASS or FAIL.** Expectations stay the only source of PASS/FAIL. `grade` prints
+  `judge <criterion> message <i>: pass | fail | ungraded: <reason>` and a `judged:` line; `ungraded` is never in a pass
+  rate. `compare` shows the judge rates apart and refuses to compare judgments made with a different grader model,
+  rubric version or prompt version; a side with no judgments prints `not judged on <side>`.
+- **Trust.** A record is data anyone can commit: the reasons in a judgment are printed through the same hiding of
+  control characters as everything else, and a reason over 300 characters makes the record invalid. A judgment is
+  a signal from a model, not a fact.
+- **Exit codes.** 0 when every call answered, 1 when any judgment is `ungraded`, 2 when refused or interrupted.
 
 ### Opt-in tests with a real engine
 

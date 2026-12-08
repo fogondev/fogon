@@ -14,6 +14,7 @@ use serde::Deserialize;
 mod brief;
 mod container;
 mod env;
+mod grader;
 mod image;
 mod runner;
 mod sink;
@@ -22,6 +23,7 @@ mod workspace;
 pub use brief::BRIEF_VERSION;
 pub use container::{CONTAINER_PATH, ContainerImage, ContainerRun, ContainerWorkspace};
 pub use env::{AGENT_ENV_KEYS, RunDirs, agent_env};
+pub use grader::{FsGraderWorkspace, GRADER_CONFIG_DIR, GraderRun};
 pub use image::{DOCKERFILE, DOCKERIGNORE, image_context};
 pub use runner::ScriptedAgentRunner;
 pub use sink::FsRecordSink;
@@ -160,7 +162,18 @@ pub fn read_confined(root: &Path, path: &Path) -> Result<String, String> {
 }
 
 fn parse_record(text: &str) -> Result<RunRecord, String> {
-    serde_json::from_str(text).map_err(|e| format!("invalid record: {}", printable(&e.to_string())))
+    let record: RunRecord = serde_json::from_str(text)
+        .map_err(|e| format!("invalid record: {}", printable(&e.to_string())))?;
+    // A record anyone can commit: a stored reason is bounded here and printed through `printable`
+    // (CISO N6).
+    if record
+        .judgments
+        .iter()
+        .any(|j| j.reason.chars().count() > fogon_core::evals::domain::MAX_REASON_CHARS)
+    {
+        return Err("invalid record: a judgment reason is over 300 characters".to_owned());
+    }
+    Ok(record)
 }
 
 /// Reads one run record.

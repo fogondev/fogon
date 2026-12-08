@@ -337,3 +337,76 @@ fn claude_code_gets_past_the_sandbox_check_with_the_eval_settings() {
     // No token: the next thing in line is the login, which is not an API call.
     assert!(text.contains("authentication_failed"), "{text}");
 }
+
+/// Opt-in, like the tests above. FOGO-65 G6: `container-turn --grader` with the grader's real
+/// settings, mount and arguments and no token gets past the preflight and the grader config check
+/// and is refused at the login probe. An extra file in `config/` is refused at the config check.
+/// It never calls the Anthropic API.
+#[test]
+fn the_grader_mode_checks_its_mount_and_is_refused_at_the_login_probe() {
+    use fogon_core::evals::application::ProseGrader;
+
+    let Some(engine) = Engine::from_env() else {
+        return;
+    };
+    let grader = fogon_claude_code::ClaudeCodeGrader;
+    let mount = tempfile::tempdir_in(&engine.home).unwrap();
+    let claude = mount.path().join(fogon_evals::GRADER_CONFIG_DIR);
+    for dir in [
+        claude.clone(),
+        mount.path().join("run"),
+        mount.path().join("tmp"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(claude.join("settings.json"), grader.settings()).unwrap();
+
+    let run = || {
+        let mut args: Vec<String> = [
+            "run",
+            "--rm",
+            "--init",
+            "--user",
+            &engine.user,
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=512m",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "-e",
+            "HOME=/eval/home",
+            "-e",
+            "CLAUDE_CONFIG_DIR=/eval/config/grader/claude",
+            "-e",
+            "TMPDIR=/eval/tmp",
+            "--workdir",
+            "/eval/run",
+            "--mount",
+        ]
+        .map(String::from)
+        .into();
+        args.push(format!(
+            "type=bind,source={},target=/eval",
+            mount.path().display()
+        ));
+        args.push(engine.image.clone());
+        args.extend(grader.grader_args("hello", "claude-sonnet-5-5"));
+        Command::new("docker").args(args).output().unwrap()
+    };
+
+    // The exact mount: past the grader config check, refused at the login (no token).
+    let refused = run();
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert!(
+        stdout(&refused).contains("not logged in with the stored token"),
+        "{refused:?}"
+    );
+
+    // Anything else in `config/`: refused at the config check, before the login.
+    std::fs::write(mount.path().join("config/extra"), "x").unwrap();
+    let refused = run();
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert!(stdout(&refused).contains("grader config"), "{refused:?}");
+}

@@ -58,6 +58,20 @@ impl ContainerImage {
     }
 }
 
+impl ContainerImage {
+    /// The content id the container runs by.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The provider CLI's version in the image.
+    #[must_use]
+    pub fn provider_version(&self) -> &str {
+        &self.provider_version
+    }
+}
+
 /// What git reads from a bare repository and a hostile agent could plant a command in (E9).
 const WATCHED: [&str; 4] = [
     "config",
@@ -336,7 +350,7 @@ impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
 }
 
 /// The bytes of every file under `path`, without following symlinks.
-fn tree_bytes(path: &Path) -> u64 {
+pub(crate) fn tree_bytes(path: &Path) -> u64 {
     let Ok(listing) = std::fs::read_dir(path) else {
         return 0;
     };

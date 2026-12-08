@@ -105,7 +105,22 @@ fn ac8_check_rejects_bad_criteria() {
         (
             "check: header_valid",
             "judge: \"is it clear?\"",
-            "judge criteria need ADR 0011 (Part F)",
+            "a judge criterion needs pass_when",
+        ),
+        (
+            "model: claude-sonnet-5-5",
+            "model: claude-opus-5-5",
+            "grader model needs a human decision (ADR 0011)",
+        ),
+        (
+            "grader: {provider: claude-code, model: claude-sonnet-5-5}\n",
+            "",
+            "judge criteria need a grader block",
+        ),
+        (
+            "    check: header_valid",
+            "    check: header_valid\n    judge: \"is it clear?\"\n    pass_when: \"yes\"",
+            "has both check and judge",
         ),
         ("max: 600", "max: 600, extra: 1", "extra"),
     ] {

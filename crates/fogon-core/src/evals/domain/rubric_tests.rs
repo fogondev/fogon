@@ -69,13 +69,14 @@ fn check(check: Check, kinds: Option<&[&str]>, comments: Vec<(&str, Option<&str>
     let rubric = Rubric {
         version: 1,
         changelog: vec![],
+        grader: None,
         criteria: vec![Criterion {
             id: "c".into(),
             applies_to: AppliesTo {
                 kinds: kinds.map(|k| k.iter().map(|s| (*s).to_owned()).collect()),
                 addressed_to_human: None,
             },
-            check,
+            kind: CriterionKind::Check(check),
         }],
     };
     Found(
@@ -277,13 +278,14 @@ fn addressed_to_human_selects_by_header_or_chief_of_staff_question() {
     let rubric = |want| Rubric {
         version: 1,
         changelog: vec![],
+        grader: None,
         criteria: vec![Criterion {
             id: "c".into(),
             applies_to: AppliesTo {
                 kinds: None,
                 addressed_to_human: Some(want),
             },
-            check: Check::MaxWords { max: 0 },
+            kind: CriterionKind::Check(Check::MaxWords { max: 0 }),
         }],
     };
     let to_human = "```yaml\nfogon: note\nto: [human]\n```\nwords";

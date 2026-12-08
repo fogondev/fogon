@@ -547,11 +547,11 @@ struct ContainerRunner<'a, W, E, P> {
 
 /// Why a turn was stopped from the host.
 #[derive(Default)]
-struct Stops {
-    over_cap: bool,
+pub(super) struct Stops {
+    pub over_cap: bool,
     /// A line over the bound, or a stream with more message ids than the meter keeps.
-    oversize: bool,
-    disk: bool,
+    pub oversize: bool,
+    pub disk: bool,
 }
 
 impl<W, E, P> AgentRunner<W::Handle> for ContainerRunner<'_, W, E, P>
@@ -643,24 +643,23 @@ fn reason_of(token: &str, last_result: Option<String>, last_line: &str) -> Strin
 }
 
 /// How a container's stream ended.
-struct Streamed {
-    result: Result<i32, EngineError>,
-    stops: Stops,
-    timed_out: bool,
-    interrupted: bool,
+pub(super) struct Streamed {
+    pub result: Result<i32, EngineError>,
+    pub stops: Stops,
+    pub timed_out: bool,
+    pub interrupted: bool,
     /// The last line that was not blank, as it came.
-    last_line: String,
+    pub last_line: String,
     /// The text of the last `result` line, when the provider printed one.
-    last_result: Option<String>,
+    pub last_result: Option<String>,
 }
 
 /// The thread that stops a container from outside the stream: it kills at the turn's deadline
 /// (CISO N21) and when the run root outgrows its limit, also for a container that prints nothing
 /// (S5), and once told to stop it keeps trying until `run` returns (S1).
-struct Watchdog<'a, W: RealWorkspace, E> {
+struct Watchdog<'a, E> {
     engine: &'a E,
-    workspace: &'a W,
-    handle: &'a W::Handle,
+    root_bytes: &'a (dyn Fn() -> u64 + Sync),
     name: &'a str,
     limit: Duration,
     timing: StopTiming,
@@ -674,7 +673,7 @@ struct Watchdog<'a, W: RealWorkspace, E> {
 /// How often the watchdog looks at the caller's stop request.
 const INTERRUPT_CHECK: Duration = Duration::from_millis(250);
 
-impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
+impl<E: ContainerEngine> Watchdog<'_, E> {
     /// Runs until the sender is dropped, which is when `run` has returned (or unwound).
     fn watch(&self, stop: &Receiver<()>) {
         let timing = self.timing;
@@ -713,7 +712,7 @@ impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
                     self.interrupted.store(true, Ordering::SeqCst);
                 } else if started.elapsed() >= self.limit {
                     self.timed_out.store(true, Ordering::SeqCst);
-                } else if self.workspace.run_root_bytes(self.handle) > MAX_RUN_ROOT_BYTES {
+                } else if (self.root_bytes)() > MAX_RUN_ROOT_BYTES {
                     self.disk.store(true, Ordering::SeqCst);
                 } else {
                     continue;
@@ -742,6 +741,30 @@ impl<W: RealWorkspace, E: ContainerEngine> Watchdog<'_, W, E> {
     }
 }
 
+/// What one container stream needs, shared by agent turns and grader calls (G4 of FOGO-65).
+pub(super) struct StreamJob<'a, E> {
+    /// The engine.
+    pub engine: &'a E,
+    /// The container's name, for every kill.
+    pub name: &'a str,
+    /// The token the client gets.
+    pub token: &'a Secret,
+    /// The turn's own clock.
+    pub limit: Duration,
+    /// The kill escalation and watchdog clock.
+    pub timing: StopTiming,
+    /// The caller's stop request.
+    pub interrupt: &'a AtomicBool,
+    /// Tokens the invocation spent before this stream.
+    pub spent_before: u64,
+    /// Bytes the run root holds now; callable from two threads.
+    pub root_bytes: &'a (dyn Fn() -> u64 + Sync),
+    /// One line of the stream, as the provider reads it.
+    pub parse_line: &'a dyn Fn(&str) -> Option<StreamEvent>,
+    /// What a line says about how the turn ended.
+    pub result_text: &'a dyn Fn(&str) -> Option<String>,
+}
+
 impl<W, E, P> ContainerRunner<'_, W, E, P>
 where
     W: RealWorkspace + Sync,
@@ -749,8 +772,6 @@ where
     E: ContainerEngine + Sync,
     P: AgentProvider,
 {
-    /// Runs the container, counting its stream line by line and killing it at the cap, at an
-    /// overlong line, past the disk limit, or when `limit` runs out on its own clock.
     fn stream(
         &self,
         spec: &ContainerSpec,
@@ -758,8 +779,39 @@ where
         limit: Duration,
         meter: &mut TurnMeter,
     ) -> Streamed {
-        let name = self.name.as_str();
-        let engine = self.engine;
+        let root_bytes = || self.workspace.run_root_bytes(handle);
+        stream_container(
+            &StreamJob {
+                engine: self.engine,
+                name: &self.name,
+                token: self.token,
+                limit,
+                timing: self.timing,
+                interrupt: self.interrupt,
+                spent_before: self.spent_before,
+                root_bytes: &root_bytes,
+                parse_line: &|line| self.provider.parse_line(line),
+                result_text: &|line| self.provider.result_text(line),
+            },
+            spec,
+            meter,
+            &mut |_| {},
+        )
+    }
+}
+
+/// Runs the container, counting its stream line by line and killing it at the cap, at an overlong
+/// line, past the disk limit, or when the limit runs out on its own clock. `tap` sees every line.
+pub(super) fn stream_container<E: ContainerEngine + Sync>(
+    job: &StreamJob<'_, E>,
+    spec: &ContainerSpec,
+    meter: &mut TurnMeter,
+    tap: &mut dyn FnMut(&str),
+) -> Streamed {
+    {
+        let name = job.name;
+        let engine = job.engine;
+        let limit = job.limit;
         let timed_out = AtomicBool::new(false);
         let disk = AtomicBool::new(false);
         let interrupted = AtomicBool::new(false);
@@ -774,23 +826,23 @@ where
         };
         let watchdog = Watchdog {
             engine,
-            workspace: self.workspace,
-            handle,
+            root_bytes: job.root_bytes,
             name,
             limit,
-            timing: self.timing,
+            timing: job.timing,
             timed_out: &timed_out,
             disk: &disk,
-            interrupt: self.interrupt,
+            interrupt: job.interrupt,
             interrupted: &interrupted,
         };
         let result = std::thread::scope(|scope| {
             let (stop, stopped) = channel::<()>();
             scope.spawn(move || watchdog.watch(&stopped));
             let mut on_line = |line: &str| {
+                tap(line);
                 if !line.trim().is_empty() {
                     line.clone_into(&mut last_line);
-                    if let Some(text) = self.provider.result_text(line) {
+                    if let Some(text) = (job.result_text)(line) {
                         last_result = Some(text);
                     }
                 }
@@ -800,15 +852,15 @@ where
                 if line.len() > MAX_LINE_BYTES {
                     stops.oversize = true;
                 } else {
-                    match self.provider.parse_line(line) {
+                    match (job.parse_line)(line) {
                         Some(event) => meter.feed(event),
                         None => meter.unparsed_line(),
                     }
                     if meter.too_many_ids() {
                         stops.oversize = true;
-                    } else if self.spent_before.saturating_add(meter.total()) >= EVAL_TOKEN_CAP {
+                    } else if job.spent_before.saturating_add(meter.total()) >= EVAL_TOKEN_CAP {
                         stops.over_cap = true;
-                    } else if self.workspace.run_root_bytes(handle) > MAX_RUN_ROOT_BYTES {
+                    } else if (job.root_bytes)() > MAX_RUN_ROOT_BYTES {
                         stops.disk = true;
                     }
                 }
@@ -819,7 +871,7 @@ where
                 }
             };
             // Dropping `stop` when `run` returns, or unwinds, ends the watchdog.
-            engine.run(spec, Some(self.token), &mut on_line)
+            engine.run(spec, Some(job.token), &mut on_line)
         });
         // The container is gone (`--rm`, or killed above): nothing is left to kill.
         guard.armed = false;

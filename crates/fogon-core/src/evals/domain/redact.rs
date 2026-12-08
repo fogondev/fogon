@@ -35,7 +35,9 @@ pub fn redact(record: &mut RunRecord, secrets: &[String]) {
         turn.reason.iter_mut().for_each(scrub);
     }
     redact_effects(&mut record.effects, &scrub, &scrub_all);
-    record.judgments.iter_mut().for_each(scrub);
+    for judgment in &mut record.judgments {
+        scrub(&mut judgment.reason);
+    }
 }
 
 fn redact_effects(
@@ -142,7 +144,22 @@ mod tests {
                 unsupported_calls: vec![t()],
                 collect_error: Some(t()),
             },
-            judgments: vec![t()],
+            judgments: vec![crate::evals::domain::Judgment {
+                message: 0,
+                criterion: "c".into(),
+                verdict: crate::evals::domain::Verdict::Pass,
+                reason: t(),
+                grader: crate::evals::domain::JudgmentGrader {
+                    provider: "p".into(),
+                    model: "m".into(),
+                    cli_version: "1".into(),
+                    image: "sha256:x".into(),
+                },
+                rubric_version: 2,
+                grader_prompt_version: 1,
+                call: 0,
+                usage: vec![],
+            }],
         }
     }
 

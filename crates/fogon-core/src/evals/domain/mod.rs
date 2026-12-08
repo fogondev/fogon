@@ -12,6 +12,7 @@ mod grade;
 #[cfg(test)]
 mod grade_tests;
 mod header;
+mod judge;
 mod preflight;
 #[cfg(test)]
 mod preflight_tests;
@@ -25,10 +26,13 @@ mod stream;
 mod text;
 
 pub use compare::{
-    CaseComparison, Comparison, CriterionRate, Graded, Side, compare, percent_delta,
+    CaseComparison, Comparison, CriterionRate, Graded, JudgeRate, Side, compare, percent_delta,
 };
 pub use redact::{REDACTED, redact};
-pub use rubric::{AppliesTo, Check, Criterion, Language, Rubric, RubricFailure, evaluate};
+pub use rubric::{
+    APPROVED_GRADER_MODELS, AppliesTo, Check, Criterion, CriterionKind, Grader, Language, Rubric,
+    RubricFailure, criterion_applies, evaluate,
+};
 pub use script::{
     MAX_SLEEP_MS, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, WriteStep, relative_inside,
 };
@@ -50,6 +54,11 @@ pub use container::{
 pub use glob::Glob;
 pub use grade::{CaseGrade, CostGrade, Failure, GradeError, Tokens, grade};
 pub use header::MessageHeader;
+pub use judge::{
+    Asked, CALL_BASE_TOKENS, CALL_CRITERION_TOKENS, GRADER_PROMPT_VERSION, Judgment,
+    JudgmentGrader, MAX_MESSAGE_CHARS, MAX_REASON_CHARS, Verdict, call_estimate, clean_reason,
+    render_prompt, visible,
+};
 pub use preflight::{
     Finding, MountFact, PreflightHost, ProcessFacts, STAND_IN_PATH, STAND_IN_VARIABLE,
     parse_mountinfo, parse_process_status, preflight,

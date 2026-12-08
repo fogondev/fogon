@@ -10,7 +10,8 @@ use fogon_core::evals::application::{
     RunOptions, SuiteSource, check_suite, compare_records, grade_record, run_case,
 };
 use fogon_core::evals::domain::{
-    Case, CaseComparison, CaseGrade, Comparison, ScriptedAgent, percent_delta, printable,
+    Case, CaseComparison, CaseGrade, Comparison, Judgment, ScriptedAgent, Verdict, percent_delta,
+    printable,
 };
 use fogon_core::metrics::domain::CostRules;
 use fogon_evals::{
@@ -19,6 +20,7 @@ use fogon_evals::{
 };
 use fogon_yaml::YamlCaseParser;
 
+use crate::eval_judge::JudgeArgs;
 use crate::say;
 
 /// The `fogon eval` subcommands.
@@ -59,8 +61,24 @@ pub(crate) enum EvalCommand {
         /// Print the grades as JSON.
         #[arg(long)]
         json: bool,
+        /// Grade the rubric's `judge` criteria with the pinned grader model, on real-run records.
+        ///
+        /// Spends tokens: it shows the plan and the most it may spend, and asks on the terminal
+        /// (`/dev/tty`) before it starts. Type it yourself in a plain terminal, from the
+        /// repository root, after `fogon eval setup`: it refuses inside an agent session. The
+        /// records are never changed: judged copies go to `--out`. Judgments are signals and never
+        /// change PASS or FAIL. Exit code 0 when every call answered, 1 when any judgment is
+        /// ungraded, 2 when refused or interrupted.
+        #[arg(long)]
+        judge: bool,
+        /// With `--judge`: where the judged copies go (default `evals/runs/judged-<run id>`).
+        #[arg(long, value_name = "DIR", requires = "judge")]
+        out: Option<PathBuf>,
     },
     /// Compare a baseline and a candidate directory of run records, case by case.
+    ///
+    /// Judgments are compared only like with like: both sides judged by the same grader model,
+    /// rubric version and prompt version, or the comparison is refused.
     ///
     /// Refuses (exit code 2) when the sides differ in a suite input that is not under test. Exit
     /// code 1 when a case's pass rate dropped.
@@ -98,6 +116,9 @@ pub(crate) enum EvalCommand {
         /// Run the preflight and stop.
         #[arg(long)]
         preflight_only: bool,
+        /// A grader call: no role is installed, and the mount must hold only the grader's config.
+        #[arg(long)]
+        grader: bool,
         /// The arguments of Claude Code's turn, passed on untouched.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -259,8 +280,9 @@ pub(crate) fn run(
         EvalCommand::Run(args) => crate::eval_run::run(out, err, store, &args),
         EvalCommand::ContainerTurn {
             preflight_only,
+            grader,
             args,
-        } => crate::eval_setup::container_turn(out, err, preflight_only, &args),
+        } => crate::eval_setup::container_turn(out, err, preflight_only, grader, &args),
         EvalCommand::Check {
             evals,
             roles,
@@ -271,7 +293,23 @@ pub(crate) fn run(
             evals,
             factory,
             json,
+            judge,
+            out: judged_out,
         } => {
+            if judge {
+                return crate::eval_judge::judge(
+                    out,
+                    err,
+                    store,
+                    &crate::eval_judge::JudgeArgs {
+                        records: &records,
+                        evals: &evals,
+                        factory: factory.as_deref(),
+                        json,
+                        out: judged_out.as_deref(),
+                    },
+                );
+            }
             let args = GradeArgs {
                 evals: &evals,
                 records: &records,
@@ -313,6 +351,25 @@ struct GradeArgs<'a> {
     records: &'a [PathBuf],
     factory: Option<&'a Path>,
     json: bool,
+}
+
+/// Grades record files and prints the grades, as `fogon eval grade` does.
+pub(crate) fn grade_files(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    args: &JudgeArgs<'_>,
+    records: &[PathBuf],
+) -> ExitCode {
+    grade(
+        out,
+        err,
+        &GradeArgs {
+            evals: args.evals,
+            records,
+            factory: args.factory,
+            json: args.json,
+        },
+    )
 }
 
 fn check(
@@ -456,6 +513,29 @@ pub(crate) fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {
             &format!("under test: {}", comparison.under_test.join(", ")),
         );
     }
+    for rate in &comparison.judged {
+        let side = |name: &str, counts: Option<(u32, u32, u32)>| match counts {
+            None => format!("not judged on {name}"),
+            Some((pass, fail, ungraded)) => {
+                let rated = pass + fail;
+                let share = if rated == 0 {
+                    "n/a".to_owned()
+                } else {
+                    format!("{pass}/{rated}")
+                };
+                format!("{share} ({ungraded} ungraded)")
+            }
+        };
+        say(
+            out,
+            &safe(&format!(
+                "judge {}: {} -> {}",
+                rate.criterion,
+                side("baseline", rate.baseline),
+                side("candidate", rate.candidate)
+            )),
+        );
+    }
     say(out, &format!("regressions: {}", comparison.regressions));
     say(out, &format!("improvements: {}", comparison.improvements));
     if comparison.single_sample {
@@ -547,5 +627,76 @@ fn print_grade(out: &mut dyn Write, grade: &CaseGrade) {
     );
     if grade.over_budget {
         say(out, "  over budget");
+    }
+    print_judgments(out, &grade.judgments);
+}
+
+/// The stored model judgments of a record, and their counts. Never part of PASS or FAIL (F7).
+pub(crate) fn print_judgments(out: &mut dyn Write, judgments: &[Judgment]) {
+    if judgments.is_empty() {
+        return;
+    }
+    for j in judgments {
+        let verdict = match j.verdict {
+            Verdict::Pass => "pass",
+            Verdict::Fail => "fail",
+            Verdict::Ungraded => "ungraded",
+        };
+        say(
+            out,
+            &safe(&format!(
+                "  judge {} message {}: {verdict}: {}",
+                j.criterion, j.message, j.reason
+            )),
+        );
+    }
+    let count = |v: Verdict| judgments.iter().filter(|j| j.verdict == v).count();
+    say(
+        out,
+        &format!(
+            "  judged: {} pass, {} fail, {} ungraded",
+            count(Verdict::Pass),
+            count(Verdict::Fail),
+            count(Verdict::Ungraded)
+        ),
+    );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
+mod tests {
+    use clap::Parser;
+    use fogon_core::evals::application::ProseGrader;
+
+    use super::EvalCommand;
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(subcommand)]
+        command: EvalCommand,
+    }
+
+    #[test]
+    fn container_turn_passes_the_graders_arguments_on_unchanged() {
+        let prompt = "-judge {x} --max-turns 9 \"quoted\"\n";
+        let given = fogon_claude_code::ClaudeCodeGrader.grader_args(prompt, "claude-sonnet-5-5");
+        let parsed = Wrapper::try_parse_from(
+            ["fogon", "container-turn"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(given.iter().cloned()),
+        )
+        .unwrap();
+        let EvalCommand::ContainerTurn {
+            preflight_only,
+            grader,
+            args,
+        } = parsed.command
+        else {
+            panic!("not container-turn");
+        };
+        assert!(grader && !preflight_only);
+        assert_eq!(args, given[1..]);
+        assert_eq!(args[1], format!(" {prompt}"));
     }
 }

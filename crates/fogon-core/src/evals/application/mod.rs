@@ -4,6 +4,9 @@
 mod check;
 #[cfg(test)]
 mod check_tests;
+mod judge;
+#[cfg(test)]
+mod judge_tests;
 mod ports;
 mod real;
 #[cfg(test)]
@@ -14,6 +17,10 @@ mod setup;
 mod setup_tests;
 
 pub use check::{CheckReport, check_suite, compare_records, grade_record};
+pub use judge::{
+    GRADER_CALL_SECONDS, GraderReading, GraderWorkspace, JudgeError, JudgePorts, JudgeReport,
+    JudgeRequest, ProseGrader, judge_records,
+};
 pub use ports::{CaseFile, CaseParser, InstallRenderer, RecordFile, SuiteError, SuiteSource};
 pub use real::{
     AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,

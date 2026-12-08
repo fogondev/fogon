@@ -21,9 +21,9 @@ pub struct RunRecord {
     pub turns: Vec<Turn>,
     /// Facts observed after the run.
     pub effects: Effects,
-    /// Model judgments of the prose (Part F); empty until then.
+    /// Model judgments of the prose (Part F); empty until a record is judged.
     #[serde(default)]
-    pub judgments: Vec<String>,
+    pub judgments: Vec<super::Judgment>,
 }
 
 /// The inputs a run was made from.

@@ -86,7 +86,7 @@ fn ac1_the_committed_suite_is_valid() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(
         out,
-        "evals: ok (6 cases, rubric v1, 17 records, 6 scripted)\n"
+        "evals: ok (6 cases, rubric v2, 17 records, 6 scripted)\n"
     );
 }
 
