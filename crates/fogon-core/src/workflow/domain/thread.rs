@@ -64,6 +64,10 @@ pub struct ThreadComment {
     pub at: Timestamp,
     /// How many files are attached to it.
     pub attachments: usize,
+    /// When its text was last changed, when the orchestrator says (contract 1.10.0).
+    pub updated_at: Option<Timestamp>,
+    /// How many times it was written: 1 for a comment never edited, when the orchestrator says.
+    pub revision: Option<u64>,
 }
 
 /// An issue's thread, comments oldest first.

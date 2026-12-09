@@ -113,6 +113,7 @@ fn valid() -> FactoryDraft {
         attribution: None,
         stack_commands: None,
         telemetry: None,
+        routing: None,
     }
 }
 

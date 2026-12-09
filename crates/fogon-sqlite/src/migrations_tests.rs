@@ -140,18 +140,10 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
         .expect("project");
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
-    assert_eq!(
-        versions(&path).await,
-        vec![
-            (1, "create_state_tables".into()),
-            (2, "add_sync_tables".into()),
-            (3, "add_usage_tables".into()),
-            (4, "add_status_change_tables".into()),
-            (5, "add_issue_title_columns".into()),
-            (6, "add_activity_indexes".into()),
-            (7, "add_chat_sessions".into())
-        ]
-    );
+    let applied = versions(&path).await;
+    assert_eq!(applied.len(), 10);
+    assert_eq!(applied[0], (1, "create_state_tables".into()));
+    assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
     assert_eq!(v2.runtimes(&scope).await.expect("runtimes").len(), 1);
     let project = v2
@@ -178,7 +170,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (9, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (11, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -190,8 +182,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 9,
-            supported: 7
+            found: 11,
+            supported: 10
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));

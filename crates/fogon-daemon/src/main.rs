@@ -42,7 +42,7 @@ use tokio::sync::{Notify, watch};
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::brigade::Brigade;
 use crate::connection::{Connection, remove};
-use crate::engine::Engine;
+use crate::engine::{Engine, Routing};
 use crate::events::EventLog;
 use crate::pass::PassSetup;
 
@@ -182,11 +182,15 @@ fn engine(
     let stages = StageRules::from_template(&template, Timestamp(0));
     let costing = CostRules::from_factory(factory);
     let setup = pass_setup(factory, &template);
+    let routing = Routing {
+        factory: factory.clone(),
+        template,
+    };
     Ok(Engine::new(
         state,
         orchestrator,
         scope,
-        (stages, costing, roster(factory), setup),
+        (stages, costing, roster(factory), setup, routing),
         events,
     ))
 }
@@ -197,7 +201,7 @@ fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
     let gates = template
         .steps
         .iter()
-        .filter(|step| step.back_status_key.is_some())
+        .filter(|step| step.back_status_key.is_some() && step.status_key != "ready_for_human")
         .filter_map(|step| {
             Some(Gate {
                 status_key: step.status_key.clone(),

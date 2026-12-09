@@ -797,3 +797,28 @@ fn open_commands_opens_every_role_policy_and_check_agrees() {
     let check = with_factory(&home, &agents, &["check"]);
     assert_eq!(check.code, Some(0), "{}", check.stderr);
 }
+
+/// FOGO-178: without a synced state the install goes on with the transition rule off and says so;
+/// the policies carry no `workflow` block.
+#[test]
+fn without_a_synced_state_the_transition_rule_stays_off_with_a_warning() {
+    let extra = concat!(
+        "providers: [claude-code]\n",
+        "runtimes:\n  - name: local\n    type: host\n    machine: m1\n",
+        "agents:\n  - name: dev\n    role: developer\n    provider: claude-code\n    runtime: local\n",
+        "  - name: ops\n    role: devops\n    provider: claude-code\n    runtime: local\n",
+        "projects:\n  - name: kitchen\n    integration_gate: devops\n    repos:\n",
+        "      - url: https://github.com/example/kitchen\n        home: true\n",
+        "    team:\n      - dev\n      - ops\n",
+    );
+    let Some((run, home)) = install_with_factory(extra, &[]) else {
+        return;
+    };
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("transition rule is off") && run.stderr.contains("fogon sync"),
+        "{}",
+        run.stderr
+    );
+    assert!(!developer_policy(&home).contains("\"workflow\""));
+}

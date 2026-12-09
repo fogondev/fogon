@@ -3,6 +3,9 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use fogon_core::workflow::application::MoveReader;
 
 use super::policy::Policy;
 use super::protected::Protected;
@@ -12,6 +15,8 @@ use super::{Blocked, Check};
 pub(super) struct Context {
     pub(super) cwd: PathBuf,
     pub(super) home: Option<String>,
+    /// What the workflow rule reads an issue with. Absent: that rule refuses (it cannot decide).
+    pub(super) reader: Option<Arc<dyn MoveReader>>,
 }
 
 enum Expanded {

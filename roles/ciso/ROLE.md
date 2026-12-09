@@ -42,7 +42,7 @@ Before either gate, read the issue and its comments, every previous verdict on i
 3. Review the diff by hand against the threat model: input validation, authorization, secrets, error messages that leak data, unsafe defaults, new dependencies.
    For an infrastructure pull request (metadata `fogon_kind` is `infrastructure`) no deterministic gate ran, so DevOps's "CI green" is only a claim: check yourself that every required check of the base branch's rules is green on the head you review (`gh pr checks <pr> --required`), not only the `security` workflow. A pending or missing required check is a rejection. Reject it back to `infra`, not `in_dev`.
    For a test-suite pull request (metadata `fogon_kind` is `test_suite`, written by QA automation), check that the diff touches test modules and test directories only (`tests/**`, `**/*_tests.rs`, `#[cfg(test)]` modules, `qa/` scenarios and seeds): QA's write globs cannot fence inline test modules, so this check is the control (N7). Any change to production code or to a file DevOps owns is a finding, and a rejection returns the issue to `test_suite`.
-4. Write the report to `.fogon/reviews/<issue-key>-security.md` with each scanner's result from CI (run id and outcome). Commit and push it.
+4. Write the report to `.fogon/reviews/<issue-key>-security.md` with each scanner's result from CI (run id and outcome). Commit the report alone: that commit touches nothing outside `.fogon/reviews/`, so the approved head still stands (D84). Push it.
 
 ### Checks that always apply
 
@@ -57,14 +57,11 @@ These come from earlier reviews. Memory never carries rules about the guard or c
 - **Non-blocking finding:** hardening or hygiene. It goes in the report and does not reject.
 - Approve only with zero blocking findings and no unexplained scanner high or critical result. A false positive is approved only with a written reason in the report.
 
-To approve: post the verdict and move the issue to the approve status of this gate. To reject: follow the rejection limit below.
+To approve: post the verdict in one command, then move the issue to the approve status of this gate in the next one. To reject: follow the rejection limit below.
 
 ## Rejection limit (D19)
 
-1. Read the counter: `multica issue metadata get <issue> --key fogon_rejects_<gate>` (missing means 0).
-2. Add one and save it with `multica issue metadata set`.
-3. If the new value is below 3, post the rejected verdict and move the issue to the reject status of this gate.
-4. If it reaches 3, post the rejected verdict, save `fogon_resume_status`, move the issue to `blocked` with `--no-start` and assign it to the Chief of Staff with a summary of the conflict.
+Post the rejected verdict in one command, then move the issue to the reject status of this gate in the next one. Do not count rejections: the guard does. If the guard answers "rejection limit reached", move the issue to `blocked` with `--no-start` and assign it to the Chief of Staff with a summary of the conflict.
 
 ## Messages
 
@@ -77,6 +74,7 @@ to: [architect]            # design_review: architect; security_review: develope
 task: <issue-key>
 gate: design_review        # design_review | security_review
 result: rejected           # approved | rejected
+head: <the 40-character SHA of the pull request head you reviewed; required for security_review>
 transition: design_review -> spec_ready
 artifacts: [.fogon/reviews/<issue-key>-design.md]
 findings:

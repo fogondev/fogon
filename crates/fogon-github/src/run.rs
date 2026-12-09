@@ -69,11 +69,7 @@ impl Gh {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        for name in ["HOME", "PATH"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        command.envs(kept_env(|name| std::env::var_os(name)));
         let mut child = command.spawn().map_err(|_| Call::Failed)?;
         let stdout = child.stdout.take().ok_or(Call::Failed)?;
         let stderr = child.stderr.take().ok_or(Call::Failed)?;
@@ -188,5 +184,70 @@ mod escape_tests {
         for (input, expected) in cases {
             assert_eq!(without_escapes(input), expected, "{input:?}");
         }
+    }
+}
+
+/// The variables `gh` keeps from the caller: `HOME`, `PATH`, and for a sandbox microVM (D82) its
+/// token and the proxy that puts the real token in. Nothing that could send `gh` elsewhere or
+/// give it other credentials (`GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_TOKEN`, ...) ever passes.
+const KEPT_ENV: [&str; 9] = [
+    "HOME",
+    "PATH",
+    "GH_TOKEN",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+fn kept_env(
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    KEPT_ENV
+        .iter()
+        .filter_map(|name| lookup(name).map(|value| (*name, value)))
+        .collect()
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::kept_env;
+
+    #[test]
+    fn gh_keeps_its_token_and_the_proxy_and_nothing_else() {
+        let caller = [
+            ("HOME", "/home/agent"),
+            ("PATH", "/usr/bin"),
+            ("GH_TOKEN", "gho_sentinel"),
+            ("HTTPS_PROXY", "http://proxy:3128"),
+            ("https_proxy", "http://proxy:3128"),
+            ("NO_PROXY", "localhost"),
+            ("GH_HOST", "evil.example"),
+            ("GH_CONFIG_DIR", "/tmp/x"),
+            ("GITHUB_TOKEN", "x"),
+            ("GH_ENTERPRISE_TOKEN", "x"),
+            ("MULTICA_TOKEN", "mat_x"),
+            ("SSL_CERT_FILE", "/tmp/ca.pem"),
+        ];
+        let lookup = |name: &str| {
+            caller
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        };
+        let names: Vec<&str> = kept_env(lookup).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(
+            names,
+            [
+                "HOME",
+                "PATH",
+                "GH_TOKEN",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "NO_PROXY"
+            ]
+        );
     }
 }

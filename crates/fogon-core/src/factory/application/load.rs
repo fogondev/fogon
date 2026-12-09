@@ -93,6 +93,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
     let human = v.human(draft.human.and_then(|human| human.language));
     let memory_repo = v.memory_repo(draft.memory_repo.as_deref());
     let stack_commands = v.stack_commands(draft.stack_commands.as_deref());
+    let routing = v.routing(draft.routing.as_deref());
     match (orchestrator, human) {
         (Some(orchestrator), Some(human)) if v.issues.is_empty() => Ok(Factory {
             orchestrator,
@@ -107,6 +108,7 @@ fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<C
             attribution: draft.attribution.unwrap_or(true),
             stack_commands,
             telemetry: draft.telemetry,
+            routing,
         }),
         _ => Err(v.issues),
     }
@@ -447,6 +449,18 @@ impl Validator<'_> {
         const PATH: &str = "memory.repo";
         let raw = raw?;
         (self.plain(PATH, raw) && self.repo_url(PATH, raw)).then(|| raw.to_owned())
+    }
+
+    /// `routing`: `on` or `off`; absent means `on`.
+    fn routing(&mut self, raw: Option<&str>) -> bool {
+        match raw {
+            None | Some("on") => true,
+            Some("off") => false,
+            Some(other) => {
+                self.issue("routing", format!("{} is not on or off", quote(other)));
+                true
+            }
+        }
     }
 
     /// `stack_commands`: each entry is one valid command name (the rules of `--stack-commands`).

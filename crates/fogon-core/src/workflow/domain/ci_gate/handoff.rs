@@ -74,6 +74,17 @@ pub enum HeaderRead {
 /// Reads the first fenced `yaml` block at the start of `body` with the strict subset.
 #[must_use]
 pub fn read_header(body: &str) -> HeaderRead {
+    read_block(body, false)
+}
+
+/// Like [`read_header`] for the messages of every role: every top-level line is read strictly, and
+/// the indented block under a key with no value (the `findings:` of a verdict) is skipped.
+#[must_use]
+pub fn read_message_header(body: &str) -> HeaderRead {
+    read_block(body, true)
+}
+
+fn read_block(body: &str, skip_blocks: bool) -> HeaderRead {
     let Some(fenced) = body.trim_start().strip_prefix("```") else {
         return HeaderRead::Absent;
     };
@@ -89,12 +100,13 @@ pub fn read_header(body: &str) -> HeaderRead {
     if block.len() > MAX_HEADER_BYTES || block.lines().count() > MAX_HEADER_LINES {
         return HeaderRead::Invalid;
     }
-    parse_block(block).map_or(HeaderRead::Invalid, HeaderRead::Valid)
+    parse_block(block, skip_blocks).map_or(HeaderRead::Invalid, HeaderRead::Valid)
 }
 
-fn parse_block(block: &str) -> Option<StrictHeader> {
+fn parse_block(block: &str, skip_blocks: bool) -> Option<StrictHeader> {
     let mut header = StrictHeader::default();
     let mut in_criteria = false;
+    let mut skipping = false;
     for line in block.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -102,6 +114,9 @@ fn parse_block(block: &str) -> Option<StrictHeader> {
         }
         if line.contains('\t') {
             return None;
+        }
+        if skipping && (line.starts_with(' ') || line.starts_with("- ")) {
+            continue;
         }
         if line.starts_with(' ') {
             if !in_criteria {
@@ -112,6 +127,7 @@ fn parse_block(block: &str) -> Option<StrictHeader> {
             continue;
         }
         in_criteria = false;
+        skipping = false;
         let (key, value) = line.split_once(':')?;
         let key_ok = !key.is_empty()
             && key
@@ -122,10 +138,13 @@ fn parse_block(block: &str) -> Option<StrictHeader> {
         }
         let value = value.trim();
         if value.is_empty() || value.starts_with('#') {
-            if key != "criteria" {
+            if key == "criteria" {
+                in_criteria = true;
+            } else if skip_blocks {
+                skipping = true;
+            } else {
                 return None;
             }
-            in_criteria = true;
             header
                 .fields
                 .insert(key.to_owned(), Field::List(Vec::new()));

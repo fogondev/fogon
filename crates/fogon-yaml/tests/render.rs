@@ -80,6 +80,7 @@ fn draft(text: &str) -> FactoryDraft {
         attribution: Some(false),
         stack_commands: Some(vec![text.to_owned()]),
         telemetry: Some(true),
+        routing: None,
     }
 }
 

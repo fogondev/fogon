@@ -14,7 +14,7 @@ mod provider;
 
 pub use container_install::{install_from_source, read_source};
 pub use grader::{ClaudeCodeGrader, GRADER_DENIED_TOOLS};
-pub use guard::{Verdict, run_guard};
+pub use guard::{Verdict, run_guard, run_guard_with};
 pub use install::FsPermissionsInstaller;
 pub use provider::{
     CONTAINER_CONFIG_DIR, ClaudeCodeProvider, ClaudeInstallRenderer, config_dir_of,

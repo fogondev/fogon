@@ -54,6 +54,11 @@ struct CommentRow {
     created_at: String,
     #[serde(default)]
     attachments: Option<Vec<Value>>,
+    /// Contract 1.10.0: the last edit; an unreadable value is no value.
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -161,6 +166,12 @@ impl IssueThreads for MulticaOrchestrator {
                 body: c.content,
                 at: Timestamp(at),
                 attachments: c.attachments.map_or(0, |a| a.len()),
+                updated_at: c
+                    .updated_at
+                    .as_deref()
+                    .and_then(parse_rfc3339)
+                    .map(Timestamp),
+                revision: c.revision,
             });
         }
         comments.sort_by_key(|c| c.at.0);

@@ -55,7 +55,8 @@ fn multica(request: &support::Recorded) -> Reply {
             200,
             &format!(
                 "[{{\"author_type\":\"agent\",\"author_id\":\"{AGENT}\",\"content\":\"second\",\
-                 \"created_at\":\"2026-12-07T07:14:00Z\",\"attachments\":[]}},\
+                 \"created_at\":\"2026-12-07T07:14:00Z\",\"attachments\":[],\
+                 \"updated_at\":\"2026-12-07T07:20:00Z\",\"revision\":2}},\
                  {{\"author_type\":\"member\",\"author_id\":\"{MEMBER}\",\"content\":\"first\",\
                  \"created_at\":\"2026-12-07T06:00:00Z\",\"attachments\":[{{\"id\":\"f\"}}]}}]"
             ),
@@ -117,6 +118,18 @@ async fn the_thread_has_its_authors_oldest_first() {
         Timestamp(fogon_core::shared::domain::parse_rfc3339("2026-12-07T06:00:00Z").unwrap())
     );
     assert!(!thread.truncated);
+    // Contract 1.10.0: the edit time and the revision, when the server gives them.
+    assert_eq!(
+        (thread.comments[0].updated_at, thread.comments[0].revision),
+        (None, None)
+    );
+    assert_eq!(
+        thread.comments[1].updated_at,
+        Some(Timestamp(
+            fogon_core::shared::domain::parse_rfc3339("2026-12-07T07:20:00Z").unwrap()
+        ))
+    );
+    assert_eq!(thread.comments[1].revision, Some(2));
 }
 
 #[tokio::test]

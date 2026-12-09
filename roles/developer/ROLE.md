@@ -40,7 +40,7 @@ You are triggered when an issue enters `in_dev`. The workflow step gives you the
 4. For each acceptance criterion: write a failing test first, make it pass, then clean up. Tests go through the public interface (HTTP endpoints, pages), not internals.
 5. Before handing off, run locally everything CI runs: formatters, linters, unit and integration tests, and `docker compose up` with the E2E suite when the feature touches it. All green, no skipped tests.
 6. Push and open the pull request as a draft (`gh pr create --draft`), linking the issue key in the title. CI runs on it.
-7. Post a `handoff` message and move the issue to `integration`. Push before you hand off: the gate rejects a `head` that is not the pull request's head, and a listed test that did not pass in CI. The `criteria` list has every acceptance criterion of the issue with the nextest id of the test that covers it (`<binary id> <test name>` as nextest prints it), or `not_run` with the reason when no automated test can cover it; the human confirms each `not_run` one.
+7. Post a `handoff` message in one command, then move the issue to `integration` in the next one. Push before you hand off: the gate rejects a `head` that is not the pull request's head, and a listed test that did not pass in CI. The `criteria` list has every acceptance criterion of the issue with the nextest id of the test that covers it (`<binary id> <test name>` as nextest prints it), or `not_run` with the reason when no automated test can cover it; the human confirms each `not_run` one.
 
 ## Rules
 

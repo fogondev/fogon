@@ -44,6 +44,7 @@ required-features = ["test-credential-store"]
 [dev-dependencies]
 async-trait.workspace = true
 fogon-multica-emulator = { path = "../fogon-multica-emulator" }
+sqlx.workspace = true
 tempfile.workspace = true
 
 [lints]

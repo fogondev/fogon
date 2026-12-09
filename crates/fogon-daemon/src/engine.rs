@@ -1,11 +1,13 @@
 //! What the daemon does with the orchestrator: the collector that fills the state every poll
 //! interval, and the service board read from it (FOGO-85 "Collector", "3. Service (board)").
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
-    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, run_doctor,
+    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, WorkflowTemplate, run_doctor,
+    workflow_policy,
 };
 use fogon_core::factory::domain::{Factory, RemoteId, Role, StateScope, Timestamp};
 use fogon_core::line::application::{LineError, RunMessageSource};
@@ -20,6 +22,10 @@ use fogon_core::metrics::domain::{
     Snapshot, StageRules, diff,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
+use fogon_core::workflow::application::{
+    Candidate, MoveCheckCycle, RunCycle, RunPorts, check_moves, route_runs,
+};
+use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
@@ -127,19 +133,37 @@ pub(crate) struct Engine {
     chat: Arc<Chat>,
     /// The pass: linked pull requests, GitHub facts and what the gates checked.
     pass: PassHub,
+    /// What the routing builds the workflow tables from.
+    routing: Routing,
+    /// Runs the routing looked at and skipped last cycle: they go after the rest (N1). Kept in
+    /// memory: after a restart the order starts again from the oldest run.
+    deferred: Mutex<HashSet<String>>,
+    /// The human's member id, read once (`getCurrentUser`) and kept: the author of routing notes.
+    human: Mutex<Option<RemoteId>>,
 }
+
+/// The factory and the workflow template: with the synced state, the tables of the routing.
+pub(crate) struct Routing {
+    pub(crate) factory: Factory,
+    pub(crate) template: WorkflowTemplate,
+}
+
+/// What the engine is built from besides the store, the orchestrator and the scope: the stage
+/// rules, the costing, the chat roster, the pass setup and the routing's inputs.
+pub(crate) type EngineParts = (
+    StageRules,
+    CostRules,
+    Vec<(String, Option<String>)>,
+    PassSetup,
+    Routing,
+);
 
 impl Engine {
     pub(crate) fn new(
         store: SqliteStateStore,
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
-        (stages, costing, roster, setup): (
-            StageRules,
-            CostRules,
-            Vec<(String, Option<String>)>,
-            PassSetup,
-        ),
+        (stages, costing, roster, setup, routing): EngineParts,
         events: Arc<EventLog>,
     ) -> Self {
         let orchestrator = Arc::new(orchestrator);
@@ -173,6 +197,9 @@ impl Engine {
             slot_wait: slot_wait(),
             chat,
             pass,
+            routing,
+            deferred: Mutex::new(HashSet::new()),
+            human: Mutex::new(None),
         }
     }
 
@@ -257,21 +284,23 @@ impl Engine {
                     let previous = status.snapshot.replace(next.clone());
                     let baseline = previous.is_none();
                     let mut done = Vec::new();
+                    let mut moved = Vec::new();
                     if let Some(previous) = previous {
                         for payload in diff(&previous, &next) {
                             if let Some(issue) = reached_the_pass(&payload) {
                                 self.chat.notice(issue, SystemClock.now());
                             }
-                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload
-                                && issue.status == "done"
-                            {
-                                done.push(issue.clone());
+                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload {
+                                moved.push(issue.key.clone());
+                                if issue.status == "done" {
+                                    done.push(issue.clone());
+                                }
                             }
                             let (kind, data) = payload_json(&payload);
                             self.events.append(kind, &data);
                         }
                     }
-                    Some((next, baseline, done))
+                    Some((next, baseline, done, moved))
                 }
                 Err(message) => {
                     if !std::mem::replace(&mut status.failing, true) {
@@ -283,12 +312,140 @@ impl Engine {
                 }
             }
         };
-        if let Some((next, baseline, done)) = tracked {
+        if let Some((next, baseline, done, moved)) = tracked {
             self.track(&next, baseline).await;
             if !baseline {
+                self.check_moves(&next, &moved).await;
                 self.track_pass(&next, done).await;
             }
         }
+    }
+
+    /// The routing's move check (FOGO-174), after a successful cycle that is not the baseline:
+    /// queues the issues of the runs that ended and of the status changes, then reads and checks
+    /// the oldest queued ones. It only reads Multica. A failed read or a state failure is one line
+    /// in the collector's `last_error`, never a `collector.failed` event.
+    async fn check_moves(&self, snapshot: &Snapshot, moved: &[String]) {
+        // `routing: off` (factory.yaml) records nothing and writes nothing.
+        if !self.routing.factory.routing() {
+            return;
+        }
+        let (Ok(agents), Ok(projects)) = (
+            self.store.agents(&self.scope).await,
+            self.store.projects(&self.scope).await,
+        ) else {
+            return self.routing_failed("the routing state could not be read".to_owned());
+        };
+        // Without a synced state there are no tables: nothing to check yet.
+        let Ok(Some(policy)) = workflow_policy(
+            &self.routing.factory,
+            &self.routing.template,
+            &agents,
+            &projects,
+        ) else {
+            return;
+        };
+        let finished: Vec<_> = snapshot
+            .runs()
+            .filter_map(|(run, id, issue)| Some((id.clone(), issue.key.clone(), run.completed_at?)))
+            .collect();
+        let changed: Vec<_> = snapshot
+            .issues()
+            .filter(|(issue, _)| moved.contains(&issue.key))
+            .map(|(issue, id)| (id.clone(), issue.key.clone()))
+            .collect();
+        let cycle = MoveCheckCycle {
+            scope: &self.scope,
+            policy: &policy,
+            now: SystemClock.now(),
+            finished: &finished,
+            changed: &changed,
+        };
+        let Ok(mut lines) = check_moves(&*self.orchestrator, &self.store, &cycle).await else {
+            return self.routing_failed("the routing state could not be written".to_owned());
+        };
+        match self.route_runs(snapshot, &policy).await {
+            Ok(more) => lines.extend(more),
+            Err(()) => lines.push("the routing state could not be written".to_owned()),
+        }
+        if let Some(first) = lines.first() {
+            let more = lines.len() - 1;
+            let line = if more == 0 {
+                first.clone()
+            } else {
+                format!("{first} (and {more} more)")
+            };
+            self.routing_failed(line);
+        }
+    }
+
+    /// The run routing (FOGO-186), right after the move check of the same cycle.
+    async fn route_runs(
+        &self,
+        snapshot: &Snapshot,
+        policy: &WorkflowPolicy,
+    ) -> Result<Vec<String>, ()> {
+        let candidates: Vec<Candidate> = snapshot
+            .runs()
+            .filter(|(run, _, _)| !run.in_flight)
+            .filter_map(|(run, issue_id, issue)| {
+                Some(Candidate {
+                    run: RemoteId::new(run.id.clone()).ok()?,
+                    issue: issue_id.clone(),
+                    key: issue.key.clone(),
+                    completed: run.completed_at?,
+                })
+            })
+            .collect();
+        let deferred = self
+            .deferred
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let human = self.human().await;
+        let cycle = RunCycle {
+            scope: &self.scope,
+            policy,
+            now: SystemClock.now(),
+            candidates: &candidates,
+            deferred: &deferred,
+            human: human.as_ref(),
+        };
+        let ports = RunPorts {
+            source: &*self.orchestrator,
+            runs: &*self.orchestrator,
+            writes: &*self.orchestrator,
+            queue: &self.store,
+            rows: &self.store,
+        };
+        let report = route_runs(&ports, &cycle).await.map_err(drop)?;
+        *self.deferred.lock().unwrap_or_else(PoisonError::into_inner) = report.skipped;
+        Ok(report.lines)
+    }
+
+    /// The human's member id: read once, and again next cycle only while it is unknown.
+    async fn human(&self) -> Option<RemoteId> {
+        let known = self
+            .human
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if known.is_some() {
+            return known;
+        }
+        let read = self.orchestrator.current_user().await.ok();
+        self.human
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&read);
+        read
+    }
+
+    fn routing_failed(&self, line: String) {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_error = Some(line);
     }
 
     /// The pass's part of a successful cycle that is not the baseline: refreshes the pull requests

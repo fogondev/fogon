@@ -1,0 +1,231 @@
+/*
+ * Ember's motion: the keyframes of design/brand/ember/*-animated.svg, with the durations of the `motion` group
+ * of design/tokens.json (flame-tongue-a/b/c, body-breathe, hands-hover, spark, blink). A test keeps them in sync.
+ * Each state of design/brigade.md picks which loops run and how fast (`--fe-speed` scales a loop's duration).
+ * Under `prefers-reduced-motion: reduce` every mascot loop stops; the component also clears them inline.
+ */
+.fe,
+.fe * {
+  transform-box: fill-box;
+}
+
+.fe-t {
+  transform-origin: 50% 100%;
+}
+
+.fe-bd {
+  transform-origin: 50% 100%;
+}
+
+.fe-eye {
+  transform-origin: 50% 50%;
+}
+
+/* Static by default: a loop only runs where a state (or the animated mark) turns it on. */
+.fe-t,
+.fe-bd,
+.fe-h,
+.fe-sp,
+.fe-eye {
+  animation: none;
+}
+
+/* The flame tongues (flame-tongue-a/b/c). */
+:is(
+    [data-state="working"],
+    [data-state="waiting"],
+    [data-state="shipped"],
+    [data-state="blocked"],
+    [data-state="listening"],
+    [data-animated="true"]
+  )
+  .fe-t {
+  animation: fe-tA calc(1.3s * var(--fe-speed, 1)) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+:is(
+    [data-state="working"],
+    [data-state="waiting"],
+    [data-state="shipped"],
+    [data-state="blocked"],
+    [data-state="listening"],
+    [data-animated="true"]
+  )
+  .fe-t2 {
+  animation-name: fe-tB;
+  animation-duration: calc(1.05s * var(--fe-speed, 1));
+}
+
+:is(
+    [data-state="working"],
+    [data-state="waiting"],
+    [data-state="shipped"],
+    [data-state="blocked"],
+    [data-state="listening"],
+    [data-animated="true"]
+  )
+  .fe-t3 {
+  animation-name: fe-tC;
+  animation-duration: calc(1.6s * var(--fe-speed, 1));
+}
+
+/* idle: slow breathing, no flicker. */
+[data-state="idle"] {
+  --fe-speed: 1.6;
+}
+[data-state="idle"] .fe-bd,
+[data-state="listening"] .fe-bd,
+[data-state="waiting"] .fe-bd,
+[data-animated="true"] .fe-bd {
+  animation: fe-bd 2.6s ease-in-out infinite;
+}
+[data-state="idle"] .fe-bd {
+  animation-duration: calc(2.6s * var(--fe-speed));
+}
+
+/* working: the tongues flicker fast and the hands bob. */
+[data-state="working"] {
+  --fe-speed: 0.55;
+}
+[data-state="working"] .fe-h {
+  animation: fe-hv 2.2s ease-in-out infinite;
+  animation-duration: calc(2.2s * var(--fe-speed));
+}
+[data-state="working"] .fe-bd {
+  animation: fe-bd 2.6s ease-in-out infinite;
+  animation-duration: calc(2.6s * var(--fe-speed));
+}
+
+/* waiting: looks up, a small bounce. */
+[data-state="waiting"].fe {
+  animation: fe-bounce 1.2s ease-in-out infinite;
+}
+
+/* shipped: sparks burst, the hands clap. */
+[data-state="shipped"] {
+  --fe-speed: 0.7;
+}
+[data-state="shipped"] .fe-h {
+  animation: fe-hv 2.2s ease-in-out infinite;
+  animation-duration: 0.5s;
+}
+[data-state="shipped"] .fe-sp {
+  animation: fe-sp 1.8s ease-out infinite;
+}
+
+/* blocked: the flicker slows. */
+[data-state="blocked"] {
+  --fe-speed: 2.2;
+}
+
+/* listening: a blink and a gentle hover. */
+[data-state="listening"].fe {
+  animation: fe-float 3.2s ease-in-out infinite;
+}
+:is([data-state="listening"], [data-state="waiting"], [data-state="working"]) .fe-eye {
+  animation: fe-bl 5s infinite;
+}
+
+@keyframes fe-tA {
+  0%,
+  100% {
+    transform: skewX(0) scale(1, 1);
+  }
+  35% {
+    transform: skewX(-5deg) scale(0.97, 1.06);
+  }
+  70% {
+    transform: skewX(3deg) scale(1.02, 0.95);
+  }
+}
+@keyframes fe-tB {
+  0%,
+  100% {
+    transform: skewX(0) scale(1, 1);
+  }
+  40% {
+    transform: skewX(6deg) scale(0.95, 1.1);
+  }
+  75% {
+    transform: skewX(-3deg) scale(1.03, 0.94);
+  }
+}
+@keyframes fe-tC {
+  0%,
+  100% {
+    transform: skewX(0) scale(1, 1);
+  }
+  30% {
+    transform: skewX(4deg) scale(1, 1.12);
+  }
+  65% {
+    transform: skewX(-6deg) scale(0.96, 0.92);
+  }
+}
+@keyframes fe-bd {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.02, 0.98);
+  }
+}
+@keyframes fe-hv {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes fe-sp {
+  0% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(8px, -46px) scale(0.3);
+    opacity: 0;
+  }
+}
+@keyframes fe-bl {
+  0%,
+  95%,
+  100% {
+    transform: scaleY(1);
+  }
+  97.5% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes fe-bounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+@keyframes fe-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Tripled class: more specific than every state rule above, so no !important is needed. */
+  .fe.fe.fe,
+  .fe.fe.fe * {
+    animation: none;
+  }
+}

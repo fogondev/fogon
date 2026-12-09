@@ -167,3 +167,53 @@ pub(crate) enum MetricUsage {
     CacheReadTokens,
     CacheWriteTokens,
 }
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum RoutingWatermark {
+    Table,
+    Scope,
+    At,
+    QueueCursor,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum RoutingMove {
+    Table,
+    Scope,
+    ActivityId,
+    IssueId,
+    ActorId,
+    At,
+    Outcome,
+    Rule,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum RoutingQueue {
+    Table,
+    Scope,
+    IssueId,
+    IssueKey,
+    QueuedAt,
+    Failures,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum RoutingEscalation {
+    Table,
+    Scope,
+    Subject,
+    At,
+    Failures,
+    Done,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Routing {
+    Table,
+    Scope,
+    RunId,
+    IssueId,
+    Outcome,
+    DecidedAt,
+}

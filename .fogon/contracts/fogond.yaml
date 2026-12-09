@@ -1712,7 +1712,7 @@ components:
             `chat`: a message of the project's session. `issue`: a Chief of Staff comment with `to: [human]` on a
             project issue (part CH4). `fogond`: a notice fogond generates (`order_up`, `approval`).
         issue:
-          description: For `source: issue`, the issue the note is on (for a link); otherwise null.
+          description: 'For `source: issue`, the issue the note is on (for a link); otherwise null.'
           oneOf:
             - type: "null"
             - type: object

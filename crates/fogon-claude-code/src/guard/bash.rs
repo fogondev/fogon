@@ -464,10 +464,11 @@ fn check_command_arguments(
     name: &str,
     args: &[String],
     (policy, ctx, moved): (&Policy, &Context, bool),
+    posts: bool,
     scope: Option<&mut Scope>,
 ) -> Check {
     match (name, scope) {
-        ("multica", _) => check_multica(args, policy, ctx, moved)?,
+        ("multica", _) => check_multica(args, (policy, ctx, moved), posts)?,
         ("git", Some(scope)) => scope.check_git(args)?,
         ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
         // The rules every role has (aliases, extensions, `api`) are reported before the list.
@@ -561,6 +562,53 @@ fn check_listed(
     Ok(())
 }
 
+/// Whether a segment is `multica issue comment add`: a call that posts a message the same call may
+/// then try to move on.
+fn posts_a_comment(words: &[String]) -> bool {
+    let at = words.iter().position(|w| basename(w) == "multica");
+    at.is_some_and(|at| {
+        words[at + 1..]
+            .iter()
+            .take(3)
+            .map(String::as_str)
+            .eq(["issue", "comment", "add"])
+    })
+}
+
+/// Whether a segment is a `multica` form that can move an issue or decide how it moves.
+fn is_checked_form(words: &[String]) -> bool {
+    let at = |i: usize| words.get(i).map(String::as_str);
+    words.first().is_some_and(|w| basename(w) == "multica")
+        && at(1) == Some("issue")
+        && (matches!(at(2), Some("status" | "update" | "create"))
+            || (at(2) == Some("metadata") && at(3) == Some("set")))
+}
+
+/// FOGO-181 (N7): a call with a checked `multica` form and any environment change is refused, so
+/// `HOME` or `XDG_CONFIG_HOME` cannot point the CLI at another profile.
+fn check_environment(all_words: &[Option<Vec<String>>], rules: &Rules, policy: &Policy) -> Check {
+    if policy.workflow.is_none() {
+        return Ok(());
+    }
+    let mut checked = false;
+    let mut changes = false;
+    for words in all_words.iter().flatten() {
+        let (assignments, command) = split_assignments(words, rules);
+        changes |= !assignments.is_empty()
+            || command.first().is_some_and(|c| {
+                matches!(
+                    basename(c),
+                    "export" | "env" | "set" | "declare" | "typeset" | "unset"
+                )
+            });
+        checked |= is_checked_form(command);
+    }
+    if checked && changes {
+        return Err(Blocked::new("environment change with a status move"));
+    }
+    Ok(())
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -601,6 +649,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
     }
     check_paths(&all_words, rules, ctx)?;
+    check_environment(&all_words, rules, policy)?;
     let changes_dir = all_words
         .iter()
         .flatten()
@@ -610,6 +659,10 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
     let directory_changes = directory_change_ranges(&all_words, &scan, rules);
+    let posts = all_words
+        .iter()
+        .flatten()
+        .any(|words| posts_a_comment(words));
     let mut scope = policy.git_scope.map(|_| Scope::new(ctx));
     let mut directories = Directories::new(ctx);
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
@@ -629,7 +682,13 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
         check_listed(words, policy, ctx, &mut directories)?;
         let moved = moved_before(&directory_changes, segment);
-        check_command_arguments(name, &words[1..], (policy, ctx, moved), scope.as_mut())?;
+        check_command_arguments(
+            name,
+            &words[1..],
+            (policy, ctx, moved),
+            posts,
+            scope.as_mut(),
+        )?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }

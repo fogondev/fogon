@@ -46,6 +46,7 @@ impl BrigadePack for FakePack {
                 .map_or_else(String::new, |role| format!("Do the {} part.", role.id())),
             next_status_key: next.map(str::to_owned),
             back_status_key: None,
+            back_by_kind: std::collections::BTreeMap::new(),
             when_gate: None,
         };
         Ok(WorkflowTemplate {

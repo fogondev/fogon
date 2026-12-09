@@ -18,6 +18,7 @@ pub struct Factory {
     pub(crate) attribution: bool,
     pub(crate) stack_commands: StackCommands,
     pub(crate) telemetry: Option<bool>,
+    pub(crate) routing: bool,
 }
 
 impl Factory {
@@ -98,6 +99,13 @@ impl Factory {
     #[must_use]
     pub fn telemetry(&self) -> Option<bool> {
         self.telemetry
+    }
+
+    /// Whether the daemon routes the runs that ended (`routing: on`, the default): `off` records
+    /// nothing and writes nothing.
+    #[must_use]
+    pub fn routing(&self) -> bool {
+        self.routing
     }
 }
 
