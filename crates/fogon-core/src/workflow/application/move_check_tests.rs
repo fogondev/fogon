@@ -129,6 +129,10 @@ impl RoutingStore for Store {
         Ok(())
     }
 
+    async fn reclassify(&self, _: &StateScope, _: &str, _: &str) -> Result<(), StateError> {
+        Ok(())
+    }
+
     async fn fail_subject(&self, _: &StateScope, _: &str, _: Timestamp) -> Result<u32, StateError> {
         Ok(1)
     }

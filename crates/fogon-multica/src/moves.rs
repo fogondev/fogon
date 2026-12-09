@@ -101,6 +101,12 @@ fn activity(entry: &EntryRow) -> Result<Activity> {
             kind: AuthorKind::from_name(kind),
             id: remote(id)?,
         }),
+        // The server's own moves (the pull request merge) may carry no actor id: the type alone
+        // is kept, for `system` only. An agent or a member without an id stays unattributed.
+        (Some("system"), _) => Some(Author {
+            kind: AuthorKind::from_name("system"),
+            id: remote("system")?,
+        }),
         _ => None,
     };
     Ok(Activity {

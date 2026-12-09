@@ -409,6 +409,33 @@ pub fn refused(from: &str, to: &str, by: &str, rule: Option<&str>) -> String {
     sentence
 }
 
+/// The writes that hand an issue an illegal move left at `done`, `cancelled`, `backlog` or `todo`
+/// to the Chief of Staff: the note and the assignment, with no resume status and no status write
+/// (F2 of the security review: routing never moves an issue to those statuses, and never back).
+/// `None` for any other status, or when the Chief of Staff already holds it or a member does.
+#[must_use]
+pub fn wake_chief_closed(
+    table: &Table,
+    status: &str,
+    holder: Holder<'_>,
+    sentence: &str,
+) -> Option<Plan> {
+    let chief = table.agent(CHIEF_OF_STAFF)?;
+    let kept = match holder {
+        Holder::Agent(agent) => agent == chief,
+        Holder::Member => true,
+        Holder::Nobody => false,
+    };
+    (FORBIDDEN_STATUSES.contains(&status) && !kept).then(|| Plan {
+        expect: status.to_owned(),
+        note: Some(sentence.to_owned()),
+        metadata: None,
+        resume: None,
+        status: None,
+        assign_chief: true,
+    })
+}
+
 /// The writes that hand an issue at `status` to the Chief of Staff (FOGO-177): the note, the resume
 /// status, `blocked` and the assignment. An issue already `blocked` keeps its resume status and
 /// only gets the assignment; one already assigned to the Chief of Staff gets nothing. `None` when

@@ -14,9 +14,10 @@ use crate::workflow::domain::AuthorKind;
 use crate::workflow::domain::routing::{
     FORBIDDEN_STATUSES, Holder, Plan, Routed, RunFacts, Seen, blocked_without_chief, classify,
     note_allowed, note_header_for, note_text_for, refused, route, safe, wake_chief,
+    wake_chief_closed,
 };
 use crate::workflow::domain::transitions::{
-    CHIEF_OF_STAFF, Facts, MoveIssue, Table, WorkflowPolicy,
+    CHIEF_OF_STAFF, Facts, MoveIssue, MoveVerdict, Table, WorkflowPolicy, check_activity,
 };
 
 /// Runs recorded at most per cycle.
@@ -342,9 +343,27 @@ async fn hand_over_move(
     let Ok(history) = ports.source.move_history(&issue.id).await else {
         return Ok(Handover::Failed);
     };
-    let Some(activity) = history.activities.iter().find(|a| a.id == row.activity) else {
+    let Some(index) = history.activities.iter().position(|a| a.id == row.activity) else {
         return Ok(Handover::Failed);
     };
+    let activity = &history.activities[index];
+    if row.rule.as_deref() == Some("unknown actor") {
+        // A row recorded before the merge exception: read again, it may be the merge ("System moves").
+        let Ok(thread) = ports.source.move_thread(&issue.id).await else {
+            return Ok(Handover::Failed);
+        };
+        match check_activity(table, issue, &history, &thread, index) {
+            Ok(MoveVerdict::System) => {
+                ports
+                    .queue
+                    .reclassify(cycle.scope, &row.activity, "system")
+                    .await?;
+                return Ok(Handover::Nothing);
+            }
+            Ok(_) => {}
+            Err(_) => return Ok(Handover::Failed),
+        }
+    }
     let by = row
         .actor
         .as_deref()
@@ -352,7 +371,11 @@ async fn hand_over_move(
         .unwrap_or("unknown");
     let sentence = refused(&activity.from, &activity.to, by, row.rule.as_deref());
     let plan = (issue.status == activity.to)
-        .then(|| wake_chief(table, &issue.status, Holder::of(issue), &sentence))
+        .then(|| {
+            let holder = Holder::of(issue);
+            wake_chief(table, &issue.status, holder, &sentence)
+                .or_else(|| wake_chief_closed(table, &issue.status, holder, &sentence))
+        })
         .flatten();
     let handed = match plan {
         None => Handover::Nothing,

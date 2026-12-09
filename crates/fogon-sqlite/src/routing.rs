@@ -295,6 +295,24 @@ impl RoutingStore for SqliteStateStore {
         tx.commit().await.map_err(|e| driver_error(&e))
     }
 
+    async fn reclassify(
+        &self,
+        scope: &StateScope,
+        activity: &str,
+        outcome: &str,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut update = Query::update();
+        update
+            .table(RoutingMove::Table)
+            .value(RoutingMove::Outcome, outcome)
+            .value(RoutingMove::Rule, Option::<String>::None)
+            .and_where(Expr::col(RoutingMove::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RoutingMove::ActivityId).eq(activity));
+        exec(&mut tx, &update).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
     async fn fail_subject(
         &self,
         scope: &StateScope,
@@ -453,6 +471,7 @@ impl RunStore for SqliteStateStore {
                     outcome: match text(row, "outcome")?.as_str() {
                         "allowed" => "allowed",
                         "member" => "member",
+                        "system" => "system",
                         _ => "illegal_move",
                     },
                     rule: opt_text(row, "rule")?,

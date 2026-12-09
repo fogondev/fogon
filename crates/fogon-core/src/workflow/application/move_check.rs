@@ -46,7 +46,7 @@ pub struct MoveRow {
     pub actor: Option<String>,
     /// When it moved.
     pub at: Timestamp,
-    /// `allowed`, `illegal_move` or `member`.
+    /// `allowed`, `illegal_move`, `member` or `system`.
     pub outcome: &'static str,
     /// The refused rule of an `illegal_move`.
     pub rule: Option<String>,
@@ -128,6 +128,18 @@ pub trait RoutingStore: Send + Sync {
         scope: &StateScope,
         subject: &str,
         now: Timestamp,
+    ) -> Result<(), StateError>;
+
+    /// Sets the outcome of a row read again (an "unknown actor" row that is the pull request
+    /// merge becomes `system`) and clears its rule.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn reclassify(
+        &self,
+        scope: &StateScope,
+        activity: &str,
+        outcome: &str,
     ) -> Result<(), StateError>;
 
     /// A failed hand-over of a subject: its failures grow by one and it goes behind the subjects

@@ -111,9 +111,11 @@ async fn the_history_has_the_status_changes_with_their_actors_oldest_first() {
     assert_eq!(moves, [("todo", "in_dev"), ("in_dev", "blocked")]);
     let ids: Vec<_> = history.activities.iter().map(|a| a.id.as_str()).collect();
     assert_eq!(ids, ["a", "b"], "the activity's own id keys a routing row");
+    let system = history.activities[0].actor.as_ref().unwrap();
     assert_eq!(
-        history.activities[0].actor, None,
-        "a system change has no actor id"
+        system.kind,
+        AuthorKind::Other("system".into()),
+        "a system change keeps its type without an actor id"
     );
     let actor = history.activities[1].actor.as_ref().unwrap();
     assert_eq!(
@@ -140,4 +142,25 @@ async fn a_timeline_without_actors_is_an_error_with_no_fallback() {
     let server = Server::start(multica(false, false));
     let id = RemoteId::new(ISSUE).unwrap();
     assert!(adapter(&server.url).move_history(&id).await.is_err());
+}
+
+#[tokio::test]
+async fn an_agent_or_a_member_without_an_actor_id_has_no_actor() {
+    let body = "[{\"id\":\"a\",\"type\":\"activity\",\"action\":\"status_changed\",\
+        \"created_at\":\"2026-12-08T18:50:00Z\",\"details\":{\"from\":\"todo\",\"to\":\"in_dev\"},\
+        \"actor_type\":\"agent\"},\
+        {\"id\":\"b\",\"type\":\"activity\",\"action\":\"status_changed\",\
+        \"created_at\":\"2026-12-08T18:55:00Z\",\"details\":{\"from\":\"in_dev\",\"to\":\"done\"},\
+        \"actor_type\":\"member\",\"actor_id\":\"\"}]";
+    let server = Server::start(move |request: &support::Recorded| {
+        if request.path == format!("/api/issues/{ISSUE}/timeline") {
+            Reply::json(200, body)
+        } else {
+            Reply::status(404)
+        }
+    });
+    let id = RemoteId::new(ISSUE).unwrap();
+    let history = adapter(&server.url).move_history(&id).await.unwrap();
+    assert_eq!(history.activities.len(), 2);
+    assert!(history.activities.iter().all(|a| a.actor.is_none()));
 }

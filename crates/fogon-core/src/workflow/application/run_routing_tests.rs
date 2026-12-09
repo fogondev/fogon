@@ -109,6 +109,8 @@ struct World {
     assignee: Mutex<Option<Author>>,
     /// Issues Multica cannot read.
     unreadable: HashSet<String>,
+    /// Rows read again and set to another outcome: activity and outcome.
+    reclassified: Mutex<Vec<(String, String)>>,
     /// Failed hand-overs by subject.
     failed: Mutex<HashMap<String, u32>>,
     /// What routing marked as handed over.
@@ -137,6 +139,7 @@ impl World {
             assignee: Mutex::new(None),
             unreadable: HashSet::new(),
             failed: Mutex::new(HashMap::new()),
+            reclassified: Mutex::new(Vec::new()),
             escalated: Mutex::new(HashSet::new()),
             writes: Mutex::new(Vec::new()),
             recorded: Mutex::new(BTreeMap::new()),
@@ -334,6 +337,19 @@ impl RoutingStore for World {
         Ok(())
     }
 
+    async fn reclassify(
+        &self,
+        _: &StateScope,
+        activity: &str,
+        outcome: &str,
+    ) -> Result<(), StateError> {
+        self.reclassified
+            .lock()
+            .unwrap()
+            .push((activity.to_owned(), outcome.to_owned()));
+        Ok(())
+    }
+
     async fn fail_subject(
         &self,
         _: &StateScope,
@@ -353,11 +369,14 @@ impl RoutingStore for World {
     ) -> Result<Vec<MoveRow>, StateError> {
         let marked = self.escalated.lock().unwrap();
         let failed = self.failed.lock().unwrap();
+        let reclassified = self.reclassified.lock().unwrap();
         let mut rows: Vec<MoveRow> = self
             .moves
             .iter()
             .filter(|m| {
-                m.outcome == "illegal_move" && !marked.contains(&format!("move:{}", m.activity))
+                m.outcome == "illegal_move"
+                    && !marked.contains(&format!("move:{}", m.activity))
+                    && !reclassified.iter().any(|(a, _)| *a == m.activity)
             })
             .cloned()
             .collect();
@@ -1166,4 +1185,58 @@ async fn f4_rows_of_unreadable_issues_do_not_hold_back_a_readable_one() {
             .count(),
         10
     );
+}
+
+fn system_actor() -> Author {
+    author(AuthorKind::Other("system".into()), "system")
+}
+
+/// A `system` move recorded `illegal_move` ("unknown actor") before the merge exception.
+fn old_system_row(history: Vec<Activity>) -> World {
+    let mut world = World::new("done");
+    let mut row = move_row("act-50", "system", "illegal_move");
+    row.rule = Some("unknown actor".into());
+    world.moves = vec![row];
+    let mut last = activity(50, "system", "ready_for_human", "done");
+    last.actor = Some(system_actor());
+    world.history = history;
+    world.history.push(last);
+    world
+}
+
+#[tokio::test]
+async fn ac32b_an_illegal_move_into_done_gets_the_note_and_the_chief_of_staff_only() {
+    let mut world = illegal_world();
+    world.runs = Vec::new();
+    world.history = vec![activity(16, "a-dev", "in_dev", "done")];
+    *world.status.lock().unwrap() = "done".into();
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes(), vec!["note", "assign a-chief"]);
+    assert!(only_note(&world).contains("move: act-16"));
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes().len(), 2);
+}
+
+#[tokio::test]
+async fn ac32e_a_recorded_merge_is_read_again_and_becomes_system_with_no_write() {
+    let world = old_system_row(vec![]);
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(
+        *world.reclassified.lock().unwrap(),
+        vec![("act-50".to_owned(), "system".to_owned())]
+    );
+    assert_eq!(world.writes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn ac32e_a_merge_after_a_block_at_an_earlier_step_stays_illegal_and_is_escalated_once() {
+    let mut earlier = activity(40, "a-dev", "in_dev", "blocked");
+    earlier.actor = Some(author(AuthorKind::Agent, "a-dev"));
+    let mut world = old_system_row(vec![earlier]);
+    world.history[1].from = "blocked".into();
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.reclassified.lock().unwrap().len(), 0);
+    assert_eq!(world.writes(), vec!["note", "assign a-chief"]);
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes().len(), 2);
 }
