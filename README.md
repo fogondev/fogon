@@ -238,6 +238,14 @@ fogon sandbox status     # template, tokens, bridge and sandboxes at a glance
 fogon sandbox down       # stop them (they keep their disks); --remove deletes them
 ```
 
+Every turn also writes its recipe, on the host and before the turn starts, to `~/.fogon/run/recipes/<run id>.json`
+(mode 0600, directory 0700, never inside the VM). Schema `fogon.recipe/v1`: `run_id`, `role`, `started_at`,
+`fogon_commit` and `fogon_version` (what built the running `fogon`; `unknown` without git), `role_md_sha256` (the
+`ROLE.md` compiled into that binary), `policy_sha256` (the `policy.json` that `fogon sandbox up` installed in the
+role's sandbox, `null` if unknown), `model` (the `--model` argument) and `toggles` (`{}`). No environment value is
+stored. Recipes are kept, and a recipe that cannot be written never stops a turn. `fogon stats` cuts the metrics by
+them (D85).
+
 Everything is optional in `~/.fogon/sandbox.yaml`: memory and CPUs per role, published ports, extra network rules and
 mounts, the Multica profile, the token files. [`sandbox/sandbox.example.yaml`](sandbox/sandbox.example.yaml) lists
 every key with its default. `up` is safe to run again: it creates what is missing and reinstalls the settings, so run

@@ -14,11 +14,15 @@ use std::time::Duration;
 
 use fogon_sandbox::bridge::{self, Bridge, Header};
 use fogon_sandbox::config::SandboxConfig;
+use fogon_sandbox::recipe;
 use fogon_sandbox::shim::{self, ExecPlan, GUEST_FOGON, Run};
 
 use crate::say;
 
+use crate::build_info;
+mod commit;
 mod env_file;
+mod recipe_file;
 
 /// `fogon sandbox` and its options.
 #[derive(Debug, clap::Args)]
@@ -323,6 +327,7 @@ fn up(
         ensure_sandbox(out, config, role, &name)?;
         let token = tokens.entry(role.clone()).or_insert_with(new_token).clone();
         seed.install(out, config, &name, &token)?;
+        record_policy(out, home, role, &name);
         // Stopped until its first turn: `sbx exec` starts it again in about a second.
         let _ = sbx()
             .args(["stop", &name])
@@ -458,6 +463,24 @@ fn github_secret(out: &mut dyn Write, config: &SandboxConfig, name: &str) -> Res
         Err(format!(
             "sbx secret set github --sandbox {name} failed: {why}"
         ))
+    }
+}
+
+/// Records, on the host, the hash of the `policy.json` this sandbox now holds: the recipe of every
+/// later turn of the role names it (D85). The file is read from the sandbox the turn runs in,
+/// the only place the exact bytes exist. A failure only means the recipes say `null`.
+fn record_policy(out: &mut dyn Write, home: &Path, role: &str, name: &str) {
+    let path = format!("{GUEST_FOGON}/roles/{role}/policy.json");
+    let recorded = output_of(
+        sbx().args(["exec", name, "cat", &path]),
+        "reading policy.json from the sandbox",
+    )
+    .and_then(|text| recipe_file::record_policy(home, role, text.as_bytes()));
+    if let Err(error) = recorded {
+        say(
+            out,
+            &format!("warning: the recipe of {role} will not name its policy.json: {error}"),
+        );
     }
 }
 
@@ -1052,12 +1075,53 @@ fn exec(
             return ExitCode::FAILURE;
         }
     };
+    write_recipe(err, home, &plan, &env, args);
     match run_turn(&plan, &env_dir, home) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             say(err, &format!("fogon sandbox exec: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Writes the recipe of the run on the host, before the turn starts (D85). Best effort: a recipe
+/// that cannot be written is said on stderr and never stops the turn. `ROLE.md` is the one
+/// compiled into this binary (what `fogon sync` gives the agent); `policy.json` is the hash
+/// `fogon sandbox up` recorded for the role's sandbox. No environment value goes in.
+fn write_recipe(
+    err: &mut dyn Write,
+    home: &Path,
+    plan: &ExecPlan,
+    env: &BTreeMap<String, String>,
+    args: &[String],
+) {
+    use fogon_core::factory::application::BrigadePack;
+    let role_md_sha256 = fogon_core::factory::domain::Role::parse(&plan.role)
+        .and_then(|role| fogon_yaml::EmbeddedBrigadePack.role(role).ok())
+        .map(|doc| recipe::sha256_hex(doc.instructions.as_bytes()));
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or_default();
+    let id = recipe::recipe_id(env, std::process::id());
+    let recipe = recipe::Recipe {
+        run_id: id.clone(),
+        role: plan.role.clone(),
+        started_at: fogon_core::shared::domain::format_rfc3339(millis).unwrap_or_default(),
+        fogon_commit: build_info::COMMIT.to_owned(),
+        fogon_version: build_info::PKG_VERSION.to_owned(),
+        role_md_sha256,
+        policy_sha256: recipe_file::policy_hash(home, &plan.role),
+        model: recipe::model_of(args),
+        toggles: serde_json::Map::new(),
+    };
+    if let Err(error) = recipe_file::write(home, &id, &recipe.to_json()) {
+        say(
+            err,
+            &format!("fogon sandbox exec: the recipe was not written: {error}"),
+        );
     }
 }
 

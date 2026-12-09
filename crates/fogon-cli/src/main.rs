@@ -2,6 +2,7 @@
 //!
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
+mod build_info;
 mod config;
 mod doctor;
 mod doctor_host;
@@ -32,7 +33,7 @@ use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
-#[command(name = "fogon", version, about)]
+#[command(name = "fogon", version = build_info::VERSION, about)]
 struct Cli {
     /// Path to the factory configuration file (default: `./factory.yaml`, else
     /// `~/.fogon/factory.yaml`).

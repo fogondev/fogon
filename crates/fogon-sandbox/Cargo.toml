@@ -13,6 +13,8 @@ publish.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
+# Only for the recipe hashes; already in the lock through sqlx.
+sha2 = { version = "0.11.3", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
