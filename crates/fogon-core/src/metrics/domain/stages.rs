@@ -36,6 +36,8 @@ pub struct Timeline {
     pub skipped: Vec<String>,
     /// Whether the orchestrator cut the activity log (older changes may be missing).
     pub truncated: bool,
+    /// Who made each change, for the changes whose activity says it.
+    pub actors: Vec<super::ChangeActor>,
 }
 
 /// The stored status changes of one issue.

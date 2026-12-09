@@ -27,6 +27,7 @@ const WORKSPACE: &str = "fogondev";
 const WS_ID: &str = "11111111-1111-4111-8111-111111111111";
 const PROJECT: &str = "55555555-5555-4555-8555-555555555555";
 const DEV_AGENT: &str = "33333333-3333-4333-8333-333333333333";
+const MEMBER: &str = "99999999-9999-4999-8999-999999999999";
 const ISSUE_1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ISSUE_2: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const MARKER: &str = "PRIVATE-MARKER-9f3";
@@ -102,8 +103,52 @@ impl Sim {
                 ),
             ])),
             p if p.ends_with("/timeline") => self.timeline(p),
+            p if p == format!("/api/issues/{ISSUE_1}/comments") => ok(&Self::comments()),
             _ => Reply::status(404),
         }
+    }
+
+    /// The comments of issue 1: a handoff, a verdict, an agent comment with no header, one with a
+    /// header that never closes, and a member's. Every body carries `MARKER`, which must never be
+    /// kept.
+    fn comments() -> Value {
+        let fenced = |header: &str| format!("```yaml\n{header}\n```\n{MARKER}");
+        let by = |kind: &str, author: &str, at: &str, body: String| {
+            json!({"id": format!("c-{at}"), "author_type": kind, "author_id": author,
+                   "content": body, "created_at": at})
+        };
+        json!([
+            by(
+                "agent",
+                DEV_AGENT,
+                "2026-12-02T12:00:00Z",
+                fenced("fogon: handoff\ntask: FOGO-1\ntransition: spec_ready -> design_review")
+            ),
+            by(
+                "agent",
+                DEV_AGENT,
+                "2026-12-02T14:00:00Z",
+                fenced("fogon: verdict\ntask: FOGO-1\ngate: design_review\nresult: rejected")
+            ),
+            by(
+                "agent",
+                DEV_AGENT,
+                "2026-12-03T08:00:00Z",
+                format!("no header {MARKER}")
+            ),
+            by(
+                "agent",
+                DEV_AGENT,
+                "2026-12-03T08:30:00Z",
+                format!("```yaml\nfogon: handoff\n{MARKER}")
+            ),
+            by(
+                "member",
+                MEMBER,
+                "2026-12-03T10:00:00Z",
+                format!("please look {MARKER}")
+            ),
+        ])
     }
 
     /// The activity log of each issue: issue 1 was rejected once at `design_review`; issue 2
@@ -119,7 +164,7 @@ impl Sim {
                     change("a0000004", &at("3T09:00"), "spec_ready", "design_review"),
                     {"id": "c0000001", "type": "comment", "content": MARKER,
                      "created_at": "2026-12-03T09:30:00Z"},
-                    change("a0000005", &at("3T11:00"), "design_review", "in_dev"),
+                    change_by(("member", MEMBER), "a0000005", &at("3T11:00"), "design_review", "in_dev"),
                 ]),
                 false,
             )
@@ -144,8 +189,12 @@ impl Sim {
 }
 
 fn change(id: &str, at: &str, from: &str, to: &str) -> Value {
+    change_by(("agent", DEV_AGENT), id, at, from, to)
+}
+
+fn change_by((kind, actor): (&str, &str), id: &str, at: &str, from: &str, to: &str) -> Value {
     json!({"id": id, "type": "activity", "action": "status_changed", "created_at": at,
-           "actor_type": "agent", "actor_id": MARKER,
+           "actor_type": kind, "actor_id": actor,
            "details": {"from": from, "to": to, "handoff_note": MARKER}})
 }
 
@@ -826,4 +875,244 @@ fn the_help_says_haiku_costs_of_long_prompts_are_underestimated() {
     );
     assert!(help.contains("per run, not per request"), "{help}");
     assert!(help.contains("is lower than the bill"), "{help}");
+}
+
+// ---- The issue sheet and the rates (D85) ----
+
+fn json_of(run: &Run) -> Value {
+    serde_json::from_str(&run.stdout).expect("stdout is one JSON object")
+}
+
+#[test]
+fn the_issue_sheet_counts_what_people_and_agents_did_on_one_issue() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&["--issue", "FOGO-1", "--json"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let sheet = json_of(&run);
+    assert_eq!(sheet["schema"], "fogon.issue-sheet/v1");
+    assert_eq!(sheet["issue"], "FOGO-1");
+    // Issue 1 has two runs: input 100 + 200.
+    assert_eq!(sheet["runs"], json!({"total": 2, "failed": 0}));
+    assert_eq!(sheet["tokens"]["input"], 300);
+    let roles: Vec<_> = sheet["by_role"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["role"].as_str().unwrap(), r["runs"].as_u64().unwrap()))
+        .collect();
+    assert!(
+        roles.contains(&("developer", 1)) && roles.contains(&("unmapped", 1)),
+        "{roles:?}"
+    );
+    // One status move and one comment by the member.
+    assert_eq!(
+        sheet["human_interventions"],
+        json!({"status_moves_by_members": 1, "comments_by_members": 1, "total": 2})
+    );
+    assert_eq!(sheet["gate_rejections"]["design_review"], 1);
+    assert_eq!(
+        sheet["messages_by_kind"],
+        json!({"handoff": 1, "note": 0, "question": 0, "verdict": 1})
+    );
+    assert_eq!(
+        sheet["unreadable_headers"],
+        json!({"missing": 1, "invalid": 1, "total": 2})
+    );
+    assert_eq!(
+        sheet["status_changes"],
+        json!({"first_at": "2026-12-02T08:00:00Z", "last_at": "2026-12-03T11:00:00Z", "incomplete": false})
+    );
+    assert!(
+        sheet["time_in_state"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["state"] == "design_review")
+    );
+    // What is not collected yet has a place with no value, so the schema does not move later.
+    for field in [
+        "guard_refusals",
+        "recipe",
+        "ciso_findings_by_severity",
+        "pr_outcome",
+    ] {
+        assert_eq!(sheet[field], Value::Null, "{field}");
+    }
+    assert_eq!(
+        sheet["not_collected"],
+        json!([
+            "guard_refusals",
+            "recipe",
+            "ciso_findings_by_severity",
+            "pr_outcome"
+        ])
+    );
+}
+
+#[test]
+fn the_issue_sheet_as_text_names_each_figure() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&["--issue", "FOGO-1"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    for line in [
+        "Issue FOGO-1  (first status change 2026-12-02T08:00:00Z, last 2026-12-03T11:00:00Z)",
+        "Runs: 2 (0 failed)",
+        "Gate rejections: design_review 1",
+        "Human interventions: 2 (1 status moves by members, 1 comments by members)",
+        "Agent messages by kind: handoff 1, note 0, question 0, verdict 1",
+        "Agent comments with an unreadable header: 2 (1 missing, 1 invalid)",
+        "Not collected yet: guard refusals, recipe, ciso findings by severity, pr outcome.",
+    ] {
+        assert!(run.stdout.contains(line), "{line}\n{}", run.stdout);
+    }
+    assert!(!run.stdout.contains(MARKER), "no comment text is printed");
+}
+
+#[test]
+fn an_issue_the_state_does_not_have_fails_and_a_bad_key_is_a_usage_error() {
+    let world = World::new();
+    world.seed_state();
+    let missing = world.stats(&["--issue", "FOGO-99"]);
+    assert_eq!(missing.code, Some(1));
+    assert!(
+        missing.stderr.contains("no issue FOGO-99"),
+        "{}",
+        missing.stderr
+    );
+    let bad = world.stats(&["--issue", "not a key"]);
+    assert_eq!(bad.code, Some(2));
+    assert_eq!(world.stats(&["--issue", "FOGO-1", "--rates"]).code, Some(2));
+}
+
+#[test]
+fn the_rates_of_the_period_show_numerator_and_denominator() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&[
+        PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--rates", "--json",
+    ]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let rates = json_of(&run);
+    assert_eq!(rates["schema"], "fogon.rates/v1");
+    assert_eq!(rates["group_by"], "recipe");
+    let group = &rates["groups"][0];
+    assert_eq!(group["recipe"], "unknown");
+    let rate = |name: &str| {
+        let r = &group[name];
+        (
+            r["numerator"].as_u64(),
+            r["denominator"].as_u64(),
+            r["per"].as_u64(),
+            r["value"].as_f64(),
+        )
+    };
+    // Two of four agent comments have no readable header; one handoff.
+    assert_eq!(
+        rate("malformed_headers_per_100_agent_messages"),
+        (Some(2), Some(4), Some(100), Some(50.0))
+    );
+    assert_eq!(
+        rate("malformed_headers_per_100_handoffs"),
+        (Some(2), Some(1), Some(100), Some(200.0))
+    );
+    // One move and one comment by the member; issues 1 and 2 had activity.
+    assert_eq!(
+        rate("human_interventions_per_issue"),
+        (Some(2), Some(2), Some(1), Some(1.0))
+    );
+    assert_eq!(
+        rate("failed_runs_per_100_runs"),
+        (Some(0), Some(3), Some(100), Some(0.0))
+    );
+    let gate = group["gate_rejections_per_100_visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["gate"] == "design_review")
+        .expect("the gate");
+    assert_eq!(
+        (gate["numerator"].as_u64(), gate["denominator"].as_u64()),
+        (Some(1), Some(2))
+    );
+}
+
+#[test]
+fn the_rates_as_text_say_what_they_are() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&[PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--rates"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    for line in [
+        "Recipe: unknown",
+        "malformed headers per 100 agent messages: 50.00  (2 of 4)",
+        "human interventions per issue: 1.00  (2 of 2)",
+        "gate rejections per 100 visits, design_review: 50.00  (1 of 2)",
+        "failed runs per 100 runs: 0.00  (0 of 3)",
+    ] {
+        assert!(run.stdout.contains(line), "{line}\n{}", run.stdout);
+    }
+}
+
+#[test]
+fn comments_are_collected_with_the_issue_and_only_again_when_it_changed() {
+    let world = World::new();
+    world.seed_state();
+    let comment_requests = |world: &World| {
+        world
+            .server
+            .requests()
+            .iter()
+            .filter(|r| r.path.contains("/comments"))
+            .count()
+    };
+    assert_eq!(world.stats(&PERIOD).code, Some(0));
+    assert_eq!(comment_requests(&world), 2, "one list per fetched issue");
+    assert_eq!(world.stats(&PERIOD).code, Some(0));
+    assert_eq!(
+        comment_requests(&world),
+        2,
+        "an unchanged issue is not read again"
+    );
+    assert_eq!(world.stats(&["--full"]).code, Some(0));
+    assert_eq!(
+        comment_requests(&world),
+        4,
+        "--full reads every issue again"
+    );
+}
+
+#[test]
+fn the_default_report_keeps_its_schema_and_adds_nothing_of_the_new_views() {
+    let world = World::new();
+    world.seed_state();
+    let run = world.stats(&["--json"]);
+    let document = json_of(&run);
+    let keys: Vec<&str> = document
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "by_issue",
+            "by_model",
+            "by_role",
+            "by_stage",
+            "collection",
+            "human_wait",
+            "incomplete_timelines",
+            "period",
+            "schema",
+            "subscription_providers",
+            "total",
+            "unpriced_models"
+        ]
+    );
+    assert_eq!(document["schema"], "fogon.stats/v1");
+    let text = world.stats(&PERIOD);
+    assert!(!text.stdout.contains("Recipe:") && !text.stdout.contains("Issue FOGO-1"));
 }

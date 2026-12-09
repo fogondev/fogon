@@ -6,9 +6,9 @@ use super::{MetricsError, MetricsStore, ReportRules, UNMAPPED_ROLE, usage_report
 use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    ActivityQuery, ActivityRecord, Billing, BoardIssue, CostRules, Gate, IssueBatch, IssueCursor,
-    IssueKey, IssueTimeline, ModelId, ProviderName, RemoteRun, RunStatus, StageRules, StatusChange,
-    StatusKey, StoreOutcome, StoredRun, TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, Billing, BoardIssue, ChangeActor, CostRules, Gate, IssueBatch,
+    IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, RemoteRun, RunStatus, StageRules,
+    StatusChange, StatusKey, StoreOutcome, StoredComment, StoredRun, TokenCounts, UsageLine,
 };
 
 struct Runs(Vec<StoredRun>, Vec<IssueTimeline>);
@@ -48,6 +48,19 @@ impl MetricsStore for Runs {
         _: &StateScope,
         _: &ActivityQuery,
     ) -> Result<Vec<ActivityRecord>, StateError> {
+        Ok(vec![])
+    }
+
+    async fn change_actors(&self, _: &StateScope) -> Result<Vec<ChangeActor>, StateError> {
+        Ok(vec![])
+    }
+
+    async fn comments_between(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<Vec<StoredComment>, StateError> {
         Ok(vec![])
     }
 

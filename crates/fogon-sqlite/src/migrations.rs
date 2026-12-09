@@ -16,9 +16,9 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ChatSessions, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage,
-    ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
-    RoutingWatermark, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    Agents, ChatSessions, MetricComments, MetricIssues, MetricRuns, MetricStatusChanges,
+    MetricUsage, ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove,
+    RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -159,6 +159,8 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_routing_tables(),
         add_routing_runs(),
         add_routing_escalations(),
+        add_status_change_actors(),
+        add_comment_tables(),
     ]
 }
 
@@ -235,6 +237,73 @@ fn add_routing_runs() -> Migration {
 /// Migration 10: what the routing already handed to the Chief of Staff (FOGO-177), one row per
 /// subject (`run:<id>`, `move:<activity>`, `unreadable:<issue>`): `done` once handed over, with
 /// the failed attempts before.
+/// Migration 11: who made each status change (kind and ID), and when an issue's actors and
+/// comments were last collected (D85: the issue sheet counts what people did).
+fn add_status_change_actors() -> Migration {
+    Migration {
+        version: 11,
+        name: "add_status_change_actors",
+        statements: vec![
+            add_to(
+                MetricStatusChanges::Table,
+                null_text_col(MetricStatusChanges::ActorType),
+            ),
+            add_to(
+                MetricStatusChanges::Table,
+                null_text_col(MetricStatusChanges::ActorId),
+            ),
+            add_to(
+                MetricIssues::Table,
+                null_big_col(MetricIssues::ConversationCollectedAt),
+            ),
+        ],
+    }
+}
+
+/// Migration 12: the comments of the factory's issues, without their text: who wrote each one,
+/// when, and what its header says (D85).
+fn add_comment_tables() -> Migration {
+    Migration {
+        version: 12,
+        name: "add_comment_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(MetricComments::Table)
+                    .col(text_col(MetricComments::Id).primary_key())
+                    .col(text_col(MetricComments::Scope))
+                    .col(text_col(MetricComments::RemoteId))
+                    .col(text_col(MetricComments::RemoteIssueId))
+                    .col(big_col(MetricComments::CreatedAt))
+                    .col(text_col(MetricComments::AuthorType))
+                    .col(null_text_col(MetricComments::AuthorId))
+                    .col(null_text_col(MetricComments::Role))
+                    .col(null_text_col(MetricComments::MessageKind))
+                    .col(null_text_col(MetricComments::Gate))
+                    .col(null_text_col(MetricComments::Result))
+                    .col(null_text_col(MetricComments::Transition))
+                    .col(null_text_col(MetricComments::HeaderState))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_metric_comments_scope_remote",
+                MetricComments::Table,
+                MetricComments::Scope,
+                MetricComments::RemoteId,
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_metric_comments_issue_time")
+                    .table(MetricComments::Table)
+                    .col(MetricComments::Scope)
+                    .col(MetricComments::RemoteIssueId)
+                    .col(MetricComments::CreatedAt)
+                    .take(),
+            ),
+        ],
+    }
+}
+
 fn add_routing_escalations() -> Migration {
     Migration {
         version: 10,
@@ -378,6 +447,13 @@ fn add_status_change_tables() -> Migration {
             )),
         ],
     }
+}
+
+/// `ALTER TABLE <table> ADD COLUMN <column>`.
+fn add_to(table: impl sea_query::IntoTableRef, column: ColumnDef) -> SchemaStatement {
+    SchemaStatement::Alter(Box::new(
+        Table::alter().table(table).add_column(column).take(),
+    ))
 }
 
 fn null_big_col(name: impl sea_query::IntoIden) -> ColumnDef {

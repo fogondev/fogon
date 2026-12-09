@@ -1,5 +1,7 @@
 //! `fogon stats`: collects the usage of the brigade's runs into the state, then reports the
-//! runs and tokens of a period by role, model and issue, as text tables or as JSON.
+//! runs and tokens of a period by role, model and issue, as text tables or as JSON. With
+//! `--issue <KEY>` it prints one issue's sheet, and with `--rates` the per-event rates of the
+//! period (D85: real use gives rates and sheets, never a comparison of quality or cost).
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -9,10 +11,11 @@ use std::process::ExitCode;
 use fogon_core::factory::application::{BrigadePack, Clock, Environment, sync_scope};
 use fogon_core::factory::domain::{StateScope, Timestamp};
 use fogon_core::metrics::application::{
-    CollectContext, CollectSummary, Group, ReportRules, StatsDocument, UsageReport, collect_usage,
-    usage_report,
+    CollectContext, CollectSummary, Group, IssueSheet, IssueSheetDocument, NOT_COLLECTED, Rate,
+    RatesDocument, RatesReport, ReportRules, StatsDocument, UsageReport, collect_usage,
+    issue_sheet, rates_report, usage_report,
 };
-use fogon_core::metrics::domain::{Cost, CostRules, StageRules, StageTime};
+use fogon_core::metrics::domain::{Cost, CostRules, IssueKey, StageRules, StageTime};
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
@@ -78,6 +81,26 @@ pub(crate) struct Args<'a> {
     pub(crate) full: bool,
     pub(crate) json: bool,
     pub(crate) no_collect: bool,
+    /// What to print.
+    pub(crate) view: View<'a>,
+}
+
+/// What `fogon stats` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View<'a> {
+    /// The usage of the period by role, model, issue and stage.
+    Usage,
+    /// `--issue <KEY>`: the sheet of one issue.
+    Issue(&'a str),
+    /// `--rates`: the per-event rates of the period.
+    Rates,
+}
+
+/// [`View`] with its issue key checked.
+enum Shown {
+    Usage,
+    Issue(IssueKey),
+    Rates,
 }
 
 /// The period to report, `[since, until)` in Unix milliseconds.
@@ -122,6 +145,17 @@ pub(crate) fn command(
             return ExitCode::from(2);
         }
     };
+    let shown = match args.view {
+        View::Usage => Shown::Usage,
+        View::Rates => Shown::Rates,
+        View::Issue(key) => match IssueKey::new(key) {
+            Ok(key) => Shown::Issue(key),
+            Err(error) => {
+                say(err, &format!("error: --issue: {error}"));
+                return ExitCode::from(2);
+            }
+        },
+    };
     let offline = config::WithoutToken(setup.env);
     let env: &dyn Environment = if args.no_collect { &offline } else { setup.env };
     let Some(factory) = config::load(err, setup.config, env) else {
@@ -165,6 +199,7 @@ pub(crate) fn command(
         scope: &scope,
         path: &path,
         rules: &rules,
+        shown: &shown,
     };
     runtime.block_on(collect_and_report(out, err, &target, &period, args))
 }
@@ -175,6 +210,7 @@ struct Target<'a> {
     scope: &'a StateScope,
     path: &'a Path,
     rules: &'a CostRules,
+    shown: &'a Shown,
 }
 
 async fn collect_and_report(
@@ -191,33 +227,9 @@ async fn collect_and_report(
             return ExitCode::FAILURE;
         }
     };
-    let summary = if args.no_collect {
-        None
-    } else {
-        // The file chooses where the token goes: show the destination before any request.
-        say(
-            err,
-            &format!("contacting {}", target.orchestrator.destination()),
-        );
-        let ctx = CollectContext {
-            state: &store,
-            source: target.orchestrator,
-            store: &store,
-            scope: target.scope,
-            clock: &SystemClock,
-        };
-        match collect_usage(&ctx, args.full).await {
-            Ok(summary) => {
-                for warning in &summary.warnings {
-                    say(err, &format!("warning: {warning}"));
-                }
-                Some(summary)
-            }
-            Err(error) => {
-                say(err, &format!("error: {error}"));
-                return ExitCode::FAILURE;
-            }
-        }
+    let summary = match collect_if_wanted(err, target, &store, args).await {
+        Ok(summary) => summary,
+        Err(code) => return code,
     };
     let since = Timestamp(period.since);
     let until = Timestamp(period.until);
@@ -233,19 +245,81 @@ async fn collect_and_report(
         costing: target.rules,
         stages: &stages,
     };
-    match usage_report(&store, target.scope, since, until, &rules).await {
-        Ok(report) => {
-            let text = if args.json {
-                render_json(period, summary.as_ref(), &report)
-            } else {
-                render_text(period, summary.as_ref(), &report)
-            };
+    let json = args.json;
+    let shown = match target.shown {
+        Shown::Issue(key) => issue_sheet(&store, target.scope, key, &rules)
+            .await
+            .map(|sheet| {
+                if json {
+                    serde_json::to_string(&IssueSheetDocument::new(&sheet)).unwrap_or_default()
+                } else {
+                    render_sheet(&sheet)
+                }
+            }),
+        Shown::Rates => rates_report(&store, target.scope, since, until, &stages)
+            .await
+            .map(|report| {
+                if json {
+                    let document = RatesDocument::new((since, until), &report);
+                    serde_json::to_string(&document).unwrap_or_default()
+                } else {
+                    render_rates(period, summary.as_ref(), &report)
+                }
+            }),
+        Shown::Usage => usage_report(&store, target.scope, since, until, &rules)
+            .await
+            .map(|report| {
+                if json {
+                    render_json(period, summary.as_ref(), &report)
+                } else {
+                    render_text(period, summary.as_ref(), &report)
+                }
+            }),
+    };
+    match shown {
+        Ok(text) => {
             say(out, &text);
             ExitCode::SUCCESS
         }
         Err(error) => {
             say(err, &format!("error: {error}"));
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Collects unless `--no-collect`; the error is the exit code to return after saying why.
+async fn collect_if_wanted(
+    err: &mut dyn Write,
+    target: &Target<'_>,
+    store: &SqliteStateStore,
+    args: &Args<'_>,
+) -> Result<Option<CollectSummary>, ExitCode> {
+    if args.no_collect {
+        return Ok(None);
+    }
+    // The file chooses where the token goes: show the destination before any request.
+    say(
+        err,
+        &format!("contacting {}", target.orchestrator.destination()),
+    );
+    let ctx = CollectContext {
+        state: store,
+        source: target.orchestrator,
+        store,
+        scope: target.scope,
+        clock: &SystemClock,
+    };
+    match collect_usage(&ctx, args.full).await {
+        Ok(summary) => {
+            for warning in &summary.warnings {
+                say(err, &format!("warning: {warning}"));
+            }
+            Ok(Some(summary))
+        }
+        Err(error) => {
+            say(err, &format!("error: {error}"));
+            Err(ExitCode::FAILURE)
         }
     }
 }
@@ -449,15 +523,7 @@ fn stage_section(text: &mut String, report: &UsageReport) {
 }
 
 fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &UsageReport) -> String {
-    let collected = summary.map_or_else(
-        || "not collected: --no-collect".to_owned(),
-        |s| {
-            format!(
-                "collected: {} issues, {} fetched, {} new runs, {} updated, {} new status changes",
-                s.issues_seen, s.issues_fetched, s.runs_added, s.runs_updated, s.changes_added
-            )
-        },
-    );
+    let collected = collected_line(summary);
     let mut text = format!(
         "Period: {} .. {}  ({collected})",
         show(period.since),
@@ -502,6 +568,213 @@ fn render_text(period: &Period, summary: Option<&CollectSummary>, report: &Usage
     );
     for note in notes(report) {
         let _ = write!(text, "\n{note}");
+    }
+    text
+}
+
+/// The line that says what the collection did.
+fn collected_line(summary: Option<&CollectSummary>) -> String {
+    summary.map_or_else(
+        || "not collected: --no-collect".to_owned(),
+        |s| {
+            format!(
+                "collected: {} issues, {} fetched, {} new runs, {} updated, {} new status changes",
+                s.issues_seen, s.issues_fetched, s.runs_added, s.runs_updated, s.changes_added
+            )
+        },
+    )
+}
+
+/// `name n, name n`: a count per name, in name order.
+fn counts(map: &std::collections::BTreeMap<String, u64>) -> String {
+    if map.is_empty() {
+        return "none".to_owned();
+    }
+    map.iter()
+        .map(|(name, n)| format!("{} {n}", clean(name)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The sheet of one issue, as text.
+fn render_sheet(sheet: &IssueSheet) -> String {
+    let at = |at: Option<Timestamp>| at.map_or_else(|| "—".to_owned(), |t| show(t.0));
+    let mut text = format!(
+        "Issue {}  (first status change {}, last {})",
+        clean(sheet.key.as_str()),
+        at(sheet.first_change),
+        at(sheet.last_change)
+    );
+    let tokens = sheet.tokens;
+    let _ = write!(
+        text,
+        "\n\nTokens: input {}, output {}, cache_read {}, cache_write {}, total {}, cost {}",
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write,
+        sheet.total_tokens,
+        cost_text(&sheet.cost),
+    );
+    let _ = write!(
+        text,
+        "\nRuns: {} ({} failed)",
+        sheet.runs, sheet.failed_runs
+    );
+    sheet_roles(&mut text, sheet);
+    sheet_states(&mut text, sheet);
+    sheet_people(&mut text, sheet);
+    for note in sheet_notes(sheet) {
+        let _ = write!(text, "\n{note}");
+    }
+    text
+}
+
+/// The by-role table of a sheet and its failed runs.
+fn sheet_roles(text: &mut String, sheet: &IssueSheet) {
+    if !sheet.by_role.is_empty() {
+        let rows: Vec<Row> = sheet
+            .by_role
+            .iter()
+            .map(|r| row(&r.group.key, &r.group))
+            .collect();
+        text.push_str("\n\n");
+        text.push_str(&table("By role", &rows));
+        let failed: Vec<String> = sheet
+            .by_role
+            .iter()
+            .filter(|r| r.failed_runs > 0)
+            .map(|r| format!("{} {}", clean(&r.group.key), r.failed_runs))
+            .collect();
+        if !failed.is_empty() {
+            let _ = write!(text, "\nFailed runs by role: {}", failed.join(", "));
+        }
+    }
+}
+
+/// Time in each state of a sheet.
+fn sheet_states(text: &mut String, sheet: &IssueSheet) {
+    text.push_str("\n\nTime in each state");
+    if sheet.stages.is_empty() {
+        text.push_str(": no status change recorded");
+    }
+    for (state, time) in &sheet.stages {
+        let open = if time.open > 0 { "  (still there)" } else { "" };
+        let _ = write!(
+            text,
+            "\n  {}  {}{open}",
+            clean(state),
+            duration(time.millis)
+        );
+    }
+    if sheet.incomplete_timeline {
+        text.push_str("\nIncomplete timeline: the orchestrator cut the activity log.");
+    }
+}
+
+/// Gate rejections, interventions, messages and what is not collected yet.
+fn sheet_people(text: &mut String, sheet: &IssueSheet) {
+    let _ = write!(
+        text,
+        "\n\nGate rejections: {}",
+        counts(&sheet.gate_rejections)
+    );
+    let people = sheet.interventions;
+    let _ = write!(
+        text,
+        "\nHuman interventions: {} ({} status moves by members, {} comments by members)",
+        people.total(),
+        people.status_moves,
+        people.comments
+    );
+    let _ = write!(
+        text,
+        "\nAgent messages by kind: {}",
+        counts(&sheet.messages_by_kind)
+    );
+    let bad = sheet.unreadable_headers;
+    let _ = write!(
+        text,
+        "\nAgent comments with an unreadable header: {} ({} missing, {} invalid)",
+        bad.missing + bad.invalid,
+        bad.missing,
+        bad.invalid
+    );
+    let pending: Vec<String> = NOT_COLLECTED.iter().map(|n| n.replace('_', " ")).collect();
+    let _ = write!(text, "\nNot collected yet: {}.", pending.join(", "));
+}
+
+/// What the cost of a sheet means.
+fn sheet_notes(sheet: &IssueSheet) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !sheet.subscription_providers.is_empty() {
+        notes.push(format!(
+            "Tokens only for subscription providers: {}.",
+            clean(&sheet.subscription_providers.join(", "))
+        ));
+    }
+    if !sheet.unpriced_models.is_empty() {
+        let models: Vec<_> = sheet
+            .unpriced_models
+            .iter()
+            .map(|m| clean(m.as_str()))
+            .collect();
+        notes.push(format!(
+            "No price for: {} (tokens only).",
+            models.join(", ")
+        ));
+    }
+    notes.push(
+        "Costs are estimates at list prices; + means at least. One issue's sheet is not compared with another's."
+            .to_owned(),
+    );
+    notes
+}
+
+/// `25.50 (2 of 8)`, or `— (0 of 0)` with no chance at all.
+fn rate_text(rate: &Rate) -> String {
+    let value = rate
+        .hundredths()
+        .map_or_else(|| "—".to_owned(), |h| format!("{}.{:02}", h / 100, h % 100));
+    format!("{value}  ({} of {})", rate.numerator, rate.denominator)
+}
+
+/// The rates of the period, as text.
+fn render_rates(period: &Period, summary: Option<&CollectSummary>, report: &RatesReport) -> String {
+    let mut text = format!(
+        "Period: {} .. {}  ({})\nRates of real use; never a comparison of quality or cost.",
+        show(period.since),
+        show(period.until),
+        collected_line(summary)
+    );
+    for group in &report.groups {
+        let _ = write!(text, "\n\nRecipe: {}", clean(&group.recipe));
+        let lines = [
+            (
+                "malformed headers per 100 agent messages",
+                &group.malformed_headers_per_100_agent_messages,
+            ),
+            (
+                "malformed headers per 100 handoffs",
+                &group.malformed_headers_per_100_handoffs,
+            ),
+            (
+                "human interventions per issue",
+                &group.human_interventions_per_issue,
+            ),
+            ("failed runs per 100 runs", &group.failed_runs_per_100_runs),
+        ];
+        for (name, rate) in lines {
+            let _ = write!(text, "\n  {name}: {}", rate_text(rate));
+        }
+        for gate in &group.gate_rejections_per_100_visits {
+            let _ = write!(
+                text,
+                "\n  gate rejections per 100 visits, {}: {}",
+                clean(&gate.gate),
+                rate_text(&gate.rate)
+            );
+        }
     }
     text
 }

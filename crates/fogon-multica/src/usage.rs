@@ -1,9 +1,10 @@
 //! [`UsageSource`] over the Multica REST API, coded against contract 1.2.x (`listIssues`,
-//! `listIssueRuns`, `getIssueTimeline`).
+//! `listIssueRuns`, `getIssueTimeline`, `listIssueComments`).
 //!
 //! Only the fields the contract lists are deserialized, one record at a time: a record that is
 //! invalid is skipped with a warning naming its ID, and nothing else of it (descriptions,
-//! comments, run results, attributions) is read, kept or printed. An issue's title is untrusted:
+//! run results, attributions) is read, kept or printed. A comment's text is read only to see what its
+//! header says (the shape, never the words) and is dropped at once; its author and time are kept. An issue's title is untrusted:
 //! it is escaped and cut to 200 characters as it is read, and never put in a warning.
 
 use std::collections::BTreeMap;
@@ -14,8 +15,9 @@ use fogon_core::factory::application::{LiveProject, OrchestratorError, RETIRED_S
 use fogon_core::factory::domain::{RemoteId, Timestamp};
 use fogon_core::metrics::application::{Collected, UsageSource};
 use fogon_core::metrics::domain::{
-    IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange,
-    StatusKey, Timeline, TokenCounts, UsageLine,
+    Actor, ActorKind, ChangeActor, IssueKey, IssueTitle, ModelId, ProviderName, RemoteComment,
+    RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey, Timeline, TokenCounts, UsageLine,
+    read_comment_shape,
 };
 use fogon_core::shared::domain::{parse_rfc3339, quote};
 use reqwest::Method;
@@ -31,6 +33,11 @@ type Result<T> = std::result::Result<T, OrchestratorError>;
 const ISSUES: &str = "/api/issues";
 const RUNS: &str = "/api/issues/{id}/task-runs";
 const TIMELINE: &str = "/api/issues/{id}/timeline";
+const COMMENTS: &str = "/api/issues/{id}/comments";
+/// Response header of the comment list when the server left comments out.
+const COMMENTS_TRUNCATED_HEADER: &str = "x-comments-truncated";
+/// Response header of a page cursor: more comments exist than were returned.
+const COMMENTS_NEXT_PAGE_HEADER: &str = "x-multica-next-before";
 /// Response header of the timeline: which kinds of entry the server cut (`activity`, `comment`).
 const TRUNCATED_HEADER: &str = "x-timeline-truncated";
 const PAGE_SIZE: usize = 100;
@@ -101,6 +108,18 @@ struct EntryRow {
     id: String,
     created_at: String,
     details: Option<Details>,
+    actor_type: Option<String>,
+    actor_id: Option<String>,
+}
+
+/// A comment of the list. `content` is read only for the shape of its header.
+#[derive(Deserialize)]
+struct CommentRow {
+    id: Option<String>,
+    author_type: String,
+    author_id: Option<String>,
+    content: String,
+    created_at: String,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +234,40 @@ fn change_from(row: EntryRow) -> std::result::Result<StatusChange, &'static str>
         at: time(&row.created_at)?,
         from: StatusKey::new(details.from.ok_or("no from status")?).map_err(|_| "bad status")?,
         to: StatusKey::new(details.to.ok_or("no to status")?).map_err(|_| "bad status")?,
+    })
+}
+
+/// Who moved the issue, when the activity says: the kind alone for `system`, which may carry no
+/// ID; an agent or a member needs an ID that is valid text, else only the kind is kept.
+fn actor_from(kind: Option<&str>, id: Option<&str>) -> Option<Actor> {
+    let kind = ActorKind::from_name(kind?);
+    Some(Actor {
+        kind,
+        id: id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| RemoteId::new(id).ok()),
+    })
+}
+
+fn comment_from(
+    row: CommentRow,
+    issue: &RemoteId,
+    position: usize,
+) -> std::result::Result<RemoteComment, &'static str> {
+    let at = time(&row.created_at)?;
+    let author = actor_from(Some(&row.author_type), row.author_id.as_deref()).ok_or("no author")?;
+    // The contract lists no `id` for a comment: a missing one is named by its place, which a
+    // whole-list replacement keeps stable.
+    let id = row
+        .id
+        .unwrap_or_else(|| format!("comment-{}-{position}", at.0));
+    let shape = (author.kind == ActorKind::Agent).then(|| read_comment_shape(&row.content));
+    Ok(RemoteComment {
+        id: RemoteId::new(id).map_err(|_| "bad ID")?,
+        issue: issue.clone(),
+        at,
+        author,
+        shape,
     })
 }
 
@@ -375,11 +428,56 @@ impl UsageSource for MulticaOrchestrator {
                 timeline.skipped.push(skipped(&name, "malformed record"));
                 continue;
             };
+            let actor = actor_from(row.actor_type.as_deref(), row.actor_id.as_deref());
             match change_from(row) {
-                Ok(change) => timeline.changes.push(change),
+                Ok(change) => {
+                    if let Some(actor) = actor {
+                        timeline.actors.push(ChangeActor {
+                            change: change.id.clone(),
+                            issue: issue.clone(),
+                            actor,
+                        });
+                    }
+                    timeline.changes.push(change);
+                }
                 Err(why) => timeline.skipped.push(skipped(&name, why)),
             }
         }
         Ok(timeline)
+    }
+
+    async fn comments(&self, issue: &RemoteId) -> Result<Collected<RemoteComment>> {
+        let id = uuid_text(issue.as_str())?;
+        let path = format!("{}?fold=false", COMMENTS.replace("{id}", id));
+        let sent = match self.call(Method::GET, COMMENTS, &path, None).await {
+            Ok(sent) => sent,
+            // An issue that is listed has a comment list; a server that has none for it says so
+            // with a 404, and that is an issue with no comments, not a gone issue.
+            Err(OrchestratorError::NotFound) => return Ok(Collected::default()),
+            Err(error) => return Err(error),
+        };
+        let cut = sent
+            .header(COMMENTS_TRUNCATED_HEADER)
+            .is_some_and(|value| !value.trim().is_empty() && value.trim() != "false")
+            || sent.header(COMMENTS_NEXT_PAGE_HEADER).is_some();
+        let rows: Vec<Box<RawValue>> = self.read(sent, MAX_PAGE_BYTES).await?;
+        let mut collected = Collected::default();
+        if cut {
+            collected.skipped.push(format!(
+                "issue {id}: the server cut its comments, the counts are partial"
+            ));
+        }
+        for (position, raw) in rows.iter().enumerate() {
+            let name = label("comment", raw, position);
+            let Ok(row) = serde_json::from_str::<CommentRow>(raw.get()) else {
+                collected.skipped.push(skipped(&name, "malformed record"));
+                continue;
+            };
+            match comment_from(row, issue, position) {
+                Ok(comment) => collected.items.push(comment),
+                Err(why) => collected.skipped.push(skipped(&name, why)),
+            }
+        }
+        Ok(collected)
     }
 }

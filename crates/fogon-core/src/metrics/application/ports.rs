@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    ActivityQuery, ActivityRecord, BoardIssue, IssueBatch, IssueCursor, IssueTimeline, RemoteIssue,
-    RemoteRun, StoreOutcome, StoredRun, Timeline,
+    ActivityQuery, ActivityRecord, BoardIssue, ChangeActor, IssueBatch, IssueCursor, IssueTimeline,
+    RemoteComment, RemoteIssue, RemoteRun, StoreOutcome, StoredComment, StoredRun, Timeline,
 };
 
 /// Records an adapter accepted, plus the records it refused. A refused record is named by its
@@ -47,6 +47,16 @@ pub trait UsageSource: Send + Sync {
     /// # Errors
     /// [`OrchestratorError::NotFound`] when the issue is gone; any other error stops collection.
     async fn status_changes(&self, issue: &RemoteId) -> Result<Timeline, OrchestratorError>;
+
+    /// Every comment of an issue, as who wrote it, when, and what its header says; never its
+    /// text. An issue with no comment list is an issue with no comments.
+    ///
+    /// # Errors
+    /// Any [`OrchestratorError`] but a missing comment list; a collection stops at the first one.
+    async fn comments(
+        &self,
+        issue: &RemoteId,
+    ) -> Result<Collected<RemoteComment>, OrchestratorError>;
 }
 
 /// Port to where metrics are kept: the state (`fogon-sqlite`).
@@ -81,6 +91,23 @@ pub trait MetricsStore: Send + Sync {
         agent: &RemoteId,
         role: Role,
     ) -> Result<u64, StateError>;
+
+    /// Who made each stored status change of the scope (the changes whose actor is known).
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn change_actors(&self, scope: &StateScope) -> Result<Vec<ChangeActor>, StateError>;
+
+    /// The comments written in `[since, until)`, oldest first.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn comments_between(
+        &self,
+        scope: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredComment>, StateError>;
 
     /// The runs whose start (else creation) is in `[since, until)`, with their usage.
     ///

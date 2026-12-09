@@ -14,8 +14,8 @@ use std::process::Command;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus,
-    StatusChange, StatusKey, StoredRun, TokenCounts, UsageLine,
+    Conversation, IssueBatch, IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun,
+    RunStatus, StatusChange, StatusKey, StoredRun, TokenCounts, UsageLine,
 };
 use fogon_sqlite::SqliteStateStore;
 
@@ -99,6 +99,7 @@ fn batch(key: &str, status: &str, runs: Vec<StoredRun>, changes: Vec<StatusChang
         runs,
         changes,
         timeline_truncated: key == "FOGO-2",
+        conversation: Conversation::default(),
         collected_at: updated,
     }
 }

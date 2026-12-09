@@ -76,14 +76,19 @@ pub struct Stage {
     pub usage: Group<String>,
 }
 
-struct Groups<K: Ord>(BTreeMap<K, (u64, TokenCounts, Cost)>);
+pub(super) struct Groups<K: Ord>(pub(super) BTreeMap<K, (u64, TokenCounts, Cost)>);
 
 impl<K: Ord> Groups<K> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(BTreeMap::new())
     }
 
-    fn add(&mut self, key: K, tokens: TokenCounts, cost: Cost) -> Result<(), MetricsError> {
+    pub(super) fn add(
+        &mut self,
+        key: K,
+        tokens: TokenCounts,
+        cost: Cost,
+    ) -> Result<(), MetricsError> {
         let entry = self.0.entry(key).or_default();
         entry.0 += 1;
         entry.1 = entry.1.checked_add(tokens).ok_or(MetricsError::Overflow)?;
@@ -92,7 +97,7 @@ impl<K: Ord> Groups<K> {
     }
 
     /// Biggest first; equal totals by key.
-    fn sorted(self) -> Result<Vec<Group<K>>, MetricsError> {
+    pub(super) fn sorted(self) -> Result<Vec<Group<K>>, MetricsError> {
         let mut groups = self
             .0
             .into_iter()

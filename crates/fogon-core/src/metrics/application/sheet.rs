@@ -1,0 +1,450 @@
+//! The issue sheet: everything the state knows about one issue, whole life. Quality and cost are
+//! never compared across issues (D85): the sheet is for reading one issue, not for ranking.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use super::collect::MetricsError;
+use super::ports::MetricsStore;
+use super::report::{Group, Groups, ReportRules, UNMAPPED_ROLE};
+use crate::factory::domain::{StateScope, Timestamp};
+use crate::metrics::domain::{
+    ActorKind, ChangeActor, Cost, HeaderState, IssueKey, IssueTimeline, ModelId, StageTime,
+    StatusChange, StoredComment, StoredRun, TokenCounts, rejections, stage_times,
+};
+use crate::workflow::domain::MessageKind;
+
+/// The status a failed run has.
+const FAILED: &str = "failed";
+
+/// What the sheet cannot say yet: the data is not collected. The schema keeps a place for each,
+/// so adding one later changes no field name.
+pub const NOT_COLLECTED: [&str; 4] = [
+    "guard_refusals",
+    "recipe",
+    "ciso_findings_by_severity",
+    "pr_outcome",
+];
+
+/// The runs, tokens and cost of one role of an issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleFigures {
+    /// Runs, tokens and cost; the key is the role (`unmapped` for an unknown agent).
+    pub group: Group<String>,
+    /// Of those runs, the ones that failed.
+    pub failed_runs: u64,
+}
+
+/// What people did on the issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Interventions {
+    /// Status changes made by a member.
+    pub status_moves: u64,
+    /// Comments written by a member.
+    pub comments: u64,
+}
+
+impl Interventions {
+    /// Moves plus comments.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.status_moves + self.comments
+    }
+}
+
+/// Agents' comments whose header cannot be read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnreadableHeaders {
+    /// No fenced `yaml` block at the start.
+    pub missing: u64,
+    /// A block the strict reader refuses, or an unknown `fogon:` kind.
+    pub invalid: u64,
+}
+
+/// One issue, whole life.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueSheet {
+    /// The issue.
+    pub key: IssueKey,
+    /// The first status change.
+    pub first_change: Option<Timestamp>,
+    /// The last status change.
+    pub last_change: Option<Timestamp>,
+    /// Whether the orchestrator cut the activity log: the time per state is partial.
+    pub incomplete_timeline: bool,
+    /// Runs of the issue.
+    pub runs: u64,
+    /// Runs that failed.
+    pub failed_runs: u64,
+    /// Every counter, summed.
+    pub tokens: TokenCounts,
+    /// Input + output + cache read + cache write.
+    pub total_tokens: u64,
+    /// Estimated cost.
+    pub cost: Cost,
+    /// By role, biggest first.
+    pub by_role: Vec<RoleFigures>,
+    /// Time in each status, in workflow order.
+    pub stages: Vec<(String, StageTime)>,
+    /// Rejections by gate (every gate of the workflow, zero included).
+    pub gate_rejections: BTreeMap<String, u64>,
+    /// What people did.
+    pub interventions: Interventions,
+    /// Agents' messages by kind (every kind, zero included).
+    pub messages_by_kind: BTreeMap<String, u64>,
+    /// Agents' comments with no readable header.
+    pub unreadable_headers: UnreadableHeaders,
+    /// Models billed by API that have no price.
+    pub unpriced_models: Vec<ModelId>,
+    /// Providers billed by subscription (tokens only).
+    pub subscription_providers: Vec<String>,
+}
+
+/// Tokens and cost of one run.
+fn run_figures(
+    stored: &StoredRun,
+    rules: &ReportRules<'_>,
+    unpriced: &mut Vec<ModelId>,
+) -> Result<(TokenCounts, Cost), MetricsError> {
+    let mut tokens = TokenCounts::default();
+    let mut cost = Cost::default();
+    for line in &stored.run.usage {
+        tokens = tokens
+            .checked_add(line.tokens)
+            .ok_or(MetricsError::Overflow)?;
+        cost = cost
+            .add(rules.costing, line, unpriced)
+            .ok_or(MetricsError::Overflow)?;
+    }
+    Ok((tokens, cost))
+}
+
+/// The runs of an issue, summed.
+struct RunSection {
+    failed_runs: u64,
+    tokens: TokenCounts,
+    total_tokens: u64,
+    cost: Cost,
+    by_role: Vec<RoleFigures>,
+    unpriced: Vec<ModelId>,
+}
+
+fn run_section(runs: &[StoredRun], with: &ReportRules<'_>) -> Result<RunSection, MetricsError> {
+    let mut failed_by_role: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_role = Groups::new();
+    let mut total = TokenCounts::default();
+    let mut total_cost = Cost::default();
+    let mut unpriced = Vec::new();
+    let mut failed_runs = 0;
+    for stored in runs {
+        let (tokens, cost) = run_figures(stored, with, &mut unpriced)?;
+        total = total.checked_add(tokens).ok_or(MetricsError::Overflow)?;
+        total_cost = total_cost.merge(cost).ok_or(MetricsError::Overflow)?;
+        let role = stored
+            .role
+            .map_or_else(|| UNMAPPED_ROLE.to_owned(), |role| role.id().to_owned());
+        if stored.run.status.as_str() == FAILED {
+            failed_runs += 1;
+            *failed_by_role.entry(role.clone()).or_default() += 1;
+        }
+        by_role.add(role, tokens, cost)?;
+    }
+    unpriced.sort();
+    let by_role = by_role
+        .sorted()?
+        .into_iter()
+        .map(|group| RoleFigures {
+            failed_runs: failed_by_role.get(&group.key).copied().unwrap_or_default(),
+            group,
+        })
+        .collect();
+    Ok(RunSection {
+        failed_runs,
+        tokens: total,
+        total_tokens: total.total().ok_or(MetricsError::Overflow)?,
+        cost: total_cost,
+        by_role,
+        unpriced,
+    })
+}
+
+/// What was said and done on the issue.
+struct ConversationSection {
+    interventions: Interventions,
+    messages_by_kind: BTreeMap<String, u64>,
+    unreadable_headers: UnreadableHeaders,
+}
+
+fn conversation_section(
+    timeline: &IssueTimeline,
+    actors: &[ChangeActor],
+    comments: &[StoredComment],
+) -> ConversationSection {
+    let moved_by_member = |change: &StatusChange| {
+        actors
+            .iter()
+            .any(|a| a.change == change.id && a.actor.kind == ActorKind::Member)
+    };
+    let mut interventions = Interventions {
+        status_moves: timeline
+            .changes
+            .iter()
+            .filter(|change| moved_by_member(change))
+            .count() as u64,
+        comments: 0,
+    };
+    let mut messages_by_kind: BTreeMap<String, u64> = MessageKind::ALL
+        .iter()
+        .map(|kind| (kind.as_str().to_owned(), 0))
+        .collect();
+    let mut unreadable_headers = UnreadableHeaders::default();
+    for stored in comments
+        .iter()
+        .filter(|c| c.comment.issue == timeline.issue)
+    {
+        let comment = &stored.comment;
+        match (comment.author.kind, &comment.shape) {
+            (ActorKind::Member, _) => interventions.comments += 1,
+            (ActorKind::Agent, Some(shape)) => match (shape.state, shape.kind) {
+                (HeaderState::Valid, Some(kind)) => {
+                    *messages_by_kind
+                        .entry(kind.as_str().to_owned())
+                        .or_default() += 1;
+                }
+                (HeaderState::Missing, _) => unreadable_headers.missing += 1,
+                _ => unreadable_headers.invalid += 1,
+            },
+            _ => {}
+        }
+    }
+    ConversationSection {
+        interventions,
+        messages_by_kind,
+        unreadable_headers,
+    }
+}
+
+/// The sheet of one issue, from the stored runs, status changes and comments.
+///
+/// # Errors
+/// [`MetricsError::UnknownIssue`] when the state has no such issue; [`MetricsError::Overflow`]
+/// when a counter or a cost does not fit; a state error otherwise.
+pub async fn issue_sheet(
+    store: &dyn MetricsStore,
+    scope: &StateScope,
+    key: &IssueKey,
+    with: &ReportRules<'_>,
+) -> Result<IssueSheet, MetricsError> {
+    let (forever, end) = (Timestamp(0), Timestamp(i64::MAX));
+    let timeline = store
+        .timelines(scope)
+        .await?
+        .into_iter()
+        .find(|timeline| &timeline.key == key)
+        .ok_or_else(|| MetricsError::UnknownIssue(key.to_string()))?;
+    let actors = store.change_actors(scope).await?;
+    let comments = store.comments_between(scope, forever, end).await?;
+    let runs: Vec<StoredRun> = store
+        .runs_between(scope, forever, end)
+        .await?
+        .into_iter()
+        .filter(|stored| &stored.issue_key == key)
+        .collect();
+    let section = run_section(&runs, with)?;
+    let talk = conversation_section(&timeline, &actors, &comments);
+
+    let one = std::slice::from_ref(&timeline);
+    let times = stage_times(one, forever, end, with.stages.now).ok_or(MetricsError::Overflow)?;
+    let mut stages: Vec<(String, StageTime)> = times.into_iter().collect();
+    let position = |name: &str| with.stages.order.iter().position(|s| s == name);
+    stages.sort_by_key(|(name, _)| (position(name).unwrap_or(usize::MAX), name.clone()));
+    let mut moments: Vec<Timestamp> = timeline.changes.iter().map(|c| c.at).collect();
+    moments.sort();
+    Ok(IssueSheet {
+        key: key.clone(),
+        first_change: moments.first().copied(),
+        last_change: moments.last().copied(),
+        incomplete_timeline: timeline.truncated,
+        runs: runs.len() as u64,
+        failed_runs: section.failed_runs,
+        tokens: section.tokens,
+        total_tokens: section.total_tokens,
+        cost: section.cost,
+        by_role: section.by_role,
+        stages,
+        gate_rejections: rejections(one, &with.stages.gates, forever, end),
+        interventions: talk.interventions,
+        messages_by_kind: talk.messages_by_kind,
+        unreadable_headers: talk.unreadable_headers,
+        unpriced_models: section.unpriced,
+        subscription_providers: with
+            .costing
+            .subscription_providers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+/// The `fogon.issue-sheet/v1` document. Its fields are declared in sorted order, which is the
+/// order they are written in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IssueSheetDocument {
+    by_role: Vec<RoleRow>,
+    ciso_findings_by_severity: Option<()>,
+    cost: CostRow,
+    gate_rejections: BTreeMap<String, u64>,
+    guard_refusals: Option<()>,
+    human_interventions: InterventionRow,
+    issue: String,
+    messages_by_kind: BTreeMap<String, u64>,
+    not_collected: Vec<&'static str>,
+    pr_outcome: Option<()>,
+    recipe: Option<()>,
+    runs: RunsRow,
+    schema: &'static str,
+    status_changes: ChangesRow,
+    time_in_state: Vec<StateRow>,
+    tokens: TokenRow,
+    unpriced_models: Vec<String>,
+    unreadable_headers: UnreadableRow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct RoleRow {
+    cost_complete: bool,
+    cost_usd_micros: Option<u64>,
+    failed_runs: u64,
+    role: String,
+    runs: u64,
+    total_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct CostRow {
+    complete: bool,
+    usd_micros: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct InterventionRow {
+    comments_by_members: u64,
+    status_moves_by_members: u64,
+    total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct RunsRow {
+    failed: u64,
+    total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ChangesRow {
+    first_at: Option<String>,
+    incomplete: bool,
+    last_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct StateRow {
+    open: u64,
+    seconds: u64,
+    state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct TokenRow {
+    cache_read: u64,
+    cache_write: u64,
+    input: u64,
+    output: u64,
+    total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct UnreadableRow {
+    invalid: u64,
+    missing: u64,
+    total: u64,
+}
+
+fn show(at: Timestamp) -> String {
+    crate::shared::domain::format_rfc3339(at.0).unwrap_or_else(|| at.0.to_string())
+}
+
+impl IssueSheetDocument {
+    /// The document of `sheet`.
+    #[must_use]
+    pub fn new(sheet: &IssueSheet) -> Self {
+        let complete = |cost: &Cost| cost.has_cost() && cost.complete();
+        Self {
+            by_role: sheet
+                .by_role
+                .iter()
+                .map(|r| RoleRow {
+                    cost_complete: complete(&r.group.cost),
+                    cost_usd_micros: r.group.cost.micro_usd(),
+                    failed_runs: r.failed_runs,
+                    role: r.group.key.clone(),
+                    runs: r.group.runs,
+                    total_tokens: r.group.total_tokens,
+                })
+                .collect(),
+            cost: CostRow {
+                complete: complete(&sheet.cost),
+                usd_micros: sheet.cost.micro_usd(),
+            },
+            gate_rejections: sheet.gate_rejections.clone(),
+            human_interventions: InterventionRow {
+                comments_by_members: sheet.interventions.comments,
+                status_moves_by_members: sheet.interventions.status_moves,
+                total: sheet.interventions.total(),
+            },
+            issue: sheet.key.to_string(),
+            messages_by_kind: sheet.messages_by_kind.clone(),
+            not_collected: NOT_COLLECTED.to_vec(),
+            pr_outcome: None,
+            recipe: None,
+            ciso_findings_by_severity: None,
+            guard_refusals: None,
+            runs: RunsRow {
+                failed: sheet.failed_runs,
+                total: sheet.runs,
+            },
+            schema: "fogon.issue-sheet/v1",
+            status_changes: ChangesRow {
+                first_at: sheet.first_change.map(show),
+                incomplete: sheet.incomplete_timeline,
+                last_at: sheet.last_change.map(show),
+            },
+            time_in_state: sheet
+                .stages
+                .iter()
+                .map(|(state, time)| StateRow {
+                    open: time.open,
+                    seconds: time.millis / 1000,
+                    state: state.clone(),
+                })
+                .collect(),
+            tokens: TokenRow {
+                cache_read: sheet.tokens.cache_read,
+                cache_write: sheet.tokens.cache_write,
+                input: sheet.tokens.input,
+                output: sheet.tokens.output,
+                total: sheet.total_tokens,
+            },
+            unpriced_models: sheet
+                .unpriced_models
+                .iter()
+                .map(|m| m.as_str().to_owned())
+                .collect(),
+            unreadable_headers: UnreadableRow {
+                invalid: sheet.unreadable_headers.invalid,
+                missing: sheet.unreadable_headers.missing,
+                total: sheet.unreadable_headers.invalid + sheet.unreadable_headers.missing,
+            },
+        }
+    }
+}

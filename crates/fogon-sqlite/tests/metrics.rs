@@ -5,9 +5,11 @@
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    IssueBatch, IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus,
-    StatusChange, StatusKey, StoredRun, TokenCounts, UsageLine,
+    Actor, ActorKind, ChangeActor, Conversation, HeaderState, IssueBatch, IssueKey, IssueTitle,
+    MessageShape, ModelId, ProviderName, RemoteComment, RemoteIssue, RemoteRun, RunStatus,
+    StatusChange, StatusKey, StoredComment, StoredRun, TokenCounts, UsageLine,
 };
+use fogon_core::workflow::domain::MessageKind;
 use fogon_sqlite::SqliteStateStore;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Row};
@@ -61,6 +63,7 @@ fn batch(updated: i64, runs: Vec<StoredRun>) -> IssueBatch {
         runs,
         changes: vec![],
         timeline_truncated: false,
+        conversation: Conversation::default(),
         collected_at: Timestamp(updated + 1000),
     }
 }
@@ -503,4 +506,155 @@ async fn an_issue_without_changes_still_reports_its_cut_flag() {
     let timelines = f.store.timelines(&scope()).await.expect("timelines");
     assert_eq!((timelines.len(), timelines[0].truncated), (1, true));
     assert_eq!(timelines[0].changes.len(), 0);
+}
+
+// ---- Who moved and who wrote (D85) ----
+
+fn written(id: &str, at: i64, kind: ActorKind, author: &str) -> StoredComment {
+    StoredComment {
+        issue_key: IssueKey::new("FOGO-1").expect("key"),
+        role: None,
+        comment: RemoteComment {
+            id: remote(id),
+            issue: remote("i1"),
+            at: Timestamp(at),
+            author: Actor {
+                kind,
+                id: Some(remote(author)),
+            },
+            shape: (kind == ActorKind::Agent).then(|| MessageShape {
+                state: HeaderState::Valid,
+                kind: Some(MessageKind::Verdict),
+                gate: Some("design_review".into()),
+                result: Some("rejected".into()),
+                transition: Some("design_review -> spec_ready".into()),
+            }),
+        },
+    }
+}
+
+fn with_conversation(comments: Vec<StoredComment>) -> IssueBatch {
+    let mut batch = batch(10, vec![]);
+    batch.changes = vec![change("a1", 5, "todo", "spec_ready")];
+    batch.conversation = Conversation {
+        actors: vec![ChangeActor {
+            change: remote("a1"),
+            issue: remote("i1"),
+            actor: Actor {
+                kind: ActorKind::Member,
+                id: Some(remote("andrew")),
+            },
+        }],
+        comments,
+    };
+    batch
+}
+
+#[tokio::test]
+async fn the_actor_of_a_change_and_the_shape_of_a_comment_round_trip() {
+    let f = fixture().await;
+    let comments = vec![
+        written("c1", 20, ActorKind::Agent, "agent-1"),
+        written("c2", 30, ActorKind::Member, "andrew"),
+    ];
+    let outcome = f
+        .store
+        .store_issue(&scope(), with_conversation(comments.clone()))
+        .await
+        .expect("store");
+    assert_eq!((outcome.changes_added, outcome.comments_added), (1, 2));
+    let actors = f.store.change_actors(&scope()).await.expect("actors");
+    assert_eq!(actors.len(), 1);
+    assert_eq!(actors[0].actor.kind, ActorKind::Member);
+    assert_eq!(actors[0].actor.id, Some(remote("andrew")));
+    let stored = f
+        .store
+        .comments_between(&scope(), Timestamp(0), Timestamp(100))
+        .await
+        .expect("comments");
+    assert_eq!(stored, comments);
+    let narrow = f
+        .store
+        .comments_between(&scope(), Timestamp(25), Timestamp(100))
+        .await
+        .expect("comments");
+    assert_eq!(narrow.len(), 1, "the period is [since, until)");
+}
+
+#[tokio::test]
+async fn storing_the_conversation_again_changes_nothing_and_a_role_is_never_lost() {
+    let f = fixture().await;
+    let mut first = with_conversation(vec![written("c1", 20, ActorKind::Agent, "agent-1")]);
+    first.conversation.comments[0].role = Some(Role::Developer);
+    f.store.store_issue(&scope(), first).await.expect("store");
+    // The agent left the state: the second collection resolves no role.
+    let again = f
+        .store
+        .store_issue(
+            &scope(),
+            with_conversation(vec![written("c1", 20, ActorKind::Agent, "agent-1")]),
+        )
+        .await
+        .expect("again");
+    assert_eq!(again.comments_added, 0);
+    let stored = f
+        .store
+        .comments_between(&scope(), Timestamp(0), Timestamp(100))
+        .await
+        .expect("comments");
+    assert_eq!((stored.len(), stored[0].role), (1, Some(Role::Developer)));
+}
+
+#[tokio::test]
+async fn an_issue_collected_before_actors_and_comments_are_stored_is_fetched_once_more() {
+    let f = fixture().await;
+    f.store
+        .store_issue(&scope(), batch(10, vec![]))
+        .await
+        .expect("store");
+    // The marker is the time the conversation was collected: a batch always sets it, so an old
+    // row is simulated by clearing it, as the migration leaves it.
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&f.path)
+        .connect()
+        .await
+        .expect("connect");
+    sqlx::query("UPDATE metric_issues SET conversation_collected_at = NULL")
+        .execute(&mut conn)
+        .await
+        .expect("clear");
+    assert!(!f.store.issue_cursors(&scope()).await.expect("cursors")[0].has_conversation);
+    f.store
+        .store_issue(&scope(), batch(10, vec![]))
+        .await
+        .expect("store");
+    assert!(f.store.issue_cursors(&scope()).await.expect("cursors")[0].has_conversation);
+}
+
+#[tokio::test]
+async fn a_role_given_to_an_agent_reaches_its_stored_comments() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            with_conversation(vec![
+                written("c1", 20, ActorKind::Agent, "agent-1"),
+                written("c2", 30, ActorKind::Agent, "agent-2"),
+            ]),
+        )
+        .await
+        .expect("store");
+    f.store
+        .assign_role(&scope(), &remote("agent-1"), Role::Ciso)
+        .await
+        .expect("role");
+    let roles: Vec<_> = f
+        .store
+        .comments_between(&scope(), Timestamp(0), Timestamp(100))
+        .await
+        .expect("comments")
+        .iter()
+        .map(|c| c.role)
+        .collect();
+    assert_eq!(roles, vec![Some(Role::Ciso), None]);
 }
