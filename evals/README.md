@@ -142,8 +142,10 @@ Globs use `*` (inside one path segment) and `**` (any number of segments); both 
 
 A real run lets a model with a shell act on one case. It runs in a Docker container, never on your machine's
 accounts (FOGO-59 Part E, ADR 0014). `fogon eval setup` prepares everything `fogon eval run` needs. **`fogon eval setup` and `fogon eval run` are typed by you, in a plain terminal.** They exit 2 inside an
-agent session (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_*`, `FOGON_AGENT_CLI_STATE`) and as the agents' OS
-account (`fogon`). Be honest about what that is: a tripwire against accidental starts, not a barrier against an agent
+agent session (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `MULTICA_CLI_PATH`, `MULTICA_TASK_ID`, `MULTICA_AGENT_NAME`,
+`MULTICA_AGENT_ID`, `MULTICA_DAEMON_ID`, `FOGON_AGENT_CLI_STATE`: variables only an agent's run carries; the error names
+the one it found) and as the agents' OS account (`fogon`). The Multica CLI's own settings in your shell (`MULTICA_URL`,
+`MULTICA_WORKSPACE`, `MULTICA_TOKEN`) do not trip it. Be honest about what that is: a tripwire against accidental starts, not a barrier against an agent
 that deliberately evades it. For your own assistant, which runs as you, it is only a tripwire.
 
 ### Set up on macOS (Colima)

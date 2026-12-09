@@ -69,10 +69,14 @@ pub const MEMORY: &str = "4g";
 pub const CPUS: &str = "2";
 
 /// The environment variables whose presence means an agent session started this command.
-const AGENT_MARKERS: [&str; 4] = [
+const AGENT_MARKERS: [&str; 8] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "MULTICA_CLI_PATH",
+    "MULTICA_TASK_ID",
+    "MULTICA_AGENT_NAME",
+    "MULTICA_AGENT_ID",
+    "MULTICA_DAEMON_ID",
     "FOGON_AGENT_CLI_STATE",
 ];
 /// The OS account the brigade's agents run as (D32).
@@ -151,18 +155,24 @@ pub trait HostContext {
 }
 
 /// Why a real run or its setup must not start, or `None` when nothing says an agent did it. These
-/// are tripwires against accidental starts, not a barrier against an agent that evades them.
+/// are tripwires against accidental starts, not a barrier against an agent that evades them. Only
+/// variables an agent's run carries count: a person's shell with the Multica CLI's own settings
+/// (`MULTICA_URL`, `MULTICA_WORKSPACE`, `MULTICA_TOKEN`) is not an agent session. The reason names
+/// the variable, so the person can see what tripped it.
 #[must_use]
-pub fn refuse_agent_context(context: &dyn HostContext) -> Option<&'static str> {
-    if AGENT_MARKERS.iter().any(|name| context.is_set(name)) || context.any_with_prefix("MULTICA_")
-    {
-        return Some("real runs cannot start inside an agent session");
+pub fn refuse_agent_context(context: &dyn HostContext) -> Option<String> {
+    if let Some(name) = AGENT_MARKERS.iter().find(|name| context.is_set(name)) {
+        return Some(format!(
+            "real runs cannot start inside an agent session ({name} is set)"
+        ));
     }
     // Fail closed (R3): when `id` cannot answer, the check cannot say the account is not the agents'.
     match context.os_user().as_deref() {
-        Some(AGENT_ACCOUNT) => Some("real runs cannot start as the agents' account (fogon)"),
+        Some(AGENT_ACCOUNT) => {
+            Some("real runs cannot start as the agents' account (fogon)".to_owned())
+        }
         Some(_) => None,
-        None => Some("cannot tell the OS user"),
+        None => Some("cannot tell the OS user".to_owned()),
     }
 }
 

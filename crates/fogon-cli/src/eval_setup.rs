@@ -135,7 +135,7 @@ fn setup_inner(
 ) -> Result<(), String> {
     // Before anything else: nothing is read, built or asked in an agent session.
     if let Some(reason) = refuse_agent_context(&ProcessHost) {
-        return Err(reason.to_owned());
+        return Err(reason);
     }
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let tag = tag_of(&root).map_err(|e| format!("cannot read the build context: {e}"))?;

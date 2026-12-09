@@ -234,7 +234,7 @@ pub(crate) fn prepare(
 ) -> Result<Prepared, String> {
     // 1. Before anything else: nothing is read, asked or called in an agent session.
     if let Some(reason) = refuse_agent_context(&ProcessHost) {
-        return Err(reason.to_owned());
+        return Err(reason);
     }
     // 2. The engine.
     match docker.status() {

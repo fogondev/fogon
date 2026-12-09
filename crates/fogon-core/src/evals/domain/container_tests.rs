@@ -72,7 +72,10 @@ fn each_agent_marker_and_the_agents_account_refuse() {
         "CLAUDECODE",
         "CLAUDE_CODE_ENTRYPOINT",
         "MULTICA_CLI_PATH",
-        "MULTICA_TOKEN",
+        "MULTICA_TASK_ID",
+        "MULTICA_AGENT_NAME",
+        "MULTICA_AGENT_ID",
+        "MULTICA_DAEMON_ID",
         "FOGON_AGENT_CLI_STATE",
     ] {
         let context = Context {
@@ -80,8 +83,11 @@ fn each_agent_marker_and_the_agents_account_refuse() {
             user: Some("andrew"),
         };
         assert_eq!(
-            refuse_agent_context(&context),
-            Some("real runs cannot start inside an agent session"),
+            refuse_agent_context(&context).as_deref(),
+            Some(
+                format!("real runs cannot start inside an agent session ({marker} is set)")
+                    .as_str()
+            ),
             "{marker}"
         );
     }
@@ -102,13 +108,28 @@ fn each_agent_marker_and_the_agents_account_refuse() {
 }
 
 #[test]
+fn a_human_shell_with_the_multica_settings_is_not_an_agent_session() {
+    // Andrew's own shell carries the Multica CLI's settings; only an agent carries a task.
+    let human = Context {
+        set: vec![
+            "MULTICA_URL",
+            "MULTICA_WORKSPACE",
+            "MULTICA_WORKSPACE_ID",
+            "MULTICA_TOKEN",
+        ],
+        user: Some("andrew"),
+    };
+    assert_eq!(refuse_agent_context(&human), None);
+}
+
+#[test]
 fn an_os_user_that_cannot_be_told_refuses() {
     let context = Context {
         set: vec![],
         user: None,
     };
     assert_eq!(
-        refuse_agent_context(&context),
+        refuse_agent_context(&context).as_deref(),
         Some("cannot tell the OS user")
     );
 }

@@ -32,7 +32,7 @@ baseline: the hook is one more piece to maintain, so a tie keeps the simpler opt
 ## How it is measured
 
 ```sh
-fogon eval run --baseline roles --candidate <pack with turn_meter on> --repeat 3
+make experiment E=E-002
 ```
 
 Every case. The candidate pack must carry the toggle, so that the eval renders the hook only for that side.

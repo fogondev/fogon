@@ -31,7 +31,7 @@ case passes fewer runs than the baseline. A tie keeps the baseline."
 The exact command, the cases and the number of repeats. Example:
 
 ```sh
-fogon eval run --baseline roles --candidate <dir> --repeat 3
+make experiment E=E-NNN   # builds the candidate pack from docs/experiments/E-NNN/roles and runs the eval
 ```
 
 ## Result
