@@ -60,6 +60,8 @@ fn setup() -> Option<Setup> {
 impl Setup {
     fn options(&self) -> InstallOptions {
         InstallOptions {
+            os_sandbox: true,
+            open_commands: false,
             dir: self.dir.clone(),
             guard: self.guard.clone(),
             stack_commands: StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]),
@@ -171,12 +173,22 @@ fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
         );
     }
     let developer = json(&s.file("roles/developer/claude/settings.json"));
-    assert!(
-        developer["permissions"]["deny"]
-            .as_array()
-            .unwrap()
-            .contains(&Value::from("Edit(.fogon/contracts/**)"))
-    );
+    let deny = developer["permissions"]["deny"].as_array().unwrap();
+    for rule in [
+        "Edit(*/package.json)",
+        "Edit(*/Makefile)",
+        "Edit(*/.github/**)",
+        "Edit(*/.fogon/contracts/**)",
+        "Edit(*/apps/desktop/src-tauri/deny.toml)",
+    ] {
+        assert!(deny.contains(&Value::from(rule)), "{rule}");
+    }
+    for rule in deny.iter().filter_map(Value::as_str) {
+        if rule.starts_with("Edit(") || rule.starts_with("Write(") {
+            let arg = rule.split_once('(').unwrap().1;
+            assert!(arg.starts_with("*/"), "{rule}");
+        }
+    }
 }
 
 #[test]
@@ -196,8 +208,8 @@ fn deny_list_keeps_the_order_of_the_old_builder() {
             "Read(~/.ssh/**)".into(),
         ];
         for glob in &permissions.deny_write {
-            expected.push(format!("Edit({glob})"));
-            expected.push(format!("Write({glob})"));
+            expected.push(format!("Edit(*/{glob})"));
+            expected.push(format!("Write(*/{glob})"));
         }
         if !permissions.network {
             expected.push("WebFetch".into());

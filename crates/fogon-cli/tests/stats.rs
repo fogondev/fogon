@@ -67,7 +67,7 @@ impl Sim {
             "/api/workspaces" => ok(&json!([{"id": WS_ID, "slug": WORKSPACE}])),
             "/api/issues" => ok(
                 &json!({"issues": [issue(ISSUE_1, "FOGO-1"), issue(ISSUE_2, "FOGO-2")],
-                                        "has_more": false}),
+                                        "total": 2}),
             ),
             p if p == format!("/api/issues/{ISSUE_1}/task-runs") => ok(&json!([
                 run(

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/fogon-*", "crates/brasa/*"]
+# The desktop app's Tauri crate is its own Cargo workspace (ADR 0018, Decision 3).
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -38,8 +40,8 @@ zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-ru
 rpassword = "=7.5.5"
 # Per-start API token of `fogond` (ADR 0015); `fogon-daemon` alone.
 getrandom = "0.4.3"
-serde = { version = "1.0.229", features = ["derive"] }
-# YAML parser for `factory.yaml`, deserialize only (ADR 0003); used by `fogon-yaml` alone.
+serde = { version = "1.0.228", features = ["derive"] }
+# YAML parser, deserialize only (ADR 0003): `factory.yaml` in `fogon-yaml`, `sandbox.yaml` in `fogon-sandbox` (D82).
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
 serde_json = "1.0.154"
 tempfile = "3"

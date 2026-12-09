@@ -37,10 +37,13 @@ struct PolicyFile<'a> {
     git_scope: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gh: Option<&'a [String]>,
+    /// D83: written only when on, so the policies of other installs do not change.
+    #[serde(skip_serializing_if = "is_off")]
+    open_commands: bool,
 }
 
 /// `policy.json`: what the guard enforces for the role.
-pub(super) fn policy_json(policy: &RolePolicy) -> String {
+pub(super) fn policy_json(policy: &RolePolicy, open_commands: bool) -> String {
     pretty(&PolicyFile {
         role: &policy.role,
         write: &policy.write,
@@ -50,6 +53,7 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
         network: policy.network,
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
+        open_commands,
     })
 }
 
@@ -275,6 +279,22 @@ pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
     format!("{guard} guard --policy {dir}/roles/{role}/policy.json")
 }
 
+/// Claude Code deny rules for a role's `deny_write` globs (FOGO-176, `.fogon/specs/FOGO-176.md`).
+///
+/// A `deny_write` glob is relative to the repository root. Claude Code reads a rule without a `/`
+/// gitignore-style, at any depth, so `Edit(package.json)` would also refuse
+/// `apps/desktop/package.json`. The `*/` prefix anchors the rule one level below the session's
+/// working directory, and (D70) Multica starts the session in the run directory with each checkout
+/// directly inside it, so `*/g` means "`g` at the root of every checkout". It also makes the OS
+/// sandbox fence subprocess writes there. If that layout changes, this anchor must change in the
+/// same pull request. Only `Edit(...)` is known to take effect; `Write(...)` is kept for safety.
+fn deny_write_rules(globs: &[String]) -> Vec<String> {
+    globs
+        .iter()
+        .flat_map(|glob| [format!("Edit(*/{glob})"), format!("Write(*/{glob})")])
+        .collect()
+}
+
 /// `settings.json` of the role's `CLAUDE_CONFIG_DIR`: deny rules, the guard, the turn hooks
 /// (clone, and the context pack when the role has an agent) and the sandbox. Of `options` it
 /// reads the attribution, the orchestrator host and the repositories. `os_sandbox` is false only
@@ -298,10 +318,7 @@ pub(super) fn settings_json(
     deny.push(format!("Read(/{dir}/github-token)"));
     deny.push("Read(~/.multica/**)".to_owned());
     deny.push("Read(~/.ssh/**)".to_owned());
-    for glob in &policy.deny_write {
-        deny.push(format!("Edit({glob})"));
-        deny.push(format!("Write({glob})"));
-    }
+    deny.extend(deny_write_rules(&policy.deny_write));
     if !policy.network {
         deny.push("WebFetch".to_owned());
         deny.push("WebSearch".to_owned());
@@ -489,6 +506,10 @@ pub(super) struct McpRecord {
 }
 
 /// `permissions.json`: the inputs of an install, so `check` can regenerate the same files.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent install switches, recorded one by one"
+)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -514,6 +535,32 @@ pub(super) struct Manifest {
     /// Absent in manifests written before the CI gate (D76): those installs had no hook for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) ci_gate: Option<CiGateRecord>,
+    /// Written only when off (D82, a microVM per role); absent means on, as every install before.
+    #[serde(default = "os_sandbox_on", skip_serializing_if = "is_on")]
+    pub(super) os_sandbox: bool,
+    /// Written only when on (D83, a microVM per role); absent means the allow-lists apply.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub(super) open_commands: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+const fn is_off(value: &bool) -> bool {
+    !*value
+}
+
+const fn os_sandbox_on() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+const fn is_on(value: &bool) -> bool {
+    *value
 }
 
 /// The CI gate's inputs of an install, as recorded in the manifest.
@@ -549,14 +596,38 @@ mod tests {
         }
     }
 
+    /// FOGO-176, AC 4: every glob renders as `*/glob`, anchored at the checkout root. Assumes the D70
+    /// layout: the session starts in the run directory and each checkout is directly inside it.
+    #[test]
+    fn deny_write_rules_are_anchored_one_level_below_the_session_directory() {
+        let globs = vec!["package.json".to_owned(), ".github/**".to_owned()];
+        assert_eq!(
+            deny_write_rules(&globs),
+            [
+                "Edit(*/package.json)",
+                "Write(*/package.json)",
+                "Edit(*/.github/**)",
+                "Write(*/.github/**)"
+            ]
+        );
+    }
+
     /// FOGO-74, AC 34: both keys are written when the role has them and only then.
     #[test]
     fn policy_json_writes_git_scope_and_gh_only_for_a_role_that_has_them() {
         let with = policy(Some(GitScope::Workdir), Some(vec!["pr view".to_owned()]));
-        let text = policy_json(&with);
+        let text = policy_json(&with, false);
         assert!(text.contains("\"git_scope\": \"workdir\""), "{text}");
         assert!(text.contains("\"pr view\""), "{text}");
-        let without = policy_json(&policy(None, None));
+        let without = policy_json(&policy(None, None), false);
         assert!(!without.contains("git_scope") && !without.contains("\"gh\""));
+        assert!(!without.contains("open_commands"));
+    }
+
+    /// D83: `open_commands` is written only when on.
+    #[test]
+    fn policy_json_writes_open_commands_only_when_on() {
+        let text = policy_json(&policy(None, None), true);
+        assert!(text.contains("\"open_commands\": true"), "{text}");
     }
 }

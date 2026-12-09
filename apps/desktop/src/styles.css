@@ -1,0 +1,49 @@
+@import "tailwindcss";
+@import "./generated/sources.css";
+@import "@fogon/ui-tokens/tokens.css";
+@import "../../../packages/ui/src/ui.css";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@layer base {
+  html {
+    font-family: var(--fogon-font-sans);
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--fogon-color-surface-background);
+    color: var(--fogon-color-ink-foreground);
+    font-size: var(--fogon-font-size-body);
+  }
+
+  h1 {
+    font-size: var(--fogon-font-size-title);
+    font-weight: 600;
+  }
+
+  h2 {
+    font-size: var(--fogon-font-size-heading);
+    font-weight: 600;
+  }
+
+  a {
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--fogon-color-primary);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* Unlayered rules beat Tailwind's layered utilities, so no !important is needed. */
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+  }
+}

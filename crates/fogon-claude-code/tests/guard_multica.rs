@@ -82,6 +82,8 @@ fn the_real_headers_match_the_spec() {
                 "chat wakeup update",
             ]),
             "architect" => expected.extend(["issue create", "issue update"]),
+            // FOGO-173 (N9): the Developer reads the status history the guard rule relies on.
+            "developer" => expected.push("issue timeline"),
             _ => {}
         }
         assert_eq!(listed(role), expected, "{}", role.id());

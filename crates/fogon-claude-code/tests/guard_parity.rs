@@ -94,6 +94,15 @@ fn test_app_gate_files_belong_to_devops_not_the_developer() {
     // The packages' own manifests and the app's code stay the Developer's.
     h.allowed("developer", "Edit", &path("apps/desktop/package.json"));
     h.allowed("developer", "Edit", &path("packages/ui/package.json"));
+    // DevOps writes the workspace manifests too, since it owns the lockfile they feed (D81).
+    h.allowed("devops", "Edit", &path("apps/desktop/package.json"));
+    h.allowed("devops", "Write", &path("packages/ui/package.json"));
+    h.blocked(
+        "devops",
+        "Write",
+        &path("packages/ui/src/index.ts"),
+        "write not allowed",
+    );
     h.allowed("developer", "Write", &path("apps/desktop/src/main.tsx"));
     h.allowed(
         "developer",
@@ -319,6 +328,33 @@ fn test_unknown_tools_are_blocked() {
     h.blocked("developer", "SomeNewTool", &json!({}), "tool not allowed");
 }
 
+/// FOGO-176, AC 5: every slash-less `deny_write` name of the Developer and QA is a root-only file
+/// for the guard: refused at the root, and the Developer may edit a nested file of the same name.
+#[test]
+fn test_slashless_deny_write_names_are_root_only() {
+    use fogon_core::factory::domain::Role;
+    let h = Harness::new();
+    let stack = StackCommands::new(vec!["node".into(), "npm".into(), "npx".into()]);
+    for role in [Role::Developer, Role::Qa] {
+        let doc = EmbeddedBrigadePack.role(role).unwrap();
+        let policy = role_policy(role, &doc.permissions, &stack);
+        let names: Vec<&String> = policy
+            .deny_write
+            .iter()
+            .filter(|glob| !glob.contains('/'))
+            .collect();
+        assert!(!names.is_empty(), "{}", role.id());
+        for name in names {
+            for tool in ["Edit", "Write"] {
+                h.blocked(role.id(), tool, &path(name), "write ");
+            }
+            if role == Role::Developer {
+                h.allowed(role.id(), "Edit", &path(&format!("apps/x/{name}")));
+            }
+        }
+    }
+}
+
 #[test]
 fn role_policy_over_the_pack_gives_what_build_rb_gives() {
     let stack = StackCommands::new(vec!["node".into(), "npm".into(), "npx".into()]);
@@ -405,7 +441,7 @@ fn role_policy_over_the_pack_gives_what_build_rb_gives() {
     let ciso = policy(fogon_core::factory::domain::Role::Ciso);
     assert_eq!(ciso.write, [".fogon/reviews/**", ".fogon/tmp/**"]);
     let devops = policy(fogon_core::factory::domain::Role::DevOps);
-    assert_eq!(devops.write.len(), 27);
+    assert_eq!(devops.write.len(), 29);
     assert_eq!(devops.write[0], ".github/**");
 }
 

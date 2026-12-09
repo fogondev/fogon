@@ -1,0 +1,6 @@
+/*
+ * Tailwind must also scan the components of packages/ui, which live outside this app. This one directive is
+ * hand-written; it sits in `generated/` because Biome excludes that folder and cannot parse Tailwind's `@source`.
+ * (Once Biome's `tailwindDirectives` is enabled, DevOps can move it into styles.css.)
+ */
+@source "../../../../packages/ui/src";

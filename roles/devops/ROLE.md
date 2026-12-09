@@ -16,6 +16,8 @@ permissions:
           "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**",
           # the desktop app's gate files (FOGO-151 "Gate ownership")
           "biome.json", "pnpm-workspace.yaml", "package.json", "pnpm-lock.yaml", "apps/desktop/src-tauri/deny.toml",
+          # the workspace manifests, with the lockfile they feed (D81)
+          "apps/*/package.json", "packages/*/package.json",
           ".fogon/reviews/**", ".fogon/tmp/**"]
   commands: [multica, git, gh, docker, make]
   multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,

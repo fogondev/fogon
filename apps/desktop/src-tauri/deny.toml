@@ -23,6 +23,9 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "dtoa-short" },
     { allow = ["MPL-2.0"], crate = "selectors" },
     { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+    # Zlib (D39, approved by the human 2026-12-08): foldhash, a permissive license like MIT; compile time only
+    # (tauri-plugin-notification -> dom_query).
+    { allow = ["Zlib"], crate = "foldhash" },
 ]
 
 [bans]
