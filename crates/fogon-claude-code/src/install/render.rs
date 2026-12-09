@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use fogon_core::factory::application::{CiGateSettings, InstallOptions, McpSettings, RolePolicy};
 use fogon_core::factory::domain::GitScope;
+use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 
 /// Version of the manifest format.
 pub(super) const MANIFEST_FORMAT: u32 = 1;
@@ -40,10 +41,17 @@ struct PolicyFile<'a> {
     /// D83: written only when on, so the policies of other installs do not change.
     #[serde(skip_serializing_if = "is_off")]
     open_commands: bool,
+    /// FOGO-178: written only when the install has the project tables, so other policies stay as are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workflow: Option<&'a WorkflowPolicy>,
 }
 
 /// `policy.json`: what the guard enforces for the role.
-pub(super) fn policy_json(policy: &RolePolicy, open_commands: bool) -> String {
+pub(super) fn policy_json(
+    policy: &RolePolicy,
+    open_commands: bool,
+    workflow: Option<&WorkflowPolicy>,
+) -> String {
     pretty(&PolicyFile {
         role: &policy.role,
         write: &policy.write,
@@ -54,6 +62,7 @@ pub(super) fn policy_json(policy: &RolePolicy, open_commands: bool) -> String {
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
         open_commands,
+        workflow,
     })
 }
 
@@ -541,6 +550,9 @@ pub(super) struct Manifest {
     /// Written only when on (D83, a microVM per role); absent means the allow-lists apply.
     #[serde(default, skip_serializing_if = "is_off")]
     pub(super) open_commands: bool,
+    /// Written only when the install rendered the project tables (FOGO-178).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) workflow: Option<WorkflowPolicy>,
 }
 
 #[expect(
@@ -616,10 +628,10 @@ mod tests {
     #[test]
     fn policy_json_writes_git_scope_and_gh_only_for_a_role_that_has_them() {
         let with = policy(Some(GitScope::Workdir), Some(vec!["pr view".to_owned()]));
-        let text = policy_json(&with, false);
+        let text = policy_json(&with, false, None);
         assert!(text.contains("\"git_scope\": \"workdir\""), "{text}");
         assert!(text.contains("\"pr view\""), "{text}");
-        let without = policy_json(&policy(None, None), false);
+        let without = policy_json(&policy(None, None), false, None);
         assert!(!without.contains("git_scope") && !without.contains("\"gh\""));
         assert!(!without.contains("open_commands"));
     }
@@ -627,7 +639,7 @@ mod tests {
     /// D83: `open_commands` is written only when on.
     #[test]
     fn policy_json_writes_open_commands_only_when_on() {
-        let text = policy_json(&policy(None, None), true);
+        let text = policy_json(&policy(None, None), true, None);
         assert!(text.contains("\"open_commands\": true"), "{text}");
     }
 }

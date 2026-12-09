@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Most projects a policy may carry.
 pub const MAX_PROJECTS: usize = 50;
@@ -14,27 +14,27 @@ const GATES: [&str; 3] = ["design_review", "integration", "security_review"];
 pub const CHIEF_OF_STAFF: &str = "chief-of-staff";
 
 /// One step of a project's table.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     /// The status key.
     pub status: String,
     /// The role that handles the step.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler: Option<String>,
     /// Where an approved or finished step goes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
     /// Where a rejected step goes back to.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back: Option<String>,
     /// The send-back by `fogon_kind`, when it is not `back`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub back_by_kind: BTreeMap<String, String>,
 }
 
 /// The steps of one project.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSteps {
     /// Its steps, in workflow order.
@@ -42,7 +42,7 @@ pub struct ProjectSteps {
 }
 
 /// The `workflow` block of a role's policy. Without it the rule is off.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowPolicy {
     /// D19's limit.

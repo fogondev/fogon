@@ -132,7 +132,7 @@ fn layout_with(
         let claude = role_dir.join("claude");
         files.push((
             role_dir.join("policy.json"),
-            policy_json(policy, options.open_commands),
+            policy_json(policy, options.open_commands, options.workflow.as_ref()),
         ));
         // The mechanical gate has no memory and no MCP server (CISO N3).
         let memory = mcp
@@ -191,6 +191,7 @@ pub(crate) fn rendered_files(
         orchestrator_host: None,
         repos: Vec::new(),
         ci_gate: None,
+        workflow: None,
     };
     let policies = std::slice::from_ref(policy);
     layout_with(policies, guard, (root, dir), &options, false)
@@ -484,6 +485,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                     .map(|(id, url, base)| CiGateProject { id, url, base })
                     .collect(),
             }),
+            workflow: manifest.workflow,
         })
     }
 
@@ -604,6 +606,7 @@ fn manifest_of(
         orchestrator_host: options.orchestrator_host.clone(),
         repos: options.repos.clone(),
         ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
+        workflow: options.workflow.clone(),
         os_sandbox: options.os_sandbox,
         open_commands: options.open_commands,
     }

@@ -36,7 +36,7 @@ You are triggered when a test-suite sub-issue enters `test_suite`. The Chief of 
 3. For each criterion of the task, write the test that covers it, through the public interface (a binary as a user runs it, an endpoint, a page), and watch it fail where the behavior is missing or broken.
 4. Run the suite locally with `fogon qa run` or the suite's own runner, and everything CI runs for it. All green, no skipped tests.
 5. Push, open or update the pull request as a draft (`gh pr create --draft`), naming only this issue's key in the title and body.
-6. Post a `handoff` to the CI gate and move the issue to `integration`.
+6. Post a `handoff` to the CI gate in one command, then move the issue to `integration` in the next one.
 
 ## Test code only
 

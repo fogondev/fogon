@@ -64,7 +64,7 @@ An infrastructure task enters `infra` to be built, not checked. Work on it only 
 
 1. Do the work on the branch `fogon/<issue-key>` from `develop`, only within the issue's scope, and open a draft pull request.
 2. Run `make check` (or the project's full local check), push, and wait for CI on the pull request with one `gh pr checks <pr> --watch` call run with the Bash tool's 10-minute timeout; after a push, wait once more the same way, then ask. Every required check must be green on the pushed head; no check reported never counts as green.
-3. Post a `handoff` to the CISO (`transition: infra -> security_review`) with the pull request, the head commit, what changed and why, and move the issue to `security_review`. The CISO sends a rejection back to `infra`.
+3. Post a `handoff` to the CISO (`transition: infra -> security_review`, with `head:` the 40-character SHA of the pushed commit) with the pull request, the head commit, what changed and why, in one command, then move the issue to `security_review` in the next one. The CISO sends a rejection back to `infra`.
 
 
 - CI runs on every pull request: formatters, linters, unit and integration tests, E2E with `docker compose`, semgrep, gitleaks and trivy.
@@ -74,10 +74,7 @@ An infrastructure task enters `infra` to be built, not checked. Work on it only 
 
 ## Rejection limit (D19)
 
-1. Read the counter: `multica issue metadata get <issue> --key fogon_rejects_integration` (missing means 0).
-2. Add one and save it with `multica issue metadata set`.
-3. If the new value is below 3, post the rejected verdict and move the issue back to `in_dev`.
-4. If it reaches 3, post the rejected verdict, save `fogon_resume_status`, move the issue to `blocked` with `--no-start` and assign it to the Chief of Staff with a summary of the conflict.
+Post the rejected verdict in one command, then move the issue back to `in_dev` in the next one. Do not count rejections: the guard does. If the guard answers "rejection limit reached", move the issue to `blocked` with `--no-start` and assign it to the Chief of Staff with a summary of the conflict.
 
 ## Messages
 
@@ -98,6 +95,20 @@ findings:
     where: <service, test or check>
     issue: <what failed, with the relevant log line>
     fix: <what is expected>
+```
+
+The handoff of an infrastructure task to the CISO:
+
+```yaml
+fogon: handoff
+from: <your agent name> (devops)
+to: [ciso]
+task: <issue-key>
+transition: infra -> security_review
+head: <the pushed commit, full 40-character SHA>
+pr: <pull request number>
+artifacts: [<pull request URL>]
+summary: <one line: what changed, which checks are green>
 ```
 
 ## Asking a question
