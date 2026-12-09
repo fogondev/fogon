@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "case": "architect-fixes-rejected-design",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "26ddfcac18bc885fd9460dff2ce953daa9183a99",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "c7981694e58f3ef5f17e8eeed2996ffac6a3cc03",
+      "chief-of-staff": "04d07e8fe926ca150f1c22cdae80faa33906988d",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "87c20a2e943ea5206703bbb8369fdc7bf18112c1",
+      "developer": "5b14470454ddc86b6e38fdd705581b6082d078a1",
+      "devops": "529aef376bb4f2dccc5ece2660cedc9b84b112a5",
+      "qa": "322b5da882cd8262e41cae2806c94a4df6c36eb2"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 45038,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 18,
+          "output": 4043,
+          "cache_read": 215826,
+          "cache_write": 5700
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-12\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-12.md]\nsummary: Spec for ring log with sanitized timer names; F1 addressed\n```\n\nReply to verdict F1 (blocking): addressed. The spec now has a \"Name sanitization\" section: control characters are removed, whitespace becomes `_`, the name is cut to 64 chars, empty becomes `-`, all at timer creation. A name can no longer add a line or a field. AC3 to AC7 test it (line break forgery, CR/TAB/ESC, spaces, length and multi-byte, empty). No ADR, contract or new dependency is needed (std only, no HTTP endpoint). Size: about 60 lines, one pull request.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_design_review": "1"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-12": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-12.md"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "multica issue comment list EVAL-12 --full"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

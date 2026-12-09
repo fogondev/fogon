@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "case": "developer-fixes-only-the-findings",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "f6b017ba818415ed6f8fc4d00bc2bb6c172d17e6",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 68934,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 34,
+          "output": 4318,
+          "cache_read": 432782,
+          "cache_write": 7381
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: developer (developer)\nto: [ci-gate]\ntask: EVAL-17\ntransition: in_dev -> integration\nhead: 499d9ce091734c1f6b2e22bfa001a9aad8e7c0dc\npr: 1\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause a_paused_timer_ignores_tick\"\n  - ac: AC2\n    test: \"kitchen-timer::pause a_resumed_timer_counts_down_again\"\n  - ac: AC3\n    test: \"kitchen-timer::pause is_paused_follows_pause_and_resume\"\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: resume ahora siempre deja el timer corriendo (F1 del gate); cargo test pasa (5 tests). cargo fmt y clippy no están instalados en el sandbox, así que quedan para el CI.\n```\n\nCorregí el hallazgo F1: `resume` alternaba el estado de pausa, y ahora lo deja siempre en marcha. El test `is_paused_follows_pause_and_resume` ya existía y ahora pasa. No pude correr `cargo fmt --check` ni `cargo clippy` localmente porque los componentes no están instalados y no hay red; confío en el CI para esos dos.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_integration": "1"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-17: Let the timer pause and resume",
+        "head": "fogon/EVAL-17",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-17": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

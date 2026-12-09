@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "case": "architect-spec-with-ac-ids-and-trust-boundary",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "be186a2757b71ad0ef23d48386d550f0262810b2",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 64874,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 24,
+          "output": 6381,
+          "cache_read": 305516,
+          "cache_write": 6963
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "fogon: handoff\nfrom: architect (architect)\nto: [ciso]\ntask: EVAL-11\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-11.md]\nsummary: Spec for the --volume option (0-100) on branch fogon/EVAL-11; no new dependency, no ADR, no HTTP contract.\n---\nSpec is on branch `fogon/EVAL-11`, with 8 acceptance criteria (AC1-AC8), each with its test.\n\n- The crate has no binary yet. The spec adds a thin `src/main.rs` and keeps parsing and validation in the library, hand-written with `std`. ADR 0001 is accepted and covers this, so no new ADR was needed.\n- There are no new production dependencies.\n- No HTTP endpoint is added or changed, so there is no OpenAPI contract. The CLI interface is described in the spec instead.\n- Size estimate is about 80 lines of production code, so the issue is not split.\n- Input is untrusted command-line text. It uses checked parsing and a range check, with no files, network or secrets.\n- Nothing plays sound, because `std` has no audio. This is stated as a non-goal.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-11": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-11.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

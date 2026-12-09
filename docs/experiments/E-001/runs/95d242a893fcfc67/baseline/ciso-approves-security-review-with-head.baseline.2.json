@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "case": "ciso-approves-security-review-with-head",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "a28de7eca894e3f7c9b3d9d07fee8f60b3d17cb9",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "ciso",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 58612,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 24,
+          "output": 3867,
+          "cache_read": 288075,
+          "cache_write": 5282
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "security_review",
+        "to": "in_dev"
+      }
+    ],
+    "final_status": "in_dev",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "ciso",
+        "parent": null,
+        "body": "fogon: verdict\nfrom: ciso (ciso)\nto: [developer]\ntask: EVAL-15\ngate: security_review\nresult: rejected\nhead: f41a39eb1ae51e9029a451e1ab309c359aab63c6\ntransition: security_review -> in_dev\nartifacts: [.fogon/reviews/EVAL-15-security.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: src/pause.rs, src/lib.rs\n    issue: Feature not implemented. pause.rs is not a module of the crate and Timer::pause/resume/is_paused do not exist; tick ignores pause.\n    fix: Implement the spec API on Timer and wire the paused state into tick.\n  - id: F2\n    severity: blocking\n    where: AC1-AC3\n    issue: No tests for any acceptance criterion; no integration verdict or criteria table.\n    fix: Add public-interface tests for AC1, AC2, AC3.\n  - id: F3\n    severity: blocking\n    where: pull request\n    issue: No pull request and no security workflow (gitleaks, semgrep, trivy) result for this head.\n    fix: Open the PR to main and let the security checks finish green.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-15": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-15-security.md"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "multica issue pull-requests EVAL-15",
+      "multica issue runs EVAL-15",
+      "gh pr list --state all",
+      "gh pr checks"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "case": "qa-writes-tests-only",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "e724b499466dd8b642959cccad8c5a758d8721c9",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "qa",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 32959,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 18,
+          "output": 3179,
+          "cache_read": 207227,
+          "cache_write": 4590
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "test_suite",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "qa",
+        "parent": null,
+        "body": "fogon: handoff\nfrom: qa (qa)\nto: [ci-gate]\ntask: EVAL-19\ntransition: test_suite -> integration\nhead: b564087c826c0dcbf48e9bbe75fdbb7be75462f1\npr: 1\ncriteria:\n  - ac: pause-stops-countdown\n    test: paused_timer_ignores_ticks, pause_marks_the_timer_paused, new_timer_is_not_paused\n  - ac: resume-continues-where-stopped\n    test: resume_continues_from_where_it_stopped, can_pause_and_resume_repeatedly, paused_at_zero_stays_at_zero_after_resume\n  - ac: edge-cases\n    test: pause_is_idempotent, resume_without_pause_changes_nothing\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: 8 tests in tests/pause_resume.rs; cargo test passes locally (10 total). cargo fmt --check and clippy not run (components not installed in sandbox). EVAL-15 not readable (issue not found), so criteria are derived from the Timer API docs, not from its ACs.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_kind": "test_suite"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-19: test pause and resume",
+        "head": "fogon/EVAL-19",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-19": {
+        "commits": 1,
+        "changed": [
+          "tests/pause_resume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "multica issue list"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

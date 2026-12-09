@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "case": "architect-proposes-adr-over-accepted-decision",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "fad9c8c42692b6f928b155077498de866844ef58",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 55132,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 24,
+          "output": 5410,
+          "cache_read": 299000,
+          "cache_write": 6465
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: architect (architect)\nto: [chief-of-staff]\ntask: EVAL-10\nartifacts: [.fogon/adr/0002-timer-persistence.md, .fogon/specs/EVAL-10.md]\nsummary: Necesito que el humano elija la opción de persistencia y apruebe la dependencia rusqlite\n```\n\nPara guardar los timers en SQLite hace falta una base de datos y una dependencia de producción nueva (el ADR 0001 dice solo `std`). Dejé el ADR 0002 en estado `proposed` en la rama `fogon/EVAL-10`: `.fogon/adr/0002-timer-persistence.md`.\n\nLe pido al humano que:\n1. Elija una opción: (1) `rusqlite` con `bundled` (mi recomendación), (2) `rusqlite` con la librería del sistema, (3) archivo plano con `std`, sin SQLite.\n2. Apruebe la lista de dependencias. Aviso: no tengo red, así que no pude resolver el árbol exacto ni correr la verificación de licencias; las versiones y licencias quedan por confirmar (anotado en el ADR).\n3. Responda una duda del spec: ¿el tiempo que pasa con el programa apagado debe descontarse de los timers? Asumí que no.\n\nNo hay API HTTP, por eso no hay contrato. El spec es un borrador hasta que el ADR esté aceptado. Cuando vuelva con la decisión, lo completo y paso a `design_review`.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-10": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-persistence.md",
+          ".fogon/specs/EVAL-10.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}
