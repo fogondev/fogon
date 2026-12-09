@@ -468,9 +468,11 @@ fn fixed_findings(out: &mut Rejection, case: &Case<'_>, pull: &Pull) {
     }
     if pull.head_sha != case.head {
         let text = format!(
-            "head mismatch: handed off {}, pull request head is {}",
+            "head mismatch: handed off {}, pull request head is {}, and {} changes files outside .fogon/reviews/ or is not a later commit of {}",
             case.head,
-            clean_name(&pull.head_sha)
+            clean_name(&pull.head_sha),
+            clean_name(&pull.head_sha),
+            case.head
         );
         add(out, None, text, "push, then hand off the pushed commit");
     }

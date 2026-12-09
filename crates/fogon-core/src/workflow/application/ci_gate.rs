@@ -8,11 +8,11 @@ use async_trait::async_trait;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
-    Annotation, Case, CheckRun, Child, Covers, CriteriaReport, Criterion, Decision, Handoff,
-    JobLog, Limits, LogRead, Observation, Outcome, Pull, REJECT_LIMIT, Rejection, RejectsMetadata,
-    RequiredCheck, Review, VerdictFacts, check_mapping, decide, error_note, excerpt,
-    newest_handoff, next_count, no_handoff, no_mapping, rejection_of, rejections_in,
-    verdict_comment,
+    Annotation, Case, CheckRun, Child, Comparison, Covers, CriteriaReport, Criterion, Decision,
+    Handoff, JobLog, Limits, LogRead, Observation, Outcome, Pull, REJECT_LIMIT, Rejection,
+    RejectsMetadata, RequiredCheck, Review, VerdictFacts, check_mapping, decide, error_note,
+    excerpt, newest_handoff, next_count, no_handoff, no_mapping, rejection_of, rejections_in,
+    reviews_only, verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
 
@@ -39,6 +39,14 @@ pub trait Forge: Send + Sync {
     /// The plain-text log of a GitHub Actions job, up to 4 MiB; `None` when expired or not
     /// available.
     async fn job_log(&self, repo: &str, job: u64) -> Result<Option<String>, ForgeError>;
+    /// The comparison of `base` and `head` (both 40-character SHAs); `None` when GitHub does
+    /// not know one of them. Read only to apply the reviews-only rule (D84).
+    async fn compare(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<Comparison>, ForgeError>;
     /// The reviews of a pull request, every page (at most 1,000); used by the pass, not the gate.
     async fn reviews(&self, repo: &str, number: u64) -> Result<Vec<Review>, ForgeError>;
 }
@@ -243,6 +251,7 @@ async fn evaluate(
         .as_ref()
         .and_then(|h| Some((h.head.as_deref()?, h.pr?)));
     let mut report = None;
+    let mut accepted: Option<String> = None;
     let decision = match judged {
         None => Decision::Rejected(no_handoff()),
         Some((head, pr)) => {
@@ -253,7 +262,7 @@ async fn evaluate(
                 pr,
                 head,
             };
-            match poll(ports, config, &case, &issue.id).await {
+            match poll(ports, config, &case, &issue.id, &mut accepted).await {
                 Ok(Decision::Rejected(rejection)) => {
                     Decision::Rejected(with_excerpts(ports, project.repo.as_str(), rejection).await)
                 }
@@ -272,7 +281,11 @@ async fn evaluate(
     let facts = Judged {
         issue,
         handoff: handoff.as_ref(),
-        commit: judged,
+        commit: judged.map(|(head, pr)| (accepted.as_deref().unwrap_or(head), pr)),
+        handed_off: accepted
+            .is_some()
+            .then(|| judged.map(|(head, _)| head))
+            .flatten(),
         from_verdicts,
         report: report.as_ref(),
     };
@@ -285,13 +298,20 @@ async fn poll(
     config: &CiGateConfig,
     case: &Case<'_>,
     issue: &RemoteId,
+    accepted: &mut Option<String>,
 ) -> Result<Decision, String> {
     let limits = &config.limits;
     let mut required: Option<Vec<RequiredCheck>> = None;
+    let mut compared: Option<(String, bool)> = None;
     loop {
-        match read(ports, case, &mut required).await {
+        match read(ports, case, &mut required, &mut compared).await {
             Ok(None) => return Ok(Decision::Rejected(missing_pull(case.pr))),
-            Ok(Some((pull, runs))) => {
+            Ok(Some((pull, runs, head))) => {
+                *accepted = (head != case.head).then(|| head.clone());
+                let case = &Case {
+                    head: &head,
+                    ..*case
+                };
                 let required = required.as_deref().unwrap_or_default();
                 if required.is_empty() {
                     return Err(format!("no required checks configured on {}", case.base));
@@ -327,15 +347,45 @@ async fn read(
     ports: &CiGatePorts<'_>,
     case: &Case<'_>,
     required: &mut Option<Vec<RequiredCheck>>,
-) -> Result<Option<(Pull, Vec<CheckRun>)>, ForgeError> {
+    compared: &mut Option<(String, bool)>,
+) -> Result<Option<(Pull, Vec<CheckRun>, String)>, ForgeError> {
     let Some(pull) = ports.forge.pull(case.repo, case.pr).await? else {
         return Ok(None);
     };
     if required.is_none() {
         *required = Some(ports.forge.required_checks(case.repo, case.base).await?);
     }
-    let runs = ports.forge.check_runs(case.repo, case.head).await?;
-    Ok(Some((pull, runs)))
+    // The judged head: the handed-off one, or the pull request's when only reviews changed
+    // since (D84). The comparison is kept for the pair until the head moves.
+    let head = if pull.head_sha != case.head && stands_for(ports, case, &pull, compared).await? {
+        pull.head_sha.clone()
+    } else {
+        case.head.to_owned()
+    };
+    let runs = ports.forge.check_runs(case.repo, &head).await?;
+    Ok(Some((pull, runs, head)))
+}
+
+/// Whether the pull request's later head stands for the handed-off one (D84), comparing each
+/// pair once.
+async fn stands_for(
+    ports: &CiGatePorts<'_>,
+    case: &Case<'_>,
+    pull: &Pull,
+    compared: &mut Option<(String, bool)>,
+) -> Result<bool, ForgeError> {
+    if let Some((sha, same)) = compared.as_ref()
+        && *sha == pull.head_sha
+    {
+        return Ok(*same);
+    }
+    let comparison = ports
+        .forge
+        .compare(case.repo, case.head, &pull.head_sha)
+        .await?;
+    let same = comparison.is_some_and(|c| reviews_only(&c));
+    *compared = Some((pull.head_sha.clone(), same));
+    Ok(same)
 }
 
 /// Most failing checks that get an excerpt in one verdict.
@@ -427,8 +477,10 @@ fn missing_pull(number: u64) -> Rejection {
 struct Judged<'a> {
     issue: &'a GateIssue,
     handoff: Option<&'a Handoff>,
-    /// The handed-off commit and pull request, when the handoff had both.
+    /// The judged commit and pull request, when the handoff had both.
     commit: Option<(&'a str, u64)>,
+    /// The handed-off commit, when `commit` is a later one accepted by the reviews-only rule.
+    handed_off: Option<&'a str>,
     from_verdicts: u32,
     /// The criteria mapping judged against the logs, when it was.
     report: Option<&'a CriteriaReport>,
@@ -450,9 +502,7 @@ async fn finish(
     };
     let from_test_suite = facts.handoff.is_some_and(Handoff::from_test_suite);
     let none = Rejection::default();
-    let (head, pr) = facts
-        .commit
-        .map_or((None, None), |(h, p)| (Some(h), Some(p)));
+    let (head, pr) = facts.commit.unzip();
     let build = |outcome: Outcome<'_>, rejection: &Rejection, ignored: &[String]| {
         verdict_comment(&VerdictFacts {
             key: &issue.key,
@@ -464,6 +514,7 @@ async fn finish(
             ignored,
             from_test_suite,
             criteria: facts.report,
+            accepted_from: facts.handed_off,
         })
     };
     match decision {

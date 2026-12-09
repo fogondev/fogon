@@ -293,8 +293,8 @@ fn a_head_mismatch_names_both_commits() {
     assert_eq!(
         issues(&rejection),
         [format!(
-            "head mismatch: handed off {HEAD}, pull request head is {}",
-            "f".repeat(40)
+            "head mismatch: handed off {HEAD}, pull request head is {f}, and {f} changes files outside .fogon/reviews/ or is not a later commit of {HEAD}",
+            f = "f".repeat(40)
         )]
     );
 }

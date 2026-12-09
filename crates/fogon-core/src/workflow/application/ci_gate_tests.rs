@@ -9,7 +9,7 @@ use super::*;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::{RemoteId, Timestamp};
 use crate::workflow::domain::ci_gate::{
-    Annotation, CheckRun, Child, Limits, Pull, RejectsMetadata, RequiredCheck, Review,
+    Annotation, CheckRun, Child, Comparison, Limits, Pull, RejectsMetadata, RequiredCheck, Review,
 };
 use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 
@@ -58,6 +58,13 @@ struct FakeForge {
     /// The job log: `Some(None)` is an expired one, `None` a failing read.
     log: Result<Option<String>, ForgeError>,
     logs_asked: Mutex<Vec<u64>>,
+    /// The pull request head the `n`th read answers (the last repeats); empty keeps `HEAD`.
+    heads: Vec<String>,
+    pulls_read: Mutex<usize>,
+    /// The comparison answered for a pull request head; none known is a 404.
+    comparisons: Vec<(String, Result<Option<Comparison>, ForgeError>)>,
+    compared: Mutex<Vec<(String, String)>>,
+    runs_asked: Mutex<Vec<String>>,
 }
 
 impl FakeForge {
@@ -74,6 +81,11 @@ impl FakeForge {
             annotations: Some(Vec::new()),
             log: Ok(None),
             logs_asked: Mutex::new(Vec::new()),
+            heads: Vec::new(),
+            pulls_read: Mutex::new(0),
+            comparisons: Vec::new(),
+            compared: Mutex::new(Vec::new()),
+            runs_asked: Mutex::new(Vec::new()),
         }
     }
 
@@ -86,7 +98,29 @@ impl FakeForge {
 #[async_trait]
 impl Forge for FakeForge {
     async fn pull(&self, _: &str, _: u64) -> Result<Option<Pull>, ForgeError> {
-        Ok(self.pull.lock().unwrap().clone())
+        let mut pull = self.pull.lock().unwrap().clone();
+        let mut read = self.pulls_read.lock().unwrap();
+        if let (Some(pull), false) = (pull.as_mut(), self.heads.is_empty()) {
+            pull.head_sha
+                .clone_from(&self.heads[(*read).min(self.heads.len() - 1)]);
+        }
+        *read += 1;
+        Ok(pull)
+    }
+    async fn compare(
+        &self,
+        _: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<Comparison>, ForgeError> {
+        self.compared
+            .lock()
+            .unwrap()
+            .push((base.to_owned(), head.to_owned()));
+        self.comparisons
+            .iter()
+            .find(|(h, _)| h == head)
+            .map_or(Ok(None), |(_, c)| c.clone())
     }
     async fn required_checks(
         &self,
@@ -96,7 +130,8 @@ impl Forge for FakeForge {
         self.base_asked.lock().unwrap().push(branch.to_owned());
         Ok(self.required.clone())
     }
-    async fn check_runs(&self, _: &str, _: &str) -> Result<Vec<CheckRun>, ForgeError> {
+    async fn check_runs(&self, _: &str, sha: &str) -> Result<Vec<CheckRun>, ForgeError> {
+        self.runs_asked.lock().unwrap().push(sha.to_owned());
         let mut reads = self.reads.lock().unwrap();
         let at = (*reads).min(self.runs.len() - 1);
         *reads += 1;
@@ -751,4 +786,126 @@ async fn a_red_check_is_rejected_before_the_mapping_is_judged() {
     let issues = FakeIssues::new(vec![handoff_with(HEAD, MAPPED)]);
     evaluate(&forge, &issues, true).await;
     assert!(!issues.writes()[1].contains("criteria: {passed"));
+}
+
+const LATER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const LATEST: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+fn comparison(status: &str, files: &[&str]) -> Comparison {
+    Comparison {
+        status: status.into(),
+        files: Some(
+            files
+                .iter()
+                .map(|f| crate::workflow::domain::ci_gate::ChangedFile {
+                    filename: (*f).into(),
+                    previous_filename: None,
+                })
+                .collect(),
+        ),
+    }
+}
+
+#[tokio::test]
+async fn a_reviews_only_later_head_is_judged_and_named_in_the_approval() {
+    let mut forge = FakeForge::new(passing());
+    forge.heads = vec![LATER.into()];
+    forge.comparisons = vec![(
+        LATER.into(),
+        Ok(Some(comparison("ahead", &[".fogon/reviews/a.md"]))),
+    )];
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert_eq!(evaluate(&forge, &issues, true).await, GateOutcome::Approved);
+    assert_eq!(forge.runs_asked.lock().unwrap().as_slice(), [LATER]);
+    let writes = issues.writes();
+    assert!(writes[0].contains(&format!("head: {LATER}")), "{writes:?}");
+    assert!(writes[0].contains(&format!(
+        "head {LATER} accepted: only .fogon/reviews/ changed since the handed-off {HEAD} (D84)"
+    )));
+    assert_eq!(writes[1], "status security_review");
+}
+
+#[tokio::test]
+async fn a_later_head_that_changes_code_is_rejected_with_the_reason() {
+    let mut forge = FakeForge::new(passing());
+    forge.heads = vec![LATER.into()];
+    forge.comparisons = vec![(
+        LATER.into(),
+        Ok(Some(comparison(
+            "ahead",
+            &[".fogon/reviews/a.md", "src/lib.rs"],
+        ))),
+    )];
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::Rejected { rejections: 1, .. }
+    ));
+    let text = issues.writes().join("\n");
+    assert!(text.contains("head mismatch") && text.contains("outside .fogon/reviews/"));
+}
+
+#[tokio::test]
+async fn an_unchanged_head_is_never_compared() {
+    let forge = FakeForge::new(passing());
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert_eq!(evaluate(&forge, &issues, true).await, GateOutcome::Approved);
+    assert!(forge.compared.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failing_compare_is_a_gate_error_and_an_unknown_one_a_head_mismatch() {
+    let mut forge = FakeForge::new(passing());
+    forge.heads = vec![LATER.into()];
+    forge.comparisons = vec![(LATER.into(), Err(ForgeError))];
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::GateError(_)
+    ));
+    assert!(forge.compared.lock().unwrap().len() > 1, "retried");
+    assert!(issues.writes().iter().all(|w| !w.contains("rejections:")));
+
+    let mut forge = FakeForge::new(passing());
+    forge.heads = vec![LATER.into()];
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::Rejected { .. }
+    ));
+    assert!(issues.writes().join("\n").contains("head mismatch"));
+}
+
+#[tokio::test]
+async fn a_head_that_moves_to_code_is_compared_again_and_each_pair_once() {
+    let mut forge = FakeForge::new(vec![
+        Some(vec![]),
+        Some(vec![run("test", "queued", None)]),
+        Some(vec![run("test", "queued", None)]),
+        passing().remove(0),
+    ]);
+    forge.heads = vec![LATER.into(), LATER.into(), LATEST.into()];
+    forge.comparisons = vec![
+        (
+            LATER.into(),
+            Ok(Some(comparison("ahead", &[".fogon/reviews/a.md"]))),
+        ),
+        (
+            LATEST.into(),
+            Ok(Some(comparison("ahead", &["src/lib.rs"]))),
+        ),
+    ];
+    let issues = FakeIssues::new(vec![handoff(HEAD)]);
+    assert!(matches!(
+        evaluate(&forge, &issues, true).await,
+        GateOutcome::Rejected { .. }
+    ));
+    let compared = forge.compared.lock().unwrap().clone();
+    assert_eq!(
+        compared,
+        [
+            (HEAD.to_owned(), LATER.to_owned()),
+            (HEAD.to_owned(), LATEST.to_owned())
+        ]
+    );
 }
