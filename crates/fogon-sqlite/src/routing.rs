@@ -1,15 +1,20 @@
 //! [`RoutingStore`] on the state database: the watermark, the queue of issues to read and one row
 //! per checked status move (migration 8). Every value is a bound parameter.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use fogon_core::factory::application::StateError;
+use fogon_core::factory::domain::RemoteId;
 use fogon_core::factory::domain::{StateScope, Timestamp};
-use fogon_core::workflow::application::{MoveRow, QueuedIssue, RoutingStart, RoutingStore};
+use fogon_core::workflow::application::{
+    MoveRow, QueuedIssue, RoutingStart, RoutingStore, RunStore,
+};
 use sea_query::{Expr, ExprTrait, OnConflict, Order, Query};
 use sqlx::SqliteConnection;
 
-use crate::db::{driver_error, exec, fetch, int, text};
-use crate::schema::{RoutingMove, RoutingQueue, RoutingWatermark};
+use crate::db::{driver_error, exec, fetch, int, opt_text, text};
+use crate::schema::{Routing, RoutingMove, RoutingQueue, RoutingWatermark};
 use crate::store::{SqliteStateStore, read_remote};
 
 /// The watermark row of the scope, when there is one.
@@ -219,5 +224,103 @@ impl RoutingStore for SqliteStateStore {
         exec(&mut tx, &insert).await?;
         tx.commit().await.map_err(|e| driver_error(&e))?;
         Ok(u32::try_from(failures).unwrap_or(u32::MAX))
+    }
+}
+
+#[async_trait]
+impl RunStore for SqliteStateStore {
+    async fn routed(
+        &self,
+        scope: &StateScope,
+        runs: &[String],
+    ) -> Result<HashSet<String>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .column(Routing::RunId)
+            .from(Routing::Table)
+            .and_where(Expr::col(Routing::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(Routing::RunId).is_in(runs.iter().map(String::as_str)));
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| text(row, "run_id"))
+            .collect()
+    }
+
+    async fn moves_between(
+        &self,
+        scope: &StateScope,
+        issue: &RemoteId,
+        actor: &str,
+        window: (Timestamp, Timestamp),
+    ) -> Result<Vec<MoveRow>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                RoutingMove::ActivityId,
+                RoutingMove::At,
+                RoutingMove::Outcome,
+                RoutingMove::Rule,
+            ])
+            .from(RoutingMove::Table)
+            .and_where(Expr::col(RoutingMove::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RoutingMove::IssueId).eq(issue.as_str()))
+            .and_where(Expr::col(RoutingMove::ActorId).eq(actor))
+            .and_where(Expr::col(RoutingMove::At).between(window.0.0, window.1.0))
+            .order_by(RoutingMove::At, Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(MoveRow {
+                    activity: text(row, "activity_id")?,
+                    issue: issue.clone(),
+                    actor: Some(actor.to_owned()),
+                    at: Timestamp(int(row, "at")?),
+                    outcome: match text(row, "outcome")?.as_str() {
+                        "allowed" => "allowed",
+                        "member" => "member",
+                        _ => "illegal_move",
+                    },
+                    rule: opt_text(row, "rule")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn record(
+        &self,
+        scope: &StateScope,
+        (run, issue): (&RemoteId, &RemoteId),
+        outcome: &str,
+        now: Timestamp,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(Routing::Table)
+            .columns([
+                Routing::Scope,
+                Routing::RunId,
+                Routing::IssueId,
+                Routing::Outcome,
+                Routing::DecidedAt,
+            ])
+            .values_panic([
+                scope.as_str().into(),
+                run.as_str().into(),
+                issue.as_str().into(),
+                outcome.into(),
+                now.0.into(),
+            ])
+            .on_conflict(
+                OnConflict::columns([Routing::Scope, Routing::RunId])
+                    .do_nothing()
+                    .to_owned(),
+            );
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
     }
 }

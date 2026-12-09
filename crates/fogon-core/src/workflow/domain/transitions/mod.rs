@@ -10,7 +10,7 @@ mod move_check_tests;
 #[cfg(test)]
 mod tests;
 
-pub use check::check_move;
+pub use check::{check_move, rejections};
 pub use facts::{Activity, Facts, History, Message, MoveIssue, Refusal};
 pub use move_check::{MoveVerdict, check_activity};
 pub use table::{

@@ -17,8 +17,8 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
     Agents, ChatSessions, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage,
-    ProjectMembers, Projects, RegistryRepos, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
-    SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    ProjectMembers, Projects, RegistryRepos, Routing, RoutingMove, RoutingQueue, RoutingWatermark,
+    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -157,6 +157,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_activity_indexes(),
         add_chat_sessions(),
         add_routing_tables(),
+        add_routing_runs(),
     ]
 }
 
@@ -208,6 +209,25 @@ fn add_routing_tables() -> Migration {
                     .take(),
             ),
         ],
+    }
+}
+
+/// Migration 9: one row per routed run (FOGO-186).
+fn add_routing_runs() -> Migration {
+    Migration {
+        version: 9,
+        name: "add_routing_runs",
+        statements: vec![create_table(
+            Table::create()
+                .table(Routing::Table)
+                .col(text_col(Routing::Scope))
+                .col(text_col(Routing::RunId))
+                .col(text_col(Routing::IssueId))
+                .col(text_col(Routing::Outcome))
+                .col(big_col(Routing::DecidedAt))
+                .primary_key(Index::create().col(Routing::Scope).col(Routing::RunId))
+                .take(),
+        )],
     }
 }
 
