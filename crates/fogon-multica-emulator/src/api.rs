@@ -750,8 +750,8 @@ impl State {
         let skip = usize::try_from(query.offset).unwrap_or(usize::MAX);
         let page: Vec<Value> = issues.into_iter().skip(skip).take(100).cloned().collect();
         ok!(
-            json!({"issues": page, "has_more": query.offset + 100 < total, "total": total,
-            "limit": 100, "offset": query.offset})
+            // Multica's server shape: no `has_more`, `limit` or `offset` (its CLI adds those).
+            json!({"created_by_user_id": "", "issues": page, "total": total})
         )
     }
 

@@ -13,6 +13,7 @@ set -eu
 
 REPO=/Users/andrewortiz/developments/fogon.dev/fogon
 STACK=node,npm,npx,pnpm,cargo
+GH_DIR=/opt/homebrew/bin
 # The variables `factory.yaml` interpolates; nothing else of the `.env` reaches the install.
 ALLOWED="MULTICA_URL MULTICA_API_TOKEN MULTICA_WORKSPACE"
 
@@ -65,7 +66,8 @@ main() {
         set -- "$@" "$pair"
     done < "$work/env"
     cd /
-    sudo -u fogon env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@" \
+    # The ci-gate role (D76) records the absolute path of gh, which Homebrew installs.
+    sudo -u fogon env -i HOME="$home" PATH="/usr/bin:/bin:/usr/sbin:/sbin:$GH_DIR" "$@" \
         /usr/local/bin/fogon permissions install --stack-commands "$STACK"
     sudo -u fogon env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@" \
         /usr/local/bin/fogon permissions check

@@ -41,6 +41,13 @@ class EnvPairs(unittest.TestCase):
         self.assertTrue(got[1].startswith("MULTICA_API_TOKEN=mul_$(touch "), got[1])
         self.assertEqual(got[2], "MULTICA_WORKSPACE=fogondev")
 
+    def test_permissions_install_can_find_gh(self) -> None:
+        # The ci-gate role (D76) refuses to install when gh is not on PATH.
+        text = HELPER.read_text(encoding="utf-8")
+        self.assertIn("GH_DIR=/opt/homebrew/bin\n", text)
+        install = text[text.index("permissions install") - 200 : text.index("permissions install")]
+        self.assertIn('PATH="/usr/bin:/bin:/usr/sbin:/sbin:$GH_DIR"', install)
+
     def test_sourcing_the_helper_as_a_library_runs_nothing(self) -> None:
         out = subprocess.run(
             ["sh", "-c", f'. "{HELPER}"; echo loaded'],
