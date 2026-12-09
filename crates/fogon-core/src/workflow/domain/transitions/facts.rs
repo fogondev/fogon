@@ -1,9 +1,11 @@
 //! What every rule reads about an issue, built from what the orchestrator returned (spec
 //! FOGO-172, "Facts"). Pure: nothing here reads a clock or the network.
 
+use std::collections::BTreeMap;
+
 use super::table::{CHIEF_OF_STAFF, Table};
 use crate::factory::domain::{RemoteId, Timestamp};
-use crate::workflow::domain::ci_gate::{HeaderRead, read_message_header};
+use crate::workflow::domain::ci_gate::{HeaderRead, RejectsMetadata, read_message_header};
 use crate::workflow::domain::{Author, AuthorKind, IssueThread, MessageKind, ThreadComment};
 
 /// The issue as `getIssue` returns it, with the fields the rules need.
@@ -25,6 +27,8 @@ pub struct MoveIssue {
     pub has_parent: bool,
     /// `fogon_kind` of its metadata: untrusted by itself.
     pub kind: Option<String>,
+    /// `fogon_rejects_<gate>` of its metadata, by gate: untrusted, only a floor for the count.
+    pub rejects: BTreeMap<String, RejectsMetadata>,
 }
 
 /// One `status_changed` activity of the timeline.
@@ -64,6 +68,8 @@ pub struct Message {
     pub result: Option<String>,
     /// `transition: X -> Y`.
     pub transition: Option<(String, String)>,
+    /// `head:` of the message.
+    pub head: Option<String>,
 }
 
 /// Facts about one issue at one moment.
@@ -79,6 +85,12 @@ pub struct Facts {
     pub blocked_from: Option<String>,
     /// `fogon_kind`, only on a sub-issue the Chief of Staff created.
     pub kind: Option<String>,
+    /// When `S` is `blocked`: when `blocked_from` was entered before the block, and the block.
+    pub blocked_visit: Option<(Timestamp, Timestamp)>,
+    /// By gate, the reset point of the D19 count (F2, N6).
+    pub resets: BTreeMap<String, Timestamp>,
+    /// `fogon_rejects_<gate>` of the metadata, by gate.
+    pub rejects: BTreeMap<String, RejectsMetadata>,
     /// The messages, oldest first.
     pub messages: Vec<Message>,
 }
@@ -111,7 +123,36 @@ fn message_of(comment: &ThreadComment, key: &str) -> Option<Message> {
         gate: scalar("gate"),
         result: scalar("result"),
         transition: header.scalar("transition").and_then(transition_of),
+        head: scalar("head"),
     })
+}
+
+/// The reset point of each gate's D19 count: the move that ended a block at that gate (the first
+/// move out of `blocked` after it), when a member or the Chief of Staff's agent made it (N6; a
+/// move with no actor resets nothing). The newest such point wins.
+fn resets(history: &History, table: &Table) -> BTreeMap<String, Timestamp> {
+    let chief = table.agent(CHIEF_OF_STAFF);
+    let allowed = |a: &Activity| {
+        a.actor.as_ref().is_some_and(|who| {
+            who.kind == AuthorKind::Member
+                || (who.kind == AuthorKind::Agent && Some(who.id.as_str()) == chief)
+        })
+    };
+    let mut out = BTreeMap::new();
+    for block in history.activities.iter().filter(|a| a.to == "blocked") {
+        let reset = history
+            .activities
+            .iter()
+            .filter(|a| a.from == "blocked" && a.at > block.at)
+            .min_by_key(|a| a.at)
+            .filter(|a| allowed(a))
+            .map(|a| a.at);
+        if let Some(at) = reset {
+            let slot = out.entry(block.from.clone()).or_insert(at);
+            *slot = (*slot).max(at);
+        }
+    }
+    out
 }
 
 impl Facts {
@@ -138,6 +179,18 @@ impl Facts {
         let blocked_from = (issue.status == "blocked")
             .then(|| newest_to("blocked").map(|a| a.from.clone()))
             .flatten();
+        let blocked_visit = (issue.status == "blocked")
+            .then(|| newest_to("blocked"))
+            .flatten()
+            .map(|block| {
+                let entered = history
+                    .activities
+                    .iter()
+                    .filter(|a| a.to == block.from && a.at < block.at)
+                    .map(|a| a.at)
+                    .max();
+                (entered.unwrap_or(issue.created_at), block.at)
+            });
         let by_chief = issue.creator.kind == AuthorKind::Agent
             && table.agent(CHIEF_OF_STAFF) == Some(issue.creator.id.as_str());
         let mut messages: Vec<Message> = thread
@@ -152,6 +205,9 @@ impl Facts {
             entered: newest_to(&issue.status).map_or(issue.created_at, |a| a.at),
             blocked_from,
             kind: issue.kind.clone().filter(|_| by_chief && issue.has_parent),
+            blocked_visit,
+            resets: resets(history, table),
+            rejects: issue.rejects.clone(),
             messages,
         })
     }
@@ -159,10 +215,22 @@ impl Facts {
     /// The newest message by `role` written after `entered` (N1: an earlier visit never counts).
     #[must_use]
     pub fn newest_by(&self, table: &Table, role: &str) -> Option<&Message> {
+        self.newest_between(table, role, self.entered, None)
+    }
+
+    /// The newest message by `role` written after `from` and, when given, before `until`.
+    #[must_use]
+    pub fn newest_between(
+        &self,
+        table: &Table,
+        role: &str,
+        from: Timestamp,
+        until: Option<Timestamp>,
+    ) -> Option<&Message> {
         let id = table.agent(role)?;
         self.messages
             .iter()
             .rev()
-            .find(|m| m.author_id == id && m.at > self.entered)
+            .find(|m| m.author_id == id && m.at > from && until.is_none_or(|u| m.at < u))
     }
 }

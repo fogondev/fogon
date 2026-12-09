@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::factory::domain::{RemoteId, Timestamp};
+use crate::workflow::domain::ci_gate::RejectsMetadata;
 use crate::workflow::domain::{Author, AuthorKind, IssueThread, MessageKind, ThreadComment};
 
 const PROJECT: &str = "p1";
@@ -44,6 +47,7 @@ fn msg(agent: &str, kind: MessageKind, at: i64, extra: (&str, &str, &str)) -> Me
             .2
             .split_once(" -> ")
             .map(|(a, b)| (a.to_owned(), b.to_owned())),
+        head: None,
     }
 }
 
@@ -54,6 +58,9 @@ fn facts(status: &str, kind: Option<&str>, messages: Vec<Message>) -> Facts {
         entered: at(100),
         blocked_from: None,
         kind: kind.map(str::to_owned),
+        blocked_visit: None,
+        resets: BTreeMap::new(),
+        rejects: BTreeMap::new(),
         messages,
     }
 }
@@ -246,16 +253,13 @@ fn only_the_chief_of_staff_leaves_blocked_and_only_to_where_it_came_from_or_spec
     let t = table();
     let mut f = facts("blocked", None, vec![]);
     f.blocked_from = Some("in_dev".into());
+    f.blocked_visit = Some((at(50), at(90)));
     assert_eq!(check_move(&t, "chief-of-staff", &f, "in_dev"), Ok(()));
     assert_eq!(check_move(&t, "chief-of-staff", &f, "spec_ready"), Ok(()));
     assert!(check_move(&t, "chief-of-staff", &f, "security_review").is_err());
     assert!(check_move(&t, "developer", &f, "in_dev").is_err());
     f.blocked_from = None;
     assert!(reason(check_move(&t, "chief-of-staff", &f, "in_dev")).contains("blocked from"));
-    f.blocked_from = Some("ready_for_human".into());
-    assert!(
-        reason(check_move(&t, "chief-of-staff", &f, "ready_for_human")).contains("not available")
-    );
 }
 
 #[test]
@@ -277,21 +281,241 @@ fn the_chief_of_staff_moves_by_its_own_rules() {
     assert!(cos("in_dev", None, "done").is_err());
 }
 
-#[test]
-fn moving_to_ready_for_human_is_refused_until_the_head_check_exists() {
-    let t = table();
-    let f = facts(
-        "security_review",
-        None,
-        vec![verdict(
+const HEAD_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const HEAD_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn with_head(mut m: Message, head: Option<&str>) -> Message {
+    m.head = head.map(str::to_owned);
+    m
+}
+
+fn approval(when: i64, head: Option<&str>) -> Message {
+    with_head(
+        verdict(
             "a-ciso",
-            150,
+            when,
             "security_review",
             "approved",
             "security_review -> ready_for_human",
-        )],
+        ),
+        head,
+    )
+}
+
+fn integrated(agent: &str, when: i64, head: Option<&str>) -> Message {
+    with_head(
+        verdict(
+            agent,
+            when,
+            "integration",
+            "approved",
+            "integration -> security_review",
+        ),
+        head,
+    )
+}
+
+#[test]
+fn ready_for_human_needs_the_approval_of_the_integrated_head() {
+    let t = table();
+    let go = |kind, messages| {
+        check_move(
+            &t,
+            "ciso",
+            &facts("security_review", kind, messages),
+            "ready_for_human",
+        )
+    };
+    let gate = integrated("a-gate", 90, Some(HEAD_A));
+    assert_eq!(
+        go(None, vec![gate.clone(), approval(150, Some(HEAD_A))]),
+        Ok(())
     );
-    assert!(reason(check_move(&t, "ciso", &f, "ready_for_human")).contains("not available"));
+    assert!(go(None, vec![gate.clone(), approval(150, Some(HEAD_B))]).is_err());
+    assert!(go(None, vec![gate.clone(), approval(150, None)]).is_err());
+    assert!(
+        go(None, vec![approval(150, Some(HEAD_A))]).is_err(),
+        "no integrated head"
+    );
+    let other = integrated("a-dev", 90, Some(HEAD_A));
+    assert!(go(None, vec![other, approval(150, Some(HEAD_A))]).is_err());
+    let earlier = approval(50, Some(HEAD_A));
+    assert!(
+        go(None, vec![gate.clone(), earlier]).is_err(),
+        "N1: an earlier visit"
+    );
+    let handoff = with_head(
+        handoff("a-ops", 120, "infra -> security_review"),
+        Some(HEAD_B),
+    );
+    let infra = go(
+        Some("infrastructure"),
+        vec![gate, handoff, approval(150, Some(HEAD_B))],
+    );
+    assert_eq!(
+        infra,
+        Ok(()),
+        "an infrastructure sub-issue uses DevOps's head"
+    );
+}
+
+fn rejected(when: i64) -> Message {
+    verdict(
+        "a-ciso",
+        when,
+        "security_review",
+        "rejected",
+        "security_review -> in_dev",
+    )
+}
+
+fn at_limit(messages: Vec<Message>) -> Facts {
+    facts("security_review", None, messages)
+}
+
+#[test]
+fn a_send_back_at_the_d19_limit_is_refused() {
+    let t = table();
+    let go = |f: &Facts| check_move(&t, "ciso", f, "in_dev");
+    assert_eq!(go(&at_limit(vec![rejected(110), rejected(120)])), Ok(()));
+    let three = at_limit(vec![rejected(110), rejected(120), rejected(130)]);
+    assert!(reason(go(&three)).contains("rejection limit reached (D19, 3 of 3)"));
+    // A verdict that only says it blocks resets nothing; another agent's verdicts do not count.
+    let claims = verdict(
+        "a-ciso",
+        125,
+        "security_review",
+        "rejected",
+        "security_review -> blocked",
+    );
+    let other = verdict(
+        "a-dev",
+        128,
+        "security_review",
+        "rejected",
+        "security_review -> in_dev",
+    );
+    assert!(go(&at_limit(vec![rejected(110), claims, rejected(130), other])).is_err());
+    // The metadata is a floor: 0 does not lower the count, junk counts as the limit.
+    let mut zero = at_limit(vec![rejected(110), rejected(120), rejected(130)]);
+    zero.rejects
+        .insert("security_review".into(), RejectsMetadata::Number(0));
+    assert!(go(&zero).is_err());
+    let mut floor = at_limit(vec![rejected(130)]);
+    floor.rejects.insert(
+        "security_review".into(),
+        RejectsMetadata::Text("abc".into()),
+    );
+    assert!(go(&floor).is_err());
+    floor
+        .rejects
+        .insert("security_review".into(), RejectsMetadata::Number(3));
+    assert!(go(&floor).is_err());
+}
+
+#[test]
+fn a_reset_point_restarts_the_count() {
+    let t = table();
+    let mut f = at_limit(vec![
+        rejected(110),
+        rejected(120),
+        rejected(130),
+        rejected(210),
+    ]);
+    f.resets.insert("security_review".into(), at(200));
+    assert_eq!(check_move(&t, "ciso", &f, "in_dev"), Ok(()));
+}
+
+fn history_with_move_out(actor: Option<(AuthorKind, &str)>) -> History {
+    let mut out = change("blocked", "in_dev", 200);
+    out.actor = actor.map(|(kind, id)| Author {
+        kind,
+        id: RemoteId::new(id).unwrap(),
+    });
+    History {
+        activities: vec![change("security_review", "blocked", 150), out],
+        truncated: false,
+    }
+}
+
+#[test]
+fn the_reset_point_counts_only_when_the_chief_of_staff_or_a_member_moved_it() {
+    let t = table();
+    let i = issue(AuthorKind::Member, "m", false, None);
+    let rejections = |actor| {
+        let comments = [110, 120, 130]
+            .map(|n| comment(AuthorKind::Agent, "a-ciso", n, VERDICT))
+            .to_vec();
+        let f = Facts::build(
+            &i,
+            &history_with_move_out(actor),
+            &thread(comments, false),
+            &t,
+        )
+        .unwrap();
+        check_move(&t, "ciso", &f, "in_dev")
+    };
+    assert!(
+        rejections(Some((AuthorKind::Agent, "a-dev"))).is_err(),
+        "N6: no reset"
+    );
+    assert_eq!(rejections(Some((AuthorKind::Agent, "a-chief"))), Ok(()));
+    assert_eq!(rejections(Some((AuthorKind::Member, "m"))), Ok(()));
+    assert!(rejections(None).is_err(), "N1: no actor, no reset");
+}
+
+#[test]
+fn an_unrelated_unblock_does_not_reset_another_gates_count() {
+    let t = table();
+    let i = issue(AuthorKind::Member, "m", false, None);
+    let chief = |mut a: Activity| {
+        a.actor = Some(Author {
+            kind: AuthorKind::Agent,
+            id: RemoteId::new("a-chief").unwrap(),
+        });
+        a
+    };
+    let history = History {
+        activities: vec![
+            change("security_review", "blocked", 150),
+            change("blocked", "in_dev", 160),
+            change("in_dev", "blocked", 170),
+            chief(change("blocked", "in_dev", 180)),
+        ],
+        truncated: false,
+    };
+    let comments = [110, 120, 130]
+        .map(|n| comment(AuthorKind::Agent, "a-ciso", n, VERDICT))
+        .to_vec();
+    let f = Facts::build(&i, &history, &thread(comments, false), &t).unwrap();
+    assert!(check_move(&t, "ciso", &f, "in_dev").is_err());
+    let mut ended = history;
+    ended.activities[1] = chief(ended.activities[1].clone());
+    let comments = [110, 120, 130]
+        .map(|n| comment(AuthorKind::Agent, "a-ciso", n, VERDICT))
+        .to_vec();
+    let f = Facts::build(&i, &ended, &thread(comments, false), &t).unwrap();
+    assert_eq!(check_move(&t, "ciso", &f, "in_dev"), Ok(()));
+}
+
+#[test]
+fn the_chief_of_staff_resumes_a_d19_block_at_the_send_back_status() {
+    let t = table();
+    let mut f = facts("blocked", None, vec![rejected(130)]);
+    f.blocked_from = Some("security_review".into());
+    f.entered = at(150);
+    f.blocked_visit = Some((at(100), at(150)));
+    let cos = |f: &Facts, to| check_move(&t, "chief-of-staff", f, to);
+    assert_eq!(cos(&f, "in_dev"), Ok(()));
+    assert!(cos(&f, "integration").is_err());
+    f.messages = vec![rejected(90)];
+    assert!(cos(&f, "in_dev").is_err(), "a verdict of an earlier visit");
+    f.messages = vec![approval(130, Some(HEAD_A))];
+    assert!(cos(&f, "in_dev").is_err(), "an approval is not a D19 block");
+    // M7 also applies when resuming to ready_for_human.
+    f.blocked_from = Some("ready_for_human".into());
+    f.messages = vec![];
+    assert!(cos(&f, "ready_for_human").is_err());
 }
 
 fn comment(kind: AuthorKind, id: &str, at: i64, body: &str) -> ThreadComment {
@@ -319,6 +543,7 @@ fn issue(creator: AuthorKind, creator_id: &str, parent: bool, kind: Option<&str>
         created_at: at(10),
         has_parent: parent,
         kind: kind.map(str::to_owned),
+        rejects: BTreeMap::new(),
     }
 }
 

@@ -97,6 +97,7 @@ impl WorkflowPolicy {
     #[must_use]
     pub fn table(&self, project: &str) -> Option<Table> {
         Some(Table {
+            limit: self.limit,
             steps: self.projects.get(project)?.steps.clone(),
             agents: self.agents.clone(),
         })
@@ -106,6 +107,7 @@ impl WorkflowPolicy {
 /// One project's table with the agents' ids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
+    limit: u32,
     steps: Vec<Step>,
     agents: BTreeMap<String, String>,
 }
@@ -146,6 +148,12 @@ impl Table {
         kind.and_then(|k| step.back_by_kind.get(k))
             .or(step.back.as_ref())
             .map(String::as_str)
+    }
+
+    /// D19's limit.
+    #[must_use]
+    pub fn limit(&self) -> u32 {
+        self.limit
     }
 
     /// The agent id of `role`.

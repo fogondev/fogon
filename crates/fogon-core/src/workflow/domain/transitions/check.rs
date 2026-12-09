@@ -1,13 +1,12 @@
 //! `check_move`: whether a role may move an issue to a status now (spec FOGO-172, M0 to M6).
 //!
-//! The D19 limit and M7 (`ready_for_human`) belong to FOGO-180: until then a send-back is not
-//! limited and every move to `ready_for_human` is refused.
+//! Also the D19 limit on send-backs and M7 (`ready_for_human` only with the CISO's approval of the
+//! integrated head), FOGO-180.
 
 use super::facts::{Facts, Message, Refusal};
 use super::table::{CHIEF_OF_STAFF, Table};
+use crate::factory::domain::Timestamp;
 use crate::workflow::domain::MessageKind;
-
-const NO_HEAD_CHECK: &str = "ready_for_human check not available";
 
 /// What the message must say: its kind, the `(gate, result)` of a verdict, and `from -> to`.
 struct Wanted<'a> {
@@ -71,7 +70,7 @@ pub fn check_move(table: &Table, actor: &str, facts: &Facts, target: &str) -> Re
             ));
         }
         return if target == "ready_for_human" {
-            refuse(NO_HEAD_CHECK)
+            check_head(table, facts, facts.entered, None)
         } else {
             Ok(())
         };
@@ -83,11 +82,18 @@ pub fn check_move(table: &Table, actor: &str, facts: &Facts, target: &str) -> Re
             from: s,
             to: target,
         };
-        return if says(message, &wanted) {
+        if !says(message, &wanted) {
+            return refuse(format!(
+                "{actor} has not posted a rejected verdict for {s} -> {target} in this visit of {s}"
+            ));
+        }
+        let n = rejections(table, facts, s);
+        return if n < table.limit() {
             Ok(())
         } else {
             refuse(format!(
-                "{actor} has not posted a rejected verdict for {s} -> {target} in this visit of {s}"
+                "rejection limit reached (D19, {n} of {}): move to blocked",
+                table.limit()
             ))
         };
     }
@@ -108,15 +114,30 @@ pub fn check_move(table: &Table, actor: &str, facts: &Facts, target: &str) -> Re
 fn chief_of_staff(table: &Table, facts: &Facts, target: &str) -> Result<(), Refusal> {
     let (s, kind) = (facts.status.as_str(), facts.kind.as_deref());
     if s == "blocked" {
-        let Some(from) = facts.blocked_from.as_deref() else {
+        let (Some(from), Some(visit)) = (facts.blocked_from.as_deref(), facts.blocked_visit) else {
             return refuse("cannot tell where the issue was blocked from");
         };
         if target == "spec_ready" || from == target {
             return if target == "ready_for_human" {
-                refuse(NO_HEAD_CHECK)
+                check_head(table, facts, visit.0, Some(visit.1))
             } else {
                 Ok(())
             };
+        }
+        let verdict = facts
+            .newest_between(
+                table,
+                table.handler(from).unwrap_or(""),
+                visit.0,
+                Some(visit.1),
+            )
+            .is_some_and(|m| {
+                m.kind == MessageKind::Verdict
+                    && m.gate.as_deref() == Some(from)
+                    && m.result.as_deref() == Some("rejected")
+            });
+        if verdict && table.is_gate(from) && table.back(from, kind) == Some(target) {
+            return Ok(());
         }
     }
     let allowed = match (s, target) {
@@ -135,4 +156,84 @@ fn chief_of_staff(table: &Table, facts: &Facts, target: &str) -> Result<(), Refu
             facts.key
         ))
     }
+}
+
+/// `count(G)` (D19, F2): the larger of the handler's rejected verdicts after the reset point and
+/// the `fogon_rejects_<G>` counter (unreadable counts as the limit).
+fn rejections(table: &Table, facts: &Facts, gate: &str) -> u32 {
+    let Some(id) = table.handler(gate).and_then(|role| table.agent(role)) else {
+        return 0;
+    };
+    let reset = facts.resets.get(gate).copied();
+    let verdicts = facts
+        .messages
+        .iter()
+        .filter(|m| {
+            m.author_id == id
+                && m.kind == MessageKind::Verdict
+                && m.gate.as_deref() == Some(gate)
+                && m.result.as_deref() == Some("rejected")
+                && reset.is_none_or(|r| m.at > r)
+        })
+        .count();
+    let metadata = facts
+        .rejects
+        .get(gate)
+        .map_or(0, |m| m.count_with(table.limit()));
+    u32::try_from(verdicts).unwrap_or(u32::MAX).max(metadata)
+}
+
+/// M7: the CISO's approval of `security_review` in the visit `(from, until)` carries the head that
+/// was integrated (or, on an infrastructure sub-issue, the head DevOps handed to the review).
+fn check_head(
+    table: &Table,
+    facts: &Facts,
+    from: Timestamp,
+    until: Option<Timestamp>,
+) -> Result<(), Refusal> {
+    let ciso = table.handler("security_review").unwrap_or("");
+    let approval = facts
+        .newest_between(table, ciso, from, until)
+        .filter(|m| {
+            m.kind == MessageKind::Verdict
+                && m.gate.as_deref() == Some("security_review")
+                && m.result.as_deref() == Some("approved")
+        })
+        .and_then(|m| m.head.as_deref());
+    let integrated = if facts.kind.as_deref() == Some("infrastructure") {
+        newest_head(table, facts, "infra", |m| {
+            m.kind == MessageKind::Handoff
+                && m.transition
+                    .as_ref()
+                    .is_some_and(|t| t.0 == "infra" && t.1 == "security_review")
+        })
+    } else {
+        newest_head(table, facts, "integration", |m| {
+            m.kind == MessageKind::Verdict
+                && m.gate.as_deref() == Some("integration")
+                && m.result.as_deref() == Some("approved")
+        })
+    };
+    match (approval, integrated) {
+        (Some(a), Some(h)) if a == h => Ok(()),
+        (None, _) => refuse("no approved security_review verdict with a head in this visit"),
+        (_, None) => refuse("the integrated head is unknown"),
+        _ => refuse("the approved head is not the integrated head"),
+    }
+}
+
+/// The `head:` of the newest message that `step`'s handler wrote and `wanted` accepts.
+fn newest_head<'a>(
+    table: &Table,
+    facts: &'a Facts,
+    step: &str,
+    wanted: impl Fn(&Message) -> bool,
+) -> Option<&'a str> {
+    let id = table.handler(step).and_then(|role| table.agent(role))?;
+    facts
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.author_id == id && wanted(m))
+        .and_then(|m| m.head.as_deref())
 }

@@ -16,6 +16,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::gate::rejects_of;
 use crate::sync::{unexpected, uuid_text};
 use crate::{MAX_BODY_BYTES, MAX_LIST_BYTES, MulticaOrchestrator};
 
@@ -125,6 +126,15 @@ impl MoveSource for MulticaOrchestrator {
                 .and_then(|m| m.get("fogon_kind"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            rejects: ["design_review", "integration", "security_review"]
+                .into_iter()
+                .map(|gate| {
+                    (
+                        gate.to_owned(),
+                        rejects_of(row.metadata.as_ref(), &format!("fogon_rejects_{gate}")),
+                    )
+                })
+                .collect(),
         })
     }
 
