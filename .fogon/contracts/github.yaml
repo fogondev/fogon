@@ -1,8 +1,11 @@
 openapi: 3.1.0
 info:
   title: GitHub REST API (subset consumed by fogon-github)
-  version: 1.1.0
+  version: 1.2.0
   description: |
+    1.2.0 (FOGO-188, D84, ADR 0020): `compareCommits` and the `Comparison` schema, read by the CI gate for the
+    reviews-only rule. Additive: every 1.1.0 operation and field is unchanged.
+
     1.1.0 (FOGO-94, part C7 of FOGO-85, the pass): `listPullReviews` and the `title` of `Pull`. Additive: every
     1.0.0 operation and field is unchanged. In `fogond` the same `gh api` transport runs as the human (the daemon's
     OS user, the human's own `gh` session), never as the agents' user; `gh` is found as C8 finds it (the first
@@ -181,6 +184,49 @@ paths:
                     items:
                       $ref: '#/components/schemas/CheckRun'
                 additionalProperties: true
+  /repos/{owner}/{repo}/compare/{base}...{head}:
+    get:
+      operationId: compareCommits
+      summary: The comparison of two commits; whether `base` is an ancestor of `head` and which files changed (FOGO-188).
+      description: |
+        Read by the CI gate only when the pull request's head differs from the handed-off head, to apply the
+        reviews-only rule (spec FOGO-188, D84). `base` and `head` are both 40-character SHAs, validated before `gh`
+        runs. `per_page=1` keeps `commits` to one entry: GitHub lists the changed files of the whole comparison on
+        the first page, up to 300. Only `status`, `files[].filename` and `files[].previous_filename` are read; a
+        file's `status`, `patch`, `commits`, authors and committers are never read. A missing or non-array `files`,
+        300 or more entries, or a response that is cut or does not parse is never reviews-only (fail closed). 404 (an
+        unknown commit) is not reviews-only either.
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: base
+          in: path
+          required: true
+          description: The approved commit (the handoff's or the verdict's `head`).
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{40}$'
+        - name: head
+          in: path
+          required: true
+          description: The pull request's head now.
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{40}$'
+        - name: per_page
+          in: query
+          required: true
+          schema:
+            const: 1
+      responses:
+        '200':
+          description: The comparison.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comparison'
+        '404':
+          description: One of the commits is unknown; not reviews-only.
   /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations:
     get:
       operationId: listCheckRunAnnotations
@@ -377,6 +423,27 @@ components:
             slug:
               type: string
           additionalProperties: true
+      additionalProperties: true
+    Comparison:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          description: '`ahead` (base is an ancestor of head), `behind`, `diverged` or `identical`. Only `ahead` can be reviews-only.'
+        files:
+          type: array
+          description: The changed files of the whole comparison, at most 300. Absent for very large comparisons.
+          items:
+            type: object
+            required: [filename]
+            properties:
+              filename:
+                type: string
+              previous_filename:
+                type: string
+                description: Present for a rename; the path before it.
+            additionalProperties: true
       additionalProperties: true
     Review:
       type: object

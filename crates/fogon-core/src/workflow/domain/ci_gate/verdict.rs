@@ -148,6 +148,8 @@ pub struct VerdictFacts<'a> {
     /// The criteria mapping judged against the logs (part A3); `None` when it was not judged
     /// (a red check, or a mapping that is missing or invalid).
     pub criteria: Option<&'a CriteriaReport>,
+    /// The handed-off commit when `head` is a later one accepted by the reviews-only rule (D84).
+    pub accepted_from: Option<&'a str>,
 }
 
 /// The verdict comment: the D16 header, then the details.
@@ -216,9 +218,14 @@ fn summary(facts: &VerdictFacts<'_>) -> String {
         .pr
         .map_or(String::new(), |pr| format!(" (pull request #{pr})"));
     let mut out = match facts.outcome {
-        Outcome::Approved => format!(
-            "CI gate: every required check passed on {head}{pr}, no conflict, head as handed off.\n"
-        ),
+        Outcome::Approved => match facts.accepted_from {
+            Some(from) => format!(
+                "CI gate: every required check passed on {head}{pr}, no conflict, head {head} accepted: only .fogon/reviews/ changed since the handed-off {from} (D84).\n"
+            ),
+            None => format!(
+                "CI gate: every required check passed on {head}{pr}, no conflict, head as handed off.\n"
+            ),
+        },
         Outcome::Rejected {
             rejections,
             blocked,

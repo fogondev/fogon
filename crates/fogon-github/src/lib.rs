@@ -1,5 +1,5 @@
 //! GitHub adapter: implements the [`Forge`] port (the CI gate's reads and the pass's) with the
-//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.1.0.
+//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.2.0.
 //!
 //! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
 //! (never a shell), with a clean environment, at the absolute path recorded at install. Fogón never
@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use fogon_core::workflow::application::{Forge, ForgeError};
-use fogon_core::workflow::domain::ci_gate::{Annotation, CheckRun, Pull, RequiredCheck, Review};
+use fogon_core::workflow::domain::ci_gate::{
+    Annotation, ChangedFile, CheckRun, Comparison, Pull, RequiredCheck, Review,
+};
 use serde::Deserialize;
 
 use run::{Call, Gh};
@@ -199,8 +201,66 @@ struct AnnotationRow {
     message: Option<String>,
 }
 
+/// A comparison as GitHub sends it: only what the reviews-only rule reads.
+#[derive(Deserialize)]
+struct CompareRow {
+    #[serde(default)]
+    status: String,
+    files: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct FileRow {
+    filename: String,
+    previous_filename: Option<String>,
+}
+
+/// The files of a comparison; `None` unless `files` is an array of well-formed entries.
+fn changed_files(files: Option<serde_json::Value>) -> Option<Vec<ChangedFile>> {
+    let serde_json::Value::Array(rows) = files? else {
+        return None;
+    };
+    rows.into_iter()
+        .map(|row| {
+            let row: FileRow = serde_json::from_value(row).ok()?;
+            Some(ChangedFile {
+                filename: row.filename,
+                previous_filename: row.previous_filename,
+            })
+        })
+        .collect()
+}
+
 #[async_trait]
 impl Forge for GhForge {
+    async fn compare(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<Comparison>, ForgeError> {
+        let (owner, name) = split_repo(repo)?;
+        if !sha_ok(base) || !sha_ok(head) {
+            return Err(ForgeError);
+        }
+        let path = format!("repos/{owner}/{name}/compare/{base}...{head}?per_page=1");
+        match self.call(&path) {
+            Ok(body) => Ok(Some(match serde_json::from_slice::<CompareRow>(&body) {
+                Ok(row) => Comparison {
+                    status: row.status,
+                    files: changed_files(row.files),
+                },
+                // A body that does not parse is never reviews-only.
+                Err(_) => Comparison {
+                    status: String::new(),
+                    files: None,
+                },
+            })),
+            Err(Call::NotFound) => Ok(None),
+            Err(Call::Failed) => Err(ForgeError),
+        }
+    }
+
     async fn pull(&self, repo: &str, number: u64) -> Result<Option<Pull>, ForgeError> {
         let (owner, name) = split_repo(repo)?;
         if !(1..MAX_ID).contains(&number) {

@@ -389,3 +389,51 @@ async fn a_call_past_its_deadline_is_killed_with_its_whole_process_group() {
         assert!(gone, "{file} ({pid}) is still alive");
     }
 }
+
+#[tokio::test]
+async fn compare_reads_status_and_file_names_and_refuses_bad_shas() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let later = "b".repeat(40);
+    let script = format!(
+        "echo \"$@\" >> {log}\ncase \"$4\" in\n\
+         *...{later}?per_page=1) echo '{{\"status\":\"ahead\",\"files\":[{{\"filename\":\".fogon/reviews/a.md\",\"previous_filename\":\"x.md\",\"patch\":\"p\"}}],\"commits\":[]}}';;\n\
+         *...{nofiles}?per_page=1) echo '{{\"status\":\"ahead\"}}';;\n\
+         *...{junk}?per_page=1) echo 'not json';;\n\
+         *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;\nesac",
+        log = log.display(),
+        nofiles = "c".repeat(40),
+        junk = "d".repeat(40),
+    );
+    let forge = gh(dir.path(), &script);
+    let found = forge.compare("o/r", SHA, &later).await.unwrap().unwrap();
+    assert_eq!(found.status, "ahead");
+    let files = found.files.unwrap();
+    assert_eq!(files[0].filename, ".fogon/reviews/a.md");
+    assert_eq!(files[0].previous_filename.as_deref(), Some("x.md"));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains(&format!(
+        "api --method GET repos/o/r/compare/{SHA}...{later}?per_page=1\n"
+    )));
+    let nofiles = forge.compare("o/r", SHA, &"c".repeat(40)).await;
+    assert_eq!(nofiles.unwrap().unwrap().files, None);
+    let junk = forge.compare("o/r", SHA, &"d".repeat(40)).await;
+    assert_eq!(junk.unwrap().unwrap().files, None);
+    assert!(
+        forge
+            .compare("o/r", SHA, &"e".repeat(40))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let before = std::fs::read_to_string(&log).unwrap();
+    for bad in ["B".repeat(40), "b".repeat(39), format!("{later}/x")] {
+        assert!(forge.compare("o/r", SHA, &bad).await.is_err());
+        assert!(forge.compare("o/r", &bad, SHA).await.is_err());
+    }
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        before,
+        "gh never ran"
+    );
+}

@@ -112,6 +112,17 @@ impl World {
         Self { dir, multica }
     }
 
+    /// Adds answers of the `gh` stand-in.
+    fn seed_api(&self, entries: &[Value]) {
+        let file = self.dir.path().join("bin/agent-cli-state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        state["api"]
+            .as_array_mut()
+            .unwrap()
+            .extend_from_slice(entries);
+        std::fs::write(file, state.to_string()).unwrap();
+    }
+
     fn env_file(&self) -> PathBuf {
         let path = self.dir.path().join("task-env.json");
         let env = json!({"active": true, "env": {
@@ -333,4 +344,44 @@ fn bad_options_and_an_unreadable_run_block_without_writing_to_multica() {
         "CI gate (D76): CI gate error, see the run log"
     );
     assert_eq!(world.multica.state(), before);
+}
+
+const LATER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// A world whose pull request is one commit past the handed-off head, changing `files`.
+fn later_head(files: &[&str]) -> World {
+    let world = World::new(&pull(LATER, json!(true), "clean"), &[], 0);
+    let files: Vec<Value> = files.iter().map(|f| json!({"filename": f})).collect();
+    world.seed_api(&[
+        json!({"path": format!("repos/o/r/commits/{LATER}/check-runs?per_page=100&page=1"),
+            "body": {"total_count": 1, "check_runs": [check_run("test", "completed", Some("success"))]}}),
+        json!({"path": format!("repos/o/r/compare/{HEAD}...{LATER}?per_page=1"),
+            "body": {"status": "ahead", "files": files}}),
+    ]);
+    world
+}
+
+#[test]
+fn a_reviews_only_commit_after_the_handoff_is_approved() {
+    let world = later_head(&[".fogon/reviews/FOGO-2-security.md"]);
+    blocked(&world.hook(&[]));
+    assert_eq!(world.issue()["status"], "security_review");
+    let text = world.comments().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains(&format!("head: {LATER}")), "{text}");
+    assert!(text.contains("accepted: only .fogon/reviews/ changed"));
+}
+
+#[test]
+fn a_later_commit_that_changes_code_is_rejected() {
+    let world = later_head(&[".fogon/reviews/FOGO-2-security.md", "src/lib.rs"]);
+    blocked(&world.hook(&[]));
+    assert_eq!(world.issue()["status"], "in_dev");
+    let text = gate_comments(&world)[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains("head mismatch") && text.contains("outside .fogon/reviews/"));
 }
