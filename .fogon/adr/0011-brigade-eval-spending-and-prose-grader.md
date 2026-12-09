@@ -125,6 +125,10 @@ interactive terminal, with a hard cap of **5,000,000 tokens per invocation** (al
 counts them). No brigade agent can start one. No scheduled run and no `fogon sync` gate. The spec's Part E
 implements it (decisions E1–E9); the cap is a constant in the code, and changing it is a new decision of the human.
 
+**Amended by D86 (2026-12-09):** the cap is **50,000,000 tokens per invocation**, and a case without `budget.tokens` is
+planned at 400,000 tokens. The first real run spent about 195,000 tokens per run (mostly cache reads), so 5,000,000
+held two runs: one case, one repeat, while measuring one experiment needs every case on both sides three times.
+
 ### Decision 2: accepted, option B (2026-12-06)
 
 Sonnet 5.5 (`claude-sonnet-5-5`) grades the rubric's `judge` criteria, through the same provider CLI and login, with

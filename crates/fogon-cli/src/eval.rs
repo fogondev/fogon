@@ -106,7 +106,7 @@ pub(crate) enum EvalCommand {
     /// Spends tokens: it shows the plan and the most it may spend, and asks on the terminal
     /// (`/dev/tty`) before it starts; only `y` or `yes` goes on. Type it yourself in a plain
     /// terminal, from the repository root, after `fogon eval setup`: it refuses inside an agent
-    /// session. The whole invocation is capped at 5,000,000 tokens. Ctrl-C stops the running
+    /// session. The whole invocation is capped at 50,000,000 tokens (D86). Ctrl-C stops the running
     /// container and starts nothing more. Exit code 0 when no pair regressed, 1 when one did or a
     /// run did not complete, 2 when refused or interrupted.
     Run(crate::eval_run::RunArgs),

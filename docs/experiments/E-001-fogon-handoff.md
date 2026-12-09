@@ -37,7 +37,7 @@ Kept when the candidate has fewer `header_valid` failures than the baseline, or 
 make experiment E=E-001
 ```
 
-Every case whose inputs differ (all roles that post headers). If the plan exceeds the 5,000,000 token cap, run it in
+Every case whose inputs differ (all roles that post headers). If the plan exceeds the 50,000,000 token cap, run it in
 two invocations with `--case` and keep both report paths.
 
 ## Result
