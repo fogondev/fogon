@@ -1240,3 +1240,22 @@ async fn ac32e_a_merge_after_a_block_at_an_earlier_step_stays_illegal_and_is_esc
     cycle(&world, &[], &HashSet::new()).await;
     assert_eq!(world.writes().len(), 2);
 }
+
+#[tokio::test]
+async fn ac32b_an_issue_closed_at_the_pass_gets_the_note_whoever_holds_it() {
+    for holder in [
+        author(AuthorKind::Agent, "a-chief"),
+        author(AuthorKind::Member, "someone"),
+    ] {
+        let mut world = illegal_world();
+        world.runs = Vec::new();
+        world.history = vec![activity(16, "a-dev", "ready_for_human", "done")];
+        *world.status.lock().unwrap() = "done".into();
+        *world.assignee.lock().unwrap() = Some(holder);
+        cycle(&world, &[], &HashSet::new()).await;
+        assert_eq!(world.writes(), vec!["note"]);
+        assert!(only_note(&world).contains("move: act-16"));
+        cycle(&world, &[], &HashSet::new()).await;
+        assert_eq!(world.writes(), vec!["note"]);
+    }
+}

@@ -409,10 +409,10 @@ pub fn refused(from: &str, to: &str, by: &str, rule: Option<&str>) -> String {
     sentence
 }
 
-/// The writes that hand an issue an illegal move left at `done`, `cancelled`, `backlog` or `todo`
-/// to the Chief of Staff: the note and the assignment, with no resume status and no status write
-/// (F2 of the security review: routing never moves an issue to those statuses, and never back).
-/// `None` for any other status, or when the Chief of Staff already holds it or a member does.
+/// The writes that tell the Chief of Staff of an illegal move that left an issue at `done`,
+/// `cancelled`, `backlog` or `todo`: the note, and the assignment unless the Chief of Staff or a
+/// member already holds it (a member's issue is never taken). No resume status and no status write:
+/// routing never moves an issue to those statuses, and never back. `None` for any other status.
 #[must_use]
 pub fn wake_chief_closed(
     table: &Table,
@@ -426,13 +426,13 @@ pub fn wake_chief_closed(
         Holder::Member => true,
         Holder::Nobody => false,
     };
-    (FORBIDDEN_STATUSES.contains(&status) && !kept).then(|| Plan {
+    FORBIDDEN_STATUSES.contains(&status).then(|| Plan {
         expect: status.to_owned(),
         note: Some(sentence.to_owned()),
         metadata: None,
         resume: None,
         status: None,
-        assign_chief: true,
+        assign_chief: !kept,
     })
 }
 
