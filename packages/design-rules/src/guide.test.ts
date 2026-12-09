@@ -41,7 +41,7 @@ describe("design/ui-design.md", () => {
     const rules = readdirSync(rulesDir)
       .filter((file) => file.endsWith(".test.ts"))
       .map((file) => file.replace(/\.test\.ts$/, ""));
-    expect(rules.length).toBe(6);
+    expect(rules.length).toBe(7);
     for (const rule of rules) {
       const row = guide.split("\n").find((line) => line.startsWith(`| \`${rule}\` |`));
       expect(row, `${rule} is missing from the guide's rule table`).toBeDefined();

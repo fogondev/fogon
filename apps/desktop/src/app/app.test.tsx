@@ -1,14 +1,24 @@
 // @vitest-environment jsdom
+
+import { createClient } from "@fogon/fogond-client";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
+import { FogondProvider } from "./connection.tsx";
 import { appRoutes } from "./routes.tsx";
 
 afterEach(cleanup);
 
 function renderAt(path: string, gallery = false) {
   const router = createMemoryRouter(appRoutes({ gallery }), { initialEntries: [path] });
-  return render(<RouterProvider router={router} />);
+  const client = createClient({
+    provider: async () => ({ status: "not_running", reason: "missing_file" }),
+  });
+  return render(
+    <FogondProvider client={client}>
+      <RouterProvider router={router} />
+    </FogondProvider>,
+  );
 }
 
 describe("the shell", () => {
