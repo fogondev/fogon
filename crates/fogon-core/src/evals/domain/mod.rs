@@ -22,6 +22,9 @@ mod rubric;
 #[cfg(test)]
 mod rubric_tests;
 mod script;
+mod stats;
+#[cfg(test)]
+mod stats_tests;
 mod stream;
 mod text;
 
@@ -35,6 +38,10 @@ pub use rubric::{
 };
 pub use script::{
     MAX_SLEEP_MS, SCRIPT_TOOLS, ScriptStep, ScriptedAgent, WriteStep, relative_inside,
+};
+pub use stats::{
+    CasePasses, Direction, Interval, RESAMPLES, SEED, bootstrap_median_change,
+    bootstrap_pass_difference, fisher_exact, wilson,
 };
 pub use stream::{
     DEFAULT_CASE_BUDGET, EVAL_MAX_TIMEOUT_SECONDS, EVAL_TOKEN_CAP, MAX_LINE_BYTES,
