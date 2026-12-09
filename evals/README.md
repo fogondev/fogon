@@ -224,7 +224,10 @@ remote context would take the token off it).
   29.5.2, cgroup v2); on rootless Docker or Podman the interface count is what tells a shared network. These are a
   second barrier: the first is the `docker run` flags Fogón builds.
 - `multica` and `gh` are the stand-ins of `fogon-agent-cli-emulator`; `git` and the Rust toolchain are real. A call with `--help` or
-  `-h` answers with a short note and changes nothing; it is not an unsupported call.
+  `-h` answers with a short note and changes nothing; it is not an unsupported call. The read-only calls the roles
+  make also work, answering from the case fixture: `multica issue list|pull-requests|runs|timeline` and
+  `issue comment list --full`, `gh pr list --state`, `gh pr checks` (no CI in the fixture: `no checks reported
+  on the '<branch>' branch`, exit 1, `--watch` is the same single read) and `gh pr diff` (empty); `gh pr create --fill` is the write the roles need; `issue assign --assignee` and `-o` fail as the real CLI does (exit 1). Anything else is still an unsupported call.
 - **The OS sandbox is off in the container** (D75): Claude Code's own sandbox does not run there, so the role's
   sandbox network and file-system lists are not enforced inside it. Egress is the container's network (ADR 0014,
   see "Network"). The guard (`PreToolUse`) and the permission rules still apply, and the container itself (flags,
