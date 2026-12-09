@@ -77,8 +77,10 @@ pub fn read_header(body: &str) -> HeaderRead {
     read_block(body, false)
 }
 
-/// Like [`read_header`] for the messages of every role: every top-level line is read strictly, and
-/// the indented block under a key with no value (the `findings:` of a verdict) is skipped.
+/// Like [`read_header`] for the messages of every role: every top-level line is read strictly, but
+/// the indented block under a key with no value (the `findings:` of a verdict) and a one-line flow
+/// map (the CI gate's `criteria: {passed: N, not_run: M}`, the CISO's `scanners: {...}`) are
+/// skipped: their keys are kept, their values never read.
 #[must_use]
 pub fn read_message_header(body: &str) -> HeaderRead {
     read_block(body, true)
@@ -145,6 +147,18 @@ fn parse_block(block: &str, skip_blocks: bool) -> Option<StrictHeader> {
             } else {
                 return None;
             }
+            header
+                .fields
+                .insert(key.to_owned(), Field::List(Vec::new()));
+            continue;
+        }
+        if skip_blocks && value.starts_with('{') {
+            // A one-line flow map (`criteria: {passed: 8, not_run: 1}` of the CI gate's verdict,
+            // `scanners: {...}` of the CISO's): its key is kept, its value is never read.
+            strip_comment(value)
+                .trim_end()
+                .ends_with('}')
+                .then_some(())?;
             header
                 .fields
                 .insert(key.to_owned(), Field::List(Vec::new()));
