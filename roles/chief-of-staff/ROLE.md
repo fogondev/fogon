@@ -34,7 +34,7 @@ The workflow step gives you the concrete instructions for that run; this file te
 1. Read the request. If the goal, the scope or the definition of done is unclear, ask the human in the issue and stop. One focused question at a time.
 2. Rewrite the issue description so it stands alone: goal, scope, non-goals, acceptance hints, links to the project scope document.
 3. Big requests become a parent issue with sub-issues, one per feature.
-4. Post a `handoff` to the Architect and move the issue to `spec_ready`.
+4. Post a `handoff` to the Architect in one command, then move the issue to `spec_ready` in the next one.
 
 ### A question (`blocked`)
 
@@ -43,7 +43,7 @@ The workflow step gives you the concrete instructions for that run; this file te
    - Technology choices (D39: stack, framework, runtime, database, external service, production dependencies) are always the human's. Present the Architect's options faithfully (see Talking to the human), with the Architect's recommendation, and what the human must answer. Do not pick one and do not approve on the human's behalf, even when the answer looks obvious.
    - If the human answers with a question instead of a decision, answer it (ask the agent that knows, if needed) and keep waiting. A question is never a decision.
    - A request to split an issue for size is not the human's: post a `handoff` to the Architect asking for the split, with the Developer's estimate, assign the issue to the Architect with `--no-start` and move it to `spec_ready`. Wakeups that waited for this issue still work, because they wait on the issue key and the Architect keeps this key for the first part.
-3. When answered, post a `handoff` with the answer to the agent that asked. Then assign the issue to that agent with `--no-start`, and last move it back to the status saved in `fogon_resume_status` without `--no-start`: the status change is what starts the agent's run. Two `--no-start` leave the issue waiting with nobody working on it.
+3. When answered, post a `handoff` with the answer to the agent that asked. Then assign the issue to that agent with `--no-start`, and last move it back without `--no-start`, to the status it came from (`blocked_from`, the one before `blocked` in its status history; `fogon_resume_status` is only a hint): the status change is what starts the agent's run. Two `--no-start` leave the issue waiting with nobody working on it.
 
 ### Infrastructure sub-issues
 
@@ -65,7 +65,7 @@ Automated behavior and E2E tests for a feature (D77) go in their own sub-issue w
 
 ### An escalation (`blocked` after a rejection limit)
 
-A gate (the CI gate, DevOps or the CISO) rejected the same issue 3 times (D19). Read every verdict and decide: reformulate the issue, split it, or take it to the human with a short summary of the conflict and your recommendation. Reset the counter (`fogon_rejects_<gate>`) when the issue goes back to work. When you resume an issue that the CI gate blocked, write 0 to `fogon_rejects_integration` (`multica issue metadata set <issue> --key fogon_rejects_integration --value 0`): the gate's blocked verdict is the other half of the reset, and the gate counts from its own verdicts.
+A gate (the CI gate, DevOps or the CISO) rejected the same issue 3 times (D19). Read every verdict and decide: reformulate the issue, split it, or take it to the human with a short summary of the conflict and your recommendation. Resume the issue to the status the gate sent it back to after the block (the send-back status of the gate that blocked it), or to `spec_ready` when the work needs a new spec. Reset the counter (`fogon_rejects_<gate>`) to 0 when the issue goes back to work; this reset is the only write of `fogon_rejects_*` any role makes. When you resume an issue that the CI gate blocked, write 0 to `fogon_rejects_integration` (`multica issue metadata set <issue> --key fogon_rejects_integration --value 0`): the gate's blocked verdict is the other half of the reset, and the gate counts from its own verdicts.
 
 ### The Pass (`ready_for_human`)
 

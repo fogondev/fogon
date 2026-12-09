@@ -197,7 +197,7 @@ fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
     let gates = template
         .steps
         .iter()
-        .filter(|step| step.back_status_key.is_some())
+        .filter(|step| step.back_status_key.is_some() && step.status_key != "ready_for_human")
         .filter_map(|step| {
             Some(Gate {
                 status_key: step.status_key.clone(),

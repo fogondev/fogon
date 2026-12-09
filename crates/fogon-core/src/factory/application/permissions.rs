@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::factory::domain::{Agent, Role, StackCommands};
+use crate::workflow::domain::transitions::WorkflowPolicy;
 
 use super::brigade::RenderedFile;
 use super::pack::{BrigadePack, PackError};
@@ -41,6 +42,9 @@ pub struct InstallOptions {
     pub os_sandbox: bool,
     /// D83: every role's policy opens its command allow-list. Only inside a microVM (D82).
     pub open_commands: bool,
+    /// The `workflow` block of every role's policy (ADR 0019); `None` leaves the guard's
+    /// transition rule off.
+    pub workflow: Option<WorkflowPolicy>,
 }
 
 /// The inputs of the `ci-gate` role's `fogon gate integration` hook (D76).
@@ -276,6 +280,7 @@ mod tests {
             orchestrator_host: None,
             repos: Vec::new(),
             ci_gate: None,
+            workflow: None,
         }
     }
 
