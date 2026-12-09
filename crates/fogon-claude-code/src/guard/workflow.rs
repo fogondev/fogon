@@ -290,6 +290,9 @@ pub(super) fn check_metadata_set(args: &[String], policy: &Policy, ctx: &Context
     let ([word], Some(key)) = (&request.positionals[..], request.key) else {
         return Err(not_understood());
     };
+    // A key that differs only in case or surrounding whitespace counts as the same key (N2).
+    let normal = key.trim().to_ascii_lowercase();
+    let key = normal.as_str();
     if !key.starts_with("fogon_") {
         return Ok(());
     }
@@ -300,7 +303,13 @@ pub(super) fn check_metadata_set(args: &[String], policy: &Policy, ctx: &Context
     let role = policy.role.as_str();
     let chief = role == CHIEF_OF_STAFF;
     let status = issue.status.as_str();
-    let refuse = |why: &str| Err(Blocked::new(format!("{key}: {why}")));
+    // Fixed lines (N1): the key is shown only when it is one of the workflow's own.
+    let known = matches!(key, "fogon_kind" | "fogon_resume_status")
+        || key
+            .strip_prefix("fogon_rejects_")
+            .is_some_and(|gate| table.is_gate(gate));
+    let shown = if known { key } else { "fogon_*" };
+    let refuse = |why: &str| Err(Blocked::new(format!("{shown}: {why}")));
     let kind = request.value_type;
     if key == "fogon_kind" {
         let typed = kind.is_none_or(|t| t == "string");

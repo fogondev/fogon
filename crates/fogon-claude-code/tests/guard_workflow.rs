@@ -905,6 +905,63 @@ fn ac17_any_other_fogon_key_is_refused_and_other_keys_are_free() {
 }
 
 #[test]
+fn ac17_an_environment_change_with_a_metadata_write_is_refused() {
+    let fake = world("backlog", vec![]);
+    let set = "multica issue metadata set FOGO-1 --key fogon_kind --value infrastructure";
+    let cli =
+        "\"$MULTICA_CLI_PATH\" issue metadata set FOGO-1 --key fogon_kind --value infrastructure";
+    for call in [set, cli] {
+        for prefix in ["HOME=/tmp/x ", "export HOME=/tmp/x && ", "unset HOME; "] {
+            refused(
+                "chief-of-staff",
+                &fake,
+                &format!("{prefix}{call}"),
+                "environment change",
+            );
+        }
+        allowed("chief-of-staff", &fake, &format!("cd /x && {call}"));
+    }
+}
+
+#[test]
+fn ac17_keys_differing_in_case_or_spaces_are_the_same_key_and_refusals_are_fixed() {
+    let fake = world("in_dev", vec![]);
+    for key in ["FOGON_KIND", " fogon_kind", "Fogon_Kind "] {
+        refused(
+            "developer",
+            &fake,
+            &format!("multica issue metadata set FOGO-1 --key '{key}' --value infrastructure"),
+            "fogon_kind",
+        );
+    }
+    match run(
+        "developer",
+        Some(&fake),
+        "multica issue metadata set FOGO-1 --key fogon_zzzz_long_agent_text --value 1",
+    ) {
+        Verdict::Block { reason, .. } => {
+            assert!(!reason.contains("zzzz"), "{reason}");
+        }
+        Verdict::Allow => panic!("refused"),
+    }
+}
+
+#[test]
+fn ac19_the_chief_of_staff_and_the_kind_decide_the_resume_status() {
+    let set = |v: &str| {
+        format!("multica issue metadata set FOGO-1 --key fogon_resume_status --value {v}")
+    };
+    allowed("chief-of-staff", &world("in_dev", vec![]), &set("in_dev"));
+    // The send-back of security_review follows the kind of the issue.
+    let mut infra = world("security_review", vec![]);
+    if let Ok(issue) = infra.issue.as_mut() {
+        issue.kind = Some("infrastructure".to_owned());
+    }
+    allowed("ciso", &infra, &set("infra"));
+    refused("ciso", &infra, &set("in_dev"), "fogon_resume_status");
+}
+
+#[test]
 fn ac20_a_policy_without_workflow_decides_metadata_as_before() {
     for command in [
         "multica issue metadata set FOGO-1 --key fogon_kind --value x",
