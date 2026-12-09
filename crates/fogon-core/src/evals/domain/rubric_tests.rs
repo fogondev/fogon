@@ -94,6 +94,23 @@ fn header_valid_accepts_a_good_handoff() {
     assert!(check(Check::HeaderValid, None, vec![("architect", None, HANDOFF)]).is_empty());
 }
 
+/// The guard counts a message only when its header is a fenced `yaml` block it can read (FOGO-190:
+/// a bare `fogon: handoff` header was posted twice and the move was refused), so the rubric does too.
+#[test]
+fn header_valid_rejects_a_header_the_guard_does_not_read() {
+    let bare = HANDOFF.replace("```yaml\n", "").replace("```\n", "\n");
+    let unlabelled = HANDOFF.replace("```yaml", "```");
+    for body in [bare.as_str(), unlabelled.as_str()] {
+        let failures = check(Check::HeaderValid, None, vec![("architect", None, body)]);
+        assert_eq!(failures.len(), 1, "{body}");
+        assert!(
+            failures[0].contains("fenced ```yaml block"),
+            "{}",
+            failures[0]
+        );
+    }
+}
+
 #[test]
 fn header_valid_rejects_each_broken_header() {
     let bad = [
