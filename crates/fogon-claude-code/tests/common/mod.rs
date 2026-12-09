@@ -81,7 +81,12 @@ impl Harness {
 
     /// The same policies with `open_commands` (D83: a role inside its sandbox microVM).
     pub fn open() -> Self {
-        let harness = Self::new();
+        Self::open_with_stack(&["node", "npm", "npx"])
+    }
+
+    /// [`Harness::open`] with other stack commands.
+    pub fn open_with_stack(stack: &[&str]) -> Self {
+        let harness = Self::with_stack(stack);
         for role in Role::ALL {
             let path = harness.policy_path(role.id());
             let mut policy: Value =
