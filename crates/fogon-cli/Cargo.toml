@@ -27,6 +27,7 @@ fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-qa-runner = { path = "../fogon-qa-runner" }
+fogon-sandbox = { path = "../fogon-sandbox" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
 rpassword.workspace = true

@@ -32,6 +32,9 @@ pub struct InstallOptions {
     /// What the `ci-gate` role's hook needs (D76); `None` writes that role no hook, so its run
     /// would only say that the hook is missing.
     pub ci_gate: Option<CiGateSettings>,
+    /// Claude Code's OS sandbox in every role's settings (D68). `false` only where a microVM is
+    /// the boundary instead: the Docker Sandboxes runtime (D82).
+    pub os_sandbox: bool,
 }
 
 /// The inputs of the `ci-gate` role's `fogon gate integration` hook (D76).
@@ -256,6 +259,7 @@ mod tests {
 
     fn options(stack: &[&str]) -> InstallOptions {
         InstallOptions {
+            os_sandbox: true,
             dir: PathBuf::from("/d"),
             guard: PathBuf::from("/g"),
             stack_commands: StackCommands::new(stack.iter().map(|s| (*s).to_owned()).collect()),

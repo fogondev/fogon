@@ -1,0 +1,379 @@
+//! The sandbox runtime's pure parts and the memory bridge over a real socket (D82).
+
+use std::collections::BTreeMap;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use fogon_sandbox::bridge::{self, Bridge, Header, host_args};
+use fogon_sandbox::config::{RoleSettings, SandboxConfig};
+use fogon_sandbox::shim::{self, Run, kill_args, role_of_run};
+
+fn home() -> PathBuf {
+    PathBuf::from("/Users/dev")
+}
+
+fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn a_missing_or_empty_file_gives_the_defaults() {
+    let missing = SandboxConfig::load(Path::new("/nonexistent/sandbox.yaml"), &home()).unwrap();
+    let empty = SandboxConfig::parse("", &home()).unwrap();
+    assert_eq!(missing, empty);
+    assert_eq!(empty.template, "fogon-sandbox:dev");
+    assert_eq!(
+        empty.env_file,
+        PathBuf::from("/Users/dev/.fogon/sandbox.env")
+    );
+    assert_eq!(
+        empty.workspaces,
+        PathBuf::from("/Users/dev/multica_workspaces")
+    );
+    assert_eq!(empty.sandbox_name("developer"), "fogon-developer");
+    assert_eq!(empty.memory, "4g");
+    assert_eq!(empty.bridge_port, 47_820);
+    assert_eq!(empty.multica_profile, "fogon-sandbox");
+    assert_eq!(
+        empty.github_token_file,
+        PathBuf::from("/Users/dev/.fogon/sandbox/secrets/github-token")
+    );
+}
+
+#[test]
+fn role_settings_fall_back_to_the_top_level_ones() {
+    let config = SandboxConfig::parse(
+        "memory: 6g\ncpus: 4\nnetwork: [deb.debian.org:80]\nmounts: [~/cache:ro]\nroles:\n  developer:\n    memory: 12g\n    ports: ['14201:1420']\n    network: [example.com]\n",
+        &home(),
+    )
+    .unwrap();
+    assert_eq!(
+        config.role("developer"),
+        RoleSettings {
+            memory: Some("12g".to_owned()),
+            cpus: Some(4),
+            ports: strings(&["14201:1420"]),
+            mounts: strings(&["/Users/dev/cache:ro"]),
+            network: strings(&["deb.debian.org:80", "example.com"]),
+        }
+    );
+    assert_eq!(config.role("ciso").memory.as_deref(), Some("6g"));
+    assert_eq!(config.role("ciso").ports, Vec::<String>::new());
+}
+
+#[test]
+fn bad_values_are_refused_with_the_key() {
+    for (text, part) in [
+        ("roles:\n  Developer: {}\n", "role \"Developer\""),
+        (
+            "roles:\n  developer:\n    ports: ['1420']\n",
+            "port \"1420\"",
+        ),
+        ("prefix: 'a b'\n", "prefix"),
+        ("unknown_key: x\n", "unknown_key"),
+        ("memory: 1g\nmemory: 2g\n", "memory"),
+    ] {
+        let error = SandboxConfig::parse(text, &home()).unwrap_err().to_string();
+        assert!(error.contains(part), "{text:?} gave {error}");
+    }
+}
+
+#[test]
+fn an_agent_maps_to_its_role_by_slug_or_by_the_agents_map() {
+    let config = SandboxConfig::parse("agents:\n  Gatekeeper: ci-gate\n", &home()).unwrap();
+    assert_eq!(
+        config.role_of_agent("Chief of Staff").as_deref(),
+        Some("chief-of-staff")
+    );
+    assert_eq!(config.role_of_agent("CI gate").as_deref(), Some("ci-gate"));
+    assert_eq!(
+        config.role_of_agent("Gatekeeper").as_deref(),
+        Some("ci-gate")
+    );
+    assert_eq!(config.role_of_agent("Dev/Ops"), None);
+}
+
+#[test]
+fn the_config_dir_wins_over_the_agent_name() {
+    let config = SandboxConfig::defaults(&home());
+    let both = env(&[
+        (
+            "CLAUDE_CONFIG_DIR",
+            "/Users/fogon/.fogon/roles/devops/claude",
+        ),
+        ("MULTICA_AGENT_NAME", "Developer"),
+    ]);
+    assert_eq!(role_of_run(&config, &both).as_deref(), Some("devops"));
+    let name_only = env(&[
+        ("CLAUDE_CONFIG_DIR", "/Users/dev/.claude"),
+        ("MULTICA_AGENT_NAME", "Developer"),
+    ]);
+    assert_eq!(
+        role_of_run(&config, &name_only).as_deref(),
+        Some("developer")
+    );
+    assert_eq!(role_of_run(&config, &env(&[])), None);
+}
+
+fn no_file(_: &Path) -> Option<String> {
+    None
+}
+
+#[test]
+fn a_turn_becomes_an_sbx_exec_in_the_role_sandbox() {
+    let config = SandboxConfig::defaults(&home());
+    let vars = env(&[
+        ("MULTICA_AGENT_NAME", "Developer"),
+        ("MULTICA_TASK_ID", "t-1/../x"),
+        ("MULTICA_TOKEN", "mat_secret"),
+        ("ANTHROPIC_API_KEY", "must-not-pass"),
+        ("HOME", "/Users/dev"),
+    ]);
+    let args = strings(&[
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--mcp-config",
+        "/tmp/multica-task-1/mcp.json",
+        "--resume",
+        "s1",
+    ]);
+    let read = |path: &Path| {
+        (path == Path::new("/tmp/multica-task-1/settings.json")).then(|| "{\"a\":1}".to_owned())
+    };
+    let mut with_settings = args.clone();
+    with_settings.extend(strings(&[
+        "--settings",
+        "/tmp/multica-task-1/settings.json",
+    ]));
+    let plan = shim::plan(
+        &config,
+        &Run {
+            env: &vars,
+            args: &with_settings,
+            cwd: Path::new("/Users/dev/multica_workspaces/ws/task"),
+            pid: 42,
+            read_settings: &read,
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.role, "developer");
+    assert_eq!(plan.sandbox, "fogon-developer");
+    assert_eq!(plan.run_id, "t-1x-42");
+    let joined = plan.sbx_args.join(" ");
+    assert!(
+        joined.starts_with("exec -i -w /Users/dev/multica_workspaces/ws/task "),
+        "{joined}"
+    );
+    assert!(joined.contains("-e MULTICA_TOKEN=mat_secret"));
+    assert!(joined.contains("-e CLAUDE_CONFIG_DIR=/home/agent/.fogon/roles/developer/claude"));
+    assert!(!joined.contains("ANTHROPIC_API_KEY"));
+    assert!(!joined.contains("HOME="));
+    assert!(!joined.contains("/tmp/multica-task-1/mcp.json"));
+    assert!(joined.ends_with(
+        "-p --output-format stream-json --resume s1 --settings {\"a\":1} --mcp-config /home/agent/.fogon/roles/developer/mcp.json"
+    ), "{joined}");
+    let sandbox_at = plan
+        .sbx_args
+        .iter()
+        .position(|a| a == "fogon-developer")
+        .unwrap();
+    assert_eq!(plan.sbx_args[sandbox_at + 1], "setsid");
+}
+
+#[test]
+fn a_run_outside_the_workspaces_or_without_a_role_is_refused() {
+    let config = SandboxConfig::defaults(&home());
+    let vars = env(&[("MULTICA_AGENT_NAME", "Developer")]);
+    let outside = shim::plan(
+        &config,
+        &Run {
+            env: &vars,
+            args: &[],
+            cwd: Path::new("/Users/dev/elsewhere"),
+            pid: 1,
+            read_settings: &no_file,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        outside.0.contains("outside /Users/dev/multica_workspaces"),
+        "{outside}"
+    );
+    let no_role = shim::plan(
+        &config,
+        &Run {
+            env: &env(&[]),
+            args: &[],
+            cwd: Path::new("/Users/dev/multica_workspaces/x"),
+            pid: 1,
+            read_settings: &no_file,
+        },
+    )
+    .unwrap_err();
+    assert!(no_role.0.contains("no role"), "{no_role}");
+}
+
+#[test]
+fn a_cancel_ends_the_process_group_recorded_inside() {
+    let config = SandboxConfig::defaults(&home());
+    let vars = env(&[("MULTICA_AGENT_NAME", "QA")]);
+    let plan = shim::plan(
+        &config,
+        &Run {
+            env: &vars,
+            args: &[],
+            cwd: Path::new("/Users/dev/multica_workspaces/x"),
+            pid: 7,
+            read_settings: &no_file,
+        },
+    )
+    .unwrap();
+    let kill = kill_args(&plan, 5);
+    assert_eq!(kill[..4], strings(&["exec", "fogon-qa", "sh", "-c"]));
+    assert!(kill[4].contains("/tmp/fogon-run-p7.pid"));
+    assert!(kill[4].contains("kill -TERM -- \"-$p\""));
+    assert!(kill[4].contains("kill -KILL"));
+}
+
+#[test]
+fn the_bridge_forces_the_role_and_the_host_database() {
+    let db = Path::new("/Users/dev/.fogon/brasa/memory.db");
+    let args = strings(&[
+        "serve",
+        "--role",
+        "developer",
+        "--agent",
+        "developer",
+        "--db",
+        "/home/agent/.fogon/brasa/memory.db",
+        "--budget",
+        "8000",
+        "--outside-role",
+        "architect",
+    ]);
+    assert_eq!(
+        host_args(&args, "developer", db).unwrap(),
+        strings(&[
+            "serve",
+            "--role",
+            "developer",
+            "--db",
+            "/Users/dev/.fogon/brasa/memory.db",
+            "--agent",
+            "developer",
+            "--budget",
+            "8000",
+            "--outside-role",
+            "architect",
+        ])
+    );
+    for (bad, part) in [
+        (strings(&["serve", "--role", "ciso"]), "not ciso"),
+        (strings(&["memory", "forget"]), "command \"memory\""),
+        (strings(&["pack", "--exec", "sh"]), "--exec"),
+        (strings(&["pack", "--budget", "1;rm"]), "--budget"),
+        (strings(&["pack", "--agent"]), "needs a value"),
+        (strings(&[]), "no command"),
+    ] {
+        let error = host_args(&bad, "developer", db).unwrap_err();
+        assert!(error.contains(part), "{bad:?} gave {error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_bridge_runs_the_host_command_and_streams_both_ways() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mcp = dir.path().join("fogon-mcp");
+    std::fs::write(
+        &mcp,
+        "#!/bin/sh\necho \"args: $*\"\necho \"task: $MULTICA_TASK_ID secret: ${OTHER:-none}\"\ncat\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&logged);
+    let log: Arc<dyn Fn(&str) + Send + Sync> =
+        Arc::new(move |line: &str| sink.lock().unwrap().push(line.to_owned()));
+    let served = Arc::new(Bridge {
+        mcp,
+        db: PathBuf::from("/host/memory.db"),
+        tokens: BTreeMap::from([("tok-dev".to_owned(), "developer".to_owned())]),
+        base_env: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
+    });
+    std::thread::spawn(move || bridge::serve(&listener, &served, &log));
+
+    let header = Header {
+        token: "tok-dev".to_owned(),
+        args: strings(&[
+            "pack",
+            "--role",
+            "developer",
+            "--agent",
+            "developer",
+            "--db",
+            "/x",
+        ]),
+        env: env(&[("MULTICA_TASK_ID", "t9"), ("OTHER", "leak")]),
+    };
+    let mut out = Vec::new();
+    bridge::relay(
+        &address,
+        &header,
+        std::io::Cursor::new(b"hook event\n".to_vec()),
+        &mut out,
+    )
+    .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(
+        text,
+        "args: pack --role developer --db /host/memory.db --agent developer\ntask: t9 secret: none\nhook event\n"
+    );
+
+    let stolen = Header {
+        token: "tok-dev".to_owned(),
+        args: strings(&["pack", "--role", "ciso"]),
+        env: BTreeMap::new(),
+    };
+    let mut nothing = Vec::new();
+    bridge::relay(&address, &stolen, std::io::empty(), &mut nothing).unwrap();
+    assert_eq!(nothing, Vec::<u8>::new());
+    let wrong = Header {
+        token: "nope".to_owned(),
+        ..header
+    };
+    let mut nothing = Vec::new();
+    let _ = bridge::relay(&address, &wrong, std::io::empty(), &mut nothing);
+    assert_eq!(nothing, Vec::<u8>::new());
+    for _ in 0..50 {
+        if logged.lock().unwrap().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let logged = logged.lock().unwrap().join("\n");
+    assert!(
+        logged.contains("developer: this sandbox serves the role developer, not ciso"),
+        "{logged}"
+    );
+    assert!(logged.contains("unknown token"), "{logged}");
+}
+
+#[test]
+fn the_example_file_parses_to_the_defaults() {
+    let text = include_str!("../../../sandbox/sandbox.example.yaml");
+    let example = SandboxConfig::parse(text, &home()).unwrap();
+    assert_eq!(example, SandboxConfig::defaults(&home()));
+}

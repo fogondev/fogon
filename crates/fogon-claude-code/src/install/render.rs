@@ -527,6 +527,21 @@ pub(super) struct Manifest {
     /// Absent in manifests written before the CI gate (D76): those installs had no hook for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) ci_gate: Option<CiGateRecord>,
+    /// Written only when off (D82, a microVM per role); absent means on, as every install before.
+    #[serde(default = "os_sandbox_on", skip_serializing_if = "is_on")]
+    pub(super) os_sandbox: bool,
+}
+
+const fn os_sandbox_on() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+const fn is_on(value: &bool) -> bool {
+    *value
 }
 
 /// The CI gate's inputs of an install, as recorded in the manifest.
