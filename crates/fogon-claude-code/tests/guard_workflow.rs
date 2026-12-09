@@ -131,7 +131,7 @@ fn change(from: &str, to: &str, at: i64) -> Activity {
 fn policy_file(dir: &tempfile::TempDir, role: &str, workflow: bool) -> std::path::PathBuf {
     let mut policy = json!({
         "role": role, "write": ["**"], "deny_write": [], "commands": ["multica"],
-        "multica": ["issue status", "issue comment add", "issue update", "issue create"], "network": false,
+        "multica": ["issue status", "issue comment add", "issue update", "issue create", "issue wakeup create"], "network": false,
     });
     if workflow {
         policy["workflow"] = serde_json::from_str(WORKFLOW).unwrap();
@@ -793,5 +793,16 @@ fn ac5e_every_grantable_multica_path_is_classified() {
     assert_eq!(
         catalog, classified,
         "classify new catalog paths in the spec's sweep table"
+    );
+}
+
+#[test]
+fn ac5e_a_wakeup_form_is_not_a_status_move() {
+    // No wakeup flag sets a status (checked with `--help`): `--until-status` is only a condition.
+    let ok = dev_ready();
+    allowed(
+        "developer",
+        &ok,
+        "multica issue wakeup create FOGO-1 --until-status integration --instruction x",
     );
 }

@@ -212,11 +212,11 @@ pub(super) fn check_create(args: &[String], policy: &Policy) -> Check {
     let request = parse(&args[2..], &CREATE_TABLE)?;
     refuse_unmovable(&request)?;
     let chief = policy.role == "chief-of-staff";
-    // Without `--status` the server picks the default, which the guard cannot confirm: only the
-    // Chief of Staff, who may create in both, goes on.
+    // Without `--status` the server picks a default the guard cannot confirm (x-fogon-verify,
+    // still open): every role must say where the issue goes.
     match request.status {
         Some("backlog") => Ok(()),
-        Some("todo") | None if chief => Ok(()),
+        Some("todo") if chief => Ok(()),
         None => Err(Blocked::new("issue create needs --status backlog")),
         Some(_) => Err(Blocked::new("issue create into this status is not allowed")),
     }
