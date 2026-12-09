@@ -335,6 +335,7 @@ async fn ac17_a_crash_after_a_remote_create_never_leads_to_a_second_create() {
             description: String::new(),
             instructions: String::new(),
             runtime_id: rid("rt-1"),
+            model: None,
         });
     });
     let plan = world.plan().await;
@@ -478,6 +479,7 @@ fn handmade(world: &World) {
                 description: "by hand".into(),
                 instructions: "by hand".into(),
                 runtime_id: rid("rt-1"),
+                model: None,
             });
         }
         let handler = |i: usize| Some(rid(&uuid(10 + i as u32)));

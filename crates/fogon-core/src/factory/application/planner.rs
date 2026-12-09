@@ -351,6 +351,13 @@ impl<'a> Planner<'a> {
                 format!("{old} → {}", describe_runtime(runtime)),
             ));
         }
+        // A role without a model never changes the agent's: the field is not owned then.
+        if let Some(model) = &spec.model
+            && live.model.as_ref() != Some(model)
+        {
+            let old = live.model.as_deref().map_or("none".to_owned(), quote);
+            fields.push(field("model", format!("{old} → {}", quote(model))));
+        }
         fields
     }
 
@@ -365,6 +372,7 @@ impl<'a> Planner<'a> {
             description: desired.description.clone(),
             instructions: desired.instructions.clone(),
             runtime_id: runtime.id.clone(),
+            model: desired.model.clone(),
         };
         let data = |state_id: Option<FogonId>| {
             ChangeData::Agent(Box::new(AgentChange {

@@ -9,6 +9,8 @@ pub struct RoleDoc {
     pub instructions: String,
     /// What the role may do (the permissions of the front matter).
     pub permissions: RolePermissions,
+    /// The model the role runs on (`defaults.model`), when its document sets one.
+    pub model: Option<String>,
 }
 
 /// One step of the workflow template.

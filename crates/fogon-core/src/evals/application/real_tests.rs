@@ -165,8 +165,12 @@ impl AgentProvider for Provider {
     fn name(&self) -> &'static str {
         "claude"
     }
-    fn turn_args(&self, message: &str, _: Option<&str>, _: u32) -> Vec<String> {
-        vec!["-p".into(), message.into()]
+    fn turn_args(&self, message: &str, model: Option<&str>, _: u32) -> Vec<String> {
+        let mut args = vec!["-p".to_owned(), message.to_owned()];
+        if let Some(model) = model {
+            args.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        args
     }
     fn login_probe_args(&self) -> Vec<String> {
         vec!["auth".into(), "status".into()]
@@ -212,6 +216,8 @@ impl Counter {
 struct Ws {
     roles: BTreeMap<String, String>,
     message: String,
+    /// The model of the role under test on this side (`defaults.model` of its `ROLE.md`).
+    model: Option<String>,
     image: String,
     without_image: bool,
     free: u64,
@@ -227,6 +233,7 @@ impl Ws {
                 .map(|(r, t)| ((*r).into(), (*t).into()))
                 .collect(),
             message: "step: in_dev".into(),
+            model: None,
             image: "image-1".into(),
             without_image: false,
             free: MIN_FREE_BYTES,
@@ -246,7 +253,7 @@ impl Ws {
             runner: String::new(),
             provider: None,
             provider_version: None,
-            model: None,
+            model: self.model.clone(),
         }
     }
 }
@@ -289,6 +296,7 @@ impl RealWorkspace for Ws {
         Ok(AgentInputs {
             role: self.roles.get(&case.role).cloned().unwrap_or_default(),
             message: self.message.clone(),
+            model: self.model.clone(),
         })
     }
     fn expected_inputs(&self, case: &Case) -> Result<Inputs, String> {
@@ -1076,4 +1084,57 @@ fn the_token_goes_only_to_the_engine_and_never_to_a_record_or_the_output() {
         report.runs[1].finding.as_deref(),
         Some("preflight: saw [redacted] in the environment")
     );
+}
+
+fn with_models(base: &str, cand: &str, engine: Engine) -> World {
+    let mut world = ciso_changed(engine);
+    world.base.model = Some(base.into());
+    world.cand.model = Some(cand.into());
+    world
+}
+
+fn models_of(world: &World) -> Vec<Option<String>> {
+    world
+        .engine
+        .specs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|spec| {
+            let at = spec.args.iter().position(|a| a == "--model")?;
+            spec.args.get(at + 1).cloned()
+        })
+        .collect()
+}
+
+#[test]
+fn each_side_runs_the_role_on_its_own_model() {
+    let mut world = with_models("sonnet", "opus", Engine::default());
+    world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let mut seen = models_of(&world);
+    seen.sort();
+    assert_eq!(seen, [Some("opus".to_owned()), Some("sonnet".to_owned())]);
+}
+
+#[test]
+fn a_role_without_a_model_passes_no_model_flag() {
+    let mut world = ciso_changed(Engine::default());
+    world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert_eq!(models_of(&world), [None, None]);
+}
+
+#[test]
+fn a_baseline_record_made_on_another_model_is_not_reused() {
+    let cases = [case("c1", "ciso", None)];
+    let mut world = with_models("sonnet", "opus", Engine::default());
+    let same = old_record(&world, &cases[0], Some("image-1"));
+    let report = world.run(&cases, &[], std::slice::from_ref(&same)).unwrap();
+    assert_eq!(report.reused.len(), 1);
+
+    let mut world = with_models("sonnet", "opus", Engine::default());
+    let mut other = old_record(&world, &cases[0], Some("image-1"));
+    other.inputs.model = Some("opus".into());
+    let report = world.run(&cases, &[], &[other]).unwrap();
+    assert_eq!(report.reused.len(), 0);
+    assert_eq!(report.runs.len(), 2);
 }

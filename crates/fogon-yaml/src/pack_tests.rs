@@ -115,3 +115,40 @@ fn a_when_is_checked_and_a_status_repeats_only_for_distinct_gates() {
         assert!(parse_template(&template(&bad)).is_err(), "{bad}");
     }
 }
+
+fn with_model(model: &str) -> String {
+    GOOD.replace(
+        "---\n# Instructions",
+        &format!("defaults:\n  provider: claude-code\n  model: {model}\n---\n# Instructions"),
+    )
+}
+
+#[test]
+fn a_role_may_set_its_model_in_the_defaults() {
+    assert_eq!(
+        role_model(Role::Developer, &with_model("opus"))
+            .unwrap()
+            .as_deref(),
+        Some("opus")
+    );
+    assert_eq!(
+        role_model(Role::Developer, &with_model("claude-sonnet-5-5"))
+            .unwrap()
+            .as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    role_doc(Role::Developer, &with_model("sonnet")).unwrap();
+    assert_eq!(role_model(Role::Developer, GOOD).unwrap(), None);
+}
+
+#[test]
+fn a_model_that_is_empty_or_has_whitespace_is_rejected() {
+    for bad in ["\"\"", "\"  \"", "\"two words\"", "\"opus\\n\""] {
+        let text = with_model(bad);
+        assert!(
+            error_of(&text).contains("roles/developer/ROLE.md: defaults.model"),
+            "{bad}"
+        );
+        assert!(role_model(Role::Developer, &text).is_err(), "{bad}");
+    }
+}

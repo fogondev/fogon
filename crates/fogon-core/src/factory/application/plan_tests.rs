@@ -244,6 +244,7 @@ impl World {
                             description: agent.spec.description.clone(),
                             instructions: agent.spec.instructions.clone(),
                             runtime_id: agent.spec.runtime_id.clone(),
+                            model: agent.spec.model.clone(),
                         });
                     });
                     self.state
@@ -564,6 +565,7 @@ async fn ac6_a_create_that_collides_with_an_unmanaged_name_is_a_blocker() {
             description: String::new(),
             instructions: String::new(),
             runtime_id: rid("rt-1"),
+            model: None,
         });
         w.workflows.push(LiveWorkflow {
             id: rid("hand-wf"),
@@ -716,6 +718,7 @@ async fn ac7_the_plan_text_has_every_action_and_every_kind_of_delete() {
             description: "d".into(),
             instructions: "i".into(),
             runtime_id: rid("rt-1"),
+            model: None,
         });
         // Update: a drifted name and a runtime on another machine.
         let chief = w
@@ -910,6 +913,7 @@ async fn ac7_text_from_multica_is_quoted() {
             description: String::new(),
             instructions: String::new(),
             runtime_id: rid("rt-1"),
+            model: None,
         });
         w.runtimes[0].display_name = "Mine\x1b[2J".into();
         w.runtimes[0].online = false;
@@ -932,6 +936,7 @@ async fn ac8_unmanaged_entities_are_never_touched() {
             description: String::new(),
             instructions: String::new(),
             runtime_id: rid("rt-1"),
+            model: None,
         });
         w.projects.push(LiveProject {
             id: rid("u-project"),
@@ -1191,4 +1196,52 @@ async fn ac41_an_issue_still_in_qa_is_a_blocker_and_nothing_is_written() {
     world.live(|w| w.retired_status_issues.clear());
     let plan = world.plan().await;
     assert_eq!(plan.blockers.len(), 0, "{:?}", plan.blockers);
+}
+
+fn model_changes(plan: &SyncPlan) -> Vec<(String, String)> {
+    plan.changes
+        .iter()
+        .filter(|c| c.kind == EntityKind::Agent)
+        .flat_map(|c| {
+            c.fields
+                .iter()
+                .filter(|f| f.name == "model")
+                .map(|f| (c.subject.clone(), f.detail.clone()))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_model_that_matches_the_role_is_no_change() {
+    let world = World::synced().await;
+    let plan = world.plan().await;
+    assert!(plan.changes.iter().all(|c| c.kind != EntityKind::Agent));
+}
+
+#[tokio::test]
+async fn a_model_that_differs_from_the_role_is_an_agent_update() {
+    for live in [None, Some("sonnet".to_owned())] {
+        let world = World::synced().await;
+        world.live(|w| {
+            let architect = w.agents.iter_mut().find(|a| a.name == "architect").unwrap();
+            architect.model.clone_from(&live);
+        });
+        let plan = world.plan().await;
+        let old = live.map_or("none".to_owned(), |m| format!("\"{m}\""));
+        assert_eq!(
+            model_changes(&plan),
+            [("architect".to_owned(), format!("{old} → \"opus\""))]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_role_without_a_model_leaves_the_model_set_by_hand() {
+    let world = World::synced().await;
+    world.live(|w| {
+        let developer = w.agents.iter_mut().find(|a| a.name == "developer").unwrap();
+        developer.model = Some("opus".into());
+    });
+    let plan = world.plan().await;
+    assert!(plan.changes.iter().all(|c| c.kind != EntityKind::Agent));
 }

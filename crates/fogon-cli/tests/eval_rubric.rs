@@ -191,7 +191,6 @@ fn ac11_compare_refuses_sides_that_differ_in_a_suite_input() {
             "runner",
         ),
         ("\"provider\": null", "\"provider\": \"claude\"", "provider"),
-        ("\"model\": null", "\"model\": \"m\"", "model"),
     ] {
         let (_dir, base, cand) = sides(
             &["cos-new-request.pass.json"],

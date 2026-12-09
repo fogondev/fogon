@@ -17,6 +17,7 @@ permissions:
   network: false
 defaults:
   provider: claude-code
+  model: opus
 ---
 # Instructions
 

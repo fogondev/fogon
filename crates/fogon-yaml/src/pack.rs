@@ -30,6 +30,15 @@ struct FrontMatter {
     id: String,
     description: String,
     permissions: Option<PermissionsDto>,
+    #[serde(default)]
+    defaults: Option<DefaultsDto>,
+}
+
+/// The `defaults` header: the provider is read by the install, the model here.
+#[derive(Deserialize)]
+struct DefaultsDto {
+    #[serde(default)]
+    model: Option<String>,
 }
 
 /// The `permissions` header; a key this build does not know is an error, not something ignored.
@@ -116,6 +125,15 @@ pub fn role_toggles(doc: &RoleDoc) -> std::collections::BTreeMap<&'static str, b
     toggles
 }
 
+/// The model a role runs on (`defaults.model` of its `ROLE.md`): an alias such as `opus` or a model
+/// id, never empty and without whitespace. `None` when the document sets none.
+///
+/// # Errors
+/// [`PackError`] when the document is malformed or the model is not valid.
+pub fn role_model(role: Role, text: &str) -> Result<Option<String>, PackError> {
+    role_doc(role, text).map(|doc| doc.model)
+}
+
 /// The YAML between the first two `---` lines.
 fn front_matter(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("---\n")?;
@@ -142,6 +160,14 @@ pub fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
     if front.description.trim().is_empty() {
         return Err(invalid(&format!(
             "roles/{id}/ROLE.md: the description is empty"
+        )));
+    }
+    let model = front.defaults.and_then(|defaults| defaults.model);
+    if let Some(model) = &model
+        && (model.is_empty() || model.chars().any(char::is_whitespace))
+    {
+        return Err(invalid(&format!(
+            "roles/{id}/ROLE.md: defaults.model must be an alias or a model id without whitespace"
         )));
     }
     let permissions = front.permissions.ok_or_else(|| {
@@ -184,6 +210,7 @@ pub fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             ))
         })?;
     Ok(RoleDoc {
+        model,
         description: front.description,
         instructions: text.to_owned(),
         permissions: RolePermissions {

@@ -15,7 +15,7 @@ mod render;
 
 pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
 pub use evals::YamlCaseParser;
-pub use pack::{EmbeddedBrigadePack, role_doc, role_toggles};
+pub use pack::{EmbeddedBrigadePack, role_doc, role_model, role_toggles};
 pub use qa::YamlScenarioParser;
 pub use render::render_factory;
 

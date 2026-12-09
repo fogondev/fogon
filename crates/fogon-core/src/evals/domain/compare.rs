@@ -499,7 +499,8 @@ fn rates(rubric: &Rubric, base: &[&Graded], cand: &[&Graded]) -> Vec<CriterionRa
 
 fn refuse_incomparable(base: &[&RunRecord], cand: &[&RunRecord]) -> Result<(), String> {
     type Field = (&'static str, fn(&RunRecord) -> String);
-    let fields: [Field; 8] = [
+    // `model` is not here: the model of a role is in its `ROLE.md`, a brigade input under test.
+    let fields: [Field; 7] = [
         ("case_blob", |r| {
             format!("{}: {}", r.case, r.inputs.case_blob)
         }),
@@ -510,7 +511,6 @@ fn refuse_incomparable(base: &[&RunRecord], cand: &[&RunRecord]) -> Result<(), S
         ("rubric_version", |r| r.inputs.rubric_version.to_string()),
         ("runner", |r| r.inputs.runner.clone()),
         ("provider", |r| format!("{:?}", r.inputs.provider)),
-        ("model", |r| format!("{:?}", r.inputs.model)),
         ("image", |r| format!("{:?}", r.inputs.image)),
     ];
     for (name, value) in fields {

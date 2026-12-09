@@ -180,7 +180,13 @@ fn ac18_ac19_apply_changes_multica_and_the_next_sync_finds_nothing_to_do() {
     let state = world.emulator.state();
     for agent in state["agents"].as_array().unwrap() {
         assert_ne!(agent["instructions"], "by hand", "{agent}");
-        assert_eq!(agent["model"], "opus", "the model survives");
+        // The model is owned by the role since D89 (`defaults.model`); the other fields survive.
+        let model = if ["architect", "ciso"].contains(&agent["name"].as_str().unwrap_or_default()) {
+            "opus"
+        } else {
+            "sonnet"
+        };
+        assert_eq!(agent["model"], model, "{agent}");
         assert_eq!(agent["custom_env"]["EXAMPLE_PLACEHOLDER"], "keep-me");
     }
     let steps = state["workflows"][0]["steps"].as_array().unwrap();

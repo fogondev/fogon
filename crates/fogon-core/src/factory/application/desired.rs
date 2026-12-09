@@ -24,6 +24,8 @@ pub struct DesiredAgent {
     pub description: String,
     /// `ROLE.md` verbatim, plus the personality block when it applies.
     pub instructions: String,
+    /// The model of the role (`defaults.model` of its `ROLE.md`); none leaves the agent's own.
+    pub model: Option<String>,
 }
 
 /// The personality block of an agent, when it has a personality or a knob other than `medium`.
@@ -71,6 +73,7 @@ pub fn desired_agent(agent: &Agent, pack: &dyn BrigadePack) -> Result<DesiredAge
         runtime: agent.runtime.clone(),
         description: doc.description,
         instructions,
+        model: doc.model,
     })
 }
 

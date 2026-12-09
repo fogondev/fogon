@@ -178,14 +178,13 @@ fn unequal_sample_sizes_compare_rates_not_counts() {
 #[test]
 fn each_suite_input_that_differs_is_refused_by_name() {
     type Edit = fn(&mut RunRecord);
-    let edits: [(&str, Edit); 7] = [
+    let edits: [(&str, Edit); 6] = [
         ("case_blob", |r| r.inputs.case_blob = "other".into()),
         ("fixture_tree", |r| r.inputs.fixture_tree = "other".into()),
         ("brief_version", |r| r.inputs.brief_version = 2),
         ("rubric_version", |r| r.inputs.rubric_version = 2),
         ("runner", |r| r.inputs.runner = "claude".into()),
         ("provider", |r| r.inputs.provider = Some("claude".into())),
-        ("model", |r| r.inputs.model = Some("m".into())),
     ];
     for (field, edit) in edits {
         let base = [graded("a", true, (1, 1, 1), &[])];
@@ -194,6 +193,19 @@ fn each_suite_input_that_differs_is_refused_by_name() {
         let error = compare(&base, &[other], &rubric()).unwrap_err();
         assert!(error.contains(&format!("differ in {field} ")), "{error}");
     }
+}
+
+/// The model of a role is a brigade input under test (its `ROLE.md` says it), not a suite input: a
+/// model experiment compares a side on `sonnet` with a side on `opus`.
+#[test]
+fn sides_that_differ_in_the_model_of_a_role_are_compared() {
+    let mut base = graded("a", true, (1, 1, 1), &[]);
+    base.record.inputs.model = Some("sonnet".into());
+    let mut other = graded("a", true, (1, 1, 1), &[]);
+    other.record.inputs.model = Some("opus".into());
+    other.record.inputs.roles.insert("ciso".into(), "r2".into());
+    let result = compare(&[base], &[other], &rubric()).unwrap();
+    assert_eq!(result.under_test, ["roles/ciso"]);
 }
 
 #[test]

@@ -27,6 +27,7 @@ permissions:
   network: false                 # image registries are allowed by the generated policy
 defaults:
   provider: claude-code
+  model: sonnet
 ---
 # Instructions
 
