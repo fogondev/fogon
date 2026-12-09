@@ -136,6 +136,8 @@ fn comment(agent: &str, body: &str, at: i64) -> ThreadComment {
         body: body.to_owned(),
         at: Timestamp(at),
         attachments: 0,
+        updated_at: None,
+        revision: None,
     }
 }
 

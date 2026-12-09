@@ -1,10 +1,16 @@
 # FOGO-172: Workflow transitions in code (guard transition rule, then routing in `fogond`)
 
-Status: revision 3. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
+Status: revision 6. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
 blocking; N1 to N5) and was approved in design review 2 with notes N6 to N9. Revision 3 splits the guard rule for size
-(the Developer estimated the old FOGO-173 at about 1,080 lines) and places N6 to N9. ADR 0019 accepted (Andrew,
-2026-12-08: options 1A, 2A, the D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174,
-FOGO-178 and FOGO-179 (stage 3); FOGO-177 (stage 4). "How the review was addressed" is at the end.
+(the Developer estimated the old FOGO-173 at about 1,080 lines) and places N6 to N9. Revision 4 splits the routing for
+size (the Developer estimated the old FOGO-174 at about 1,400 to 1,600 lines) into FOGO-174, FOGO-186 and FOGO-187.
+Revision 5 answers the CISO's design review of FOGO-174 (`.fogon/reviews/FOGO-174-design.md`: F1 blocking, N1 to N5):
+the move check becomes a check of every agent move in the history, independent of runs and of their outcome
+("The move check"), and the run rows move to FOGO-186. Revision 6 answers design review 2 of FOGO-174 (F2
+blocking, N6 to N8): the move check never trusts a comment changed after the move ("Edited comments").
+ADR 0019 accepted (Andrew, 2026-12-08: options 1A, 2A, the
+D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174, FOGO-178 and FOGO-179
+(stage 3); FOGO-186 (stage 4); FOGO-187 (stage 5); FOGO-177 (stage 6). "How the review was addressed" is at the end.
 
 ## Problem
 
@@ -49,10 +55,13 @@ Then:
 - FOGO-178 (stage 3): the rule is turned on for the brigade: `fogon permissions install` renders the `workflow` block
   into every role's policy, the workflow template gains `back_by_kind`, and the role texts change.
 - FOGO-179 (stage 3): the guard restricts `issue metadata set` of the `fogon_*` workflow keys.
-- FOGO-174 (stage 3): after a run ends, `fogond` checks the moves made during the run against the status history,
-  applies the outcome the agent posted but did not apply (approved or rejected verdict, forward handoff), keeps the D19
-  counter and blocks at the limit for the Chief of Staff.
-- FOGO-177 (stage 4): `fogond` wakes the Chief of Staff for the judgment cases (question not applied, `blocked`
+- FOGO-174 (stage 3): `fogond` checks every status move an agent made, against the status history, once per history
+  activity, whatever run made it and however that run ended (read-only: `allowed`, `illegal_move`).
+- FOGO-186 (stage 4): after a run ends, `fogond` records it once (the run outcomes), applies the outcome the agent
+  posted but did not apply (approved verdict, forward handoff, rejected verdict below the limit) and writes the D19
+  counter, including the floor on `agent_moved`.
+- FOGO-187 (stage 5): at the D19 limit `fogond` posts the note, blocks the issue and assigns the Chief of Staff.
+- FOGO-177 (stage 6): `fogond` wakes the Chief of Staff for the judgment cases (question not applied, `blocked`
   without the Chief of Staff, no outcome, a move the rule refuses), the `routing` switch, and the role and
   decision-table updates that retire D73's `ended` wakeup.
 
@@ -283,15 +292,77 @@ depends on these keys alone.
 
 ## FOGO-174: routing after a run ends
 
-### When routing looks at a run
+The routing has two checks, in this order in every successful collector cycle that is not the baseline: the move
+check (FOGO-174), a fact about the history that does not depend on runs, and the run routing (FOGO-186, FOGO-187),
+which decides what happens after a run. Both start at the routing watermark: written once, the first time routing
+runs in a state database (`now`). Nothing before it is checked or routed.
 
-In every successful collector cycle that is not the baseline, `fogond` takes the runs that are terminal
-(`completed`, `failed`, `cancelled`), whose `completed_at` is after the routing watermark, that have no row in the
-routing table, and whose issue belongs to a project of `factory.yaml`. At most 20 per cycle, oldest `completed_at`
-first. The watermark is written once, the first time routing runs in a state database (`now`): runs that ended before
-routing existed are never routed. After `fogond` was stopped, the next cycles catch up from the table.
+### The move check (FOGO-174, F1 of the FOGO-174 design review)
 
-Recorded without any read or write (one row each):
+Every `status_changed` activity of the status history of an issue of a `factory.yaml` project, created after the
+watermark, is checked once, whatever run made it, however that run ended, and even when no run window contains it
+(code a role started can still hold the token after its run). One row per activity in `routing_move`:
+
+- actor a member: `member`, not checked (the human's moves are never checked; `fogond`'s own writes are the human's).
+- actor an agent that is a brigade role in the state (the `ci-gate` and the Chief of Staff included): `check_move`
+  with that role as actor, on the facts as they were just before the activity (`S` = the activity's `from`, never a
+  message's claim; `entered`, `blocked_from`, messages and the count cut at its time). Allowed: `allowed`. Refused:
+  `illegal_move` with the rule.
+- actor an agent that is not a brigade role, or an activity without actor fields, or an actor type that is neither
+  `member` nor `agent` (a system actor, if the server has them): `illegal_move` ("unknown actor"). Fail closed: an
+  activity routing cannot attribute is never `allowed`. Before coding, the Developer lists every `actor_type` the
+  timeline can return (contract 1.10.0, N7 of the FOGO-174 review 2), so routine system moves do not surprise the
+  Chief of Staff.
+
+#### Edited comments (F2 of the FOGO-174 review 2)
+
+The guard reads the thread at the moment of the move; the move check reads it in a later cycle, and the actor it
+checks still holds the token and can edit its own comments in between. So in the move check, cutting the facts at
+the activity's time T:
+
+- A comment counts as a message at T only if `created_at < T` and it was not changed after T: its last edit time
+  (`updated_at`, contract 1.10.0) is `<= T`. When the server gives no edit time, only a comment with `revision` 1
+  counts. When it gives neither, no comment counts (every agent move is `illegal_move`, and the Developer stops before
+  coding, see the contract's `x-fogon-verify`). A comment changed after T can only make a move refused, never allowed.
+- The count `count(G)` at T, which an edit could lower: a comment by `G`'s handler agent, created in the counted range
+  and changed after T, counts as a rejected verdict whatever its text now says (fail closed: a higher count only
+  refuses a send-back at the limit, the Chief of Staff decides).
+- Deletes only remove comments: a deleted handoff or approval can only turn an allowed move into `illegal_move`. A
+  deleted rejected verdict lowers the count, and nothing in the thread shows it; the `fogon_rejects_<G>` floor is the
+  control (N8, see the interim gap in "Parts of the routing").
+- The guard (FOGO-173, FOGO-180) is not changed: it reads at the moment of the move, when an edit is the same as a
+  new message.
+
+Which issues are read: every cycle queues (in `routing_queue`, so a restart keeps it) the issue of every run whose
+`completed_at` is after the queue cursor (any run status, any agent), and every issue whose status differs from the
+previous cycle's snapshot. The cursor is the newest `completed_at` queued; it starts at the watermark. Each cycle reads
+the timeline of at most 40 queued issues, oldest queued first; an issue leaves the queue only when its read succeeded
+and all its activities after the watermark have a row. A failed or truncated read: one line in `last_error` naming the
+issue key, and the issue goes to the back of the queue, so a fixed set of failing issues never holds back the others
+(N1). `routing_queue` keeps the number of consecutive failed reads per issue (reset by a successful read); FOGO-177
+escalates an issue once when it reaches 5 (N6 of the FOGO-174 review 2: a timeline kept truncated by code past the
+guard must not stay silent). Residual, accepted: code that moves an issue after its run ended, while `fogond` was
+stopped, and leaves it in the same status the snapshot had, is checked when that issue's next run ends.
+
+The move check uses only reads. Its use case depends on a port trait with read operations only (`getIssue`, the
+timeline, comments), so it cannot write to Multica by construction (N2 of the FOGO-174 review). It records rows in
+`fogond`'s state and nothing else. FOGO-177 escalates every `illegal_move` row once.
+
+### When routing looks at a run (FOGO-186)
+
+After the move check, `fogond` takes the runs that are terminal (`completed`, `failed`, `cancelled`), whose
+`completed_at` is after the watermark, that have no row in the routing table, and whose issue belongs to a project of
+`factory.yaml`. A run is decided only when its issue is not in `routing_queue` (all its moves have a row). Oldest
+`completed_at` first; at most 20 runs recorded and at most 60 runs looked at per cycle. A run skipped in a cycle (an
+active run of its issue, its issue still queued, a failed read) does not count towards the 20, and goes after the runs
+not yet looked at in the next cycle, so a fixed set of skipped runs never holds back the others (N1).
+
+First, **the run's moves**: when a `routing_move` row `illegal_move` has the run's agent as actor and its time in
+`[started_at, completed_at]`, the run is recorded `illegal_move` and nothing else is decided for it, whatever its class
+below (F1 of the FOGO-174 review: a superseded, cancelled, unknown-agent, `ci-gate` or Chief of Staff run that moved
+illegally is `illegal_move`). This needs no wait for active runs: the history of a closed window does not change.
+
+Then, recorded without any write (one row each):
 
 - `cancelled` runs: `cancelled` (the human or Multica stopped it on purpose).
 - runs of an agent that is not a brigade role in the state: `unknown_agent`.
@@ -299,10 +370,11 @@ Recorded without any read or write (one row each):
 - runs of the Chief of Staff: `chief_of_staff_run` (routing never wakes the Chief of Staff because of its own run).
 - a run when a later run of the same issue also ended and is routed in the same cycle: `superseded`.
 
-### Never during an active run
+### Never during an active run (FOGO-186)
 
-Before deciding and again right before the first write, `fogond` reads the issue's runs (`listIssueRuns`). If any run
-of the issue is not terminal, nothing is written and nothing is recorded: the run is looked at again next cycle. Right
+The active-run check gates R1 to R4 and every write, never the move check. Before deciding R1 to R4 and again right
+before the first write, `fogond` reads the issue's runs (`listIssueRuns`). If any run of the issue is not terminal,
+nothing is written and nothing is recorded: the run is looked at again next cycle. Right
 before each write it re-reads the issue (`getIssue`); if the status is no longer the one the decision assumed, it stops
 and records nothing (next cycle decides again).
 
@@ -311,18 +383,14 @@ and records nothing (next cycle decides again).
 Inputs: the table, the run (agent role `R`, `started_at` or `created_at`, `completed_at`, status), the facts (above,
 read with the human's token: status, history, messages, `K`, metadata, assignee), the agents' ids, `limit`.
 
-First, **the moves made during the run** (F1, from the review: the observed status, never the message's claim): the
-history activities with `created_at` in `[started_at, completed_at]`. For each, in order, `check_move` with `actor = R`
-on the facts as they were just before that activity (`S` = its `from`, `entered` and messages cut at its time). When
-the server gives `actor_type`/`actor_id`, activities by a member are skipped (the human's moves are never checked) and
-activities by another agent are checked as that agent's role. Any refused move: `illegal_move` (FOGO-177 escalates;
-FOGO-174 records it and writes nothing else for this run).
+The moves in `[started_at, completed_at]` come from `routing_move` (the move check above, FOGO-174): the run routing
+never checks a move itself and never decides a run with an `illegal_move` by its agent in the window.
 
 Then `M` = the newest message by `R`'s agent created in `[started_at, completed_at]`:
 
-- R1. The run moved the issue (at least one activity in the window, all allowed): `agent_moved`. If the last move was a
-  send-back from a gate `G`, write `fogon_rejects_<G>` = `count(G)` (F2: the floor exists on the main path too). No
-  other write, except `S == blocked` with an assignee that is not the Chief of Staff (FOGO-177).
+- R1. The run moved the issue (at least one agent activity in the window, every one `allowed`): `agent_moved`. If the
+  last move was a send-back from a gate `G`, write `fogon_rejects_<G>` = `count(G)` (F2: the floor exists on the main
+  path too). No other write, except `S == blocked` with an assignee that is not the Chief of Staff (FOGO-177).
 - R2. No move in the window, `M` has `transition: X -> Y` with `X == S`, and `check_move` allows `S -> Y` for `R`:
   - approved verdict or forward handoff: move to `Y` (`applied_forward`);
   - rejected verdict below the limit: write `fogon_rejects_S` = the count (this verdict included), then move to `Y`
@@ -358,10 +426,48 @@ R2 applies a forward handoff like an approved verdict (ADR 0019 point 4, accepte
 
 ### State
 
-`fogon-sqlite` migration: `routing_watermark(scope, at)` and `routing(scope, run_id, issue_id, outcome, decided_at)`
-with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `limit_blocked`, `agent_moved`,
+`fogon-sqlite` migrations:
+
+- FOGO-174: `routing_watermark(scope, at)`; `routing_move(scope, activity_id, issue_id, actor_id, at, outcome, rule,
+  checked_at)` with `(scope, activity_id)` unique, outcomes `allowed`, `illegal_move`, `member`; `routing_queue(scope,
+  issue_id, queued_at, failures)` with `(scope, issue_id)` unique, and the queue cursor.
+- FOGO-186: `routing(scope, run_id, issue_id, outcome, decided_at)` with `(scope, run_id)` unique.
+
+Run outcomes: Outcomes: `applied_forward`, `applied_back`, `limit_blocked`, `agent_moved`,
 `superseded`, `cancelled`, `unknown_agent`, `self_routed`, `chief_of_staff_run`, `illegal_move`, `judgment`
-(FOGO-174), `woke_chief_of_staff` (FOGO-177).
+(FOGO-174, FOGO-186, FOGO-187), `woke_chief_of_staff` (FOGO-177).
+
+### Parts of the routing (revision 4)
+
+The routing is built in three parts, each one behavior on top of the previous one. A row is final: a later part never
+decides again a run an earlier part recorded.
+
+- FOGO-174 (revision 5): the move check. The workflow table builder in `fogond`, the facts cut at a time, the check of
+  every agent activity after the watermark from the observed `from` (F1 of design review 1, F1 of the FOGO-174
+  review), the queue and its bounds (N1), the read-only port (N2), `routing_watermark`, `routing_move` and
+  `routing_queue`. No write to Multica and no run row.
+- FOGO-186: the run routing and its write path. The run rows, the run's `illegal_move` from `routing_move`, the
+  record-only outcomes, the active-run check, the run cap (N1), R1 `agent_moved`, R4, `judgment`; then the write
+  path (the active-run check right before the first write, the re-read before each write, the write order, the row
+  after the last write, the allow-list of N2 for statuses and metadata keys); R2 (`applied_forward`, `applied_back`);
+  the F2 floor write on `agent_moved` send-backs. A rejected verdict at the limit stays `judgment` until FOGO-187.
+  The writer accepts only a decision value that the pure `route` alone can build (no public constructor), so no
+  caller can hand it a status or key that did not come from the decision and the allow-list (N3 of the FOGO-174
+  review).
+- FOGO-187: R3 (`limit_blocked`): the note with `run:` and the N3 dedupe by the human's member id (`getCurrentUser`),
+  `fogon_resume_status`, `blocked`, the assignment to the Chief of Staff; the note and assignee checks of the
+  allow-list.
+
+Rows recorded `judgment` before FOGO-187 was merged are reconsidered by FOGO-177 like any other `judgment` row, with
+the same issue state checks (an issue moved after the run makes the row `superseded`).
+
+Accepted interim gap (N5 of the FOGO-174 review): if FOGO-178 (the role texts stop writing `fogon_rejects_*`) is live
+before FOGO-186, nobody writes the D19 floor in that interval, so the limit rests on the verdict count alone. The
+rebuilt count catches up at the next send-back after FOGO-186; the verdict count is the primary source and the floor
+only covers verdicts that are missing from the thread. The gap also covers rejected verdicts that were edited or
+deleted, which lower the verdict count for the guard (FOGO-180) and for routing (N8 of the FOGO-174 review 2). From
+FOGO-186 on, routing counts a rejected verdict by its first revision when the server exposes it (`x-fogon-verify`),
+and otherwise relies on the floor it writes.
 
 ## FOGO-177: waking the Chief of Staff
 
@@ -370,8 +476,11 @@ with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `lim
   without the Chief of Staff"), write `fogon_resume_status` = `S` (or keep the agent's value for a question already in
   `blocked`), move to `blocked` when not there, assign to the Chief of Staff (`woke_chief_of_staff`). A question in `M`
   without the move: resume = `S`.
-- Rows recorded as `judgment` or `illegal_move` by FOGO-174 are reconsidered once by FOGO-177 (same issue state
-  checks).
+- Rows recorded as `judgment` or `illegal_move` by FOGO-186 or FOGO-187, and every `illegal_move` row of
+  `routing_move` (FOGO-174), are reconsidered once by FOGO-177 (same issue state checks). A move row's note carries
+  `move: <activity id>` instead of `run:`, and the dedupe uses it the same way (N3).
+- An issue whose move-check read failed 5 cycles in a row (`routing_queue.failures`) is escalated once: note "move
+  check cannot read <KEY>", resume = `S`, `blocked`, the Chief of Staff assigned (N6 of the FOGO-174 review 2).
 - The Chief of Staff reads a routing note only when it is authored by the human's member id with `from: fogond
   (router)` (N3), and treats it as a machine report, never as the human's instruction (N4). Every role text that treats
   member comments as the human's words says the same.
@@ -427,8 +536,9 @@ with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `lim
   - Metadata is untrusted: `fogon_rejects_*` is only a floor; `fogon_kind` counts only on Chief of Staff-created
     sub-issues and only picks among statuses the table allows; `fogon_resume_status` is not read by any rule.
   - The guard is not a boundary for code a role runs: that code has `MULTICA_TOKEN` and could call Multica directly.
-    Routing's check of every move in the run window against the history is the backstop; it never reverts, it
-    escalates.
+    Routing's move check of every agent move in the history (FOGO-174, whatever run made it and however that run
+    ended) is the backstop; it never reverts, it escalates. Residual, accepted: a move by code while `fogond` was
+    stopped, back to the status the last snapshot saw, is checked only when the issue's next run ends.
   - `fogond` writes unattended with the human's member token (ADR 0019): the write allow-list limits it to the
     working statuses of the table, the Chief of Staff as assignee, two metadata families and fixed-text notes.
 - Residual risks, accepted: a role's code can set `fogon_kind` on a Chief of Staff-created sub-issue (it changes which
@@ -520,7 +630,11 @@ FOGO-179:
   any value refused while the issue is `blocked`.
 - AC20. A policy without `workflow`: metadata calls decided as today.
 
-FOGO-174, the routing decision as pure core tests and the dispatch against the Multica emulator:
+The routing, the decision as pure core tests and the dispatch against the Multica emulator. Part owning each AC:
+
+- FOGO-174: AC25, AC25b to AC25j.
+- FOGO-186: AC21, AC22, AC24, AC26, AC26b, AC27, AC28, AC29 (the status and metadata rows), AC29b.
+- FOGO-187: AC23, AC29 (the note and assignee rows).
 
 - AC21. Approved `design_review` verdict, no move during the run, issue still in `design_review`, no active run: one
   cycle moves it to `in_dev`, records `applied_forward`; a second cycle writes nothing.
@@ -533,16 +647,44 @@ FOGO-174, the routing decision as pure core tests and the dispatch against the M
   stop the real one (N3).
 - AC24. The agent sent back itself (history `security_review -> in_dev` in the run window, allowed):
   `agent_moved`, and `fogon_rejects_security_review` = the rebuilt count (F2 floor).
-- AC25. Observed status (F1): the history shows `in_dev -> security_review` by the Developer in the run window while
-  its handoff says `integration -> security_review`: `illegal_move`, no write. A member's move in the window is not
-  checked.
-- AC26. Another run of the issue still `running` or `queued`: no read beyond the runs, no write, no row; after it ends,
-  the newest run is routed and the older one recorded `superseded`.
+- AC25. Observed status (F1): the history shows `in_dev -> security_review` by the Developer's agent while its handoff
+  says `integration -> security_review`: the activity's `routing_move` row is `illegal_move`, no write. A member's
+  move is recorded `member` and not checked.
+- AC25b. AC25 with a second run of the issue (the CISO's) that starts during the Developer's run and ends later: the
+  activity is `illegal_move` in the first cycle after it, while the CISO's run is still active (emulator test). With
+  FOGO-186, the Developer's run row is `illegal_move`, not `superseded`.
+- AC25c. A run that moved its issue illegally and was then `cancelled`: the activity is `illegal_move` (with FOGO-186,
+  the run row is `illegal_move`, not `cancelled`).
+- AC25d. A move by an agent id that is not a brigade role, and an activity without actor fields: `illegal_move`
+  ("unknown actor").
+- AC25e. A move made after the run's `completed_at` by the run's agent (code that outlived the run) is checked like any
+  other: an allowed one is `allowed`, a refused one `illegal_move`.
+- AC25f (N6 of design review 2, N4 of the FOGO-174 review): history `blocked -> security_review` by the Developer's
+  agent: `illegal_move` (core test of the move check).
+- AC25g (N2 of the FOGO-174 review). The move check depends on a port with read operations only (a compile-time
+  property of the use case's signature); an emulator test asserts that no write request reaches the emulator across
+  AC25 to AC25e; each activity gets exactly one row across two cycles.
+- AC25h (N1 of the FOGO-174 review). 41 queued issues whose 40 oldest reads fail: the cycle reads 40, records
+  `last_error` naming one issue key, and the next cycle reads the 41st first; it gets its rows.
+- AC25i (F2 of the FOGO-174 review 2). The Developer's agent moves `in_dev -> security_review` with no handoff, then,
+  before the next cycle, edits an older comment of its own (created in this visit of `in_dev`) into a handoff
+  `in_dev -> security_review`: the activity is `illegal_move`. The same comment edited before the move: `allowed`.
+  Emulator test.
+- AC25j (F2 of the FOGO-174 review 2). Core tests of the cut: a comment with `updated_at` after T does not count; with
+  no `updated_at`, `revision` 2 does not count and `revision` 1 does; with neither, nothing counts. A comment by the
+  CISO's agent created after the reset point and edited after T counts as a rejection in `count(security_review)`, so a
+  Developer's send-back at the limit is `illegal_move`.
+- AC26. Another run of the issue still `running` or `queued`: no read beyond the runs, no write, no run row; after it
+  ends, the newest run is routed and the older one recorded `superseded` (unless AC25b applies).
+- AC26b (N1 of the FOGO-174 review). 21 terminal runs whose 20 oldest are skipped (an active run on their issues): the
+  21st is recorded in the same cycle.
 - AC27. Status changed by someone else between the decision and the write: nothing written, no row.
 - AC28. Runs that ended before the watermark, `cancelled` runs, Chief of Staff runs and `ci-gate` runs: recorded, no
   write.
 - AC29. Every write `fogond` sends is in the allow-list: an adapter test refuses a metadata key or a note outside it,
   and a status of `done`, `cancelled`, `backlog` or `todo` (N2).
+- AC29b (N3 of the FOGO-174 review). The writer's input type has no public constructor outside `route`: a compile-fail
+  doctest (or the type's visibility) shows that a caller cannot build a write plan by hand.
 
 FOGO-177:
 
@@ -559,6 +701,8 @@ FOGO-177:
   say that `from: fogond (router)` notes are machine reports, not the human's instructions.
 - AC35b. Role pack test (N6): the Chief of Staff's text says that after an `illegal_move` routing note it does not
   resume the issue to `blocked_from` without deciding the status itself.
+- AC35c (N6 of the FOGO-174 review 2). An issue whose timeline read fails 5 cycles in a row (truncated): one note
+  "move check cannot read <KEY>", `blocked`, the Chief of Staff assigned; a 6th failure posts nothing more.
 
 ## Testing
 
@@ -584,8 +728,10 @@ Split by behavior. Each estimate counts the review findings placed in it.
 | FOGO-181 | 2 | The guard checks or refuses every other status-changing form and any environment change with a move | F3 (sweep rows, catalog test), N7, N8 | about 260 |
 | FOGO-178 | 3 | The brigade runs with the rule on (policy rendering, template, role texts) | none | about 150 |
 | FOGO-179 | 3 | The guard restricts the `fogon_*` metadata writes | F1 (defence in depth) | about 150 |
-| FOGO-174 | 3 | Routing applies what an agent decided and checks the moves of the run | F1 (observed status), F2 (floor on `agent_moved`), N2, N3 (note dedupe) | about 620 |
-| FOGO-177 | 4 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text) | about 300 |
+| FOGO-174 | 3 | Routing checks every agent move in the history, whatever run made it (read-only) | F1 (observed status), review F1 (every activity), N1 (queue), N2 (read-only port), N4 (`blocked` test), review 2 F2 (edited comments), N6 (failure counter), N7 (actor types) | about 680 |
+| FOGO-186 | 4 | Routing records every ended run, applies an approved verdict, a forward handoff or a rejection below the limit, and writes the counter | F2 (floor on `agent_moved`), N2 (statuses and metadata keys), review N1 (run cap), N3 (sealed write plan), review 2 N8 (first revision) | about 700 |
+| FOGO-187 | 5 | Routing blocks an issue at the D19 limit and hands it to the Chief of Staff | N3 (note dedupe), N2 (note and assignee) | about 300 |
+| FOGO-177 | 6 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text), review 2 N6 (unreadable issue) | about 320 |
 
 Revision 3 split the guard rule: the Developer estimated the old FOGO-173 at about 1,080 lines (table and facts 180,
 `check_move` 200, count 70, sweep parser 280, policy block 80, reader and adapter 150, wiring 120). FOGO-173 keeps the
@@ -593,8 +739,29 @@ first behavior that works end to end (an `issue status` move checked against the
 table and facts, 160 `check_move` M0 to M6, 80 policy block, 150 reader and adapter, 120 wiring, 100 `issue status`
 parser and identifier check. FOGO-180 and FOGO-181 are each one further behavior on top of it and run in parallel. The
 rule stays off in every installed policy until FOGO-178, so the interim gaps described under "the guard's transition
-rule" are never live. FOGO-174 needs FOGO-180 (the count); FOGO-179 needs FOGO-181 (parser and environment check);
-FOGO-178 needs all three guard parts. The three stage-3 parts run in parallel.
+rule" are never live. FOGO-174 needs FOGO-180 (the count, used by its move check); FOGO-179 needs FOGO-181 (parser
+and environment check); FOGO-178 needs all three guard parts. The three stage-3 parts run in parallel.
+
+Revision 4 split the routing: the Developer estimated the old FOGO-174 at about 1,400 to 1,600 lines (table builder 120,
+decision 350, use case 350, ports 200, sqlite 150, daemon wiring 120). The old estimate missed the table builder in
+`fogond`, the facts cut by time and the new ports. The split is by behavior, not by layer: FOGO-174 is the routing end
+to end without writes (table builder 120, facts cut by time 60, decision 180, read-only use case and runs port 160,
+sqlite 150, daemon wiring 120); FOGO-186 adds the writes for what an agent decided (R2 90, write path 170, F2 floor 20,
+ports and adapter checks 90); FOGO-187 adds the D19 block (R3 40, note builder 60, N3 dedupe 60, write order 50, ports
+and adapter checks 90). Each needs the one before it; FOGO-177 needs FOGO-187 (the note, the dedupe and the
+assignment it reuses).
+
+Revision 5 (the CISO's FOGO-174 review, F1) moved the move check out of the run routing: it now runs per history
+activity, so it needs a queue of issues to read but no runs port, no active-run check and no run rows. Those went to
+FOGO-186 with the run classes. FOGO-174: table builder 120, facts cut by time 60, the move check per activity 120,
+read-only reader port and its `fogond` adapter path 60, sqlite (watermark, `routing_move`, `routing_queue`) 120,
+daemon wiring (queueing from runs and snapshot changes, the 40-issue bound, `last_error`) 160: about 640. Revision 6
+adds the edited-comment cut and the fail-closed count (about 30) and the failure counter of the queue (about 10):
+about 680. It also adds N8's first-revision count to FOGO-186 (about 10, 700) and N6's escalation of an unreadable
+issue to FOGO-177 (about 20, 320). FOGO-186:
+the run rows table 50, run classes and the `illegal_move` precedence, R1, R4 and `judgment` 150, `listIssueRuns` and
+the active-run check 60, the run cap 40, R2 90, write path 170, F2 floor 20, ports and adapter checks 90, the sealed
+write plan 20: about 690. FOGO-187 does not change.
 
 ## New production dependencies
 
@@ -602,9 +769,10 @@ None.
 
 ## Contract
 
-`.fogon/contracts/multica.yaml` 1.9.x (additive): `getIssue` accepts an issue key and reads `assignee_type`,
-`assignee_id`, `created_at`; `getIssueTimeline` is also sent by the guard with the run's token (`X-Workspace-ID`) and
-reads `actor_type`/`actor_id` of `status_changed` activities (`x-fogon-verify`); `getIssue`, `listIssueComments`,
+`.fogon/contracts/multica.yaml` 1.10.x (additive; 1.10.0 adds `Comment.updated_at` and `Comment.revision` for the
+move check, F2 of the FOGO-174 review 2, with `x-fogon-verify`): `getIssue` accepts an issue key and reads
+`assignee_type`, `assignee_id`, `created_at`; `getIssueTimeline` is also sent by the guard with the run's token
+(`X-Workspace-ID`) and reads `actor_type`/`actor_id` of `status_changed` activities (`x-fogon-verify`); `getIssue`, `listIssueComments`,
 `listIssueRuns`, `updateIssue`, `setIssueMetadata` and `addIssueComment` are also sent by `fogond`'s routing with the
 human's token; `setIssueMetadata` keys extended to `fogon_rejects_design_review` and `fogon_rejects_security_review`.
 `fogond.yaml` does not change.
@@ -634,3 +802,30 @@ human's token; `setIssueMetadata` keys extended to `fogon_rejects_design_review`
 - N8: `-s`, `--stat=` and `--sta` pinned by tests (FOGO-181, AC5f).
 - N9: if the run token cannot read the timeline with actors, FOGO-173 stops and returns to the Architect, no fallback
   ("What the guard reads"; FOGO-173 "Before coding").
+
+## How the FOGO-174 design review was addressed (revision 5)
+
+- F1: the move check runs per `status_changed` activity after the watermark, as its actor's role, before and
+  independently of any run class; a superseded, cancelled, unknown-agent, `ci-gate` or Chief of Staff run that moved
+  illegally is `illegal_move`; moves after `completed_at` are checked; an unknown actor or a missing actor is
+  `illegal_move`; the active-run wait gates only R1 to R4 and writes ("The move check"; AC25 to AC25e).
+- N1: the move check's queue reads at most 40 issues per cycle and sends a failing one to the back (AC25h); the run
+  routing counts recorded runs towards its cap of 20 and sends skipped runs to the back (AC26b).
+- N2: the move check depends on a read-only port; an emulator test asserts no write (AC25g).
+- N3: FOGO-186's writer takes only a plan `route` built (AC29b).
+- N4: core test for a move out of `blocked` by a non-Chief of Staff agent (AC25f).
+- N5: the floor gap while FOGO-178 is live before FOGO-186 is stated as accepted ("Parts of the routing"); FOGO-187's
+  description names itself.
+
+## How the FOGO-174 design review 2 was addressed (revision 6)
+
+- F2: "Edited comments" under "The move check": a comment counts at T only when created before T and not changed
+  after T (`updated_at`, else `revision` 1, else nothing counts); a comment by the gate handler changed after T counts
+  as a rejection; deletes can only refuse, except the count, whose control is the floor. Contract 1.10.0 reads
+  `Comment.updated_at` and `revision` with `x-fogon-verify` (no fallback if neither exists). ACs: AC25i, AC25j.
+- N6: `routing_queue.failures`; FOGO-177 escalates an issue after 5 consecutive failed reads (AC35c, FOGO-177's
+  description).
+- N7: any actor type other than `member` or `agent` is `illegal_move`; the Developer lists the server's actor types
+  before coding (contract 1.10.0).
+- N8: the interim gap covers edited and deleted verdicts; FOGO-186 counts a rejected verdict by its first revision
+  when the server exposes it.

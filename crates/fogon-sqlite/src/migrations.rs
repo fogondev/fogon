@@ -17,8 +17,8 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
     Agents, ChatSessions, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage,
-    ProjectMembers, Projects, RegistryRepos, Runtimes, SchemaMigrations, SyncChanges, SyncRuns,
-    Workflows,
+    ProjectMembers, Projects, RegistryRepos, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes,
+    SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -156,7 +156,59 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_issue_title_columns(),
         add_activity_indexes(),
         add_chat_sessions(),
+        add_routing_tables(),
     ]
+}
+
+/// Migration 8: the routing's move check (FOGO-174): the watermark with the queue cursor, one row
+/// per checked status move and the queue of issues whose timeline is still to be read.
+fn add_routing_tables() -> Migration {
+    Migration {
+        version: 8,
+        name: "add_routing_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(RoutingWatermark::Table)
+                    .col(text_col(RoutingWatermark::Scope).primary_key())
+                    .col(big_col(RoutingWatermark::At))
+                    .col(big_col(RoutingWatermark::QueueCursor))
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(RoutingMove::Table)
+                    .col(text_col(RoutingMove::Scope))
+                    .col(text_col(RoutingMove::ActivityId))
+                    .col(text_col(RoutingMove::IssueId))
+                    .col(null_text_col(RoutingMove::ActorId))
+                    .col(big_col(RoutingMove::At))
+                    .col(text_col(RoutingMove::Outcome))
+                    .col(null_text_col(RoutingMove::Rule))
+                    .primary_key(
+                        Index::create()
+                            .col(RoutingMove::Scope)
+                            .col(RoutingMove::ActivityId),
+                    )
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(RoutingQueue::Table)
+                    .col(text_col(RoutingQueue::Scope))
+                    .col(text_col(RoutingQueue::IssueId))
+                    .col(text_col(RoutingQueue::IssueKey))
+                    .col(big_col(RoutingQueue::QueuedAt))
+                    .col(big_col(RoutingQueue::Failures))
+                    .primary_key(
+                        Index::create()
+                            .col(RoutingQueue::Scope)
+                            .col(RoutingQueue::IssueId),
+                    )
+                    .take(),
+            ),
+        ],
+    }
 }
 
 /// Migration 6: the indexes the activity read and the bounded board read use (FOGO-91). Indexes

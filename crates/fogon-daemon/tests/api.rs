@@ -4816,3 +4816,154 @@ fn ac38c_the_github_deadline_ends_a_slow_request_as_github_failed() {
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.json()["github_reason"], "github_failed");
 }
+
+// ---- FOGO-174: the routing's move check, against the Multica emulator ----
+
+/// Issue 8: three moves the check must judge. Issue 9: a handoff edited after the move. Issue 10:
+/// the same handoff edited before it. Every issue has a run that ended after the routing starts, so
+/// the collector queues it.
+fn routing_seed(now: i64) -> Value {
+    let mut seed = board_seed(now);
+    let later = now + HOUR;
+    let issue_id = |n: u32| uid(0x100 + n);
+    let mover = |n: u32, serial: u32, (from, to): (&str, &str), who: (&str, u32), when: i64| {
+        json!({"id": uid(0x400 + serial), "type": "activity", "action": "status_changed",
+            "created_at": at(when), "details": {"from": from, "to": to}, "issue": n,
+            "actor_type": who.0, "actor_id": uid(who.1)})
+    };
+    let handoff = |n: u32, updated: i64, revision: u32| {
+        json!({"id": uid(0x900 + n), "issue_id": issue_id(n), "author_type": "agent",
+            "author_id": uid(0xc), "created_at": at(later - 5 * MINUTE), "attachments": [],
+            "updated_at": at(updated), "revision": revision,
+            "content": format!("```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: FOGO-{n}\ntransition: in_dev -> integration\n```\nText")})
+    };
+    for n in 8..=10 {
+        seed["issues"].as_array_mut().unwrap().push(issue(
+            n,
+            "integration",
+            now - 2 * HOUR,
+            "Moved",
+            now,
+        ));
+        seed["task_runs"][issue_id(n)] = json!([{"id": uid(0x200 + n), "issue_id": issue_id(n),
+            "agent_id": uid(0xc), "status": "completed", "created_at": at(now - MINUTE),
+            "started_at": at(now - MINUTE), "completed_at": at(later)}]);
+    }
+    let timelines = seed["timelines"].as_object_mut().unwrap();
+    let entry = |entries: Vec<Value>| json!({"entries": entries});
+    timelines.insert(
+        issue_id(8),
+        entry(vec![
+            mover(8, 10, ("in_dev", "done"), ("agent", 0xc), now - HOUR),
+            mover(8, 11, ("in_dev", "security_review"), ("agent", 0xc), later),
+            mover(8, 12, ("in_dev", "done"), ("member", 0xc0), later + SECOND),
+            mover(
+                8,
+                13,
+                ("blocked", "done"),
+                ("agent", 0x99),
+                later + 2 * SECOND,
+            ),
+            // Code of the run's own agent that outlived the run (AC25e).
+            mover(
+                8,
+                14,
+                ("in_dev", "integration"),
+                ("agent", 0xc),
+                later + 3 * SECOND,
+            ),
+        ]),
+    );
+    for n in [9, 10] {
+        timelines.insert(
+            issue_id(n),
+            entry(vec![mover(
+                n,
+                20 + n,
+                ("in_dev", "integration"),
+                ("agent", 0xc),
+                later,
+            )]),
+        );
+    }
+    seed["comments"] = json!({
+        issue_id(9): [handoff(9, later + HOUR, 2)],
+        issue_id(10): [handoff(10, later - 5 * MINUTE, 1)],
+    });
+    seed
+}
+
+/// The `routing_move` rows of the daemon's state: (activity id, outcome, rule), by activity id.
+fn routing_rows(home: &Home) -> Vec<(String, String, Option<String>)> {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{ConnectOptions, Row};
+    let path = home.dir.path().join(".fogon/state.db");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let Ok(mut conn) = SqliteConnectOptions::new()
+                .filename(&path)
+                .read_only(true)
+                .connect()
+                .await
+            else {
+                return Vec::new();
+            };
+            sqlx::query("SELECT activity_id, outcome, rule FROM routing_move ORDER BY activity_id")
+                .fetch_all(&mut conn)
+                .await
+                .map_or_default(|rows| {
+                    rows.iter()
+                        .map(|row| (row.get(0), row.get(1), row.get(2)))
+                        .collect()
+                })
+        })
+}
+
+#[test]
+fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
+    let emulator =
+        Emulator::start(Seed::from_json(&routing_seed(now_millis()).to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        FACTORY.replace("https://multica.example.invalid", emulator.url()),
+    )
+    .unwrap();
+    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the move check rows", || routing_rows(&home).len() >= 6);
+    // Two more cycles: still one row per activity, and nothing was written to Multica.
+    for _ in 0..2 {
+        let seen = collector(&daemon)["last_success_at"].clone();
+        wait_for("another cycle", || {
+            collector(&daemon)["last_success_at"] != seen
+        });
+    }
+    let rows = routing_rows(&home);
+    let outcome = |serial: u32| {
+        rows.iter()
+            .find(|row| row.0 == uid(0x400 + serial))
+            .map(|row| (row.1.as_str(), row.2.as_deref()))
+    };
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    // AC25: no handoff for `in_dev -> security_review`. The move before the watermark has no row.
+    assert_eq!(outcome(10), None);
+    assert_eq!(outcome(11).map(|row| row.0), Some("illegal_move"));
+    assert_eq!(outcome(12), Some(("member", None)));
+    // AC25d: an agent of no brigade role.
+    assert_eq!(outcome(13), Some(("illegal_move", Some("unknown actor"))));
+    // AC25e: a move by the run's own agent after the run ended is checked like any other.
+    assert_eq!(outcome(14).map(|row| row.0), Some("illegal_move"));
+    // AC25i: the handoff edited after the move does not count; edited before it does.
+    assert_eq!(outcome(29).map(|row| row.0), Some("illegal_move"));
+    assert_eq!(outcome(30).map(|row| row.0), Some("allowed"));
+    // AC25g: only reads reached Multica.
+    let writes: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
+        .collect();
+    assert!(writes.is_empty(), "{writes:?}");
+}

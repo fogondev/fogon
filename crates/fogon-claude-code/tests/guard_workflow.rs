@@ -75,6 +75,8 @@ fn message(body: &str, by: Author, at: i64) -> ThreadComment {
         body: body.to_owned(),
         at: Timestamp(at),
         attachments: 0,
+        updated_at: None,
+        revision: None,
     }
 }
 
@@ -122,6 +124,7 @@ fn world(status: &str, comments: Vec<ThreadComment>) -> Fake {
 
 fn change(from: &str, to: &str, at: i64) -> Activity {
     Activity {
+        id: format!("act-{at}"),
         from: from.to_owned(),
         to: to.to_owned(),
         at: Timestamp(at),

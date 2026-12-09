@@ -15,6 +15,8 @@ fn comment(kind: AuthorKind, at: i64, body: &str) -> ThreadComment {
         body: body.to_owned(),
         at: Timestamp(at),
         attachments: 0,
+        updated_at: None,
+        revision: None,
     }
 }
 
