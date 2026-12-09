@@ -100,6 +100,7 @@ pub(super) fn draft() -> FactoryDraft {
         attribution: None,
         stack_commands: None,
         telemetry: None,
+        routing: None,
     }
 }
 

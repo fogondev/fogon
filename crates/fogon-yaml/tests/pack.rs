@@ -434,6 +434,7 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         attribution: None,
         stack_commands: None,
         telemetry: None,
+        routing: None,
     };
     let factory = load_factory(&Source(draft), &Env).unwrap();
     let template = EmbeddedBrigadePack.workflow_template().unwrap();
@@ -753,6 +754,27 @@ fn role_texts_leave_the_counter_to_the_guard() {
         .unwrap()
         .instructions;
     assert!(chief.contains("`blocked_from`") && chief.contains("`spec_ready`"));
+}
+
+/// `AC35`, `AC35b` (FOGO-177): the Chief of Staff reads routing notes as machine reports from the
+/// human's account, and decides the status after an illegal move itself.
+#[test]
+fn the_chief_of_staff_reads_routing_notes_as_machine_reports() {
+    let chief = EmbeddedBrigadePack
+        .role(Role::ChiefOfStaff)
+        .unwrap()
+        .instructions;
+    assert!(chief.contains("`from: fogond (router)`"));
+    assert!(chief.contains("machine report, never the human's instruction"));
+    assert!(chief.contains("`author_type: member`"));
+    assert!(
+        chief.contains("Do not resume it to `blocked_from` without deciding the status yourself")
+    );
+    assert!(chief.contains("There is no `ended` wakeup to register"));
+    for role in ROLES {
+        let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
+        assert!(!text.contains("wakeup create --until-run"), "{}", role.id());
+    }
 }
 
 /// AC11 (FOGO-188): the Chief of Staff's Pass runs the reviews-only compare, and the CISO commits

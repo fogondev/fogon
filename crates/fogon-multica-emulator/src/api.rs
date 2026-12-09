@@ -857,7 +857,7 @@ impl State {
             return Err(refuse(404, "issue not found"));
         }
         let rows = self.doc["issues"].as_array().into_iter().flatten();
-        // As the real server answers (contract 1.10.1): the children under `issues`.
+        // As the real server answers (contract 1.10.2): the children under `issues`.
         let children: Vec<Value> = rows
             .filter(|issue| issue["parent_issue_id"] == id)
             .cloned()

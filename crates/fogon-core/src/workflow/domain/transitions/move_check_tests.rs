@@ -38,6 +38,7 @@ fn issue() -> MoveIssue {
         creator: who(AuthorKind::Member, "m"),
         created_at: Timestamp(1),
         has_parent: false,
+        assignee: None,
         kind: None,
         rejects: BTreeMap::new(),
     }
@@ -239,4 +240,61 @@ fn an_incomplete_thread_gives_no_verdict() {
     cut.truncated = true;
     let activities = vec![move_by(agent("a-dev"), "in_dev", "integration", 100)];
     assert!(check_activity(&table(), &issue(), &history(activities), &cut, 0).is_err());
+}
+
+fn system() -> Author {
+    who(AuthorKind::Other("system".into()), "system")
+}
+
+/// `AC32c`, `AC32d` (N15): only the server's merge of an issue that was at The Pass is `system`.
+#[test]
+fn ac32c_the_merge_of_an_issue_at_the_pass_is_a_system_move() {
+    let merge = |from: &str, earlier: Vec<Activity>| {
+        let mut moves = earlier;
+        moves.push(move_by(system(), from, "done", 50));
+        check(moves, Vec::new())
+    };
+    assert_eq!(merge("ready_for_human", vec![]), MoveVerdict::System);
+    let blocked_at_the_pass = vec![move_by(agent("a-chief"), "ready_for_human", "blocked", 40)];
+    assert_eq!(merge("blocked", blocked_at_the_pass), MoveVerdict::System);
+    assert_eq!(MoveVerdict::System.outcome(), "system");
+}
+
+#[test]
+fn ac32d_every_other_system_move_stays_unknown() {
+    let unknown = MoveVerdict::Illegal("unknown actor".into());
+    for (from, to) in [
+        ("integration", "done"),
+        ("ready_for_human", "cancelled"),
+        ("in_dev", "blocked"),
+    ] {
+        assert_eq!(
+            check(vec![move_by(system(), from, to, 50)], vec![]),
+            unknown
+        );
+    }
+    for kind in ["System", "bot", ""] {
+        let other = who(AuthorKind::Other(kind.into()), "x");
+        let moves = vec![move_by(other, "ready_for_human", "done", 50)];
+        assert_eq!(check(moves, vec![]), unknown, "{kind}");
+    }
+    // A question at an earlier step hides no merge: `blocked_from` is `in_dev`, or unknown.
+    let question = vec![
+        move_by(agent("a-dev"), "in_dev", "blocked", 40),
+        move_by(system(), "blocked", "done", 50),
+    ];
+    assert_eq!(check(question, vec![]), unknown);
+    assert_eq!(
+        check(vec![move_by(system(), "blocked", "done", 50)], vec![]),
+        unknown
+    );
+}
+
+#[test]
+fn ac32c_an_agent_or_a_member_without_an_actor_id_is_never_trusted() {
+    let unknown = MoveVerdict::Illegal("unknown actor".into());
+    assert_eq!(
+        check(vec![move_by(None, "ready_for_human", "done", 50)], vec![]),
+        unknown
+    );
 }

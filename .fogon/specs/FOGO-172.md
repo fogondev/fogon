@@ -1,13 +1,18 @@
 # FOGO-172: Workflow transitions in code (guard transition rule, then routing in `fogond`)
 
-Status: revision 6. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
+Status: revision 8. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
 blocking; N1 to N5) and was approved in design review 2 with notes N6 to N9. Revision 3 splits the guard rule for size
 (the Developer estimated the old FOGO-173 at about 1,080 lines) and places N6 to N9. Revision 4 splits the routing for
 size (the Developer estimated the old FOGO-174 at about 1,400 to 1,600 lines) into FOGO-174, FOGO-186 and FOGO-187.
 Revision 5 answers the CISO's design review of FOGO-174 (`.fogon/reviews/FOGO-174-design.md`: F1 blocking, N1 to N5):
 the move check becomes a check of every agent move in the history, independent of runs and of their outcome
 ("The move check"), and the run rows move to FOGO-186. Revision 6 answers design review 2 of FOGO-174 (F2
-blocking, N6 to N8): the move check never trusts a comment changed after the move ("Edited comments").
+blocking, N6 to N8): the move check never trusts a comment changed after the move ("Edited comments"). Revision 7
+answers F2 of the FOGO-177 security review and N15 of the FOGO-174 security review: the pull request merge move is
+the only system-actor move that is not an `illegal_move` ("System moves"), and an illegal move into a status routing
+may not write is still escalated, with no status write. Revision 8 answers the CISO's design review of FOGO-177
+(`.fogon/reviews/FOGO-177-design.md`: F1 blocking, N1 to N3): `blocked -> done` is a merge only when the issue was
+blocked from `ready_for_human`.
 ADR 0019 accepted (Andrew, 2026-12-08: options 1A, 2A, the
 D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174, FOGO-178 and FOGO-179
 (stage 3); FOGO-186 (stage 4); FOGO-187 (stage 5); FOGO-177 (stage 6). "How the review was addressed" is at the end.
@@ -312,7 +317,53 @@ watermark, is checked once, whatever run made it, however that run ended, and ev
   `member` nor `agent` (a system actor, if the server has them): `illegal_move` ("unknown actor"). Fail closed: an
   activity routing cannot attribute is never `allowed`. Before coding, the Developer lists every `actor_type` the
   timeline can return (contract 1.10.0, N7 of the FOGO-174 review 2), so routine system moves do not surprise the
-  Chief of Staff.
+  Chief of Staff. One exception, the pull request merge (FOGO-177, "System moves" below): `system`, not checked.
+
+#### System moves (revision 7, N15 of the FOGO-174 security review, F2 of the FOGO-177 security review; revision 8, design review of FOGO-177)
+
+The Developer of FOGO-174 saw activities with `actor_type: system`: Multica moves an issue to `done` when a pull
+request linked to it is merged (the Chief of Staff's role text relies on it: it leaves the issue in `ready_for_human`
+and the human's merge closes it). Merging is the human's decision; no role merges. Decision:
+
+- An activity is `system` (a new `routing_move` outcome, like `member`: recorded, not checked, never escalated) only
+  when all of these hold: `actor_type` is exactly `system` (with or without `actor_id`), `to` is `done`, and either
+  `from` is `ready_for_human`, or `from` is `blocked` and `blocked_from` at the activity's time (the `from` of the
+  newest move into `blocked` before it, from the history cut as for every check) is `ready_for_human`. The second case
+  is the human merging while an issue already at The Pass waits for the Chief of Staff (seen in FOGO-174's runs).
+  Revision 8 (F1 of the FOGO-177 design review): any role may move its issue to `blocked` (M4), so `blocked -> done`
+  with `blocked_from` at an earlier step (`in_dev`, `integration`, ...) or unknown is a merge that skipped gates:
+  `illegal_move`, escalated as AC32b.
+- Every other system-actor activity stays `illegal_move` ("unknown actor") and is escalated: a merge while the issue
+  is at an earlier step skipped gates, and the Chief of Staff must know; any other system move (to `cancelled`,
+  `backlog`, `todo`, a working status, or an automation nobody listed) is unknown and fails closed. An `actor_type`
+  other than `member`, `agent` or `system`, or an activity without `actor_type`, is `illegal_move` as before. The value
+  is matched exactly: `System`, `""` or `bot` are not `system`. Keeping `actor_type` without `actor_id` applies to
+  `system` only: an `agent` or `member` activity without `actor_id` is still `illegal_move` ("unknown actor", AC25d;
+  N3 of the FOGO-177 design review).
+- Why not "accept the noise": every merge would post a note and assign the Chief of Staff on a `done` issue, which
+  trains the Chief of Staff and the human to ignore routing notes. Why not "every system move is fine": the actor type
+  is the server's, but which automations exist is not under Fogón's control, and fail closed is the rule.
+- Limits of the trust (lesson of FOGO-96): the exception trusts Multica to record `system` only for its own
+  automations; an agent token's move records `agent` (FOGO-173's `x-fogon-verify`). Anyone who can merge a linked pull
+  request produces this move. That roles never merge rests on controls outside routing (N2 of the FOGO-177 design
+  review): the base branch rule of this repository (`develop`: one approving review, approval of the last push), and
+  the guard refusing `--pr-auto-complete`; the role texts only say it. A project whose base branch requires no review
+  loses this guarantee: code a role runs could merge a linked pull request and close its issue with no note.
+  The Developer confirms the value name and whether `actor_id` is set for a merge move against the server source or
+  the observed timeline (contract 1.10.1, `x-fogon-verify`); if Multica records merges with another value, the
+  exception uses that exact value and the contract says so.
+- Residual, accepted (N1 of the FOGO-177 design review): Multica links a pull request to an issue by the issue key in
+  its branch or title, and any role with `gh` can edit a title. A role can put an issue's key in a pull request the
+  human is about to merge, so that merge closes an issue whose own pull request was never merged, with no note. With
+  the `blocked_from` rule this only reaches issues at `ready_for_human`, whose work passed every gate: the impact is a
+  closed issue with an approved but unmerged pull request, which the human sees on GitHub. Not hardened (checking the
+  issue's linked pull requests at check time would add a read per merge for a case that needs a forged title and the
+  human's own merge).
+- FOGO-174's move check changes, built in FOGO-177 (FOGO-174 is merged): `check_activity` returns the new verdict, and
+  the adapter keeps `actor_type` when `actor_id` is missing (today such an activity has no actor at all). Rows already
+  recorded `illegal_move` with "unknown actor" before FOGO-177 is live are reconsidered by FOGO-177 (below): before
+  escalating such a row, it reads that activity in the issue's timeline and, if it matches the exception (the same
+  rule, `blocked_from` included), sets the row to `system` and writes nothing to Multica.
 
 #### Edited comments (F2 of the FOGO-174 review 2)
 
@@ -429,7 +480,8 @@ R2 applies a forward handoff like an approved verdict (ADR 0019 point 4, accepte
 `fogon-sqlite` migrations:
 
 - FOGO-174: `routing_watermark(scope, at)`; `routing_move(scope, activity_id, issue_id, actor_id, at, outcome, rule,
-  checked_at)` with `(scope, activity_id)` unique, outcomes `allowed`, `illegal_move`, `member`; `routing_queue(scope,
+  checked_at)` with `(scope, activity_id)` unique, outcomes `allowed`, `illegal_move`, `member` (and `system`, added
+  by FOGO-177); `routing_queue(scope,
   issue_id, queued_at, failures)` with `(scope, issue_id)` unique, and the queue cursor.
 - FOGO-186: `routing(scope, run_id, issue_id, outcome, decided_at)` with `(scope, run_id)` unique.
 
@@ -478,7 +530,12 @@ and otherwise relies on the floor it writes.
   without the move: resume = `S`.
 - Rows recorded as `judgment` or `illegal_move` by FOGO-186 or FOGO-187, and every `illegal_move` row of
   `routing_move` (FOGO-174), are reconsidered once by FOGO-177 (same issue state checks). A move row's note carries
-  `move: <activity id>` instead of `run:`, and the dedupe uses it the same way (N3).
+  `move: <activity id>` instead of `run:`, and the dedupe uses it the same way (N3). An "unknown actor" row that
+  matches the merge exception on re-read becomes `system`, with no write ("System moves").
+- An illegal move whose issue now stands at a status routing may not write (`done`, `cancelled`, `backlog`, `todo`;
+  N2) is still escalated once (F2 of the FOGO-177 security review): the note naming the rule, then the assignment to
+  the Chief of Staff, with no `fogon_resume_status` and no status write. The Chief of Staff decides whether to reopen
+  it. The write allow-list does not change: it already allows a note and the Chief of Staff as assignee on any issue.
 - An issue whose move-check read failed 5 cycles in a row (`routing_queue.failures`) is escalated once: note "move
   check cannot read <KEY>", resume = `S`, `blocked`, the Chief of Staff assigned (N6 of the FOGO-174 review 2).
 - The Chief of Staff reads a routing note only when it is authored by the human's member id with `from: fogond
@@ -539,6 +596,14 @@ and otherwise relies on the floor it writes.
     Routing's move check of every agent move in the history (FOGO-174, whatever run made it and however that run
     ended) is the backstop; it never reverts, it escalates. Residual, accepted: a move by code while `fogond` was
     stopped, back to the status the last snapshot saw, is checked only when the issue's next run ends.
+  - System actors (revisions 7 and 8): only `system` moves `ready_for_human -> done`, or `blocked -> done` with
+    `blocked_from` `ready_for_human` (a pull request merge at The Pass), are trusted without a check; the actor type
+    is written by Multica, never by a token's holder. That roles never merge rests on the base branch rule (one
+    approving review, approval of the last push) and the guard refusing `--pr-auto-complete`; a project without a
+    required review loses it. Residuals, accepted: code that merges a linked pull request closes its issue with no
+    note (only possible without the review rule); a role that puts an issue's key in another pull request's title
+    makes the human's merge close an issue at `ready_for_human` whose own pull request was never merged, with no note
+    (visible on GitHub).
   - `fogond` writes unattended with the human's member token (ADR 0019): the write allow-list limits it to the
     working statuses of the table, the Chief of Staff as assignee, two metadata families and fixed-text notes.
 - Residual risks, accepted: a role's code can set `fogon_kind` on a Chief of Staff-created sub-issue (it changes which
@@ -695,6 +760,24 @@ FOGO-177:
   note (N3).
 - AC32. An `illegal_move` (AC25, or the Developer's code moved its issue to `ready_for_human` outside the guard): note
   naming the rule, resume = the current status, `blocked`, Chief of Staff; the status is never set back.
+- AC32b (F2 of the FOGO-177 security review). The Developer's agent moves its issue `in_dev -> done` (and, as a
+  table case, to `cancelled`, `backlog`, `todo`): one note naming the rule, the Chief of Staff assigned, no
+  `fogon_resume_status` written and no status write (the issue stays at `done`); a second cycle writes nothing.
+- AC32c (N15, revisions 7 and 8). Move check, core table test: `actor_type: system` with `ready_for_human -> done`,
+  and history `ready_for_human -> blocked` (by the Chief of Staff's agent) then `system` `blocked -> done`, each with
+  and without `actor_id`: outcome `system`. `agent` and `member` activities without `actor_id`: `illegal_move`
+  ("unknown actor"), never `member` or a role's check (N3 of the FOGO-177 design review). Emulator test: the merge
+  move from `blocked` with `blocked_from` `ready_for_human` is recorded `system` and FOGO-177 posts nothing and assigns
+  nobody.
+- AC32d (N15). `actor_type: system` with `integration -> done`, `ready_for_human -> cancelled`, `in_dev -> blocked`,
+  and `actor_type` values `System` and `bot` with `ready_for_human -> done`: `illegal_move` ("unknown actor"), and
+  FOGO-177 escalates each once (the `done` and `cancelled` ones as in AC32b). F1 of the FOGO-177 design review:
+  history `in_dev -> blocked` by the Developer's agent (a question) then `system` `blocked -> done`: `illegal_move`,
+  one note, the Chief of Staff assigned, no status write; the same with `blocked_from` unknown (no move into `blocked`
+  in the history).
+- AC32e (N15). A `routing_move` row recorded `illegal_move` ("unknown actor") for a `system` `ready_for_human -> done`
+  activity before FOGO-177 (seeded in the state): the next cycle sets it to `system` and writes nothing to Multica.
+  A seeded row for `system` `blocked -> done` with `blocked_from` `in_dev`: stays `illegal_move` and is escalated once.
 - AC33. `routing: off`: no row, no write.
 - AC34. No Chief of Staff run is started by routing for any of AC21, AC22, AC24, AC26 to AC28.
 - AC35. Role pack test (N4): the Chief of Staff's text, and every role text that treats member comments as the human's,
@@ -731,7 +814,7 @@ Split by behavior. Each estimate counts the review findings placed in it.
 | FOGO-174 | 3 | Routing checks every agent move in the history, whatever run made it (read-only) | F1 (observed status), review F1 (every activity), N1 (queue), N2 (read-only port), N4 (`blocked` test), review 2 F2 (edited comments), N6 (failure counter), N7 (actor types) | about 680 |
 | FOGO-186 | 4 | Routing records every ended run, applies an approved verdict, a forward handoff or a rejection below the limit, and writes the counter | F2 (floor on `agent_moved`), N2 (statuses and metadata keys), review N1 (run cap), N3 (sealed write plan), review 2 N8 (first revision) | about 700 |
 | FOGO-187 | 5 | Routing blocks an issue at the D19 limit and hands it to the Chief of Staff | N3 (note dedupe), N2 (note and assignee) | about 300 |
-| FOGO-177 | 6 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text), review 2 N6 (unreadable issue) | about 320 |
+| FOGO-177 | 6 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text), review 2 N6 (unreadable issue), FOGO-174 security N15 (system moves), FOGO-177 security F2 (forbidden statuses) | about 380 |
 
 Revision 3 split the guard rule: the Developer estimated the old FOGO-173 at about 1,080 lines (table and facts 180,
 `check_move` 200, count 70, sweep parser 280, policy block 80, reader and adapter 150, wiring 120). FOGO-173 keeps the
@@ -763,6 +846,10 @@ the run rows table 50, run classes and the `illegal_move` precedence, R1, R4 and
 the active-run check 60, the run cap 40, R2 90, write path 170, F2 floor 20, ports and adapter checks 90, the sealed
 write plan 20: about 690. FOGO-187 does not change.
 
+Revision 7 adds to FOGO-177 the system-move exception in the move check and the adapter (about 20), the re-read of
+earlier "unknown actor" rows (about 25) and F2's escalation without a status write (about 15): about 380. Revision 8
+adds the `blocked_from` condition, which reads a fact the move check already builds (about 5): still about 380.
+
 ## New production dependencies
 
 None.
@@ -775,7 +862,8 @@ move check, F2 of the FOGO-174 review 2, with `x-fogon-verify`): `getIssue` acce
 (`X-Workspace-ID`) and reads `actor_type`/`actor_id` of `status_changed` activities (`x-fogon-verify`); `getIssue`, `listIssueComments`,
 `listIssueRuns`, `updateIssue`, `setIssueMetadata` and `addIssueComment` are also sent by `fogond`'s routing with the
 human's token; `setIssueMetadata` keys extended to `fogon_rejects_design_review` and `fogon_rejects_security_review`.
-`fogond.yaml` does not change.
+1.10.1 (revision 7, patch): the timeline's `actor_type` lists `system` (a pull request merge), with `x-fogon-verify`
+on the value and on `actor_id` for it. `fogond.yaml` does not change.
 
 ## How the review was addressed (design review 1)
 
@@ -829,3 +917,25 @@ human's token; `setIssueMetadata` keys extended to `fogon_rejects_design_review`
   before coding (contract 1.10.0).
 - N8: the interim gap covers edited and deleted verdicts; FOGO-186 counts a rejected verdict by its first revision
   when the server exposes it.
+
+## How N15 and F2 of the FOGO-177 security review were addressed (revision 7)
+
+- N15 of the FOGO-174 security review: "System moves" under "The move check". Only `actor_type: system`
+  `ready_for_human -> done` or `blocked -> done` (the pull request merge) is not an `illegal_move`: it is recorded
+  `system` and never escalated. Every other system move stays `illegal_move` and is escalated. FOGO-174's move check
+  changes in FOGO-177; earlier "unknown actor" rows that match are set to `system` on re-read. Contract 1.10.1. ACs:
+  AC32c, AC32d, AC32e.
+- F2 of the FOGO-177 security review: an illegal move into `done`, `cancelled`, `backlog` or `todo` gets the note and
+  the Chief of Staff, no resume and no status write ("FOGO-177: waking the Chief of Staff"). AC32b.
+
+## How the FOGO-177 design review was addressed (revision 8)
+
+- F1: `blocked -> done` by `system` is `system` only when `blocked_from` at the activity's time is `ready_for_human`;
+  otherwise (an earlier step, or unknown) it is `illegal_move` and escalated as AC32b. The re-read of earlier rows uses
+  the same rule. ACs: AC32c, AC32d, AC32e.
+- N1: the residual of a pull request linked by a forged title is written in "System moves" and "Security"; not
+  hardened, with the reason.
+- N2: "System moves" and "Security" name the real controls (the base branch's required review and last-push approval,
+  the guard refusing `--pr-auto-complete`) and say a project without a required review loses the guarantee.
+- N3: keeping `actor_type` without `actor_id` applies to `system` only; `agent` and `member` activities without it stay
+  `illegal_move` (AC32c table test).

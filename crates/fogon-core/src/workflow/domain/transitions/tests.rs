@@ -545,6 +545,7 @@ fn issue(creator: AuthorKind, creator_id: &str, parent: bool, kind: Option<&str>
         },
         created_at: at(10),
         has_parent: parent,
+        assignee: None,
         kind: kind.map(str::to_owned),
         rejects: BTreeMap::new(),
     }

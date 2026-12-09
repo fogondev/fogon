@@ -101,6 +101,7 @@ fn world(status: &str, comments: Vec<ThreadComment>) -> Fake {
             creator: author(AuthorKind::Member, "human"),
             created_at: Timestamp(10),
             has_parent: false,
+            assignee: None,
             kind: None,
             rejects: std::collections::BTreeMap::default(),
         }),

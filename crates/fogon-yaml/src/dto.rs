@@ -26,6 +26,25 @@ pub(crate) struct FileDto {
     attribution: Option<bool>,
     stack_commands: Option<Vec<String>>,
     telemetry: Option<bool>,
+    routing: Option<SwitchDto>,
+}
+
+/// A switch: `on` and `off` as words, or as the booleans a YAML 1.1 reader makes of them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SwitchDto {
+    Flag(bool),
+    Word(String),
+}
+
+impl SwitchDto {
+    fn word(self) -> String {
+        match self {
+            Self::Flag(true) => "on".to_owned(),
+            Self::Flag(false) => "off".to_owned(),
+            Self::Word(word) => word,
+        }
+    }
 }
 
 /// A provider: the id alone (billing `api`) or `{ id, billing }`.
@@ -207,6 +226,7 @@ impl FileDto {
             attribution: self.attribution,
             stack_commands: self.stack_commands,
             telemetry: self.telemetry,
+            routing: self.routing.map(SwitchDto::word),
         }
     }
 }

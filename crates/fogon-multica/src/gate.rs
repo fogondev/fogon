@@ -56,7 +56,7 @@ fn status_word(value: &str) -> bool {
 /// Most characters of a comment (`CommentWrite`).
 const MAX_COMMENT_BYTES: usize = 64 * 1024;
 
-/// `listIssueChildren`: Multica answers `{"issues": [...]}` (contract 1.10.1); a bare array, as 1.5.0
+/// `listIssueChildren`: Multica answers `{"issues": [...]}` (contract 1.10.2); a bare array, as 1.5.0
 /// assumed, is still read.
 #[derive(Deserialize)]
 #[serde(untagged)]

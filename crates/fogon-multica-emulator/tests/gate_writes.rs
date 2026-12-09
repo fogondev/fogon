@@ -157,7 +157,7 @@ fn children_are_the_issues_with_this_parent() {
         "/api/issues/00000000-0000-4000-8000-000000000101/children",
     )
     .body;
-    // As the real server answers (contract 1.10.1): the children under `issues`.
+    // As the real server answers (contract 1.10.2): the children under `issues`.
     assert_eq!(children["issues"].as_array().unwrap().len(), 1);
     assert_eq!(children["issues"][0]["identifier"], "FOGO-2");
     assert_eq!(
