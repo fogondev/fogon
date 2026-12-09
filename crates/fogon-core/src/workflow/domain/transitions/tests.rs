@@ -461,7 +461,41 @@ fn the_reset_point_counts_only_when_the_chief_of_staff_or_a_member_moved_it() {
     );
     assert_eq!(rejections(Some((AuthorKind::Agent, "a-chief"))), Ok(()));
     assert_eq!(rejections(Some((AuthorKind::Member, "m"))), Ok(()));
-    assert_eq!(rejections(None), Ok(()), "no actors in the history");
+    assert!(rejections(None).is_err(), "N1: no actor, no reset");
+}
+
+#[test]
+fn an_unrelated_unblock_does_not_reset_another_gates_count() {
+    let t = table();
+    let i = issue(AuthorKind::Member, "m", false, None);
+    let chief = |mut a: Activity| {
+        a.actor = Some(Author {
+            kind: AuthorKind::Agent,
+            id: RemoteId::new("a-chief").unwrap(),
+        });
+        a
+    };
+    let history = History {
+        activities: vec![
+            change("security_review", "blocked", 150),
+            change("blocked", "in_dev", 160),
+            change("in_dev", "blocked", 170),
+            chief(change("blocked", "in_dev", 180)),
+        ],
+        truncated: false,
+    };
+    let comments = [110, 120, 130]
+        .map(|n| comment(AuthorKind::Agent, "a-ciso", n, VERDICT))
+        .to_vec();
+    let f = Facts::build(&i, &history, &thread(comments, false), &t).unwrap();
+    assert!(check_move(&t, "ciso", &f, "in_dev").is_err());
+    let mut ended = history;
+    ended.activities[1] = chief(ended.activities[1].clone());
+    let comments = [110, 120, 130]
+        .map(|n| comment(AuthorKind::Agent, "a-ciso", n, VERDICT))
+        .to_vec();
+    let f = Facts::build(&i, &ended, &thread(comments, false), &t).unwrap();
+    assert_eq!(check_move(&t, "ciso", &f, "in_dev"), Ok(()));
 }
 
 #[test]

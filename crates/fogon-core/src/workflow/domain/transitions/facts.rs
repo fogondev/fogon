@@ -127,13 +127,13 @@ fn message_of(comment: &ThreadComment, key: &str) -> Option<Message> {
     })
 }
 
-/// The reset point of each gate's D19 count: the newest move out of `blocked` that follows a
-/// block at that gate and was made by a member or the Chief of Staff's agent (N6; with no actor
-/// in the history, any move).
+/// The reset point of each gate's D19 count: the move that ended a block at that gate (the first
+/// move out of `blocked` after it), when a member or the Chief of Staff's agent made it (N6; a
+/// move with no actor resets nothing). The newest such point wins.
 fn resets(history: &History, table: &Table) -> BTreeMap<String, Timestamp> {
     let chief = table.agent(CHIEF_OF_STAFF);
     let allowed = |a: &Activity| {
-        a.actor.as_ref().is_none_or(|who| {
+        a.actor.as_ref().is_some_and(|who| {
             who.kind == AuthorKind::Member
                 || (who.kind == AuthorKind::Agent && Some(who.id.as_str()) == chief)
         })
@@ -143,9 +143,10 @@ fn resets(history: &History, table: &Table) -> BTreeMap<String, Timestamp> {
         let reset = history
             .activities
             .iter()
-            .filter(|a| a.from == "blocked" && a.at > block.at && allowed(a))
-            .map(|a| a.at)
-            .max();
+            .filter(|a| a.from == "blocked" && a.at > block.at)
+            .min_by_key(|a| a.at)
+            .filter(|a| allowed(a))
+            .map(|a| a.at);
         if let Some(at) = reset {
             let slot = out.entry(block.from.clone()).or_insert(at);
             *slot = (*slot).max(at);
