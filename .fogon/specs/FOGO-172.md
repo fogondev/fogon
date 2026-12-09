@@ -7,8 +7,8 @@ size (the Developer estimated the old FOGO-174 at about 1,400 to 1,600 lines) in
 Revision 5 answers the CISO's design review of FOGO-174 (`.fogon/reviews/FOGO-174-design.md`: F1 blocking, N1 to N5):
 the move check becomes a check of every agent move in the history, independent of runs and of their outcome
 ("The move check"), and the run rows move to FOGO-186. ADR 0019 accepted (Andrew, 2026-12-08: options 1A, 2A, the
-D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174, FOGO-178 and FOGO-179 (stage 3); FOGO-186
-(stage 4); FOGO-187 (stage 5); FOGO-177 (stage 6). "How the review was addressed" is at the end.
+D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174, FOGO-178 and FOGO-179
+(stage 3); FOGO-186 (stage 4); FOGO-187 (stage 5); FOGO-177 (stage 6). "How the review was addressed" is at the end.
 
 ## Problem
 
@@ -363,8 +363,8 @@ never checks a move itself and never decides a run with an `illegal_move` by its
 Then `M` = the newest message by `R`'s agent created in `[started_at, completed_at]`:
 
 - R1. The run moved the issue (at least one agent activity in the window, every one `allowed`): `agent_moved`. If the
-  last move was a send-back from a gate `G`, write `fogon_rejects_<G>` = `count(G)` (F2: the floor exists on the main path too). No
-  other write, except `S == blocked` with an assignee that is not the Chief of Staff (FOGO-177).
+  last move was a send-back from a gate `G`, write `fogon_rejects_<G>` = `count(G)` (F2: the floor exists on the main
+  path too). No other write, except `S == blocked` with an assignee that is not the Chief of Staff (FOGO-177).
 - R2. No move in the window, `M` has `transition: X -> Y` with `X == S`, and `check_move` allows `S -> Y` for `R`:
   - approved verdict or forward handoff: move to `Y` (`applied_forward`);
   - rejected verdict below the limit: write `fogon_rejects_S` = the count (this verdict included), then move to `Y`
@@ -424,9 +424,10 @@ decides again a run an earlier part recorded.
   record-only outcomes, the active-run check, the run cap (N1), R1 `agent_moved`, R4, `judgment`; then the write
   path (the active-run check right before the first write, the re-read before each write, the write order, the row
   after the last write, the allow-list of N2 for statuses and metadata keys); R2 (`applied_forward`, `applied_back`);
-  the F2 floor write on `agent_moved` send-backs. A rejected verdict at the limit stays `judgment` until FOGO-187. The writer accepts only a decision value that the pure `route` alone can build
-  (no public constructor), so no caller can hand it a status or key that did not come from the decision and the
-  allow-list (N3 of the FOGO-174 review).
+  the F2 floor write on `agent_moved` send-backs. A rejected verdict at the limit stays `judgment` until FOGO-187.
+  The writer accepts only a decision value that the pure `route` alone can build (no public constructor), so no
+  caller can hand it a status or key that did not come from the decision and the allow-list (N3 of the FOGO-174
+  review).
 - FOGO-187: R3 (`limit_blocked`): the note with `run:` and the N3 dedupe by the human's member id (`getCurrentUser`),
   `fogon_resume_status`, `blocked`, the assignment to the Chief of Staff; the note and assignee checks of the
   allow-list.
