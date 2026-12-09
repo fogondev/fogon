@@ -137,12 +137,14 @@ fn medians_and_rates_use_fixed_records() {
             candidate: (1, 1)
         }]
     );
-    assert_eq!((result.regressions, result.improvements), (0, 1));
+    // one case with a single candidate record is too thin for a verdict: no improvement counted
+    assert_eq!((result.regressions, result.improvements), (0, 0));
+    assert!(result.pass.samples.too_few());
     assert!(!result.single_sample);
 }
 
 #[test]
-fn a_dropped_pass_rate_is_a_regression_and_one_record_each_is_a_single_sample() {
+fn one_dropped_case_is_not_a_regression_and_one_record_each_is_a_single_sample() {
     let base = [
         graded("a", true, (1, 1, 1), &[]),
         graded("b", true, (1, 1, 1), &[]),
@@ -152,7 +154,7 @@ fn a_dropped_pass_rate_is_a_regression_and_one_record_each_is_a_single_sample() 
         graded("b", true, (1, 1, 1), &[]),
     ];
     let result = compare(&base, &cand, &rubric()).unwrap();
-    assert_eq!((result.regressions, result.improvements), (1, 0));
+    assert_eq!((result.regressions, result.improvements), (0, 0));
     assert!(result.single_sample);
     assert_eq!(result.cases[0].trend(), -1);
     assert_eq!(result.cases[1].trend(), 0);
@@ -285,4 +287,135 @@ fn one_unjudged_side_is_not_refused_and_has_no_rate() {
     let result = compare(&base, &cand, &rubric()).unwrap();
     assert_eq!(result.judged[0].candidate, None);
     assert_eq!(result.judged[0].baseline, Some((1, 0, 0)));
+}
+
+/// `cases` cases, each with `runs` runs per side: the first `base_pass` / `cand_pass` of them pass.
+fn many(
+    cases: usize,
+    runs: usize,
+    base_pass: usize,
+    cand_pass: usize,
+) -> (Vec<Graded>, Vec<Graded>) {
+    let side = |passes: usize| -> Vec<Graded> {
+        (0..cases)
+            .flat_map(|c| {
+                (0..runs)
+                    .map(move |r| graded(&format!("case-{c:02}"), r < passes, (100, 10, 1000), &[]))
+            })
+            .collect()
+    };
+    (side(base_pass), side(cand_pass))
+}
+
+#[test]
+fn all_ties_are_neither_a_regression_nor_an_improvement() {
+    let (base, cand) = many(6, 3, 2, 2);
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!((result.regressions, result.improvements), (0, 0));
+    assert_eq!(result.pass.verdict(), Direction::Within);
+    assert_eq!(
+        (result.pass.baseline.passed, result.pass.baseline.total),
+        (12, 18)
+    );
+    assert_eq!(
+        (result.pass.candidate.passed, result.pass.candidate.total),
+        (12, 18)
+    );
+    assert_eq!(result.pass.cases, 6);
+}
+
+#[test]
+fn a_clearly_worse_aggregate_is_the_one_regression() {
+    let (base, cand) = many(10, 3, 3, 1);
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.pass.verdict(), Direction::Below);
+    assert_eq!((result.regressions, result.improvements), (1, 0));
+    let wilson = result.pass.baseline.interval;
+    assert!(wilson.low > 0.88 && wilson.high <= 1.0, "{wilson:?}");
+}
+
+#[test]
+fn a_clearly_better_aggregate_is_the_one_improvement() {
+    let (base, cand) = many(10, 3, 1, 3);
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.pass.verdict(), Direction::Above);
+    assert_eq!((result.regressions, result.improvements), (0, 1));
+}
+
+#[test]
+fn a_case_with_fewer_passes_is_within_noise_with_three_runs_per_side() {
+    let (mut base, mut cand) = many(10, 3, 2, 2);
+    // case-00: 3/3 -> 0/3 is the largest possible drop with n = 3 and Fisher still says p = 0.1
+    base.retain(|g| g.record.case != "case-00");
+    cand.retain(|g| g.record.case != "case-00");
+    base.extend((0..3).map(|_| graded("case-00", true, (100, 10, 1000), &[])));
+    cand.extend((0..3).map(|_| graded("case-00", false, (100, 10, 1000), &[])));
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    let dropped = result.cases.iter().find(|c| c.case == "case-00").unwrap();
+    assert_eq!(dropped.trend(), -1);
+    assert!((dropped.p_value - 0.1).abs() < 1e-9, "{}", dropped.p_value);
+    assert!(!dropped.significant());
+    assert_eq!(result.regressions, 0);
+}
+
+#[test]
+fn a_per_case_drop_is_significant_only_when_fisher_says_so() {
+    let base: Vec<Graded> = (0..10).map(|_| graded("a", true, (1, 1, 1), &[])).collect();
+    let cand: Vec<Graded> = (0..10)
+        .map(|i| graded("a", i < 2, (1, 1, 1), &[]))
+        .collect();
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert!(result.cases[0].significant());
+    assert!(result.cases[0].p_value < 0.001);
+}
+
+#[test]
+fn tokens_cost_and_time_are_pooled_medians_with_a_paired_interval() {
+    let side = |t: u64, c: u64| -> Vec<Graded> {
+        (0..8)
+            .flat_map(|n| (0..2).map(move |_| graded(&format!("c{n}"), true, (t, c, 2000), &[])))
+            .collect()
+    };
+    let (base, cand) = (side(200, 20), side(100, 10));
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    let by = |name: &str| result.metrics.iter().find(|m| m.name == name).unwrap();
+    let tokens = by("tokens");
+    assert_eq!((tokens.baseline, tokens.candidate), (Some(200), Some(100)));
+    assert_eq!(tokens.change.unwrap().direction(), Direction::Below);
+    assert_eq!(
+        by("cost (micro-USD)").change.unwrap().direction(),
+        Direction::Below
+    );
+    assert_eq!(
+        by("time (ms)").change.unwrap().direction(),
+        Direction::Within
+    );
+}
+
+#[test]
+fn one_case_is_too_few_samples_even_when_the_candidate_drops_everything() {
+    let (base, cand) = many(1, 3, 3, 0);
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.pass.samples, Samples { cases: 1, runs: 3 });
+    assert!(result.pass.samples.too_few());
+    assert!(result.pass.difference.is_none());
+    assert_eq!((result.regressions, result.improvements), (0, 0));
+}
+
+#[test]
+fn one_run_per_side_is_too_few_samples() {
+    let (base, cand) = many(10, 1, 1, 0);
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.pass.samples, Samples { cases: 10, runs: 1 });
+    assert_eq!((result.regressions, result.improvements), (0, 0));
+    assert!(result.metrics.iter().all(|m| m.change.is_none()));
+}
+
+#[test]
+fn eighteen_cases_of_three_runs_with_a_clearly_better_candidate_are_better() {
+    let (base, cand) = many(18, 3, 1, 3);
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.pass.samples, Samples { cases: 18, runs: 3 });
+    assert_eq!(result.pass.verdict(), Direction::Above);
+    assert_eq!((result.regressions, result.improvements), (0, 1));
 }

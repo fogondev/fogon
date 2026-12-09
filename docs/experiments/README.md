@@ -44,11 +44,14 @@ away afterwards.
 
 The report goes into the card's "Result".
 
-**5. Decide by the card's rule.**
+**5. Decide by the card's rule.** Use the aggregate verdicts of `fogon eval run` / `fogon eval compare` (pass rate
+with its 95% interval and the paired difference, then tokens, cost and time; see "Reading a comparison" in
+`evals/README.md`), never a single case: with 3 runs per case a case's difference is always within noise.
 
-- Better: switch it on and record a decision `D<N>` in `docs/DESIGN.md` with the number that justifies it.
-- Worse: it stays off, and the card says why, so nobody tries it again blind.
-- Tie: the simpler side wins. A change that adds complexity and improves nothing does not go in.
+- Better: the aggregate interval is entirely on the good side. Switch it on and record a decision `D<N>` in
+  `docs/DESIGN.md` with the number that justifies it.
+- Worse: the interval is entirely on the bad side. It stays off, and the card says why, so nobody tries it again blind.
+- Tie (within noise): the simpler side wins. A change that adds complexity and improves nothing does not go in.
 
 **6. Watch real use** for one or two weeks: the per-event rates by recipe (guard refusals per 100 runs, malformed
 handoffs per 100 handoffs, human interventions per issue). They come from `fogon stats --rates`, grouped by brigade

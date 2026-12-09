@@ -236,24 +236,35 @@ fn ac11_compare_lists_the_brigade_inputs_under_test() {
 }
 
 #[test]
-fn ac12_compare_counts_a_regression_and_prints_single_sample() {
+fn ac12_compare_with_one_record_per_side_is_too_few_samples_not_a_regression() {
     let (_dir, base, cand) = sides(
         &["cos-new-request.pass.json"],
         &["cos-new-request.fail.json"],
     );
     let out = compare(&base, &cand);
     let stdout = text(&out.stdout);
-    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    // 1/1 -> 0/1 with one case and one record each concludes nothing: exit 0, not a regression.
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
     assert!(
-        stdout.contains("cos-new-request: pass 1/1 -> 0/1 (regression)"),
+        stdout.contains("cos-new-request: pass 1/1 -> 0/1 (within noise)"),
         "{stdout}"
     );
-    assert!(stdout.contains("regressions: 1"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "pass rate: baseline 1/1 = 100.0% [20.7%, 100.0%] -> candidate 0/1 = 0.0% [0.0%, 79.3%]"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(": tie (too few samples: 1 cases, 1 runs per side)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("regressions: 0"), "{stdout}");
     assert!(stdout.contains("single sample"), "{stdout}");
 }
 
 #[test]
-fn ac12_compare_prints_medians_deltas_and_an_improvement() {
+fn ac12_compare_prints_medians_and_deltas_and_no_improvement_from_too_few_samples() {
     let (_dir, base, cand) = sides(
         &["cos-new-request.fail.json", "cos-new-request.pass.json"],
         &["cos-new-request.pass.json"],
@@ -261,13 +272,126 @@ fn ac12_compare_prints_medians_deltas_and_an_improvement() {
     let out = compare(&base, &cand);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
-    assert!(stdout.contains("pass 1/2 -> 1/1 (improvement)"), "{stdout}");
+    assert!(
+        stdout.contains("pass 1/2 -> 1/1 (within noise)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("tie (too few samples: 1 cases, 1 runs per side)"),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("median tokens: 1068000 -> 1068000 (+0%)"),
         "{stdout}"
     );
-    assert!(stdout.contains("improvements: 1"), "{stdout}");
+    assert!(stdout.contains("improvements: 0"), "{stdout}");
     assert!(!stdout.contains("single sample"), "{stdout}");
+}
+
+/// Records copied under distinct names: `(committed record, name in the side directory)`.
+fn runs(
+    baseline: &[(&str, &str)],
+    candidate: &[(&str, &str)],
+) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut made = Vec::new();
+    for (name, records) in [("base", baseline), ("cand", candidate)] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        for (record, copy) in records {
+            std::fs::copy(root().join("evals/records").join(record), path.join(copy)).unwrap();
+        }
+        made.push(path);
+    }
+    let cand = made.pop().unwrap();
+    let base = made.pop().unwrap();
+    (dir, base, cand)
+}
+
+const CASES: [&str; 3] = [
+    "cos-new-request",
+    "ciso-approves-safe-design",
+    "devops-infra-task",
+];
+
+#[test]
+fn compare_of_equal_sides_is_a_tie_within_noise_and_exit_0() {
+    let pass: Vec<(String, String)> = CASES
+        .iter()
+        .map(|c| (format!("{c}.pass.json"), format!("{c}.json")))
+        .collect();
+    let refs: Vec<(&str, &str)> = pass.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let (_dir, base, cand) = runs(&refs, &refs);
+    let out = compare(&base, &cand);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("pass rate: baseline 3/3 = 100.0%"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("tie (too few samples: 3 cases, 1 runs per side)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("regressions: 0"), "{stdout}");
+    assert!(stdout.contains("improvements: 0"), "{stdout}");
+    assert!(!stdout.contains("cases with fewer passes"), "{stdout}");
+}
+
+#[test]
+fn compare_calls_two_cases_of_two_runs_that_all_fail_worse_and_exits_1() {
+    let side = |kind: &str| -> Vec<(String, String)> {
+        CASES[..2]
+            .iter()
+            .flat_map(|c| {
+                (0..2).map(move |i| (format!("{c}.{kind}.json"), format!("{c}.{i}.json")))
+            })
+            .collect()
+    };
+    let (b, c) = (side("pass"), side("fail"));
+    let b: Vec<(&str, &str)> = b.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    let c: Vec<(&str, &str)> = c.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    let (_dir, base, cand) = runs(&b, &c);
+    let out = compare(&base, &cand);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("pass rate: baseline 4/4 = 100.0%"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("points: worse"), "{stdout}");
+    assert!(stdout.contains("regressions: 1"), "{stdout}");
+}
+
+#[test]
+fn compare_lists_a_case_with_fewer_passes_as_within_noise_without_a_regression() {
+    // case 0: three passes -> two passes and a fail; the other cases pass on both sides.
+    let first = CASES[0];
+    let pass = |c: &str, i: u8| (format!("{c}.pass.json"), format!("{c}.{i}.json"));
+    let fail = |c: &str, i: u8| (format!("{c}.fail.json"), format!("{c}.{i}.json"));
+    let mut base: Vec<(String, String)> = (0..3).map(|i| pass(first, i)).collect();
+    let mut cand: Vec<(String, String)> = vec![pass(first, 0), pass(first, 1), fail(first, 2)];
+    for c in &CASES[1..] {
+        base.push(pass(c, 0));
+        cand.push(pass(c, 0));
+    }
+    let view = |v: &[(String, String)]| -> Vec<(String, String)> { v.to_vec() };
+    let (b, c) = (view(&base), view(&cand));
+    let b: Vec<(&str, &str)> = b.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    let c: Vec<(&str, &str)> = c.iter().map(|(a, n)| (a.as_str(), n.as_str())).collect();
+    let (_dir, base, cand) = runs(&b, &c);
+    let out = compare(&base, &cand);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("cos-new-request: pass 3/3 -> 2/3 (within noise)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("cases with fewer passes (within noise unless marked):"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("regressions: 0"), "{stdout}");
 }
 
 #[test]

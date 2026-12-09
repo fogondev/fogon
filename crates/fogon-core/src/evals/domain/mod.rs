@@ -29,7 +29,8 @@ mod stream;
 mod text;
 
 pub use compare::{
-    CaseComparison, Comparison, CriterionRate, Graded, JudgeRate, Side, compare, percent_delta,
+    CaseComparison, Comparison, CriterionRate, Graded, JudgeRate, MIN_CASES, MIN_RUNS,
+    MetricSummary, PassSummary, SIGNIFICANCE, Samples, Side, SideRate, compare, percent_delta,
 };
 pub use redact::{REDACTED, redact};
 pub use rubric::{

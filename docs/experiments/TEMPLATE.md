@@ -23,8 +23,9 @@ The numbers that must not get worse. For a behavior change, always: the eval pas
 
 ## Decision rule
 
-Written before measuring, with numbers. Example: "Kept when median tokens per case drop by 10% or more and no
-case passes fewer runs than the baseline. A tie keeps the baseline."
+Written before measuring, with numbers. Example: "Kept when the aggregate pass rate verdict is not `worse` and the
+95% interval of the change in median tokens is entirely below 0 and its upper end is -10% or lower. A tie keeps the
+baseline."
 
 ## How it is measured
 
