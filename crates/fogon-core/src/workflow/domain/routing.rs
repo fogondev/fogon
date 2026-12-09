@@ -50,12 +50,16 @@ pub fn classify(
     }
 }
 
-/// The writes of one decision: a counter, then a status. Only [`route`] builds it.
+/// The writes of one decision: a note, the counters, a status and, at the D19 limit, the
+/// assignment to the Chief of Staff. Only [`route`] builds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     expect: String,
+    note: Option<String>,
     metadata: Option<(String, String)>,
+    resume: Option<String>,
     status: Option<String>,
+    assign_chief: bool,
 }
 
 impl Plan {
@@ -73,11 +77,71 @@ impl Plan {
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
+    /// The sentence of the note to the Chief of Staff, posted first (R3).
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// The status `fogon_resume_status` takes, written after the counter (R3).
+    #[must_use]
+    pub fn resume(&self) -> Option<&str> {
+        self.resume.as_deref()
+    }
+
     /// The status to move to.
     #[must_use]
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
     }
+
+    /// Whether the issue is assigned to the Chief of Staff after the status (R3).
+    #[must_use]
+    pub fn assigns_chief(&self) -> bool {
+        self.assign_chief
+    }
+}
+
+/// The header of a routing note for `run`: exactly what the adapter lets through.
+#[must_use]
+pub fn note_header(run: &str) -> String {
+    format!("```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\nrun: {run}\n```\n")
+}
+
+/// The most a routing note may hold (4 KiB).
+pub const MAX_NOTE_BYTES: usize = 4096;
+
+/// The full text of the note for `run`: the fixed header, then one fixed sentence.
+#[must_use]
+pub fn note_text(run: &str, sentence: &str) -> String {
+    format!("{}{sentence}", note_header(run))
+}
+
+fn plain(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether `text` is a routing note and nothing else: the fixed header with a `run:` id, then one
+/// sentence of letters, digits, spaces, `-` and `_`, at most 4 KiB (N2 of the FOGO-174 review).
+#[must_use]
+pub fn note_allowed(text: &str) -> bool {
+    let Some(rest) = text
+        .strip_prefix("```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\nrun: ")
+    else {
+        return false;
+    };
+    let Some((run, sentence)) = rest.split_once("\n```\n") else {
+        return false;
+    };
+    text.len() <= MAX_NOTE_BYTES
+        && plain(run)
+        && !sentence.is_empty()
+        && sentence
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
 }
 
 #[cfg(test)]
@@ -90,8 +154,11 @@ impl Plan {
     ) -> Self {
         Self {
             expect: expect.into(),
+            note: None,
             metadata: metadata.map(|(k, v)| (k.into(), v.into())),
+            resume: None,
             status: status.map(Into::into),
+            assign_chief: false,
         }
     }
 }
@@ -132,8 +199,7 @@ pub struct Seen<'a> {
     pub history: &'a History,
 }
 
-/// R1, R2, R4 and `judgment` for a run whose agent has role `role` (R3 is FOGO-187).
-///
+/// R1 to R4 and `judgment` for a run whose agent has role `role`.
 #[must_use]
 pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Routed {
     let Seen {
@@ -150,8 +216,11 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
             outcome: "agent_moved",
             plan: sent_back.then(|| Plan {
                 expect: state.to_owned(),
+                note: None,
                 metadata: Some(gate_count(table, facts, &last.from)),
+                resume: None,
                 status: None,
+                assign_chief: false,
             }),
         };
     }
@@ -165,6 +234,9 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
         let later = history.activities.iter().any(|a| a.at > run.completed);
         return record(if later { "superseded" } else { "judgment" });
     }
+    if let Some(blocked) = limit_block(table, role, message, to, facts) {
+        return blocked;
+    }
     if check_move(table, role, facts, to).is_err() {
         return record("judgment");
     }
@@ -175,8 +247,11 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
             outcome: "applied_forward",
             plan: Some(Plan {
                 expect: state.to_owned(),
+                note: None,
                 metadata: None,
+                resume: None,
                 status: Some(to.clone()),
+                assign_chief: false,
             }),
         };
     }
@@ -185,8 +260,11 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
             outcome: "applied_back",
             plan: Some(Plan {
                 expect: state.to_owned(),
+                note: None,
                 metadata: Some(gate_count(table, facts, state)),
+                resume: None,
                 status: Some(to.clone()),
+                assign_chief: false,
             }),
         };
     }
@@ -206,4 +284,45 @@ fn newest_in_window<'a>(
         .iter()
         .filter(|m| m.author_id == id && m.at >= run.started && m.at <= run.completed)
         .max_by_key(|m| m.at)
+}
+
+/// R3: the gate's handler posted a rejected verdict for the current status and the count is at the
+/// D19 limit. The note carries fixed sentences, keys and status names only.
+fn limit_block(
+    table: &Table,
+    role: &str,
+    message: &Message,
+    back: &str,
+    facts: &Facts,
+) -> Option<Routed> {
+    let state = facts.status.as_str();
+    let rejected = message.kind == MessageKind::Verdict
+        && message.result.as_deref() == Some("rejected")
+        && message.gate.as_deref() == Some(state);
+    if !rejected
+        || !table.is_gate(state)
+        || table.handler(state) != Some(role)
+        || table.back(state, facts.kind.as_deref()) != Some(back)
+        || !table.has("blocked")
+        || table.agent(CHIEF_OF_STAFF).is_none()
+        || rejections(table, facts, state) < table.limit()
+    {
+        return None;
+    }
+    let key = if plain(&facts.key) {
+        facts.key.as_str()
+    } else {
+        "this issue"
+    };
+    Some(Routed {
+        outcome: "limit_blocked",
+        plan: Some(Plan {
+            expect: state.to_owned(),
+            note: Some(format!("rejection limit reached on {key} at {state}")),
+            metadata: Some(gate_count(table, facts, state)),
+            resume: Some(back.to_owned()),
+            status: Some("blocked".to_owned()),
+            assign_chief: true,
+        }),
+    })
 }

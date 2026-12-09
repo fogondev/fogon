@@ -9,9 +9,12 @@ use async_trait::async_trait;
 use super::*;
 use crate::factory::application::{OrchestratorError, StateError, sync_scope};
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
-use crate::workflow::domain::routing::Plan;
+use crate::workflow::domain::routing::{Plan, note_allowed, note_text};
 use crate::workflow::domain::transitions::{Activity, History, MoveIssue, WorkflowPolicy};
 use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
+
+/// The human's member id.
+const HUMAN: &str = "h1";
 
 fn id(text: &str) -> RemoteId {
     RemoteId::new(text).unwrap()
@@ -94,6 +97,8 @@ fn move_row(activity: &str, actor: &str, outcome: &'static str) -> MoveRow {
 struct World {
     status: Mutex<String>,
     comments: Vec<ThreadComment>,
+    /// Notes the routing posted, as the thread shows them after.
+    posted: Mutex<Vec<ThreadComment>>,
     history: Vec<Activity>,
     runs: Vec<RunRecord>,
     moves: Vec<MoveRow>,
@@ -113,6 +118,7 @@ impl World {
         Self {
             status: Mutex::new(status.into()),
             comments: Vec::new(),
+            posted: Mutex::new(Vec::new()),
             history: Vec::new(),
             runs: Vec::new(),
             moves: Vec::new(),
@@ -175,7 +181,12 @@ impl MoveSource for World {
                 status: self.status.lock().unwrap().clone(),
             },
             creator: author(AuthorKind::Member, "m"),
-            comments: self.comments.clone(),
+            comments: self
+                .comments
+                .iter()
+                .cloned()
+                .chain(self.posted.lock().unwrap().clone())
+                .collect(),
             truncated: false,
         })
     }
@@ -217,6 +228,27 @@ impl RoutingWrites for World {
         value: &str,
     ) -> Result<(), OrchestratorError> {
         self.writes.lock().unwrap().push(format!("{key}={value}"));
+        Ok(())
+    }
+
+    async fn route_note(&self, _: &RemoteId, text: &str) -> Result<(), OrchestratorError> {
+        self.writes.lock().unwrap().push("note".into());
+        self.posted.lock().unwrap().push(ThreadComment {
+            author: author(AuthorKind::Member, HUMAN),
+            body: text.into(),
+            at: Timestamp(300),
+            attachments: 0,
+            updated_at: None,
+            revision: Some(1),
+        });
+        Ok(())
+    }
+
+    async fn route_assign(&self, _: &RemoteId, agent: &RemoteId) -> Result<(), OrchestratorError> {
+        self.writes
+            .lock()
+            .unwrap()
+            .push(format!("assign {}", agent.as_str()));
         Ok(())
     }
 }
@@ -305,12 +337,14 @@ impl RunStore for World {
 
 async fn cycle(world: &World, candidates: &[Candidate], deferred: &HashSet<String>) -> RunReport {
     let policy = policy();
+    let human = id(HUMAN);
     let cycle = RunCycle {
         scope: &scope(),
         policy: &policy,
         now: Timestamp(1000),
         candidates,
         deferred,
+        human: Some(&human),
     };
     route_runs(&world.ports(), &cycle).await.unwrap()
 }
@@ -386,12 +420,156 @@ async fn ac22_a_rejection_below_the_limit_writes_the_rebuilt_counter_then_moves(
     assert_eq!(world.outcome("r1").as_deref(), Some("applied_back"));
 }
 
+/// The writes of the D19 block of `rejected_by_ciso(3)`, in order.
+fn blocked_writes() -> Vec<&'static str> {
+    vec![
+        "note",
+        "fogon_rejects_security_review=3",
+        "fogon_resume_status=in_dev",
+        "status blocked",
+        "assign a-chief",
+    ]
+}
+
+fn note_comments(world: &World) -> Vec<ThreadComment> {
+    world.posted.lock().unwrap().clone()
+}
+
 #[tokio::test]
-async fn ac22_a_rejection_at_the_limit_stays_judgment_with_no_write() {
+async fn ac23_a_rejection_at_the_limit_blocks_the_issue_and_hands_it_to_the_chief_of_staff() {
     let world = rejected_by_ciso(3);
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), blocked_writes());
+    assert_eq!(world.outcome("r1").as_deref(), Some("limit_blocked"));
+    let notes = note_comments(&world);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].body,
+        "```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\nrun: r1\n```\n\
+         rejection limit reached on FOGO-1 at security_review"
+    );
+    assert!(note_allowed(&notes[0].body));
+}
+
+#[tokio::test]
+async fn ac23_a_failed_status_write_is_finished_next_cycle_without_a_second_note() {
+    let mut world = rejected_by_ciso(3);
+    world.fail_writes = true;
+    let report = cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(report.lines.len(), 1);
+    assert_eq!(world.outcome("r1"), None);
+    assert_eq!(
+        world.writes(),
+        vec![
+            "note",
+            "fogon_rejects_security_review=3",
+            "fogon_resume_status=in_dev"
+        ]
+    );
+    world.fail_writes = false;
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("limit_blocked"));
+    let writes = world.writes();
+    assert_eq!(writes.iter().filter(|w| *w == "note").count(), 1);
+    assert_eq!(
+        writes[writes.len() - 2..],
+        ["status blocked", "assign a-chief"]
+    );
+}
+
+#[tokio::test]
+async fn ac23_a_look_alike_note_by_an_agent_or_another_member_does_not_stop_the_real_one() {
+    let mut world = rejected_by_ciso(3);
+    let header = note_text("r1", "rejection limit reached on FOGO-1 at security_review");
+    for (kind, who) in [
+        (AuthorKind::Agent, HUMAN),
+        (AuthorKind::Agent, "a-ciso"),
+        (AuthorKind::Member, "someone-else"),
+    ] {
+        world.comments.push(ThreadComment {
+            author: author(kind, who),
+            body: header.clone(),
+            at: Timestamp(210),
+            attachments: 0,
+            updated_at: None,
+            revision: Some(1),
+        });
+    }
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), blocked_writes());
+}
+
+#[tokio::test]
+async fn ac23_a_note_for_another_run_does_not_count() {
+    let mut world = rejected_by_ciso(3);
+    world.comments.push(ThreadComment {
+        author: author(AuthorKind::Member, HUMAN),
+        body: note_text("r0", "rejection limit reached on FOGO-1 at security_review"),
+        at: Timestamp(210),
+        attachments: 0,
+        updated_at: None,
+        revision: Some(1),
+    });
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), blocked_writes());
+}
+
+#[tokio::test]
+async fn ac23_an_unknown_human_waits_with_no_write() {
+    let world = rejected_by_ciso(3);
+    let policy = policy();
+    let cycle = RunCycle {
+        scope: &scope(),
+        policy: &policy,
+        now: Timestamp(1000),
+        candidates: &[candidate("r1", "i1", 200)],
+        deferred: &HashSet::new(),
+        human: None,
+    };
+    let report = route_runs(&world.ports(), &cycle).await.unwrap();
+    assert_eq!(report.lines.len(), 1);
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert_eq!(world.outcome("r1"), None);
+}
+
+#[tokio::test]
+async fn a_rejection_below_the_limit_or_by_another_agent_is_not_blocked() {
+    let world = rejected_by_ciso(2);
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("applied_back"));
+    // A developer's claim of a rejected verdict is not the handler's.
+    let mut world = World::new("security_review");
+    world.runs = vec![run("r1", "a-dev", "completed", 100, 200)];
+    world.comments = vec![message(
+        "a-dev",
+        "verdict",
+        "gate: security_review\nresult: rejected\ntransition: security_review -> in_dev",
+        150,
+    )];
     cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
     assert_eq!(world.writes(), Vec::<String>::new());
     assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
+}
+
+#[test]
+fn ac29_only_a_routing_note_is_allowed() {
+    let good = note_text("r1", "rejection limit reached on FOGO-1 at security_review");
+    assert!(note_allowed(&good));
+    for bad in [
+        good.replace("fogond (router)", "fogond (rooter)"),
+        good.replace("[chief-of-staff]", "[developer]"),
+        good.replace("fogon: note", "fogon: handoff"),
+        good.replace("run: r1", "run: "),
+        good.replace("run: r1", "run: r1 x"),
+        format!("{good}\nmore"),
+        format!("{good} `rm`"),
+        format!("{good} <b>"),
+        note_text("r1", ""),
+        note_text("r1", &"a".repeat(5000)),
+        "free text".to_owned(),
+    ] {
+        assert!(!note_allowed(&bad), "{bad}");
+    }
 }
 
 #[tokio::test]
@@ -600,7 +778,6 @@ fn ac29_the_allow_list_refuses_statuses_and_keys_outside_it() {
     }
     for (key, value) in [
         ("fogon_rejects_in_dev", "1"),
-        ("fogon_resume_status", "in_dev"),
         ("fogon_rejects_integration", "1001"),
         ("fogon_rejects_integration", "+1"),
         ("fogon_rejects_integration", "-1"),

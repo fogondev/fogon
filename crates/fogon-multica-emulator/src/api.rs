@@ -391,8 +391,13 @@ static METADATA_WRITE: ObjectSchema = ObjectSchema {
     closed: true,
     min_props: 0,
 };
-/// The metadata keys the CI gate may write.
-const WRITABLE_METADATA: [&str; 2] = ["fogon_rejects_integration", "fogon_resume_status"];
+/// The metadata keys `fogon` may write (1.10.0): the CI gate's two, and the routing's counters.
+const WRITABLE_METADATA: [&str; 4] = [
+    "fogon_rejects_integration",
+    "fogon_rejects_design_review",
+    "fogon_rejects_security_review",
+    "fogon_resume_status",
+];
 
 /// `^#[0-9a-f]{6}$`.
 fn is_color(text: &str) -> bool {
@@ -920,7 +925,7 @@ impl State {
         self.issue(issue)
     }
 
-    /// `setIssueMetadata`: one of the two keys the CI gate writes, as a string.
+    /// `setIssueMetadata`: one of the four keys `fogon` writes, as a string.
     fn set_metadata(&mut self, issue: &str, key: &str, body: &Map<String, Value>) -> Outcome {
         if !WRITABLE_METADATA.contains(&key) {
             return Err(unexpected(
