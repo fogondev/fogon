@@ -364,26 +364,61 @@ fn role_policy_over_the_pack_gives_what_build_rb_gives() {
     };
     let strings = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let commands = [
-        ("chief-of-staff", strings(&["multica", "gh"])),
+        (
+            "chief-of-staff",
+            strings(&["multica", "gh", "fogon handoff"]),
+        ),
         (
             "architect",
-            strings(&["multica", "git", "gh", "node", "npm", "npx"]),
+            strings(&[
+                "multica",
+                "git",
+                "gh",
+                "fogon handoff",
+                "node",
+                "npm",
+                "npx",
+            ]),
         ),
         (
             "developer",
             strings(&[
-                "multica", "git", "gh", "docker", "make", "node", "npm", "npx",
+                "multica",
+                "git",
+                "gh",
+                "docker",
+                "make",
+                "fogon handoff",
+                "node",
+                "npm",
+                "npx",
             ]),
         ),
         (
             "devops",
             strings(&[
-                "multica", "git", "gh", "docker", "make", "node", "npm", "npx",
+                "multica",
+                "git",
+                "gh",
+                "docker",
+                "make",
+                "fogon handoff",
+                "node",
+                "npm",
+                "npx",
             ]),
         ),
         (
             "ciso",
-            strings(&["multica", "git", "gh", "semgrep", "gitleaks", "trivy"]),
+            strings(&[
+                "multica",
+                "git",
+                "gh",
+                "semgrep",
+                "gitleaks",
+                "trivy",
+                "fogon handoff",
+            ]),
         ),
     ];
     for (role, expected) in commands {

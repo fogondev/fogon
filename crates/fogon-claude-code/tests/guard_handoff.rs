@@ -60,18 +60,12 @@ fn everything_else_of_fogon_stays_refused_for_that_role() {
 }
 
 #[test]
-fn without_the_entry_no_role_of_the_pack_may_run_it() {
+fn the_pack_lets_the_five_roles_of_d87_run_it_and_not_qa() {
     let h = Harness::new();
-    for role in [
-        "chief-of-staff",
-        "architect",
-        "developer",
-        "devops",
-        "ciso",
-        "qa",
-    ] {
-        h.bash_blocked(role, CALL, "command not allowed for this role: fogon");
+    for role in ["chief-of-staff", "architect", "developer", "devops", "ciso"] {
+        h.bash_allowed(role, CALL);
     }
+    h.bash_blocked("qa", CALL, "command not allowed for this role: fogon");
 }
 
 #[test]

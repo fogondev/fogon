@@ -10,7 +10,7 @@ can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
   write: [".fogon/reviews/**", ".fogon/tmp/**"]
-  commands: [multica, git, gh, semgrep, gitleaks, trivy]
+  commands: [multica, git, gh, semgrep, gitleaks, trivy, "fogon handoff"]
   multica: [version, attachment download, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign]
@@ -65,25 +65,7 @@ Post the rejected verdict in one command, then move the issue to the reject stat
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`.
-
-```yaml
-fogon: verdict
-from: <your agent name> (ciso)
-to: [architect]            # design_review: architect; security_review: developer
-task: <issue-key>
-gate: design_review        # design_review | security_review
-result: rejected           # approved | rejected
-head: <the 40-character SHA of the pull request head you reviewed; required for security_review>
-transition: design_review -> spec_ready
-artifacts: [.fogon/reviews/<issue-key>-design.md]
-findings:
-  - id: F1
-    severity: blocking     # blocking | non-blocking
-    where: <file:line or spec section>
-    issue: <what is wrong and its impact>
-    fix: <what is expected>
-```
+Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The verdict: `fogon handoff <issue> --from "<your agent name> (ciso)" --kind verdict --to architect --gate design_review --result rejected --transition "design_review -> spec_ready" --artifacts .fogon/reviews/<issue-key>-design.md --fields-file .fogon/tmp/findings.yaml --body-file .fogon/tmp/body.md`. `--to` is the architect for `design_review` and the developer for `security_review`, which also needs `--head <40-character SHA of the pull request head you reviewed>`; the fields file holds the `findings:` list (`id: F1`, `severity: blocking | non-blocking`, `where`, `issue`, `fix`).
 
 ## Asking a question
 
