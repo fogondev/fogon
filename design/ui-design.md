@@ -116,6 +116,7 @@ Each rule is one test file in `packages/design-rules/src/rules/`, runs over `app
 | `no-arbitrary-colors` | hex, `rgb(`, `hsl(` and arbitrary color classes outside `ui-tokens` and the brand's SVG assets | A raw color does not follow the theme and breaks the contrast checks; tokens carry both themes. |
 | `no-default-tailwind-text-sizes` | `text-xs` … `text-9xl` | One type scale with named steps; defaults would bring a second, unreviewed scale. |
 | `one-primary-per-view` | more than one `variant="primary"` button in a screen module | Two primary actions compete; the allow-list needs a reason a reviewer can read. |
+| `no-fogond-urls-outside-client` | a `"/v1/` path string outside `packages/fogond-client` | A path built by hand skips the encoding of its segments; one builder keeps a route parameter from becoming a different request. |
 
 **Bundle-size budget** (`packages/design-rules/bundle-size.budget.json`): the gzipped startup set (the entry chunk,
 every chunk `index.html` preloads, and the CSS) is at most **350 KB**; screens are lazy-loaded routes. It runs after

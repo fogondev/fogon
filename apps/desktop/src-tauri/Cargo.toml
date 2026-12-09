@@ -19,6 +19,7 @@ tauri-build = "=2.8.0"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Default features minus `compression`: it pulls brotli (BSD-3-Clause) into the build, a license outside the allow-list.
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus"] }
 tauri-plugin-notification = "=2.8.1"
@@ -26,16 +27,9 @@ tauri-plugin-opener = "=2.7.3"
 # Checks that the pid in ~/.fogon/fogond.json is a live fogond owned by this user (FOGO-151 N5, part A4).
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
-[dev-dependencies]
-serde_json = "1"
-
 [lints.rust]
 missing_docs = "warn"
 unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
-
-# sysinfo has no user until A4 (FOGO-156) adds the fogond process check; A4 removes this entry.
-[package.metadata.cargo-machete]
-ignored = ["sysinfo"]

@@ -6,6 +6,13 @@ import { defineConfig } from "vite";
 // The dev server port is fixed: tauri.conf.json's devUrl, the navigation guard and the E2E suite all name it.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The client package is used from source through an alias until DevOps links it as a workspace dependency.
+  resolve: {
+    alias: {
+      "@fogon/fogond-client": new URL("../../packages/fogond-client/src/index.ts", import.meta.url)
+        .pathname,
+    },
+  },
   clearScreen: false,
   server: { port: 1420, strictPort: true, host: "localhost" },
   build: {

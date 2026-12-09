@@ -2,9 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
+import { createAppClient, FogondProvider } from "./connection.tsx";
 import { GALLERY_ENABLED } from "./features.ts";
 import { appRoutes } from "./routes.tsx";
 
+const client = createAppClient();
 const router = createBrowserRouter(appRoutes({ gallery: GALLERY_ENABLED }));
 
 /** The app: the query cache and the router. */
@@ -14,8 +16,10 @@ export function App() {
     () => new QueryClient({ defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } } }),
   );
   return (
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <FogondProvider client={client}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </FogondProvider>
   );
 }
