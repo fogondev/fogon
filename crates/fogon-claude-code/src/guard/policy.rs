@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::Path;
 
+use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use serde::Deserialize;
 
 use super::Blocked;
@@ -33,6 +34,10 @@ pub(super) struct Policy {
     /// credential, git and GitHub rules still apply. Absent: the allow-lists apply.
     #[serde(default)]
     pub(super) open_commands: bool,
+    /// FOGO-172: the project workflow tables, so a status move is checked against them. Absent:
+    /// the rule is off and `issue status` is decided as it always was.
+    #[serde(default)]
+    pub(super) workflow: Option<WorkflowPolicy>,
 }
 
 /// The only value of `git_scope`.
@@ -54,5 +59,10 @@ pub(super) fn load(path: Option<&Path>) -> Result<Policy, Blocked> {
     if bytes.len() as u64 > MAX_POLICY_BYTES {
         return Err(Blocked::new("invalid policy"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| Blocked::new("invalid policy"))
+    let policy: Policy =
+        serde_json::from_slice(&bytes).map_err(|_| Blocked::new("invalid policy"))?;
+    if policy.workflow.as_ref().is_some_and(|w| !w.is_valid()) {
+        return Err(Blocked::new("invalid policy"));
+    }
+    Ok(policy)
 }

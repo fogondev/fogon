@@ -1,0 +1,454 @@
+use super::*;
+use crate::factory::domain::{RemoteId, Timestamp};
+use crate::workflow::domain::{Author, AuthorKind, IssueThread, MessageKind, ThreadComment};
+
+const PROJECT: &str = "p1";
+
+fn policy() -> WorkflowPolicy {
+    let json = r#"{"limit":3,
+      "agents":{"chief-of-staff":"a-chief","architect":"a-arch","ciso":"a-ciso","developer":"a-dev",
+                "devops":"a-ops","qa":"a-qa","ci-gate":"a-gate"},
+      "projects":{"p1":{"steps":[
+        {"status":"backlog"},
+        {"status":"todo","handler":"chief-of-staff","next":"spec_ready"},
+        {"status":"spec_ready","handler":"architect","next":"design_review"},
+        {"status":"design_review","handler":"ciso","next":"in_dev","back":"spec_ready"},
+        {"status":"in_dev","handler":"developer","next":"integration"},
+        {"status":"infra","handler":"devops","next":"security_review"},
+        {"status":"test_suite","handler":"qa","next":"integration"},
+        {"status":"integration","handler":"ci-gate","next":"security_review","back":"in_dev"},
+        {"status":"security_review","handler":"ciso","next":"ready_for_human","back":"in_dev",
+         "back_by_kind":{"infrastructure":"infra","test_suite":"test_suite"}},
+        {"status":"ready_for_human","handler":"chief-of-staff","back":"integration",
+         "back_by_kind":{"infrastructure":"infra"}},
+        {"status":"blocked"},{"status":"done"},{"status":"cancelled"}]}}}"#;
+    serde_json::from_str(json).unwrap()
+}
+
+fn table() -> Table {
+    policy().table(PROJECT).unwrap()
+}
+
+fn at(n: i64) -> Timestamp {
+    Timestamp(n)
+}
+
+fn msg(agent: &str, kind: MessageKind, at: i64, extra: (&str, &str, &str)) -> Message {
+    Message {
+        author_id: agent.into(),
+        at: Timestamp(at),
+        kind,
+        gate: (!extra.0.is_empty()).then(|| extra.0.into()),
+        result: (!extra.1.is_empty()).then(|| extra.1.into()),
+        transition: extra
+            .2
+            .split_once(" -> ")
+            .map(|(a, b)| (a.to_owned(), b.to_owned())),
+    }
+}
+
+fn facts(status: &str, kind: Option<&str>, messages: Vec<Message>) -> Facts {
+    Facts {
+        key: "FOGO-1".into(),
+        status: status.into(),
+        entered: at(100),
+        blocked_from: None,
+        kind: kind.map(str::to_owned),
+        messages,
+    }
+}
+
+fn handoff(agent: &str, when: i64, transition: &str) -> Message {
+    msg(agent, MessageKind::Handoff, when, ("", "", transition))
+}
+
+fn verdict(agent: &str, when: i64, gate: &str, result: &str, transition: &str) -> Message {
+    msg(
+        agent,
+        MessageKind::Verdict,
+        when,
+        (gate, result, transition),
+    )
+}
+
+fn reason(result: Result<(), Refusal>) -> String {
+    result.unwrap_err().0
+}
+
+#[test]
+fn a_developer_moves_forward_only_with_a_handoff_of_this_visit() {
+    let t = table();
+    let ok = facts(
+        "in_dev",
+        None,
+        vec![handoff("a-dev", 150, "in_dev -> integration")],
+    );
+    assert_eq!(check_move(&t, "developer", &ok, "integration"), Ok(()));
+    let none = facts("in_dev", None, vec![]);
+    assert!(reason(check_move(&t, "developer", &none, "integration")).contains("a handoff"));
+    // N1: a handoff older than the last entry into in_dev never counts.
+    let old = facts(
+        "in_dev",
+        None,
+        vec![handoff("a-dev", 50, "in_dev -> integration")],
+    );
+    assert!(check_move(&t, "developer", &old, "integration").is_err());
+    let wrong = facts(
+        "in_dev",
+        None,
+        vec![handoff("a-dev", 150, "in_dev -> security_review")],
+    );
+    assert!(check_move(&t, "developer", &wrong, "integration").is_err());
+    let other = facts(
+        "in_dev",
+        None,
+        vec![handoff("a-qa", 150, "in_dev -> integration")],
+    );
+    assert!(check_move(&t, "developer", &other, "integration").is_err());
+}
+
+#[test]
+fn a_role_cannot_skip_a_step_or_move_a_step_it_does_not_handle() {
+    let t = table();
+    let f = facts(
+        "in_dev",
+        None,
+        vec![handoff("a-dev", 150, "in_dev -> done")],
+    );
+    for target in ["ready_for_human", "security_review", "done", "spec_ready"] {
+        assert!(check_move(&t, "developer", &f, target).is_err(), "{target}");
+    }
+    assert!(check_move(&t, "architect", &f, "integration").is_err());
+    assert!(
+        check_move(&t, "developer", &f, "nowhere")
+            .unwrap_err()
+            .0
+            .contains("not a status")
+    );
+    assert_eq!(check_move(&t, "developer", &f, "in_dev"), Ok(()), "M0");
+}
+
+#[test]
+fn a_gate_forward_needs_an_approved_verdict_for_this_gate() {
+    let t = table();
+    let ok = facts(
+        "design_review",
+        None,
+        vec![verdict(
+            "a-ciso",
+            150,
+            "design_review",
+            "approved",
+            "design_review -> in_dev",
+        )],
+    );
+    assert_eq!(check_move(&t, "ciso", &ok, "in_dev"), Ok(()));
+    let rejected = facts(
+        "design_review",
+        None,
+        vec![verdict(
+            "a-ciso",
+            150,
+            "design_review",
+            "rejected",
+            "design_review -> in_dev",
+        )],
+    );
+    assert!(check_move(&t, "ciso", &rejected, "in_dev").is_err());
+    let handoff_only = facts(
+        "design_review",
+        None,
+        vec![handoff("a-ciso", 150, "design_review -> in_dev")],
+    );
+    assert!(check_move(&t, "ciso", &handoff_only, "in_dev").is_err());
+    let other_gate = facts(
+        "design_review",
+        None,
+        vec![verdict(
+            "a-ciso",
+            150,
+            "security_review",
+            "approved",
+            "design_review -> in_dev",
+        )],
+    );
+    assert!(check_move(&t, "ciso", &other_gate, "in_dev").is_err());
+}
+
+#[test]
+fn the_newest_message_decides_not_an_older_approval() {
+    let t = table();
+    let f = facts(
+        "design_review",
+        None,
+        vec![
+            verdict(
+                "a-ciso",
+                150,
+                "design_review",
+                "approved",
+                "design_review -> in_dev",
+            ),
+            verdict(
+                "a-ciso",
+                160,
+                "design_review",
+                "rejected",
+                "design_review -> spec_ready",
+            ),
+        ],
+    );
+    assert!(check_move(&t, "ciso", &f, "in_dev").is_err());
+    assert_eq!(check_move(&t, "ciso", &f, "spec_ready"), Ok(()));
+}
+
+#[test]
+fn a_send_back_follows_the_kind_of_a_chief_of_staff_sub_issue() {
+    let t = table();
+    let rejected = |to: &str| {
+        vec![verdict(
+            "a-ciso",
+            150,
+            "security_review",
+            "rejected",
+            &format!("security_review -> {to}"),
+        )]
+    };
+    let plain = facts("security_review", None, rejected("in_dev"));
+    assert_eq!(check_move(&t, "ciso", &plain, "in_dev"), Ok(()));
+    let infra = facts("security_review", Some("infrastructure"), rejected("infra"));
+    assert_eq!(check_move(&t, "ciso", &infra, "infra"), Ok(()));
+    assert!(check_move(&t, "ciso", &infra, "in_dev").is_err());
+    let wrong_way = facts(
+        "security_review",
+        Some("infrastructure"),
+        rejected("in_dev"),
+    );
+    assert!(check_move(&t, "ciso", &wrong_way, "in_dev").is_err());
+}
+
+#[test]
+fn any_role_may_block_an_active_issue_without_a_message() {
+    let t = table();
+    for status in ["design_review", "in_dev", "integration", "ready_for_human"] {
+        assert_eq!(
+            check_move(&t, "developer", &facts(status, None, vec![]), "blocked"),
+            Ok(())
+        );
+    }
+    for status in ["backlog", "done", "cancelled"] {
+        assert!(check_move(&t, "developer", &facts(status, None, vec![]), "blocked").is_err());
+    }
+}
+
+#[test]
+fn only_the_chief_of_staff_leaves_blocked_and_only_to_where_it_came_from_or_spec_ready() {
+    let t = table();
+    let mut f = facts("blocked", None, vec![]);
+    f.blocked_from = Some("in_dev".into());
+    assert_eq!(check_move(&t, "chief-of-staff", &f, "in_dev"), Ok(()));
+    assert_eq!(check_move(&t, "chief-of-staff", &f, "spec_ready"), Ok(()));
+    assert!(check_move(&t, "chief-of-staff", &f, "security_review").is_err());
+    assert!(check_move(&t, "developer", &f, "in_dev").is_err());
+    f.blocked_from = None;
+    assert!(reason(check_move(&t, "chief-of-staff", &f, "in_dev")).contains("blocked from"));
+    f.blocked_from = Some("ready_for_human".into());
+    assert!(
+        reason(check_move(&t, "chief-of-staff", &f, "ready_for_human")).contains("not available")
+    );
+}
+
+#[test]
+fn the_chief_of_staff_moves_by_its_own_rules() {
+    let t = table();
+    let cos = |s: &str, kind: Option<&str>, to: &str| {
+        check_move(&t, "chief-of-staff", &facts(s, kind, vec![]), to)
+    };
+    assert_eq!(cos("backlog", None, "todo"), Ok(()));
+    assert!(cos("backlog", None, "infra").is_err());
+    assert_eq!(cos("backlog", Some("infrastructure"), "infra"), Ok(()));
+    assert!(cos("backlog", Some("infrastructure"), "test_suite").is_err());
+    assert_eq!(cos("backlog", Some("test_suite"), "test_suite"), Ok(()));
+    assert_eq!(cos("ready_for_human", None, "integration"), Ok(()));
+    assert!(cos("ready_for_human", None, "in_dev").is_err());
+    assert_eq!(cos("in_dev", None, "cancelled"), Ok(()));
+    assert_eq!(cos("ready_for_human", None, "cancelled"), Ok(()));
+    assert!(cos("done", None, "cancelled").is_err());
+    assert!(cos("in_dev", None, "done").is_err());
+}
+
+#[test]
+fn moving_to_ready_for_human_is_refused_until_the_head_check_exists() {
+    let t = table();
+    let f = facts(
+        "security_review",
+        None,
+        vec![verdict(
+            "a-ciso",
+            150,
+            "security_review",
+            "approved",
+            "security_review -> ready_for_human",
+        )],
+    );
+    assert!(reason(check_move(&t, "ciso", &f, "ready_for_human")).contains("not available"));
+}
+
+fn comment(kind: AuthorKind, id: &str, at: i64, body: &str) -> ThreadComment {
+    ThreadComment {
+        author: Author {
+            kind,
+            id: RemoteId::new(id).unwrap(),
+        },
+        body: body.into(),
+        at: Timestamp(at),
+        attachments: 0,
+    }
+}
+
+fn issue(creator: AuthorKind, creator_id: &str, parent: bool, kind: Option<&str>) -> MoveIssue {
+    MoveIssue {
+        id: RemoteId::new("i1").unwrap(),
+        key: "FOGO-1".into(),
+        status: "security_review".into(),
+        project_id: Some(PROJECT.into()),
+        creator: Author {
+            kind: creator,
+            id: RemoteId::new(creator_id).unwrap(),
+        },
+        created_at: at(10),
+        has_parent: parent,
+        kind: kind.map(str::to_owned),
+    }
+}
+
+fn thread(comments: Vec<ThreadComment>, truncated: bool) -> IssueThread {
+    IssueThread {
+        issue: crate::workflow::domain::IssueRef {
+            id: RemoteId::new("i1").unwrap(),
+            key: "FOGO-1".into(),
+            status: "security_review".into(),
+        },
+        creator: Author {
+            kind: AuthorKind::Member,
+            id: RemoteId::new("m").unwrap(),
+        },
+        comments,
+        truncated,
+    }
+}
+
+fn change(from: &str, to: &str, when: i64) -> Activity {
+    Activity {
+        from: from.into(),
+        to: to.into(),
+        at: at(when),
+        actor: None,
+    }
+}
+
+const VERDICT: &str = "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: FOGO-1\ngate: security_review\nresult: rejected\ntransition: security_review -> in_dev\nfindings:\n  - id: F1\n    note: \"x: y\"\nartifacts: [a.md]\n```\nbody";
+
+#[test]
+fn facts_read_a_real_verdict_with_findings_and_only_from_agents() {
+    let t = table();
+    let history = History {
+        activities: vec![change("in_dev", "security_review", 100)],
+        truncated: false,
+    };
+    let by_agent = comment(AuthorKind::Agent, "a-ciso", 150, VERDICT);
+    let by_member = comment(AuthorKind::Member, "a-ciso", 160, VERDICT);
+    let f = Facts::build(
+        &issue(AuthorKind::Member, "m", false, None),
+        &history,
+        &thread(vec![by_member, by_agent], false),
+        &t,
+    )
+    .unwrap();
+    assert_eq!(f.entered, at(100));
+    assert_eq!(f.messages.len(), 1, "member comments never count (AC12)");
+    assert_eq!(
+        f.messages[0].transition,
+        Some(("security_review".into(), "in_dev".into()))
+    );
+    assert_eq!(check_move(&t, "ciso", &f, "in_dev"), Ok(()));
+}
+
+#[test]
+fn facts_use_the_kind_only_on_a_sub_issue_the_chief_of_staff_created() {
+    let t = table();
+    let history = History::default();
+    let build = |creator, id: &str, parent| {
+        Facts::build(
+            &issue(creator, id, parent, Some("infrastructure")),
+            &history,
+            &thread(vec![], false),
+            &t,
+        )
+        .unwrap()
+        .kind
+    };
+    assert_eq!(
+        build(AuthorKind::Agent, "a-chief", true),
+        Some("infrastructure".into())
+    );
+    assert_eq!(build(AuthorKind::Agent, "a-dev", true), None);
+    assert_eq!(build(AuthorKind::Member, "a-chief", true), None);
+    assert_eq!(build(AuthorKind::Agent, "a-chief", false), None);
+}
+
+#[test]
+fn facts_take_blocked_from_and_entered_from_the_history() {
+    let t = table();
+    let mut i = issue(AuthorKind::Member, "m", false, None);
+    i.status = "blocked".into();
+    let history = History {
+        activities: vec![
+            change("todo", "in_dev", 20),
+            change("in_dev", "blocked", 30),
+            change("blocked", "in_dev", 40),
+            change("security_review", "blocked", 90),
+        ],
+        truncated: false,
+    };
+    let f = Facts::build(&i, &history, &thread(vec![], false), &t).unwrap();
+    assert_eq!(f.blocked_from.as_deref(), Some("security_review"));
+    assert_eq!(f.entered, at(90));
+    i.status = "todo".into();
+    let none = Facts::build(&i, &History::default(), &thread(vec![], false), &t).unwrap();
+    assert_eq!(none.entered, at(10), "created straight into the status");
+}
+
+#[test]
+fn an_incomplete_thread_or_history_is_refused() {
+    let t = table();
+    let i = issue(AuthorKind::Member, "m", false, None);
+    let cut_history = History {
+        activities: vec![],
+        truncated: true,
+    };
+    assert!(Facts::build(&i, &cut_history, &thread(vec![], false), &t).is_err());
+    assert!(Facts::build(&i, &History::default(), &thread(vec![], true), &t).is_err());
+}
+
+#[test]
+fn the_policy_block_has_limits_and_refuses_unknown_keys() {
+    assert!(policy().is_valid());
+    let mut many = policy();
+    let steps = many.projects["p1"].clone();
+    for n in 0..50 {
+        many.projects.insert(format!("q{n}"), steps.clone());
+    }
+    assert!(!many.is_valid(), "more than 50 projects");
+    let mut long = policy();
+    let step = long.projects["p1"].steps[0].clone();
+    long.projects.get_mut("p1").unwrap().steps = vec![step; 31];
+    assert!(!long.is_valid(), "more than 30 steps");
+    let mut zero = policy();
+    zero.limit = 0;
+    assert!(!zero.is_valid());
+    assert!(
+        serde_json::from_str::<WorkflowPolicy>(r#"{"limit":3,"agents":{},"projects":{},"x":1}"#)
+            .is_err()
+    );
+}

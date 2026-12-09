@@ -74,7 +74,11 @@ fn check_download(args: &[String], policy: &Policy, ctx: &Context, moved: bool) 
 
 /// Blocks a `multica` call whose subcommand the role may not run. `args` are the words after
 /// `multica`, after quote removal.
-pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context, moved: bool) -> Check {
+pub(super) fn check_multica(
+    args: &[String],
+    (policy, ctx, moved): (&Policy, &Context, bool),
+    posts: bool,
+) -> Check {
     if args
         .iter()
         .any(|word| OVERRIDES.iter().any(|flag| is_flag(word, flag)))
@@ -127,6 +131,9 @@ pub(super) fn check_multica(args: &[String], policy: &Policy, ctx: &Context, mov
     }
     if allowed && path.starts_with(&["attachment", "download"]) {
         return check_download(args, policy, ctx, moved);
+    }
+    if allowed && path.starts_with(&["issue", "status"]) {
+        return super::workflow::check_status(args, policy, ctx, posts);
     }
     if allowed {
         return Ok(());

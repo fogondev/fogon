@@ -12,14 +12,16 @@ mod paths;
 mod policy;
 mod protected;
 mod shell;
+mod workflow;
 
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use fogon_core::workflow::application::MoveReader;
 use serde_json::{Map, Value};
 
 use self::paths::{Context, check_glob, check_read, check_write};
@@ -108,6 +110,18 @@ impl Verdict {
 /// "allow". Past the limit the answer is a block.
 #[must_use]
 pub fn run_guard(policy_path: Option<&Path>, stdin: &mut dyn Read, home: Option<&str>) -> Verdict {
+    run_guard_with(policy_path, stdin, home, None)
+}
+
+/// Like [`run_guard`], with the reader the workflow rule reads an issue with (FOGO-173). A policy
+/// with a `workflow` block and no reader refuses every status move.
+#[must_use]
+pub fn run_guard_with(
+    policy_path: Option<&Path>,
+    stdin: &mut dyn Read,
+    home: Option<&str>,
+    reader: Option<Arc<dyn MoveReader>>,
+) -> Verdict {
     let mut bytes = Vec::new();
     let read = stdin
         .take(MAX_EVENT_BYTES + 1)
@@ -121,7 +135,7 @@ pub fn run_guard(policy_path: Option<&Path>, stdin: &mut dyn Read, home: Option<
                 Ok(policy) => policy,
                 Err(blocked) => return Verdict::block("?", blocked),
             };
-            match event_and_decide(&policy, read, home.as_deref()) {
+            match event_and_decide(&policy, read, home.as_deref(), reader) {
                 Ok(()) => Verdict::Allow,
                 Err(blocked) => Verdict::block(&policy.role, blocked),
             }
@@ -165,7 +179,12 @@ fn text<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, Blocked
     }
 }
 
-fn event_and_decide(policy: &Policy, bytes: std::io::Result<Vec<u8>>, home: Option<&str>) -> Check {
+fn event_and_decide(
+    policy: &Policy,
+    bytes: std::io::Result<Vec<u8>>,
+    home: Option<&str>,
+    reader: Option<Arc<dyn MoveReader>>,
+) -> Check {
     let bytes = bytes.map_err(|_| malformed())?;
     if bytes.len() as u64 > MAX_EVENT_BYTES {
         return Err(malformed());
@@ -187,6 +206,7 @@ fn event_and_decide(policy: &Policy, bytes: std::io::Result<Vec<u8>>, home: Opti
     let ctx = Context {
         cwd,
         home: home.filter(|home| home.starts_with('/')).map(str::to_owned),
+        reader,
     };
     decide(tool, input, policy, &ctx)
 }
