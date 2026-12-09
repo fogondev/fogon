@@ -221,7 +221,7 @@ impl Facts {
 
     /// The facts just before `history.activities[index]`: the status it left, the history before
     /// it, and the comments as they stood at its time T. A comment counts only when it was created
-    /// before T and not changed after T (`updated_at <= T`; with no edit time, `revision` 1; with
+    /// before T and not changed after T (`updated_at < T`; with no edit time, `revision` 1; with
     /// neither, never). The ones changed after T go to `edited`.
     ///
     /// # Errors
@@ -238,7 +238,7 @@ impl Facts {
     ) -> Result<Self, Refusal> {
         let moved = &history.activities[index];
         let settled = |c: &ThreadComment| match (c.updated_at, c.revision) {
-            (Some(edit), _) => edit <= moved.at,
+            (Some(edit), _) => edit < moved.at,
             (None, revision) => revision == Some(1),
         };
         let mut kept = thread.clone();

@@ -4864,6 +4864,14 @@ fn routing_seed(now: i64) -> Value {
                 ("agent", 0x99),
                 later + 2 * SECOND,
             ),
+            // Code of the run's own agent that outlived the run (AC25e).
+            mover(
+                8,
+                14,
+                ("in_dev", "integration"),
+                ("agent", 0xc),
+                later + 3 * SECOND,
+            ),
         ]),
     );
     for n in [9, 10] {
@@ -4926,7 +4934,7 @@ fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
     .unwrap();
     sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
     let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the move check rows", || routing_rows(&home).len() >= 5);
+    wait_for("the move check rows", || routing_rows(&home).len() >= 6);
     // Two more cycles: still one row per activity, and nothing was written to Multica.
     for _ in 0..2 {
         let seen = collector(&daemon)["last_success_at"].clone();
@@ -4940,13 +4948,15 @@ fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
             .find(|row| row.0 == uid(0x400 + serial))
             .map(|row| (row.1.as_str(), row.2.as_deref()))
     };
-    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows.len(), 6, "{rows:?}");
     // AC25: no handoff for `in_dev -> security_review`. The move before the watermark has no row.
     assert_eq!(outcome(10), None);
     assert_eq!(outcome(11).map(|row| row.0), Some("illegal_move"));
     assert_eq!(outcome(12), Some(("member", None)));
     // AC25d: an agent of no brigade role.
     assert_eq!(outcome(13), Some(("illegal_move", Some("unknown actor"))));
+    // AC25e: a move by the run's own agent after the run ended is checked like any other.
+    assert_eq!(outcome(14).map(|row| row.0), Some("illegal_move"));
     // AC25i: the handoff edited after the move does not count; edited before it does.
     assert_eq!(outcome(29).map(|row| row.0), Some("illegal_move"));
     assert_eq!(outcome(30).map(|row| row.0), Some("allowed"));

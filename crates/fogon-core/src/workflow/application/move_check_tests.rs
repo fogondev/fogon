@@ -285,6 +285,15 @@ async fn a_finished_run_queues_its_issue_only_after_the_cursor() {
         source.reads.lock().unwrap().is_empty(),
         "ended before the cursor"
     );
+    // A run that ended in the very instant of the cursor is queued too (the queue is idempotent).
+    let same = Cycle {
+        now: 2_500,
+        finished: vec![(id(2), "FOGO-2".into(), Timestamp(1_000))],
+        changed: vec![],
+    };
+    run(&source, &store, &same).await;
+    assert_eq!(source.reads.lock().unwrap().len(), 1);
+    source.reads.lock().unwrap().clear();
     let new = Cycle {
         now: 3_000,
         finished: vec![(id(1), "FOGO-1".into(), Timestamp(2_500))],

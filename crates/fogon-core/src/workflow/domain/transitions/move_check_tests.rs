@@ -173,6 +173,9 @@ fn ac25i_a_comment_edited_after_the_move_never_counts() {
     // Edited before the move: it counts.
     let before = comment("a-dev", HANDOFF, 90, (Some(95), Some(2)));
     assert_eq!(check(activities(), vec![before]), MoveVerdict::Allowed);
+    // Edited in the very instant of the move: it does not count either.
+    let same = comment("a-dev", HANDOFF, 90, (Some(100), Some(2)));
+    assert!(illegal(&check(activities(), vec![same])));
     // Edited after the move into a handoff: it does not.
     let after = comment("a-dev", HANDOFF, 90, (Some(150), Some(2)));
     assert!(illegal(&check(activities(), vec![after])));

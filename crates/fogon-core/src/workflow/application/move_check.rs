@@ -137,7 +137,7 @@ pub async fn check_moves(
     for (id, key, completed) in cycle
         .finished
         .iter()
-        .filter(|(_, _, at)| *at > start.cursor)
+        .filter(|(_, _, at)| *at >= start.cursor)
     {
         cursor = cursor.max(*completed);
         found.push((id.clone(), key.clone()));
