@@ -71,15 +71,115 @@ fn valid_binary(binary: &str) -> bool {
     first && second && parts.next().is_none()
 }
 
-fn criterion(raw: &RawCriterion) -> Option<Criterion> {
-    if !valid_ac(&raw.ac) || raw.repeated {
-        return None;
+/// The first rule a criteria mapping breaks (FOGO-190). `Display` is the one-line message of the
+/// CI gate finding; it never echoes free text of the handoff beyond a filtered criterion id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MappingError {
+    /// The header has no `criteria` key.
+    Missing,
+    /// `criteria:` has no entries.
+    Empty,
+    /// `criteria:` has more than 200 entries (the count).
+    TooMany(usize),
+    /// One entry breaks a rule.
+    Entry {
+        /// 1-based index of the entry.
+        index: usize,
+        /// The entry's `ac`, filtered to be inert in Markdown.
+        id: String,
+        /// The rule it breaks.
+        reason: EntryError,
+    },
+}
+
+/// The rule an entry of the mapping breaks, in the order the rules are checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryError {
+    /// `ac` does not match `^AC[A-Z]?[0-9]{1,4}[a-z]?$`.
+    BadAc,
+    /// `test` or `not_run` is written twice.
+    Repeated,
+    /// It has both `test` and `not_run`.
+    Both,
+    /// It has neither.
+    Neither,
+    /// `test` has no space between the binary id and the test name.
+    TestShape,
+    /// The binary id is outside its rule.
+    BadBinary,
+    /// The test name is outside its rule.
+    BadTestName,
+    /// `not_run` is empty.
+    EmptyReason,
+    /// `not_run` is over 200 characters.
+    LongReason,
+    /// `not_run` has a control character.
+    ControlInReason,
+}
+
+impl EntryError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::BadAc => "ac must match `^AC[A-Z]?[0-9]{1,4}[a-z]?$`",
+            Self::Repeated => "test or not_run is written twice",
+            Self::Both => "has both test and not_run, needs exactly one",
+            Self::Neither => "has neither test nor not_run, needs exactly one",
+            Self::TestShape => "test must be \"<binary id> <test name>\"",
+            Self::BadBinary => {
+                "test binary id must match `^[A-Za-z0-9_-]{1,100}(::[A-Za-z0-9_-]{1,100})?$`"
+            }
+            Self::BadTestName => "test name must match `^[A-Za-z0-9_:]{1,300}$`",
+            Self::EmptyReason => "not_run is empty",
+            Self::LongReason => "not_run is over 200 characters",
+            Self::ControlInReason => "not_run has a control character or line break",
+        }
+    }
+}
+
+impl std::fmt::Display for MappingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("no criteria field"),
+            Self::Empty => f.write_str("criteria has no entries"),
+            Self::TooMany(len) => write!(f, "criteria has {len} entries, at most {MAX_ENTRIES}"),
+            Self::Entry { index, id, reason } => {
+                write!(f, "entry {index} (`{id}`): {}", reason.message())
+            }
+        }
+    }
+}
+
+/// `ac` made inert for Markdown: only `[A-Za-z0-9_.-]` survives, the rest is `?`, cut to 16.
+fn safe_id(ac: &str) -> String {
+    let id: String = ac
+        .chars()
+        .take(16)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    if id.is_empty() { "?".to_owned() } else { id }
+}
+
+fn criterion(raw: &RawCriterion) -> Result<Criterion, EntryError> {
+    if !valid_ac(&raw.ac) {
+        return Err(EntryError::BadAc);
+    }
+    if raw.repeated {
+        return Err(EntryError::Repeated);
     }
     let covers = match (&raw.test, &raw.not_run) {
         (Some(test), None) => {
-            let (binary, name) = test.split_once(' ')?;
-            if !valid_binary(binary) || !word(name, b":", 300) {
-                return None;
+            let (binary, name) = test.split_once(' ').ok_or(EntryError::TestShape)?;
+            if !valid_binary(binary) {
+                return Err(EntryError::BadBinary);
+            }
+            if !word(name, b":", 300) {
+                return Err(EntryError::BadTestName);
             }
             Covers::Test {
                 binary: binary.to_owned(),
@@ -87,28 +187,50 @@ fn criterion(raw: &RawCriterion) -> Option<Criterion> {
             }
         }
         (None, Some(reason)) => {
-            let long = reason.chars().count() > MAX_REASON;
-            if reason.is_empty() || long || reason.chars().any(char::is_control) {
-                return None;
+            if reason.is_empty() {
+                return Err(EntryError::EmptyReason);
+            }
+            if reason.chars().count() > MAX_REASON {
+                return Err(EntryError::LongReason);
+            }
+            if reason.chars().any(char::is_control) {
+                return Err(EntryError::ControlInReason);
             }
             Covers::NotRun(reason.clone())
         }
-        _ => return None,
+        (Some(_), Some(_)) => return Err(EntryError::Both),
+        (None, None) => return Err(EntryError::Neither),
     };
-    Some(Criterion {
+    Ok(Criterion {
         ac: raw.ac.clone(),
         covers,
     })
 }
 
-/// The mapping of a handoff, or `None` when it is missing, empty, over 200 entries or has an
-/// entry outside its rules.
-#[must_use]
-pub fn parse_mapping(entries: &[RawCriterion]) -> Option<Vec<Criterion>> {
-    if entries.is_empty() || entries.len() > MAX_ENTRIES {
-        return None;
+/// The mapping of a handoff whose header has a `criteria` key, or the first rule it breaks: no
+/// entries, over 200 entries, or the first entry outside its rules (in handoff order).
+///
+/// # Errors
+///
+/// A [`MappingError`] naming the first broken rule.
+pub fn parse_mapping(entries: &[RawCriterion]) -> Result<Vec<Criterion>, MappingError> {
+    if entries.is_empty() {
+        return Err(MappingError::Empty);
     }
-    entries.iter().map(criterion).collect()
+    if entries.len() > MAX_ENTRIES {
+        return Err(MappingError::TooMany(entries.len()));
+    }
+    entries
+        .iter()
+        .enumerate()
+        .map(|(i, raw)| {
+            criterion(raw).map_err(|reason| MappingError::Entry {
+                index: i + 1,
+                id: safe_id(&raw.ac),
+                reason,
+            })
+        })
+        .collect()
 }
 
 /// What one nextest invocation's lines said about a log.

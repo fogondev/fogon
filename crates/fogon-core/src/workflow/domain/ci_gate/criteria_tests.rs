@@ -72,23 +72,20 @@ fn ac34_every_listed_test_with_a_pass_line_approves_and_counts() {
 #[test]
 fn a_criterion_id_may_carry_one_capital_letter_before_its_number() {
     for good in ["ACD1", "ACD3", "ACX12b"] {
-        assert!(
-            parse_mapping(&[raw(good, Some(A), None)]).is_some(),
-            "{good}"
-        );
+        assert!(parse_mapping(&[raw(good, Some(A), None)]).is_ok(), "{good}");
     }
     for bad in ["ACDE1", "ACd1", "ACD", "ACD12345"] {
-        assert!(parse_mapping(&[raw(bad, Some(A), None)]).is_none(), "{bad}");
+        assert!(parse_mapping(&[raw(bad, Some(A), None)]).is_err(), "{bad}");
     }
 }
 
 #[test]
 fn ac35_a_mapping_outside_its_rules_is_invalid() {
     let ok = raw("AC1", Some(A), None);
-    assert!(parse_mapping(std::slice::from_ref(&ok)).is_some());
-    assert!(parse_mapping(&[]).is_none());
-    assert!(parse_mapping(&vec![ok.clone(); 201]).is_none());
-    assert!(parse_mapping(&vec![ok.clone(); 200]).is_some());
+    assert!(parse_mapping(std::slice::from_ref(&ok)).is_ok());
+    assert!(parse_mapping(&[]).is_err());
+    assert!(parse_mapping(&vec![ok.clone(); 201]).is_err());
+    assert!(parse_mapping(&vec![ok.clone(); 200]).is_ok());
     for bad in [
         raw("AC1", Some(A), Some("both")),
         raw("AC1", None, None),
@@ -110,7 +107,7 @@ fn ac35_a_mapping_outside_its_rules_is_invalid() {
         },
     ] {
         assert!(
-            parse_mapping(std::slice::from_ref(&bad)).is_none(),
+            parse_mapping(std::slice::from_ref(&bad)).is_err(),
             "{bad:?}"
         );
     }
@@ -119,10 +116,127 @@ fn ac35_a_mapping_outside_its_rules_is_invalid() {
         raw("AC9", None, Some(&"x".repeat(200))),
     ] {
         assert!(
-            parse_mapping(std::slice::from_ref(&good)).is_some(),
+            parse_mapping(std::slice::from_ref(&good)).is_ok(),
             "{good:?}"
         );
     }
+}
+
+fn message(entries: &[RawCriterion]) -> String {
+    parse_mapping(entries).unwrap_err().to_string()
+}
+
+const AC_RULE: &str = "`^AC[A-Z]?[0-9]{1,4}[a-z]?$`";
+
+#[test]
+fn ac1_every_reason_has_its_one_line_message() {
+    let ok = raw("AC1", Some(A), None);
+    assert_eq!(message(&[]), "criteria has no entries");
+    assert_eq!(
+        message(&vec![ok.clone(); 201]),
+        "criteria has 201 entries, at most 200"
+    );
+    let cases = [
+        (
+            raw("ACDE1", Some(A), None),
+            format!("ac must match {AC_RULE}"),
+        ),
+        (
+            RawCriterion {
+                repeated: true,
+                ..ok.clone()
+            },
+            "test or not_run is written twice".to_owned(),
+        ),
+        (
+            raw("AC1", Some(A), Some("x")),
+            "has both test and not_run, needs exactly one".to_owned(),
+        ),
+        (
+            raw("AC1", None, None),
+            "has neither test nor not_run, needs exactly one".to_owned(),
+        ),
+        (
+            raw("AC1", Some("nospace"), None),
+            "test must be \"<binary id> <test name>\"".to_owned(),
+        ),
+        (
+            raw("AC1", Some("bad/bin name"), None),
+            "test binary id must match `^[A-Za-z0-9_-]{1,100}(::[A-Za-z0-9_-]{1,100})?$`"
+                .to_owned(),
+        ),
+        (
+            raw("AC1", Some("bin bad-name"), None),
+            "test name must match `^[A-Za-z0-9_:]{1,300}$`".to_owned(),
+        ),
+        (raw("AC1", None, Some("")), "not_run is empty".to_owned()),
+        (
+            raw("AC1", None, Some(&"x".repeat(201))),
+            "not_run is over 200 characters".to_owned(),
+        ),
+        (
+            raw("AC1", None, Some("a\nb")),
+            "not_run has a control character or line break".to_owned(),
+        ),
+    ];
+    for (bad, expected) in cases {
+        let id = if bad.ac == "ACDE1" { "ACDE1" } else { "AC1" };
+        assert_eq!(message(&[bad]), format!("entry 1 (`{id}`): {expected}"));
+    }
+}
+
+#[test]
+fn ac2_the_first_invalid_entry_is_named_with_a_one_based_index() {
+    let ok = raw("AC1", Some(A), None);
+    let entries = [
+        ok.clone(),
+        ok.clone(),
+        raw("AC3", None, Some("")),
+        ok,
+        raw("ACDE5", Some(A), None),
+    ];
+    assert_eq!(message(&entries), "entry 3 (`AC3`): not_run is empty");
+}
+
+#[test]
+fn ac3_within_one_entry_the_first_rule_wins() {
+    let bad_ac = raw("ACDE1", Some(A), Some("x"));
+    assert!(message(&[bad_ac]).contains("ac must match"));
+    let repeated = RawCriterion {
+        repeated: true,
+        ..raw("AC1", None, Some(""))
+    };
+    assert!(message(&[repeated]).contains("written twice"));
+}
+
+#[test]
+fn ac4_the_echoed_id_is_inert_and_one_line() {
+    for (ac, shown) in [
+        ("AC`1|", "AC?1?"),
+        ("@x[y](z)", "?x?y??z?"),
+        ("mention://a", "mention???a"),
+        ("", "?"),
+        ("a\nb", "a?b"),
+    ] {
+        let text = message(&[raw(ac, Some(A), None)]);
+        assert!(
+            text.starts_with(&format!("entry 1 (`{shown}`): ")),
+            "{text}"
+        );
+        assert!(!text.contains('\n'));
+        // The backticks are the id's span and the rule's span.
+        assert_eq!(text.matches('`').count(), 4, "{text}");
+    }
+    let long = message(&[raw(&"A".repeat(40), Some(A), None)]);
+    assert!(long.starts_with(&format!("entry 1 (`{}`)", "A".repeat(16))));
+}
+
+#[test]
+fn ac5_no_free_text_is_echoed() {
+    let reason = format!("MARKER{}", "x".repeat(200));
+    assert!(!message(&[raw("AC1", None, Some(&reason))]).contains("MARKER"));
+    assert!(!message(&[raw("AC1", Some("MARKERbad/bin name"), None)]).contains("MARKER"));
+    assert!(!message(&[raw("AC1", Some("MARKERnospace"), None)]).contains("MARKER"));
 }
 
 #[test]

@@ -266,6 +266,7 @@ names the test that covers it, and that test passed on the handed-off head in a 
   - no `criteria` field, or an invalid one (shape, size, regexes): finding "the handoff has no valid criteria
     mapping" (fix: "hand off again with `criteria:` listing each acceptance criterion and its test, or `not_run`
     with a reason");
+    since FOGO-190 the finding names the first broken rule and entry instead (see `.fogon/specs/FOGO-190.md`);
   - a `test` with no `PASS` line in any required log: finding "AC<n>: test <id> did not run in the required checks"
     (renamed, missing, `#[ignore]`d, or behind a feature CI does not enable);
   - a `test` with a failure line anywhere: finding "AC<n>: test <id> failed" (a flaky retry that later passes still
