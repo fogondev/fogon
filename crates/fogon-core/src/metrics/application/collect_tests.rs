@@ -16,9 +16,10 @@ use crate::factory::domain::{
     NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    ActivityQuery, ActivityRecord, BoardIssue, BoardRun, IssueBatch, IssueCursor, IssueKey,
-    IssueTimeline, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, RunTokens,
-    StatusChange, StatusKey, StoreOutcome, StoredRun, Timeline, TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, BoardRun, ChangeActor, IssueBatch,
+    IssueCursor, IssueKey, IssueTimeline, IssueTitle, MessageShape, ModelId, ProviderName,
+    RemoteComment, RemoteIssue, RemoteRun, RunStatus, RunTokens, StatusChange, StatusKey,
+    StoreOutcome, StoredComment, StoredRun, Timeline, TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -74,10 +75,28 @@ struct FakeSource {
     broken: Mutex<Option<OrchestratorError>>,
     run_requests: Mutex<Vec<String>>,
     timelines: Mutex<HashMap<String, Timeline>>,
+    comments: Mutex<HashMap<String, Vec<RemoteComment>>>,
 }
 
 #[async_trait]
 impl UsageSource for FakeSource {
+    async fn comments(
+        &self,
+        issue: &RemoteId,
+    ) -> Result<Collected<RemoteComment>, OrchestratorError> {
+        let items = self
+            .comments
+            .lock()
+            .unwrap()
+            .get(issue.as_str())
+            .cloned()
+            .unwrap_or_default();
+        Ok(Collected {
+            items,
+            skipped: vec![],
+        })
+    }
+
     async fn status_changes(&self, issue: &RemoteId) -> Result<Timeline, OrchestratorError> {
         if self.gone.lock().unwrap().contains(&issue.to_string()) {
             return Err(OrchestratorError::NotFound);
@@ -165,6 +184,7 @@ impl MetricsStore for FakeMetrics {
                 last_activity_at: batch.issue.last_activity_at,
                 has_in_flight_run: runs.iter().any(|r| r.run.status.in_flight()),
                 has_title: batch.issue.title.is_some(),
+                has_conversation: true,
             })
             .collect())
     }
@@ -263,6 +283,32 @@ impl MetricsStore for FakeMetrics {
             }
         }
         Ok(changed)
+    }
+
+    async fn change_actors(&self, _: &StateScope) -> Result<Vec<ChangeActor>, StateError> {
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(batch, _)| batch.conversation.actors.clone())
+            .collect())
+    }
+
+    async fn comments_between(
+        &self,
+        _: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredComment>, StateError> {
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(batch, _)| batch.conversation.comments.clone())
+            .filter(|c| since <= c.comment.at && c.comment.at < until)
+            .collect())
     }
 
     async fn runs_between(
@@ -630,6 +676,7 @@ fn serve_timeline(f: &Fixture, issue: &str, changes: Vec<StatusChange>, truncate
             changes,
             skipped: vec!["activity \"a9\" skipped: bad timestamp".into()],
             truncated,
+            actors: vec![],
         },
     );
 }
@@ -729,5 +776,74 @@ async fn ac16_the_service_board_is_built_from_the_collected_state() {
     assert_eq!(
         service_board(&ctx, Some(&other)).await,
         Err(MetricsError::UnknownProject)
+    );
+}
+
+// ---- Who moved and who wrote (D85) ----
+
+fn comment(id: &str, issue: &str, at: i64, (kind, author): (ActorKind, &str)) -> RemoteComment {
+    RemoteComment {
+        id: remote(id),
+        issue: remote(issue),
+        at: Timestamp(at),
+        author: Actor {
+            kind,
+            id: Some(remote(author)),
+        },
+        shape: (kind == ActorKind::Agent).then_some(MessageShape {
+            state: crate::metrics::domain::HeaderState::Missing,
+            kind: None,
+            gate: None,
+            result: None,
+            transition: None,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn the_actors_of_the_changes_and_the_comments_with_their_roles_reach_the_store() {
+    let f = Fixture::new(true).await;
+    let (issues, runs) = two_issues();
+    f.serve(issues, runs);
+    let by_member = ChangeActor {
+        change: remote("a1"),
+        issue: remote("i1"),
+        actor: Actor {
+            kind: ActorKind::Member,
+            id: Some(remote("andrew")),
+        },
+    };
+    f.source.timelines.lock().unwrap().insert(
+        "i1".to_owned(),
+        Timeline {
+            changes: vec![change("a1", 10, "todo", "spec_ready")],
+            actors: vec![by_member.clone()],
+            ..Timeline::default()
+        },
+    );
+    f.source.comments.lock().unwrap().insert(
+        "i1".to_owned(),
+        vec![
+            comment("c1", "i1", 50, (ActorKind::Agent, "agent-dev")),
+            comment("c2", "i1", 60, (ActorKind::Member, "andrew")),
+        ],
+    );
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!(summary.issues_fetched, 2);
+    assert_eq!(
+        f.store.change_actors(&f.scope).await.expect("actors"),
+        vec![by_member]
+    );
+    let comments = f
+        .store
+        .comments_between(&f.scope, Timestamp(0), Timestamp(1_000))
+        .await
+        .expect("comments");
+    assert_eq!(comments.len(), 2);
+    let roles: Vec<_> = comments.iter().map(|c| c.role).collect();
+    assert_eq!(
+        roles,
+        vec![Some(Role::Developer), None],
+        "an agent's comment gets its agent's role, a member's none"
     );
 }

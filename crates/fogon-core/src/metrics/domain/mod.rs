@@ -5,6 +5,7 @@ use std::fmt;
 
 mod activity;
 mod board;
+mod conversation;
 mod cost;
 mod events;
 mod stages;
@@ -17,6 +18,10 @@ pub use activity::{
 pub use board::{
     Board, BoardInput, BoardIssue, BoardRun, Burner, IssueRef, IssueTitle, PassItem, RailItem,
     RunTokens, StationState, Today, build_board, station_state,
+};
+pub use conversation::{
+    Actor, ActorKind, ChangeActor, Conversation, HeaderState, MessageShape, RemoteComment,
+    StoredComment, read_comment_shape,
 };
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
 pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff, run_view};
@@ -257,6 +262,9 @@ pub struct IssueCursor {
     pub has_in_flight_run: bool,
     /// Whether a title is stored (issues collected before the title migration have none).
     pub has_title: bool,
+    /// Whether the actors and comments were collected (issues collected before they were have
+    /// none, and are fetched once more).
+    pub has_conversation: bool,
 }
 
 /// One issue's data, stored in one transaction.
@@ -272,6 +280,8 @@ pub struct IssueBatch {
     pub changes: Vec<StatusChange>,
     /// Whether the orchestrator cut the issue's activity log.
     pub timeline_truncated: bool,
+    /// Who made each status change and who wrote each comment.
+    pub conversation: Conversation,
     /// When the collection ran.
     pub collected_at: Timestamp,
 }
@@ -285,6 +295,8 @@ pub struct StoreOutcome {
     pub runs_updated: u64,
     /// Status changes that were not stored before.
     pub changes_added: u64,
+    /// Comments that were not stored before.
+    pub comments_added: u64,
 }
 
 /// Runs and tokens of a period.

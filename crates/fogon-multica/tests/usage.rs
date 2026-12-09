@@ -457,7 +457,7 @@ async fn a_response_over_8_mib_is_refused() {
 fn entry(id: &str, action: &str, at: &str, from: &str, to: &str) -> String {
     format!(
         "{{\"id\":\"{id}\",\"type\":\"activity\",\"action\":\"{action}\",\"created_at\":\"{at}\",\
-         \"actor_type\":\"agent\",\"actor_id\":\"{MARKER}\",\
+         \"actor_type\":\"agent\",\"actor_id\":\"agent-7\",\
          \"details\":{{\"from\":\"{from}\",\"to\":\"{to}\",\"handoff_note\":\"{MARKER}\"}}}}"
     )
 }
@@ -660,4 +660,117 @@ async fn a_skipped_activity_with_escape_sequences_in_its_id_is_printed_escaped()
             "{warning:?}"
         );
     }
+}
+
+// ---- Who moved and who wrote (D85) ----
+
+#[tokio::test]
+async fn the_actor_of_a_status_change_is_kept_and_a_system_move_may_carry_no_id() {
+    let body = |id: &str, kind: &str, actor: &str| {
+        format!(
+            "{{\"id\":\"{id}\",\"type\":\"activity\",\"action\":\"status_changed\",\
+             \"created_at\":\"2026-12-06T10:00:00Z\",{actor}\
+             \"details\":{{\"from\":\"a\",\"to\":\"b\"}},\"kind\":\"{kind}\"}}"
+        )
+    };
+    let rows = [
+        body(
+            "a1",
+            "x",
+            "\"actor_type\":\"member\",\"actor_id\":\"andrew\",",
+        ),
+        body("a2", "x", "\"actor_type\":\"system\","),
+        body("a3", "x", ""),
+    ];
+    let server = Server::start(timeline(None, format!("[{}]", rows.join(","))));
+    let found = adapter(&server.url)
+        .status_changes(&id(ISSUE_1))
+        .await
+        .expect("timeline");
+    assert_eq!(
+        found.changes.len(),
+        3,
+        "an unknown actor still counts as a change"
+    );
+    let kinds: Vec<_> = found
+        .actors
+        .iter()
+        .map(|a| {
+            (
+                a.change.as_str(),
+                a.actor.kind.as_str(),
+                a.actor.id.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(kinds, vec![("a1", "member", true), ("a2", "system", false)]);
+}
+
+#[tokio::test]
+async fn comments_come_as_author_time_and_header_shape_and_never_as_text() {
+    let comment = |id: &str, kind: &str, at: &str, content: &str| {
+        format!(
+            "{{\"id\":\"{id}\",\"author_type\":\"{kind}\",\"author_id\":\"who\",\
+             \"content\":\"{content}\",\"created_at\":\"{at}\"}}"
+        )
+    };
+    let fenced = format!("```yaml\\nfogon: handoff\\ntask: FOGO-1\\n```\\n{MARKER}");
+    let rows = [
+        comment("c1", "agent", "2026-12-06T10:00:00Z", &fenced),
+        comment("c2", "agent", "2026-12-06T11:00:00Z", MARKER),
+        comment("c3", "member", "2026-12-06T12:00:00Z", MARKER),
+    ];
+    let server = Server::start(move |request| {
+        if request.path.ends_with("/comments?fold=false") {
+            return Reply::json(200, &format!("[{}]", rows.join(",")));
+        }
+        Reply::status(404)
+    });
+    let found = adapter(&server.url)
+        .comments(&id(ISSUE_1))
+        .await
+        .expect("comments");
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    let shapes: Vec<_> = found
+        .items
+        .iter()
+        .map(|c| {
+            (
+                c.author.kind.as_str(),
+                c.shape.as_ref().map(|s| s.state.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        vec![
+            ("agent", Some("valid")),
+            ("agent", Some("missing")),
+            ("member", None)
+        ]
+    );
+    assert!(!format!("{found:?}").contains(MARKER), "no text is kept");
+}
+
+#[tokio::test]
+async fn an_issue_without_a_comment_list_has_no_comments_and_a_cut_list_is_a_warning() {
+    let server = Server::start(|_| Reply::status(404));
+    let none = adapter(&server.url)
+        .comments(&id(ISSUE_1))
+        .await
+        .expect("comments");
+    assert!(none.items.is_empty() && none.skipped.is_empty());
+    let cut = Server::start(|_| {
+        let mut reply = Reply::json(200, "[]");
+        reply
+            .headers
+            .push(("X-Comments-Truncated".into(), "true".into()));
+        reply
+    });
+    let found = adapter(&cut.url)
+        .comments(&id(ISSUE_1))
+        .await
+        .expect("comments");
+    assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
+    assert!(found.skipped[0].contains("cut"));
 }

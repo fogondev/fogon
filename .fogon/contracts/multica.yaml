@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.10.2
+  version: 1.11.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -132,6 +132,14 @@ info:
     request merged; `actor_id` may be missing for it. `x-fogon-verify`: the Developer of FOGO-177 confirms the exact
     value and the `actor_id` of a merge move against the server source or an observed timeline, and corrects this
     file in the same PR if one differs.
+
+    1.11.0 (D85, self-measurement T7a): additive. The metrics collector (`fogon stats`, `fogond`) also reads
+    `listIssueComments` for each changed issue, keeping per comment only `id`, `author_type`, `author_id`,
+    `created_at` and the shape of its header (kind, gate, result, transition, valid or not); `content` is read to
+    find the header and dropped at once, never stored. `Comment` gains the optional `id` (verified 2026-12-09 on
+    the brigade's workspace; when missing the adapter derives one from time and position). The collector also reads
+    the optional `actor_type` and `actor_id` of `getIssueTimeline` status changes, already in the contract since
+    1.9.0.
 
     1.10.2 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
     `{"issues": [...]}`, not a bare array. 1.5.0 coded it from the CLI without a captured request
@@ -1866,6 +1874,9 @@ components:
       type: object
       required: [author_type, author_id, content, created_at]
       properties:
+        id:
+          type: string
+          description: Since 1.11.0, read by the metrics collector. Optional.
         author_type:
           type: string
           description: '`member` or `agent`; anything else is untrusted.'

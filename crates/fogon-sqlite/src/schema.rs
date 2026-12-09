@@ -126,6 +126,7 @@ pub(crate) enum MetricIssues {
     TimelineTruncated,
     Title,
     CreatedAt,
+    ConversationCollectedAt,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -138,6 +139,26 @@ pub(crate) enum MetricStatusChanges {
     FromStatus,
     ToStatus,
     ChangedAt,
+    ActorType,
+    ActorId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricComments {
+    Table,
+    Id,
+    Scope,
+    RemoteId,
+    RemoteIssueId,
+    CreatedAt,
+    AuthorType,
+    AuthorId,
+    Role,
+    MessageKind,
+    Gate,
+    Result,
+    Transition,
+    HeaderState,
 }
 
 #[derive(Iden, Clone, Copy)]

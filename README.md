@@ -175,6 +175,9 @@ then `~/.fogon/state.db`).
 
 ## What the brigade uses: `fogon stats`
 
+One issue's sheet (`fogon stats --issue FOGO-190`) and the per-event rates of a period (`fogon stats --rates`), used to
+watch real use of every brigade change (D85), are in [docs/usage/stats-sheet-and-rates.md](docs/usage/stats-sheet-and-rates.md).
+
 ```sh
 fogon stats                                      # last 7 days
 fogon stats --since 2026-12-01 --until 2026-12-31

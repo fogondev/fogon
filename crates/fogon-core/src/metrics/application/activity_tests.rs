@@ -12,8 +12,9 @@ use crate::factory::domain::{
     NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind, StateScope, Timestamp,
 };
 use crate::metrics::domain::{
-    ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun, IssueBatch,
-    IssueCursor, IssueKey, IssueTimeline, RunStatus, RunTokens, StatusKey, StoreOutcome, StoredRun,
+    ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun,
+    ChangeActor, IssueBatch, IssueCursor, IssueKey, IssueTimeline, RunStatus, RunTokens, StatusKey,
+    StoreOutcome, StoredComment, StoredRun,
 };
 use crate::shared::domain::Name;
 
@@ -48,6 +49,19 @@ impl MetricsStore for Canned {
 
     async fn assign_role(&self, _: &StateScope, _: &RemoteId, _: Role) -> Result<u64, StateError> {
         Ok(0)
+    }
+
+    async fn change_actors(&self, _: &StateScope) -> Result<Vec<ChangeActor>, StateError> {
+        Ok(vec![])
+    }
+
+    async fn comments_between(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<Vec<StoredComment>, StateError> {
+        Ok(vec![])
     }
 
     async fn runs_between(

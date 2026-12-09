@@ -7,16 +7,37 @@ use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    ActivityQuery, ActivityRecord, BoardIssue, IssueBatch, IssueCursor, IssueKey, IssueTimeline,
-    ModelId, ProviderName, RemoteRun, RunStatus, StoreOutcome, StoredRun, TokenCounts, UsageLine,
+    ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, ChangeActor, HeaderState,
+    IssueBatch, IssueCursor, IssueKey, IssueTimeline, MessageShape, ModelId, ProviderName,
+    RemoteComment, RemoteRun, RunStatus, StoreOutcome, StoredComment, StoredRun, TokenCounts,
+    UsageLine,
 };
+use fogon_core::workflow::domain::MessageKind;
 use sea_query::{Expr, ExprTrait, Func, Query};
 use sqlx::Row;
 use sqlx::SqliteConnection;
 
 use crate::db::{exec, fetch, int, opt_int, opt_text, text};
-use crate::schema::{MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage};
+use crate::schema::{MetricComments, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage};
 use crate::store::{SqliteStateStore, corrupt, new_id, read_remote};
+
+/// The actor of a stored row: its kind, as `ActorKind::as_str` wrote it, and its ID.
+fn read_actor(kind: Option<String>, id: Option<String>) -> Result<Actor, StateError> {
+    let kind = kind.ok_or_else(|| corrupt("actor", "", "no kind"))?;
+    let known = [
+        ActorKind::Member,
+        ActorKind::Agent,
+        ActorKind::System,
+        ActorKind::Other,
+    ]
+    .into_iter()
+    .find(|candidate| candidate.as_str() == kind)
+    .ok_or_else(|| corrupt("actor kind", &kind, "unknown"))?;
+    Ok(Actor {
+        kind: known,
+        id: id.map(|id| read_remote(&id)).transpose()?,
+    })
+}
 
 /// What a stored run looked like: the columns `store_issue` compares to decide whether to write.
 #[derive(PartialEq)]
@@ -296,6 +317,107 @@ async fn store_changes(
     Ok(added)
 }
 
+/// Gives each stored status change of the batch the actor the orchestrator reported for it, and
+/// marks the issue as collected with its conversation.
+async fn store_actors(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    batch: &IssueBatch,
+) -> Result<(), StateError> {
+    for found in &batch.conversation.actors {
+        let mut update = Query::update();
+        update
+            .table(MetricStatusChanges::Table)
+            .value(MetricStatusChanges::ActorType, found.actor.kind.as_str())
+            .value(
+                MetricStatusChanges::ActorId,
+                found.actor.id.as_ref().map(ToString::to_string),
+            )
+            .and_where(Expr::col(MetricStatusChanges::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricStatusChanges::RemoteId).eq(found.change.as_str()))
+            .and_where(Expr::col(MetricStatusChanges::RemoteIssueId).eq(batch.issue.id.as_str()));
+        exec(conn, &update).await?;
+    }
+    let mut mark = Query::update();
+    mark.table(MetricIssues::Table)
+        .value(MetricIssues::ConversationCollectedAt, batch.collected_at.0)
+        .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()))
+        .and_where(Expr::col(MetricIssues::RemoteId).eq(batch.issue.id.as_str()));
+    exec(conn, &mark).await?;
+    Ok(())
+}
+
+/// Replaces the issue's comments with the batch's (a comment list is read whole, and a comment may
+/// change); returns how many were new. A role resolved before is never lost.
+async fn store_comments(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    batch: &IssueBatch,
+) -> Result<u64, StateError> {
+    let mut select = Query::select();
+    select
+        .columns([MetricComments::RemoteId, MetricComments::Role])
+        .from(MetricComments::Table)
+        .and_where(Expr::col(MetricComments::Scope).eq(scope.as_str()))
+        .and_where(Expr::col(MetricComments::RemoteIssueId).eq(batch.issue.id.as_str()));
+    let mut known: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for row in fetch(conn, &select).await? {
+        known.insert(text(&row, "remote_id")?, opt_text(&row, "role")?);
+    }
+    let mut delete = Query::delete();
+    delete
+        .from_table(MetricComments::Table)
+        .and_where(Expr::col(MetricComments::Scope).eq(scope.as_str()))
+        .and_where(Expr::col(MetricComments::RemoteIssueId).eq(batch.issue.id.as_str()));
+    exec(conn, &delete).await?;
+    let mut added = 0;
+    for stored in &batch.conversation.comments {
+        let comment = &stored.comment;
+        let old = known.get(comment.id.as_str());
+        added += u64::from(old.is_none());
+        let role = stored
+            .role
+            .map(|role| role.id().to_owned())
+            .or_else(|| old.cloned().flatten());
+        let shape = comment.shape.as_ref();
+        let mut insert = Query::insert();
+        insert
+            .into_table(MetricComments::Table)
+            .columns([
+                MetricComments::Id,
+                MetricComments::Scope,
+                MetricComments::RemoteId,
+                MetricComments::RemoteIssueId,
+                MetricComments::CreatedAt,
+                MetricComments::AuthorType,
+                MetricComments::AuthorId,
+                MetricComments::Role,
+                MetricComments::MessageKind,
+                MetricComments::Gate,
+                MetricComments::Result,
+                MetricComments::Transition,
+                MetricComments::HeaderState,
+            ])
+            .values_panic([
+                new_id()?.as_str().into(),
+                scope.as_str().into(),
+                comment.id.as_str().into(),
+                batch.issue.id.as_str().into(),
+                comment.at.0.into(),
+                comment.author.kind.as_str().into(),
+                comment.author.id.as_ref().map(ToString::to_string).into(),
+                role.into(),
+                shape.and_then(|s| s.kind).map(MessageKind::as_str).into(),
+                shape.and_then(|s| s.gate.clone()).into(),
+                shape.and_then(|s| s.result.clone()).into(),
+                shape.and_then(|s| s.transition.clone()).into(),
+                shape.map(|s| s.state.as_str()).into(),
+            ]);
+        exec(conn, &insert).await?;
+    }
+    Ok(added)
+}
+
 async fn insert_run(
     conn: &mut SqliteConnection,
     scope: &StateScope,
@@ -438,6 +560,7 @@ impl MetricsStore for SqliteStateStore {
                 MetricIssues::UpdatedAt,
                 MetricIssues::LastActivityAt,
                 MetricIssues::Title,
+                MetricIssues::ConversationCollectedAt,
             ])
             .from(MetricIssues::Table)
             .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()));
@@ -451,6 +574,7 @@ impl MetricsStore for SqliteStateStore {
                     last_activity_at: Timestamp(int(row, "last_activity_at")?),
                     has_in_flight_run: open.contains(&remote),
                     has_title: opt_text(row, "title")?.is_some(),
+                    has_conversation: opt_int(row, "conversation_collected_at")?.is_some(),
                     issue: read_remote(&remote)?,
                 })
             })
@@ -468,6 +592,8 @@ impl MetricsStore for SqliteStateStore {
             changes_added: store_changes(&mut tx, scope, &batch).await?,
             ..StoreOutcome::default()
         };
+        store_actors(&mut tx, scope, &batch).await?;
+        outcome.comments_added = store_comments(&mut tx, scope, &batch).await?;
         for stored in &batch.runs {
             let (added, updated) = store_run(&mut tx, scope, stored).await?;
             outcome.runs_added += u64::from(added);
@@ -549,8 +675,127 @@ impl MetricsStore for SqliteStateStore {
             .and_where(Expr::col(MetricRuns::RemoteAgentId).eq(agent.as_str()))
             .and_where(Expr::col(MetricRuns::Role).is_null());
         let changed = exec(&mut tx, &update).await?;
+        let mut comments = Query::update();
+        comments
+            .table(MetricComments::Table)
+            .value(MetricComments::Role, role.id())
+            .and_where(Expr::col(MetricComments::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricComments::AuthorId).eq(agent.as_str()))
+            .and_where(Expr::col(MetricComments::AuthorType).eq(ActorKind::Agent.as_str()))
+            .and_where(Expr::col(MetricComments::Role).is_null());
+        exec(&mut tx, &comments).await?;
         tx.commit().await.map_err(|e| crate::db::driver_error(&e))?;
         Ok(changed)
+    }
+
+    async fn change_actors(&self, scope: &StateScope) -> Result<Vec<ChangeActor>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                MetricStatusChanges::RemoteId,
+                MetricStatusChanges::RemoteIssueId,
+                MetricStatusChanges::ActorType,
+                MetricStatusChanges::ActorId,
+            ])
+            .from(MetricStatusChanges::Table)
+            .and_where(Expr::col(MetricStatusChanges::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricStatusChanges::ActorType).is_not_null())
+            .order_by(MetricStatusChanges::RemoteId, sea_query::Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(ChangeActor {
+                    change: read_remote(&text(row, "remote_id")?)?,
+                    issue: read_remote(&text(row, "remote_issue_id")?)?,
+                    actor: read_actor(opt_text(row, "actor_type")?, opt_text(row, "actor_id")?)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn comments_between(
+        &self,
+        scope: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredComment>, StateError> {
+        let mut conn = self.read().await?;
+        let mut keys_select = Query::select();
+        keys_select
+            .columns([MetricIssues::RemoteId, MetricIssues::IssueKey])
+            .from(MetricIssues::Table)
+            .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()));
+        let mut keys = BTreeMap::new();
+        for row in fetch(&mut conn, &keys_select).await? {
+            keys.insert(text(&row, "remote_id")?, text(&row, "issue_key")?);
+        }
+        let mut select = Query::select();
+        select
+            .columns([
+                MetricComments::RemoteId,
+                MetricComments::RemoteIssueId,
+                MetricComments::CreatedAt,
+                MetricComments::AuthorType,
+                MetricComments::AuthorId,
+                MetricComments::Role,
+                MetricComments::MessageKind,
+                MetricComments::Gate,
+                MetricComments::Result,
+                MetricComments::Transition,
+                MetricComments::HeaderState,
+            ])
+            .from(MetricComments::Table)
+            .and_where(Expr::col(MetricComments::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricComments::CreatedAt).gte(since.0))
+            .and_where(Expr::col(MetricComments::CreatedAt).lt(until.0))
+            .order_by(MetricComments::CreatedAt, sea_query::Order::Asc)
+            .order_by(MetricComments::RemoteId, sea_query::Order::Asc);
+        let mut comments = Vec::new();
+        for row in fetch(&mut conn, &select).await? {
+            let issue_id = text(&row, "remote_issue_id")?;
+            let key = keys
+                .get(&issue_id)
+                .ok_or_else(|| corrupt("issue", &issue_id, "comment without an issue"))?;
+            let role = opt_text(&row, "role")?
+                .map(|id| Role::parse(&id).ok_or_else(|| corrupt("role", &id, "unknown")))
+                .transpose()?;
+            let state = opt_text(&row, "header_state")?
+                .map(|name| {
+                    HeaderState::parse(&name)
+                        .ok_or_else(|| corrupt("header state", &name, "unknown"))
+                })
+                .transpose()?;
+            let kind = opt_text(&row, "message_kind")?
+                .map(|name| {
+                    name.parse::<MessageKind>()
+                        .map_err(|_| corrupt("message kind", &name, "unknown"))
+                })
+                .transpose()?;
+            comments.push(StoredComment {
+                issue_key: IssueKey::new(key)
+                    .map_err(|_| corrupt("issue key", key, "not valid"))?,
+                role,
+                comment: RemoteComment {
+                    id: read_remote(&text(&row, "remote_id")?)?,
+                    issue: read_remote(&issue_id)?,
+                    at: Timestamp(int(&row, "created_at")?),
+                    author: read_actor(
+                        opt_text(&row, "author_type")?,
+                        opt_text(&row, "author_id")?,
+                    )?,
+                    shape: state.map(|state| MessageShape {
+                        state,
+                        kind,
+                        gate: opt_text(&row, "gate").unwrap_or_default(),
+                        result: opt_text(&row, "result").unwrap_or_default(),
+                        transition: opt_text(&row, "transition").unwrap_or_default(),
+                    }),
+                },
+            });
+        }
+        Ok(comments)
     }
 
     async fn runs_between(

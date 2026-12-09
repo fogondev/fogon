@@ -2,8 +2,11 @@ use std::collections::HashMap;
 
 use super::ports::{Collected, MetricsStore, UsageSource};
 use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
-use crate::factory::domain::{RemoteId, StateScope, Timestamp};
-use crate::metrics::domain::{IssueBatch, RemoteRun, StoredRun, Timeline, TokenCounts, UsageTotal};
+use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
+use crate::metrics::domain::{
+    Conversation, IssueBatch, IssueKey, RemoteComment, RemoteRun, StoredComment, StoredRun,
+    Timeline, TokenCounts, UsageTotal,
+};
 
 /// Everything `collect_usage` needs.
 pub struct CollectContext<'a> {
@@ -34,6 +37,8 @@ pub struct CollectSummary {
     pub runs_updated: u64,
     /// Status changes stored for the first time.
     pub changes_added: u64,
+    /// Comments stored for the first time.
+    pub comments_added: u64,
     /// One line per record or issue that was skipped.
     pub warnings: Vec<String>,
 }
@@ -53,20 +58,61 @@ pub enum MetricsError {
     /// The board was asked for a project the factory does not have.
     #[error("no such project")]
     UnknownProject,
+    /// An issue sheet was asked for an issue the state does not have.
+    #[error("no issue {0} in the state; run `fogon stats` to collect it")]
+    UnknownIssue(String),
     /// A token sum does not fit in 64 bits.
     #[error("token totals overflow")]
     Overflow,
 }
 
-/// The runs and the status changes of one issue.
+/// What the orchestrator says about one issue.
+struct IssueRead {
+    runs: Collected<RemoteRun>,
+    timeline: Timeline,
+    comments: Collected<RemoteComment>,
+}
+
+/// The runs, the status changes and the comments of one issue.
 async fn read_issue(
     source: &dyn UsageSource,
     issue: &RemoteId,
-) -> Result<(Collected<RemoteRun>, Timeline), OrchestratorError> {
-    Ok((
-        source.runs(issue).await?,
-        source.status_changes(issue).await?,
-    ))
+) -> Result<IssueRead, OrchestratorError> {
+    Ok(IssueRead {
+        runs: source.runs(issue).await?,
+        timeline: source.status_changes(issue).await?,
+        comments: source.comments(issue).await?,
+    })
+}
+
+/// The runs and comments of an issue with the role of their agents, when the state knows it.
+fn with_roles(
+    key: &IssueKey,
+    runs: Vec<RemoteRun>,
+    comments: Vec<RemoteComment>,
+    roles: &HashMap<&RemoteId, Role>,
+) -> (Vec<StoredRun>, Vec<StoredComment>) {
+    let runs = runs
+        .into_iter()
+        .map(|run| StoredRun {
+            issue_key: key.clone(),
+            role: run.agent.as_ref().and_then(|a| roles.get(a).copied()),
+            run,
+        })
+        .collect();
+    let comments = comments
+        .into_iter()
+        .map(|comment| StoredComment {
+            issue_key: key.clone(),
+            role: comment
+                .author
+                .id
+                .as_ref()
+                .and_then(|id| roles.get(id).copied()),
+            comment,
+        })
+        .collect();
+    (runs, comments)
 }
 
 /// Reads the runs and status changes of every issue of the factory's projects into the metrics
@@ -115,11 +161,12 @@ pub async fn collect_usage(
                     && cursor.last_activity_at == issue.last_activity_at
                     && !cursor.has_in_flight_run
                     && (cursor.has_title || issue.title.is_none())
+                    && cursor.has_conversation
             });
             if unchanged && !full {
                 continue;
             }
-            let (fetched, timeline) = match read_issue(ctx.source, &issue.id).await {
+            let read = match read_issue(ctx.source, &issue.id).await {
                 Ok(read) => read,
                 Err(OrchestratorError::NotFound) => {
                     summary.warnings.push(format!(
@@ -131,29 +178,32 @@ pub async fn collect_usage(
                 Err(error) => return Err(error.into()),
             };
             summary.issues_fetched += 1;
+            let IssueRead {
+                runs: fetched,
+                timeline,
+                comments,
+            } = read;
             summary.warnings.extend(fetched.skipped);
             summary.warnings.extend(timeline.skipped);
-            let runs = fetched
-                .items
-                .into_iter()
-                .map(|run| StoredRun {
-                    issue_key: issue.key.clone(),
-                    role: run.agent.as_ref().and_then(|a| roles.get(a).copied()),
-                    run,
-                })
-                .collect();
+            summary.warnings.extend(comments.skipped);
+            let (runs, comments) = with_roles(&issue.key, fetched.items, comments.items, &roles);
             let batch = IssueBatch {
                 project: project.remote_id.clone(),
                 issue,
                 runs,
                 changes: timeline.changes,
                 timeline_truncated: timeline.truncated,
+                conversation: Conversation {
+                    actors: timeline.actors,
+                    comments,
+                },
                 collected_at: ctx.clock.now(),
             };
             let outcome = ctx.store.store_issue(ctx.scope, batch).await?;
             summary.changes_added += outcome.changes_added;
             summary.runs_added += outcome.runs_added;
             summary.runs_updated += outcome.runs_updated;
+            summary.comments_added += outcome.comments_added;
         }
     }
     Ok(summary)

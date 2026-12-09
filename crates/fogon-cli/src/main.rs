@@ -177,23 +177,7 @@ enum Command {
     /// Fogón stores token usage per run, not per request, so it cannot tell which requests crossed
     /// that line and uses the base rate: the estimated cost of Haiku 5.5 runs with prompts over
     /// 100K tokens is lower than the bill.
-    Stats {
-        /// Start of the period (default: 7d).
-        #[arg(long, value_name = "WHEN", default_value = "7d")]
-        since: String,
-        /// End of the period, excluded (default: now).
-        #[arg(long, value_name = "WHEN")]
-        until: Option<String>,
-        /// Fetch every issue again, not only the ones that changed.
-        #[arg(long)]
-        full: bool,
-        /// Print one JSON object (`fogon.stats/v1`) instead of tables.
-        #[arg(long)]
-        json: bool,
-        /// Report from the state only: no request to Multica, no token needed.
-        #[arg(long)]
-        no_collect: bool,
-    },
+    Stats(StatsArgs),
     /// Put an entity that already exists in Multica under sync's control.
     ///
     /// Changes the local state only. `<KIND>` is agent, project, workflow or runtime; `<NAME>` is its
@@ -385,22 +369,62 @@ fn init_command(
     init::run_init((out, err), &place, store, &args)
 }
 
-/// `fogon stats`: `window` is `(since, until)`, `flags` is `(full, json, no_collect)`.
+/// The arguments of `fogon stats`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line switches, each its own option"
+)]
+#[derive(Debug, clap::Args)]
+struct StatsArgs {
+    /// Start of the period (default: 7d).
+    #[arg(long, value_name = "WHEN", default_value = "7d")]
+    since: String,
+    /// End of the period, excluded (default: now).
+    #[arg(long, value_name = "WHEN")]
+    until: Option<String>,
+    /// Fetch every issue again, not only the ones that changed.
+    #[arg(long)]
+    full: bool,
+    /// Print one JSON object (`fogon.stats/v1`) instead of tables.
+    #[arg(long)]
+    json: bool,
+    /// Report from the state only: no request to Multica, no token needed.
+    #[arg(long)]
+    no_collect: bool,
+    /// The sheet of one issue (`FOGO-30`), whole life, instead of the period's report:
+    /// tokens and cost by role, time in each state, runs, gate rejections, human
+    /// interventions, agents' messages by kind and comments with an unreadable header.
+    /// With `--json` it prints `fogon.issue-sheet/v1`.
+    #[arg(long, value_name = "KEY", conflicts_with = "rates")]
+    issue: Option<String>,
+    /// Per-event rates of the period (malformed headers per 100 agent messages and per 100
+    /// handoffs, human interventions per issue, gate rejections per 100 gate visits, failed
+    /// runs per 100 runs), each with its numerator and denominator, instead of the usage
+    /// report. With `--json` it prints `fogon.rates/v1`. Rates describe real use; quality and
+    /// cost are never compared across different features (D85).
+    #[arg(long)]
+    rates: bool,
+}
+
+/// `fogon stats`.
 fn stats_command(
     out: &mut dyn Write,
     err: &mut dyn Write,
     setup: sync::Setup<'_>,
-    window: (&str, Option<&str>),
-    flags: (bool, bool, bool),
+    typed: &StatsArgs,
 ) -> ExitCode {
-    let (since, until) = window;
-    let (full, json, no_collect) = flags;
+    let view = match (typed.issue.as_deref(), typed.rates) {
+        (Some(key), _) => stats::View::Issue(key),
+        (None, true) => stats::View::Rates,
+        (None, false) => stats::View::Usage,
+    };
     let args = stats::Args {
-        since,
-        until,
-        full,
-        json,
-        no_collect,
+        since: &typed.since,
+        until: typed.until.as_deref(),
+        full: typed.full,
+        json: typed.json,
+        no_collect: typed.no_collect,
+        view,
     };
     stats::command(out, err, setup, &args)
 }
@@ -447,16 +471,9 @@ fn main() -> ExitCode {
             return permissions_command(&mut out, &mut err, command, (&config, cli.state));
         }
         Some(Command::Gate { .. } | Command::Sandbox(_)) | None => return ExitCode::SUCCESS,
-        Some(Command::Stats {
-            since,
-            until,
-            full,
-            json,
-            no_collect,
-        }) => {
+        Some(Command::Stats(args)) => {
             let setup = setup(&config, cli.state, &*keychain);
-            let flags = (full, json, no_collect);
-            return stats_command(&mut out, &mut err, setup, (&since, until.as_deref()), flags);
+            return stats_command(&mut out, &mut err, setup, &args);
         }
         Some(Command::Sync {
             apply: None,
