@@ -16,9 +16,9 @@ use super::{
     RecordSink, RunOptions, Terminal,
 };
 use crate::evals::domain::{
-    Budget, Case, CommentEffect, ContainerSpec, EVAL_TOKEN_CAP, Effects, Expectation, Inputs,
-    IssueSpec, Limits, MAX_LINE_BYTES, MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS, MAX_RUN_ROOT_BYTES,
-    RunRecord, StreamEvent,
+    Budget, Case, CommentEffect, ContainerSpec, DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, Effects,
+    Expectation, Inputs, IssueSpec, Limits, MAX_LINE_BYTES, MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS,
+    MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent,
 };
 use crate::metrics::domain::TokenCounts;
 use crate::shared::domain::Secret;
@@ -586,16 +586,16 @@ fn a_record_without_an_image_is_not_reused_even_when_the_workspace_has_none_eith
 #[test]
 fn a_plan_over_the_cap_is_refused_before_the_question_and_before_anything_is_built() {
     let mut world = ciso_changed(Engine::default());
-    // Three cases at the default 2,000,000 each, on two sides: 12,000,000.
+    // Three cases at 10,000,000 each, on two sides: 60,000,000.
     let cases = [
-        case("c1", "ciso", None),
-        case("c2", "ciso", None),
-        case("c3", "ciso", None),
+        case("c1", "ciso", Some(10_000_000)),
+        case("c2", "ciso", Some(10_000_000)),
+        case("c3", "ciso", Some(10_000_000)),
     ];
     let error = world.run(&cases, &[], &[]).unwrap_err();
     assert_eq!(
         error.0,
-        "plan needs about 12000000 tokens, over the 5000000 cap: narrow it with --case or --reuse"
+        "plan needs about 60000000 tokens, over the 50000000 cap: narrow it with --case or --reuse"
     );
     assert_eq!(world.tty.asked.len(), 0);
     assert_eq!(
@@ -603,7 +603,20 @@ fn a_plan_over_the_cap_is_refused_before_the_question_and_before_anything_is_bui
         (0, 0)
     );
     assert_eq!(world.engine.calls().len(), 0);
-    assert_eq!(EVAL_TOKEN_CAP, 5_000_000);
+    assert_eq!(EVAL_TOKEN_CAP, 50_000_000);
+}
+
+#[test]
+fn a_case_without_a_budget_is_planned_at_what_real_runs_spend() {
+    // D86: a real run spent about 195,000 tokens; a case with no budget is planned at twice that.
+    assert_eq!(DEFAULT_CASE_BUDGET, 400_000);
+    let mut world = ciso_changed(Engine::default());
+    world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    assert!(
+        world.tty.asked[0].starts_with("Spend up to 800000 tokens"),
+        "{:?}",
+        world.tty.asked
+    );
 }
 
 #[test]
@@ -614,7 +627,7 @@ fn the_question_names_the_estimate_the_cap_and_the_runs() {
         .unwrap();
     assert_eq!(
         world.tty.asked,
-        ["Spend up to 2000000 tokens (~$6.00 at API prices; cap 5000000) on 2 runs? [y/N]"]
+        ["Spend up to 2000000 tokens (~$6.00 at API prices; cap 50000000) on 2 runs? [y/N]"]
     );
 }
 
@@ -651,18 +664,18 @@ fn too_little_disk_refuses_before_a_run_is_built() {
 fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
     let baseline = script(
         &[
-            "u a m 2000000 0",
-            "u a m 2000000 0",   // the same message again: counted once
-            "u a m 5 0",         // a forged lower usage: the total does not drop
-            "u sub m 1000000 0", // a subagent's message: counted
-            "r 3500000",         // a result total above the live sum: kept
+            "u a m 20000000 0",
+            "u a m 20000000 0",   // the same message again: counted once
+            "u a m 5 0",          // a forged lower usage: the total does not drop
+            "u sub m 10000000 0", // a subagent's message: counted
+            "r 35000000",         // a result total above the live sum: kept
         ],
         0,
     );
     let candidate = script(
         &[
-            "u b m 1000000 0",
-            "u c m 600000 0",
+            "u b m 10000000 0",
+            "u c m 6000000 0",
             "u d m 10 0",
             "u e m 10 0",
         ],
@@ -673,7 +686,7 @@ fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
     let report = world.run(&cases, &[], &[]).unwrap();
 
     assert_eq!(report.runs.len(), 2);
-    assert_eq!(tokens_of(&report), [3_500_000, 1_600_000]);
+    assert_eq!(tokens_of(&report), [35_000_000, 16_000_000]);
     assert_eq!(report.runs[0].record.turns[0].outcome, "exited");
     assert_eq!(report.runs[1].record.turns[0].outcome, "budget");
     assert!(world.engine.was_killed("fogon-eval-r-2"));
@@ -692,17 +705,17 @@ fn crossing_the_cap_kills_the_container_and_nothing_else_starts() {
             "c2 candidate: not run (budget)"
         ]
     );
-    assert_eq!(report.tokens, 5_100_000);
+    assert_eq!(report.tokens, 51_000_000);
     assert!(world.engine.running.lock().unwrap().is_empty());
 }
 
 #[test]
 fn a_run_that_would_pass_the_cap_by_its_budget_is_not_started() {
-    let first = script(&["u a m 4500000 0"], 0);
+    let first = script(&["u a m 45000000 0"], 0);
     let mut world = ciso_changed(Engine::with(vec![first]));
     let cases = [
         case("c1", "ciso", Some(100)),
-        case("c2", "ciso", Some(1_000_000)),
+        case("c2", "ciso", Some(10_000_000)),
     ];
     let report = world.run(&cases, &[], &[]).unwrap();
     assert_eq!(report.runs.len(), 2);
@@ -891,7 +904,7 @@ fn a_run_root_over_its_limit_kills_the_container() {
 
 /// A container that crosses the cap and then goes quiet, so only a kill ends it.
 fn over_the_cap_and_silent() -> Script {
-    let mut stuck = script(&["u a m 6000000 0"], 0);
+    let mut stuck = script(&["u a m 60000000 0"], 0);
     stuck.silent = true;
     stuck
 }
@@ -1013,7 +1026,7 @@ fn a_plan_whose_budgets_would_wrap_is_refused_instead_of_passing() {
     let error = world.run(&cases, &[], &[]).unwrap_err();
     assert_eq!(
         error.0,
-        "plan needs about 18446744073709551615 tokens, over the 5000000 cap: narrow it with --case or --reuse"
+        "plan needs about 18446744073709551615 tokens, over the 50000000 cap: narrow it with --case or --reuse"
     );
     assert_eq!(world.tty.asked.len(), 0);
     assert_eq!(world.base.materialized.get(), 0);

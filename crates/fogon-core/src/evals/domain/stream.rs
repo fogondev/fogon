@@ -7,11 +7,13 @@ use std::collections::BTreeMap;
 use super::UsageEntry;
 use crate::metrics::domain::TokenCounts;
 
-/// The most tokens one invocation may spend, both sides and every repeat. A constant: raising it is
-/// a human decision (ADR 0011).
-pub const EVAL_TOKEN_CAP: u64 = 5_000_000;
-/// What a run is planned at when its case has no `budget.tokens`.
-pub const DEFAULT_CASE_BUDGET: u64 = 2_000_000;
+/// The most tokens one invocation may spend, both sides and every repeat (all four counters, cache
+/// reads included). A constant: raising it is a human decision (ADR 0011; D86 raised it from 5M so
+/// that one experiment, every case on both sides three times, fits one invocation).
+pub const EVAL_TOKEN_CAP: u64 = 50_000_000;
+/// What a run is planned at when its case has no `budget.tokens`: twice what a real run spent
+/// (about 195,000 tokens, D86).
+pub const DEFAULT_CASE_BUDGET: u64 = 400_000;
 /// The longest stream line parsed; a longer one kills the container (CISO N23).
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// The most the run root may hold while a turn runs (CISO N14).

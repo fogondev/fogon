@@ -209,7 +209,7 @@ brigades are evaluated (D52).
 
 ### What the token cap does not see
 
-The 5,000,000-token cap bounds the agent's own Claude Code session: the stream that `docker run` prints. A process the
+The 50,000,000-token cap (D86) bounds the agent's own Claude Code session: the stream that `docker run` prints. A process the
 agent starts inside the container (another `claude -p`, a raw HTTPS call with the token it inherits) is not counted;
 the turn's timeout is the only bound on it. Two partial mitigations, both tripwires and not locks: the role's guard
 policy has no `claude` in its command list, and every turn is started with `--disallowedTools "Bash(claude:*)"`. Claude
@@ -238,8 +238,9 @@ read); a Claude Code in the image older than 2.1.332 (`run: fogon eval setup --r
 invocation left behind (`fogon-eval-*`) are listed with `docker kill <name>`; nothing is killed for you.
 
 Then it selects the cases whose inputs differ between the two packs, prints the plan, and asks on the terminal
-(`/dev/tty`): `Spend up to <tokens> tokens (~$<cost> at API prices; cap 5000000) on <n> runs? [y/N]`. Only `y` or `yes`
-goes on; there is no flag to skip it. The cap is 5,000,000 tokens for the whole invocation and cannot be raised.
+(`/dev/tty`): `Spend up to <tokens> tokens (~$<cost> at API prices; cap 50000000) on <n> runs? [y/N]`. Only `y` or `yes`
+goes on; there is no flag to skip it. The cap is 50,000,000 tokens for the whole invocation (D86) and cannot be raised by a flag. A case without
+`budget.tokens` is planned at 400,000 tokens, twice what a real run spent.
 
 - **Where things go.** Records are written to `--out` (default `evals/runs/<run id>`), one file per run:
   `<case>.<baseline|candidate>.<n>.json`. A `--out` that already holds records is refused. Run roots are made under
@@ -272,8 +273,8 @@ never in `replay`, `run`, `check` or `make check`. Type it yourself in a plain t
 environment.
 
 - **What it costs.** One call per message that has an applicable `judge` criterion, about 4,000 tokens plus 300 per
-  criterion. It prints the plan, then asks `Spend up to <n> tokens (~$<cost>; cap 5000000) on <calls> grader calls?
-  [y/N]` on `/dev/tty`; only `y` or `yes` goes on. A plan over the 5,000,000 cap is refused before the question; the
+  criterion. It prints the plan, then asks `Spend up to <n> tokens (~$<cost>; cap 50000000) on <calls> grader calls?
+  [y/N]` on `/dev/tty`; only `y` or `yes` goes on. A plan over the 50,000,000 cap is refused before the question; the
   live cap kills the running container and leaves the rest `ungraded` (`not run (budget)`).
 - **What the grader can do.** Answer. Each call runs in the eval container with a mount holding only the grader's
   settings, no tool offered and every built-in tool denied, one turn, and a check of its stream: any tool call or tool

@@ -484,7 +484,7 @@ fn nothing_runs_without_a_terminal_or_a_yes() {
 #[test]
 fn a_plan_over_the_cap_is_refused_before_the_question() {
     let mut world = World::new(Engine::default());
-    let many: Vec<(String, RunRecord)> = (0..1_300)
+    let many: Vec<(String, RunRecord)> = (0..13_000)
         .map(|i| (format!("r{i}"), record(&[HANDOFF])))
         .collect();
     let error = world.run(&many).unwrap_err();
