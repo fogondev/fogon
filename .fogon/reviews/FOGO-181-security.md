@@ -1,5 +1,32 @@
 # FOGO-181 security review
 
+## Round 2: approved
+
+- Head reviewed: `c50bf012728a2914b416c51927e0b27bded1d797` (the integration verdict's head, 2026-12-09T07:11Z).
+- Scanners (CI, `security` workflow, run 48249135853): gitleaks pass (job 148114882361), semgrep `p/default` pass
+  (148114882304), trivy pass (148114881703). No high or critical result. Every other required check green on the same
+  head.
+- **F1 resolved.** The Chief of Staff read `issue wakeup create --help` and `chat wakeup create/update --help` from the
+  daemon's CLI: `--until-status`, `--until-issue-state` and `--status` are conditions, no flag sets a status, so no
+  rule is needed; `ac5e_a_wakeup_form_is_not_a_status_move` pins that a wakeup form is not read as a move. The server
+  default of `issue create` is still unverified, and `check_create` now refuses a create without `--status` for every
+  role, the Chief of Staff included (fail-closed, as the spec requires when the default is unknown).
+- **F2 resolved.** Each AC maps to its own test, and I read each one at the head: AC3 (`status ready_for_human`,
+  `update --status security_review`, `--status=done`, `--status done` refused for the Developer), AC5 (update
+  `--pr-auto-complete`, `--project`, repeated `--status` for two roles), AC5b (`--duplicate-of` refused for the
+  Developer, allowed for the Chief of Staff), AC5c (`MULTICA_WORKSPACE_ID=x`, `HOME`, `XDG_CONFIG_HOME` with the spec's
+  reason; `cd /x && ...` allowed), AC5e (catalog equality both ways), AC5f, AC11 (create statuses per role,
+  `--pr-auto-complete` and `--project` refused). The tests use the guard's public entry point; nothing writes to file
+  descriptors or prints test-shaped lines.
+- Non-blocking, carried:
+  - N1 (open policy, D83): to FOGO-174's design review and the umbrella gate of FOGO-172.
+  - N3 (flag tables): re-check when the daemon's CLI version changes.
+  - N4 (new): the contract `.fogon/contracts/multica.yaml` still lists the FOGO-181 `x-fogon-verify` items as open.
+    The Chief of Staff routes the patch (wakeup answer recorded, create default still open) to the Architect outside
+    this PR. I will check it at the FOGO-172 umbrella gate.
+
+## Round 1: rejected
+
 - Gate: `security_review`, rejection 1 of 3.
 - Pull request: #151 (`fogon/FOGO-181` into `develop`), head `3ae169517092c29974a161ecb12d85ac3757fac3`.
 - Spec: `.fogon/specs/FOGO-172.md` ("The sweep of `multica` forms", part FOGO-181). Threat model:
