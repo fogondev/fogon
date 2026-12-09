@@ -1,4 +1,20 @@
-# FOGO-180 security review (PR #150, head d440e65996dda8a2897b1ee67d3895ed3e8981f2)
+# FOGO-180 security review
+
+## Review 2 (PR #150, head 29d9ae837158eea8e77874b6f0e0c56b88c99e7c): approved
+
+- Integration verdict (ci-gate, approved, same head): AC8, AC9, AC9b mapped, all PASS; the mapped tests are unchanged
+  except AC9b, which now expects "no actor, no reset" (N1).
+- Delta since review 1 (`git diff d440e65 29d9ae8`): only `facts.rs` `resets()`, `tests.rs`, and this report.
+- F1 fixed: `resets()` takes the first move out of `blocked` after each `G -> blocked` (`min_by_key`), and that move
+  counts only if its actor is a member or the Chief of Staff's agent; an unrelated later unblock no longer resets G.
+  New test `an_unrelated_unblock_does_not_reset_another_gates_count` covers both the refused and the reset sequence.
+- N1 fixed: `is_some_and`, so a move with no actor resets nothing (fail closed, N9).
+- Scanners (CI `security` run 48247341339, head 29d9ae8): gitleaks pass (job 148108972820), semgrep pass
+  (148108972621), trivy pass (148108972226). Other required checks (lint, test, coverage, deny, architecture, gate)
+  pass. No new dependency.
+- Blocking findings: none. Non-blocking: none open.
+
+## Review 1 (PR #150, head d440e65996dda8a2897b1ee67d3895ed3e8981f2): rejected
 
 Result: **rejected** (1 blocking, 1 non-blocking). Reject count: 1 of 3.
 
