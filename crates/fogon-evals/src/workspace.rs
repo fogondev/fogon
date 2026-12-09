@@ -308,6 +308,7 @@ impl FsWorkspace {
         let block = workflow_block(
             &workflow,
             &case.issue.status,
+            role,
             &[
                 ("project", &case.fixture),
                 ("project_repo", &case.repository),
