@@ -132,7 +132,7 @@ fn change(from: &str, to: &str, at: i64) -> Activity {
 fn policy_file(dir: &tempfile::TempDir, role: &str, workflow: bool) -> std::path::PathBuf {
     let mut policy = json!({
         "role": role, "write": ["**"], "deny_write": [], "commands": ["multica"],
-        "multica": ["issue status", "issue comment add", "issue update", "issue create", "issue wakeup create"], "network": false,
+        "multica": ["issue status", "issue metadata set", "issue comment add", "issue update", "issue create", "issue wakeup create"], "network": false,
     });
     if workflow {
         policy["workflow"] = serde_json::from_str(WORKFLOW).unwrap();
@@ -806,4 +806,110 @@ fn ac5e_a_wakeup_form_is_not_a_status_move() {
         &ok,
         "multica issue wakeup create FOGO-1 --until-status integration --instruction x",
     );
+}
+
+// ---- FOGO-179: the guard restricts the `fogon_*` workflow metadata ----
+
+#[test]
+fn ac17_fogon_kind_only_by_the_chief_of_staff_in_backlog() {
+    let backlog = world("backlog", vec![]);
+    for form in [
+        "multica issue metadata set FOGO-1 --key fogon_kind --value infrastructure",
+        "multica issue metadata set FOGO-1 --key=fogon_kind --value=test_suite",
+        "multica issue metadata set FOGO-1 --value infrastructure --key fogon_kind --type string",
+    ] {
+        allowed("chief-of-staff", &backlog, form);
+        refused("developer", &backlog, form, "fogon_kind");
+    }
+    refused(
+        "chief-of-staff",
+        &world("in_dev", vec![]),
+        "multica issue metadata set FOGO-1 --key fogon_kind --value infrastructure",
+        "fogon_kind",
+    );
+    refused(
+        "chief-of-staff",
+        &backlog,
+        "multica issue metadata set FOGO-1 --key fogon_kind --value other",
+        "fogon_kind",
+    );
+}
+
+#[test]
+fn ac18_a_rejects_counter_is_only_reset_to_zero_by_the_chief_of_staff() {
+    let fake = world("blocked", vec![]);
+    let zero = "multica issue metadata set FOGO-1 --key fogon_rejects_security_review --value 0";
+    allowed("chief-of-staff", &fake, zero);
+    refused("ciso", &fake, zero, "fogon_rejects_security_review");
+    for role in ["chief-of-staff", "ciso"] {
+        refused(
+            role,
+            &fake,
+            "multica issue metadata set FOGO-1 --key fogon_rejects_security_review --value 2",
+            "fogon_rejects_security_review",
+        );
+    }
+    refused(
+        "chief-of-staff",
+        &fake,
+        "multica issue metadata set FOGO-1 --key fogon_rejects_in_dev --value 0",
+        "not writable",
+    );
+}
+
+#[test]
+fn ac19_the_resume_status_is_the_live_status_and_never_while_blocked() {
+    let set = |v: &str| {
+        format!("multica issue metadata set FOGO-1 --key fogon_resume_status --value {v}")
+    };
+    let dev = world("in_dev", vec![]);
+    allowed("developer", &dev, &set("in_dev"));
+    refused(
+        "developer",
+        &dev,
+        &set("integration"),
+        "fogon_resume_status",
+    );
+    refused("developer", &dev, &set("spec_ready"), "fogon_resume_status");
+    // The gate's handler may name its send-back status.
+    let gate = world("security_review", vec![]);
+    allowed("ciso", &gate, &set("in_dev"));
+    refused("developer", &gate, &set("in_dev"), "fogon_resume_status");
+    let blocked = world("blocked", vec![]);
+    for role in ["developer", "chief-of-staff"] {
+        refused(role, &blocked, &set("in_dev"), "blocked");
+        refused(role, &blocked, &set("blocked"), "blocked");
+    }
+}
+
+#[test]
+fn ac17_any_other_fogon_key_is_refused_and_other_keys_are_free() {
+    let fake = world("in_dev", vec![]);
+    refused(
+        "chief-of-staff",
+        &fake,
+        "multica issue metadata set FOGO-1 --key fogon_other --value 1",
+        "not writable",
+    );
+    allowed(
+        "developer",
+        &fake,
+        "multica issue metadata set FOGO-1 --key note --value 1",
+    );
+    refused(
+        "developer",
+        &fake,
+        "multica issue metadata set FOGO-1 --key fogon_kind",
+        "not understood",
+    );
+}
+
+#[test]
+fn ac20_a_policy_without_workflow_decides_metadata_as_before() {
+    for command in [
+        "multica issue metadata set FOGO-1 --key fogon_kind --value x",
+        "multica issue metadata set FOGO-1 --key fogon_resume_status --value blocked",
+    ] {
+        assert_eq!(run("developer", None, command), Verdict::Allow, "{command}");
+    }
 }

@@ -4,7 +4,9 @@
 //! parser does not know is refused), the issue it names is read with the run's token, and
 //! `check_move` decides on the issue's live state. Every refusal is one fixed line.
 
-use fogon_core::workflow::domain::transitions::{Facts, check_move};
+use fogon_core::workflow::domain::transitions::{
+    CHIEF_OF_STAFF, Facts, MoveIssue, Table, check_move,
+};
 
 use super::paths::Context;
 use super::policy::Policy;
@@ -12,14 +14,14 @@ use super::{Blocked, Check};
 
 /// The flag table of one subcommand: which flags take a value, which are boolean, which may repeat,
 /// and how many positionals it has.
-struct Table {
+struct FlagTable {
     values: &'static [&'static str],
     booleans: &'static [&'static str],
     repeatable: &'static [&'static str],
     positionals: usize,
 }
 
-const STATUS_TABLE: Table = Table {
+const STATUS_TABLE: FlagTable = FlagTable {
     values: &["--duplicate-of", "--output"],
     booleans: &["--no-start", "--help", "-h"],
     repeatable: &[],
@@ -27,7 +29,7 @@ const STATUS_TABLE: Table = Table {
 };
 
 /// `multica issue update <id>` (FOGO-181), from `--help` of the CLI the daemon provides.
-const UPDATE_TABLE: Table = Table {
+const UPDATE_TABLE: FlagTable = FlagTable {
     values: &[
         "--status",
         "--duplicate-of",
@@ -55,7 +57,7 @@ const UPDATE_TABLE: Table = Table {
 };
 
 /// `multica issue create` (FOGO-181).
-const CREATE_TABLE: Table = Table {
+const CREATE_TABLE: FlagTable = FlagTable {
     values: &[
         "--status",
         "--output",
@@ -81,6 +83,14 @@ const CREATE_TABLE: Table = Table {
     positionals: 0,
 };
 
+/// `multica issue metadata set <id>` (FOGO-179).
+const METADATA_SET_TABLE: FlagTable = FlagTable {
+    values: &["--key", "--value", "--type", "--output"],
+    booleans: &["--help", "-h"],
+    repeatable: &[],
+    positionals: 1,
+};
+
 fn not_understood() -> Blocked {
     Blocked::new("status move not understood")
 }
@@ -92,12 +102,15 @@ struct Request<'a> {
     duplicate: bool,
     project: bool,
     auto_complete: bool,
+    key: Option<&'a str>,
+    value: Option<&'a str>,
+    value_type: Option<&'a str>,
 }
 
 /// Reads the words after the subcommand path with `table`. Both `--flag value` and
 /// `--flag=value`; a flag twice, an unknown flag (a short form, an abbreviation, a cluster, `--`),
 /// a missing value or a wrong positional count is refused.
-fn parse<'a>(args: &'a [String], table: &Table) -> Result<Request<'a>, Blocked> {
+fn parse<'a>(args: &'a [String], table: &FlagTable) -> Result<Request<'a>, Blocked> {
     let mut seen: Vec<&str> = Vec::new();
     let mut request = Request {
         positionals: Vec::new(),
@@ -105,6 +118,9 @@ fn parse<'a>(args: &'a [String], table: &Table) -> Result<Request<'a>, Blocked> 
         duplicate: false,
         project: false,
         auto_complete: false,
+        key: None,
+        value: None,
+        value_type: None,
     };
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -127,6 +143,9 @@ fn parse<'a>(args: &'a [String], table: &Table) -> Result<Request<'a>, Blocked> 
                 "--status" => request.status = Some(value),
                 "--project" => request.project = true,
                 "--pr-auto-complete" => request.auto_complete = true,
+                "--key" => request.key = Some(value),
+                "--value" => request.value = Some(value),
+                "--type" => request.value_type = Some(value),
                 _ => {}
             }
         } else if !(table.booleans.contains(&name) && inline.is_none()) {
@@ -233,28 +252,18 @@ fn refuse_unmovable(request: &Request<'_>) -> Check {
     Ok(())
 }
 
-/// Reads the issue and decides the move to `target`.
-fn check_target(
-    word: &str,
-    target: &str,
-    duplicate: bool,
-    (policy, ctx, posts): (&Policy, &Context, bool),
-) -> Check {
+/// Reads the issue named by `word` with the run's token and finds its project's table.
+fn read_issue(word: &str, policy: &Policy, ctx: &Context) -> Result<(MoveIssue, Table), Blocked> {
     let Some(workflow) = &policy.workflow else {
-        return Ok(());
-    };
-    if !(is_key(word) || is_uuid(word))
-        || !is_status(target)
-        || (duplicate && target != "cancelled")
-    {
         return Err(not_understood());
-    }
+    };
     let reader = ctx
         .reader
         .as_ref()
         .ok_or_else(|| Blocked::new("cannot read the run's access"))?;
-    let read = |failure: fogon_core::workflow::application::ReadFailure| Blocked::new(failure.0);
-    let issue = reader.issue(word).map_err(read)?;
+    let issue = reader
+        .issue(word)
+        .map_err(|failure| Blocked::new(failure.0))?;
     let same = if is_key(word) {
         issue.key == word
     } else {
@@ -268,6 +277,90 @@ fn check_target(
         .as_deref()
         .and_then(|project| workflow.table(project))
         .ok_or_else(|| Blocked::new("project not set up for the workflow rule"))?;
+    Ok((issue, table))
+}
+
+/// Checks a `multica issue metadata set` call: the `fogon_*` workflow keys are written only the way
+/// the workflow writes them (FOGO-179, defence in depth; code a role runs is not stopped here).
+pub(super) fn check_metadata_set(args: &[String], policy: &Policy, ctx: &Context) -> Check {
+    if policy.workflow.is_none() {
+        return Ok(());
+    }
+    let request = parse(&args[3..], &METADATA_SET_TABLE)?;
+    let ([word], Some(key)) = (&request.positionals[..], request.key) else {
+        return Err(not_understood());
+    };
+    if !key.starts_with("fogon_") {
+        return Ok(());
+    }
+    let (Some(value), true) = (request.value, is_key(word) || is_uuid(word)) else {
+        return Err(not_understood());
+    };
+    let (issue, table) = read_issue(word, policy, ctx)?;
+    let role = policy.role.as_str();
+    let chief = role == CHIEF_OF_STAFF;
+    let status = issue.status.as_str();
+    let refuse = |why: &str| Err(Blocked::new(format!("{key}: {why}")));
+    let kind = request.value_type;
+    if key == "fogon_kind" {
+        let typed = kind.is_none_or(|t| t == "string");
+        return if chief
+            && status == "backlog"
+            && typed
+            && matches!(value, "infrastructure" | "test_suite")
+        {
+            Ok(())
+        } else {
+            refuse("only the Chief of Staff sets it, in backlog, to infrastructure or test_suite")
+        };
+    }
+    if key == "fogon_resume_status" {
+        let typed = kind.is_none_or(|t| t == "string");
+        let back = table.handler(status) == Some(role)
+            && table.back(status, issue.kind.as_deref()) == Some(value);
+        return if status != "blocked" && typed && (value == status || back) {
+            Ok(())
+        } else {
+            refuse(
+                "must be the issue's live status (or your send-back status), and not while blocked",
+            )
+        };
+    }
+    if let Some(gate) = key.strip_prefix("fogon_rejects_")
+        && table.is_gate(gate)
+    {
+        let typed = kind.is_none_or(|t| t == "number");
+        return if chief && typed && value == "0" {
+            Ok(())
+        } else {
+            refuse("only the Chief of Staff resets it, to 0")
+        };
+    }
+    refuse("this workflow key is not writable by a role")
+}
+
+/// Reads the issue and decides the move to `target`.
+fn check_target(
+    word: &str,
+    target: &str,
+    duplicate: bool,
+    (policy, ctx, posts): (&Policy, &Context, bool),
+) -> Check {
+    if policy.workflow.is_none() {
+        return Ok(());
+    }
+    if !(is_key(word) || is_uuid(word))
+        || !is_status(target)
+        || (duplicate && target != "cancelled")
+    {
+        return Err(not_understood());
+    }
+    let (issue, table) = read_issue(word, policy, ctx)?;
+    let reader = ctx
+        .reader
+        .as_ref()
+        .ok_or_else(|| Blocked::new("cannot read the run's access"))?;
+    let read = |failure: fogon_core::workflow::application::ReadFailure| Blocked::new(failure.0);
     let thread = reader.thread(&issue.id).map_err(read)?;
     let history = reader.history(&issue.id).map_err(read)?;
     let facts = Facts::build(&issue, &history, &thread, &table)
