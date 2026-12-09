@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.10.0
+  version: 1.10.1
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -126,6 +126,12 @@ info:
     for `status_changed` (system actors such as automations or pull request merges, N7). If neither an edit time nor
     a revision is exposed, the Developer stops and returns FOGO-174 to the Architect (no fallback), as N9 does for the
     timeline. Corrections go into this file in the same PR as a patch version.
+
+    1.10.1 (FOGO-177, spec FOGO-172 revision 7, N15 of the FOGO-174 security review): patch, no shape change.
+    `TimelineEntry.actor_type` lists `system`, seen by the Developer of FOGO-174 on `blocked -> done` when a pull
+    request merged; `actor_id` may be missing for it. `x-fogon-verify`: the Developer of FOGO-177 confirms the exact
+    value and the `actor_id` of a merge move against the server source or an observed timeline, and corrects this
+    file in the same PR if one differs.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -2087,10 +2093,16 @@ components:
           type: [string, 'null']
           description: |
             Since 1.9.0, `x-fogon-verify` (name and values). `member` or `agent`; read only on `status_changed` by the
-            guard and routing (FOGO-172). Missing: unknown actor.
+            guard and routing (FOGO-172). Missing: unknown actor. Since 1.10.1: `system` for a move Multica makes
+            itself (a linked pull request merged moves the issue to `done`); routing's move check records only
+            `system` `ready_for_human`/`blocked -> done` as `system`, any other value or move is an unknown actor
+            (spec FOGO-172, "System moves"). Matched exactly. `x-fogon-verify` 1.10.1: the value Multica records for a
+            merge move (the Developer of FOGO-177).
         actor_id:
           type: [string, 'null']
-          description: Since 1.9.0, `x-fogon-verify`. The member's or agent's UUID; read with `actor_type`.
+          description: |
+            Since 1.9.0, `x-fogon-verify`. The member's or agent's UUID; read with `actor_type`. For `system` it may
+            be missing (`x-fogon-verify` 1.10.1); a `system` activity without it keeps its `actor_type`.
         details:
           type: object
           description: For `status_changed`, `from` and `to` are status keys; every other key is ignored.
