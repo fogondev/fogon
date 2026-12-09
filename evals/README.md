@@ -191,7 +191,8 @@ remote context would take the token off it).
   every network namespace when the host has those modules loaded. The checks were verified on Colima (Docker Engine
   29.5.2, cgroup v2); on rootless Docker or Podman the interface count is what tells a shared network. These are a
   second barrier: the first is the `docker run` flags Fogón builds.
-- `multica` and `gh` are the stand-ins of `fogon-agent-cli-emulator`; `git` and the Rust toolchain are real.
+- `multica` and `gh` are the stand-ins of `fogon-agent-cli-emulator`; `git` and the Rust toolchain are real. A call with `--help` or
+  `-h` answers with a short note and changes nothing; it is not an unsupported call.
 - **The OS sandbox is off in the container** (D75): Claude Code's own sandbox does not run there, so the role's
   sandbox network and file-system lists are not enforced inside it. Egress is the container's network (ADR 0014,
   see "Network"). The guard (`PreToolUse`) and the permission rules still apply, and the container itself (flags,

@@ -84,7 +84,14 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
     // File flags may only name files inside the run root: the directory of the state file.
     let root = path.parent().unwrap_or(Path::new("/"));
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = if tool == "multica" {
+    // Asking for help reads nothing and changes nothing: it answers, so an agent that checks a
+    // command's flags first does not fail its case with an unsupported call.
+    let asks_help = words.iter().any(|w| matches!(*w, "--help" | "-h"));
+    let result = if asks_help {
+        Ok(format!(
+            "{tool} in this eval: help is not available; the commands the roles use work as in the real CLI\n"
+        ))
+    } else if tool == "multica" {
         multica::run(&mut state, &words, cwd, root)
     } else {
         gh::run(&mut state, &words, cwd, root)

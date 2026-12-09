@@ -1021,3 +1021,44 @@ fn gh_api_answers_the_contract_paths_from_the_state_beside_the_binary() {
         .unwrap();
     assert_eq!(status.status.code(), Some(97));
 }
+
+#[test]
+fn help_answers_without_changing_anything_and_is_not_unsupported() {
+    // Real runs ask for help before using a command (`multica issue comment list --help`): that
+    // read must not fail the case as an unsupported call.
+    let r = Run::new(None);
+    // A first read saves the state in its normal form; help must leave that form as it is.
+    r.ok("multica", &["issue", "get", "EVAL-1"]);
+    let before = without_calls(r.state());
+    for (tool, args) in [
+        ("multica", vec!["issue", "comment", "list", "--help"]),
+        (
+            "multica",
+            vec!["issue", "comment", "list", "EVAL-1", "--help"],
+        ),
+        ("multica", vec!["issue", "status", "-h"]),
+        ("multica", vec!["--help"]),
+        ("gh", vec!["pr", "create", "--help"]),
+    ] {
+        let o = r.call(tool, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{tool} {args:?}: {}",
+            text(&o.stderr)
+        );
+        assert!(!text(&o.stdout).is_empty(), "{tool} {args:?}");
+    }
+    let state = r.state();
+    assert_eq!(
+        without_calls(state.clone()),
+        before,
+        "help changed the state"
+    );
+    let calls = state["calls"].as_array().expect("calls");
+    assert_eq!(calls.len(), 6);
+    assert!(
+        calls.iter().all(|c| c["unsupported"] == json!(false)),
+        "{calls:?}"
+    );
+}
