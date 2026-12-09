@@ -2,7 +2,7 @@
 
 import { createClient } from "@fogon/fogond-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { FogondProvider } from "./connection.tsx";
@@ -103,7 +103,8 @@ describe("/dev/gallery", () => {
     const gallery = await screen.findByTestId("gallery");
     expect(within(gallery).getByText("#FAF7F4")).toBeTruthy();
     expect(gallery.getAttribute("data-fixture")).toBe("base");
-    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    // The gallery applies the theme in an effect, which may run after the page is found.
+    await waitFor(() => expect(document.documentElement.getAttribute("data-theme")).toBe("light"));
   });
 
   it("renders not-found for an unknown section", async () => {
