@@ -577,12 +577,11 @@ fn posts_a_comment(words: &[String]) -> bool {
 
 /// Whether a segment is a `multica` form that can move an issue or decide how it moves.
 fn is_checked_form(words: &[String]) -> bool {
+    let at = |i: usize| words.get(i).map(String::as_str);
     words.first().is_some_and(|w| basename(w) == "multica")
-        && words.get(1).map(String::as_str) == Some("issue")
-        && matches!(
-            words.get(2).map(String::as_str),
-            Some("status" | "update" | "create")
-        )
+        && at(1) == Some("issue")
+        && (matches!(at(2), Some("status" | "update" | "create"))
+            || (at(2) == Some("metadata") && at(3) == Some("set")))
 }
 
 /// FOGO-181 (N7): a call with a checked `multica` form and any environment change is refused, so
