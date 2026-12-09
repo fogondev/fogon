@@ -14,8 +14,40 @@ The design is `.fogon/specs/FOGO-59.md` (D48).
 
 `fogon eval compare <baseline-dir> <candidate-dir>` compares two directories of records (no tokens): it refuses
 sides that differ in a suite input (case, fixture, brief, rubric version, runner, provider, model), lists the
-brigade inputs under test (`ROLE.md` and workflow blobs), and prints pass rates, median tokens, cost and time with
-the percent change, and the rubric criteria that failed. Exit 1 when a case's pass rate dropped.
+brigade inputs under test (`ROLE.md` and workflow blobs), and prints, per case, `pass k/n -> k'/n'`, the median
+tokens, cost and time with the percent change, and the rubric criteria that failed; then the aggregate statistics
+below. Exit 1 only when the aggregate pass rate is `worse`.
+
+### Reading a comparison
+
+A few runs per case cannot tell a change from noise, so `compare` (and the summary at the end of `eval run`, which
+uses the same code) never calls a single case a regression. It reports:
+
+- **Pass rate per side**: all compared runs pooled, with a 95% Wilson score interval,
+  `pass rate: baseline 49/54 = 90.7% [80.1%, 96.0%] -> candidate 51/54 = 94.4% [84.9%, 98.1%]`.
+- **Paired difference** (candidate minus baseline pass rate): a two-level bootstrap. Each of 10,000 resamples picks
+  the cases with replacement, then, for each picked case, resamples its runs with replacement, independently per side;
+  the statistic is the mean over the picked cases of (candidate pass fraction minus baseline pass fraction). Resampling
+  runs matters: it accounts for the noise within a case, which a bootstrap over cases alone ignores (with 3 runs per
+  case that gives intervals that are too narrow). The interval is the 2.5th to 97.5th percentile. The generator is
+  splitmix64 with a fixed seed (`0x464f474f4e5f4556`), so the same records always print the same numbers. The verdict
+  is `better` when the interval is entirely above 0, `worse` when entirely below, else `tie (within noise)`.
+  `regressions: 1` means `worse` (and exit code 1); `improvements: 1` means `better`; both are otherwise 0.
+- **Tokens, cost and time**: the median over all runs of each side, and the same two-level bootstrap of the relative
+  change of that pooled median (the runs of the resampled cases are pooled and the medians taken again). Verdict
+  `lower`, `higher` or `tie (within noise)` by the same rule. A metric a side did not record is not shown.
+- **Too few samples**: any verdict other than a tie needs at least 2 cases and at least 2 runs per side in every
+  compared case. Otherwise the pass-rate difference and every metric print `tie (too few samples: <n> cases, <m> runs
+  per side)` (`m` is the fewest runs on one side of any case), no interval, and `regressions` and `improvements` stay
+  0. So one case, or one record per side, never fails a comparison.
+- **Per case**: `pass k/n -> k'/n'` is labeled `(within noise)` unless a two-sided Fisher exact test on the 2x2 table
+  (passes and fails per side) gives p < 0.05, then `(significant, p=...)`. With 3 runs per side the smallest possible
+  p-value is 0.1, so a case is never significant at that size, by design: it takes about 8 runs per side to see a
+  drop from all passes to two in ten. Cases whose candidate passed fewer runs are listed under `cases with fewer
+  passes (within noise unless marked)`, with their p-value; they never change the exit code.
+
+Read the interval, not the point: with few cases it is wide, and a tie means "cannot tell", not "equal". The number
+of cases is printed.
 
 ## Replay (T2)
 
@@ -255,7 +287,8 @@ goes on; there is no flag to skip it. The cap is 50,000,000 tokens for the whole
   and text of Claude Code's last `result` line, or else the last line the container printed, with the token redacted and
   cut at 200 characters. The same text is the turn's `reason` in the record. When no run used a single token, the
   summary says `N runs failed before the model answered; no comparison` instead of a pass rate, and the exit code is 1.
-- **Exit codes.** 0 when no case regressed, 1 when one did or a run did not complete, 2 when refused or interrupted.
+- **Exit codes.** 0 when the aggregate pass rate is not `worse`, 1 when it is or a run did not complete, 2 when
+  refused or interrupted. The summary is the one `fogon eval compare` prints (see Reading a comparison).
 - **The `docker` client** gets an empty environment plus `PATH`, `HOME`, `USER`, `DOCKER_HOST`, `DOCKER_CONTEXT`,
   `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` and `XDG_RUNTIME_DIR` (the last four and `USER` are what a
   rootless or TLS engine needs) and the token. `ANTHROPIC_*`, proxy and `NODE_*` variables never reach it.

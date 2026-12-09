@@ -10,8 +10,8 @@ use fogon_core::evals::application::{
     RunOptions, SuiteSource, check_suite, compare_records, grade_record, run_case,
 };
 use fogon_core::evals::domain::{
-    Case, CaseComparison, CaseGrade, Comparison, Judgment, ScriptedAgent, Verdict, percent_delta,
-    printable,
+    Case, CaseComparison, CaseGrade, Comparison, Direction, Judgment, ScriptedAgent, SideRate,
+    Verdict, percent_delta, printable,
 };
 use fogon_core::metrics::domain::CostRules;
 use fogon_evals::{
@@ -536,6 +536,7 @@ pub(crate) fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {
             )),
         );
     }
+    print_aggregate(out, comparison);
     say(out, &format!("regressions: {}", comparison.regressions));
     say(out, &format!("improvements: {}", comparison.improvements));
     if comparison.single_sample {
@@ -543,13 +544,136 @@ pub(crate) fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {
     }
 }
 
+/// The label of a case whose pass rate differs: a difference is chance unless Fisher says not.
+fn noise_label(case: &CaseComparison) -> String {
+    if case.trend() == 0 {
+        String::new()
+    } else if case.significant() {
+        format!(" (significant, p={:.3})", case.p_value)
+    } else {
+        " (within noise)".to_owned()
+    }
+}
+
+fn percent(fraction: f64) -> String {
+    format!("{:.1}%", fraction * 100.0)
+}
+
+fn signed_percent(fraction: f64) -> String {
+    format!("{:+.1}%", fraction * 100.0)
+}
+
+fn side_rate(rate: &SideRate) -> String {
+    format!(
+        "{}/{} = {} [{}, {}]",
+        rate.passed,
+        rate.total,
+        percent(f64::from(rate.passed) / f64::from(rate.total.max(1))),
+        percent(rate.interval.low),
+        percent(rate.interval.high)
+    )
+}
+
+fn pass_verdict(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Above => "better",
+        Direction::Below => "worse",
+        Direction::Within => "tie (within noise)",
+    }
+}
+
+fn metric_verdict(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Above => "higher",
+        Direction::Below => "lower",
+        Direction::Within => "tie (within noise)",
+    }
+}
+
+/// The aggregate pass rate, its paired difference, and tokens, cost and time over all runs; then
+/// the cases that passed fewer runs. The verdicts here, not single cases, decide `regressions`.
+fn print_aggregate(out: &mut dyn Write, comparison: &Comparison) {
+    let pass = &comparison.pass;
+    say(
+        out,
+        &format!(
+            "pass rate: baseline {} -> candidate {}",
+            side_rate(&pass.baseline),
+            side_rate(&pass.candidate)
+        ),
+    );
+    let too_few = if pass.samples.too_few() {
+        Some(format!(
+            "tie (too few samples: {} cases, {} runs per side)",
+            pass.samples.cases, pass.samples.runs
+        ))
+    } else {
+        None
+    };
+    let difference = match (&too_few, pass.difference) {
+        (Some(reason), _) => reason.clone(),
+        (None, Some(i)) => format!(
+            "[{:+.1}, {:+.1}] points: {}",
+            i.low * 100.0,
+            i.high * 100.0,
+            pass_verdict(pass.verdict())
+        ),
+        (None, None) => "n/a".to_owned(),
+    };
+    say(
+        out,
+        &format!(
+            "pass rate difference (candidate - baseline, paired over {} {}, 2-level bootstrap 95%): {difference}",
+            pass.cases,
+            if pass.cases == 1 { "case" } else { "cases" },
+        ),
+    );
+    for metric in &comparison.metrics {
+        let (Some(before), Some(after)) = (metric.baseline, metric.candidate) else {
+            continue;
+        };
+        let change = match (&too_few, metric.change) {
+            (Some(reason), _) => format!("change n/a: {reason}"),
+            (None, Some(i)) => format!(
+                "change [{}, {}]: {}",
+                signed_percent(i.low),
+                signed_percent(i.high),
+                metric_verdict(i.direction())
+            ),
+            (None, None) => "change n/a".to_owned(),
+        };
+        say(
+            out,
+            &format!(
+                "median {}, all runs: {before} -> {after}, {change}",
+                metric.name
+            ),
+        );
+    }
+    let fewer: Vec<&CaseComparison> = comparison.cases.iter().filter(|c| c.trend() < 0).collect();
+    if !fewer.is_empty() {
+        say(out, "cases with fewer passes (within noise unless marked):");
+        for case in fewer {
+            say(
+                out,
+                &format!(
+                    "  {}: {}/{} -> {}/{}, p={:.3}{}",
+                    case.case,
+                    case.baseline.passed,
+                    case.baseline.total,
+                    case.candidate.passed,
+                    case.candidate.total,
+                    case.p_value,
+                    noise_label(case)
+                ),
+            );
+        }
+    }
+}
+
 fn print_case(out: &mut dyn Write, case: &CaseComparison) {
     let (b, c) = (&case.baseline, &case.candidate);
-    let mark = match case.trend() {
-        -1 => " (regression)",
-        1 => " (improvement)",
-        _ => "",
-    };
+    let mark = noise_label(case);
     say(
         out,
         &format!(
