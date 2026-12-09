@@ -53,6 +53,7 @@ async fn it_runs_exactly_the_contract_paths_with_a_clean_environment() {
         "api --method GET repos/o/r/commits/{SHA}/check-runs?per_page=100&page=1\n"
     )));
     assert!(text.contains("GH_PROMPT_DISABLED=1") && text.contains("NO_COLOR=1"));
+    // GH_TOKEN passes when set (a sandbox microVM, D82); the run sets none here.
     for leaked in ["GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "FOGON", "MULTICA"] {
         assert!(!text.contains(&format!("\n{leaked}")), "{leaked} leaked");
     }
