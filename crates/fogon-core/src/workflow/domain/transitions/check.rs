@@ -3,7 +3,7 @@
 //! Also the D19 limit on send-backs and M7 (`ready_for_human` only with the CISO's approval of the
 //! integrated head), FOGO-180.
 
-use super::facts::{Facts, Message, Refusal};
+use super::facts::{Facts, HeaderFault, Message, Refusal};
 use super::table::{CHIEF_OF_STAFF, Table};
 use crate::factory::domain::Timestamp;
 use crate::workflow::domain::MessageKind;
@@ -25,6 +25,36 @@ fn says(message: Option<&Message>, wanted: &Wanted<'_>) -> bool {
             && wanted.verdict.is_none_or(|(gate, result)| {
                 m.gate.as_deref() == Some(gate) && m.result.as_deref() == Some(result)
             })
+    })
+}
+
+/// The refusal for a missing message: when the role's newest comment of the visit has an unreadable
+/// header, it names that cause (fixed text only); otherwise it says `actor` has not posted `what`.
+fn missing_message(
+    table: &Table,
+    facts: &Facts,
+    actor: &str,
+    wanted: &Wanted<'_>,
+    what: &str,
+) -> Refusal {
+    let s = &facts.status;
+    let not_posted = format!(
+        "{actor} has not posted {what} for {} -> {} in this visit of {s}",
+        wanted.from, wanted.to
+    );
+    let word = if wanted.kind == MessageKind::Verdict {
+        "verdict"
+    } else {
+        "handoff"
+    };
+    Refusal(match facts.unreadable_newest(table, actor) {
+        Some(HeaderFault::Missing) => format!(
+            "{actor}'s comment in this visit of {s} has no readable header: it must start with a ```yaml block holding fogon: {word} (see ROLE.md)"
+        ),
+        Some(HeaderFault::Invalid) => format!(
+            "{actor}'s comment in this visit of {s} has an invalid header: its ```yaml block is not closed or breaks the message format (see ROLE.md)"
+        ),
+        None => not_posted,
     })
 }
 
@@ -65,9 +95,7 @@ pub fn check_move(table: &Table, actor: &str, facts: &Facts, target: &str) -> Re
             } else {
                 "a handoff"
             };
-            return refuse(format!(
-                "{actor} has not posted {what} for {s} -> {target} in this visit of {s}"
-            ));
+            return Err(missing_message(table, facts, actor, &wanted, what));
         }
         return if target == "ready_for_human" {
             check_head(table, facts, facts.entered, None)
@@ -83,9 +111,8 @@ pub fn check_move(table: &Table, actor: &str, facts: &Facts, target: &str) -> Re
             to: target,
         };
         if !says(message, &wanted) {
-            return refuse(format!(
-                "{actor} has not posted a rejected verdict for {s} -> {target} in this visit of {s}"
-            ));
+            let what = "a rejected verdict";
+            return Err(missing_message(table, facts, actor, &wanted, what));
         }
         let n = rejections(table, facts, s);
         return if n < table.limit() {

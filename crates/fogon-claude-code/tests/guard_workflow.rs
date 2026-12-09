@@ -237,6 +237,17 @@ fn ac2_a_forward_move_needs_a_handoff_of_this_visit() {
         "multica issue status FOGO-1 integration",
         "has not posted a handoff",
     );
+    // FOGO-191: the handoff is there but its header is not readable.
+    let unfenced = world(
+        "in_dev",
+        vec![message("fogon: handoff\ntask: FOGO-1", agent("a-dev"), 150)],
+    );
+    refused(
+        "developer",
+        &unfenced,
+        "multica issue status FOGO-1 integration",
+        "has no readable header",
+    );
     refused(
         "developer",
         &ok,

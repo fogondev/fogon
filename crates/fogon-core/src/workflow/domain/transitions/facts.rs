@@ -76,6 +76,27 @@ pub struct Message {
     pub head: Option<String>,
 }
 
+/// Why an agent's comment holds no readable header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderFault {
+    /// No fenced `yaml` block at the start.
+    Missing,
+    /// A fenced block the strict reader refuses.
+    Invalid,
+}
+
+/// An agent's comment whose header is not readable. It holds no text of the comment, and it never
+/// counts as a message (nor as a rejection for the D19 count): it only picks the refusal's wording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The agent that wrote it.
+    pub author_id: String,
+    /// When.
+    pub at: Timestamp,
+    /// Which fault it has.
+    pub header: HeaderFault,
+}
+
 /// Facts about one issue at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -101,6 +122,9 @@ pub struct Facts {
     /// with their author and creation time. They are never messages, but the D19 count takes
     /// the gate handler's as rejections (F2 of the FOGO-174 design review 2).
     pub edited: Vec<(String, Timestamp)>,
+    /// The agents' settled comments with no readable header, oldest first. Disjoint from `edited`
+    /// and never read by a decision: only by the wording of a refusal.
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// Why a move is refused: one fixed line, never a token, body or comment text.
@@ -132,6 +156,22 @@ fn message_of(comment: &ThreadComment, key: &str) -> Option<Message> {
         result: scalar("result"),
         transition: header.scalar("transition").and_then(transition_of),
         head: scalar("head"),
+    })
+}
+
+fn unreadable_of(comment: &ThreadComment) -> Option<Unreadable> {
+    if comment.author.kind != AuthorKind::Agent {
+        return None;
+    }
+    let header = match read_message_header(&comment.body) {
+        HeaderRead::Valid(_) => return None,
+        HeaderRead::Absent => HeaderFault::Missing,
+        HeaderRead::Invalid => HeaderFault::Invalid,
+    };
+    Some(Unreadable {
+        author_id: comment.author.id.as_str().to_owned(),
+        at: comment.at,
+        header,
     })
 }
 
@@ -207,6 +247,9 @@ impl Facts {
             .filter_map(|c| message_of(c, &issue.key))
             .collect();
         messages.sort_by_key(|m| m.at);
+        let mut unreadable: Vec<Unreadable> =
+            thread.comments.iter().filter_map(unreadable_of).collect();
+        unreadable.sort_by_key(|u| u.at);
         Ok(Self {
             key: issue.key.clone(),
             status: issue.status.clone(),
@@ -218,6 +261,7 @@ impl Facts {
             rejects: issue.rejects.clone(),
             messages,
             edited: Vec::new(),
+            unreadable,
         })
     }
 
@@ -264,6 +308,23 @@ impl Facts {
         let mut facts = Self::build(&at_that_time, &before, &kept, table)?;
         facts.edited = edited;
         Ok(facts)
+    }
+
+    /// The fault of `role`'s newest comment of this visit when that comment is an unreadable one
+    /// (newer than the role's newest message, if any). `None` when its newest comment is a
+    /// message or it wrote nothing in this visit.
+    #[must_use]
+    pub fn unreadable_newest(&self, table: &Table, role: &str) -> Option<HeaderFault> {
+        let id = table.agent(role)?;
+        let bad = self
+            .unreadable
+            .iter()
+            .rev()
+            .find(|u| u.author_id == id && u.at > self.entered)?;
+        match self.newest_by(table, role) {
+            Some(m) if m.at >= bad.at => None,
+            _ => Some(bad.header),
+        }
     }
 
     /// The newest message by `role` written after `entered` (N1: an earlier visit never counts).
