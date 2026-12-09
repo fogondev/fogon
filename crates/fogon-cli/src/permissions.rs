@@ -12,7 +12,8 @@ use fogon_core::factory::application::{
     CiGateSettings, InstallOptions, MachinePaths, McpSettings, check_role_permissions,
     install_inputs, install_role_permissions,
 };
-use fogon_core::factory::domain::{Factory, StackCommands};
+use fogon_core::factory::domain::{AgentState, Factory, ProjectState, StackCommands};
+use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_yaml::EmbeddedBrigadePack;
 
 use crate::say;
@@ -121,6 +122,7 @@ fn mcp_server_path(chosen: Option<PathBuf>) -> Result<PathBuf, String> {
 /// The inputs of an install: the factory's (when there is one) and the machine's, with the
 /// `--stack-commands` flag over the factory's list.
 fn install_options(
+    err: &mut dyn Write,
     args: InstallArgs,
     factory: Option<&Factory>,
     home: Option<&str>,
@@ -150,7 +152,9 @@ fn install_options(
         Some(factory) => {
             let mut options =
                 install_inputs(factory, machine, stack).map_err(|error| error.to_string())?;
-            options.ci_gate = ci_gate_inputs(factory, state)?;
+            let mut synced = || synced(factory, state.clone());
+            options.ci_gate = ci_gate_inputs(factory, &mut synced)?;
+            options.workflow = workflow_inputs(err, factory, &mut synced);
             options.os_sandbox = os_sandbox;
             options.open_commands = open_commands;
             Ok(options)
@@ -169,6 +173,7 @@ fn install_options(
             orchestrator_host: None,
             repos: Vec::new(),
             ci_gate: None,
+            workflow: None,
             os_sandbox,
             open_commands,
         }),
@@ -189,23 +194,12 @@ fn find_gh(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
         .and_then(|candidate| candidate.canonicalize().ok())
 }
 
-/// What the `ci-gate` hook needs (D76): `gh`, and the ids `fogon sync` recorded for the Chief of
-/// Staff and each `ci` project. `None` when no project runs the CI gate.
-fn ci_gate_inputs(
+/// The agents and projects `fogon sync` recorded for this factory's orchestrator.
+fn synced(
     factory: &Factory,
     state: Option<PathBuf>,
-) -> Result<Option<CiGateSettings>, String> {
-    use fogon_core::factory::application::{StateStore, ci_gate_settings, sync_scope};
-    use fogon_core::factory::domain::IntegrationGate;
-    if factory
-        .projects()
-        .iter()
-        .all(|project| project.integration_gate != IntegrationGate::Ci)
-    {
-        return Ok(None);
-    }
-    let gh = find_gh(std::env::var_os("PATH").as_deref())
-        .ok_or("gh was not found on PATH: the ci-gate role needs it (D76)")?;
+) -> Result<(Vec<AgentState>, Vec<ProjectState>), String> {
+    use fogon_core::factory::application::{StateStore, sync_scope};
     let scope = sync_scope(
         &fogon_multica::destination_of(factory.orchestrator().url()),
         factory.orchestrator().workspace(),
@@ -221,15 +215,62 @@ fn ci_gate_inputs(
         .enable_all()
         .build()
         .map_err(|_| "could not start the async runtime".to_owned())?;
-    let (agents, projects) = runtime.block_on(async {
+    runtime.block_on(async {
         let store = fogon_sqlite::SqliteStateStore::open(&path)
             .await
             .map_err(|error| format!("{error}: run fogon sync first"))?;
         let agents = store.agents(&scope).await.map_err(|e| e.to_string())?;
         let projects = store.projects(&scope).await.map_err(|e| e.to_string())?;
-        Ok::<_, String>((agents, projects))
-    })?;
+        Ok((agents, projects))
+    })
+}
+
+/// What the `ci-gate` hook needs (D76), from the ids `fogon sync` recorded; `None` when no
+/// project runs the CI gate. Its inputs are required: a missing one refuses the install.
+fn ci_gate_inputs(
+    factory: &Factory,
+    synced: &mut dyn FnMut() -> Result<(Vec<AgentState>, Vec<ProjectState>), String>,
+) -> Result<Option<CiGateSettings>, String> {
+    use fogon_core::factory::application::ci_gate_settings;
+    use fogon_core::factory::domain::IntegrationGate;
+    if factory
+        .projects()
+        .iter()
+        .all(|project| project.integration_gate != IntegrationGate::Ci)
+    {
+        return Ok(None);
+    }
+    let gh = find_gh(std::env::var_os("PATH").as_deref())
+        .ok_or("gh was not found on PATH: the ci-gate role needs it (D76)")?;
+    let (agents, projects) = synced()?;
     ci_gate_settings(factory, &agents, &projects, gh).map_err(|error| error.to_string())
+}
+
+/// The `workflow` block of every policy (ADR 0019) from the recorded state. Without a usable state
+/// the install goes on with the guard's transition rule off, and says so: `fogon sync` first, then
+/// install again.
+fn workflow_inputs(
+    err: &mut dyn Write,
+    factory: &Factory,
+    synced: &mut dyn FnMut() -> Result<(Vec<AgentState>, Vec<ProjectState>), String>,
+) -> Option<WorkflowPolicy> {
+    use fogon_core::factory::application::{BrigadePack, workflow_policy};
+    if factory.projects().is_empty() {
+        return None;
+    }
+    let found = synced().and_then(|(agents, projects)| {
+        let template = EmbeddedBrigadePack
+            .workflow_template()
+            .map_err(|error| error.to_string())?;
+        workflow_policy(factory, &template, &agents, &projects).map_err(|error| error.to_string())
+    });
+    found.unwrap_or_else(|reason| {
+        say(
+            err,
+            &format!("warning: the guard's transition rule is off: {reason}"),
+        );
+        None
+    })
 }
 
 /// Installs; returns the exit code. `config` is the factory file, read for `attribution`, the
@@ -245,7 +286,7 @@ pub(crate) fn install(
         return ExitCode::FAILURE;
     };
     let from_flag = args.stack_commands.is_some();
-    let options = install_options(args, factory.as_ref(), home);
+    let options = install_options(err, args, factory.as_ref(), home);
     let options = match options {
         Ok(options) => options,
         Err(message) => {

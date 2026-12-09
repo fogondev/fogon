@@ -1,13 +1,17 @@
 //! What the brigade view (read-only, D59) and `fogon permissions install` share: the install
 //! inputs taken from the factory, and the permission rules of a role with where each comes from.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::factory::domain::{
     AgentState, Factory, IntegrationGate, ProjectState, Role, StackCommands,
 };
 
-use super::pack::BrigadePack;
+use crate::workflow::domain::ci_gate::REJECT_LIMIT;
+use crate::workflow::domain::transitions::{ProjectSteps, Step, WorkflowPolicy};
+
+use super::pack::{BrigadePack, WorkflowTemplate};
 use super::permissions::{
     CiGateProject, CiGateSettings, InstallOptions, McpSettings, PermissionsError,
     PermissionsInstaller, policies, role_agents,
@@ -76,7 +80,69 @@ pub fn install_inputs(
             .map(|repo| repo.url.clone())
             .collect(),
         ci_gate: None,
+        workflow: None,
     })
+}
+
+/// The `workflow` block of every role's policy (ADR 0019), from what `fogon sync` recorded: the
+/// agents' ids, each project's id and its rendered workflow (the steps of the template that apply to
+/// the project's integration gate). `None` when the factory has no project.
+///
+/// # Errors
+/// [`PermissionsError::Refused`] when an agent or a project is not in the sync state.
+pub fn workflow_policy(
+    factory: &Factory,
+    template: &WorkflowTemplate,
+    agents: &[AgentState],
+    projects: &[ProjectState],
+) -> Result<Option<WorkflowPolicy>, PermissionsError> {
+    if factory.projects().is_empty() {
+        return Ok(None);
+    }
+    let not_synced = |what: String| {
+        PermissionsError::Refused(format!(
+            "{what} is not in the sync state: run fogon sync first"
+        ))
+    };
+    let mut ids = BTreeMap::new();
+    for agent in factory.agents() {
+        let row = agents
+            .iter()
+            .find(|row| row.name == agent.name)
+            .ok_or_else(|| not_synced(format!("agent {}", agent.name)))?;
+        ids.insert(
+            agent.role.id().to_owned(),
+            row.remote_id.as_str().to_owned(),
+        );
+    }
+    let mut tables = BTreeMap::new();
+    for project in factory.projects() {
+        let row = projects
+            .iter()
+            .find(|row| row.name == project.name)
+            .ok_or_else(|| not_synced(format!("project {}", project.name)))?;
+        let steps = template
+            .steps
+            .iter()
+            .filter(|step| {
+                step.when_gate
+                    .is_none_or(|gate| gate == project.integration_gate)
+            })
+            .map(|step| Step {
+                status: step.status_key.clone(),
+                handler: step.handler.map(|role| role.id().to_owned()),
+                next: step.next_status_key.clone(),
+                back: step.back_status_key.clone(),
+                back_by_kind: step.back_by_kind.clone(),
+            })
+            .collect();
+        tables.insert(row.remote_id.as_str().to_owned(), ProjectSteps { steps });
+    }
+    Ok(Some(WorkflowPolicy {
+        limit: REJECT_LIMIT,
+        agents: ids,
+        projects: tables,
+    }))
 }
 
 /// What the `ci-gate` hook needs: the Chief of Staff's id and each `ci` project's id in the
@@ -404,6 +470,7 @@ mod tests {
             orchestrator_host: None,
             repos: Vec::new(),
             ci_gate: None,
+            workflow: None,
         };
         let config = station_config(&FakePack, &Renders, &options, Role::Qa);
         assert_eq!(config.unwrap().settings, "settings of qa");

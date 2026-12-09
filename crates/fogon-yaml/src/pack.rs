@@ -72,6 +72,8 @@ struct StepDto {
     instructions: Option<String>,
     next_status_key: Option<String>,
     back_status_key: Option<String>,
+    #[serde(default)]
+    back_by_kind: std::collections::BTreeMap<String, String>,
     when: Option<WhenDto>,
 }
 
@@ -225,6 +227,7 @@ fn parse_template(text: &str) -> Result<WorkflowTemplate, PackError> {
             instructions: step.instructions.unwrap_or_default(),
             next_status_key: step.next_status_key,
             back_status_key: step.back_status_key,
+            back_by_kind: step.back_by_kind,
             when_gate,
         });
     }

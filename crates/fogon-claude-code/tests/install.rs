@@ -71,6 +71,7 @@ impl Setup {
             orchestrator_host: None,
             repos: Vec::new(),
             ci_gate: None,
+            workflow: None,
         }
     }
 
