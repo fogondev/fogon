@@ -56,6 +56,15 @@ fn status_word(value: &str) -> bool {
 /// Most characters of a comment (`CommentWrite`).
 const MAX_COMMENT_BYTES: usize = 64 * 1024;
 
+/// `listIssueChildren`: Multica answers `{"issues": [...]}` (contract 1.10.2); a bare array, as 1.5.0
+/// assumed, is still read.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Children {
+    Wrapped { issues: Vec<Row> },
+    Bare(Vec<Row>),
+}
+
 #[derive(Deserialize)]
 struct Row {
     id: String,
@@ -131,7 +140,9 @@ impl GateIssues for MulticaOrchestrator {
     async fn children(&self, id: &RemoteId) -> Result<Vec<Child>> {
         let path = CHILDREN.replace("{id}", uuid_text(id.as_str())?);
         let sent = self.call(Method::GET, CHILDREN, &path, None).await?;
-        let rows: Vec<Row> = self.read(sent, MAX_BODY_BYTES).await?;
+        let rows = match self.read(sent, MAX_BODY_BYTES).await? {
+            Children::Wrapped { issues } | Children::Bare(issues) => issues,
+        };
         Ok(rows
             .into_iter()
             .map(|row| Child {
