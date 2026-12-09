@@ -301,7 +301,7 @@ criterion; any code that writes to inherited or `/proc` file descriptors, or pri
   bounded `--poll-seconds` (1..=60, default 30), `--no-run-seconds` (1..=3600, default 600), `--max-wait-seconds`
   (1..=7200, default 1800; `no-run` must not exceed it). Invalid options: block with reason "CI gate misconfigured",
   no Multica write, stderr names the option.
-- The process runs `gh` with an argument vector, a clean environment except `HOME`, `PATH` of the hook, `GH_HOST` unset,
+- The process runs `gh` with an argument vector, a clean environment except `HOME`, `PATH` of the hook (and, since D82, `GH_TOKEN` and the proxy variables `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` in both cases, which a sandbox microVM needs to reach GitHub), `GH_HOST` unset,
   `GH_PROMPT_DISABLED=1`, `NO_COLOR=1`, a 60 s kill timeout per call (contract `github.yaml`, "Limits").
 
 ## The `ci-gate` role and agent (part B)
