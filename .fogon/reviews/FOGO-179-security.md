@@ -83,3 +83,34 @@ None of the tests writes to inherited or `/proc` file descriptors or fakes nexte
   Optional hardening: compare against the trimmed, lowercased key.
 - N3. Tests: AC19's "any role" is exercised only with the Developer, and `back_by_kind` is never exercised for
   `fogon_resume_status` (the fake has `kind: None`). Add a case with the Chief of Staff and one with `kind` set.
+
+## Review 2 (head `d451a7bf8b1a40ced8e191aa2dfa2f659d340786`): approved
+
+### Scanners (CI, `security` workflow, run 48254633947, head d451a7b)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 148133208556 | pass |
+| semgrep (`p/default`) | 148133208621 | pass |
+| trivy | 148133208227 | pass |
+
+Other required checks pass on the head (runs 48254633730 and 48254633747): architecture, lint, test, coverage, deny,
+gate and changes. The web-* and crate jobs were skipped because their paths did not change. The CI gate approved this
+head with 4 of 4 criteria passing, and the mapped tests are unchanged from review 1.
+
+### Findings of review 1
+
+- B1, fixed. `is_checked_form` (`bash.rs:579`) now also matches `issue metadata set`, so `check_environment` refuses an
+  assignment, `export` or `unset` in the same call. The test
+  `ac17_an_environment_change_with_a_metadata_write_is_refused` runs both forms (plain and `"$MULTICA_CLI_PATH"`) with
+  each of the three changes. It also checks that `cd /x && ...` is still allowed. `env HOME=...` was already refused
+  by the existing environment rule.
+- N1, fixed. A refusal shows the key only when it is a known workflow key. Any other key is shown as `fogon_*`, and
+  the test checks that the agent's text is not echoed.
+- N2, fixed. The key is trimmed and ASCII-lowercased before it is compared, and there is a test for case and space
+  variants. The server stores the key exactly as written, and the readers match keys exactly. So the only effect is
+  that more calls are refused; nothing new is allowed.
+- N3, fixed. There is now a case for the Chief of Staff and one with `back_by_kind` (an infrastructure issue sends
+  back to `infra`, and `in_dev` is refused).
+
+No new findings. Zero blocking findings.
