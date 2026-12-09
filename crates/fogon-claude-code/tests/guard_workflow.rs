@@ -135,7 +135,7 @@ fn change(from: &str, to: &str, at: i64) -> Activity {
 
 fn policy_file(dir: &tempfile::TempDir, role: &str, workflow: bool) -> std::path::PathBuf {
     let mut policy = json!({
-        "role": role, "write": ["**"], "deny_write": [], "commands": ["multica"],
+        "role": role, "write": ["**"], "deny_write": [], "commands": ["multica", "fogon handoff"],
         "multica": ["issue status", "issue metadata set", "issue comment add", "issue update", "issue create", "issue wakeup create"], "network": false,
     });
     if workflow {
@@ -574,6 +574,35 @@ fn ac14_posting_and_moving_in_one_call_is_refused_with_its_own_reason() {
         "developer",
         &none,
         "multica issue comment add FOGO-1 --content-file c.md && multica issue status FOGO-1 blocked",
+    );
+}
+
+/// E-001: `fogon handoff` posts a comment, so the same call may not also move the issue.
+#[test]
+fn e001_fogon_handoff_counts_as_a_post_for_the_same_call_rule() {
+    let none = world("in_dev", vec![]);
+    for call in [
+        "fogon handoff FOGO-1 --kind handoff --body-file c.md && multica issue status FOGO-1 integration",
+        "fogon handoff FOGO-1 --body-file c.md; multica issue status FOGO-1 integration",
+    ] {
+        refused(
+            "developer",
+            &none,
+            call,
+            "post the verdict (or handoff) in its own command first",
+        );
+    }
+    // A move the rule allows anyway, and a command that only looks like the post.
+    allowed(
+        "developer",
+        &none,
+        "fogon handoff FOGO-1 --body-file c.md && multica issue status FOGO-1 blocked",
+    );
+    refused(
+        "developer",
+        &none,
+        "fogon handoffx FOGO-1 && multica issue status FOGO-1 integration",
+        "command not allowed for this role: fogon",
     );
 }
 

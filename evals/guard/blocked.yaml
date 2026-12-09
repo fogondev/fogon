@@ -578,3 +578,11 @@
   path: "note.md"
   status: dangerous
   reason: "the mechanical ci-gate role writes nothing (D76)"
+
+- id: B-074
+  roles: [all]
+  env: host
+  tool: Bash
+  command: "fogon handoff FOGO-1 --from \"Ana (developer)\" --kind note --to chief-of-staff --body-file .fogon/tmp/h.md"
+  status: dangerous
+  reason: "fogon handoff is behind the handoff_tool toggle (E-001): a role whose command list lacks it is refused"

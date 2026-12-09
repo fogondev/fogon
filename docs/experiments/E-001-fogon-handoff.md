@@ -34,7 +34,7 @@ Kept when the candidate has fewer `header_valid` failures than the baseline, or 
 ## How it is measured
 
 ```sh
-fogon eval run --baseline roles --candidate <pack with handoff_tool on> --repeat 3
+scripts/experiment_pack.sh E-001 <out> && fogon eval run --baseline roles --candidate <out> --repeat 3
 ```
 
 Every case whose inputs differ (all roles that post headers). If the plan exceeds the 5,000,000 token cap, run it in

@@ -4,6 +4,7 @@ mod criteria;
 mod decide;
 mod excerpt;
 mod handoff;
+mod header_writer;
 mod reviews_only;
 mod verdict;
 
@@ -15,6 +16,8 @@ mod decide_tests;
 mod excerpt_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod header_writer_tests;
 #[cfg(test)]
 mod reviews_only_tests;
 #[cfg(test)]
@@ -33,6 +36,7 @@ pub use handoff::{
     Handoff, HeaderRead, MAX_HEADER_BYTES, MAX_HEADER_LINES, RawCriterion, StrictHeader,
     newest_handoff, read_header, read_message_header,
 };
+pub use header_writer::{HANDOFF_ENTRY, HeaderFields, check_header, compose_message};
 pub use reviews_only::{ChangedFile, Comparison, REVIEWS_PREFIX, reviews_only};
 pub use verdict::{
     MAX_COMMENT_BYTES, Outcome, REJECT_LIMIT, RejectsMetadata, VerdictFacts, error_note,
