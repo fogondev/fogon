@@ -34,6 +34,8 @@ pub struct MoveIssue {
 /// One `status_changed` activity of the timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
+    /// The activity's id in the orchestrator: what a routing row is keyed by.
+    pub id: String,
     /// The status left.
     pub from: String,
     /// The status entered.
@@ -93,6 +95,10 @@ pub struct Facts {
     pub rejects: BTreeMap<String, RejectsMetadata>,
     /// The messages, oldest first.
     pub messages: Vec<Message>,
+    /// Facts cut at a time T only: the agents' comments written before T and changed after it,
+    /// with their author and creation time. They are never messages, but the D19 count takes
+    /// the gate handler's as rejections (F2 of the FOGO-174 design review 2).
+    pub edited: Vec<(String, Timestamp)>,
 }
 
 /// Why a move is refused: one fixed line, never a token, body or comment text.
@@ -209,7 +215,53 @@ impl Facts {
             resets: resets(history, table),
             rejects: issue.rejects.clone(),
             messages,
+            edited: Vec::new(),
         })
+    }
+
+    /// The facts just before `history.activities[index]`: the status it left, the history before
+    /// it, and the comments as they stood at its time T. A comment counts only when it was created
+    /// before T and not changed after T (`updated_at <= T`; with no edit time, `revision` 1; with
+    /// neither, never). The ones changed after T go to `edited`.
+    ///
+    /// # Errors
+    /// [`Refusal`] when the thread or the history is incomplete.
+    ///
+    /// # Panics
+    /// When `index` is out of range.
+    pub fn build_before(
+        issue: &MoveIssue,
+        history: &History,
+        thread: &IssueThread,
+        table: &Table,
+        index: usize,
+    ) -> Result<Self, Refusal> {
+        let moved = &history.activities[index];
+        let settled = |c: &ThreadComment| match (c.updated_at, c.revision) {
+            (Some(edit), _) => edit <= moved.at,
+            (None, revision) => revision == Some(1),
+        };
+        let mut kept = thread.clone();
+        kept.comments.clear();
+        let mut edited = Vec::new();
+        for comment in thread.comments.iter().filter(|c| c.at < moved.at) {
+            if settled(comment) {
+                kept.comments.push(comment.clone());
+            } else if comment.author.kind == AuthorKind::Agent {
+                edited.push((comment.author.id.as_str().to_owned(), comment.at));
+            }
+        }
+        let before = History {
+            activities: history.activities[..index].to_vec(),
+            truncated: history.truncated,
+        };
+        let at_that_time = MoveIssue {
+            status: moved.from.clone(),
+            ..issue.clone()
+        };
+        let mut facts = Self::build(&at_that_time, &before, &kept, table)?;
+        facts.edited = edited;
+        Ok(facts)
     }
 
     /// The newest message by `role` written after `entered` (N1: an earlier visit never counts).

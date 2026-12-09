@@ -156,6 +156,15 @@ impl Table {
         self.limit
     }
 
+    /// The role of the agent with that id, when it is a brigade role.
+    #[must_use]
+    pub fn role_of(&self, agent: &str) -> Option<&str> {
+        self.agents
+            .iter()
+            .find(|(_, id)| id.as_str() == agent)
+            .map(|(role, _)| role.as_str())
+    }
+
     /// The agent id of `role`.
     #[must_use]
     pub fn agent(&self, role: &str) -> Option<&str> {

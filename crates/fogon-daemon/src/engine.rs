@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
-    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, run_doctor,
+    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, WorkflowTemplate, run_doctor,
+    workflow_policy,
 };
 use fogon_core::factory::domain::{Factory, RemoteId, Role, StateScope, Timestamp};
 use fogon_core::line::application::{LineError, RunMessageSource};
@@ -20,6 +21,7 @@ use fogon_core::metrics::domain::{
     Snapshot, StageRules, diff,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
+use fogon_core::workflow::application::{MoveCheckCycle, check_moves};
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
@@ -127,19 +129,32 @@ pub(crate) struct Engine {
     chat: Arc<Chat>,
     /// The pass: linked pull requests, GitHub facts and what the gates checked.
     pass: PassHub,
+    /// What the routing builds the workflow tables from.
+    routing: Routing,
 }
+
+/// The factory and the workflow template: with the synced state, the tables of the routing.
+pub(crate) struct Routing {
+    pub(crate) factory: Factory,
+    pub(crate) template: WorkflowTemplate,
+}
+
+/// What the engine is built from besides the store, the orchestrator and the scope: the stage
+/// rules, the costing, the chat roster, the pass setup and the routing's inputs.
+pub(crate) type EngineParts = (
+    StageRules,
+    CostRules,
+    Vec<(String, Option<String>)>,
+    PassSetup,
+    Routing,
+);
 
 impl Engine {
     pub(crate) fn new(
         store: SqliteStateStore,
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
-        (stages, costing, roster, setup): (
-            StageRules,
-            CostRules,
-            Vec<(String, Option<String>)>,
-            PassSetup,
-        ),
+        (stages, costing, roster, setup, routing): EngineParts,
         events: Arc<EventLog>,
     ) -> Self {
         let orchestrator = Arc::new(orchestrator);
@@ -173,6 +188,7 @@ impl Engine {
             slot_wait: slot_wait(),
             chat,
             pass,
+            routing,
         }
     }
 
@@ -257,21 +273,23 @@ impl Engine {
                     let previous = status.snapshot.replace(next.clone());
                     let baseline = previous.is_none();
                     let mut done = Vec::new();
+                    let mut moved = Vec::new();
                     if let Some(previous) = previous {
                         for payload in diff(&previous, &next) {
                             if let Some(issue) = reached_the_pass(&payload) {
                                 self.chat.notice(issue, SystemClock.now());
                             }
-                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload
-                                && issue.status == "done"
-                            {
-                                done.push(issue.clone());
+                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload {
+                                moved.push(issue.key.clone());
+                                if issue.status == "done" {
+                                    done.push(issue.clone());
+                                }
                             }
                             let (kind, data) = payload_json(&payload);
                             self.events.append(kind, &data);
                         }
                     }
-                    Some((next, baseline, done))
+                    Some((next, baseline, done, moved))
                 }
                 Err(message) => {
                     if !std::mem::replace(&mut status.failing, true) {
@@ -283,12 +301,72 @@ impl Engine {
                 }
             }
         };
-        if let Some((next, baseline, done)) = tracked {
+        if let Some((next, baseline, done, moved)) = tracked {
             self.track(&next, baseline).await;
             if !baseline {
+                self.check_moves(&next, &moved).await;
                 self.track_pass(&next, done).await;
             }
         }
+    }
+
+    /// The routing's move check (FOGO-174), after a successful cycle that is not the baseline:
+    /// queues the issues of the runs that ended and of the status changes, then reads and checks
+    /// the oldest queued ones. It only reads Multica. A failed read or a state failure is one line
+    /// in the collector's `last_error`, never a `collector.failed` event.
+    async fn check_moves(&self, snapshot: &Snapshot, moved: &[String]) {
+        let (Ok(agents), Ok(projects)) = (
+            self.store.agents(&self.scope).await,
+            self.store.projects(&self.scope).await,
+        ) else {
+            return self.routing_failed("the routing state could not be read".to_owned());
+        };
+        // Without a synced state there are no tables: nothing to check yet.
+        let Ok(Some(policy)) = workflow_policy(
+            &self.routing.factory,
+            &self.routing.template,
+            &agents,
+            &projects,
+        ) else {
+            return;
+        };
+        let finished: Vec<_> = snapshot
+            .runs()
+            .filter_map(|(run, id, issue)| Some((id.clone(), issue.key.clone(), run.completed_at?)))
+            .collect();
+        let changed: Vec<_> = snapshot
+            .issues()
+            .filter(|(issue, _)| moved.contains(&issue.key))
+            .map(|(issue, id)| (id.clone(), issue.key.clone()))
+            .collect();
+        let cycle = MoveCheckCycle {
+            scope: &self.scope,
+            policy: &policy,
+            now: SystemClock.now(),
+            finished: &finished,
+            changed: &changed,
+        };
+        match check_moves(&*self.orchestrator, &self.store, &cycle).await {
+            Ok(lines) => {
+                if let Some(first) = lines.first() {
+                    let more = lines.len() - 1;
+                    let line = if more == 0 {
+                        first.clone()
+                    } else {
+                        format!("{first} (and {more} more)")
+                    };
+                    self.routing_failed(line);
+                }
+            }
+            Err(_) => self.routing_failed("the routing state could not be written".to_owned()),
+        }
+    }
+
+    fn routing_failed(&self, line: String) {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_error = Some(line);
     }
 
     /// The pass's part of a successful cycle that is not the baseline: refreshes the pull requests

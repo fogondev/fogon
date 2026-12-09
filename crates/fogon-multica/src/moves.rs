@@ -43,6 +43,7 @@ struct IssueRow {
 
 #[derive(Deserialize)]
 struct EntryRow {
+    id: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
     action: Option<String>,
@@ -79,12 +80,17 @@ fn path_word(word: &str) -> Result<&str> {
 
 fn activity(entry: &EntryRow) -> Result<Activity> {
     let (
+        Some(id),
         Some(at),
         Some(Details {
             from: Some(from),
             to: Some(to),
         }),
-    ) = (entry.created_at.as_deref(), &entry.details)
+    ) = (
+        entry.id.as_deref(),
+        entry.created_at.as_deref(),
+        &entry.details,
+    )
     else {
         return Err(unexpected("the timeline has a malformed status change"));
     };
@@ -96,6 +102,7 @@ fn activity(entry: &EntryRow) -> Result<Activity> {
         _ => None,
     };
     Ok(Activity {
+        id: id.to_owned(),
         from: from.clone(),
         to: to.clone(),
         at: time(at)?,

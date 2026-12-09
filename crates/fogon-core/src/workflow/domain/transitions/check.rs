@@ -175,7 +175,12 @@ fn rejections(table: &Table, facts: &Facts, gate: &str) -> u32 {
                 && m.result.as_deref() == Some("rejected")
                 && reset.is_none_or(|r| m.at > r)
         })
-        .count();
+        .count()
+        + facts
+            .edited
+            .iter()
+            .filter(|(author, at)| author == id && reset.is_none_or(|r| *at > r))
+            .count();
     let metadata = facts
         .rejects
         .get(gate)

@@ -62,6 +62,7 @@ fn facts(status: &str, kind: Option<&str>, messages: Vec<Message>) -> Facts {
         resets: BTreeMap::new(),
         rejects: BTreeMap::new(),
         messages,
+        edited: Vec::new(),
     }
 }
 
@@ -527,6 +528,8 @@ fn comment(kind: AuthorKind, id: &str, at: i64, body: &str) -> ThreadComment {
         body: body.into(),
         at: Timestamp(at),
         attachments: 0,
+        updated_at: None,
+        revision: None,
     }
 }
 
@@ -565,6 +568,7 @@ fn thread(comments: Vec<ThreadComment>, truncated: bool) -> IssueThread {
 
 fn change(from: &str, to: &str, when: i64) -> Activity {
     Activity {
+        id: format!("act-{when}"),
         from: from.into(),
         to: to.into(),
         at: at(when),
