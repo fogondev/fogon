@@ -89,3 +89,70 @@ record-only classes instead of after them (or per activity with a second waterma
 ## Scanners
 
 Not applicable at design review (no code). CI scanners are checked at security_review.
+
+---
+
+# Design review 2 (revision 5, `26685bb`)
+
+Result: **rejected** (1 blocking, 3 non-blocking). Rejection 2 of 3 at `design_review` for FOGO-174.
+
+## Review 1 findings
+
+| Finding | Status | Where it is now |
+|---|---|---|
+| F1 | fixed | "The move check": one row per `status_changed` activity after the watermark, as its actor's role, independent of run classes and active runs; unknown or missing actor is `illegal_move`; moves after `completed_at` checked. FOGO-186 takes `illegal_move` first. AC25 to AC25e. |
+| N1 | fixed | 40-issue queue, failing issue to the back (AC25h); run cap counts recorded runs (AC26b, FOGO-186). |
+| N2 | fixed | Read-only port, emulator no-write test (AC25g). |
+| N3 | fixed | Sealed write plan in FOGO-186 (AC29b). |
+| N4 | fixed | AC25f. |
+| N5 | accepted | Interim floor gap stated in "Parts of the routing"; FOGO-187 typo fixed. |
+
+All four issue descriptions match the spec (FOGO-174, FOGO-186, FOGO-187, FOGO-177 checked).
+
+## Blocking finding
+
+### F2. The after-the-fact check reads comment text the actor can still edit
+
+Where: spec "The move check" ("messages and the count cut at its time"); "Facts" (`messages`); contract
+`listIssueComments` (reads only `author_type`, `author_id`, `content`, `created_at`).
+
+The guard reads the thread at the moment of the move, so an edit made before the move is the same as posting a new
+message. The move check reads the thread later, in a cycle after the move, and cuts messages by `created_at` only. A
+comment's text can be changed after it was created (comments carry a `revision`), and the contract reads no edit time.
+Code that moved the issue past the guard holds the same token. Before the next cycle it can edit an older comment of
+its own (created after `entered(S)`, before the move) so that it carries a matching handoff or verdict header. The cut
+at time T then shows a message that did not exist at T, and `check_move` records `allowed`. The same edit (or a
+delete) changes `count(G)` as of T.
+
+Impact: the backstop for code past the guard can be turned from `illegal_move` into `allowed` by the actor it checks,
+which is the case it exists for. "What a sandboxed agent can write is attacker input."
+
+Expected fix:
+- Verify with the server source (`x-fogon-verify`) whether a comment can be edited, by whom, and which field records
+  it (`updated_at`, `revision`, an edit activity in the timeline).
+- In the move check, a message counts at T only if it was not changed after T: `created_at < T` and its last edit time
+  `<= T`. If the server exposes no edit time, a comment with `revision > 1` never counts for the move check (fail
+  closed: `illegal_move`, the Chief of Staff decides). Deletes only remove messages, so they can only cause a false
+  `illegal_move`, never an `allowed`; state that.
+- Contract: add the field to `listIssueComments`'s read set.
+- AC: an illegal move followed by an edit of an earlier comment by the same agent into a matching handoff, before the
+  next cycle: `illegal_move`.
+
+## Non-blocking findings (checked at security_review or in the named part)
+
+- N6. A permanently unreadable issue is silent. An issue whose timeline is truncated (2,000 activities, which code
+  past the guard can produce) stays in `routing_queue` forever, its moves never get rows and FOGO-186 never decides
+  its runs. Only `last_error` shows it. Expected: an issue that has failed its read for N consecutive cycles is
+  escalated once by FOGO-177 ("move check cannot read <KEY>"). Put it in FOGO-177's description and ACs; I will
+  check it there.
+- N7. Non-agent, non-member actors. If the server records moves by a system actor (automation, PR merge), they are
+  `illegal_move` ("unknown actor"). Fail closed is right; the Developer lists the actor types the server can return
+  (`x-fogon-verify` already open for actor fields) so the Chief of Staff is not woken for routine system moves by
+  surprise.
+- N8. Edits and deletes of verdicts also lower `from_verdicts` for the guard's D19 count (FOGO-180, merged) and for
+  routing. The floor is the control, and N5 already accepts its interim gap; record that the gap covers edited and
+  deleted verdicts too, and in FOGO-186 count a rejected verdict by its first revision when the server exposes it.
+
+## Scanners
+
+Not applicable at design review (no code).
