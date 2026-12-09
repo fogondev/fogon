@@ -102,10 +102,24 @@ impl Plan {
     }
 }
 
+/// Statuses routing never moves an issue to or resumes it at (N2).
+pub const FORBIDDEN_STATUSES: [&str; 4] = ["done", "cancelled", "backlog", "todo"];
+
+/// What a routing note names besides the run: the move it escalates or the issue it could not read.
+const NOTE_LABELS: [&str; 3] = ["run", "move", "issue"];
+
 /// The header of a routing note for `run`: exactly what the adapter lets through.
 #[must_use]
 pub fn note_header(run: &str) -> String {
-    format!("```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\nrun: {run}\n```\n")
+    note_header_for("run", run)
+}
+
+/// The header of a routing note naming `id` under `label` (`run`, `move` or `issue`).
+#[must_use]
+pub fn note_header_for(label: &str, id: &str) -> String {
+    format!(
+        "```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\n{label}: {id}\n```\n"
+    )
 }
 
 /// The most a routing note may hold (4 KiB).
@@ -114,7 +128,13 @@ pub const MAX_NOTE_BYTES: usize = 4096;
 /// The full text of the note for `run`: the fixed header, then one fixed sentence.
 #[must_use]
 pub fn note_text(run: &str, sentence: &str) -> String {
-    format!("{}{sentence}", note_header(run))
+    note_text_for("run", run, sentence)
+}
+
+/// The full text of a note naming `id` under `label`: the fixed header, then one fixed sentence.
+#[must_use]
+pub fn note_text_for(label: &str, id: &str, sentence: &str) -> String {
+    format!("{}{sentence}", note_header_for(label, id))
 }
 
 fn plain(text: &str) -> bool {
@@ -128,15 +148,19 @@ fn plain(text: &str) -> bool {
 /// sentence of letters, digits, spaces, `-` and `_`, at most 4 KiB (N2 of the FOGO-174 review).
 #[must_use]
 pub fn note_allowed(text: &str) -> bool {
-    let Some(rest) = text
-        .strip_prefix("```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\nrun: ")
+    let Some(rest) =
+        text.strip_prefix("```yaml\nfogon: note\nfrom: fogond (router)\nto: [chief-of-staff]\n")
     else {
+        return false;
+    };
+    let Some((label, rest)) = rest.split_once(": ") else {
         return false;
     };
     let Some((run, sentence)) = rest.split_once("\n```\n") else {
         return false;
     };
     text.len() <= MAX_NOTE_BYTES
+        && NOTE_LABELS.contains(&label)
         && plain(run)
         && !sentence.is_empty()
         && sentence
@@ -172,6 +196,14 @@ pub struct Routed {
     pub plan: Option<Plan>,
 }
 
+impl Routed {
+    /// A run recorded `superseded` with nothing to write.
+    #[must_use]
+    pub fn superseded() -> Self {
+        record("superseded")
+    }
+}
+
 fn record(outcome: &'static str) -> Routed {
     Routed {
         outcome,
@@ -197,6 +229,8 @@ pub struct Seen<'a> {
     pub facts: &'a Facts,
     /// The status history now.
     pub history: &'a History,
+    /// The agent the issue is assigned to now, when it is an agent.
+    pub assignee: Option<&'a str>,
 }
 
 /// R1 to R4 and `judgment` for a run whose agent has role `role`.
@@ -206,39 +240,36 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
         moved,
         facts,
         history,
+        assignee,
     } = *seen;
+    let wake = |sentence: String| woke(table, facts, assignee, &sentence);
     let state = facts.status.as_str();
     let kind = facts.kind.as_deref();
     if let Some(last) = moved.iter().max_by_key(|a| a.at) {
-        let sent_back =
-            table.is_gate(&last.from) && table.back(&last.from, kind) == Some(last.to.as_str());
-        return Routed {
-            outcome: "agent_moved",
-            plan: sent_back.then(|| Plan {
-                expect: state.to_owned(),
-                note: None,
-                metadata: Some(gate_count(table, facts, &last.from)),
-                resume: None,
-                status: None,
-                assign_chief: false,
-            }),
-        };
+        return agent_moved(table, facts, assignee, last);
     }
     let Some(message) = newest_in_window(table, role, run, facts) else {
-        return record("judgment");
+        return wake(format!("ended with no outcome run {}", safe(&run.status)));
     };
+    if message.kind == MessageKind::Question {
+        return wake("asked a question".to_owned());
+    }
     let Some((from, to)) = message.transition.as_ref() else {
-        return record("judgment");
+        return wake(format!("ended with no outcome run {}", safe(&run.status)));
     };
     if from != state {
         let later = history.activities.iter().any(|a| a.at > run.completed);
-        return record(if later { "superseded" } else { "judgment" });
+        return if later {
+            record("superseded")
+        } else {
+            wake("message does not match the status of the issue".to_owned())
+        };
     }
     if let Some(blocked) = limit_block(table, role, message, to, facts) {
         return blocked;
     }
-    if check_move(table, role, facts, to).is_err() {
-        return record("judgment");
+    if let Err(refusal) = check_move(table, role, facts, to) {
+        return wake(refused(from, to, role, Some(&refusal.0)));
     }
     let rejected =
         message.kind == MessageKind::Verdict && message.result.as_deref() == Some("rejected");
@@ -268,7 +299,103 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
             }),
         };
     }
-    record("judgment")
+    wake(refused(from, to, role, None))
+}
+
+/// The outcome of a run that woke the Chief of Staff.
+const WOKE: &str = "woke_chief_of_staff";
+
+/// A run that needs the Chief of Staff: the writes of [`wake_chief`], or `judgment` when there is
+/// nothing to write.
+fn woke(table: &Table, facts: &Facts, assignee: Option<&str>, sentence: &str) -> Routed {
+    wake_chief(table, &facts.status, assignee, sentence).map_or_else(
+        || record("judgment"),
+        |plan| Routed {
+            outcome: WOKE,
+            plan: Some(plan),
+        },
+    )
+}
+
+/// R1: the run moved the issue. The counter floor after a send-back from a gate; the Chief of
+/// Staff when the issue was left `blocked` without them.
+fn agent_moved(table: &Table, facts: &Facts, assignee: Option<&str>, last: &Activity) -> Routed {
+    if facts.status == "blocked" && table.agent(CHIEF_OF_STAFF) != assignee {
+        let handed = woke(table, facts, assignee, "blocked without the Chief of Staff");
+        if handed.plan.is_some() {
+            return handed;
+        }
+    }
+    let sent_back = table.is_gate(&last.from)
+        && table.back(&last.from, facts.kind.as_deref()) == Some(last.to.as_str());
+    Routed {
+        outcome: "agent_moved",
+        plan: sent_back.then(|| Plan {
+            expect: facts.status.clone(),
+            note: None,
+            metadata: Some(gate_count(table, facts, &last.from)),
+            resume: None,
+            status: None,
+            assign_chief: false,
+        }),
+    }
+}
+
+/// `text` when a note may carry it, otherwise a fixed word: a note never holds a comment's text.
+#[must_use]
+pub fn safe(text: &str) -> &str {
+    if plain(text) { text } else { "unknown" }
+}
+
+/// The sentence for a move `from` to `to` that was refused, with the refused rule when it is made
+/// of words only.
+#[must_use]
+pub fn refused(from: &str, to: &str, by: &str, rule: Option<&str>) -> String {
+    let mut sentence = format!(
+        "move {} to {} by {} refused",
+        safe(from),
+        safe(to),
+        safe(by)
+    );
+    let words = |r: &str| {
+        !r.is_empty()
+            && r.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
+    };
+    if let Some(rule) = rule.filter(|r| words(r)) {
+        sentence.push(' ');
+        sentence.push_str(rule);
+    }
+    sentence
+}
+
+/// The writes that hand an issue at `status` to the Chief of Staff (FOGO-177): the note, the resume
+/// status, `blocked` and the assignment. An issue already `blocked` keeps its resume status and
+/// only gets the assignment; one already assigned to the Chief of Staff gets nothing. `None` when
+/// there is nothing to write, or when the table cannot do it.
+#[must_use]
+pub fn wake_chief(
+    table: &Table,
+    status: &str,
+    assignee: Option<&str>,
+    sentence: &str,
+) -> Option<Plan> {
+    let chief = table.agent(CHIEF_OF_STAFF)?;
+    if !table.has("blocked") || !table.has(status) || FORBIDDEN_STATUSES.contains(&status) {
+        return None;
+    }
+    let blocked = status == "blocked";
+    if blocked && assignee == Some(chief) {
+        return None;
+    }
+    Some(Plan {
+        expect: status.to_owned(),
+        note: Some(sentence.to_owned()),
+        metadata: None,
+        resume: (!blocked).then(|| status.to_owned()),
+        status: (!blocked).then(|| "blocked".to_owned()),
+        assign_chief: true,
+    })
 }
 
 /// `M`: the newest message by the run's agent created in `[started, completed]`.

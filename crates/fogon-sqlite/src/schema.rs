@@ -199,6 +199,14 @@ pub(crate) enum RoutingQueue {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum RoutingEscalation {
+    Table,
+    Scope,
+    Subject,
+    At,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum Routing {
     Table,
     Scope,

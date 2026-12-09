@@ -3,6 +3,8 @@
 //! reads through [`MoveSource`], which has no write operation, and records rows in `fogond`'s own
 //! state. It never writes to the orchestrator.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 
 use super::MoveSource;
@@ -105,6 +107,38 @@ pub trait RoutingStore: Send + Sync {
         issue: &RemoteId,
         now: Timestamp,
     ) -> Result<u32, StateError>;
+
+    /// Which of these escalation subjects (`run:<id>`, `move:<activity>`, `unreadable:<issue>`)
+    /// were already handed to the Chief of Staff (FOGO-177).
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn escalated(
+        &self,
+        scope: &StateScope,
+        subjects: &[String],
+    ) -> Result<HashSet<String>, StateError>;
+
+    /// Marks a subject as escalated; marking twice changes nothing.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn escalate(
+        &self,
+        scope: &StateScope,
+        subject: &str,
+        now: Timestamp,
+    ) -> Result<(), StateError>;
+
+    /// The `limit` oldest `illegal_move` rows whose `move:<activity>` subject is not escalated.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn unescalated_moves(
+        &self,
+        scope: &StateScope,
+        limit: usize,
+    ) -> Result<Vec<MoveRow>, StateError>;
 }
 
 /// What one cycle gives the check.

@@ -38,6 +38,8 @@ struct IssueRow {
     creator_id: String,
     created_at: String,
     parent_issue_id: Option<String>,
+    assignee_type: Option<String>,
+    assignee_id: Option<String>,
     metadata: Option<Value>,
 }
 
@@ -127,6 +129,9 @@ impl MoveSource for MulticaOrchestrator {
             },
             created_at: time(&row.created_at)?,
             has_parent: row.parent_issue_id.is_some_and(|parent| !parent.is_empty()),
+            assignee: row
+                .assignee_id
+                .filter(|id| !id.is_empty() && row.assignee_type.as_deref() == Some("agent")),
             kind: row
                 .metadata
                 .as_ref()

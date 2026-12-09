@@ -3,16 +3,17 @@
 //! did not apply. Reads go through [`MoveSource`], run reads through [`RunSource`], and the only
 //! writes are those of [`RoutingWrites`], which take what a [`Plan`] holds after the allow-list.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 
-use super::{MoveRow, MoveSource, RoutingStore};
+use super::{MoveRow, MoveSource, QueuedIssue, RoutingStore};
 use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
 use crate::workflow::domain::AuthorKind;
 use crate::workflow::domain::routing::{
-    Plan, Routed, RunFacts, Seen, classify, note_allowed, note_header, note_text, route,
+    FORBIDDEN_STATUSES, Plan, Routed, RunFacts, Seen, classify, note_allowed, note_header_for,
+    note_text_for, refused, route, safe, wake_chief,
 };
 use crate::workflow::domain::transitions::{
     CHIEF_OF_STAFF, Facts, MoveIssue, Table, WorkflowPolicy,
@@ -24,10 +25,12 @@ pub const RECORDED_PER_CYCLE: usize = 20;
 pub const LOOKED_AT_PER_CYCLE: usize = 60;
 /// Queued issues read at once: the queue holds the issues of a few cycles.
 const QUEUE_READ: usize = 10_000;
+/// Rows or issues handed over at most per cycle.
+const ESCALATED_PER_CYCLE: usize = 10;
+/// Failed timeline reads in a row after which the Chief of Staff is told.
+const UNREADABLE_AFTER: u32 = 5;
 /// The most a `fogon_rejects_<gate>` counter may hold.
 pub const MAX_COUNTER: u32 = 1000;
-/// Statuses routing never moves an issue to (N2).
-const FORBIDDEN: [&str; 4] = ["done", "cancelled", "backlog", "todo"];
 
 /// One run of an issue, as `listIssueRuns` shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +88,7 @@ pub trait RoutingWrites: Send + Sync {
 /// Port: the run rows of the routing state (`fogon-sqlite`).
 #[async_trait]
 pub trait RunStore: Send + Sync {
-    /// Which of these runs already have a row.
+    /// The outcome of each of these runs that already has a row.
     ///
     /// # Errors
     /// When the store cannot be read.
@@ -93,7 +96,20 @@ pub trait RunStore: Send + Sync {
         &self,
         scope: &StateScope,
         runs: &[String],
-    ) -> Result<HashSet<String>, StateError>;
+    ) -> Result<HashMap<String, String>, StateError>;
+
+    /// Replaces the outcome of a run that has a row (FOGO-177 decides `judgment` and
+    /// `illegal_move` rows again).
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn rewrite(
+        &self,
+        scope: &StateScope,
+        run_issue: (&RemoteId, &RemoteId),
+        outcome: &str,
+        now: Timestamp,
+    ) -> Result<(), StateError>;
 
     /// The move rows of `issue` by `actor` at a time in `[from, to]`.
     ///
@@ -183,7 +199,7 @@ pub struct RunPorts<'a> {
 pub fn plan_allowed(table: &Table, plan: &Plan) -> bool {
     let status_ok = plan
         .status()
-        .is_none_or(|status| table.has(status) && !FORBIDDEN.contains(&status));
+        .is_none_or(|status| table.has(status) && !FORBIDDEN_STATUSES.contains(&status));
     let metadata_ok = plan.metadata().is_none_or(|(key, value)| {
         key.strip_prefix("fogon_rejects_")
             .is_some_and(|gate| table.is_gate(gate))
@@ -192,12 +208,16 @@ pub fn plan_allowed(table: &Table, plan: &Plan) -> bool {
     });
     let resume_ok = plan
         .resume()
-        .is_none_or(|status| table.has(status) && !FORBIDDEN.contains(&status));
+        .is_none_or(|status| table.has(status) && !FORBIDDEN_STATUSES.contains(&status));
     let assign_ok = !plan.assigns_chief() || table.agent(CHIEF_OF_STAFF).is_some();
     status_ok && metadata_ok && resume_ok && assign_ok
 }
 
-/// Looks at the ended runs of one cycle, oldest first, and records and applies what it can.
+/// The outcomes FOGO-177 decides again, once, with the issue's state as it is now.
+const RECONSIDERED: [&str; 2] = ["judgment", "illegal_move"];
+
+/// Looks at the ended runs of one cycle, oldest first, and records and applies what it can; then
+/// hands to the Chief of Staff the moves and the unreadable issues nobody was told about.
 ///
 /// # Errors
 /// [`StateError`] when the routing state cannot be read or written.
@@ -212,19 +232,18 @@ pub async fn route_runs(
         .map(|c| c.run.as_str().to_owned())
         .collect();
     let done = ports.rows.routed(cycle.scope, &ids).await?;
+    let again = reconsidered(ports, cycle, &done).await?;
     let mut open: Vec<&Candidate> = cycle
         .candidates
         .iter()
-        .filter(|c| c.completed > start.watermark && !done.contains(c.run.as_str()))
+        .filter(|c| {
+            c.completed > start.watermark
+                && (!done.contains_key(c.run.as_str()) || again.contains(c.run.as_str()))
+        })
         .collect();
     open.sort_by_key(|c| (cycle.deferred.contains(c.run.as_str()), c.completed));
-    let queued: HashSet<RemoteId> = ports
-        .queue
-        .queued(cycle.scope, QUEUE_READ)
-        .await?
-        .into_iter()
-        .map(|q| q.id)
-        .collect();
+    let queue = ports.queue.queued(cycle.scope, QUEUE_READ).await?;
+    let queued: HashSet<RemoteId> = queue.iter().map(|q| q.id.clone()).collect();
     let mut report = RunReport::default();
     for candidate in open.iter().take(LOOKED_AT_PER_CYCLE) {
         if report.recorded >= RECORDED_PER_CYCLE {
@@ -233,35 +252,237 @@ pub async fn route_runs(
         let later = open
             .iter()
             .any(|o| o.issue == candidate.issue && o.completed > candidate.completed);
+        let again = again.contains(candidate.run.as_str());
         let outcome = if queued.contains(&candidate.issue) {
             None
         } else {
-            decide(ports, cycle, candidate, later, &mut report.lines).await?
+            decide(ports, cycle, (candidate, later, again), &mut report.lines).await?
         };
         if let Some(outcome) = outcome {
-            ports
-                .rows
-                .record(
-                    cycle.scope,
-                    (&candidate.run, &candidate.issue),
-                    outcome,
-                    cycle.now,
-                )
-                .await?;
+            let run_issue = (&candidate.run, &candidate.issue);
+            if again {
+                ports
+                    .rows
+                    .rewrite(cycle.scope, run_issue, outcome, cycle.now)
+                    .await?;
+                let subject = subject_of("run", candidate.run.as_str());
+                ports
+                    .queue
+                    .escalate(cycle.scope, &subject, cycle.now)
+                    .await?;
+            } else {
+                ports
+                    .rows
+                    .record(cycle.scope, run_issue, outcome, cycle.now)
+                    .await?;
+            }
             report.recorded += 1;
         } else {
             report.skipped.insert(candidate.run.as_str().to_owned());
         }
     }
+    escalate(ports, cycle, &queue, &mut report.lines).await?;
     Ok(report)
 }
 
-/// The outcome to record, or `None` when the run is looked at again next cycle.
+/// The runs recorded `judgment` or `illegal_move` that were not decided again yet.
+async fn reconsidered(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    done: &HashMap<String, String>,
+) -> Result<HashSet<String>, StateError> {
+    let subjects: Vec<String> = done
+        .iter()
+        .filter(|(_, outcome)| RECONSIDERED.contains(&outcome.as_str()))
+        .map(|(run, _)| subject_of("run", run))
+        .collect();
+    let marked = ports.queue.escalated(cycle.scope, &subjects).await?;
+    Ok(subjects
+        .iter()
+        .filter(|subject| !marked.contains(*subject))
+        .filter_map(|subject| subject.strip_prefix("run:").map(str::to_owned))
+        .collect())
+}
+
+/// The key a handed-over subject is remembered by: `run:<id>`, `move:<activity>` or
+/// `unreadable:<issue>`.
+fn subject_of(label: &str, id: &str) -> String {
+    format!("{label}:{id}")
+}
+
+/// What a handover did.
+enum Handover {
+    /// The Chief of Staff was woken.
+    Woke,
+    /// Nothing to write: the issue moved on, or the Chief of Staff already has it.
+    Nothing,
+    /// An active run, or the issue changed during the write: decide again next cycle.
+    Wait,
+    /// A read or a write failed.
+    Failed,
+}
+
+/// Hands one `illegal_move` row to the Chief of Staff: the note names the rule, the issue stays
+/// where it is (never set back) and goes to `blocked` with `fogon_resume_status` = its status.
+async fn hand_over_move(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    table: &Table,
+    issue: &MoveIssue,
+    row: &MoveRow,
+) -> Result<Handover, StateError> {
+    let subject = subject_of("move", &row.activity);
+    let marked = ports
+        .queue
+        .escalated(cycle.scope, std::slice::from_ref(&subject))
+        .await?;
+    if !marked.is_empty() {
+        return Ok(Handover::Nothing);
+    }
+    let Ok(history) = ports.source.move_history(&issue.id).await else {
+        return Ok(Handover::Failed);
+    };
+    let Some(activity) = history.activities.iter().find(|a| a.id == row.activity) else {
+        return Ok(Handover::Failed);
+    };
+    let by = row
+        .actor
+        .as_deref()
+        .and_then(|actor| table.role_of(actor))
+        .unwrap_or("unknown");
+    let sentence = refused(&activity.from, &activity.to, by, row.rule.as_deref());
+    let plan = (issue.status == activity.to)
+        .then(|| wake_chief(table, &issue.status, issue.assignee.as_deref(), &sentence))
+        .flatten();
+    let handed = match plan {
+        None => Handover::Nothing,
+        Some(plan) => match write(
+            ports,
+            cycle,
+            table,
+            (&issue.id, "move", &row.activity),
+            &plan,
+        )
+        .await
+        {
+            Ok(true) => Handover::Woke,
+            Ok(false) => return Ok(Handover::Wait),
+            Err(()) => return Ok(Handover::Failed),
+        },
+    };
+    ports
+        .queue
+        .escalate(cycle.scope, &subject, cycle.now)
+        .await?;
+    Ok(handed)
+}
+
+/// Hands over what no run covers: every `illegal_move` row of the move check, and the issues whose
+/// timeline could not be read 5 cycles in a row. Each is handed over once.
+async fn escalate(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    queue: &[QueuedIssue],
+    lines: &mut Vec<String>,
+) -> Result<(), StateError> {
+    for row in ports
+        .queue
+        .unescalated_moves(cycle.scope, ESCALATED_PER_CYCLE)
+        .await?
+    {
+        let Some((issue, table)) = readable(ports, cycle, &row.issue).await else {
+            lines.push(format!(
+                "{}: move check could not read the issue",
+                row.issue
+            ));
+            continue;
+        };
+        let Some(table) = table else {
+            // No table, no way to hand it over: it is never looked at again.
+            let subject = subject_of("move", &row.activity);
+            ports
+                .queue
+                .escalate(cycle.scope, &subject, cycle.now)
+                .await?;
+            continue;
+        };
+        if matches!(
+            hand_over_move(ports, cycle, &table, &issue, &row).await?,
+            Handover::Failed
+        ) {
+            lines.push(format!(
+                "{}: routing could not write to the issue",
+                issue.key
+            ));
+        }
+    }
+    let stuck: Vec<&QueuedIssue> = queue
+        .iter()
+        .filter(|q| q.failures >= UNREADABLE_AFTER)
+        .take(ESCALATED_PER_CYCLE)
+        .collect();
+    let subjects: Vec<String> = stuck
+        .iter()
+        .map(|q| subject_of("unreadable", q.id.as_str()))
+        .collect();
+    let marked = ports.queue.escalated(cycle.scope, &subjects).await?;
+    for (queued, subject) in stuck.into_iter().zip(subjects) {
+        if !marked.contains(&subject) && hand_over_unreadable(ports, cycle, queued, lines).await? {
+            ports
+                .queue
+                .escalate(cycle.scope, &subject, cycle.now)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Tells the Chief of Staff that the move check cannot read `queued`. `false`: try again next
+/// cycle.
+async fn hand_over_unreadable(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    queued: &QueuedIssue,
+    lines: &mut Vec<String>,
+) -> Result<bool, StateError> {
+    let Some((issue, Some(table))) = readable(ports, cycle, &queued.id).await else {
+        return Ok(false);
+    };
+    let sentence = format!("move check cannot read {}", safe(&queued.key));
+    let Some(plan) = wake_chief(&table, &issue.status, issue.assignee.as_deref(), &sentence) else {
+        return Ok(true);
+    };
+    let subject = (&queued.id, "issue", queued.id.as_str());
+    if let Ok(done) = write(ports, cycle, &table, subject, &plan).await {
+        return Ok(done);
+    }
+    lines.push(format!(
+        "{}: routing could not write to the issue",
+        queued.key
+    ));
+    Ok(false)
+}
+
+/// The issue, and the table of its project when the policy has one; `None` when it cannot be read.
+async fn readable(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    id: &RemoteId,
+) -> Option<(MoveIssue, Option<Table>)> {
+    let issue = ports.source.move_issue(id.as_str()).await.ok()?;
+    let table = issue
+        .project_id
+        .as_deref()
+        .and_then(|project| cycle.policy.table(project));
+    Some((issue, table))
+}
+
+/// The outcome to record, or `None` when the run is looked at again next cycle. `again` is a row
+/// FOGO-177 decides a second time.
 async fn decide(
     ports: &RunPorts<'_>,
     cycle: &RunCycle<'_>,
-    candidate: &Candidate,
-    later: bool,
+    (candidate, later, again): (&Candidate, bool, bool),
     lines: &mut Vec<String>,
 ) -> Result<Option<&'static str>, StateError> {
     let mut fail = |what: &str| {
@@ -289,12 +510,7 @@ async fn decide(
     else {
         return Ok(None);
     };
-    let facts_of_run = RunFacts {
-        agent: run.agent.as_ref().map(|a| a.as_str().to_owned()),
-        status: run.status.clone(),
-        started: run.started,
-        completed: run.completed.unwrap_or(candidate.completed),
-    };
+    let facts_of_run = run_facts(run, candidate);
     let window = (facts_of_run.started, facts_of_run.completed);
     let rows = match &facts_of_run.agent {
         Some(agent) => {
@@ -305,14 +521,26 @@ async fn decide(
         }
         None => Vec::new(),
     };
-    let illegal = rows.iter().any(|row| row.outcome == "illegal_move");
-    if let Some(outcome) = classify(&table, &facts_of_run, illegal, later) {
-        return Ok(Some(outcome));
+    let illegal: Vec<&MoveRow> = rows
+        .iter()
+        .filter(|r| r.outcome == "illegal_move")
+        .collect();
+    if let Some(outcome) = classify(&table, &facts_of_run, !illegal.is_empty(), later) {
+        if outcome != "illegal_move" {
+            return Ok(Some(outcome));
+        }
+        let step = illegal_run(ports, cycle, (&table, &issue), &illegal).await?;
+        return Ok(match step {
+            Handover::Woke => Some("woke_chief_of_staff"),
+            Handover::Nothing => Some("illegal_move"),
+            Handover::Wait => None,
+            Handover::Failed => return fail("write to the issue"),
+        });
     }
     if runs.iter().any(|r| !r.is_terminal()) {
         return Ok(None);
     }
-    let Some(routed) = decision(ports, &table, &issue, &facts_of_run, &rows).await else {
+    let Some(routed) = decision(ports, &table, &issue, (&facts_of_run, &rows), again).await else {
         return fail("read the issue");
     };
     let Some(plan) = routed.plan else {
@@ -322,7 +550,7 @@ async fn decide(
         ports,
         cycle,
         &table,
-        (&candidate.issue, &candidate.run),
+        (&candidate.issue, "run", candidate.run.as_str()),
         &plan,
     )
     .await
@@ -333,14 +561,48 @@ async fn decide(
     }
 }
 
+fn run_facts(run: &RunRecord, candidate: &Candidate) -> RunFacts {
+    RunFacts {
+        agent: run.agent.as_ref().map(|a| a.as_str().to_owned()),
+        status: run.status.clone(),
+        started: run.started,
+        completed: run.completed.unwrap_or(candidate.completed),
+    }
+}
+
+/// A run whose agent moved the issue illegally: the first of its refused moves is handed over, and
+/// the others of the run are marked so that they do not make a second note.
+async fn illegal_run(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    (table, issue): (&Table, &MoveIssue),
+    illegal: &[&MoveRow],
+) -> Result<Handover, StateError> {
+    let Some(first) = illegal.first() else {
+        return Ok(Handover::Nothing);
+    };
+    let step = hand_over_move(ports, cycle, table, issue, first).await?;
+    if matches!(step, Handover::Woke | Handover::Nothing) {
+        for row in illegal {
+            let subject = subject_of("move", &row.activity);
+            ports
+                .queue
+                .escalate(cycle.scope, &subject, cycle.now)
+                .await?;
+        }
+    }
+    Ok(step)
+}
+
 /// The write path: the active-run check again, then, before each write, the re-read of the
 /// issue. The order is note, counter, resume status, status, assignment. `Ok(false)`: stopped with
 /// nothing more to write, the run is decided again next cycle. `Err`: a write or a read failed.
+/// `subject` is the issue, and the label and id the note names (`run`, `move` or `issue`).
 async fn write(
     ports: &RunPorts<'_>,
     cycle: &RunCycle<'_>,
     table: &Table,
-    (issue, run): (&RemoteId, &RemoteId),
+    (issue, label, id): (&RemoteId, &str, &str),
     plan: &Plan,
 ) -> Result<bool, ()> {
     if !plan_allowed(table, plan) {
@@ -365,7 +627,7 @@ async fn write(
         if !still_in(plan.expected_status()).await? {
             return Ok(false);
         }
-        post_note(ports, cycle, (issue, run), sentence).await?;
+        post_note(ports, cycle, issue, (label, id), sentence).await?;
     }
     let metadata = plan
         .metadata()
@@ -408,17 +670,18 @@ async fn write(
     Ok(true)
 }
 
-/// Posts the routing note of the run that just ended, unless the human's account already did
-/// (N3): only a comment by `human` as a member with the note's exact header counts, so an agent's
+/// Posts the routing note named by `(label, id)`, unless the human's account already did (N3):
+/// only a comment by `human` as a member with the note's exact header counts, so an agent's
 /// look-alike neither suppresses nor replaces the real one.
 async fn post_note(
     ports: &RunPorts<'_>,
     cycle: &RunCycle<'_>,
-    (issue, run): (&RemoteId, &RemoteId),
+    issue: &RemoteId,
+    (label, id): (&str, &str),
     sentence: &str,
 ) -> Result<(), ()> {
     let human = cycle.human.ok_or(())?;
-    let text = note_text(run.as_str(), sentence);
+    let text = note_text_for(label, id, sentence);
     if !note_allowed(&text) {
         return Err(());
     }
@@ -426,7 +689,7 @@ async fn post_note(
     if thread.truncated {
         return Err(());
     }
-    let header = note_header(run.as_str());
+    let header = note_header_for(label, id);
     let posted = thread.comments.iter().any(|c| {
         c.author.kind == AuthorKind::Member && c.author.id == *human && c.body.starts_with(&header)
     });
@@ -437,17 +700,21 @@ async fn post_note(
 }
 
 /// Reads the thread and the history, builds the facts and decides; `None` when a read failed or
-/// the history is incomplete.
+/// the history is incomplete. A row decided again (`again`) whose issue moved after the run is
+/// `superseded`.
 async fn decision(
     ports: &RunPorts<'_>,
     table: &Table,
     issue: &MoveIssue,
-    run: &RunFacts,
-    rows: &[MoveRow],
+    (run, rows): (&RunFacts, &[MoveRow]),
+    again: bool,
 ) -> Option<Routed> {
     let thread = ports.source.move_thread(&issue.id).await.ok()?;
     let history = ports.source.move_history(&issue.id).await.ok()?;
     let facts = Facts::build(issue, &history, &thread, table).ok()?;
+    if again && history.activities.iter().any(|a| a.at > run.completed) {
+        return Some(Routed::superseded());
+    }
     let moved: Vec<_> = history
         .activities
         .iter()
@@ -463,6 +730,7 @@ async fn decision(
         moved: &moved,
         facts: &facts,
         history: &history,
+        assignee: issue.assignee.as_deref(),
     };
     Some(route(table, role, run, &seen))
 }

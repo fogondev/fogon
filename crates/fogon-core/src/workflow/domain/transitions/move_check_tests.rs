@@ -38,6 +38,7 @@ fn issue() -> MoveIssue {
         creator: who(AuthorKind::Member, "m"),
         created_at: Timestamp(1),
         has_parent: false,
+        assignee: None,
         kind: None,
         rejects: BTreeMap::new(),
     }

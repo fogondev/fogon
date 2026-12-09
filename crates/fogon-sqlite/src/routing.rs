@@ -1,7 +1,7 @@
 //! [`RoutingStore`] on the state database: the watermark, the queue of issues to read and one row
 //! per checked status move (migration 8). Every value is a bound parameter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use fogon_core::factory::application::StateError;
@@ -14,7 +14,7 @@ use sea_query::{Expr, ExprTrait, OnConflict, Order, Query};
 use sqlx::SqliteConnection;
 
 use crate::db::{driver_error, exec, fetch, int, opt_text, text};
-use crate::schema::{Routing, RoutingMove, RoutingQueue, RoutingWatermark};
+use crate::schema::{Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark};
 use crate::store::{SqliteStateStore, read_remote};
 
 /// The watermark row of the scope, when there is one.
@@ -225,6 +225,93 @@ impl RoutingStore for SqliteStateStore {
         tx.commit().await.map_err(|e| driver_error(&e))?;
         Ok(u32::try_from(failures).unwrap_or(u32::MAX))
     }
+
+    async fn escalated(
+        &self,
+        scope: &StateScope,
+        subjects: &[String],
+    ) -> Result<HashSet<String>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .column(RoutingEscalation::Subject)
+            .from(RoutingEscalation::Table)
+            .and_where(Expr::col(RoutingEscalation::Scope).eq(scope.as_str()))
+            .and_where(
+                Expr::col(RoutingEscalation::Subject).is_in(subjects.iter().map(String::as_str)),
+            );
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| text(row, "subject"))
+            .collect()
+    }
+
+    async fn escalate(
+        &self,
+        scope: &StateScope,
+        subject: &str,
+        now: Timestamp,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(RoutingEscalation::Table)
+            .columns([
+                RoutingEscalation::Scope,
+                RoutingEscalation::Subject,
+                RoutingEscalation::At,
+            ])
+            .values_panic([scope.as_str().into(), subject.into(), now.0.into()])
+            .on_conflict(
+                OnConflict::columns([RoutingEscalation::Scope, RoutingEscalation::Subject])
+                    .do_nothing()
+                    .to_owned(),
+            );
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn unescalated_moves(
+        &self,
+        scope: &StateScope,
+        limit: usize,
+    ) -> Result<Vec<MoveRow>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                RoutingMove::ActivityId,
+                RoutingMove::IssueId,
+                RoutingMove::ActorId,
+                RoutingMove::At,
+                RoutingMove::Rule,
+            ])
+            .from(RoutingMove::Table)
+            .and_where(Expr::col(RoutingMove::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RoutingMove::Outcome).eq("illegal_move"))
+            .and_where(Expr::cust(
+                "NOT EXISTS (SELECT 1 FROM routing_escalation e \
+                 WHERE e.scope = routing_move.scope \
+                 AND e.subject = 'move:' || routing_move.activity_id)",
+            ))
+            .order_by(RoutingMove::At, Order::Asc)
+            .limit(u64::try_from(limit).unwrap_or(u64::MAX));
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(MoveRow {
+                    activity: text(row, "activity_id")?,
+                    issue: read_remote(&text(row, "issue_id")?)?,
+                    actor: opt_text(row, "actor_id")?,
+                    at: Timestamp(int(row, "at")?),
+                    outcome: "illegal_move",
+                    rule: opt_text(row, "rule")?,
+                })
+            })
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -233,19 +320,38 @@ impl RunStore for SqliteStateStore {
         &self,
         scope: &StateScope,
         runs: &[String],
-    ) -> Result<HashSet<String>, StateError> {
+    ) -> Result<HashMap<String, String>, StateError> {
         let mut conn = self.read().await?;
         let mut select = Query::select();
         select
-            .column(Routing::RunId)
+            .columns([Routing::RunId, Routing::Outcome])
             .from(Routing::Table)
             .and_where(Expr::col(Routing::Scope).eq(scope.as_str()))
             .and_where(Expr::col(Routing::RunId).is_in(runs.iter().map(String::as_str)));
         fetch(&mut conn, &select)
             .await?
             .iter()
-            .map(|row| text(row, "run_id"))
+            .map(|row| Ok((text(row, "run_id")?, text(row, "outcome")?)))
             .collect()
+    }
+
+    async fn rewrite(
+        &self,
+        scope: &StateScope,
+        (run, _): (&RemoteId, &RemoteId),
+        outcome: &str,
+        now: Timestamp,
+    ) -> Result<(), StateError> {
+        let mut tx = self.write().await?;
+        let mut update = Query::update();
+        update
+            .table(Routing::Table)
+            .value(Routing::Outcome, outcome)
+            .value(Routing::DecidedAt, now.0)
+            .and_where(Expr::col(Routing::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(Routing::RunId).eq(run.as_str()));
+        exec(&mut tx, &update).await?;
+        tx.commit().await.map_err(|e| driver_error(&e))
     }
 
     async fn moves_between(

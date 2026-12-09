@@ -87,6 +87,7 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
             .collect(),
         memory_repo: answers.memory_repo.clone(),
         telemetry: Some(answers.telemetry),
+        routing: None,
         ..FactoryDraft::default()
     }
 }

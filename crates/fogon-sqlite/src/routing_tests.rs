@@ -159,7 +159,9 @@ async fn run_rows_are_recorded_once_and_found_by_scope() {
     let ids = ["r1".to_owned(), "r2".to_owned()];
     assert_eq!(
         store.routed(&a, &ids).await.unwrap(),
-        ["r1".to_owned()].into_iter().collect()
+        [("r1".to_owned(), "applied_forward".to_owned())]
+            .into_iter()
+            .collect()
     );
     assert!(store.routed(&b, &ids).await.unwrap().is_empty());
 }

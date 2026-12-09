@@ -106,6 +106,9 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
             let _ = writeln!(out, "  - {}", quoted(command));
         }
     }
+    if let Some(routing) = &draft.routing {
+        let _ = writeln!(out, "routing: {}", quoted(routing));
+    }
     for (key, value) in [
         ("attribution", draft.attribution),
         ("telemetry", draft.telemetry),

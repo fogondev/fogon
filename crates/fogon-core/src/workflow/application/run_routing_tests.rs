@@ -1,7 +1,7 @@
 //! The run routing's cycle with fakes (FOGO-186): the run rows, the active-run check, the caps and
 //! the write path with its order and its allow-list.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -103,6 +103,12 @@ struct World {
     runs: Vec<RunRecord>,
     moves: Vec<MoveRow>,
     queued: Vec<RemoteId>,
+    /// Failed timeline reads of every queued issue.
+    failures: u32,
+    /// The agent the issue is assigned to.
+    assignee: Mutex<Option<String>>,
+    /// What routing marked as handed over.
+    escalated: Mutex<HashSet<String>>,
     /// Writes in order, as `metadata key=value` or `status x`.
     writes: Mutex<Vec<String>>,
     recorded: Mutex<BTreeMap<String, String>>,
@@ -123,6 +129,9 @@ impl World {
             runs: Vec::new(),
             moves: Vec::new(),
             queued: Vec::new(),
+            failures: 0,
+            assignee: Mutex::new(None),
+            escalated: Mutex::new(HashSet::new()),
             writes: Mutex::new(Vec::new()),
             recorded: Mutex::new(BTreeMap::new()),
             fail_writes: false,
@@ -168,6 +177,7 @@ impl MoveSource for World {
             creator: author(AuthorKind::Member, "m"),
             created_at: Timestamp(1),
             has_parent: false,
+            assignee: self.assignee.lock().unwrap().clone(),
             kind: None,
             rejects: BTreeMap::new(),
         })
@@ -278,8 +288,8 @@ impl RoutingStore for World {
             .iter()
             .map(|issue| QueuedIssue {
                 id: issue.clone(),
-                key: "K".into(),
-                failures: 0,
+                key: "FOGO-1".into(),
+                failures: self.failures,
             })
             .collect())
     }
@@ -291,17 +301,73 @@ impl RoutingStore for World {
     async fn fail(&self, _: &StateScope, _: &RemoteId, _: Timestamp) -> Result<u32, StateError> {
         Ok(0)
     }
+
+    async fn escalated(
+        &self,
+        _: &StateScope,
+        subjects: &[String],
+    ) -> Result<HashSet<String>, StateError> {
+        let marked = self.escalated.lock().unwrap();
+        Ok(subjects
+            .iter()
+            .filter(|s| marked.contains(*s))
+            .cloned()
+            .collect())
+    }
+
+    async fn escalate(
+        &self,
+        _: &StateScope,
+        subject: &str,
+        _: Timestamp,
+    ) -> Result<(), StateError> {
+        self.escalated.lock().unwrap().insert(subject.to_owned());
+        Ok(())
+    }
+
+    async fn unescalated_moves(
+        &self,
+        _: &StateScope,
+        _: usize,
+    ) -> Result<Vec<MoveRow>, StateError> {
+        let marked = self.escalated.lock().unwrap();
+        Ok(self
+            .moves
+            .iter()
+            .filter(|m| {
+                m.outcome == "illegal_move" && !marked.contains(&format!("move:{}", m.activity))
+            })
+            .cloned()
+            .collect())
+    }
 }
 
 #[async_trait]
 impl RunStore for World {
-    async fn routed(&self, _: &StateScope, runs: &[String]) -> Result<HashSet<String>, StateError> {
+    async fn routed(
+        &self,
+        _: &StateScope,
+        runs: &[String],
+    ) -> Result<HashMap<String, String>, StateError> {
         let rows = self.recorded.lock().unwrap();
         Ok(runs
             .iter()
-            .filter(|r| rows.contains_key(*r))
-            .cloned()
+            .filter_map(|r| rows.get(r).map(|outcome| (r.clone(), outcome.clone())))
             .collect())
+    }
+
+    async fn rewrite(
+        &self,
+        _: &StateScope,
+        (run, _): (&RemoteId, &RemoteId),
+        outcome: &str,
+        _: Timestamp,
+    ) -> Result<(), StateError> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .insert(run.as_str().to_owned(), outcome.to_owned());
+        Ok(())
     }
 
     async fn moves_between(
@@ -376,7 +442,7 @@ async fn ac21_a_forward_handoff_moves_the_issue_and_records_the_run() {
 }
 
 #[tokio::test]
-async fn a_move_the_table_refuses_stays_judgment_and_writes_nothing() {
+async fn a_move_the_table_refuses_wakes_the_chief_of_staff() {
     let mut world = World::new("security_review");
     world.runs = vec![run("r1", "a-ciso", "completed", 5, 20)];
     world.comments = vec![message(
@@ -387,9 +453,14 @@ async fn a_move_the_table_refuses_stays_judgment_and_writes_nothing() {
     )];
     world.comments[0].author = author(AuthorKind::Agent, "a-ciso");
     one(&world).await;
-    // M7 needs the integrated head: without one the move is refused and left to judgment.
-    assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
-    assert_eq!(world.writes(), Vec::<String>::new());
+    // M7 needs the integrated head: without one the move is refused and the Chief of Staff decides.
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(world.writes(), woke_writes("security_review"));
+    assert!(
+        note_comments(&world)[0]
+            .body
+            .contains("move security_review to ready_for_human by ciso refused")
+    );
 }
 
 fn rejected_by_ciso(rejections: usize) -> World {
@@ -547,8 +618,18 @@ async fn a_rejection_below_the_limit_or_by_another_agent_is_not_blocked() {
         150,
     )];
     cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
-    assert_eq!(world.writes(), Vec::<String>::new());
-    assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
+    assert_eq!(world.writes(), woke_writes("security_review"));
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+}
+
+/// The writes that hand an issue at `status` to the Chief of Staff.
+fn woke_writes(status: &str) -> Vec<String> {
+    vec![
+        "note".to_owned(),
+        format!("fogon_resume_status={status}"),
+        "status blocked".to_owned(),
+        "assign a-chief".to_owned(),
+    ]
 }
 
 #[test]
@@ -605,13 +686,15 @@ async fn ac25b_an_illegal_move_in_the_window_wins_over_every_class() {
         let mut world = handed_off();
         world.runs = vec![run("r1", agent, status, 5, 20)];
         world.moves = vec![move_row("act-16", agent, "illegal_move")];
+        world.history = vec![activity(16, agent, "in_dev", "integration")];
+        *world.status.lock().unwrap() = "integration".into();
         one(&world).await;
         assert_eq!(
             world.outcome("r1").as_deref(),
-            Some("illegal_move"),
+            Some("woke_chief_of_staff"),
             "{agent}"
         );
-        assert_eq!(world.writes(), Vec::<String>::new());
+        assert_eq!(world.writes(), woke_writes("integration"), "{agent}");
     }
 }
 
@@ -712,19 +795,172 @@ async fn a_message_that_claims_another_status_is_superseded_after_a_later_move()
     let other = handed_off();
     *other.status.lock().unwrap() = "blocked".into();
     one(&other).await;
-    assert_eq!(other.outcome("r1").as_deref(), Some("judgment"));
+    assert_eq!(other.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(other.writes(), vec!["note", "assign a-chief"]);
+}
+
+/// The text of the one routing note the world holds.
+fn only_note(world: &World) -> String {
+    let notes = note_comments(world);
+    assert_eq!(notes.len(), 1);
+    assert!(note_allowed(&notes[0].body));
+    notes[0].body.clone()
 }
 
 #[tokio::test]
-async fn a_run_with_no_message_or_a_question_is_judgment() {
+async fn ac30_a_run_that_ended_with_no_outcome_wakes_the_chief_of_staff_once() {
+    let mut world = handed_off();
+    world.comments.clear();
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(world.writes(), woke_writes("in_dev"));
+    assert!(only_note(&world).ends_with("ended with no outcome run completed"));
+    one(&world).await;
+    assert_eq!(world.writes().len(), 4);
+}
+
+#[tokio::test]
+async fn ac31_a_question_without_the_move_wakes_the_chief_of_staff() {
     let mut world = handed_off();
     world.comments = vec![message("a-dev", "question", "", 15)];
     one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(world.writes(), woke_writes("in_dev"));
+    assert!(only_note(&world).ends_with("asked a question"));
+}
+
+#[tokio::test]
+async fn ac31_a_question_already_blocked_with_the_chief_of_staff_writes_nothing() {
+    let mut world = handed_off();
+    world.comments = vec![message("a-dev", "question", "", 15)];
+    *world.status.lock().unwrap() = "blocked".into();
+    *world.assignee.lock().unwrap() = Some("a-chief".into());
+    one(&world).await;
     assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
-    let mut none = handed_off();
-    none.comments.clear();
-    one(&none).await;
-    assert_eq!(none.outcome("r1").as_deref(), Some("judgment"));
+    assert_eq!(world.writes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn ac31_a_look_alike_note_by_an_agent_does_not_stop_the_real_one() {
+    let mut world = handed_off();
+    world.comments.clear();
+    world.comments.push(ThreadComment {
+        author: author(AuthorKind::Agent, "a-dev"),
+        body: note_text("r1", "ended with no outcome run completed"),
+        at: Timestamp(210),
+        attachments: 0,
+        updated_at: None,
+        revision: Some(1),
+    });
+    one(&world).await;
+    assert_eq!(world.writes(), woke_writes("in_dev"));
+}
+
+#[tokio::test]
+async fn a_run_that_moved_the_issue_to_blocked_without_the_chief_of_staff_wakes_it() {
+    let mut world = handed_off();
+    world.history = vec![activity(16, "a-dev", "in_dev", "blocked")];
+    world.moves = vec![move_row("act-16", "a-dev", "allowed")];
+    *world.status.lock().unwrap() = "blocked".into();
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(world.writes(), vec!["note", "assign a-chief"]);
+    assert!(only_note(&world).ends_with("blocked without the Chief of Staff"));
+}
+
+fn illegal_world() -> World {
+    let mut world = handed_off();
+    let mut row = move_row("act-16", "a-dev", "illegal_move");
+    row.rule = Some("M2 needs a handoff".into());
+    world.moves = vec![row];
+    world.history = vec![activity(16, "a-dev", "in_dev", "ready_for_human")];
+    *world.status.lock().unwrap() = "ready_for_human".into();
+    world
+}
+
+#[tokio::test]
+async fn ac32_an_illegal_move_wakes_the_chief_of_staff_and_is_never_set_back() {
+    let world = illegal_world();
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(world.writes(), woke_writes("ready_for_human"));
+    let note = only_note(&world);
+    assert!(note.contains("move: act-16"), "{note}");
+    assert!(
+        note.ends_with("move in_dev to ready_for_human by developer refused M2 needs a handoff"),
+        "{note}"
+    );
+    // The move row of the same activity is not handed over a second time.
+    one(&world).await;
+    assert_eq!(world.writes().len(), 4);
+}
+
+#[tokio::test]
+async fn ac32_an_illegal_move_row_of_the_move_check_is_handed_over_once() {
+    let mut world = illegal_world();
+    world.runs = Vec::new();
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes(), woke_writes("ready_for_human"));
+    assert!(only_note(&world).contains("move: act-16"));
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes().len(), 4);
+}
+
+#[tokio::test]
+async fn an_illegal_move_after_which_the_issue_moved_on_is_not_handed_over() {
+    let world = illegal_world();
+    *world.status.lock().unwrap() = "integration".into();
+    one(&world).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert_eq!(world.outcome("r1").as_deref(), Some("illegal_move"));
+}
+
+#[tokio::test]
+async fn rows_recorded_judgment_before_are_decided_again_once() {
+    let mut world = handed_off();
+    world.comments.clear();
+    world
+        .recorded
+        .lock()
+        .unwrap()
+        .insert("r1".into(), "judgment".into());
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    assert_eq!(world.writes(), woke_writes("in_dev"));
+    one(&world).await;
+    assert_eq!(world.writes().len(), 4);
+}
+
+#[tokio::test]
+async fn a_judgment_row_whose_issue_moved_after_the_run_becomes_superseded() {
+    let mut world = handed_off();
+    world.comments.clear();
+    world.history = vec![activity(30, "a-chief", "in_dev", "integration")];
+    *world.status.lock().unwrap() = "integration".into();
+    world
+        .recorded
+        .lock()
+        .unwrap()
+        .insert("r1".into(), "judgment".into());
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("superseded"));
+    assert_eq!(world.writes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn ac35c_an_issue_unreadable_five_cycles_in_a_row_is_handed_over_once() {
+    let mut world = World::new("in_dev");
+    world.queued = vec![id("i1")];
+    world.failures = 4;
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    world.failures = 5;
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes(), woke_writes("in_dev"));
+    assert!(only_note(&world).ends_with("move check cannot read FOGO-1"));
+    world.failures = 6;
+    cycle(&world, &[], &HashSet::new()).await;
+    assert_eq!(world.writes().len(), 4);
 }
 
 #[tokio::test]

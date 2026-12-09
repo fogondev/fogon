@@ -326,6 +326,10 @@ impl Engine {
     /// the oldest queued ones. It only reads Multica. A failed read or a state failure is one line
     /// in the collector's `last_error`, never a `collector.failed` event.
     async fn check_moves(&self, snapshot: &Snapshot, moved: &[String]) {
+        // `routing: off` (factory.yaml) records nothing and writes nothing.
+        if !self.routing.factory.routing() {
+            return;
+        }
         let (Ok(agents), Ok(projects)) = (
             self.store.agents(&self.scope).await,
             self.store.projects(&self.scope).await,
