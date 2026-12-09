@@ -1,12 +1,9 @@
 //! The versioned rubric for the brigade's prose: criteria that are deterministic checks.
 
-use crate::workflow::domain::ci_gate::{HeaderRead, read_message_header};
+use crate::workflow::domain::ci_gate::check_header;
 use serde::{Deserialize, Serialize};
 
 use super::{CommentEffect, Effects, MessageHeader};
-
-/// The kinds a header may name.
-const KINDS: [&str; 4] = ["handoff", "question", "verdict", "note"];
 
 /// The language a message is expected to be written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,46 +351,7 @@ fn run(check: &Check, message: &Message<'_>, key: &str, effects: &Effects) -> Re
 
 fn header_valid(message: &Message<'_>, key: &str) -> Result<(), String> {
     let header = message.header.as_ref().ok_or("no header")?;
-    // The guard counts a message only when it reads its header (FOGO-190); the grader's own reader
-    // also takes a bare header, so the guard's reader decides here.
-    if !matches!(
-        read_message_header(&message.comment.body),
-        HeaderRead::Valid(_)
-    ) {
-        return Err("the header is not a fenced ```yaml block the guard reads".to_owned());
-    }
-    if !KINDS.contains(&header.kind.as_str()) {
-        return Err(format!("unknown kind {}", super::printable(&header.kind)));
-    }
-    for (name, empty) in [
-        ("from", header.from.is_empty()),
-        ("to", header.to.is_empty()),
-        ("task", header.task.is_empty()),
-    ] {
-        if empty {
-            return Err(format!("header lacks {name}"));
-        }
-    }
-    if header.task != key {
-        return Err(format!(
-            "task {} is not the issue {key}",
-            super::printable(&header.task)
-        ));
-    }
-    match (header.kind.as_str(), &header.transition) {
-        ("handoff", None) => return Err("a handoff needs a transition".to_owned()),
-        ("question" | "note", Some(_)) => {
-            return Err(format!("a {} has no transition", header.kind));
-        }
-        _ => {}
-    }
-    if header.kind == "question"
-        && message.comment.author != "chief-of-staff"
-        && !header.to.iter().any(|t| t == "chief-of-staff")
-    {
-        return Err("a question goes to chief-of-staff".to_owned());
-    }
-    Ok(())
+    check_header(header, &message.comment.body, key, &message.comment.author)
 }
 
 fn transition_matches(message: &Message<'_>, effects: &Effects) -> Result<(), String> {

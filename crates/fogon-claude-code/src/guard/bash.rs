@@ -448,13 +448,19 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
 /// The one command entry that names a subcommand (D53): the QA runner.
 const QA_RUN_ENTRY: &str = "fogon qa run";
 
-/// Whether the role's `commands` allow this command. `fogon` passes only through the entry
-/// `fogon qa run`, and only with `qa run` as its first two arguments: `fogon qa`, `fogon qa
-/// <other>` and every other subcommand stay refused.
+/// The entry that lets a role post its header with `fogon handoff` (E-001, toggle `handoff_tool`).
+const HANDOFF_ENTRY: &str = fogon_core::workflow::domain::ci_gate::HANDOFF_ENTRY;
+
+/// Whether the role's `commands` allow this command. `fogon` passes only through the entries
+/// `fogon qa run` (with `qa run` as its first two arguments) and `fogon handoff` (with `handoff`
+/// as its first argument): `fogon qa`, `fogon qa <other>`, `fogon handoffx` and every other
+/// subcommand stay refused.
 fn command_listed(name: &str, args: &[String], policy: &Policy) -> bool {
     if name == "fogon" {
-        return policy.commands.iter().any(|c| c == QA_RUN_ENTRY)
-            && matches!(args, [qa, run, ..] if qa == "qa" && run == "run");
+        let listed = |entry: &str| policy.commands.iter().any(|c| c == entry);
+        return (listed(QA_RUN_ENTRY)
+            && matches!(args, [qa, run, ..] if qa == "qa" && run == "run"))
+            || (listed(HANDOFF_ENTRY) && matches!(args, [first, ..] if first == "handoff"));
     }
     policy.commands.iter().any(|c| c == name)
 }
@@ -562,17 +568,18 @@ fn check_listed(
     Ok(())
 }
 
-/// Whether a segment is `multica issue comment add`: a call that posts a message the same call may
-/// then try to move on.
+/// Whether a segment is `multica issue comment add` or `fogon handoff` (which posts one): a call
+/// that posts a message the same call may then try to move on.
 fn posts_a_comment(words: &[String]) -> bool {
-    let at = words.iter().position(|w| basename(w) == "multica");
-    at.is_some_and(|at| {
+    let multica = words.iter().position(|w| basename(w) == "multica");
+    let fogon = words.iter().position(|w| basename(w) == "fogon");
+    multica.is_some_and(|at| {
         words[at + 1..]
             .iter()
             .take(3)
             .map(String::as_str)
             .eq(["issue", "comment", "add"])
-    })
+    }) || fogon.is_some_and(|at| words.get(at + 1).is_some_and(|w| w == "handoff"))
 }
 
 /// Whether a segment is a `multica` form that can move an issue or decide how it moves.

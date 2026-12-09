@@ -12,6 +12,7 @@ mod eval_run;
 mod eval_setup;
 mod gate;
 mod guard;
+mod handoff;
 mod init;
 mod init_project;
 mod login;
@@ -92,6 +93,11 @@ enum Command {
     /// The QA runner (D53): scenarios run against binaries built from the reviewed commit.
     #[command(subcommand)]
     Qa(qa::QaCommand),
+    /// Post a handoff, verdict, question or note whose header the command writes (E-001).
+    ///
+    /// Writes the fenced `yaml` header from typed fields, refuses one the guard would not read,
+    /// and posts it with `multica issue comment add`.
+    Handoff(handoff::HandoffArgs),
     /// Set up Fogón on this machine: log in to Multica, write `~/.fogon/factory.yaml` and run the
     /// doctor.
     ///
@@ -463,6 +469,7 @@ fn main() -> ExitCode {
             );
         }
         Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
+        Some(Command::Handoff(args)) => return handoff::run(&mut out, &mut err, &args),
         Some(Command::Qa(c)) => return qa::run(&mut out, &mut err, c, (&cli.config, &cli.state)),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);

@@ -1097,9 +1097,18 @@ fn write_recipe(
     args: &[String],
 ) {
     use fogon_core::factory::application::BrigadePack;
-    let role_md_sha256 = fogon_core::factory::domain::Role::parse(&plan.role)
-        .and_then(|role| fogon_yaml::EmbeddedBrigadePack.role(role).ok())
+    let doc = fogon_core::factory::domain::Role::parse(&plan.role)
+        .and_then(|role| fogon_yaml::EmbeddedBrigadePack.role(role).ok());
+    let role_md_sha256 = doc
+        .as_ref()
         .map(|doc| recipe::sha256_hex(doc.instructions.as_bytes()));
+    // The toggles the role's document turns on (E-001): `{}` while the pack has none.
+    let toggles = doc.as_ref().map_or_else(serde_json::Map::new, |doc| {
+        fogon_yaml::role_toggles(doc)
+            .into_iter()
+            .map(|(name, on)| (name.to_owned(), serde_json::Value::Bool(on)))
+            .collect()
+    });
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -1115,7 +1124,7 @@ fn write_recipe(
         role_md_sha256,
         policy_sha256: recipe_file::policy_hash(home, &plan.role),
         model: recipe::model_of(args),
-        toggles: serde_json::Map::new(),
+        toggles,
     };
     if let Err(error) = recipe_file::write(home, &id, &recipe.to_json()) {
         say(

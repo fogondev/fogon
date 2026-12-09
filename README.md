@@ -173,6 +173,11 @@ then `~/.fogon/state.db`).
 - If apply stops halfway, the state holds exactly what was applied; run `fogon sync` again to see what is left.
 - `adopt` and `forget` change the local state only and never write to Multica.
 
+## Posting a handoff: `fogon handoff`
+
+An agent posts a handoff, verdict, question or note with `fogon handoff`, which writes and checks the header
+(experiment E-001, toggle `handoff_tool`, off by default). See [docs/usage/fogon-handoff.md](docs/usage/fogon-handoff.md).
+
 ## What the brigade uses: `fogon stats`
 
 One issue's sheet (`fogon stats --issue FOGO-190`) and the per-event rates of a period (`fogon stats --rates`), used to

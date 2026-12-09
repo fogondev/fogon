@@ -100,6 +100,22 @@ fn text_of(role: Role) -> &'static str {
     }
 }
 
+/// The toggles a role's document turns on, as the recipe records them (D85). A toggle is carried by
+/// the pack: `handoff_tool` (E-001) is on when `permissions.commands` lists `fogon handoff`.
+#[must_use]
+pub fn role_toggles(doc: &RoleDoc) -> std::collections::BTreeMap<&'static str, bool> {
+    let mut toggles = std::collections::BTreeMap::new();
+    if doc
+        .permissions
+        .commands
+        .iter()
+        .any(|command| command == fogon_core::workflow::domain::ci_gate::HANDOFF_ENTRY)
+    {
+        toggles.insert("handoff_tool", true);
+    }
+    toggles
+}
+
 /// The YAML between the first two `---` lines.
 fn front_matter(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("---\n")?;
