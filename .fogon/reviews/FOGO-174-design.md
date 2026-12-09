@@ -156,3 +156,35 @@ Expected fix:
 ## Scanners
 
 Not applicable at design review (no code).
+
+---
+
+# Design review 3 (revision 6, `c2752ea`; contract 1.10.0)
+
+Result: **approved** (0 blocking, 3 new non-blocking).
+
+## Review 2 findings
+
+| Finding | Status | Where it is now |
+|---|---|---|
+| F2 | fixed | "Edited comments": a comment counts at T only if created before T and not changed after T (`updated_at`, else `revision` 1, else nothing counts); a handler comment changed after T counts as a rejection; deletes can only refuse, except the count (floor). Contract 1.10.0 `Comment.updated_at`/`revision` with `x-fogon-verify` and no fallback. AC25i, AC25j. FOGO-174 description. |
+| N6 | fixed | `routing_queue.failures`; FOGO-177 escalates at 5 (AC35c, FOGO-177 description). |
+| N7 | fixed | Actor types other than `member`/`agent` are `illegal_move`; actor types listed before coding. |
+| N8 | fixed | Interim gap covers edited and deleted verdicts; FOGO-186 counts by first revision (FOGO-186 description). |
+
+Each placement checked against the issue descriptions of FOGO-174, FOGO-186 and FOGO-177.
+
+## New non-blocking findings (checked at security_review)
+
+- N9. Equal timestamps. Use `updated_at < T` (strict), compared at the server's full precision, so an edit in the same
+  instant as the move is treated as after it (fail closed). AC25j should include the equal case.
+- N10. What bumps `updated_at`. If resolving a thread, reactions or other non-content changes bump it, honest moves
+  become `illegal_move` (noise for the Chief of Staff, not a bypass). The Developer reports what sets it as part of the
+  `x-fogon-verify`; if it is not content-only, say so in the PR and prefer `revision` when that one is content-only.
+- N11. For FOGO-186 (carry-over): R2 and R3 read the run's message after the run ended, so the same edit cut applies
+  at `completed_at` (a message edited after the run does not count, a handler verdict edited after the run counts as a
+  rejection). I will check it at FOGO-186's design review.
+
+## Scanners
+
+Not applicable at design review (no code). CI scanners are checked at security_review.
