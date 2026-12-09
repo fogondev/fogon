@@ -6,8 +6,8 @@ use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActivityQuery, ActivityRecord, BoardIssue, ChangeActor, IssueBatch, IssueCursor, IssueTimeline,
-    RemoteComment, RemoteIssue, RemoteRun, RunMessages, StoreOutcome, StoredComment, StoredRun,
-    StoredRunMessages, Timeline,
+    Recipe, RemoteComment, RemoteIssue, RemoteRun, RunMessages, StoreOutcome, StoredComment,
+    StoredRecipe, StoredRun, StoredRunMessages, Timeline,
 };
 
 /// Records an adapter accepted, plus the records it refused. A refused record is named by its
@@ -68,6 +68,15 @@ pub trait UsageSource: Send + Sync {
     /// # Errors
     /// Any other [`OrchestratorError`]; a collection stops at the first one.
     async fn run_message_stats(&self, run: &RemoteId) -> Result<RunMessages, OrchestratorError>;
+}
+
+/// Port to where the recipes of the runs are written: the host (`~/.fogon/run/recipes`), outside
+/// every sandbox. Read only.
+pub trait RecipeSource: Send + Sync {
+    /// The recipe of a run. A recipe that is missing, unreadable, too big, not a plain file, not
+    /// `fogon.recipe/v1` or not valid is none: it is never an error, so it never stops a
+    /// collection.
+    fn recipe(&self, run: &RemoteId) -> Option<Recipe>;
 }
 
 /// Port to where metrics are kept: the state (`fogon-sqlite`).
@@ -197,4 +206,37 @@ pub trait MetricsStore: Send + Sync {
         scope: &StateScope,
         query: &ActivityQuery,
     ) -> Result<Vec<ActivityRecord>, StateError>;
+
+    /// The runs created at or after `created_since` that have no recipe stored.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn runs_without_recipe(
+        &self,
+        scope: &StateScope,
+        created_since: Timestamp,
+    ) -> Result<Vec<RemoteId>, StateError>;
+
+    /// Stores the recipe of each run that has none yet (a stored recipe is never replaced), with
+    /// its role and brigade keys. Returns how many runs it filled.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn store_recipes(
+        &self,
+        scope: &StateScope,
+        recipes: &[(RemoteId, Recipe)],
+    ) -> Result<u64, StateError>;
+
+    /// The recipes of the runs whose start (else creation) is in `[since, until)`; a run with no
+    /// recipe is not listed.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn recipes_between(
+        &self,
+        scope: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRecipe>, StateError>;
 }

@@ -7,14 +7,40 @@ use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActivityQuery, ActivityRecord, Billing, BoardIssue, ChangeActor, CostRules, Gate, IssueBatch,
-    IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, RemoteRun, RunStatus, StageRules,
-    StatusChange, StatusKey, StoreOutcome, StoredComment, StoredRun, TokenCounts, UsageLine,
+    IssueCursor, IssueKey, IssueTimeline, ModelId, ProviderName, Recipe, RemoteRun, RunStatus,
+    StageRules, StatusChange, StatusKey, StoreOutcome, StoredComment, StoredRecipe, StoredRun,
+    TokenCounts, UsageLine,
 };
 
 struct Runs(Vec<StoredRun>, Vec<IssueTimeline>);
 
 #[async_trait]
 impl MetricsStore for Runs {
+    async fn runs_without_recipe(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+    ) -> Result<Vec<RemoteId>, StateError> {
+        Ok(vec![])
+    }
+
+    async fn store_recipes(
+        &self,
+        _: &StateScope,
+        _: &[(RemoteId, Recipe)],
+    ) -> Result<u64, StateError> {
+        Ok(0)
+    }
+
+    async fn recipes_between(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<Vec<StoredRecipe>, StateError> {
+        Ok(vec![])
+    }
+
     async fn message_runs(
         &self,
         _: &StateScope,

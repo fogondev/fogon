@@ -21,6 +21,23 @@ counts for nothing. A run is read once; the first collection after an upgrade re
 
 The first collection after an upgrade fetches every issue once more, to fill those columns.
 
+## The recipe of a run
+
+Every turn writes its recipe on the host before it starts (`~/.fogon/run/recipes/<run id>.json`,
+`fogon.recipe/v1`, see the README): the role, the commit of `fogon`, the hashes of `ROLE.md` and `policy.json`,
+the model and the toggles. The collection reads it for each run it stores and keeps those fields in the run's row,
+plus two short keys (16 hex digits, stable across builds):
+
+- `role_recipe`: role, commit, `ROLE.md` hash, `policy.json` hash, model and toggles of one run. Any difference gives
+  another key.
+- `brigade_recipe`: commit and toggles only: what the whole brigade was running.
+
+A run's recipe is read when the run is first stored, and again on every collection while it is still unknown and
+the run is from the last 30 days (the file may appear later); a stored recipe is never replaced. `--no-collect`
+reads nothing. The reader trusts nothing: a file that is missing, not a plain file, a link, over 64 KiB, not JSON,
+not `fogon.recipe/v1`, named for another run or with an invalid field is no recipe, and the run stays `unknown`.
+It never stops a collection and the content of a bad file is never printed.
+
 ## The issue sheet: `fogon stats --issue FOGO-30`
 
 Whole life of one issue, text or `--json` (`fogon.issue-sheet/v1`; `fogon.stats/v1` is unchanged).
@@ -38,8 +55,10 @@ Whole life of one issue, text or `--json` (`fogon.issue-sheet/v1`; `fogon.stats/
 | Unreadable headers | `unreadable_headers` | Agent comments with no fenced `yaml` header (`missing`) or one the strict reader refuses (`invalid`, also an unknown `fogon:` kind). |
 | First and last status change | `status_changes` | `incomplete: true` when Multica cut the activity log. |
 
+| Recipes | `recipe` | The role recipes of its runs, by role then key: `role`, `role_recipe`, `fogon_commit`, `model`, `runs`. A run with no recipe counts as `role_recipe: "unknown"` (no commit, no model) under its agent's role. |
+
 Not collected yet, present as `null` so the schema does not move later, and listed in `not_collected`:
-`recipe`, `ciso_findings_by_severity`, `pr_outcome`.
+`ciso_findings_by_severity`, `pr_outcome`.
 
 An issue the state does not have is an error (exit code 1). A key that is not a key is a usage error (2).
 
@@ -63,4 +82,22 @@ Per-event rates over the period (`[since, until)`, default the last 7 days), tex
 The refusal rates count only runs whose messages were read, so a run the server no longer has does not dilute
 them. A rule is the normalized reason (see above): the most frequent first.
 
-Rates are grouped by `recipe` (`group_by`). Until runs record their recipe the only group is `unknown`.
+### Groups: one per brigade recipe
+
+Rates are grouped by `brigade_recipe` (`group_by: "recipe"`): one group per recipe seen in the period, the oldest
+first, and an `unknown` group last for what has no recipe (it appears when something is attributed to it, or when
+there is no other group). Each group carries `recipe` (its key), `fogon_commit`, `toggles` (canonical JSON text),
+`runs` (runs of the period), `first_run_at` and `last_run_at` (null when the group has no run in the period); the
+`unknown` group has no commit or toggles. Every rate is computed inside its group.
+
+Attribution:
+
+- A figure of a **run** (runs, failed runs, tool calls, guard refusals) goes to the group of that run's recipe.
+- A figure **per issue** (human interventions per issue and its issue count, agents' comments and their malformed
+  headers, gate visits and rejections) goes to the group of the issue's **first run**, over its whole life (not only
+  the period), so one issue is never split between recipes and its rates do not move when the period does. An issue
+  with no run, or whose first run has no recipe, is `unknown`. So a group may show issue figures and no run in the
+  period.
+
+`--recipe KEY` keeps one group (a key from the `Recipe:` line or the JSON `recipe`, or `unknown`); it needs
+`--rates`. Compare two recipes by putting their groups side by side, never across features.

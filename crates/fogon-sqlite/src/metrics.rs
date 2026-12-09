@@ -9,8 +9,8 @@ use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
     ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, ChangeActor, GuardRefusal,
     HeaderState, IssueBatch, IssueCursor, IssueKey, IssueTimeline, MessageShape, ModelId,
-    ProviderName, RemoteComment, RemoteRun, RunMessages, RunStatus, StoreOutcome, StoredComment,
-    StoredRun, StoredRunMessages, TokenCounts, UsageLine,
+    ProviderName, Recipe, RemoteComment, RemoteRun, RunMessages, RunStatus, StoreOutcome,
+    StoredComment, StoredRecipe, StoredRun, StoredRunMessages, TokenCounts, UsageLine,
 };
 use fogon_core::workflow::domain::MessageKind;
 use sea_query::{Expr, ExprTrait, Func, Query};
@@ -683,6 +683,119 @@ async fn read_refusals(
 
 #[async_trait]
 impl MetricsStore for SqliteStateStore {
+    async fn runs_without_recipe(
+        &self,
+        scope: &StateScope,
+        created_since: Timestamp,
+    ) -> Result<Vec<RemoteId>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .column(MetricRuns::RemoteId)
+            .from(MetricRuns::Table)
+            .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricRuns::BrigadeRecipe).is_null())
+            .and_where(Expr::col(MetricRuns::CreatedAt).gte(created_since.0))
+            .order_by(MetricRuns::RemoteId, sea_query::Order::Asc);
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| read_remote(&text(row, "remote_id")?))
+            .collect()
+    }
+
+    async fn store_recipes(
+        &self,
+        scope: &StateScope,
+        recipes: &[(RemoteId, Recipe)],
+    ) -> Result<u64, StateError> {
+        let mut tx = self.write().await?;
+        let mut filled = 0;
+        for (run, recipe) in recipes {
+            let mut update = Query::update();
+            update
+                .table(MetricRuns::Table)
+                .values([
+                    (MetricRuns::RecipeRole, recipe.role.as_str().into()),
+                    (
+                        MetricRuns::RecipeCommit,
+                        recipe.fogon_commit.as_str().into(),
+                    ),
+                    (
+                        MetricRuns::RecipeRoleMdSha256,
+                        recipe.role_md_sha256.clone().into(),
+                    ),
+                    (
+                        MetricRuns::RecipePolicySha256,
+                        recipe.policy_sha256.clone().into(),
+                    ),
+                    (MetricRuns::RecipeModel, recipe.model.clone().into()),
+                    (MetricRuns::RecipeToggles, recipe.toggles.as_str().into()),
+                    (MetricRuns::RoleRecipe, recipe.role_recipe().into()),
+                    (MetricRuns::BrigadeRecipe, recipe.brigade_recipe().into()),
+                ])
+                .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()))
+                .and_where(Expr::col(MetricRuns::RemoteId).eq(run.as_str()))
+                .and_where(Expr::col(MetricRuns::BrigadeRecipe).is_null());
+            filled += exec(&mut tx, &update).await?;
+        }
+        tx.commit().await.map_err(|e| crate::db::driver_error(&e))?;
+        Ok(filled)
+    }
+
+    async fn recipes_between(
+        &self,
+        scope: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRecipe>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                MetricRuns::RemoteId,
+                MetricRuns::RecipeRole,
+                MetricRuns::RecipeCommit,
+                MetricRuns::RecipeRoleMdSha256,
+                MetricRuns::RecipePolicySha256,
+                MetricRuns::RecipeModel,
+                MetricRuns::RecipeToggles,
+                MetricRuns::RoleRecipe,
+                MetricRuns::BrigadeRecipe,
+            ])
+            .from(MetricRuns::Table)
+            .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricRuns::BrigadeRecipe).is_not_null())
+            .and_where(started_or_created().gte(since.0))
+            .and_where(started_or_created().lt(until.0))
+            .order_by(MetricRuns::RemoteId, sea_query::Order::Asc);
+        let mut found = Vec::new();
+        for row in fetch(&mut conn, &select).await? {
+            let run = text(&row, "remote_id")?;
+            let field = |name: &str| {
+                opt_text(&row, name)?.ok_or_else(|| corrupt("recipe", &run, "a field is missing"))
+            };
+            let recipe = Recipe::new(
+                &field("recipe_role")?,
+                &field("recipe_commit")?,
+                (
+                    opt_text(&row, "recipe_role_md_sha256")?.as_deref(),
+                    opt_text(&row, "recipe_policy_sha256")?.as_deref(),
+                ),
+                opt_text(&row, "recipe_model")?.as_deref(),
+                &field("recipe_toggles")?,
+            )
+            .map_err(|e| corrupt("recipe", &run, e))?;
+            found.push(StoredRecipe {
+                run: read_remote(&run)?,
+                recipe,
+                role_recipe: field("role_recipe")?,
+                brigade_recipe: field("brigade_recipe")?,
+            });
+        }
+        Ok(found)
+    }
+
     async fn issue_cursors(&self, scope: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
         let mut conn = self.read().await?;
         let mut in_flight = Query::select();

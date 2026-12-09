@@ -2941,6 +2941,59 @@ fn ac27d_a_bad_parameter_is_a_400_that_never_echoes_it() {
     assert_eq!(none.json(), json!({"runs": [], "next_cursor": null}));
 }
 
+#[test]
+fn s6_the_collector_stores_the_recipe_of_a_run_from_its_file() {
+    let now = now_millis();
+    let emulator =
+        Emulator::start(Seed::from_json(&activity_seed(now).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    // What the shim writes on the host before a turn: the run 0x203 ran under commit `abc1234`.
+    let dir = home.dir.path().join(".fogon/run/recipes");
+    fs::create_dir_all(&dir).unwrap();
+    let run = uid(0x203);
+    let recipe = json!({"schema": "fogon.recipe/v1", "run_id": run, "role": "developer",
+        "started_at": at(now), "fogon_commit": "abc1234", "fogon_version": "0.1.0",
+        "role_md_sha256": null, "policy_sha256": null, "model": "sonnet", "toggles": {}});
+    fs::write(dir.join(format!("{run}.json")), recipe.to_string()).unwrap();
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    drop(daemon);
+
+    let output = Command::new(fogon_binary())
+        .args([
+            "stats",
+            "--no-collect",
+            "--rates",
+            "--json",
+            "--since",
+            "7d",
+        ])
+        .arg("--config")
+        .arg(home.factory())
+        .arg("--state")
+        .arg(home.dir.path().join(".fogon/state.db"))
+        .env("HOME", home.dir.path())
+        .env("TZ", "UTC")
+        .env("FOGON_TEST_CREDENTIAL_STORE", home.keychain.path())
+        .env_remove("MULTICA_API_TOKEN")
+        .env_remove("FOGON_STATE_PATH")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let rates: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let groups = rates["groups"].as_array().unwrap();
+    let known: Vec<_> = groups.iter().filter(|g| g["recipe"] != "unknown").collect();
+    assert_eq!(known.len(), 1, "{rates}");
+    assert_eq!(known[0]["fogon_commit"], "abc1234");
+    assert_eq!(known[0]["runs"], 1);
+    assert!(
+        groups.iter().any(|g| g["recipe"] == "unknown"),
+        "the other runs have no recipe: {rates}"
+    );
+}
+
 /// The `fogon` binary of `fogon-cli`, built next to `fogond` by a workspace test run.
 fn fogon_binary() -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_fogond")).with_file_name("fogon");

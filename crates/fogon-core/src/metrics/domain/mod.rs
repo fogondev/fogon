@@ -9,6 +9,7 @@ mod conversation;
 mod cost;
 mod events;
 mod guard;
+mod recipe;
 mod stages;
 
 pub use crate::factory::domain::{Billing, Price};
@@ -30,6 +31,7 @@ pub use guard::{
     GuardRefusal, MAX_REASON, MessageEntry, RunMessages, StoredRunMessages, normalize_rule,
     read_guard_refusal,
 };
+pub use recipe::{InvalidRecipe, Recipe, StoredRecipe, UNKNOWN_RECIPE};
 pub use stages::{
     Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
     UNKNOWN_STAGE, rejections, stage_at, stage_times,

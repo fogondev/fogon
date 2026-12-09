@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::ports::{Collected, MetricsStore, UsageSource};
+use super::ports::{Collected, MetricsStore, RecipeSource, UsageSource};
 use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
-use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
+use crate::factory::domain::{AgentState, RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
     Conversation, IssueBatch, IssueCursor, IssueKey, RemoteComment, RemoteIssue, RemoteRun,
-    RunMessages, StoredComment, StoredRun, Timeline, TokenCounts, UsageTotal,
+    RunMessages, StoreOutcome, StoredComment, StoredRun, Timeline, TokenCounts, UsageTotal,
 };
 
 /// Everything `collect_usage` needs.
@@ -14,6 +14,8 @@ pub struct CollectContext<'a> {
     pub state: &'a dyn StateStore,
     /// Where runs come from.
     pub source: &'a dyn UsageSource,
+    /// Where the recipes of the runs are written.
+    pub recipes: &'a dyn RecipeSource,
     /// Where they are kept.
     pub store: &'a dyn MetricsStore,
     /// The factory's scope.
@@ -41,8 +43,20 @@ pub struct CollectSummary {
     pub comments_added: u64,
     /// Runs whose messages were read (counts and guard refusals) for the first time.
     pub messages_read: u64,
+    /// Runs whose recipe was read and stored for the first time.
+    pub recipes_joined: u64,
     /// One line per record or issue that was skipped.
     pub warnings: Vec<String>,
+}
+
+impl CollectSummary {
+    /// Counts what storing one issue changed.
+    fn add(&mut self, outcome: &StoreOutcome) {
+        self.changes_added += outcome.changes_added;
+        self.runs_added += outcome.runs_added;
+        self.runs_updated += outcome.runs_updated;
+        self.comments_added += outcome.comments_added;
+    }
 }
 
 /// Why a collection or a report failed.
@@ -147,6 +161,16 @@ fn is_unchanged(cursor: &IssueCursor, issue: &RemoteIssue) -> bool {
         && !cursor.has_uncollected_messages
 }
 
+/// Gives each agent's role to its stored runs that have none.
+async fn assign_roles(ctx: &CollectContext<'_>, agents: &[AgentState]) -> Result<(), MetricsError> {
+    for agent in agents {
+        ctx.store
+            .assign_role(ctx.scope, &agent.remote_id, agent.role)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Reads the runs and status changes of every issue of the factory's projects into the metrics
 /// store.
 ///
@@ -165,11 +189,7 @@ pub async fn collect_usage(
         return Err(MetricsError::NoProjects);
     }
     let agents = ctx.state.agents(ctx.scope).await?;
-    for agent in &agents {
-        ctx.store
-            .assign_role(ctx.scope, &agent.remote_id, agent.role)
-            .await?;
-    }
+    assign_roles(ctx, &agents).await?;
     let roles: HashMap<&RemoteId, _> = agents.iter().map(|a| (&a.remote_id, a.role)).collect();
     let cursors: HashMap<RemoteId, _> = ctx
         .store
@@ -183,6 +203,8 @@ pub async fn collect_usage(
         projects: projects.len() as u64,
         ..CollectSummary::default()
     };
+    // The runs stored for the first time in this collection: their recipe is looked up at any age.
+    let mut stored_now: Vec<RemoteId> = Vec::new();
     for project in &projects {
         let listed = ctx.source.issues(&project.remote_id).await?;
         summary.warnings.extend(listed.skipped);
@@ -216,6 +238,7 @@ pub async fn collect_usage(
             summary.warnings.extend(comments.skipped);
             let run_messages = read_run_messages(ctx, &issue.id, &fetched.items).await?;
             summary.messages_read += run_messages.len() as u64;
+            let run_ids: Vec<RemoteId> = fetched.items.iter().map(|r| r.id.clone()).collect();
             let (runs, comments) = with_roles(&issue.key, fetched.items, comments.items, &roles);
             let batch = IssueBatch {
                 project: project.remote_id.clone(),
@@ -231,13 +254,39 @@ pub async fn collect_usage(
                 collected_at: ctx.clock.now(),
             };
             let outcome = ctx.store.store_issue(ctx.scope, batch).await?;
-            summary.changes_added += outcome.changes_added;
-            summary.runs_added += outcome.runs_added;
-            summary.runs_updated += outcome.runs_updated;
-            summary.comments_added += outcome.comments_added;
+            summary.add(&outcome);
+            if outcome.runs_added > 0 {
+                stored_now.extend(run_ids);
+            }
         }
     }
+    summary.recipes_joined = join_recipes(ctx, stored_now).await?;
     Ok(summary)
+}
+
+/// How far back a run without a recipe is looked up again: older runs stay unknown.
+const RECIPE_WINDOW_MILLIS: i64 = 30 * 24 * 3_600_000;
+
+/// Reads the recipe of the runs stored in this collection and of every stored run of the last 30
+/// days that has none (its file did not exist yet), and stores the ones found. A stored recipe
+/// is never replaced, so a run that has one is ignored.
+async fn join_recipes(
+    ctx: &CollectContext<'_>,
+    stored_now: Vec<RemoteId>,
+) -> Result<u64, MetricsError> {
+    let since = Timestamp(ctx.clock.now().0.saturating_sub(RECIPE_WINDOW_MILLIS));
+    let mut wanted = ctx.store.runs_without_recipe(ctx.scope, since).await?;
+    let mut seen: HashSet<RemoteId> = wanted.iter().cloned().collect();
+    wanted.extend(
+        stored_now
+            .into_iter()
+            .filter(|run| seen.insert(run.clone())),
+    );
+    let found: Vec<_> = wanted
+        .into_iter()
+        .filter_map(|run| ctx.recipes.recipe(&run).map(|recipe| (run, recipe)))
+        .collect();
+    Ok(ctx.store.store_recipes(ctx.scope, &found).await?)
 }
 
 /// The grand total of the runs that started (else were created) in `[since, until)`.

@@ -200,6 +200,14 @@ pub(crate) enum MetricRuns {
     CreatedAt,
     StartedAt,
     CompletedAt,
+    RecipeRole,
+    RecipeCommit,
+    RecipeRoleMdSha256,
+    RecipePolicySha256,
+    RecipeModel,
+    RecipeToggles,
+    RoleRecipe,
+    BrigadeRecipe,
 }
 
 #[derive(Iden, Clone, Copy)]

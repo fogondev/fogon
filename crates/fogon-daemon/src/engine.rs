@@ -32,6 +32,8 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
+use fogon_sandbox::recipe_files::RecipeFiles;
+
 use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::line::{Live, Tracker, fetch};
@@ -257,9 +259,12 @@ impl Engine {
     /// `collector.recovered`; every success after the first appends the diff of the snapshot
     /// against the last one (the first only sets the baseline).
     async fn cycle(&self) {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let recipes = RecipeFiles::of_home(home.as_deref());
         let ctx = CollectContext {
             state: &self.store,
             source: &*self.orchestrator,
+            recipes: &recipes,
             store: &self.store,
             scope: &self.scope,
             clock: &SystemClock,
