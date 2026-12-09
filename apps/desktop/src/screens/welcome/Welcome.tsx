@@ -1,9 +1,11 @@
 import { Ember } from "@fogon/brand";
-import { Button, Notice, PageTitle } from "@fogon/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { Notice, PageTitle } from "@fogon/ui";
+import { type ReactNode, useEffect } from "react";
 import { Navigate } from "react-router";
+import { CopyCommand } from "../../app/CopyCommand.tsx";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { DEFAULT_PROJECT } from "../../app/params.ts";
+import { SetupChecks } from "../setup/SetupChecks.tsx";
 
 /** How often the welcome screen asks again while there is no daemon. */
 export const RETRY_MS = 2000;
@@ -46,7 +48,6 @@ function Frame({ children }: { children: ReactNode }) {
 export function Welcome() {
   const client = useFogond();
   const state = useConnectionState();
-  const [copied, setCopied] = useState(false);
   const searching = state.kind !== "connected" && state.kind !== "incompatible";
 
   useEffect(() => {
@@ -68,7 +69,10 @@ export function Welcome() {
   if (state.kind === "connected") {
     return (
       <Frame>
-        <p className="text-ink-muted">Fogón has no kitchen set up yet. The checks come next.</p>
+        <p className="text-ink-muted">
+          Fogón has no kitchen set up yet. Here is what this machine has.
+        </p>
+        <SetupChecks setupMode />
       </Frame>
     );
   }
@@ -87,19 +91,7 @@ export function Welcome() {
         <Ember station="chief-of-staff" face="worried" size={72} />
         <p>{reasonText(state.reason)}</p>
         <p className="text-ink-muted">Start it in a terminal:</p>
-        <div className="flex items-center gap-2">
-          <code className="rounded-control bg-surface-raised px-3 py-1 font-mono">
-            {FOGOND_COMMAND}
-          </code>
-          <Button
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard.writeText(FOGOND_COMMAND).then(() => setCopied(true));
-            }}
-          >
-            {copied ? "Copied" : "Copy"}
-          </Button>
-        </div>
+        <CopyCommand command={FOGOND_COMMAND} />
       </Frame>
     );
   }

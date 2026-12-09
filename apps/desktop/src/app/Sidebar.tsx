@@ -1,4 +1,4 @@
-import { Activity, ChefHat, Flame, MessageCircle, Soup } from "lucide-react";
+import { Activity, ChefHat, Flame, MessageCircle, Soup, Stethoscope } from "lucide-react";
 import type { ReactNode } from "react";
 import { NavLink } from "react-router";
 import { DEFAULT_PROJECT } from "./params.ts";
@@ -42,6 +42,17 @@ export function Sidebar() {
           </NavLink>
         ))}
       </nav>
+      <NavLink
+        to="/setup"
+        className={({ isActive }) =>
+          `mt-2 flex items-center gap-2 rounded-control border-t border-surface-border px-3 py-1.5 text-body-sm ${
+            isActive ? "text-ink-foreground" : "text-ink-muted hover:bg-surface-raised"
+          }`
+        }
+      >
+        <Stethoscope size={16} strokeWidth={1.75} aria-hidden />
+        Kitchen checks
+      </NavLink>
       <div className="px-2 py-3 text-label text-ink-faint">Embers</div>
     </aside>
   );

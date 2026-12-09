@@ -6,6 +6,7 @@ import { Chat } from "../screens/chat/Chat.tsx";
 import { Line } from "../screens/line/Line.tsx";
 import { Pass } from "../screens/pass/Pass.tsx";
 import { Service } from "../screens/service/Service.tsx";
+import { SetupPage } from "../screens/setup/SetupPage.tsx";
 import { Welcome } from "../screens/welcome/Welcome.tsx";
 import { NotFound } from "./NotFound.tsx";
 import { isIssueKey, isName } from "./params.ts";
@@ -58,6 +59,7 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
             </Guard>
           ),
         },
+        { path: "setup", element: <SetupPage /> },
         { path: "service", element: <Service /> },
         { path: "line", element: <Line /> },
         {
