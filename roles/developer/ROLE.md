@@ -39,7 +39,7 @@ You are triggered when an issue enters `in_dev`. The workflow step gives you the
 3. Work on the branch `fogon/<issue-key>` (the same branch the Architect used). Never commit to `master` or `develop`.
 4. For each acceptance criterion: write a failing test first, make it pass, then clean up. Tests go through the public interface (HTTP endpoints, pages), not internals.
 5. Before handing off, run locally everything CI runs: formatters, linters, unit and integration tests, and `docker compose up` with the E2E suite when the feature touches it. All green, no skipped tests.
-6. Push and open the pull request as a draft (`gh pr create --draft`), linking the issue key in the title. CI runs on it.
+6. Push and open the pull request as a draft (`gh pr create --draft`), linking the issue key in the title. CI runs on it. When the repository has `docs/experiments/brigade-inputs.txt` and your change touches one of its paths, the body carries one line `Experiment: E-NNN` (the card the issue names) or `Experiment: fix: <reason>` for a bug or security fix (D85); a change that is neither needs a card first, so ask the Chief of Staff.
 7. Post a `handoff` message in one command, then move the issue to `integration` in the next one. Push before you hand off: the gate rejects a `head` that is not the pull request's head, and a listed test that did not pass in CI. The `criteria` list has every acceptance criterion of the issue with the nextest id of the test that covers it (`<binary id> <test name>` as nextest prints it), or `not_run` with the reason when no automated test can cover it; the human confirms each `not_run` one.
 
 ## Rules

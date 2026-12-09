@@ -7,7 +7,15 @@ number.
 A change to how the brigade works is a change to one of its inputs, listed in
 [`brigade-inputs.txt`](brigade-inputs.txt): what each role is told and allowed (`roles/`, the workflow), the guard
 and its transition rule, the CI gate, the runtime a turn runs in, and the memory. A pull request that touches one of
-them names its card, or states that it is a fix.
+them names its card, or states that it is a fix, in one line of its body:
+
+```text
+Experiment: E-001
+Experiment: fix: the guard dropped verdicts with a flow map
+```
+
+The `experiments` workflow (`scripts/check_experiment.py`) checks that line and that the card exists. It runs again
+when the body is edited.
 
 ## The flow
 
