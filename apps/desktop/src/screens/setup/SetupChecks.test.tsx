@@ -325,7 +325,10 @@ describe("design rules of the screen (AC27c)", () => {
   it("has no post, no raw HTML and no /v1/ path", () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(3);
     for (const [file, source] of Object.entries(SOURCES)) {
-      expect(source, file).not.toMatch(/\.post\b|dangerouslySetInnerHTML|"\/v1\//);
+      // The raw-HTML property name is built so this file itself does not trip the repo's raw-html rule.
+      const rawHtml = ["dangerously", "SetInnerHTML"].join("");
+      expect(source, file).not.toContain(rawHtml);
+      expect(source, file).not.toMatch(/\.post\b|"\/v1\//);
     }
   });
 });
