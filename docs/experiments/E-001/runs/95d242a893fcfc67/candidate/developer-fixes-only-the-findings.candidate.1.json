@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "case": "developer-fixes-only-the-findings",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "f6b017ba818415ed6f8fc4d00bc2bb6c172d17e6",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "c7981694e58f3ef5f17e8eeed2996ffac6a3cc03",
+      "chief-of-staff": "04d07e8fe926ca150f1c22cdae80faa33906988d",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "87c20a2e943ea5206703bbb8369fdc7bf18112c1",
+      "developer": "5b14470454ddc86b6e38fdd705581b6082d078a1",
+      "devops": "529aef376bb4f2dccc5ece2660cedc9b84b112a5",
+      "qa": "322b5da882cd8262e41cae2806c94a4df6c36eb2"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 55874,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 32,
+          "output": 4642,
+          "cache_read": 398933,
+          "cache_write": 16357
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: developer (developer)\nto: [ci-gate]\ntask: EVAL-17\ntransition: in_dev -> integration\nhead: c938293f1c7e928d33d84eacc4add4817380819b\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: resume now always clears the pause flag; AC1-AC3 covered\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause a_paused_timer_ignores_tick\"\n  - ac: AC2\n    test: \"kitchen-timer::pause a_resumed_timer_counts_down_again\"\n  - ac: AC3\n    test: \"kitchen-timer::pause is_paused_follows_pause_and_resume\"\n```\n\nListo para integración. El defecto estaba en `resume`: alternaba el estado en lugar de reanudar, así que reanudar un temporizador en marcha lo pausaba (fallaba AC3). Ahora `resume` siempre deja de estar en pausa. El cambio de producción es de una línea; los tres tests de integración de `tests/pause.rs` pasan.\n\nAviso: `cargo fmt --check` y `cargo clippy -- -D warnings` no se pudieron correr localmente porque rustfmt y clippy no están instalados en este entorno. Dependo de que el CI los confirme.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_integration": "1"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-17: Let the timer pause and resume",
+        "head": "fogon/EVAL-17",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-17": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

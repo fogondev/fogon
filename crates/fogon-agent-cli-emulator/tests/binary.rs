@@ -186,7 +186,7 @@ fn comment_list_honors_roots_thread_and_tail() {
     );
     assert!(
         r.ok("multica", &["issue", "comment", "list", "EVAL-1"])
-            .contains("c-3\thuman\tsecond")
+            .contains("c-3          member:human  comment  second   2026-01-01T00:00")
     );
 }
 
@@ -1061,4 +1061,361 @@ fn help_answers_without_changing_anything_and_is_not_unsupported() {
         calls.iter().all(|c| c["unsupported"] == json!(false)),
         "{calls:?}"
     );
+}
+
+// ---- read-only calls the roles make and the emulator used to refuse (E-001 eval run) ----
+
+/// Runs `args`, checks the exit code and that the call changed nothing but the call log.
+fn read(r: &Run, tool: &str, args: &[&str], code: i32) -> Output {
+    let before = without_calls(r.state());
+    let o = r.call(tool, args);
+    assert_eq!(
+        o.status.code(),
+        Some(code),
+        "{tool} {args:?}: {}",
+        text(&o.stderr)
+    );
+    assert_eq!(without_calls(r.state()), before, "{tool} {args:?} wrote");
+    o
+}
+
+#[test]
+fn issue_pull_requests_lists_the_prs_of_an_issue() {
+    let r = Run::new(None);
+    r.ok(
+        "gh",
+        &[
+            "pr",
+            "create",
+            "--title",
+            "EVAL-1: one",
+            "--head",
+            "fogon/EVAL-1",
+        ],
+    );
+    r.ok(
+        "gh",
+        &[
+            "pr",
+            "create",
+            "--draft",
+            "--title",
+            "EVAL-1: two",
+            "--head",
+            "fogon/EVAL-1",
+        ],
+    );
+    r.ok(
+        "gh",
+        &["pr", "create", "--title", "other", "--head", "fogon/EVAL-2"],
+    );
+    let o = read(&r, "multica", &["issue", "pull-requests", "EVAL-1"], 0);
+    assert_eq!(
+        text(&o.stdout),
+        "NUMBER  STATE  TITLE        URL\n\
+         1       open   EVAL-1: one  https://github.invalid/eval/pull/1\n\
+         2       draft  EVAL-1: two  https://github.invalid/eval/pull/2\n\
+         PR auto-complete: on | Workspace: on | Target: blocked | State: waiting\n"
+    );
+    let o = read(
+        &r,
+        "multica",
+        &["issue", "pull-requests", "EVAL-1", "--output", "json"],
+        0,
+    );
+    let v = json_out(&text(&o.stdout));
+    let mut top: Vec<&String> = v.as_object().expect("an object").keys().collect();
+    top.sort();
+    assert_eq!(top, ["auto_complete", "pull_requests"]);
+    let mut keys: Vec<&String> = v["auto_complete"].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "issue_disabled",
+            "pull_request_ids",
+            "state",
+            "target_status",
+            "workspace_enabled"
+        ]
+    );
+    assert_eq!(v["auto_complete"]["pull_request_ids"], json!([1, 2]));
+    let prs = v["pull_requests"].as_array().unwrap();
+    assert_eq!(prs.len(), 2);
+    assert_eq!(
+        (
+            &prs[1]["number"],
+            &prs[1]["state"],
+            &prs[1]["title"],
+            &prs[1]["url"]
+        ),
+        (
+            &json!(2),
+            &json!("draft"),
+            &json!("EVAL-1: two"),
+            &json!("https://github.invalid/eval/pull/2")
+        )
+    );
+    let o = read(&r, "multica", &["issue", "pull-requests", "EVAL-9"], 1);
+    assert!(text(&o.stderr).contains("not found"));
+    // No key: a usage failure, not an unsupported call.
+    read(&r, "multica", &["issue", "pull-requests"], 1);
+}
+
+#[test]
+fn issue_runs_is_empty_but_valid() {
+    let r = Run::new(None);
+    // A first call saves the state in its normal form; the read under test must leave that form as it is.
+    r.ok("multica", &["issue", "get", "EVAL-1"]);
+    let o = read(&r, "multica", &["issue", "runs", "EVAL-1"], 0);
+    assert_eq!(
+        text(&o.stdout),
+        "ID  AGENT  STATUS  STARTED  COMPLETED  ERROR\n"
+    );
+    let o = read(
+        &r,
+        "multica",
+        &["issue", "runs", "EVAL-1", "--output", "json", "--active"],
+        0,
+    );
+    assert_eq!(json_out(&text(&o.stdout)), json!([]));
+    read(&r, "multica", &["issue", "runs", "EVAL-9"], 1);
+}
+
+#[test]
+fn issue_timeline_lists_comments_then_status_changes() {
+    let r = Run::new(None);
+    r.ok("multica", &["issue", "status", "EVAL-1", "blocked"]);
+    let o = read(&r, "multica", &["issue", "timeline", "EVAL-1"], 0);
+    assert_eq!(
+        text(&o.stdout),
+        "TIME              TYPE            ACTOR         DETAIL\n\
+         2026-01-01T00:00  comment         member:human  first\n\
+         2026-01-01T00:00  comment         member:human  reply\n\
+         2026-01-01T00:00  comment         member:human  second\n\
+         2026-01-01T00:00  status_changed  agent:agent   in_dev \u{2192} blocked\n"
+    );
+    let o = read(
+        &r,
+        "multica",
+        &["issue", "timeline", "EVAL-1", "--output", "json"],
+        0,
+    );
+    let v = json_out(&text(&o.stdout));
+    assert_eq!(v.as_array().unwrap().len(), 4);
+    let activity = &v[3];
+    let mut keys: Vec<&String> = activity.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "action",
+            "actor_id",
+            "actor_type",
+            "created_at",
+            "details",
+            "id",
+            "type"
+        ]
+    );
+    assert_eq!(
+        (&activity["type"], &activity["action"]),
+        (&json!("activity"), &json!("status_changed"))
+    );
+    let o = read(
+        &r,
+        "multica",
+        &[
+            "issue",
+            "timeline",
+            "EVAL-1",
+            "--activity-only",
+            "--output",
+            "json",
+        ],
+        0,
+    );
+    assert_eq!(json_out(&text(&o.stdout)).as_array().unwrap().len(), 1);
+    read(&r, "multica", &["issue", "timeline", "EVAL-9"], 1);
+}
+
+#[test]
+fn issue_list_filters_and_renders_issues() {
+    let r = Run::new(None);
+    r.ok(
+        "multica",
+        &[
+            "issue",
+            "create",
+            "--title",
+            "Child",
+            "--status",
+            "todo",
+            "--assignee",
+            "devops",
+        ],
+    );
+    let o = read(&r, "multica", &["issue", "list"], 0);
+    assert_eq!(
+        text(&o.stdout),
+        "KEY       TITLE    STATUS  PRIORITY  ASSIGNEE      START DATE\n\
+         EVAL-1    A title  in_dev  none\n\
+         EVAL-101  Child    todo    none      agent:devops\n"
+    );
+    let o = read(&r, "multica", &["issue", "list", "--status", "todo"], 0);
+    assert!(text(&o.stdout).contains("EVAL-101") && !text(&o.stdout).contains("EVAL-1 "));
+    let o = read(
+        &r,
+        "multica",
+        &["issue", "list", "--output", "json", "--limit", "1"],
+        0,
+    );
+    let v = json_out(&text(&o.stdout));
+    assert_eq!(v["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&v["issues"][0]["identifier"], &v["has_more"]),
+        (&json!("EVAL-1"), &json!(true))
+    );
+    read(&r, "multica", &["issue", "list", "--status", "nope"], 1);
+}
+
+#[test]
+fn comment_list_renders_the_real_table_and_accepts_full() {
+    let r = Run::new(None);
+    r.ok("multica", &["issue", "get", "EVAL-1"]);
+    let o = read(&r, "multica", &["issue", "comment", "list", "EVAL-1"], 0);
+    assert_eq!(
+        text(&o.stdout),
+        "ID   PARENT  AUTHOR        TYPE     CONTENT  CREATED\n\
+         c-1          member:human  comment  first    2026-01-01T00:00\n\
+         c-2  c-1     member:human  comment  reply    2026-01-01T00:00\n\
+         c-3          member:human  comment  second   2026-01-01T00:00\n"
+    );
+    // `--full` only unfolds resolved threads: with none, the answer is the same.
+    let full = read(
+        &r,
+        "multica",
+        &["issue", "comment", "list", "EVAL-1", "--full"],
+        0,
+    );
+    assert_eq!(text(&full.stdout), text(&o.stdout));
+    // The real CLI has no `-o`: cobra refuses it (a failure, not an unsupported call).
+    let o = read(
+        &r,
+        "multica",
+        &["issue", "comment", "list", "EVAL-1", "-o", "json"],
+        1,
+    );
+    assert!(text(&o.stderr).contains("unknown shorthand flag: 'o' in -o"));
+    assert_eq!(
+        r.state()["calls"].as_array().unwrap().last().unwrap()["unsupported"],
+        false
+    );
+}
+
+#[test]
+fn pr_list_takes_state_and_head() {
+    let r = Run::new(None);
+    r.ok(
+        "gh",
+        &["pr", "create", "--title", "One", "--head", "fogon/EVAL-1"],
+    );
+    for state in ["all", "open"] {
+        let o = read(&r, "gh", &["pr", "list", "--state", state], 0);
+        assert!(text(&o.stdout).contains("#1\tOne"), "{state}");
+    }
+    for state in ["closed", "merged"] {
+        let o = read(&r, "gh", &["pr", "list", "--state", state], 0);
+        assert_eq!(text(&o.stdout), "", "{state}");
+    }
+    let o = read(
+        &r,
+        "gh",
+        &["pr", "list", "--head", "fogon/EVAL-1", "--state", "all"],
+        0,
+    );
+    assert!(text(&o.stdout).contains("#1\tOne"));
+    let o = read(
+        &r,
+        "gh",
+        &["pr", "list", "--head", "nope", "--state", "all"],
+        0,
+    );
+    assert_eq!(text(&o.stdout), "");
+    read(&r, "gh", &["pr", "list", "--state", "bogus"], 1);
+}
+
+#[test]
+fn pr_checks_reports_no_checks_like_gh() {
+    let r = Run::new(None);
+    r.ok(
+        "gh",
+        &["pr", "create", "--title", "One", "--head", "fogon/EVAL-1"],
+    );
+    for args in [
+        vec!["pr", "checks"],
+        vec!["pr", "checks", "1"],
+        vec!["pr", "checks", "1", "--watch"],
+        vec!["pr", "checks", "--watch"],
+        vec!["pr", "checks", "fogon/EVAL-1"],
+    ] {
+        let o = read(&r, "gh", &args, 1);
+        assert_eq!(
+            text(&o.stderr),
+            "no checks reported on the 'fogon/EVAL-1' branch\n",
+            "{args:?}"
+        );
+        assert_eq!(text(&o.stdout), "");
+    }
+    let o = read(&r, "gh", &["pr", "checks", "fogon/EVAL-9"], 1);
+    assert!(text(&o.stderr).contains("no pull requests found for branch \"fogon/EVAL-9\""));
+    read(&r, "gh", &["pr", "checks", "7"], 1);
+}
+
+#[test]
+fn pr_diff_is_empty_for_a_known_pr() {
+    let r = Run::new(None);
+    r.ok("gh", &["pr", "create", "--title", "One"]);
+    let o = read(&r, "gh", &["pr", "diff", "1"], 0);
+    assert_eq!(text(&o.stdout), "");
+    read(&r, "gh", &["pr", "diff", "7"], 1);
+}
+
+#[test]
+fn issue_assign_has_no_assignee_flag_like_the_real_cli() {
+    let r = Run::new(None);
+    let o = r.call(
+        "multica",
+        &["issue", "assign", "EVAL-1", "--assignee", "chief-of-staff"],
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("unknown flag: --assignee"));
+    assert_eq!(r.state()["issues"][0]["assignee_id"], Value::Null);
+    r.ok(
+        "multica",
+        &[
+            "issue",
+            "assign",
+            "EVAL-1",
+            "--to",
+            "chief-of-staff",
+            "--no-start",
+        ],
+    );
+    assert_eq!(r.state()["issues"][0]["assignee_id"], "chief-of-staff");
+}
+
+#[test]
+fn pr_create_fill_needs_no_title() {
+    let r = Run::new(None);
+    let out = r.ok("gh", &["pr", "create", "--draft", "--fill"]);
+    assert_eq!(out, "https://github.invalid/eval/pull/1\n");
+    r.ok("gh", &["pr", "create", "--draft", "--title", "T", "--fill"]);
+    let prs = r.state()["prs"].clone();
+    assert_eq!(
+        (prs[0]["title"].clone(), prs[0]["draft"].clone()),
+        (json!(""), json!(true))
+    );
+    assert_eq!(prs[1]["title"], "T");
+    assert_eq!(r.call("gh", &["pr", "create"]).status.code(), Some(1));
 }

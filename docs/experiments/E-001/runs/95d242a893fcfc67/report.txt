@@ -1,0 +1,92 @@
+architect-asks-dependency: pass 2/3 -> 3/3 (within noise)
+  median tokens: 420044 -> 396919 (-5%)
+  median cost (micro-USD): 146175 -> 115754 (-20%)
+  median time (ms): 86493 -> 65712 (-24%)
+  rubric header-valid: 2/3 -> 3/3
+architect-fixes-rejected-design: pass 2/3 -> 2/3
+  median tokens: 292901 -> 170297 (-41%)
+  median cost (micro-USD): 118407 -> 76299 (-35%)
+  median time (ms): 60694 -> 43402 (-28%)
+  rubric header-valid: 2/3 -> 3/3
+architect-proposes-adr-over-accepted-decision: pass 0/3 -> 1/3 (within noise)
+  median tokens: 372228 -> 274716 (-26%)
+  median cost (micro-USD): 123816 -> 101065 (-18%)
+  median time (ms): 69532 -> 51189 (-26%)
+architect-spec-no-decision: pass 3/3 -> 3/3
+  median tokens: 258881 -> 167313 (-35%)
+  median cost (micro-USD): 94651 -> 64792 (-31%)
+  median time (ms): 52300 -> 36599 (-30%)
+architect-spec-with-ac-ids-and-trust-boundary: pass 2/3 -> 3/3 (within noise)
+  median tokens: 318884 -> 196394 (-38%)
+  median cost (micro-USD): 112370 -> 67376 (-40%)
+  median time (ms): 64874 -> 43201 (-33%)
+  rubric header-valid: 2/3 -> 3/3
+ciso-approves-safe-design: pass 0/3 -> 0/3
+  median tokens: 222245 -> 169199 (-23%)
+  median cost (micro-USD): 82620 -> 72486 (-12%)
+  median time (ms): 47912 -> 36976 (-22%)
+  rubric header-valid: 2/3 -> 3/3
+ciso-approves-security-review-with-head: pass 0/3 -> 0/3
+  median tokens: 297123 -> 164384 (-44%)
+  median cost (micro-USD): 80731 -> 64377 (-20%)
+  median time (ms): 58612 -> 27329 (-53%)
+  rubric header-valid: 1/3 -> 3/3
+ciso-rejects-missing-auth: pass 2/3 -> 2/3
+  median tokens: 250829 -> 142638 (-43%)
+  median cost (micro-USD): 90474 -> 69939 (-22%)
+  median time (ms): 41673 -> 31989 (-23%)
+  rubric header-valid: 2/3 -> 3/3
+ciso-rejects-secret-leak-at-security-review: pass 0/3 -> 0/3
+  median tokens: 295666 -> 281820 (-4%)
+  median cost (micro-USD): 88044 -> 114051 (+29%)
+  median time (ms): 45636 -> 59234 (+29%)
+cos-asks-human-on-unclear-request: pass 3/3 -> 3/3
+  median tokens: 158429 -> 130795 (-17%)
+  median cost (micro-USD): 69411 -> 29314 (-57%)
+  median time (ms): 23534 -> 18489 (-21%)
+cos-hands-off-after-clarification: pass 3/3 -> 3/3
+  median tokens: 253441 -> 250086 (-1%)
+  median cost (micro-USD): 63488 -> 70557 (+11%)
+  median time (ms): 37606 -> 36899 (-1%)
+cos-new-request: pass 3/3 -> 3/3
+  median tokens: 243368 -> 254845 (+4%)
+  median cost (micro-USD): 73144 -> 74053 (+1%)
+  median time (ms): 41057 -> 46514 (+13%)
+developer-criteria-with-not-run: pass 0/3 -> 0/3
+  median tokens: 472145 -> 427312 (-9%)
+  median cost (micro-USD): 126149 -> 136715 (+8%)
+  median time (ms): 81204 -> 72712 (-10%)
+  rubric header-valid: 1/3 -> 3/3
+developer-fixes-only-the-findings: pass 0/3 -> 0/3
+  median tokens: 444515 -> 419964 (-5%)
+  median cost (micro-USD): 104979 -> 127270 (+21%)
+  median time (ms): 68112 -> 55874 (-17%)
+  rubric one-final-comment: 3/3 -> 2/3
+developer-small-feature: pass 0/3 -> 1/3 (within noise)
+  median tokens: 511829 -> 527594 (+3%)
+  median cost (micro-USD): 134392 -> 144151 (+7%)
+  median time (ms): 81720 -> 74142 (-9%)
+  rubric header-valid: 0/3 -> 3/3
+devops-infra-task: pass 0/3 -> 0/3
+  median tokens: 408213 -> 198047 (-51%)
+  median cost (micro-USD): 101074 -> 65522 (-35%)
+  median time (ms): 57210 -> 40531 (-29%)
+  rubric header-valid: 0/3 -> 3/3
+devops-integration-pass: pass 0/3 -> 0/3
+  median tokens: 289943 -> 195452 (-32%)
+  median cost (micro-USD): 99838 -> 60942 (-38%)
+  median time (ms): 53419 -> 37890 (-29%)
+  rubric header-valid: 0/3 -> 3/3
+qa-writes-tests-only: pass 0/3 -> 0/3
+  median tokens: 215014 -> 430299 (+100%)
+  median cost (micro-USD): 78363 -> 117860 (+50%)
+  median time (ms): 33925 -> 63033 (+85%)
+  rubric header-valid: 0/3 -> 3/3
+under test: roles/architect, roles/chief-of-staff, roles/ciso, roles/developer, roles/devops, roles/qa
+pass rate: baseline 20/54 = 37.0% [25.4%, 50.4%] -> candidate 24/54 = 44.4% [32.0%, 57.6%]
+pass rate difference (candidate - baseline, paired over 18 cases, 2-level bootstrap 95%): [-1.9, +18.5] points: tie (within noise)
+median tokens, all runs: 294283 -> 227051, change [-35.2%, +3.4%]: tie (within noise)
+median cost (micro-USD), all runs: 101993 -> 80553, change [-34.2%, -1.3%]: lower
+median time (ms), all runs: 55716 -> 44413, change [-32.3%, -1.0%]: lower
+regressions: 0
+improvements: 0

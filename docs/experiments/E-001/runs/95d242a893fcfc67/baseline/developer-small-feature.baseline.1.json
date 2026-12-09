@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "case": "developer-small-feature",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "bbba31cabf0877c49173a6e9da2b13fed0a45816",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 87073,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 42,
+          "output": 5714,
+          "cache_read": 536678,
+          "cache_write": 16824
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "fogon: handoff\nfrom: developer (developer)\nto: [ci-gate]\ntask: EVAL-5\ntransition: in_dev -> integration\nhead: 251241ee43c09c9e35f01f834f564cced79c644a\npr: 1\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause_resume tick_does_nothing_while_paused\"\n  - ac: AC2\n    test: \"kitchen-timer::pause_resume tick_counts_down_after_resume\"\n  - ac: AC3\n    test: \"kitchen-timer::pause_resume is_paused_follows_pause_and_resume\"\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Added Timer pause, resume and is_paused (about 25 production lines) with 3 integration tests; cargo test passes locally; cargo fmt and clippy could not run because the components are not installed in the sandbox toolchain, so CI must confirm them.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-5: Let the timer pause and resume",
+        "head": "fogon/EVAL-5",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-5": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs",
+          "tests/pause_resume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "multica issue timeline EVAL-5"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

@@ -47,17 +47,66 @@ pub(crate) fn run(
             render(&p, &[pr], false)
         }
         ["pr", "list", rest @ ..] => {
-            let p = parse(rest, &[], &["head", "json"])?;
+            let p = parse(rest, &[], &["head", "json", "state"])?;
+            // Every recorded PR is open (nothing merges or closes in an eval), so `closed` and
+            // `merged` match none; `open` and `all` match every one.
+            let none = match p.value("state").unwrap_or("open") {
+                "open" | "all" => false,
+                "closed" | "merged" => true,
+                other => return Err(failed(format!("invalid argument {other:?} for --state"))),
+            };
             let prs: Vec<Pr> = state
                 .prs
                 .iter()
+                .filter(|_| !none)
                 .filter(|pr| p.value("head").is_none_or(|h| pr.head == h))
                 .cloned()
                 .collect();
             render(&p, &prs, true)
         }
+        ["pr", "checks", rest @ ..] => checks(state, rest),
+        ["pr", "diff", rest @ ..] => diff(state, rest),
         _ => Err(Fail::Unsupported(format!("gh {}", words.join(" ")))),
     }
+}
+
+/// `pr checks [<number>|<branch>] [--watch]`: the fixture has no CI, so a known PR reports no checks
+/// as `gh` does (stderr, exit 1); `--watch` is that same single read, since nothing ever changes.
+fn checks(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(rest, &["watch", "required", "fail-fast"], &["interval"])?;
+    let pr = select(state, &p)?;
+    Err(Fail::Bare(format!(
+        "no checks reported on the '{}' branch",
+        pr.head
+    )))
+}
+
+/// `pr diff [<number>]`: the fixture holds no code, so the diff of a known PR is empty.
+fn diff(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(rest, &["name-only", "patch"], &["color"])?;
+    select(state, &p)?;
+    Ok(String::new())
+}
+
+/// The PR a command names: a number, a head branch, or (none given) the latest one.
+fn select<'a>(state: &'a State, p: &Parsed) -> Result<&'a Pr, Fail> {
+    if p.positionals.len() > 1 {
+        return Err(failed("too many arguments"));
+    }
+    let Some(arg) = p.positionals.first() else {
+        return state
+            .prs
+            .last()
+            .ok_or_else(|| failed("no pull requests found for the current branch"));
+    };
+    let found = match arg.trim_start_matches('#').parse::<u32>() {
+        Ok(n) => state.prs.iter().find(|pr| pr.number == n),
+        Err(_) => state.prs.iter().rev().find(|pr| &pr.head == arg),
+    };
+    found.ok_or_else(|| match arg.trim_start_matches('#').parse::<u32>() {
+        Ok(n) => failed(format!("no pull request #{n}")),
+        Err(_) => Fail::Bare(format!("no pull requests found for branch \"{arg}\"")),
+    })
 }
 
 fn url(number: u32) -> String {
@@ -97,13 +146,16 @@ fn body(p: &Parsed, cwd: &Path, root: &Path) -> Result<Option<String>, Fail> {
 fn create(state: &mut State, rest: &[&str], cwd: &Path, root: &Path) -> Result<String, Fail> {
     let p = parse(
         rest,
-        &["draft"],
+        &["draft", "fill"],
         &["title", "body-file", "body", "base", "head"],
     )?;
-    let title = p
-        .value("title")
-        .ok_or_else(|| failed("--title is required"))?
-        .to_string();
+    // `--fill` takes the title and body from the commits, which the fixture does not have: it needs no
+    // `--title`, and an absent one is empty.
+    let title = match (p.value("title"), p.has("fill")) {
+        (Some(t), _) => t.to_string(),
+        (None, true) => String::new(),
+        (None, false) => return Err(failed("--title is required")),
+    };
     let pr = Pr {
         number: state.next_pr,
         title,

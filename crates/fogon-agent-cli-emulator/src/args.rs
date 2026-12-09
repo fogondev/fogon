@@ -48,6 +48,14 @@ impl Parsed {
     }
 }
 
+/// The long name of a short flag the real CLIs have: `gh`'s `-s` is `--state`.
+fn short(arg: &str) -> Option<&'static str> {
+    match arg {
+        "-s" => Some("state"),
+        _ => None,
+    }
+}
+
 /// Parses `args` with the given switches (no value) and value flags (names without `--`).
 pub(crate) fn parse(args: &[&str], switches: &[&str], values: &[&str]) -> Result<Parsed, Fail> {
     let mut parsed = Parsed {
@@ -60,6 +68,21 @@ pub(crate) fn parse(args: &[&str], switches: &[&str], values: &[&str]) -> Result
         let arg = args[i];
         i += 1;
         let Some(flag) = arg.strip_prefix("--") else {
+            // A short flag is the one the real CLIs share (`-s`), only where its long form is taken.
+            // `multica` has no `-o`: cobra refuses it itself, which is a failure, not an unsupported call.
+            if arg == "-o" && values.contains(&"output") {
+                return Err(Fail::Bare(
+                    "Error: unknown shorthand flag: 'o' in -o".to_owned(),
+                ));
+            }
+            if let Some(long) = short(arg).filter(|l| values.contains(l)) {
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| Fail::Failed(format!("flag {arg} needs a value")))?;
+                i += 1;
+                parsed.flags.push((long.to_string(), (*v).to_string()));
+                continue;
+            }
             if arg.len() > 1 && arg.starts_with('-') {
                 return Err(Fail::Unsupported(format!("flag {arg}")));
             }

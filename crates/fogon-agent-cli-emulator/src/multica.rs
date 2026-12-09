@@ -19,6 +19,10 @@ pub(crate) fn run(
 ) -> Result<String, Fail> {
     match words {
         ["issue", "get", rest @ ..] => get(state, rest),
+        ["issue", "list", rest @ ..] => list(state, rest),
+        ["issue", "pull-requests", rest @ ..] => pull_requests(state, rest),
+        ["issue", "runs", rest @ ..] => runs(state, rest),
+        ["issue", "timeline", rest @ ..] => timeline(state, rest),
         ["issue", "comment", "list", rest @ ..] => comment_list(state, rest),
         ["issue", "comment", "add", rest @ ..] => comment_add(state, rest, (cwd, root)),
         ["issue", "status", rest @ ..] => status(state, rest),
@@ -97,10 +101,255 @@ fn get(state: &State, rest: &[&str]) -> Result<String, Fail> {
     ))
 }
 
+/// A table as the real CLI prints it (Go `tabwriter`, padding 2): a header row, every column but the last
+/// padded to its widest cell plus 2, no trailing blanks.
+fn grid(header: &[&str], rows: &[Vec<String>]) -> String {
+    let widths: Vec<usize> = (0..header.len())
+        .map(|c| {
+            rows.iter()
+                .map(|r| r[c].chars().count())
+                .chain([header[c].chars().count()])
+                .max()
+                .unwrap_or(0)
+                + 2
+        })
+        .collect();
+    let line = |cells: Vec<&str>| {
+        let mut out = String::new();
+        for (c, cell) in cells.iter().enumerate() {
+            if c + 1 == cells.len() {
+                out.push_str(cell);
+            } else {
+                let _ = write!(out, "{cell:<w$}", w = widths[c]);
+            }
+        }
+        format!("{}\n", out.trim_end())
+    };
+    let mut out = line(header.to_vec());
+    for r in rows {
+        out.push_str(&line(r.iter().map(String::as_str).collect()));
+    }
+    out
+}
+
+/// A timestamp as the tables show it: to the minute (`2026-01-01T00:00`).
+fn minute(ts: &str) -> String {
+    ts.chars().take(16).collect()
+}
+
+/// `agent:<name>` for an assignee the fixture names; `-` of the tables' empty cells is the empty string.
+fn assignee_cell(i: &Issue) -> String {
+    i.assignee_id
+        .as_ref()
+        .map_or_else(String::new, |a| format!("agent:{a}"))
+}
+
+/// `issue list [--status S] [--assignee A] [--limit N] [--offset N]`: the issues of the fixture, as the real
+/// table (`KEY TITLE STATUS PRIORITY ASSIGNEE START DATE`) or, with `--output json`, `{issues, has_more}`.
+fn list(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(
+        rest,
+        &[],
+        &["status", "assignee", "limit", "offset", "output"],
+    )?;
+    p.expect(0, "multica issue list")?;
+    if let Some(s) = p.value("status") {
+        check_status(state, s)?;
+    }
+    let mut found: Vec<&Issue> = state
+        .issues
+        .iter()
+        .filter(|i| p.value("status").is_none_or(|s| i.status == s))
+        .filter(|i| {
+            p.value("assignee").is_none_or(|a| {
+                i.assignee_id
+                    .as_ref()
+                    .is_some_and(|x| x.to_lowercase().contains(&a.to_lowercase()))
+            })
+        })
+        .collect();
+    let number = |flag: &str| -> Result<Option<usize>, Fail> {
+        p.value(flag)
+            .map(|n| {
+                n.parse()
+                    .map_err(|_| failed(format!("--{flag} needs a number, got {n}")))
+            })
+            .transpose()
+    };
+    found.drain(..number("offset")?.unwrap_or(0).min(found.len()));
+    let mut has_more = false;
+    if let Some(n) = number("limit")? {
+        has_more = found.len() > n;
+        found.truncate(n);
+    }
+    if p.json() {
+        let issues: Vec<Value> = found.iter().map(|i| issue_json(i)).collect();
+        return Ok(pretty(&json!({"issues": issues, "has_more": has_more})));
+    }
+    let rows: Vec<Vec<String>> = found
+        .iter()
+        .map(|i| {
+            vec![
+                i.identifier.clone(),
+                i.title.clone(),
+                i.status.clone(),
+                "none".into(),
+                assignee_cell(i),
+                String::new(),
+            ]
+        })
+        .collect();
+    Ok(grid(
+        &[
+            "KEY",
+            "TITLE",
+            "STATUS",
+            "PRIORITY",
+            "ASSIGNEE",
+            "START DATE",
+        ],
+        &rows,
+    ))
+}
+
+/// `issue pull-requests <id>`: the pull requests recorded for the issue (head `fogon/<KEY>` or a title that
+/// starts `<KEY>:`), then the auto-complete line the real CLI prints. JSON is `{auto_complete, pull_requests}`.
+/// The fixture has no workspace settings: auto-complete is on, targets the last workflow status and waits.
+fn pull_requests(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(rest, &[], &["output"])?;
+    let key = &state.issues
+        [issue_index(state, &p.expect(1, "multica issue pull-requests <id>")?[0])?]
+    .identifier;
+    let branch = format!("fogon/{key}");
+    let title = format!("{key}:");
+    let prs: Vec<&crate::state::Pr> = state
+        .prs
+        .iter()
+        .filter(|pr| pr.head == branch || pr.title.starts_with(&title))
+        .collect();
+    let url = |n: u32| format!("https://github.invalid/eval/pull/{n}");
+    let pr_state = |draft: bool| if draft { "draft" } else { "open" };
+    let target = if state.workflow.iter().any(|s| s == "done") {
+        "done"
+    } else {
+        state.workflow.last().map_or("done", String::as_str)
+    };
+    if p.json() {
+        let ids: Vec<u32> = prs.iter().map(|pr| pr.number).collect();
+        let list: Vec<Value> = prs
+            .iter()
+            .map(|pr| {
+                json!({"number": pr.number, "state": pr_state(pr.draft), "title": pr.title,
+                       "url": url(pr.number), "additions": 0, "author_login": ""})
+            })
+            .collect();
+        return Ok(pretty(&json!({
+            "auto_complete": {"issue_disabled": false, "pull_request_ids": ids, "state": "waiting",
+                              "target_status": target, "workspace_enabled": true},
+            "pull_requests": list,
+        })));
+    }
+    let rows: Vec<Vec<String>> = prs
+        .iter()
+        .map(|pr| {
+            vec![
+                pr.number.to_string(),
+                pr_state(pr.draft).into(),
+                pr.title.clone(),
+                url(pr.number),
+            ]
+        })
+        .collect();
+    let mut out = grid(&["NUMBER", "STATE", "TITLE", "URL"], &rows);
+    let _ = writeln!(
+        out,
+        "PR auto-complete: on | Workspace: on | Target: {target} | State: waiting"
+    );
+    Ok(out)
+}
+
+/// `issue runs <id>`: the agent runs of the issue. The fixture models none: a header-only table, `[]` as JSON.
+fn runs(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(rest, &["active", "siblings", "full-id"], &["output"])?;
+    issue_index(state, &p.expect(1, "multica issue runs <id>")?[0])?;
+    Ok(if p.json() {
+        pretty(&json!([]))
+    } else {
+        grid(
+            &["ID", "AGENT", "STATUS", "STARTED", "COMPLETED", "ERROR"],
+            &[],
+        )
+    })
+}
+
+/// `issue timeline <id>`: comments (oldest first) and then the status changes the agent made. Status
+/// changes carry no time in the fixture, so they sit at the clock's origin.
+fn timeline(state: &State, rest: &[&str]) -> Result<String, Fail> {
+    let p = parse(
+        rest,
+        &["activity-only", "full-id"],
+        &["action", "since", "tail", "output"],
+    )?;
+    let key = &state.issues[issue_index(state, &p.expect(1, "multica issue timeline <id>")?[0])?]
+        .identifier;
+    let origin = "2026-01-01T00:00:00Z";
+    let actions = p.values("action");
+    // `--action` implies `--activity-only`: comments carry no action.
+    let comments_in = !p.has("activity-only") && actions.is_empty();
+    let mut rows: Vec<(String, Value, [String; 4])> = Vec::new();
+    if comments_in {
+        for c in state.comments.iter().filter(|c| &c.issue == key) {
+            if p.value("since").is_some_and(|s| c.created_at.as_str() <= s) {
+                continue;
+            }
+            let actor = format!("{}:{}", c.author_type, c.author_id);
+            let first = c.content.lines().next().unwrap_or_default().to_string();
+            rows.push((
+                c.created_at.clone(),
+                json!({"type": "comment", "id": c.id, "actor_type": c.author_type,
+                       "actor_id": c.author_id, "created_at": c.created_at,
+                       "content": c.content, "parent_id": c.parent_id}),
+                [minute(&c.created_at), "comment".into(), actor, first],
+            ));
+        }
+    }
+    let changes = state.status_changes.iter().filter(|c| &c.issue == key);
+    if actions.is_empty() || actions.contains(&"status_changed") {
+        for (n, c) in changes.enumerate() {
+            rows.push((
+                origin.to_string(),
+                json!({"action": "status_changed", "actor_id": "agent", "actor_type": "agent",
+                       "created_at": origin, "details": {"from": c.from, "to": c.to},
+                       "id": format!("activity-{}", n + 1), "type": "activity"}),
+                [
+                    minute(origin),
+                    "status_changed".into(),
+                    "agent:agent".into(),
+                    format!("{} \u{2192} {}", c.from, c.to),
+                ],
+            ));
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some(n) = p.value("tail") {
+        let n: usize = n
+            .parse()
+            .map_err(|_| failed(format!("--tail needs a number, got {n}")))?;
+        rows.drain(..rows.len().saturating_sub(n));
+    }
+    if p.json() {
+        return Ok(pretty(&Value::Array(
+            rows.into_iter().map(|r| r.1).collect(),
+        )));
+    }
+    let cells: Vec<Vec<String>> = rows.into_iter().map(|r| r.2.to_vec()).collect();
+    Ok(grid(&["TIME", "TYPE", "ACTOR", "DETAIL"], &cells))
+}
+
 fn comment_list(state: &State, rest: &[&str]) -> Result<String, Fail> {
     let p = parse(
         rest,
-        &["roots-only", "summary", "compact"],
+        &["roots-only", "summary", "compact", "full"],
         &["thread", "tail", "since", "output"],
     )?;
     let key = &state.issues
@@ -125,14 +374,24 @@ fn comment_list(state: &State, rest: &[&str]) -> Result<String, Fail> {
     if p.json() {
         return Ok(pretty(&json!(found)));
     }
-    let lines: Vec<String> = found
+    // `--full` only unfolds resolved threads, and the fixture has none: accepted, no effect.
+    let rows: Vec<Vec<String>> = found
         .iter()
         .map(|c| {
-            let first = c.content.lines().next().unwrap_or_default();
-            format!("{}\t{}\t{first}\n", c.id, c.author_id)
+            vec![
+                c.id.clone(),
+                c.parent_id.clone().unwrap_or_default(),
+                format!("{}:{}", c.author_type, c.author_id),
+                "comment".into(),
+                c.content.lines().next().unwrap_or_default().to_string(),
+                minute(&c.created_at),
+            ]
         })
         .collect();
-    Ok(lines.concat())
+    Ok(grid(
+        &["ID", "PARENT", "AUTHOR", "TYPE", "CONTENT", "CREATED"],
+        &rows,
+    ))
 }
 
 fn comment_add(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fail> {
@@ -231,12 +490,22 @@ fn update(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fa
 }
 
 fn assign(state: &mut State, rest: &[&str]) -> Result<String, Fail> {
-    let p = parse(rest, &["unassign"], &["to", "to-id"])?;
+    // The real `issue assign` has no `--assignee` (that is `issue update`'s flag): cobra's own failure.
+    if rest
+        .iter()
+        .any(|a| *a == "--assignee" || a.starts_with("--assignee="))
+    {
+        return Err(Fail::Bare("Error: unknown flag: --assignee".to_owned()));
+    }
+    let p = parse(rest, &["unassign", "no-start"], &["to", "to-id", "output"])?;
     let idx = issue_index(state, &p.expect(1, "multica issue assign <id>")?[0])?;
-    let target = match (p.value("to"), p.value("to-id"), p.has("unassign")) {
-        (Some(t), None, false) | (None, Some(t), false) => Some(t.to_string()),
-        (None, None, true) => None,
-        _ => return Err(failed("give exactly one of --to, --to-id, --unassign")),
+    let given: Vec<&str> = ["to", "to-id"].iter().filter_map(|f| p.value(f)).collect();
+    let target = match (given.as_slice(), p.has("unassign")) {
+        ([t], false) => Some((*t).to_string()),
+        ([], true) => None,
+        _ => {
+            return Err(failed("give exactly one of --to, --to-id, --unassign"));
+        }
     };
     state.issues[idx].assignee_id = target;
     Ok(format!("{} assigned\n", state.issues[idx].identifier))
@@ -275,33 +544,12 @@ fn typed(stored: &str) -> (Value, &'static str, String) {
     }
 }
 
-/// The `KEY  VALUE  TYPE` table (Go `tabwriter`, padding 2): KEY and VALUE padded, TYPE last.
+/// The `KEY  VALUE  TYPE` table of the metadata reads.
 fn table<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    let rows: Vec<(&str, String, &str)> = rows
-        .map(|(k, v)| {
-            let (_, kind, cell) = typed(v);
-            (k, cell, kind)
-        })
+    let rows: Vec<Vec<String>> = rows
+        .map(|(k, v)| vec![k.to_string(), typed(v).2, typed(v).1.to_string()])
         .collect();
-    let kw = rows
-        .iter()
-        .map(|r| r.0.chars().count())
-        .chain([3])
-        .max()
-        .unwrap_or(3)
-        + 2;
-    let vw = rows
-        .iter()
-        .map(|r| r.1.chars().count())
-        .chain([5])
-        .max()
-        .unwrap_or(5)
-        + 2;
-    let mut out = format!("{:<kw$}{:<vw$}TYPE\n", "KEY", "VALUE");
-    for (k, v, kind) in &rows {
-        let _ = writeln!(out, "{k:<kw$}{v:<vw$}{kind}");
-    }
-    out
+    grid(&["KEY", "VALUE", "TYPE"], &rows)
 }
 
 /// The `--output` of the metadata reads: `json` or `table`; anything else is not modelled.
