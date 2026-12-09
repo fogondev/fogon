@@ -1,7 +1,7 @@
 //! The run routing (spec FOGO-172, "When routing looks at a run", "Never during an active run",
 //! "Writes and idempotence"): records every ended run once and applies what its agent posted but
 //! did not apply. Reads go through [`MoveSource`], run reads through [`RunSource`], and the only
-//! writes are the two of [`RoutingWrites`], which take what a [`Plan`] holds after the allow-list.
+//! writes are those of [`RoutingWrites`], which take what a [`Plan`] holds after the allow-list.
 
 use std::collections::HashSet;
 
@@ -10,8 +10,13 @@ use async_trait::async_trait;
 use super::{MoveRow, MoveSource, RoutingStore};
 use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
-use crate::workflow::domain::routing::{Plan, Routed, RunFacts, Seen, classify, route};
-use crate::workflow::domain::transitions::{Facts, MoveIssue, Table, WorkflowPolicy};
+use crate::workflow::domain::AuthorKind;
+use crate::workflow::domain::routing::{
+    Plan, Routed, RunFacts, Seen, classify, note_allowed, note_header, note_text, route,
+};
+use crate::workflow::domain::transitions::{
+    CHIEF_OF_STAFF, Facts, MoveIssue, Table, WorkflowPolicy,
+};
 
 /// Runs recorded at most per cycle.
 pub const RECORDED_PER_CYCLE: usize = 20;
@@ -54,18 +59,26 @@ pub trait RunSource: Send + Sync {
     async fn issue_runs(&self, issue: &RemoteId) -> Result<Vec<RunRecord>, OrchestratorError>;
 }
 
-/// Port: the two writes of the routing, with the human's token. Callers go through
+/// Port: the writes of the routing, with the human's token. Callers go through
 /// [`route_runs`], which checks the allow-list first; the adapter checks it again.
 #[async_trait]
 pub trait RoutingWrites: Send + Sync {
     /// Moves the issue to a status.
     async fn route_status(&self, issue: &RemoteId, status: &str) -> Result<(), OrchestratorError>;
-    /// Sets `fogon_rejects_<gate>`.
+    /// Sets `fogon_rejects_<gate>` or `fogon_resume_status`.
     async fn route_metadata(
         &self,
         issue: &RemoteId,
         key: &str,
         value: &str,
+    ) -> Result<(), OrchestratorError>;
+    /// Posts a routing note (the full text, header included). The adapter refuses any other text.
+    async fn route_note(&self, issue: &RemoteId, text: &str) -> Result<(), OrchestratorError>;
+    /// Assigns the issue to the Chief of Staff's agent.
+    async fn route_assign(
+        &self,
+        issue: &RemoteId,
+        agent: &RemoteId,
     ) -> Result<(), OrchestratorError>;
 }
 
@@ -132,6 +145,9 @@ pub struct RunCycle<'a> {
     pub candidates: &'a [Candidate],
     /// Runs skipped last cycle: they go after the rest.
     pub deferred: &'a HashSet<String>,
+    /// The human's member id (`getCurrentUser`), read once at start: the author of every routing
+    /// note. `None` when it could not be read: a run that needs a note waits.
+    pub human: Option<&'a RemoteId>,
 }
 
 /// What a cycle did.
@@ -161,7 +177,8 @@ pub struct RunPorts<'a> {
 
 /// Whether the plan only holds what the allow-list lets through (N2): a status of the table other
 /// than `done`, `cancelled`, `backlog` and `todo`; a `fogon_rejects_<gate>` of a gate of the table
-/// with a decimal value up to 1000.
+/// with a decimal value up to 1000; a resume status of the table; an assignment only when the
+/// table has a Chief of Staff agent.
 #[must_use]
 pub fn plan_allowed(table: &Table, plan: &Plan) -> bool {
     let status_ok = plan
@@ -173,7 +190,11 @@ pub fn plan_allowed(table: &Table, plan: &Plan) -> bool {
             && value.parse::<u32>().is_ok_and(|n| n <= MAX_COUNTER)
             && value.bytes().all(|b| b.is_ascii_digit())
     });
-    status_ok && metadata_ok
+    let resume_ok = plan
+        .resume()
+        .is_none_or(|status| table.has(status) && !FORBIDDEN.contains(&status));
+    let assign_ok = !plan.assigns_chief() || table.agent(CHIEF_OF_STAFF).is_some();
+    status_ok && metadata_ok && resume_ok && assign_ok
 }
 
 /// Looks at the ended runs of one cycle, oldest first, and records and applies what it can.
@@ -297,7 +318,15 @@ async fn decide(
     let Some(plan) = routed.plan else {
         return Ok(Some(routed.outcome));
     };
-    match write(ports, &table, &candidate.issue, &plan).await {
+    match write(
+        ports,
+        cycle,
+        &table,
+        (&candidate.issue, &candidate.run),
+        &plan,
+    )
+    .await
+    {
         Ok(true) => Ok(Some(routed.outcome)),
         Ok(false) => Ok(None),
         Err(()) => fail("write to the issue"),
@@ -305,12 +334,13 @@ async fn decide(
 }
 
 /// The write path: the active-run check again, then, before each write, the re-read of the
-/// issue; the counter before the status. `Ok(false)`: stopped with nothing more to write, the run
-/// is decided again next cycle. `Err`: a write or a read failed.
+/// issue. The order is note, counter, resume status, status, assignment. `Ok(false)`: stopped with
+/// nothing more to write, the run is decided again next cycle. `Err`: a write or a read failed.
 async fn write(
     ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
     table: &Table,
-    issue: &RemoteId,
+    (issue, run): (&RemoteId, &RemoteId),
     plan: &Plan,
 ) -> Result<bool, ()> {
     if !plan_allowed(table, plan) {
@@ -320,16 +350,29 @@ async fn write(
     if runs.iter().any(|r| !r.is_terminal()) {
         return Ok(false);
     }
-    let still_there = || async {
-        let now = ports
-            .source
-            .move_issue(issue.as_str())
-            .await
-            .map_err(drop)?;
-        Ok::<_, ()>(now.status == plan.expected_status())
+    let still_in = |status: &str| {
+        let status = status.to_owned();
+        async move {
+            let now = ports
+                .source
+                .move_issue(issue.as_str())
+                .await
+                .map_err(drop)?;
+            Ok::<_, ()>(now.status == status)
+        }
     };
-    if let Some((key, value)) = plan.metadata() {
-        if !still_there().await? {
+    if let Some(sentence) = plan.note() {
+        if !still_in(plan.expected_status()).await? {
+            return Ok(false);
+        }
+        post_note(ports, cycle, (issue, run), sentence).await?;
+    }
+    let metadata = plan
+        .metadata()
+        .into_iter()
+        .chain(plan.resume().map(|status| ("fogon_resume_status", status)));
+    for (key, value) in metadata {
+        if !still_in(plan.expected_status()).await? {
             return Ok(false);
         }
         ports
@@ -339,7 +382,7 @@ async fn write(
             .map_err(drop)?;
     }
     if let Some(status) = plan.status() {
-        if !still_there().await? {
+        if !still_in(plan.expected_status()).await? {
             return Ok(false);
         }
         ports
@@ -348,7 +391,49 @@ async fn write(
             .await
             .map_err(drop)?;
     }
+    if plan.assigns_chief() {
+        let chief = table
+            .agent(CHIEF_OF_STAFF)
+            .and_then(|id| RemoteId::new(id).ok())
+            .ok_or(())?;
+        if !still_in(plan.status().unwrap_or_else(|| plan.expected_status())).await? {
+            return Ok(false);
+        }
+        ports
+            .writes
+            .route_assign(issue, &chief)
+            .await
+            .map_err(drop)?;
+    }
     Ok(true)
+}
+
+/// Posts the routing note of the run that just ended, unless the human's account already did
+/// (N3): only a comment by `human` as a member with the note's exact header counts, so an agent's
+/// look-alike neither suppresses nor replaces the real one.
+async fn post_note(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    (issue, run): (&RemoteId, &RemoteId),
+    sentence: &str,
+) -> Result<(), ()> {
+    let human = cycle.human.ok_or(())?;
+    let text = note_text(run.as_str(), sentence);
+    if !note_allowed(&text) {
+        return Err(());
+    }
+    let thread = ports.source.move_thread(issue).await.map_err(drop)?;
+    if thread.truncated {
+        return Err(());
+    }
+    let header = note_header(run.as_str());
+    let posted = thread.comments.iter().any(|c| {
+        c.author.kind == AuthorKind::Member && c.author.id == *human && c.body.starts_with(&header)
+    });
+    if posted {
+        return Ok(());
+    }
+    ports.writes.route_note(issue, &text).await.map_err(drop)
 }
 
 /// Reads the thread and the history, builds the facts and decides; `None` when a read failed or

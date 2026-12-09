@@ -138,6 +138,8 @@ pub(crate) struct Engine {
     /// Runs the routing looked at and skipped last cycle: they go after the rest (N1). Kept in
     /// memory: after a restart the order starts again from the oldest run.
     deferred: Mutex<HashSet<String>>,
+    /// The human's member id, read once (`getCurrentUser`) and kept: the author of routing notes.
+    human: Mutex<Option<RemoteId>>,
 }
 
 /// The factory and the workflow template: with the synced state, the tables of the routing.
@@ -197,6 +199,7 @@ impl Engine {
             pass,
             routing,
             deferred: Mutex::new(HashSet::new()),
+            human: Mutex::new(None),
         }
     }
 
@@ -395,12 +398,14 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let human = self.human().await;
         let cycle = RunCycle {
             scope: &self.scope,
             policy,
             now: SystemClock.now(),
             candidates: &candidates,
             deferred: &deferred,
+            human: human.as_ref(),
         };
         let ports = RunPorts {
             source: &*self.orchestrator,
@@ -412,6 +417,24 @@ impl Engine {
         let report = route_runs(&ports, &cycle).await.map_err(drop)?;
         *self.deferred.lock().unwrap_or_else(PoisonError::into_inner) = report.skipped;
         Ok(report.lines)
+    }
+
+    /// The human's member id: read once, and again next cycle only while it is unknown.
+    async fn human(&self) -> Option<RemoteId> {
+        let known = self
+            .human
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if known.is_some() {
+            return known;
+        }
+        let read = self.orchestrator.current_user().await.ok();
+        self.human
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&read);
+        read
     }
 
     fn routing_failed(&self, line: String) {

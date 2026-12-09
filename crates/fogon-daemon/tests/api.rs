@@ -5042,3 +5042,85 @@ fn ac21_a_handoff_the_run_did_not_apply_is_applied_once_and_recorded() {
     assert!(path_has(&moves[0], &uid(0x108)));
     assert!(moves[0]["body"].to_string().contains("integration"));
 }
+
+#[test]
+fn ac23_a_third_rejection_blocks_the_issue_once_and_hands_it_to_the_chief_of_staff() {
+    let now = now_millis();
+    let later = now + HOUR;
+    let mut world = board_seed(now);
+    world["statuses"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "security_review", "name": "security_review", "category": "started"}));
+    world["agents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": uid(CISO), "name": "CISO", "runtime_id": uid(0xa1)}));
+    world["issues"].as_array_mut().unwrap().push(issue(
+        8,
+        "security_review",
+        now - 2 * HOUR,
+        "Rejected",
+        now,
+    ));
+    world["task_runs"][uid(0x108)] = json!([{"id": uid(0x208), "issue_id": uid(0x108),
+        "agent_id": uid(CISO), "status": "completed", "created_at": at(now - MINUTE),
+        "started_at": at(now - MINUTE), "completed_at": at(later)}]);
+    world["timelines"][uid(0x108)] = json!({"entries": []});
+    let verdict = |n: u32, when: i64| {
+        json!({"id": uid(0x900 + n), "issue_id": uid(0x108), "author_type": "agent",
+        "author_id": uid(CISO), "created_at": at(when), "attachments": [],
+        "updated_at": at(when), "revision": 1,
+        "content": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\ntask: FOGO-8\ngate: security_review\nresult: rejected\ntransition: security_review -> in_dev\n```\nText"})
+    };
+    world["comments"] = json!({uid(0x108): [
+        verdict(1, later - 30 * MINUTE),
+        verdict(2, later - 20 * MINUTE),
+        verdict(3, later - 5 * MINUTE),
+    ]});
+    let emulator = Emulator::start(Seed::from_json(&world.to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        FACTORY
+            .replace("https://multica.example.invalid", emulator.url())
+            .replace(
+                "projects:",
+                "  - name: ciso\n    role: ciso\n    provider: claude-code\n    runtime: local\nprojects:",
+            ),
+    )
+    .unwrap();
+    sync_state_with(
+        &home,
+        emulator.url(),
+        &[("ci-gate", Role::CiGate, 0xe), ("ciso", Role::Ciso, CISO)],
+    );
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the run row", || {
+        run_rows(&home)
+            .iter()
+            .any(|row| row.0 == uid(0x208) && row.1 == "limit_blocked")
+    });
+    for _ in 0..2 {
+        let seen = collector(&daemon)["last_success_at"].clone();
+        wait_for("another cycle", || {
+            collector(&daemon)["last_success_at"] != seen
+        });
+    }
+    let writes: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
+        .collect();
+    let seen: Vec<String> = writes
+        .iter()
+        .map(|r| format!("{} {}", r["method"], r["path"]))
+        .collect();
+    assert_eq!(writes.len(), 5, "{seen:?}");
+    assert!(path_has(&writes[0], "/comments"), "{seen:?}");
+    assert!(writes[0]["body"].to_string().contains("run: "));
+    assert!(path_has(&writes[1], "fogon_rejects_security_review"));
+    assert!(path_has(&writes[2], "fogon_resume_status"));
+    assert!(writes[2]["body"].to_string().contains("in_dev"));
+    assert!(writes[3]["body"].to_string().contains("blocked"));
+    assert!(writes[4]["body"].to_string().contains(&uid(0xa)));
+}

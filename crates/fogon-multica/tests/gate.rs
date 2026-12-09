@@ -256,3 +256,51 @@ async fn routing_writes_are_checked_again_by_the_adapter() {
     }
     assert_eq!(server.requests().len(), sent, "nothing was sent");
 }
+
+#[tokio::test]
+async fn ac29_a_note_outside_the_allow_list_is_refused_before_any_request() {
+    use fogon_core::workflow::application::RoutingWrites;
+    use fogon_core::workflow::domain::routing::note_text;
+    let server = Server::start(|_| Reply::json(201, "{}"));
+    let multica = adapter(&server.url);
+    let good = note_text(
+        "run-1",
+        "rejection limit reached on FOGO-1 at security_review",
+    );
+    multica.route_note(&id(ISSUE), &good).await.unwrap();
+    assert_eq!(server.requests().len(), 1);
+    for bad in [
+        "free text".to_owned(),
+        good.replace("fogond (router)", "someone"),
+        good.replace("[chief-of-staff]", "[developer]"),
+        format!("{good} <script>"),
+        note_text("run-1", &"a".repeat(5000)),
+    ] {
+        assert!(multica.route_note(&id(ISSUE), &bad).await.is_err());
+    }
+    assert_eq!(server.requests().len(), 1, "nothing else was sent");
+}
+
+#[tokio::test]
+async fn the_chief_of_staff_is_assigned_with_the_agent_type_and_the_resume_status_is_written() {
+    use fogon_core::workflow::application::RoutingWrites;
+    let server = Server::start(|_| Reply::json(200, "{}"));
+    let multica = adapter(&server.url);
+    multica.route_assign(&id(ISSUE), &id(AGENT)).await.unwrap();
+    multica
+        .route_metadata(&id(ISSUE), "fogon_resume_status", "in_dev")
+        .await
+        .unwrap();
+    let requests = server.requests();
+    assert!(requests[0].body.contains("\"assignee_type\":\"agent\""));
+    assert!(requests[0].body.contains(AGENT));
+    assert!(requests[1].path.ends_with("/metadata/fogon_resume_status"));
+}
+
+#[tokio::test]
+async fn the_human_is_read_from_the_token_user() {
+    let server = Server::start(|_| Reply::json(200, "{\"id\":\"user-1\",\"name\":\"x\"}"));
+    let me = adapter(&server.url).current_user().await.unwrap();
+    assert_eq!(me.as_str(), "user-1");
+    assert_eq!(server.requests()[0].path, "/api/me");
+}
