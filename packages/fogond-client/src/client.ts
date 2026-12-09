@@ -58,7 +58,17 @@ export interface FogondClient {
   post<T>(path: string, body: unknown, options?: PostOptions): Promise<T>;
   /** The health of the last successful connect. */
   health(): components["schemas"]["Health"] | undefined;
+  /**
+   * Opens `GET /v1/events` (the stream loop is its only caller). Resolves with the `200` response, whose body the
+   * caller owns. `lastEventId` goes in a header, never in a URL.
+   */
+  openEvents(options: { lastEventId?: string; signal: AbortSignal }): Promise<Response>;
+  /** The stream loop calls it when an open stream ends or fails (not for its own abort): N1 recheck follows. */
+  streamDropped(): void;
 }
+
+/** The contract's `EventId`. */
+const EVENT_ID = /^[0-9a-f]{8}-[0-9]{1,19}$/;
 
 interface Connection {
   url: string;
@@ -182,6 +192,51 @@ export function createClient({
     setState({ kind: "connecting" });
   }
 
+  async function openEvents(options: {
+    lastEventId?: string;
+    signal: AbortSignal;
+  }): Promise<Response> {
+    const headers: Record<string, string> = { Accept: "text/event-stream" };
+    if (options.lastEventId !== undefined && EVENT_ID.test(options.lastEventId)) {
+      headers["Last-Event-ID"] = options.lastEventId;
+    }
+    let retriedAfter401 = false;
+    for (;;) {
+      const conn = await ready();
+      let response: Response;
+      try {
+        response = await send(conn, "GET", buildPath(["events"]), {
+          headers,
+          signal: options.signal,
+        });
+      } catch (error) {
+        if (
+          options.signal.aborted ||
+          (error instanceof DOMException && error.name === "AbortError")
+        ) {
+          throw new FogondError("aborted", 0);
+        }
+        connectionLost();
+        throw new FogondError("network_error", 0);
+      }
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => undefined);
+        connection = undefined;
+        if (retriedAfter401) {
+          setState({ kind: "not_running", reason: "unauthorized" });
+          throw new FogondError("unauthorized", 401);
+        }
+        retriedAfter401 = true;
+        continue;
+      }
+      if (response.status === 200) {
+        return response;
+      }
+      const text = await response.text().catch(() => "");
+      throw new FogondError(errorCode(safeJson(text), response.status), response.status);
+    }
+  }
+
   async function request<T>(method: string, path: string, init: RequestInit): Promise<T> {
     let retriedAfter401 = false;
     for (;;) {
@@ -218,6 +273,8 @@ export function createClient({
     connect,
     state: () => state,
     health: () => healthDoc,
+    openEvents,
+    streamDropped: connectionLost,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

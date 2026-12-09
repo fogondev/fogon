@@ -59,3 +59,26 @@ for (const scheme of ["dark", "light"] as const) {
     }
   });
 }
+
+test("the window holds exactly one open /v1/events request (AC25)", async ({ page }) => {
+  const daemon = new Daemon();
+  try {
+    await daemon.start();
+    await daemon.provideTo(page);
+    const open = new Set<unknown>();
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/v1/events") {
+        open.add(request);
+      }
+    });
+    page.on("requestfinished", (request) => open.delete(request));
+    page.on("requestfailed", (request) => open.delete(request));
+    await page.goto("/welcome");
+    await expect(page.getByText("Fogón has no kitchen set up yet")).toBeVisible();
+    await expect.poll(() => open.size).toBe(1);
+    await page.waitForTimeout(1500);
+    expect(open.size).toBe(1);
+  } finally {
+    daemon.stop();
+  }
+});

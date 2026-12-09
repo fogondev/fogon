@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { type ConnectionResult, createClient } from "@fogon/fogond-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FogondProvider } from "../../app/connection.tsx";
+import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
 
 afterEach(() => {
@@ -32,7 +34,11 @@ function mount(
   const router = createMemoryRouter(appRoutes({ gallery: false }), { initialEntries: [path] });
   render(
     <FogondProvider client={client}>
-      <RouterProvider router={router} />
+      <QueryClientProvider client={new QueryClient()}>
+        <EventStreamProvider>
+          <RouterProvider router={router} />
+        </EventStreamProvider>
+      </QueryClientProvider>
     </FogondProvider>,
   );
   return { router, fetchFn };

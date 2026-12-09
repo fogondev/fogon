@@ -1,4 +1,5 @@
 import { Navigate, Outlet, useLocation } from "react-router";
+import { Banners } from "./Banners.tsx";
 import { useConnectionState } from "./connection.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 
@@ -13,6 +14,7 @@ export function Shell() {
     <div className="flex h-screen bg-surface-background text-ink-foreground">
       <Sidebar />
       <div className="min-w-0 flex-1 overflow-auto">
+        <Banners />
         <Outlet />
       </div>
     </div>
