@@ -201,11 +201,12 @@ fn the_template_has_the_infra_entry() {
         step("infra").next_status_key.as_deref(),
         Some("security_review")
     );
-    assert!(
-        step("security_review")
-            .instructions
-            .contains("or to infra when its metadata `fogon_kind` is `infrastructure`")
+    // FOGO-178: the send-back by `fogon_kind` lives in the table, not in the step's text.
+    assert_eq!(
+        step("security_review").back_by_kind["infrastructure"],
+        "infra"
     );
+    assert!(!step("security_review").instructions.contains("fogon_kind"));
     assert!(!step("integration").instructions.contains("infrastructure"));
 }
 
@@ -604,4 +605,152 @@ fn a_devops_project_renders_the_devops_gate() {
         error.contains("integration_gate ci needs an agent with role ci-gate"),
         "{error}"
     );
+}
+
+/// AC15 (FOGO-178): the `workflow` block is rendered from the sync state, with `back_by_kind` from
+/// the template and the `integration` variant of each project's gate.
+#[test]
+#[allow(clippy::too_many_lines)] // the factory and its state are part of the test
+fn the_workflow_block_is_rendered_from_the_sync_state() {
+    use std::str::FromStr;
+
+    use fogon_core::factory::application::workflow_policy;
+    use fogon_core::factory::domain::{
+        AgentDraft, AgentState, FogonId, HumanDraft, OrchestratorDraft, ProjectDraft, ProjectState,
+        Provider, RemoteId, RepoDraft, RuntimeDraft,
+    };
+    use fogon_core::shared::domain::Name;
+    let roles = [
+        "chief-of-staff",
+        "architect",
+        "developer",
+        "devops",
+        "ciso",
+        "qa",
+        "ci-gate",
+    ];
+    let project = |name: &str, gate: &str| ProjectDraft {
+        name: name.into(),
+        repos: vec![RepoDraft {
+            url: format!("https://github.com/fogondev/{name}"),
+            home: Some(true),
+        }],
+        team: roles.map(String::from).to_vec(),
+        integration_gate: Some(gate.into()),
+        base_branch: None,
+    };
+    let draft = FactoryDraft {
+        orchestrator: OrchestratorDraft {
+            kind: "multica".into(),
+            url: "https://multica.example.com".into(),
+            token: Some("${MULTICA_API_TOKEN}".into()),
+            workspace: "fogon-dev".into(),
+        },
+        providers: vec!["claude-code".into()],
+        runtimes: vec![RuntimeDraft {
+            name: "local".into(),
+            kind: None,
+            machine: Some("m1".into()),
+        }],
+        agents: roles
+            .map(|name| AgentDraft {
+                name: name.into(),
+                role: name.into(),
+                provider: "claude-code".into(),
+                runtime: "local".into(),
+                ..AgentDraft::default()
+            })
+            .to_vec(),
+        projects: vec![project("fogon", "ci"), project("site", "devops")],
+        human: Some(HumanDraft {
+            language: Some("es".into()),
+        }),
+        ..FactoryDraft::default()
+    };
+    let factory = load_factory(&Source(draft), &Env).unwrap();
+    let id = FogonId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+    let agents: Vec<AgentState> = roles
+        .iter()
+        .map(|name| AgentState {
+            id: id.clone(),
+            name: Name::from_str(name).unwrap(),
+            role: Role::parse(name).unwrap(),
+            provider: Provider::ClaudeCode,
+            runtime: id.clone(),
+            remote_id: RemoteId::new(format!("agent-{name}")).unwrap(),
+        })
+        .collect();
+    let projects: Vec<ProjectState> = ["fogon", "site"]
+        .iter()
+        .map(|name| ProjectState {
+            id: id.clone(),
+            name: Name::from_str(name).unwrap(),
+            home_repo: String::new(),
+            team: Vec::new(),
+            remote_id: RemoteId::new(format!("project-{name}")).unwrap(),
+        })
+        .collect();
+    let template = EmbeddedBrigadePack.workflow_template().unwrap();
+    let block = workflow_policy(&factory, &template, &agents, &projects)
+        .unwrap()
+        .unwrap();
+    assert_eq!(block.limit, 3);
+    assert_eq!(block.agents["developer"], "agent-developer");
+    assert_eq!(block.agents["ci-gate"], "agent-ci-gate");
+    let integration = |project: &str| {
+        let steps = &block.projects[project].steps;
+        let found: Vec<_> = steps.iter().filter(|s| s.status == "integration").collect();
+        assert_eq!(found.len(), 1, "{project}");
+        found[0].handler.clone()
+    };
+    assert_eq!(integration("project-fogon").as_deref(), Some("ci-gate"));
+    assert_eq!(integration("project-site").as_deref(), Some("devops"));
+    let steps = &block.projects["project-fogon"].steps;
+    let step = |key: &str| steps.iter().find(|s| s.status == key).unwrap();
+    let kinds = |key: &str| step(key).back_by_kind.clone();
+    for key in ["security_review", "ready_for_human"] {
+        assert_eq!(kinds(key)["infrastructure"], "infra", "{key}");
+        assert_eq!(kinds(key)["test_suite"], "test_suite", "{key}");
+    }
+    assert_eq!(step("ready_for_human").back.as_deref(), Some("integration"));
+    assert_eq!(step("in_dev").next.as_deref(), Some("integration"));
+    assert!(block.is_valid());
+    // A project missing from the state is refused, never skipped.
+    let error = workflow_policy(&factory, &template, &agents, &projects[..1])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("project site") && error.contains("fogon sync"),
+        "{error}"
+    );
+}
+
+/// AC16 (FOGO-178): no role text tells a role to count or write `fogon_rejects_*` except the Chief
+/// of Staff's reset to 0, and the two `head:` examples are there.
+#[test]
+fn role_texts_leave_the_counter_to_the_guard() {
+    for role in ROLES {
+        let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
+        for line in text.lines().filter(|line| line.contains("fogon_rejects_")) {
+            assert!(
+                role == Role::ChiefOfStaff && line.contains('0'),
+                "{}: {line}",
+                role.id()
+            );
+        }
+        assert!(!text.contains("Read the counter"), "{}", role.id());
+    }
+    let head = "head: <";
+    let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
+    assert!(ciso.contains(head));
+    let devops = EmbeddedBrigadePack.role(Role::DevOps).unwrap().instructions;
+    let handoff = devops
+        .split("transition: infra -> security_review\n")
+        .nth(1);
+    assert!(handoff.is_some_and(|rest| rest.starts_with(head)));
+    let chief = EmbeddedBrigadePack
+        .role(Role::ChiefOfStaff)
+        .unwrap()
+        .instructions;
+    assert!(chief.contains("`blocked_from`") && chief.contains("`spec_ready`"));
 }

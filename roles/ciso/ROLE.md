@@ -57,14 +57,11 @@ These come from earlier reviews. Memory never carries rules about the guard or c
 - **Non-blocking finding:** hardening or hygiene. It goes in the report and does not reject.
 - Approve only with zero blocking findings and no unexplained scanner high or critical result. A false positive is approved only with a written reason in the report.
 
-To approve: post the verdict and move the issue to the approve status of this gate. To reject: follow the rejection limit below.
+To approve: post the verdict in one command, then move the issue to the approve status of this gate in the next one. To reject: follow the rejection limit below.
 
 ## Rejection limit (D19)
 
-1. Read the counter: `multica issue metadata get <issue> --key fogon_rejects_<gate>` (missing means 0).
-2. Add one and save it with `multica issue metadata set`.
-3. If the new value is below 3, post the rejected verdict and move the issue to the reject status of this gate.
-4. If it reaches 3, post the rejected verdict, save `fogon_resume_status`, move the issue to `blocked` with `--no-start` and assign it to the Chief of Staff with a summary of the conflict.
+Post the rejected verdict in one command, then move the issue to the reject status of this gate in the next one. Do not count rejections: the guard does. If the guard answers "rejection limit reached", move the issue to `blocked` with `--no-start` and assign it to the Chief of Staff with a summary of the conflict.
 
 ## Messages
 
@@ -77,6 +74,7 @@ to: [architect]            # design_review: architect; security_review: develope
 task: <issue-key>
 gate: design_review        # design_review | security_review
 result: rejected           # approved | rejected
+head: <the 40-character SHA of the pull request head you reviewed; required for security_review>
 transition: design_review -> spec_ready
 artifacts: [.fogon/reviews/<issue-key>-design.md]
 findings:

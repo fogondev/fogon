@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.8.1
+  version: 1.9.1
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -97,7 +97,27 @@ info:
     `x-fogon-verify` on its path (see the operation). Additive. If `develop` holds a newer version when C7 merges, C7
     takes the next free minor and says so in its PR.
 
-    1.8.1 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
+    1.9.0 (FOGO-172, ADR 0019; parts FOGO-173 and FOGO-174): the guard's transition rule and routing in `fogond`.
+    Additive. (1) `getIssue` accepts an issue key (`FOGO-172`) in place of the UUID, because roles name issues by key
+    in `multica issue status`; the guard sends it with the run's token. (2) `IssueDetail` gains the optional
+    `assignee_type` and `assignee_id` (read by routing only). (3) `getIssue`, `listIssueComments`, `listIssueRuns`,
+    `updateIssue`, `setIssueMetadata` and `addIssueComment` are also sent by `fogond`'s routing with the human's
+    token and the slug convention, like the collector's reads; nothing else changes in their shapes. (4)
+    `setIssueMetadata` accepts `fogon_rejects_design_review` and `fogon_rejects_security_review` too. (5) After the
+    CISO's design review 1 (F1, F2): `getIssueTimeline` is also sent by the guard with the run's token and
+    `X-Workspace-ID`, takes an issue key like `getIssue`, and reads the optional `actor_type` and `actor_id` of
+    `status_changed` activities; `IssueDetail` gains the optional `created_at`. The status history is the source the
+    workflow rule trusts for where an issue was (spec FOGO-172, "Facts"). Items carrying `x-fogon-verify` for 1.9.0:
+    the key form of `getIssue` and `getIssueTimeline`, the timeline's actor fields and that the run's token may read
+    the timeline, the server's default status for `issue create` without `--status`, that no `issue wakeup create`
+    flag sets a status, and that `addIssueComment` with a `mat_` token records `author_type: agent` and the run's
+    agent id (the authorship every verdict rule rests on). The Developer of FOGO-173 confirms the key forms, the
+    timeline's actor fields and run-token access, and the comment author; the Developer of FOGO-181 confirms the
+    `issue create` default and the wakeup flags. Each confirms against the server source (`e1fe10d66`,
+    `server/internal/handler/issue*.go`, `comment*.go`) or with `multica --debug` before coding, and corrects this file
+    in the same PR (a patch version) if one differs. The guard rule is built in FOGO-173, FOGO-180 and FOGO-181.
+
+    1.9.1 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
     `{"issues": [...]}`, not a bare array. 1.5.0 coded it from the CLI without a captured request
     (`x-fogon-verify`); the server's real answer, read 2026-12-09 with a member token on the brigade's workspace,
     is the wrapper, so every gate run stopped at "the sub-issues cannot be read". The adapter reads the wrapper
@@ -727,14 +747,27 @@ paths:
   /api/issues/{id}:
     get:
       operationId: getIssue
-      summary: One issue, for the run that works on it (D71).
+      summary: One issue, for the run that works on it (D71), the guard's transition rule and routing (1.9.0).
       description: |
         Sent with the run's task token and `X-Workspace-ID`. Only `id`, `identifier`, `status`, `creator_type` and
         `creator_id` are read (the creator decides whether the thread is trusted, D66); a missing `status` is read
-        as not finished.
+        as not finished. Since 1.9.0 the path also takes an issue key (guard, FOGO-173), and `fogond`'s routing sends
+        it with the human's token and `X-Workspace-Slug` (FOGO-174), reading also `project_id`, `metadata`,
+        `assignee_type` and `assignee_id`.
+      x-fogon-verify: 1.9.0, the key form of the path (`multica issue get FOGO-172` resolves it; the request was not
+        captured).
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: '#/components/parameters/Id'
+        - name: id
+          in: path
+          required: true
+          description: The issue's UUID, or (1.9.0) its key. The adapter refuses any other value before sending.
+          schema:
+            oneOf:
+              - type: string
+                format: uuid
+              - type: string
+                pattern: '^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,8}$'
       responses:
         '200':
           description: The issue.
@@ -781,7 +814,7 @@ paths:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The children, under `issues` (verified 2026-12-09, 1.8.1).
+          description: The children, under `issues` (verified 2026-12-09, 1.9.1).
           content:
             application/json:
               schema:
@@ -800,8 +833,10 @@ paths:
       summary: Sets one metadata key of an issue (FOGO-143, D76).
       x-fogon-verify: path, method and body of `multica issue metadata set`.
       description: |
-        Sent by the CI gate with the run's task token and `X-Workspace-ID`. `key` is one of exactly
-        `fogon_rejects_integration` and `fogon_resume_status`; the adapter refuses any other key before sending.
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`, and (1.9.0) by `fogond`'s routing with
+        the human's token. `key` is one of exactly the enum; the adapter refuses any other key before sending, and
+        routing also refuses a `fogon_rejects_<gate>` whose gate is not in the issue's workflow (spec FOGO-172,
+        "Write allow-list"). Values: a status key for `fogon_resume_status`, a decimal 0 to 1000 for the counters.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: '#/components/parameters/Id'
@@ -809,7 +844,8 @@ paths:
           in: path
           required: true
           schema:
-            enum: [fogon_rejects_integration, fogon_resume_status]
+            enum: [fogon_rejects_integration, fogon_rejects_design_review, fogon_rejects_security_review,
+                   fogon_resume_status]
       requestBody:
         required: true
         content:
@@ -1044,9 +1080,25 @@ paths:
         The server keeps at most 2 000 comments and 2 000 activities per issue, each list cut independently to its
         newest entries, and names the cut lists in the `X-Timeline-Truncated` response header. The adapter treats
         the timeline as incomplete when that header lists `activity`, so the report can list the issue.
+
+        Since 1.9.0 (FOGO-172): also sent by the guard with the run's task token and `X-Workspace-ID` (in place of
+        the slug), and by `fogond`'s routing with the human's token. Both also read `actor_type` and `actor_id` of
+        `status_changed` activities when present. An incomplete timeline is never decided on: the guard refuses the
+        move, routing decides nothing for that issue in that cycle.
+      x-fogon-verify: 1.9.0, the key form of the path, that a `mat_` run token may read it, and the names of the
+        actor fields of an activity.
       parameters:
         - $ref: '#/components/parameters/WorkspaceSlug'
-        - $ref: '#/components/parameters/Id'
+        - name: id
+          in: path
+          required: true
+          description: The issue's UUID, or (1.9.0) its key.
+          schema:
+            oneOf:
+              - type: string
+                format: uuid
+              - type: string
+                pattern: '^[A-Z][A-Z0-9]{0,9}-[1-9][0-9]{0,8}$'
       responses:
         '200':
           description: Every entry of the issue (comments and activities merged), oldest first.
@@ -1674,6 +1726,17 @@ components:
             limit reached, never as 0: CISO F3) and `fogon_kind` (string). Missing or null is an empty map. Both keys
             are writable by other roles: the gate treats them as untrusted (spec FOGO-143, "Rejection count").
           additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+          description: Since 1.9.0. Read by the workflow rule as `entered(S)` when the history has no move into `S`.
+        assignee_type:
+          type: [string, 'null']
+          description: Since 1.9.0. `agent`, `member` or null. Read by routing only (FOGO-174).
+        assignee_id:
+          type: [string, 'null']
+          format: uuid
+          description: Since 1.9.0. Read by routing only, to see whether the Chief of Staff is assigned.
       additionalProperties: true
     ChatSession:
       type: object
@@ -2004,6 +2067,14 @@ components:
         created_at:
           type: string
           format: date-time
+        actor_type:
+          type: [string, 'null']
+          description: |
+            Since 1.9.0, `x-fogon-verify` (name and values). `member` or `agent`; read only on `status_changed` by the
+            guard and routing (FOGO-172). Missing: unknown actor.
+        actor_id:
+          type: [string, 'null']
+          description: Since 1.9.0, `x-fogon-verify`. The member's or agent's UUID; read with `actor_type`.
         details:
           type: object
           description: For `status_changed`, `from` and `to` are status keys; every other key is ignored.

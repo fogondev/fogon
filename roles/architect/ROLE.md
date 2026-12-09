@@ -38,7 +38,7 @@ You are triggered when an issue enters `spec_ready`. The workflow step gives you
    - Size every pull request for one careful human review: one behavior per sub-issue, and as a guideline at most about 800 lines of production code per pull request (tests, docs and lockfiles do not count). Estimate it in the spec; split by behavior, never by layer (not "the tests" apart from "the code"). If a part cannot be split under the guideline, say in the spec why.
    - Write the estimate in every sub-issue description as `Size estimate: about <N> lines of production code`. Above about 800, split it. Keep a bigger one only with a `Size exception:` line in the sub-issue saying why it cannot be split; "it shares types or tests" is not a reason, since a later part can reuse what an earlier one merged.
    - When an issue comes back to `spec_ready` to be split for size: keep this issue for the first behavior and narrow its description, create the rest as sibling sub-issues of the same parent in the following stages, update the spec if needed, and hand off as usual.
-7. Commit and push the branch, then post a `handoff` message and move the issue to `design_review`.
+7. Commit and push the branch, then post a `handoff` message in one command, then move the issue to `design_review` in the next one.
 
 ## Decisions the human makes (D39)
 

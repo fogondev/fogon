@@ -26,6 +26,8 @@ pub struct TemplateStep {
     pub next_status_key: Option<String>,
     /// Status the issue goes back to when the work needs changes.
     pub back_status_key: Option<String>,
+    /// The send-back by the issue's `fogon_kind`, when it is not `back_status_key`.
+    pub back_by_kind: std::collections::BTreeMap<String, String>,
     /// When set, the step belongs only to the projects with this integration gate (D76): two
     /// steps may share a status key when they have different gates.
     pub when_gate: Option<IntegrationGate>,

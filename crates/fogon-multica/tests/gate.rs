@@ -32,7 +32,7 @@ fn issue_with(metadata: &str) -> String {
     )
 }
 
-/// Multica answers `{"issues": [...]}` (contract 1.8.1); a bare array is still read.
+/// Multica answers `{"issues": [...]}` (contract 1.9.1); a bare array is still read.
 #[tokio::test]
 async fn the_children_are_read_from_the_servers_wrapper() {
     let body = format!(

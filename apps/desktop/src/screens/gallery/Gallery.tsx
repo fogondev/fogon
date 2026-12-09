@@ -8,11 +8,12 @@ import {
 import { useEffect } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { NotFound } from "../../app/NotFound.tsx";
+import { BrandPage } from "./BrandPage.tsx";
 import { ComponentsPage } from "./ComponentsPage.tsx";
 import { TokensPage } from "./TokensPage.tsx";
 
-/** The gallery sections. Later parts add the Ember states as sections. */
-const SECTIONS = ["tokens", "components"] as const;
+/** The gallery sections. */
+const SECTIONS = ["tokens", "components", "brand"] as const;
 
 /** The theme that is in effect: `?theme=`, else the human's pick, else the system. */
 function effectiveTheme(requested: string | null) {
@@ -47,11 +48,9 @@ export function Gallery() {
   return (
     <main className="p-8" data-testid="gallery" data-section={section} data-fixture={fixture ?? ""}>
       <h1>Gallery</h1>
-      {section === "components" ? (
-        <ComponentsPage fixture={fixture} />
-      ) : (
-        <TokensPage theme={effectiveTheme(requested)} />
-      )}
+      {section === "components" && <ComponentsPage fixture={fixture} />}
+      {section === "brand" && <BrandPage fixture={fixture} />}
+      {section === "tokens" && <TokensPage theme={effectiveTheme(requested)} />}
     </main>
   );
 }

@@ -661,6 +661,7 @@ mod tests {
         Context {
             cwd: PathBuf::from(cwd),
             home: Some(home.to_owned()),
+            reader: None,
         }
     }
 

@@ -39,7 +39,7 @@ pub use adopt::{AdoptTarget, ForgetTarget, adopt, forget};
 pub use apply::{ApplyReport, apply_sync};
 pub use brigade::{
     MachinePaths, PermissionRule, RenderedFile, RuleSource, StationConfig, ci_gate_settings,
-    host_of, install_inputs, permission_rules, station_config,
+    host_of, install_inputs, permission_rules, station_config, workflow_policy,
 };
 pub use desired::{
     DesiredAgent, DesiredStep, DesiredWorkflow, desired_agent, desired_workflow, new_status,

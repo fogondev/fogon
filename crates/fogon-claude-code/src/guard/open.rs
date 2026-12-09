@@ -239,6 +239,7 @@ pub(super) fn check_opened_arguments(
             let at = Context {
                 cwd: dir.to_path_buf(),
                 home: ctx.home.clone(),
+                reader: ctx.reader.clone(),
             };
             check_denied(word, policy, &at, !literal)?;
         }

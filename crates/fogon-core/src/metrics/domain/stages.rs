@@ -82,7 +82,9 @@ impl StageRules {
             if !order.contains(&step.status_key) {
                 order.push(step.status_key.clone());
             }
+            // The Pass sends a failed check back, but it is not a verdict gate.
             if let Some(back) = &step.back_status_key
+                && step.status_key != HUMAN_WAIT_STAGE
                 && !gates.iter().any(|gate| gate.status == step.status_key)
             {
                 gates.push(Gate {

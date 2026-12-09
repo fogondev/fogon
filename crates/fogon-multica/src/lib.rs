@@ -13,6 +13,7 @@ mod chat;
 mod config;
 mod gate;
 mod line;
+mod moves;
 mod pulls;
 mod sync;
 mod threads;
