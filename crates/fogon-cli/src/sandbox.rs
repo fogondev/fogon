@@ -28,6 +28,20 @@ pub(crate) struct SandboxArgs {
     command: SandboxCommand,
 }
 
+/// `fogon sandbox serve` as the user's launchd agent.
+#[derive(Debug, clap::Subcommand)]
+enum ServiceAction {
+    /// Run `fogon sandbox serve` at login and whenever it stops (a launchd agent of this user).
+    ///
+    /// Run it from the `fogon` that should serve (for example `~/.fogon/bin/fogon`) and with the
+    /// PATH that finds `sbx`, `multica` and `docker`: the agent keeps both.
+    Install,
+    /// Stop the agent and remove it.
+    Uninstall,
+}
+
+mod service;
+
 #[derive(Debug, clap::Subcommand)]
 enum SandboxCommand {
     /// Build the template image from `sandbox/Dockerfile` and load it into Docker Sandboxes.
@@ -62,6 +76,11 @@ enum SandboxCommand {
     Serve,
     /// Run only the memory bridge, in the foreground.
     Bridge,
+    /// Keep `serve` running as a launchd agent: `install` or `uninstall`.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
     /// The `claude` the Multica daemon starts: runs the turn inside the role's sandbox.
     #[command(hide = true)]
     Exec {
@@ -127,9 +146,15 @@ pub(crate) fn run(
         SandboxCommand::Down { remove, roles } => down(out, &config, factory_file, roles, remove),
         SandboxCommand::Serve => serve(out, &config, home, true),
         SandboxCommand::Bridge => serve(out, &config, home, false),
+        SandboxCommand::Service { action } => match action {
+            ServiceAction::Install => service::install(out, args.file.as_deref(), home),
+            ServiceAction::Uninstall => service::uninstall(out, home),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        // Like a process the signal ended: 128 + SIGTERM.
+        Err(error) if error == STOPPED => ExitCode::from(143),
         Err(error) => {
             say(err, &format!("fogon sandbox: {error}"));
             ExitCode::FAILURE
@@ -523,7 +548,7 @@ impl Seed {
             "sh",
             "-c",
             &format!(
-                "cd {GUEST_FOGON} && mkdir -p brasa && fogon permissions install --no-os-sandbox --config seed/factory.yaml --state seed/state.db --stack-commands '{}'",
+                "cd {GUEST_FOGON} && mkdir -p brasa && fogon permissions install --no-os-sandbox --open-commands --config seed/factory.yaml --state seed/state.db --stack-commands '{}'",
                 config.stack_commands.replace('\'', "")
             ),
         ]);
@@ -693,6 +718,13 @@ fn status(
         out,
         &format!("{} bridge   127.0.0.1:{}", mark(bridge), config.bridge_port),
     );
+    let service = if service::installed(home) {
+        format!("ok   service  {} (launchd)", service::LABEL)
+    } else {
+        "--   service  not installed: `fogon sandbox service install` keeps serve running"
+            .to_owned()
+    };
+    say(out, &service);
     say(
         out,
         &format!("     workspaces {}", config.workspaces.display()),
@@ -817,12 +849,78 @@ fn serve(
             daemon.env(key, value);
         }
     }
-    let status = daemon.status().map_err(|e| format!("{multica}: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("the Multica daemon ended: {status}"))
+    let child = daemon.spawn().map_err(|e| format!("{multica}: {e}"))?;
+    match run_daemon(child)? {
+        Daemon::Stopped => Err(STOPPED.to_owned()),
+        Daemon::Ended(status) if status.success() => Ok(()),
+        Daemon::Ended(status) => Err(format!("the Multica daemon ended: {status}")),
     }
+}
+
+/// What `serve` reports when SIGTERM or SIGINT stopped it (launchd stops its agents this way).
+const STOPPED: &str = "stopped";
+
+enum Daemon {
+    Ended(std::process::ExitStatus),
+    Stopped,
+}
+
+/// Waits for the Multica daemon. On SIGTERM or SIGINT it passes SIGTERM on and waits for the
+/// daemon to end (killing it after 30 s), so no daemon outlives its bridge.
+fn run_daemon(mut child: std::process::Child) -> Result<Daemon, String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let pid = child.id().to_string();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async move {
+        let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+        let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let (kill_tx, kill_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ok(status),
+                    Ok(None) => {}
+                    Err(e) => break Err(e.to_string()),
+                }
+                if kill_rx.try_recv().is_ok() {
+                    let _ = child.kill();
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            };
+            let _ = done_tx.send(status);
+        });
+        tokio::pin!(done_rx);
+        tokio::select! {
+            status = &mut done_rx => {
+                Ok(Daemon::Ended(status.map_err(|e| e.to_string())??))
+            }
+            _ = term.recv() => stop_daemon(&pid, done_rx, kill_tx).await,
+            _ = int.recv() => stop_daemon(&pid, done_rx, kill_tx).await,
+        }
+    })
+}
+
+async fn stop_daemon(
+    pid: &str,
+    done: std::pin::Pin<
+        &mut tokio::sync::oneshot::Receiver<Result<std::process::ExitStatus, String>>,
+    >,
+    kill: std::sync::mpsc::Sender<()>,
+) -> Result<Daemon, String> {
+    let _ = Command::new("kill").args(["-TERM", pid]).status();
+    let mut done = done;
+    if tokio::time::timeout(Duration::from_secs(30), &mut done)
+        .await
+        .is_err()
+    {
+        let _ = kill.send(());
+        let _ = done.await;
+    }
+    Ok(Daemon::Stopped)
 }
 
 /// Starts the bridge's listeners (IPv4 and IPv6 loopback) in the background; returns Brasa's

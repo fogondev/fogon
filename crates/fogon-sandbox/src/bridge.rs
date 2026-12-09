@@ -116,6 +116,10 @@ fn handle(stream: TcpStream, bridge: &Bridge) -> Result<(), String> {
         .take(MAX_HEADER_BYTES)
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
+    // A connection that closes without a word is a port check (`fogon sandbox status`).
+    if line.is_empty() {
+        return Ok(());
+    }
     let header: Header = serde_json::from_str(&line).map_err(|_| "bad header".to_owned())?;
     let mut out = stream;
     let role = role_of_token(&bridge.tokens, &header.token).ok_or("unknown token")?;

@@ -230,6 +230,7 @@ Then, from the repository root:
 fogon sandbox build      # template image from sandbox/Dockerfile, loaded into sbx (again after Fogón changes)
 fogon sandbox up         # one sandbox per role of factory.yaml, with the roles' settings installed inside
 fogon sandbox serve      # memory bridge + the brigade's Multica daemon, in the foreground
+fogon sandbox service install   # keep serve running: a launchd agent of this user, at login and after a stop
 fogon sandbox status     # template, tokens, bridge and sandboxes at a glance
 fogon sandbox down       # stop them (they keep their disks); --remove deletes them
 ```
@@ -239,6 +240,15 @@ mounts, the Multica profile, the token files. [`sandbox/sandbox.example.yaml`](s
 every key with its default. `up` is safe to run again: it creates what is missing and reinstalls the settings, so run
 it after `fogon sync` changes the brigade. The Claude token reaches the sandboxes through `sbx exec --env-file`; the
 GitHub token goes to `sbx`'s credential proxy and never enters a microVM.
+
+Run `service install` from the `fogon` that should serve (for example a copy in `~/.fogon/bin`, not a build directory)
+and from a shell whose `PATH` finds `sbx`, `multica` and `docker`: the agent keeps both. Its log is
+`~/.fogon/sandbox/serve.log`; `fogon sandbox service uninstall` removes it.
+
+Inside its microVM a role may run any command (D83): `up` installs the policies with `--open-commands`. The guard still
+keeps each role off the files it must not write (also when a command names them as arguments), off the credentials,
+and off the git and GitHub actions that are the human's (`gh api` reads only). A script can still write what its own
+code names; the CI gate and the review catch that.
 
 ## Development
 
