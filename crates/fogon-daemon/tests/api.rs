@@ -4967,3 +4967,78 @@ fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
         .collect();
     assert!(writes.is_empty(), "{writes:?}");
 }
+
+/// The `routing` rows (run id, outcome) of the state database.
+fn run_rows(home: &Home) -> Vec<(String, String)> {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{ConnectOptions, Row};
+    let path = home.dir.path().join(".fogon/state.db");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let Ok(mut conn) = SqliteConnectOptions::new()
+                .filename(&path)
+                .read_only(true)
+                .connect()
+                .await
+            else {
+                return Vec::new();
+            };
+            sqlx::query("SELECT run_id, outcome FROM routing ORDER BY run_id")
+                .fetch_all(&mut conn)
+                .await
+                .map_or_default(|rows| rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+        })
+}
+
+#[test]
+fn ac21_a_handoff_the_run_did_not_apply_is_applied_once_and_recorded() {
+    let now = now_millis();
+    let later = now + HOUR;
+    let mut world = board_seed(now);
+    world["issues"].as_array_mut().unwrap().push(issue(
+        8,
+        "in_dev",
+        now - 2 * HOUR,
+        "Handed off",
+        now,
+    ));
+    world["task_runs"][uid(0x108)] = json!([{"id": uid(0x208), "issue_id": uid(0x108),
+        "agent_id": uid(0xc), "status": "completed", "created_at": at(now - MINUTE),
+        "started_at": at(now - MINUTE), "completed_at": at(later)}]);
+    world["timelines"][uid(0x108)] = json!({"entries": []});
+    world["comments"] = json!({uid(0x108): [{"id": uid(0x908), "issue_id": uid(0x108),
+        "author_type": "agent", "author_id": uid(0xc), "created_at": at(later - 5 * MINUTE),
+        "attachments": [], "updated_at": at(later - 5 * MINUTE), "revision": 1,
+        "content": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: FOGO-8\ntransition: in_dev -> integration\n```\nText"}]});
+    let emulator = Emulator::start(Seed::from_json(&world.to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        FACTORY.replace("https://multica.example.invalid", emulator.url()),
+    )
+    .unwrap();
+    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the run row", || {
+        run_rows(&home)
+            .iter()
+            .any(|row| row.0 == uid(0x208) && row.1 == "applied_forward")
+    });
+    // Two more cycles: the run is decided once, the move is made once.
+    for _ in 0..2 {
+        let seen = collector(&daemon)["last_success_at"].clone();
+        wait_for("another cycle", || {
+            collector(&daemon)["last_success_at"] != seen
+        });
+    }
+    let moves: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] == "PUT" && !path_has(r, "/_emulator"))
+        .collect();
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert!(path_has(&moves[0], &uid(0x108)));
+    assert!(moves[0]["body"].to_string().contains("integration"));
+}

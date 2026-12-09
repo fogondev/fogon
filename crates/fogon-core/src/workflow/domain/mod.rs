@@ -2,6 +2,7 @@
 
 pub mod ci_gate;
 mod message_kind;
+pub mod routing;
 mod thread;
 pub mod transitions;
 

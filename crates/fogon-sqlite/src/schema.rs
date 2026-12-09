@@ -197,3 +197,13 @@ pub(crate) enum RoutingQueue {
     QueuedAt,
     Failures,
 }
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Routing {
+    Table,
+    Scope,
+    RunId,
+    IssueId,
+    Outcome,
+    DecidedAt,
+}

@@ -1,0 +1,626 @@
+//! The run routing's cycle with fakes (FOGO-186): the run rows, the active-run check, the caps and
+//! the write path with its order and its allow-list.
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use super::*;
+use crate::factory::application::{OrchestratorError, StateError, sync_scope};
+use crate::factory::domain::{RemoteId, StateScope, Timestamp};
+use crate::workflow::domain::routing::Plan;
+use crate::workflow::domain::transitions::{Activity, History, MoveIssue, WorkflowPolicy};
+use crate::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
+
+fn id(text: &str) -> RemoteId {
+    RemoteId::new(text).unwrap()
+}
+
+fn scope() -> StateScope {
+    sync_scope("multica.test", "ws").unwrap()
+}
+
+fn policy() -> WorkflowPolicy {
+    serde_json::from_str(
+        r#"{"limit":3,
+        "agents":{"chief-of-staff":"a-chief","ciso":"a-ciso","developer":"a-dev","ci-gate":"a-gate"},
+        "projects":{"p1":{"steps":[
+          {"status":"in_dev","handler":"developer","next":"integration"},
+          {"status":"integration","handler":"ci-gate","next":"security_review","back":"in_dev"},
+          {"status":"security_review","handler":"ciso","next":"ready_for_human","back":"in_dev"},
+          {"status":"ready_for_human","handler":"chief-of-staff"},
+          {"status":"blocked"},{"status":"done"}]}}}"#,
+    )
+    .unwrap()
+}
+
+fn author(kind: AuthorKind, who: &str) -> Author {
+    Author { kind, id: id(who) }
+}
+
+fn message(agent: &str, kind: &str, extra: &str, at: i64) -> ThreadComment {
+    ThreadComment {
+        author: author(AuthorKind::Agent, agent),
+        body: format!("```yaml\nfogon: {kind}\ntask: FOGO-1\n{extra}\n```\nbody"),
+        at: Timestamp(at),
+        attachments: 0,
+        updated_at: None,
+        revision: Some(1),
+    }
+}
+
+fn run(run_id: &str, agent: &str, status: &str, started: i64, completed: i64) -> RunRecord {
+    RunRecord {
+        id: id(run_id),
+        agent: Some(id(agent)),
+        status: status.into(),
+        started: Timestamp(started),
+        completed: Some(Timestamp(completed)),
+    }
+}
+
+fn candidate(run_id: &str, issue: &str, completed: i64) -> Candidate {
+    Candidate {
+        run: id(run_id),
+        issue: id(issue),
+        key: format!("K-{issue}"),
+        completed: Timestamp(completed),
+    }
+}
+
+fn activity(n: i64, actor: &str, from: &str, to: &str) -> Activity {
+    Activity {
+        id: format!("act-{n}"),
+        from: from.into(),
+        to: to.into(),
+        at: Timestamp(n),
+        actor: Some(author(AuthorKind::Agent, actor)),
+    }
+}
+
+fn move_row(activity: &str, actor: &str, outcome: &'static str) -> MoveRow {
+    MoveRow {
+        activity: activity.into(),
+        issue: id("i1"),
+        actor: Some(actor.into()),
+        at: Timestamp(10),
+        outcome,
+        rule: None,
+    }
+}
+
+/// Multica, the queue and the run rows of the test, in one place.
+struct World {
+    status: Mutex<String>,
+    comments: Vec<ThreadComment>,
+    history: Vec<Activity>,
+    runs: Vec<RunRecord>,
+    moves: Vec<MoveRow>,
+    queued: Vec<RemoteId>,
+    /// Writes in order, as `metadata key=value` or `status x`.
+    writes: Mutex<Vec<String>>,
+    recorded: Mutex<BTreeMap<String, String>>,
+    fail_writes: bool,
+    gone: bool,
+    /// After this many issue reads the status becomes the given one.
+    flip_after: Mutex<Option<(usize, String)>>,
+    reads: Mutex<usize>,
+}
+
+impl World {
+    fn new(status: &str) -> Self {
+        Self {
+            status: Mutex::new(status.into()),
+            comments: Vec::new(),
+            history: Vec::new(),
+            runs: Vec::new(),
+            moves: Vec::new(),
+            queued: Vec::new(),
+            writes: Mutex::new(Vec::new()),
+            recorded: Mutex::new(BTreeMap::new()),
+            fail_writes: false,
+            gone: false,
+            flip_after: Mutex::new(None),
+            reads: Mutex::new(0),
+        }
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    fn outcome(&self, run: &str) -> Option<String> {
+        self.recorded.lock().unwrap().get(run).cloned()
+    }
+
+    fn ports(&self) -> RunPorts<'_> {
+        RunPorts {
+            source: self,
+            runs: self,
+            writes: self,
+            queue: self,
+            rows: self,
+        }
+    }
+}
+
+#[async_trait]
+impl MoveSource for World {
+    async fn move_issue(&self, word: &str) -> Result<MoveIssue, OrchestratorError> {
+        let mut reads = self.reads.lock().unwrap();
+        *reads += 1;
+        let flip = self.flip_after.lock().unwrap().clone();
+        if let Some((_, to)) = flip.filter(|(after, _)| *reads > *after) {
+            *self.status.lock().unwrap() = to;
+        }
+        Ok(MoveIssue {
+            id: id(word),
+            key: "FOGO-1".into(),
+            status: self.status.lock().unwrap().clone(),
+            project_id: Some("p1".into()),
+            creator: author(AuthorKind::Member, "m"),
+            created_at: Timestamp(1),
+            has_parent: false,
+            kind: None,
+            rejects: BTreeMap::new(),
+        })
+    }
+
+    async fn move_thread(&self, issue: &RemoteId) -> Result<IssueThread, OrchestratorError> {
+        Ok(IssueThread {
+            issue: IssueRef {
+                id: issue.clone(),
+                key: "FOGO-1".into(),
+                status: self.status.lock().unwrap().clone(),
+            },
+            creator: author(AuthorKind::Member, "m"),
+            comments: self.comments.clone(),
+            truncated: false,
+        })
+    }
+
+    async fn move_history(&self, _: &RemoteId) -> Result<History, OrchestratorError> {
+        Ok(History {
+            activities: self.history.clone(),
+            truncated: false,
+        })
+    }
+}
+
+#[async_trait]
+impl RunSource for World {
+    async fn issue_runs(&self, _: &RemoteId) -> Result<Vec<RunRecord>, OrchestratorError> {
+        if self.gone {
+            Err(OrchestratorError::NotFound)
+        } else {
+            Ok(self.runs.clone())
+        }
+    }
+}
+
+#[async_trait]
+impl RoutingWrites for World {
+    async fn route_status(&self, _: &RemoteId, status: &str) -> Result<(), OrchestratorError> {
+        if self.fail_writes {
+            return Err(OrchestratorError::Unreachable("down".into()));
+        }
+        self.writes.lock().unwrap().push(format!("status {status}"));
+        *self.status.lock().unwrap() = status.into();
+        Ok(())
+    }
+
+    async fn route_metadata(
+        &self,
+        _: &RemoteId,
+        key: &str,
+        value: &str,
+    ) -> Result<(), OrchestratorError> {
+        self.writes.lock().unwrap().push(format!("{key}={value}"));
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl RoutingStore for World {
+    async fn begin(&self, _: &StateScope, _: Timestamp) -> Result<RoutingStart, StateError> {
+        Ok(RoutingStart {
+            watermark: Timestamp(0),
+            cursor: Timestamp(0),
+        })
+    }
+
+    async fn enqueue(
+        &self,
+        _: &StateScope,
+        _: &[(RemoteId, String)],
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<(), StateError> {
+        Ok(())
+    }
+
+    async fn queued(&self, _: &StateScope, _: usize) -> Result<Vec<QueuedIssue>, StateError> {
+        Ok(self
+            .queued
+            .iter()
+            .map(|issue| QueuedIssue {
+                id: issue.clone(),
+                key: "K".into(),
+                failures: 0,
+            })
+            .collect())
+    }
+
+    async fn finish(&self, _: &StateScope, _: &RemoteId, _: &[MoveRow]) -> Result<(), StateError> {
+        Ok(())
+    }
+
+    async fn fail(&self, _: &StateScope, _: &RemoteId, _: Timestamp) -> Result<u32, StateError> {
+        Ok(0)
+    }
+}
+
+#[async_trait]
+impl RunStore for World {
+    async fn routed(&self, _: &StateScope, runs: &[String]) -> Result<HashSet<String>, StateError> {
+        let rows = self.recorded.lock().unwrap();
+        Ok(runs
+            .iter()
+            .filter(|r| rows.contains_key(*r))
+            .cloned()
+            .collect())
+    }
+
+    async fn moves_between(
+        &self,
+        _: &StateScope,
+        _: &RemoteId,
+        actor: &str,
+        _: (Timestamp, Timestamp),
+    ) -> Result<Vec<MoveRow>, StateError> {
+        Ok(self
+            .moves
+            .iter()
+            .filter(|m| m.actor.as_deref() == Some(actor))
+            .cloned()
+            .collect())
+    }
+
+    async fn record(
+        &self,
+        _: &StateScope,
+        (run, _): (&RemoteId, &RemoteId),
+        outcome: &str,
+        _: Timestamp,
+    ) -> Result<(), StateError> {
+        self.recorded
+            .lock()
+            .unwrap()
+            .entry(run.as_str().to_owned())
+            .or_insert_with(|| outcome.to_owned());
+        Ok(())
+    }
+}
+
+async fn cycle(world: &World, candidates: &[Candidate], deferred: &HashSet<String>) -> RunReport {
+    let policy = policy();
+    let cycle = RunCycle {
+        scope: &scope(),
+        policy: &policy,
+        now: Timestamp(1000),
+        candidates,
+        deferred,
+    };
+    route_runs(&world.ports(), &cycle).await.unwrap()
+}
+
+async fn one(world: &World) -> RunReport {
+    cycle(world, &[candidate("r1", "i1", 20)], &HashSet::new()).await
+}
+
+/// A developer run `r1` that posted a handoff, with nothing applied.
+fn handed_off() -> World {
+    let mut world = World::new("in_dev");
+    world.runs = vec![run("r1", "a-dev", "completed", 5, 20)];
+    world.comments = vec![message(
+        "a-dev",
+        "handoff",
+        "transition: in_dev -> integration",
+        15,
+    )];
+    world
+}
+
+#[tokio::test]
+async fn ac21_a_forward_handoff_moves_the_issue_and_records_the_run() {
+    let world = handed_off();
+    let report = one(&world).await;
+    assert_eq!(world.writes(), vec!["status integration"]);
+    assert_eq!(world.outcome("r1").as_deref(), Some("applied_forward"));
+    assert_eq!((report.recorded, report.lines.len()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_move_the_table_refuses_stays_judgment_and_writes_nothing() {
+    let mut world = World::new("security_review");
+    world.runs = vec![run("r1", "a-ciso", "completed", 5, 20)];
+    world.comments = vec![message(
+        "a-ciso",
+        "verdict",
+        "gate: security_review\nresult: approved\ntransition: security_review -> ready_for_human",
+        15,
+    )];
+    world.comments[0].author = author(AuthorKind::Agent, "a-ciso");
+    one(&world).await;
+    // M7 needs the integrated head: without one the move is refused and left to judgment.
+    assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
+    assert_eq!(world.writes(), Vec::<String>::new());
+}
+
+fn rejected_by_ciso(rejections: usize) -> World {
+    let mut world = World::new("security_review");
+    world.runs = vec![run("r1", "a-ciso", "completed", 100, 200)];
+    world.comments = (0..rejections)
+        .map(|n| {
+            message(
+                "a-ciso",
+                "verdict",
+                "gate: security_review\nresult: rejected\ntransition: security_review -> in_dev",
+                10 + i64::try_from(n).unwrap() * 10 + if n + 1 == rejections { 90 } else { 0 },
+            )
+        })
+        .collect();
+    world
+}
+
+#[tokio::test]
+async fn ac22_a_rejection_below_the_limit_writes_the_rebuilt_counter_then_moves() {
+    let world = rejected_by_ciso(2);
+    let c = [candidate("r1", "i1", 200)];
+    cycle(&world, &c, &HashSet::new()).await;
+    assert_eq!(
+        world.writes(),
+        vec!["fogon_rejects_security_review=2", "status in_dev"]
+    );
+    assert_eq!(world.outcome("r1").as_deref(), Some("applied_back"));
+}
+
+#[tokio::test]
+async fn ac22_a_rejection_at_the_limit_stays_judgment_with_no_write() {
+    let world = rejected_by_ciso(3);
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
+}
+
+#[tokio::test]
+async fn ac24_a_send_back_the_agent_made_itself_writes_the_counter_floor_only() {
+    let mut world = rejected_by_ciso(1);
+    world.history = vec![activity(150, "a-ciso", "security_review", "in_dev")];
+    *world.status.lock().unwrap() = "in_dev".into();
+    world.moves = vec![move_row("act-150", "a-ciso", "allowed")];
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), vec!["fogon_rejects_security_review=1"]);
+    assert_eq!(world.outcome("r1").as_deref(), Some("agent_moved"));
+}
+
+#[tokio::test]
+async fn ac24_a_forward_move_by_the_agent_writes_nothing() {
+    let mut world = handed_off();
+    world.history = vec![activity(16, "a-dev", "in_dev", "integration")];
+    world.moves = vec![move_row("act-16", "a-dev", "allowed")];
+    one(&world).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert_eq!(world.outcome("r1").as_deref(), Some("agent_moved"));
+}
+
+#[tokio::test]
+async fn ac25b_an_illegal_move_in_the_window_wins_over_every_class() {
+    for (agent, status) in [
+        ("a-dev", "completed"),
+        ("a-dev", "cancelled"),
+        ("a-gate", "completed"),
+        ("a-chief", "completed"),
+        ("a-stranger", "completed"),
+    ] {
+        let mut world = handed_off();
+        world.runs = vec![run("r1", agent, status, 5, 20)];
+        world.moves = vec![move_row("act-16", agent, "illegal_move")];
+        one(&world).await;
+        assert_eq!(
+            world.outcome("r1").as_deref(),
+            Some("illegal_move"),
+            "{agent}"
+        );
+        assert_eq!(world.writes(), Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn ac26_the_record_only_classes_write_nothing() {
+    for (agent, status, outcome) in [
+        ("a-dev", "cancelled", "cancelled"),
+        ("a-stranger", "completed", "unknown_agent"),
+        ("a-gate", "completed", "self_routed"),
+        ("a-chief", "completed", "chief_of_staff_run"),
+    ] {
+        let mut world = handed_off();
+        world.runs = vec![run("r1", agent, status, 5, 20)];
+        one(&world).await;
+        assert_eq!(world.outcome("r1").as_deref(), Some(outcome));
+        assert_eq!(world.writes(), Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn ac26_an_earlier_run_is_superseded_by_a_later_one_of_the_issue() {
+    let mut world = handed_off();
+    world.runs = vec![
+        run("r1", "a-dev", "completed", 5, 20),
+        run("r2", "a-dev", "completed", 25, 30),
+    ];
+    let c = [candidate("r1", "i1", 20), candidate("r2", "i1", 30)];
+    cycle(&world, &c, &HashSet::new()).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("superseded"));
+}
+
+#[tokio::test]
+async fn ac26_a_deleted_issue_is_superseded() {
+    let mut world = handed_off();
+    world.gone = true;
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("superseded"));
+}
+
+#[tokio::test]
+async fn ac27_an_active_run_means_nothing_is_written_or_recorded() {
+    let mut world = handed_off();
+    world.runs.push(run("r2", "a-dev", "running", 25, 0));
+    world.runs[1].completed = None;
+    let report = one(&world).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert_eq!(world.outcome("r1"), None);
+    assert!(report.skipped.contains("r1"));
+}
+
+#[tokio::test]
+async fn ac27_an_issue_still_in_the_queue_is_not_decided() {
+    let mut world = handed_off();
+    world.queued = vec![id("i1")];
+    let report = one(&world).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert!(report.skipped.contains("r1"));
+}
+
+#[tokio::test]
+async fn ac27_a_status_that_changed_before_the_write_stops_with_no_record() {
+    let world = handed_off();
+    // The decision reads once; the re-read before the status write finds another status.
+    *world.flip_after.lock().unwrap() = Some((1, "blocked".into()));
+    let report = one(&world).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+    assert_eq!(world.outcome("r1"), None);
+    assert!(report.skipped.contains("r1"));
+}
+
+#[tokio::test]
+async fn ac28_a_failed_write_leaves_a_line_and_no_row() {
+    let mut world = handed_off();
+    world.fail_writes = true;
+    let report = one(&world).await;
+    assert_eq!(world.outcome("r1"), None);
+    assert_eq!(
+        report.lines,
+        vec!["K-i1: run routing could not write to the issue"]
+    );
+}
+
+#[tokio::test]
+async fn ac28_a_repeated_cycle_decides_a_recorded_run_no_more() {
+    let world = handed_off();
+    one(&world).await;
+    one(&world).await;
+    assert_eq!(world.writes(), vec!["status integration"]);
+}
+
+#[tokio::test]
+async fn a_message_that_claims_another_status_is_superseded_after_a_later_move() {
+    let mut world = handed_off();
+    *world.status.lock().unwrap() = "blocked".into();
+    world.history = vec![activity(30, "a-chief", "in_dev", "blocked")];
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("superseded"));
+    let other = handed_off();
+    *other.status.lock().unwrap() = "blocked".into();
+    one(&other).await;
+    assert_eq!(other.outcome("r1").as_deref(), Some("judgment"));
+}
+
+#[tokio::test]
+async fn a_run_with_no_message_or_a_question_is_judgment() {
+    let mut world = handed_off();
+    world.comments = vec![message("a-dev", "question", "", 15)];
+    one(&world).await;
+    assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
+    let mut none = handed_off();
+    none.comments.clear();
+    one(&none).await;
+    assert_eq!(none.outcome("r1").as_deref(), Some("judgment"));
+}
+
+#[tokio::test]
+async fn ac26b_at_most_20_runs_are_recorded_and_the_rest_wait() {
+    let mut world = World::new("in_dev");
+    let mut candidates = Vec::new();
+    for n in 0..25 {
+        let issue = format!("i{n}");
+        world
+            .runs
+            .push(run(&format!("r{n}"), "a-gate", "completed", 1, 10));
+        candidates.push(candidate(&format!("r{n}"), &issue, 10 + n));
+    }
+    let report = cycle(&world, &candidates, &HashSet::new()).await;
+    assert_eq!(report.recorded, RECORDED_PER_CYCLE);
+    assert_eq!(world.recorded.lock().unwrap().len(), 20);
+    assert!(world.outcome("r0").is_some() && world.outcome("r24").is_none());
+}
+
+#[tokio::test]
+async fn ac26b_skipped_runs_do_not_count_and_go_to_the_back() {
+    let mut world = World::new("in_dev");
+    let mut candidates = Vec::new();
+    for n in 0..30 {
+        world
+            .runs
+            .push(run(&format!("r{n}"), "a-gate", "completed", 1, 10));
+        candidates.push(candidate(&format!("r{n}"), "i1", 10 + n));
+    }
+    // The oldest 3 are skipped last time (an active run of another issue would do the same).
+    let deferred: HashSet<String> = ["r0", "r1", "r2"].map(String::from).into();
+    let report = cycle(&world, &candidates, &deferred).await;
+    assert_eq!(report.recorded, 20);
+    assert!(world.outcome("r3").is_some());
+    assert!(world.outcome("r0").is_none());
+}
+
+#[test]
+fn ac29_the_allow_list_refuses_statuses_and_keys_outside_it() {
+    let table = policy().table("p1").unwrap();
+    let ok = |status: Option<&str>, metadata: Option<(&str, &str)>| {
+        plan_allowed(&table, &Plan::for_test("in_dev", metadata, status))
+    };
+    assert!(ok(
+        Some("integration"),
+        Some(("fogon_rejects_security_review", "3"))
+    ));
+    assert!(ok(None, Some(("fogon_rejects_integration", "1000"))));
+    for status in ["done", "cancelled", "backlog", "todo", "elsewhere"] {
+        assert!(!ok(Some(status), None), "{status}");
+    }
+    for (key, value) in [
+        ("fogon_rejects_in_dev", "1"),
+        ("fogon_resume_status", "in_dev"),
+        ("fogon_rejects_integration", "1001"),
+        ("fogon_rejects_integration", "+1"),
+        ("fogon_rejects_integration", "-1"),
+        ("fogon_kind", "1"),
+    ] {
+        assert!(!ok(None, Some((key, value))), "{key}={value}");
+    }
+}
+
+#[tokio::test]
+async fn ac29_a_next_step_outside_the_table_or_forbidden_is_never_written() {
+    // `done` is a status of the table, but no decision may move an issue there.
+    let mut world = World::new("ready_for_human");
+    world.runs = vec![run("r1", "a-chief", "completed", 5, 20)];
+    world.comments = vec![message(
+        "a-chief",
+        "handoff",
+        "transition: ready_for_human -> done",
+        15,
+    )];
+    one(&world).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+}

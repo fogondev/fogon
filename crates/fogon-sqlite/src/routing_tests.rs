@@ -139,3 +139,56 @@ async fn finishing_keeps_one_row_per_activity_and_takes_the_issue_off_the_queue(
     .unwrap();
     assert_eq!(first, "allowed");
 }
+
+#[tokio::test]
+async fn run_rows_are_recorded_once_and_found_by_scope() {
+    use fogon_core::workflow::application::RunStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let (a, b) = (scope("a"), scope("b"));
+    let (run, issue) = (RemoteId::new("r1").unwrap(), issue(1).0);
+    store
+        .record(&a, (&run, &issue), "applied_forward", Timestamp(1))
+        .await
+        .unwrap();
+    // A run that has a row keeps it.
+    store
+        .record(&a, (&run, &issue), "judgment", Timestamp(2))
+        .await
+        .unwrap();
+    let ids = ["r1".to_owned(), "r2".to_owned()];
+    assert_eq!(
+        store.routed(&a, &ids).await.unwrap(),
+        ["r1".to_owned()].into_iter().collect()
+    );
+    assert!(store.routed(&b, &ids).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_moves_of_a_run_window_are_those_of_its_actor_in_time() {
+    use fogon_core::workflow::application::RunStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let scope = scope("a");
+    let issue = issue(1).0;
+    let mut rows = vec![
+        row("in", &issue, "allowed"),
+        row("bad", &issue, "illegal_move"),
+        row("early", &issue, "allowed"),
+    ];
+    rows[2].at = Timestamp(1);
+    let mut other = row("other", &issue, "allowed");
+    other.actor = Some("a2".into());
+    rows.push(other);
+    store.finish(&scope, &issue, &rows).await.unwrap();
+    let found = store
+        .moves_between(&scope, &issue, "a1", (Timestamp(4), Timestamp(6)))
+        .await
+        .unwrap();
+    let mut names: Vec<_> = found
+        .iter()
+        .map(|r| (r.activity.as_str(), r.outcome))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, vec![("bad", "illegal_move"), ("in", "allowed")]);
+}

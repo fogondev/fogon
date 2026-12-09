@@ -1,6 +1,7 @@
 //! What the daemon does with the orchestrator: the collector that fills the state every poll
 //! interval, and the service board read from it (FOGO-85 "Collector", "3. Service (board)").
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,10 @@ use fogon_core::metrics::domain::{
     Snapshot, StageRules, diff,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
-use fogon_core::workflow::application::{MoveCheckCycle, check_moves};
+use fogon_core::workflow::application::{
+    Candidate, MoveCheckCycle, RunCycle, RunPorts, check_moves, route_runs,
+};
+use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
@@ -131,6 +135,9 @@ pub(crate) struct Engine {
     pass: PassHub,
     /// What the routing builds the workflow tables from.
     routing: Routing,
+    /// Runs the routing looked at and skipped last cycle: they go after the rest (N1). Kept in
+    /// memory: after a restart the order starts again from the oldest run.
+    deferred: Mutex<HashSet<String>>,
 }
 
 /// The factory and the workflow template: with the synced state, the tables of the routing.
@@ -189,6 +196,7 @@ impl Engine {
             chat,
             pass,
             routing,
+            deferred: Mutex::new(HashSet::new()),
         }
     }
 
@@ -346,20 +354,64 @@ impl Engine {
             finished: &finished,
             changed: &changed,
         };
-        match check_moves(&*self.orchestrator, &self.store, &cycle).await {
-            Ok(lines) => {
-                if let Some(first) = lines.first() {
-                    let more = lines.len() - 1;
-                    let line = if more == 0 {
-                        first.clone()
-                    } else {
-                        format!("{first} (and {more} more)")
-                    };
-                    self.routing_failed(line);
-                }
-            }
-            Err(_) => self.routing_failed("the routing state could not be written".to_owned()),
+        let Ok(mut lines) = check_moves(&*self.orchestrator, &self.store, &cycle).await else {
+            return self.routing_failed("the routing state could not be written".to_owned());
+        };
+        match self.route_runs(snapshot, &policy).await {
+            Ok(more) => lines.extend(more),
+            Err(()) => lines.push("the routing state could not be written".to_owned()),
         }
+        if let Some(first) = lines.first() {
+            let more = lines.len() - 1;
+            let line = if more == 0 {
+                first.clone()
+            } else {
+                format!("{first} (and {more} more)")
+            };
+            self.routing_failed(line);
+        }
+    }
+
+    /// The run routing (FOGO-186), right after the move check of the same cycle.
+    async fn route_runs(
+        &self,
+        snapshot: &Snapshot,
+        policy: &WorkflowPolicy,
+    ) -> Result<Vec<String>, ()> {
+        let candidates: Vec<Candidate> = snapshot
+            .runs()
+            .filter(|(run, _, _)| !run.in_flight)
+            .filter_map(|(run, issue_id, issue)| {
+                Some(Candidate {
+                    run: RemoteId::new(run.id.clone()).ok()?,
+                    issue: issue_id.clone(),
+                    key: issue.key.clone(),
+                    completed: run.completed_at?,
+                })
+            })
+            .collect();
+        let deferred = self
+            .deferred
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let cycle = RunCycle {
+            scope: &self.scope,
+            policy,
+            now: SystemClock.now(),
+            candidates: &candidates,
+            deferred: &deferred,
+        };
+        let ports = RunPorts {
+            source: &*self.orchestrator,
+            runs: &*self.orchestrator,
+            writes: &*self.orchestrator,
+            queue: &self.store,
+            rows: &self.store,
+        };
+        let report = route_runs(&ports, &cycle).await.map_err(drop)?;
+        *self.deferred.lock().unwrap_or_else(PoisonError::into_inner) = report.skipped;
+        Ok(report.lines)
     }
 
     fn routing_failed(&self, line: String) {

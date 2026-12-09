@@ -214,3 +214,45 @@ async fn a_refused_write_is_an_error_without_the_body() {
     assert!(!error.to_string().contains("secret detail"));
     assert!(!format!("{error:?}").contains(TOKEN));
 }
+
+#[tokio::test]
+async fn routing_writes_are_checked_again_by_the_adapter() {
+    use fogon_core::workflow::application::RoutingWrites;
+    let server = Server::start(|_| Reply::json(200, "{}"));
+    let multica = adapter(&server.url);
+    for key in [
+        "fogon_rejects_design_review",
+        "fogon_rejects_security_review",
+    ] {
+        multica
+            .route_metadata(&id(ISSUE), key, "1000")
+            .await
+            .unwrap();
+    }
+    multica.route_status(&id(ISSUE), "in_dev").await.unwrap();
+    let sent = server.requests().len();
+    assert_eq!(sent, 3);
+    for status in ["done", "cancelled", "backlog", "todo", "In Dev", ""] {
+        assert!(
+            multica.route_status(&id(ISSUE), status).await.is_err(),
+            "{status}"
+        );
+    }
+    for (key, value) in [
+        ("fogon_rejects_integration", "1001"),
+        ("fogon_rejects_integration", "-1"),
+        ("fogon_rejects_integration", "1e2"),
+        ("fogon_rejects_integration", ""),
+        ("fogon_resume_status", "In Dev"),
+        ("fogon_rejects_qa", "1"),
+    ] {
+        assert!(
+            multica
+                .route_metadata(&id(ISSUE), key, value)
+                .await
+                .is_err(),
+            "{key}={value}"
+        );
+    }
+    assert_eq!(server.requests().len(), sent, "nothing was sent");
+}
