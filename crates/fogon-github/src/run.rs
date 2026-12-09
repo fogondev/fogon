@@ -50,14 +50,18 @@ impl Gh {
     }
 
     /// The same, for a log: the first 4 MiB are kept and the rest is dropped.
+    /// Actions logs are coloured, and `gh` refuses to print escape sequences unless asked: the
+    /// log is asked with `--allow-escape-sequences` and its sequences are taken out.
     pub(crate) fn get_log(&self, path: &str) -> Result<Vec<u8>, Call> {
         self.fetch(path, MAX_LOG, true)
+            .map(|body| without_escapes(&body))
     }
 
     fn fetch(&self, path: &str, cap: usize, keep_cut: bool) -> Result<Vec<u8>, Call> {
         let mut command = Command::new(&self.path);
         command
             .args(["api", "--method", "GET", path])
+            .args(keep_cut.then_some("--allow-escape-sequences"))
             .env_clear()
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
@@ -127,6 +131,60 @@ fn read_capped(mut pipe: impl Read, cap: usize) -> (Vec<u8>, bool) {
 
 fn has_404(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr).contains("HTTP 404")
+}
+
+/// The text without its terminal escape sequences: CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL`
+/// or `ESC \\`) and any other two-byte `ESC x`.
+fn without_escapes(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] != 0x1b {
+            out.push(body[i]);
+            i += 1;
+            continue;
+        }
+        match body.get(i + 1) {
+            Some(b'[') => {
+                i += 2;
+                while i < body.len() && !(0x40..=0x7e).contains(&body[i]) {
+                    i += 1;
+                }
+                i += 1;
+            }
+            Some(b']') => {
+                i += 2;
+                while i < body.len()
+                    && body[i] != 0x07
+                    && !(body[i] == 0x1b && body.get(i + 1) == Some(&b'\\'))
+                {
+                    i += 1;
+                }
+                i += if body.get(i) == Some(&0x07) { 1 } else { 2 };
+            }
+            _ => i += 2,
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::without_escapes;
+
+    #[test]
+    fn escape_sequences_are_taken_out_and_the_text_kept() {
+        let cases: [(&[u8], &[u8]); 5] = [
+            (b"\x1b[32;1mPASS\x1b[0m x", b"PASS x"),
+            (b"plain [ 1s] text", b"plain [ 1s] text"),
+            (b"\x1b]0;title\x07after", b"after"),
+            (b"\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\", b"link"),
+            (b"cut \x1b[3", b"cut "),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(without_escapes(input), expected, "{input:?}");
+        }
+    }
 }
 
 /// The variables `gh` keeps from the caller: `HOME`, `PATH`, and for a sandbox microVM (D82) its
