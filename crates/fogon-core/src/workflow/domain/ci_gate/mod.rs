@@ -27,7 +27,7 @@ pub use decide::{
 pub use excerpt::{Annotation, JobLog, clean_line, excerpt, fenced};
 pub use handoff::{
     Handoff, HeaderRead, MAX_HEADER_BYTES, MAX_HEADER_LINES, RawCriterion, StrictHeader,
-    newest_handoff, read_header,
+    newest_handoff, read_header, read_message_header,
 };
 pub use verdict::{
     MAX_COMMENT_BYTES, Outcome, REJECT_LIMIT, RejectsMetadata, VerdictFacts, error_note,
