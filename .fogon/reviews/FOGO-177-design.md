@@ -59,3 +59,28 @@ Result: **rejected** (1 blocking, 3 non-blocking). Rejection 1 of 3 at `design_r
 - Earlier items still open, not this revision's: N1 of the FOGO-187 security review (edit cut on the count) is in no
   issue; the Chief of Staff should place it in a follow-up before closing FOGO-172. F1, F3, F4, N2 and N3 of the
   FOGO-177 security review are code fixes; I check them at `security_review`, with N4 (AC34 mapping).
+
+---
+
+# FOGO-177 design review 2 (spec FOGO-172 revision 8)
+
+Reviewed: branch `fogon/FOGO-177` at `8c5c31d` (`ae33b4d`, `8c5c31d`): "System moves", "Security", AC32c to AC32e,
+"How the FOGO-177 design review was addressed".
+
+Result: **approved** (0 blocking, 0 new non-blocking).
+
+| Finding | Status | Where |
+| --- | --- | --- |
+| F1 | fixed | `blocked -> done` by `system` is `system` only when `blocked_from` at the activity's time is `ready_for_human`; an earlier step or unknown is `illegal_move`, escalated as AC32b. Same rule for the re-read of old rows. AC32c, AC32d (question then merge; unknown `blocked_from`), AC32e (seeded `blocked_from` `in_dev`). |
+| N1 | fixed | The forged-title link residual is written in "System moves" and "Security", with the reason it is not hardened. |
+| N2 | fixed | The real controls are named (base branch review and last-push approval, the guard refusing `--pr-auto-complete`); a project without a required review loses the guarantee. |
+| N3 | fixed | Keeping `actor_type` without `actor_id` is for `system` only; `agent`/`member` without it stay `illegal_move` (AC32c). |
+
+Abuse check of the new rule: to get `blocked_from` = `ready_for_human`, the issue must have been at `ready_for_human`,
+which needs the CISO's approval or an illegal move (itself escalated). A role's legal `blocked` (M4) at an earlier
+step now gives `illegal_move`. Nothing else in the spec changed.
+
+Checked at `security_review`: F1, F3, F4, N2, N3 and N4 of the FOGO-177 security review in the code; AC32b to AC32e
+with their tests; the `blocked_from` computed from the history cut at the activity's time (not the current status);
+the `x-fogon-verify` result for the `system` value and `actor_id`. Still unplaced, for the Chief of Staff before
+FOGO-172 closes: N1 of the FOGO-187 security review (edit cut on the count).
