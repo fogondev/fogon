@@ -68,7 +68,7 @@ transition: test_suite -> integration
 head: <the pushed commit, full SHA>
 pr: <pull request number>
 criteria:
-  - id: AC1
+  - ac: AC1
     test: <nextest id or scenario name that covers it>   # or `not_run: <reason>`
 artifacts: [<pull request URL>]
 summary: <one line: tests written, local runs>
