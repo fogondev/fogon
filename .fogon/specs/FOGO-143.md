@@ -249,7 +249,7 @@ names the test that covers it, and that test passed on the handed-off head in a 
 
 - Handoff field `criteria:`, a list of 1 to 200 entries, each exactly one of:
   - `{ac: AC<n>, test: "<binary id> <test name>"}`: the test as nextest prints it (`fogon-core
-    workflow::domain::ci_gate_tests::approves_when_all_green`). `ac` matches `^AC[0-9]{1,4}[a-z]?$`; the binary id
+    workflow::domain::ci_gate_tests::approves_when_all_green`). `ac` matches `^AC[A-Z]?[0-9]{1,4}[a-z]?$` (the capital since 2026-12-09, for design criteria such as `ACD1`); the binary id
     `^[A-Za-z0-9_-]{1,100}(::[A-Za-z0-9_-]{1,100})?$` (nextest's `crate` or `crate::bin`); the test name
     `^[A-Za-z0-9_:]{1,300}$`. Several entries may share an `ac` (all must pass).
   - `{ac: AC<n>, not_run: "<reason, at most 200 characters>"}`: a criterion no automated test can cover (a live
