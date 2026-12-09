@@ -4922,6 +4922,89 @@ fn routing_rows(home: &Home) -> Vec<(String, String, Option<String>)> {
         })
 }
 
+/// `AC32c` (N15): the pull request merge of an issue that was at The Pass, seen after a `blocked`,
+/// is recorded `system` and Multica gets no write.
+#[test]
+fn ac32c_the_merge_from_blocked_is_a_system_move_and_posts_nothing() {
+    let now = now_millis();
+    let mut seed = routing_seed(now);
+    let later = now + HOUR;
+    seed["issues"]
+        .as_array_mut()
+        .unwrap()
+        .push(issue(11, "done", now - 2 * HOUR, "Merged", now));
+    seed["task_runs"][uid(0x100 + 11)] = json!([{"id": uid(0x200 + 11), "issue_id": uid(0x100 + 11),
+        "agent_id": uid(0xc), "status": "completed", "created_at": at(now - MINUTE),
+        "started_at": at(now - MINUTE), "completed_at": at(later)}]);
+    seed["timelines"].as_object_mut().unwrap().insert(
+        uid(0x100 + 11),
+        json!({"entries": [
+            {"id": uid(0x400 + 60), "type": "activity", "action": "status_changed",
+             "created_at": at(later), "details": {"from": "ready_for_human", "to": "blocked"},
+             "issue": 11, "actor_type": "agent", "actor_id": uid(0xe)},
+            // The server's own move: a type and no actor id.
+            {"id": uid(0x400 + 61), "type": "activity", "action": "status_changed",
+             "created_at": at(later + SECOND), "details": {"from": "blocked", "to": "done"},
+             "issue": 11, "actor_type": "system"}]}),
+    );
+    let emulator = Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    fs::write(
+        home.factory(),
+        FACTORY.replace("https://multica.example.invalid", emulator.url()),
+    )
+    .unwrap();
+    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the move check rows", || {
+        routing_rows(&home)
+            .iter()
+            .any(|row| row.0 == uid(0x400 + 61))
+    });
+    for _ in 0..2 {
+        let before = collector(&daemon)["last_success_at"].clone();
+        wait_for("another cycle", || {
+            collector(&daemon)["last_success_at"] != before
+        });
+    }
+    let rows = routing_rows(&home);
+    let outcome = |serial: u32| {
+        rows.iter()
+            .find(|row| row.0 == uid(0x400 + serial))
+            .map(|row| row.1.as_str())
+    };
+    assert_eq!(outcome(60), Some("allowed"), "{rows:?}");
+    assert_eq!(outcome(61), Some("system"), "{rows:?}");
+    let issue_writes: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] != "GET" && path_has(r, &uid(0x100 + 11)))
+        .collect();
+    assert!(issue_writes.is_empty(), "{issue_writes:?}");
+}
+
+/// AC33: with `routing: off` the daemon records no row and writes nothing to Multica.
+#[test]
+fn ac33_routing_off_records_nothing_and_writes_nothing() {
+    let emulator =
+        Emulator::start(Seed::from_json(&routing_seed(now_millis()).to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    let factory = FACTORY.replace("https://multica.example.invalid", emulator.url());
+    fs::write(home.factory(), format!("{factory}routing: off\n")).unwrap();
+    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    for _ in 0..3 {
+        let seen = collector(&daemon)["last_success_at"].clone();
+        wait_for("a cycle", || collector(&daemon)["last_success_at"] != seen);
+    }
+    assert_eq!(routing_rows(&home), Vec::new());
+    assert_eq!(run_rows(&home), Vec::new());
+    let writes: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
+        .collect();
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
 #[test]
 fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
     let emulator =
@@ -4960,12 +5043,26 @@ fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
     // AC25i: the handoff edited after the move does not count; edited before it does.
     assert_eq!(outcome(29).map(|row| row.0), Some("illegal_move"));
     assert_eq!(outcome(30).map(|row| row.0), Some("allowed"));
-    // AC25g: only reads reached Multica.
+    // AC25g: the move check itself only reads. The only writes that reach Multica are the hand-over
+    // of an `illegal_move` row to the Chief of Staff (FOGO-177): the routing note, the resume
+    // status, `blocked` and the assignment; never a status set back.
     let writes: Vec<Value> = requests(&emulator)
         .into_iter()
         .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
         .collect();
-    assert!(writes.is_empty(), "{writes:?}");
+    let handover = |r: &Value| {
+        let body = r["body"].as_str().unwrap_or_default();
+        match r["method"].as_str() {
+            Some("POST") => body.contains("from: fogond (router)") && body.contains("move: "),
+            _ => {
+                path_has(r, "/metadata/fogon_resume_status")
+                    || body == "{\"status\":\"blocked\"}"
+                    || body.contains("\"assignee_type\":\"agent\"")
+            }
+        }
+    };
+    assert!(writes.iter().all(handover), "{writes:?}");
+    assert!(writes.len() <= 8, "{writes:?}");
 }
 
 /// The `routing` rows (run id, outcome) of the state database.

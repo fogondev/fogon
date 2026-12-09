@@ -74,6 +74,7 @@ impl MoveSource for Source {
             },
             created_at: Timestamp(1),
             has_parent: false,
+            assignee: None,
             kind: None,
             rejects: BTreeMap::new(),
         })
@@ -116,6 +117,34 @@ struct Store(Mutex<Rows>);
 
 #[async_trait]
 impl RoutingStore for Store {
+    async fn escalated(
+        &self,
+        _: &StateScope,
+        _: &[String],
+    ) -> Result<std::collections::HashSet<String>, StateError> {
+        Ok(std::collections::HashSet::new())
+    }
+
+    async fn escalate(&self, _: &StateScope, _: &str, _: Timestamp) -> Result<(), StateError> {
+        Ok(())
+    }
+
+    async fn reclassify(&self, _: &StateScope, _: &str, _: &str) -> Result<(), StateError> {
+        Ok(())
+    }
+
+    async fn fail_subject(&self, _: &StateScope, _: &str, _: Timestamp) -> Result<u32, StateError> {
+        Ok(1)
+    }
+
+    async fn unescalated_moves(
+        &self,
+        _: &StateScope,
+        _: usize,
+    ) -> Result<Vec<MoveRow>, StateError> {
+        Ok(Vec::new())
+    }
+
     async fn begin(&self, _: &StateScope, now: Timestamp) -> Result<RoutingStart, StateError> {
         let mut state = self.0.lock().unwrap();
         let watermark = *state.watermark.get_or_insert(now);

@@ -17,8 +17,8 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
     Agents, ChatSessions, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage,
-    ProjectMembers, Projects, RegistryRepos, Routing, RoutingMove, RoutingQueue, RoutingWatermark,
-    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
+    RoutingWatermark, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -158,6 +158,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_chat_sessions(),
         add_routing_tables(),
         add_routing_runs(),
+        add_routing_escalations(),
     ]
 }
 
@@ -226,6 +227,31 @@ fn add_routing_runs() -> Migration {
                 .col(text_col(Routing::Outcome))
                 .col(big_col(Routing::DecidedAt))
                 .primary_key(Index::create().col(Routing::Scope).col(Routing::RunId))
+                .take(),
+        )],
+    }
+}
+
+/// Migration 10: what the routing already handed to the Chief of Staff (FOGO-177), one row per
+/// subject (`run:<id>`, `move:<activity>`, `unreadable:<issue>`): `done` once handed over, with
+/// the failed attempts before.
+fn add_routing_escalations() -> Migration {
+    Migration {
+        version: 10,
+        name: "add_routing_escalations",
+        statements: vec![create_table(
+            Table::create()
+                .table(RoutingEscalation::Table)
+                .col(text_col(RoutingEscalation::Scope))
+                .col(text_col(RoutingEscalation::Subject))
+                .col(big_col(RoutingEscalation::At))
+                .col(big_col(RoutingEscalation::Failures))
+                .col(big_col(RoutingEscalation::Done))
+                .primary_key(
+                    Index::create()
+                        .col(RoutingEscalation::Scope)
+                        .col(RoutingEscalation::Subject),
+                )
                 .take(),
         )],
     }

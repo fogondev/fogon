@@ -3,6 +3,8 @@
 //! reads through [`MoveSource`], which has no write operation, and records rows in `fogond`'s own
 //! state. It never writes to the orchestrator.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 
 use super::MoveSource;
@@ -44,7 +46,7 @@ pub struct MoveRow {
     pub actor: Option<String>,
     /// When it moved.
     pub at: Timestamp,
-    /// `allowed`, `illegal_move` or `member`.
+    /// `allowed`, `illegal_move`, `member` or `system`.
     pub outcome: &'static str,
     /// The refused rule of an `illegal_move`.
     pub rule: Option<String>,
@@ -105,6 +107,63 @@ pub trait RoutingStore: Send + Sync {
         issue: &RemoteId,
         now: Timestamp,
     ) -> Result<u32, StateError>;
+
+    /// Which of these escalation subjects (`run:<id>`, `move:<activity>`, `unreadable:<issue>`)
+    /// were already handed to the Chief of Staff (FOGO-177).
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn escalated(
+        &self,
+        scope: &StateScope,
+        subjects: &[String],
+    ) -> Result<HashSet<String>, StateError>;
+
+    /// Marks a subject as escalated; marking twice changes nothing.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn escalate(
+        &self,
+        scope: &StateScope,
+        subject: &str,
+        now: Timestamp,
+    ) -> Result<(), StateError>;
+
+    /// Sets the outcome of a row read again (an "unknown actor" row that is the pull request
+    /// merge becomes `system`) and clears its rule.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn reclassify(
+        &self,
+        scope: &StateScope,
+        activity: &str,
+        outcome: &str,
+    ) -> Result<(), StateError>;
+
+    /// A failed hand-over of a subject: its failures grow by one and it goes behind the subjects
+    /// that failed less. Returns the failures now.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn fail_subject(
+        &self,
+        scope: &StateScope,
+        subject: &str,
+        now: Timestamp,
+    ) -> Result<u32, StateError>;
+
+    /// The `limit` `illegal_move` rows whose `move:<activity>` subject is not escalated, the ones
+    /// that failed least first, then the oldest.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn unescalated_moves(
+        &self,
+        scope: &StateScope,
+        limit: usize,
+    ) -> Result<Vec<MoveRow>, StateError>;
 }
 
 /// What one cycle gives the check.

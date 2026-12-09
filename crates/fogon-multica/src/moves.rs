@@ -38,6 +38,8 @@ struct IssueRow {
     creator_id: String,
     created_at: String,
     parent_issue_id: Option<String>,
+    assignee_type: Option<String>,
+    assignee_id: Option<String>,
     metadata: Option<Value>,
 }
 
@@ -99,6 +101,12 @@ fn activity(entry: &EntryRow) -> Result<Activity> {
             kind: AuthorKind::from_name(kind),
             id: remote(id)?,
         }),
+        // The server's own moves (the pull request merge) may carry no actor id: the type alone
+        // is kept, for `system` only. An agent or a member without an id stays unattributed.
+        (Some("system"), _) => Some(Author {
+            kind: AuthorKind::from_name("system"),
+            id: remote("system")?,
+        }),
         _ => None,
     };
     Ok(Activity {
@@ -127,6 +135,13 @@ impl MoveSource for MulticaOrchestrator {
             },
             created_at: time(&row.created_at)?,
             has_parent: row.parent_issue_id.is_some_and(|parent| !parent.is_empty()),
+            assignee: match (row.assignee_type.as_deref(), row.assignee_id.as_deref()) {
+                (Some(kind), Some(id)) if !id.is_empty() => Some(Author {
+                    kind: AuthorKind::from_name(kind),
+                    id: remote(id)?,
+                }),
+                _ => None,
+            },
             kind: row
                 .metadata
                 .as_ref()

@@ -30,6 +30,8 @@ pub struct FactoryDraft {
     pub stack_commands: Option<Vec<String>>,
     /// The top-level `telemetry` key (D50): the answer to the usage-data question. Only stored.
     pub telemetry: Option<bool>,
+    /// The top-level `routing` key: `on` (the default) or `off`, as written. Validated on load.
+    pub routing: Option<String>,
 }
 
 /// The `orchestrator` section, unvalidated.
