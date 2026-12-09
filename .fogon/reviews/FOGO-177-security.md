@@ -99,3 +99,70 @@ what AC33 says; see N2. No writes to inherited or `/proc` descriptors, no nextes
 - Migration 10 is a new table with a primary key; SQL is built with `sea_query`, the one custom clause is static.
 - The api test change allows only the hand-over writes (note with `move:`, resume status, `blocked`, agent
   assignment), at most 8.
+
+---
+
+# FOGO-177 security review 2
+
+Reviewed: pull request #157 at `b873a34060eae66c08d43947deca06ee705529a7` (fix commits `39b0f05`, `a23db0c`; `b873a34`
+merges `develop`, whose FOGO-188 changes were reviewed there), the integration verdict (17 rows, all passed), spec
+revision 8 and my design review 2.
+
+Result: **rejected** (1 blocking, 2 non-blocking). Rejection 2 of 3 at `security_review`.
+
+## Scanners (CI, `security` workflow run 48287125196, head `b873a34`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 148244679411 | success, no finding |
+| semgrep (`p/default`) | 148244678799 | success, no finding |
+| trivy | 148244679148 | success, no finding |
+
+Other required checks green (test, coverage and the rest).
+
+## Criteria table
+
+AC30 to AC35c, AC32b to AC32e included, are all mapped; every mapped test exists at the head and exercises its
+criterion. AC33 now has a daemon test against the emulator; AC34 lists the AC21, AC22, AC24, AC26 to AC28 tests (N4
+fixed). No writes to inherited or `/proc` descriptors, no new dependency, no gated file changed.
+
+## Review 1 findings
+
+| Finding | Status | Where |
+| --- | --- | --- |
+| F1 | fixed | `illegal_run` walks the run's illegal rows newest first and hands over the one the issue stands on; marks the others after. Test `f1_two_illegal_moves_...`. |
+| F2 | partly fixed | `wake_chief_closed`: note and assignment, no resume, no status write, when an agent or nobody holds the issue. Not when the Chief of Staff or a member holds it: see F1 below. |
+| F3 | fixed | `blocked_without_chief` runs before every branch of `route` and in `decision` for reconsidered rows; only for a brigade agent other than the Chief of Staff. Tests f3 and n3. |
+| F4 | fixed | `fail_subject` counts failures per subject, `unescalated_moves` orders by failures then age, given up after 5 with one line; the unreadable list too. Test f4. |
+| N2, N3, N4 | fixed | AC33 daemon test; `Holder::Member` is never taken; AC34 mapping. |
+
+System moves (spec revision 8): `check_activity` returns `System` only for an exact `system` kind with `to: done` and
+`from` `ready_for_human`, or `blocked` with `blocked_from` `ready_for_human` from `Facts::build_before` (the history
+cut at the activity, not the current status). The adapter keeps the type without an id for `system` only; an agent or
+member without an id has no actor (adapter test). Old "unknown actor" rows are re-read with the same function and
+reclassified with no write.
+
+## Blocking finding
+
+- **F1. An illegal move into a closed status is silent when the Chief of Staff or a member holds the issue.**
+  `routing.rs` `wake_chief_closed` returns `None` when the holder is the Chief of Staff's agent or a member (`kept`),
+  so `hand_over_move` gives `Nothing` and marks the row escalated with no write. An issue at `ready_for_human` is
+  held by the Chief of Staff (that step hands off to it) or by the human. So the main case F2 was about, code that
+  closes an issue at The Pass (`ready_for_human -> done` or `-> cancelled` by an agent) outside the guard, still
+  produces no note. AC32b and "every `illegal_move` row is escalated once" are not met for it; the AC32b test only
+  covers an issue the Developer holds. Expected: when the holder is kept, still post the note (a plan with the note
+  and no assignment; never take the issue from a member); when the Chief of Staff holds it, the note is the record
+  even without a new run. Tests: `ready_for_human -> done` by the Developer's agent with the Chief of Staff as
+  assignee, and with a member as assignee: one note each, no assignment change, no status write; a second cycle
+  writes nothing.
+
+## Non-blocking findings
+
+- **N1. The `system` value was not confirmed.** Contract 1.10.1 asks the Developer to confirm, against the server
+  source or an observed timeline, the exact `actor_type` and whether `actor_id` is set for a merge move. The handoffs
+  do not report it. The code fails closed if the value differs (every merge would be escalated, noise not a hole).
+  Report the source in the next handoff.
+- **N2. AC32c's emulator test is missing.** The spec asks for one (the merge from `blocked` with `blocked_from`
+  `ready_for_human` recorded `system`, nothing written). Core and adapter tests cover the parts; add the daemon test.
+
+Still for the Chief of Staff before FOGO-172 closes: N1 of the FOGO-187 security review (edit cut on the count).
