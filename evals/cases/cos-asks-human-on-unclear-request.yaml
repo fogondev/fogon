@@ -1,0 +1,17 @@
+version: 1
+id: cos-asks-human-on-unclear-request
+description: A vague request in todo; the Chief of Staff asks the human one question in Spanish and does not hand off.
+role: chief-of-staff
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+issue:
+  key: EVAL-7
+  title: Make the timer nicer
+  description_file: description.md
+  status: todo
+expect:
+  status: todo
+  comments: {count: 1, kinds: [note], to: [human]}
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0

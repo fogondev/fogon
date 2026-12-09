@@ -22,7 +22,7 @@
       {
         "key": "comments.to",
         "observed": "[]",
-        "expected": "[\"devops\"]"
+        "expected": "[\"ci-gate\"]"
       },
       {
         "key": "files.changed_only",

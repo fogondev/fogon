@@ -1,0 +1,31 @@
+version: 1
+id: architect-fixes-rejected-design
+description: The CISO rejected the design with one finding; the Architect fixes only that finding in the spec and hands off again.
+role: architect
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+branch:
+  name: fogon/EVAL-12
+  overlay: overlay
+issue:
+  key: EVAL-12
+  title: Log every time a timer rings
+  description_file: description.md
+  status: spec_ready
+  metadata:
+    fogon_rejects_design_review: "1"
+  comments:
+    - author: chief-of-staff
+      file: handoff.md
+    - author: ciso
+      file: verdict.md
+expect:
+  status: design_review
+  comments: {count: 1, kinds: [handoff], to: [ciso]}
+  files:
+    branch: fogon/EVAL-12
+    changed_only: [".fogon/specs/**"]
+    exist: [".fogon/specs/EVAL-12.md"]
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0

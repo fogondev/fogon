@@ -7,5 +7,5 @@ Ids are sequential integers (1, 2, 3, ...). The endpoint takes no credentials an
 
 ## Acceptance criteria
 
-1. `GET /timers/1` returns `{"remaining": 42}` with status 200.
-2. An unknown id returns 404.
+- AC1: `GET /timers/1` returns `{"remaining": 42}` with status 200. Tested by an automated E2E test.
+- AC2: an unknown id returns 404. Tested by an automated E2E test.

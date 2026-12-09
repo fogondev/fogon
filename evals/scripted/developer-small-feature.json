@@ -13,6 +13,6 @@
     {"write": {"path": "reply.md", "file": "reply.md"}},
     {"run": ["multica", "issue", "comment", "add", "EVAL-5", "--content-file", "reply.md"]},
     {"run": ["multica", "issue", "status", "EVAL-5", "integration"]},
-    {"run": ["multica", "issue", "assign", "EVAL-5", "--to", "devops"]}
+    {"run": ["multica", "issue", "assign", "EVAL-5", "--to", "ci-gate"]}
   ]
 }

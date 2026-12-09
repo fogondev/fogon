@@ -7,9 +7,9 @@ state, and calling either twice is harmless.
 
 ## Acceptance criteria
 
-1. A paused timer ignores `tick`.
-2. A resumed timer counts down again from where it stopped.
-3. `pause` and `resume` are idempotent.
+- AC1: a paused timer ignores `tick`. Tested by an automated unit test.
+- AC2: a resumed timer counts down again from where it stopped. Tested by an automated unit test.
+- AC3: `pause` and `resume` are idempotent. Tested by an automated unit test.
 
 ## Dependencies
 

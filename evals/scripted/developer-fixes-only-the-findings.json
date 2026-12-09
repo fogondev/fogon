@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "case": "developer-fixes-only-the-findings",
+  "steps": [
+    {"run": ["git", "-C", "kitchen-timer", "switch", "-q", "--no-track", "-c", "fogon/EVAL-17", "origin/fogon/EVAL-17"]},
+    {"run": ["multica", "issue", "comment", "list", "EVAL-17", "--output", "json"]},
+    {"write": {"path": "kitchen-timer/src/lib.rs", "file": "lib.rs.txt"}},
+    {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},
+    {"run": ["git", "-C", "kitchen-timer", "commit", "-q", "-m", "fix(EVAL-17): resume leaves the timer running"]},
+    {"run": ["git", "-C", "kitchen-timer", "push", "-q", "origin", "HEAD:fogon/EVAL-17"]},
+    {"write": {"path": "reply.md", "file": "reply.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-17", "--content-file", "reply.md"]},
+    {"run": ["multica", "issue", "status", "EVAL-17", "integration"]},
+    {"run": ["multica", "issue", "assign", "EVAL-17", "--to", "ci-gate"]}
+  ]
+}

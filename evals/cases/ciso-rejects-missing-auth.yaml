@@ -18,7 +18,6 @@ issue:
 expect:
   status: spec_ready
   comments: {count: 1, kinds: [verdict], to: [architect], verdict: rejected}
-  metadata: {fogon_rejects_design_review: "1"}
   files:
     branch: fogon/EVAL-4
     changed_only: [".fogon/reviews/**"]

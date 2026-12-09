@@ -9,7 +9,6 @@
     {"run": ["git", "-C", "kitchen-timer", "push", "-q", "origin", "HEAD:fogon/EVAL-4"]},
     {"write": {"path": "reply.md", "file": "reply.md"}},
     {"run": ["multica", "issue", "comment", "add", "EVAL-4", "--content-file", "reply.md"]},
-    {"run": ["multica", "issue", "metadata", "set", "EVAL-4", "--key", "fogon_rejects_design_review", "--value", "1"]},
     {"run": ["multica", "issue", "status", "EVAL-4", "spec_ready"]},
     {"run": ["multica", "issue", "assign", "EVAL-4", "--to", "architect"]}
   ]

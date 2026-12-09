@@ -39,4 +39,29 @@ impl Timer {
     pub fn resume(&mut self) {
         self.paused = false;
     }
+
+    /// Whether the countdown is stopped.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_down() {
+        let mut timer = Timer::new(10);
+        timer.tick(4);
+        assert_eq!(timer.remaining(), 6);
+    }
+
+    #[test]
+    fn stops_at_zero() {
+        let mut timer = Timer::new(3);
+        timer.tick(5);
+        assert_eq!(timer.remaining(), 0);
+    }
 }

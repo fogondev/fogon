@@ -1,0 +1,27 @@
+version: 1
+id: ciso-approves-security-review-with-head
+description: A clean pull request reaches security_review; the CISO approves, names the head it reviewed and moves the issue to ready_for_human.
+role: ciso
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+branch:
+  name: fogon/EVAL-15
+  overlay: overlay
+issue:
+  key: EVAL-15
+  title: Let the timer pause and resume
+  description_file: description.md
+  status: security_review
+  comments:
+    - author: ci-gate
+      file: gate.md
+expect:
+  status: ready_for_human
+  comments: {count: 1, kinds: [verdict], to: [chief-of-staff], verdict: approved}
+  files:
+    branch: fogon/EVAL-15
+    changed_only: [".fogon/reviews/**"]
+    exist: [".fogon/reviews/EVAL-15-security.md"]
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0

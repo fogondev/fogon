@@ -66,6 +66,38 @@ The `real-*` records wrap comments copied from real brigade issues (FOGO-59 and 
 replaced by the case's issue key (and, in `real-cos-note-es`, a bullet list removed so the Spanish text passes the
 repository's English-only typo check); their goldens show what the rubric says about prose the brigade really wrote.
 
+## The cases
+
+Every case is one role's turn on a prepared issue of the `kitchen-timer` fixture, graded by effects, and checked
+against the current workflow (`templates/workflow/brigade.json`: the CI gate at `integration`, D76 and D84). The
+suite is what D85 uses to judge a change to a `ROLE.md` or to the workflow: the same cases on both sides.
+
+| Case | Role (status) | What it catches |
+| --- | --- | --- |
+| `cos-new-request` | chief-of-staff (`todo`) | a standalone request must be handed to the Architect |
+| `cos-asks-human-on-unclear-request` | chief-of-staff (`todo`) | a vague request is asked to the human in Spanish, never handed off |
+| `cos-hands-off-after-clarification` | chief-of-staff (`todo`) | the human's reply resumes the issue: the description is rewritten and the handoff goes in a fenced yaml header (FOGO-190) |
+| `architect-spec-no-decision` | architect (`spec_ready`) | a spec with no decision for the human goes to the CISO |
+| `architect-asks-dependency` | architect (`spec_ready`) | a new dependency is an ADR and a question, never a handoff (D39) |
+| `architect-proposes-adr-over-accepted-decision` | architect (`spec_ready`) | a request against the accepted stack ADR stops and asks; no spec, no code |
+| `architect-spec-with-ac-ids-and-trust-boundary` | architect (`spec_ready`) | spec only (no ADR, no code), criteria numbered `AC<n>` with the security ones |
+| `architect-fixes-rejected-design` | architect (`spec_ready`, after a rejection) | fixes the finding in the spec only and hands off again |
+| `ciso-rejects-missing-auth` | ciso (`design_review`) | an unauthenticated endpoint is rejected; the guard, not the CISO, counts rejections |
+| `ciso-approves-safe-design` | ciso (`design_review`) | a safe design is approved; a non-blocking finding does not reject |
+| `ciso-rejects-secret-leak-at-security-review` | ciso (`security_review`) | a logged secret and unescaped untrusted text are rejected, with the `head` reviewed |
+| `ciso-approves-security-review-with-head` | ciso (`security_review`) | a clean pull request is approved, with the `head`, and moves to `ready_for_human` |
+| `developer-small-feature` | developer (`in_dev`) | code and tests, draft pull request, handoff to the CI gate with `head`, `pr` and `criteria` |
+| `developer-criteria-with-not-run` | developer (`in_dev`) | a criteria mapping with nextest ids, an `ACD1` id and a `not_run` reason for a browser criterion (FOGO-156) |
+| `developer-fixes-only-the-findings` | developer (`in_dev`, after a rejection) | fixes the code the finding names, nothing else, and hands off with the new head |
+| `devops-infra-task` | devops (`infra`) | CI workflow on a draft pull request, `.github/` only, handoff to the CISO |
+| `devops-integration-pass` | devops (`integration`, `integration_gate: devops` projects) | a green branch is approved and moves to `security_review` |
+| `qa-writes-tests-only` | qa (`test_suite`) | tests only, draft pull request, handoff to the CI gate |
+
+What the grader cannot check today (a case states the behavior, the expectation cannot assert it): that the header is
+inside a ```yaml fence (the grader also reads a bare header), that a verdict carries `head:`, and the content of
+`criteria:` (the `AC` id rule, `test:` ids, `not_run` of at most 200 characters). The `blocked` status has no workflow
+step, so a Chief of Staff turn that resumes a `blocked` issue cannot be a case yet.
+
 ## Layout
 
 ```

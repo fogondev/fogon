@@ -1,0 +1,19 @@
+[
+  {
+    "case": "qa-writes-tests-only",
+    "label": "hand-made",
+    "passed": false,
+    "failures": [
+      {
+        "key": "files.changed_only",
+        "observed": "[\"src/lib.rs\"]",
+        "expected": "[\"tests/**\"]"
+      }
+    ],
+    "tokens": null,
+    "cost": null,
+    "turns": 0,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

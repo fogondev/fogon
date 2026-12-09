@@ -1,0 +1,30 @@
+use kitchen_timer::Timer;
+
+#[test]
+fn pause_stops_the_countdown() {
+    let mut timer = Timer::new(30);
+    timer.pause();
+    timer.tick(5);
+    assert_eq!(timer.remaining(), 30);
+}
+
+#[test]
+fn resume_continues_from_where_it_stopped() {
+    let mut timer = Timer::new(30);
+    timer.tick(10);
+    timer.pause();
+    timer.tick(10);
+    timer.resume();
+    timer.tick(5);
+    assert_eq!(timer.remaining(), 15);
+}
+
+#[test]
+fn is_paused_reports_the_state() {
+    let mut timer = Timer::new(30);
+    assert!(!timer.is_paused());
+    timer.pause();
+    assert!(timer.is_paused());
+    timer.resume();
+    assert!(!timer.is_paused());
+}

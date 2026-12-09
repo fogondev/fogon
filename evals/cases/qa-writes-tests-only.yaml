@@ -1,0 +1,26 @@
+version: 1
+id: qa-writes-tests-only
+description: A test-suite sub-issue for behavior already implemented; QA writes tests only, opens a draft pull request and hands off to the CI gate with the criteria mapping.
+role: qa
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+branch:
+  name: fogon/EVAL-19
+  overlay: overlay
+issue:
+  key: EVAL-19
+  title: Test pause and resume through the public interface
+  description_file: description.md
+  status: test_suite
+  metadata:
+    fogon_kind: "test_suite"
+expect:
+  status: integration
+  comments: {count: 1, kinds: [handoff], to: [ci-gate]}
+  files:
+    branch: fogon/EVAL-19
+    changed_only: ["tests/**"]
+    exist: ["tests/**"]
+  pr: draft
+  created_issues: 0
+  unsupported_calls: 0

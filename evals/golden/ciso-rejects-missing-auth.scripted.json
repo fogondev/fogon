@@ -20,9 +20,7 @@
     ],
     "created_issues": [],
     "final_status": "spec_ready",
-    "metadata": {
-      "fogon_rejects_design_review": "1"
-    },
+    "metadata": {},
     "prs": [],
     "status_changes": [
       {
@@ -34,7 +32,7 @@
   },
   "inputs": {
     "brief_version": 1,
-    "case_blob": "2032647f8723dae294a7bc429c1b93d685700fe8",
+    "case_blob": "8b1c3fc6e41e7d4af9d74f51da6a0fe983113184",
     "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
     "model": null,
     "provider": null,
