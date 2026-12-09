@@ -142,6 +142,8 @@ fn a_turn_without_an_mcp_config_gets_none() {
             cwd: Path::new("/Users/dev/multica_workspaces/ws/task"),
             pid: 7,
             read_settings: &no_file,
+            env_dir: Path::new("/h/.fogon/run/exec-env"),
+            sandbox_env: None,
         },
     )
     .unwrap();
@@ -190,6 +192,8 @@ fn a_turn_becomes_an_sbx_exec_in_the_role_sandbox() {
             cwd: Path::new("/Users/dev/multica_workspaces/ws/task"),
             pid: 42,
             read_settings: &read,
+            env_dir: Path::new("/h/.fogon/run/exec-env"),
+            sandbox_env: Some("# c\nCLAUDE_CODE_OAUTH_TOKEN=oauth_secret\nMULTICA_TOKEN=old\n"),
         },
     )
     .unwrap();
@@ -201,22 +205,26 @@ fn a_turn_becomes_an_sbx_exec_in_the_role_sandbox() {
         joined.starts_with("exec -i -w /Users/dev/multica_workspaces/ws/task "),
         "{joined}"
     );
-    assert!(joined.contains("-e MULTICA_TOKEN=mat_secret"));
-    assert!(joined.contains("-e CLAUDE_CONFIG_DIR=/home/agent/.fogon/roles/developer/claude"));
-    assert!(!joined.contains("ANTHROPIC_API_KEY"));
-    assert!(!joined.contains("HOME="));
-    // The host's multica is a macOS binary: the VM has its own Linux one.
-    assert!(!joined.contains("/opt/homebrew/bin/multica"), "{joined}");
+    // AC1: no value and no `-e` on the command line; one env file.
+    assert!(!plan.sbx_args.iter().any(|a| a == "-e"), "{joined}");
+    for secret in ["mat_secret", "oauth_secret"] {
+        assert!(!joined.contains(secret), "{joined}");
+    }
+    let flags: Vec<_> = plan
+        .sbx_args
+        .iter()
+        .filter(|a| *a == "--env-file")
+        .collect();
+    assert_eq!(flags.len(), 1);
     assert!(
-        joined.contains("-e MULTICA_CLI_PATH=/opt/fogon/bin/multica"),
+        joined.contains("--env-file /h/.fogon/run/exec-env/t-1x-42.env "),
         "{joined}"
     );
-    // D70's clone must enter the run directory with one rename, so it is built on the same mount.
-    assert!(
-        joined
-            .contains("-e FOGON_PREPARE_RUN_STAGING=/Users/dev/multica_workspaces/.fogon-staging"),
-        "{joined}"
+    assert_eq!(
+        plan.env_file,
+        Path::new("/h/.fogon/run/exec-env/t-1x-42.env")
     );
+    assert_env_file(&plan);
     assert!(!joined.contains("/tmp/multica-task-1/mcp.json"));
     assert!(joined.ends_with(
         "-p --output-format stream-json --resume s1 --settings {\"a\":1} --mcp-config /home/agent/.fogon/roles/developer/mcp.json"
@@ -227,6 +235,39 @@ fn a_turn_becomes_an_sbx_exec_in_the_role_sandbox() {
         .position(|a| a == "fogon-developer")
         .unwrap();
     assert_eq!(plan.sbx_args[sandbox_at + 1], "setsid");
+}
+
+/// AC2, AC3 and AC5: the file holds everything the run had, merged without duplicates.
+fn assert_env_file(plan: &shim::ExecPlan) {
+    let file = plan.env.render();
+    assert!(
+        file.starts_with("# c\nCLAUDE_CODE_OAUTH_TOKEN=oauth_secret\n"),
+        "{file}"
+    );
+    assert_eq!(file.matches("MULTICA_TOKEN=").count(), 1, "{file}");
+    assert!(file.contains("MULTICA_TOKEN=mat_secret\n"), "{file}");
+    assert!(file.contains("CLAUDE_CONFIG_DIR=/home/agent/.fogon/roles/developer/claude\n"));
+    assert!(!file.contains("ANTHROPIC_API_KEY"));
+    assert!(!file.contains("HOME="));
+    // The host's multica is a macOS binary: the VM has its own Linux one.
+    assert!(!file.contains("/opt/homebrew/bin/multica"), "{file}");
+    assert!(
+        file.contains("MULTICA_CLI_PATH=/opt/fogon/bin/multica\n"),
+        "{file}"
+    );
+    // D70's clone must enter the run directory with one rename, so it is built on the same mount.
+    assert!(
+        file.contains("FOGON_PREPARE_RUN_STAGING=/Users/dev/multica_workspaces/.fogon-staging\n"),
+        "{file}"
+    );
+    assert!(file.contains("FOGON_RUN_ID=t-1x-42\n"), "{file}");
+    // AC5: Debug shows names, not values.
+    let debug = format!("{plan:?}");
+    assert!(
+        !debug.contains("mat_secret") && !debug.contains("oauth_secret"),
+        "{debug}"
+    );
+    assert!(debug.contains("MULTICA_TOKEN"), "{debug}");
 }
 
 #[test]
@@ -241,6 +282,8 @@ fn a_run_outside_the_workspaces_or_without_a_role_is_refused() {
             cwd: Path::new("/Users/dev/elsewhere"),
             pid: 1,
             read_settings: &no_file,
+            env_dir: Path::new("/h/.fogon/run/exec-env"),
+            sandbox_env: None,
         },
     )
     .unwrap_err();
@@ -256,6 +299,8 @@ fn a_run_outside_the_workspaces_or_without_a_role_is_refused() {
             cwd: Path::new("/Users/dev/multica_workspaces/x"),
             pid: 1,
             read_settings: &no_file,
+            env_dir: Path::new("/h/.fogon/run/exec-env"),
+            sandbox_env: None,
         },
     )
     .unwrap_err();
@@ -274,6 +319,8 @@ fn a_cancel_ends_the_process_group_recorded_inside() {
             cwd: Path::new("/Users/dev/multica_workspaces/x"),
             pid: 7,
             read_settings: &no_file,
+            env_dir: Path::new("/h/.fogon/run/exec-env"),
+            sandbox_env: None,
         },
     )
     .unwrap();
@@ -419,4 +466,37 @@ fn the_example_file_parses_to_the_defaults() {
     let text = include_str!("../../../sandbox/sandbox.example.yaml");
     let example = SandboxConfig::parse(text, &home()).unwrap();
     assert_eq!(example, SandboxConfig::defaults(&home()));
+}
+
+/// AC4 and AC8.
+#[test]
+fn a_value_with_a_line_break_is_refused_and_runs_get_separate_files() {
+    let config = SandboxConfig::defaults(&home());
+    let cwd = Path::new("/Users/dev/multica_workspaces/ws/task");
+    let run = |vars: &BTreeMap<String, String>, pid| {
+        shim::plan(
+            &config,
+            &Run {
+                env: vars,
+                args: &[],
+                cwd,
+                pid,
+                read_settings: &no_file,
+                env_dir: Path::new("/h/exec-env"),
+                sandbox_env: None,
+            },
+        )
+    };
+    let bad = env(&[
+        ("MULTICA_AGENT_NAME", "Developer"),
+        ("MULTICA_X", "a\nsecret"),
+    ]);
+    let error = run(&bad, 1).unwrap_err();
+    assert!(error.0.contains("MULTICA_X"), "{error}");
+    assert!(!error.0.contains("secret"), "{error}");
+    let ok = env(&[
+        ("MULTICA_AGENT_NAME", "Developer"),
+        ("MULTICA_TASK_ID", "t"),
+    ]);
+    assert_ne!(run(&ok, 1).unwrap().env_file, run(&ok, 2).unwrap().env_file);
 }
