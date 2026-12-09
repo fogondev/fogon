@@ -137,3 +137,39 @@ fn the_header_is_capped_at_1000_lines_and_64_kib() {
     };
     assert_eq!(header.criteria, 200);
 }
+
+/// The guard reads verdicts with the relaxed reader. The CI gate writes `criteria: {passed: N,
+/// not_run: M}` and the CISO `scanners: {...}`: a flow map in a field the guard never reads must
+/// not hide the verdict's `head` (FOGO-190 stayed in `security_review`: "the integrated head is
+/// unknown").
+#[test]
+fn a_verdict_with_a_flow_map_field_is_still_read_with_its_head() {
+    let gate = "```yaml\nfogon: verdict\nfrom: CI gate (ci-gate)\nto: [ciso]\ntask: FOGO-190\n\
+                gate: integration\nresult: approved\ntransition: integration -> security_review\n\
+                criteria: {passed: 8, not_run: 1}\nhead: 5945f16fc9364420e4fc533bf536fd7329288617\n\
+                pr: 162\nhandoff: 2026-12-09T13:09:06Z\n```\n\nCI gate: every required check passed.";
+    let ciso = "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [devops]\ntask: FOGO-189\n\
+                gate: security_review\nresult: approved\n\
+                transition: security_review -> ready_for_human\n\
+                artifacts: [.fogon/reviews/FOGO-189-security.md]\n\
+                scanners: {run: 48276325574, gitleaks: pass, semgrep: pass, trivy: pass}\n\
+                findings:\n  - id: N1\n    severity: non-blocking\n```\n";
+    for (body, head) in [
+        (gate, Some("5945f16fc9364420e4fc533bf536fd7329288617")),
+        (ciso, None),
+    ] {
+        let HeaderRead::Valid(header) = read_message_header(body) else {
+            panic!("not read: {body}");
+        };
+        assert_eq!(header.scalar("fogon"), Some("verdict"));
+        assert_eq!(header.scalar("result"), Some("approved"));
+        assert_eq!(header.scalar("head"), head);
+    }
+}
+
+/// The strict handoff reader keeps refusing a flow map.
+#[test]
+fn the_strict_reader_still_refuses_a_flow_map() {
+    let body = "```yaml\nfogon: handoff\ntask: FOGO-1\nextra: {a: b}\n```\n";
+    assert!(!matches!(read_header(body), HeaderRead::Valid(_)));
+}
