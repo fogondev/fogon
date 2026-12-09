@@ -2,7 +2,7 @@
 //! sandbox with `sbx exec`. Pure: the caller does the I/O.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{SandboxConfig, is_role_name};
 
@@ -32,6 +32,50 @@ pub struct ExecPlan {
     pub sbx_args: Vec<String>,
     /// The id the in-sandbox process records its pid under, for [`kill_args`].
     pub run_id: String,
+    /// Where the run's environment file goes: `<env_dir>/<run_id>.env`.
+    pub env_file: PathBuf,
+    /// What the file holds. Its `Debug` shows names only.
+    pub env: RunEnv,
+}
+
+/// The run's environment as the lines of an env file: the verbatim lines of `sandbox.env`, then
+/// `NAME=value` pairs. Values never reach a `Debug` print or an error.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RunEnv {
+    lines: Vec<String>,
+}
+
+impl RunEnv {
+    /// The file's text, one `NAME=value` per line.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        text
+    }
+
+    /// The variable names, without values; comments and blank lines are skipped.
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter_map(|line| line_name(line))
+            .collect()
+    }
+}
+
+impl std::fmt::Debug for RunEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunEnv")
+            .field("names", &self.names())
+            .finish()
+    }
+}
+
+/// The name of an env-file line: the text before the first `=`, none for blanks and comments.
+fn line_name(line: &str) -> Option<&str> {
+    let name = line.split('=').next().unwrap_or_default().trim();
+    (!name.is_empty() && !name.starts_with('#')).then_some(name)
 }
 
 /// Why the shim cannot run the turn.
@@ -77,6 +121,10 @@ pub struct Run<'a> {
     /// The text of a host file passed with `--settings`, which the sandbox cannot see: it is
     /// passed inline instead.
     pub read_settings: &'a dyn Fn(&Path) -> Option<String>,
+    /// The directory of the per-run env files.
+    pub env_dir: &'a Path,
+    /// The text of `sandbox.env`, read by the caller when it is a regular file.
+    pub sandbox_env: Option<&'a str>,
 }
 
 /// The plan for one turn.
@@ -90,6 +138,8 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         cwd,
         pid,
         read_settings,
+        env_dir,
+        sandbox_env,
     } = *run;
     let role = role_of_run(config, env).ok_or_else(|| {
         ShimError("no role for this run: set CLAUDE_CONFIG_DIR=.../roles/<role>/claude or MULTICA_AGENT_NAME".to_owned())
@@ -109,34 +159,10 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         "-w".to_owned(),
         cwd.display().to_string(),
     ];
-    if config.env_file.is_file() {
-        sbx.push("--env-file".to_owned());
-        sbx.push(config.env_file.display().to_string());
-    }
-    for (name, value) in env {
-        let passed = (PASSED_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-            || config.pass_env.contains(name))
-            && name != "MULTICA_CLI_PATH";
-        if passed {
-            sbx.push("-e".to_owned());
-            sbx.push(format!("{name}={value}"));
-        }
-    }
-    sbx.push("-e".to_owned());
-    sbx.push(format!(
-        "CLAUDE_CONFIG_DIR={GUEST_FOGON}/roles/{role}/claude"
-    ));
-    sbx.push("-e".to_owned());
-    sbx.push(format!("MULTICA_CLI_PATH={GUEST_MULTICA}"));
-    sbx.push("-e".to_owned());
-    sbx.push(format!(
-        "FOGON_PREPARE_RUN_STAGING={}",
-        config.workspaces.join(STAGING_DIR).display()
-    ));
-    sbx.push("-e".to_owned());
-    sbx.push(format!("FOGON_RUN_ID={run_id}"));
+    let lines = run_env(config, env, &role, &run_id, sandbox_env)?;
+    let env_file = env_dir.join(format!("{run_id}.env"));
+    sbx.push("--env-file".to_owned());
+    sbx.push(env_file.display().to_string());
     sbx.push(sandbox.clone());
     // A session of its own, so a cancel ends claude and every tool it started; the pid file is
     // how `kill_args` finds it, because ending `sbx exec` does not end the process inside.
@@ -157,7 +183,57 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         sandbox,
         sbx_args: sbx,
         run_id,
+        env_file,
+        env: RunEnv { lines },
     })
+}
+
+/// The lines of the run's env file: `sandbox.env` (minus the names the run sets itself), the
+/// forwarded variables, and the fixed ones.
+fn run_env(
+    config: &SandboxConfig,
+    env: &BTreeMap<String, String>,
+    role: &str,
+    run_id: &str,
+    sandbox_env: Option<&str>,
+) -> Result<Vec<String>, ShimError> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (name, value) in env {
+        let passed = (PASSED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            || config.pass_env.contains(name))
+            && name != "MULTICA_CLI_PATH";
+        if passed {
+            pairs.push((name.clone(), value.clone()));
+        }
+    }
+    pairs.push((
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        format!("{GUEST_FOGON}/roles/{role}/claude"),
+    ));
+    pairs.push(("MULTICA_CLI_PATH".to_owned(), GUEST_MULTICA.to_owned()));
+    pairs.push((
+        "FOGON_PREPARE_RUN_STAGING".to_owned(),
+        config.workspaces.join(STAGING_DIR).display().to_string(),
+    ));
+    pairs.push(("FOGON_RUN_ID".to_owned(), run_id.to_owned()));
+    let mut lines: Vec<String> = Vec::new();
+    for line in sandbox_env.unwrap_or_default().lines() {
+        let shadowed = line_name(line).is_some_and(|n| pairs.iter().any(|(own, _)| own == n));
+        if !shadowed {
+            lines.push(line.to_owned());
+        }
+    }
+    for (name, value) in &pairs {
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(ShimError(format!(
+                "the value of {name} has a line break; an env file cannot carry it"
+            )));
+        }
+        lines.push(format!("{name}={value}"));
+    }
+    Ok(lines)
 }
 
 /// The `sbx` arguments that end a run's process group inside its sandbox: TERM, then KILL after

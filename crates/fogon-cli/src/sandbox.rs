@@ -18,6 +18,8 @@ use fogon_sandbox::shim::{self, ExecPlan, GUEST_FOGON, Run};
 
 use crate::say;
 
+mod env_file;
+
 /// `fogon sandbox` and its options.
 #[derive(Debug, clap::Args)]
 pub(crate) struct SandboxArgs {
@@ -1026,6 +1028,12 @@ fn exec(
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let cwd = std::env::current_dir().unwrap_or_default();
     let read = |path: &Path| std::fs::read_to_string(path).ok();
+    let env_dir = env_file::dir_of(home);
+    let sandbox_env = config
+        .env_file
+        .is_file()
+        .then(|| std::fs::read_to_string(&config.env_file).ok())
+        .flatten();
     let plan = match shim::plan(
         config,
         &Run {
@@ -1034,6 +1042,8 @@ fn exec(
             cwd: &cwd,
             pid: std::process::id(),
             read_settings: &read,
+            env_dir: &env_dir,
+            sandbox_env: sandbox_env.as_deref(),
         },
     ) {
         Ok(plan) => plan,
@@ -1042,7 +1052,7 @@ fn exec(
             return ExitCode::FAILURE;
         }
     };
-    match run_turn(&plan) {
+    match run_turn(&plan, &env_dir, home) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             say(err, &format!("fogon sandbox exec: {error}"));
@@ -1052,13 +1062,10 @@ fn exec(
 }
 
 /// Runs the turn; on SIGTERM or SIGINT (a cancel) ends the process group inside the sandbox,
-/// because ending `sbx exec` does not.
-fn run_turn(plan: &ExecPlan) -> Result<u8, String> {
+/// because ending `sbx exec` does not. The run's env file is written after the signal handlers
+/// are in place and removed when the turn ends, whatever way it ends.
+fn run_turn(plan: &ExecPlan, env_dir: &Path, home: &Path) -> Result<u8, String> {
     use tokio::signal::unix::{SignalKind, signal};
-    let mut child = sbx()
-        .args(&plan.sbx_args)
-        .spawn()
-        .map_err(|e| format!("sbx: {e}"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1067,6 +1074,13 @@ fn run_turn(plan: &ExecPlan) -> Result<u8, String> {
     runtime.block_on(async move {
         let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
         let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+        env_file::prepare_dir(env_dir, home)?;
+        env_file::sweep(env_dir, env_file::STALE_AFTER);
+        let _file = env_file::write(&plan.env_file, &plan.env.render())?;
+        let mut child = sbx()
+            .args(&plan.sbx_args)
+            .spawn()
+            .map_err(|e| format!("sbx: {e}"))?;
         let wait = tokio::task::spawn_blocking(move || child.wait());
         tokio::pin!(wait);
         let code = |status: std::process::ExitStatus| {
