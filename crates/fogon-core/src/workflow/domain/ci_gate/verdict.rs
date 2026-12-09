@@ -33,6 +33,12 @@ impl RejectsMetadata {
     /// The count the metadata holds. Unreadable counts as the limit reached, never as 0 (F3).
     #[must_use]
     pub fn count(&self) -> u32 {
+        self.count_with(REJECT_LIMIT)
+    }
+
+    /// Like [`Self::count`] for a project whose D19 limit is `limit`.
+    #[must_use]
+    pub fn count_with(&self, limit: u32) -> u32 {
         let value = match self {
             Self::Missing => Some(0),
             Self::Number(n) => Some(*n),
@@ -46,7 +52,7 @@ impl RejectsMetadata {
         value
             .filter(|n| *n <= MAX_COUNT)
             .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(REJECT_LIMIT)
+            .unwrap_or(limit)
     }
 }
 

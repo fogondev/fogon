@@ -41,12 +41,17 @@ struct Row {
 
 /// `fogon_rejects_integration` of an issue's metadata.
 fn rejects(metadata: Option<&Value>) -> RejectsMetadata {
+    rejects_of(metadata, "fogon_rejects_integration")
+}
+
+/// The `key` counter of an issue's metadata.
+pub(crate) fn rejects_of(metadata: Option<&Value>, key: &str) -> RejectsMetadata {
     let map: Option<&Map<String, Value>> = match metadata {
         None | Some(Value::Null) => return RejectsMetadata::Missing,
         Some(Value::Object(map)) => Some(map),
         Some(_) => None,
     };
-    match map.and_then(|m| m.get("fogon_rejects_integration")) {
+    match map.and_then(|m| m.get(key)) {
         None => {
             if map.is_some() {
                 RejectsMetadata::Missing

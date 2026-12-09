@@ -100,6 +100,7 @@ fn world(status: &str, comments: Vec<ThreadComment>) -> Fake {
             created_at: Timestamp(10),
             has_parent: false,
             kind: None,
+            rejects: std::collections::BTreeMap::default(),
         }),
         thread: Ok(IssueThread {
             issue: IssueRef {
