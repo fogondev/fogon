@@ -8,6 +8,9 @@ use regex::Regex;
 use super::arguments::check_arguments;
 use super::git_scope::Scope;
 use super::multica::check_multica;
+use super::open::{
+    Directories, check_gh_api_read, check_opened_arguments, is_local_variable, is_plain_parameter,
+};
 use super::paths::{Context, check_write};
 use super::policy::Policy;
 use super::protected::Protected;
@@ -78,6 +81,10 @@ const FORBIDDEN_COMMANDS: [(&str, &str); 29] = [
     ("typeset", "reading the environment"),
 ];
 
+const INLINE_INTERPRETER: &str = "inline interpreter";
+/// `gh api`: closed by the allow-lists, read-only under an open policy (D83).
+const GH_API: &str = r"\bgh\s+api\b";
+
 /// `git` plus its global options before the subcommand.
 const GIT: &str = r"\bgit(?:\s+-[^\s;&|]+(?:\s+[^-\s;&|][^\s;&|]*)?)*\s+";
 const HOME: &str = r#"(~|\$HOME|\$\{HOME\}|/Users/[^/\s;&|'"]+|/home/[^/\s;&|'"]+)"#;
@@ -102,6 +109,8 @@ impl Matcher {
 /// The compiled patterns of the guard.
 pub(super) struct Rules {
     forbidden: Vec<(Matcher, &'static str)>,
+    /// The `forbidden` entries an open policy skips (D83), by position.
+    opened: Vec<usize>,
     redirect: Regex,
     /// The target of a redirection, read from the original text after its operator.
     target_word: Regex,
@@ -150,9 +159,10 @@ fn build() -> Result<Rules, regex::Error> {
             "merging is the human's decision",
         ),
         (
-            pattern(r"\bgh\s+(repo\s+delete|secret|auth|api)\b")?,
+            pattern(r"\bgh\s+(repo\s+delete|secret|auth)\b")?,
             "GitHub admin or raw API",
         ),
+        (pattern(GH_API)?, "GitHub admin or raw API"),
         (
             pattern(r"\bfind\b.*\s-(exec|execdir|delete|ok|okdir)\b")?,
             "find with side effects",
@@ -163,7 +173,7 @@ fn build() -> Result<Rules, regex::Error> {
         ),
         (
             pattern(r"\b(bash|sh|zsh|python3?|node|ruby|perl)\s+-c\b")?,
-            "inline interpreter",
+            INLINE_INTERPRETER,
         ),
         // Stricter than guard.py (S13, S15, S19).
         (pattern(r"[<>=]\(")?, "process substitution"),
@@ -187,8 +197,10 @@ fn build() -> Result<Rules, regex::Error> {
             "changing how commands are found",
         ),
     ];
+    let opened = opened_entries(&forbidden);
     Ok(Rules {
         forbidden,
+        opened,
         // The file-descriptor forms come first: `>>&x` must not be read as `>` writing to `>`.
         redirect: Regex::new(r"(\d*>>?&[|!]?|&>>?[|!]?|\d*>>?[|!]?)\s*([^\s;&|]+)")?,
         target_word: Regex::new(r"^\s*([^\s;&|]+)")?,
@@ -196,6 +208,19 @@ fn build() -> Result<Rules, regex::Error> {
         assignment: Regex::new(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")?,
         credential_paths: vec![Regex::new(tokens)?, Regex::new(files)?],
     })
+}
+
+/// The positions of the `forbidden` entries an open policy skips (D83).
+fn opened_entries(forbidden: &[(Matcher, &'static str)]) -> Vec<usize> {
+    forbidden
+        .iter()
+        .enumerate()
+        .filter(|(_, (matcher, reason))| {
+            *reason == INLINE_INTERPRETER
+                || matches!(matcher, Matcher::Pattern(re) if re.as_str() == GH_API)
+        })
+        .map(|(at, _)| at)
+        .collect()
 }
 
 static RULES: LazyLock<Result<Rules, regex::Error>> = LazyLock::new(build);
@@ -238,9 +263,11 @@ fn split_assignments<'a>(words: &'a [String], rules: &Rules) -> (&'a [String], &
 }
 
 /// An assignment word is allowed only as a plain `NAME=` of the allowlist.
-fn check_assignment(word: &str, rules: &Rules) -> Check {
+fn check_assignment(word: &str, rules: &Rules, open: bool) -> Check {
     let allowed = rules.assignment.captures(word).is_some_and(|found| {
-        found.get(2).is_none() && found[3].is_empty() && ASSIGNABLE.contains(&&found[1])
+        found.get(2).is_none()
+            && found[3].is_empty()
+            && (ASSIGNABLE.contains(&&found[1]) || (open && is_local_variable(&found[1])))
     });
     if allowed {
         Ok(())
@@ -481,6 +508,9 @@ fn moved_before(directory_changes: &[Range<usize>], segment: &Segment) -> bool {
 
 /// FOGO-74: with a `gh` list, only a command whose first two words match an entry passes.
 fn check_gh_list(args: &[String], policy: &Policy) -> Check {
+    if policy.open_commands && args.first().is_some_and(|sub| sub == "api") {
+        return check_gh_api_read(args);
+    }
     let Some(list) = &policy.gh else {
         return Ok(());
     };
@@ -499,6 +529,38 @@ fn check_gh_list(args: &[String], policy: &Policy) -> Check {
     }
 }
 
+/// A segment's command must be on the role's lists, unless the policy is open (D83): then an
+/// unlisted command runs, and every file it names must be one the role may write.
+fn check_listed(
+    words: &[String],
+    policy: &Policy,
+    ctx: &Context,
+    directories: &mut Directories,
+) -> Check {
+    let Some(first) = words.first() else {
+        return Ok(());
+    };
+    let name = basename(first);
+    let open = policy.open_commands;
+    if first.contains('/') && !open {
+        return Err(Blocked::new(format!("command path not allowed: {first}")));
+    }
+    let listed = !first.contains('/')
+        && (SAFE_COMMANDS.contains(&name) || command_listed(name, &words[1..], policy));
+    if !listed && !open {
+        return Err(Blocked::new(format!(
+            "command not allowed for this role: {name}"
+        )));
+    }
+    if !listed {
+        check_opened_arguments(name, &words[1..], policy, (ctx, directories))?;
+    }
+    if matches!(name, "cd" | "pushd") {
+        directories.change(&words[1..], ctx.home.as_deref());
+    }
+    Ok(())
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -513,8 +575,10 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         rules
             .forbidden
             .iter()
-            .find(|(m, _)| m.is_match(text))
-            .map(|(_, reason)| Blocked::new(*reason))
+            .enumerate()
+            .filter(|(at, _)| !(policy.open_commands && rules.opened.contains(at)))
+            .find(|(_, (m, _))| m.is_match(text))
+            .map(|(_, (_, reason))| Blocked::new(*reason))
     };
     // When the scan blocks, the patterns on the whole text come first: their reasons win.
     let scan = match scan(&text) {
@@ -547,29 +611,23 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
     }
     let directory_changes = directory_change_ranges(&all_words, &scan, rules);
     let mut scope = policy.git_scope.map(|_| Scope::new(ctx));
+    let mut directories = Directories::new(ctx);
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
         let words = words.ok_or_else(|| Blocked::new("unparsable command"))?;
         let (assignments, words) = split_assignments(&words, rules);
         assignments
             .iter()
-            .try_for_each(|w| check_assignment(w, rules))?;
+            .try_for_each(|w| check_assignment(w, rules, policy.open_commands))?;
         let Some(first) = words.first() else { continue };
         let name = basename(first);
         if let Some((_, reason)) = FORBIDDEN_COMMANDS.iter().find(|(c, _)| *c == name) {
             return Err(Blocked::new(*reason));
         }
         // Like `-c`: the interpreter would run the here-document or here-string as code.
-        if segment.heredoc && INTERPRETERS.contains(&name) {
+        if segment.heredoc && INTERPRETERS.contains(&name) && !policy.open_commands {
             return Err(Blocked::new("inline interpreter"));
         }
-        if first.contains('/') {
-            return Err(Blocked::new(format!("command path not allowed: {first}")));
-        }
-        if !SAFE_COMMANDS.contains(&name) && !command_listed(name, &words[1..], policy) {
-            return Err(Blocked::new(format!(
-                "command not allowed for this role: {name}"
-            )));
-        }
+        check_listed(words, policy, ctx, &mut directories)?;
         let moved = moved_before(&directory_changes, segment);
         check_command_arguments(name, &words[1..], (policy, ctx, moved), scope.as_mut())?;
         if writes_a_file(name, &words[1..]) {
@@ -577,7 +635,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
         check_helper(name, &words[1..])?;
     }
-    check_expansions(&text, &scan, &directory_changes)
+    check_expansions(&text, &scan, &directory_changes, policy.open_commands)
 }
 
 /// The `<word>` of a reason: the text as written, cut to 60 characters.
@@ -590,7 +648,7 @@ fn shown(text: &str) -> String {
 const PATH_STARTS: [&str; 6] = ["/", "./", "../", "~/", "$HOME/", "${HOME}/"];
 
 /// E1: only the values the guard knows (`$HOME`, which FOGO-35 resolves, and four numbers).
-fn check_parameter(text: &str, range: &Range<usize>) -> Check {
+fn check_parameter(text: &str, range: &Range<usize>, open: bool) -> Check {
     let expansion = &text[range.clone()];
     let bytes = text.as_bytes();
     let next = bytes.get(range.end).copied();
@@ -600,7 +658,8 @@ fn check_parameter(text: &str, range: &Range<usize>) -> Check {
             && bytes
                 .get(range.end + 1)
                 .is_some_and(u8::is_ascii_alphabetic));
-    if matches!(expansion, "$HOME" | "${HOME}" | "$?" | "$$" | "$!" | "$#") && !continues {
+    let known = matches!(expansion, "$HOME" | "${HOME}" | "$?" | "$$" | "$!" | "$#");
+    if (known || (open && is_plain_parameter(expansion))) && !continues {
         Ok(())
     } else {
         Err(Blocked::new(format!(
@@ -630,10 +689,15 @@ fn check_glob(text: &str, found: &Expansion, directory_changes: &[Range<usize>])
 
 /// Step 3.8 (FOGO-30): every expansion zsh would perform that the guard does not resolve itself
 /// is refused. It runs last, so it only adds refusals.
-fn check_expansions(text: &str, scan: &Scan, directory_changes: &[Range<usize>]) -> Check {
+fn check_expansions(
+    text: &str,
+    scan: &Scan,
+    directory_changes: &[Range<usize>],
+    open: bool,
+) -> Check {
     for found in &scan.expansions {
         match found.kind {
-            ExpansionKind::Parameter => check_parameter(text, &found.range)?,
+            ExpansionKind::Parameter => check_parameter(text, &found.range, open)?,
             ExpansionKind::Glob => check_glob(text, found, directory_changes)?,
             // FOGO-35 resolves `~` and `~/...`.
             ExpansionKind::Tilde => {

@@ -29,6 +29,10 @@ pub(super) struct Policy {
     /// The two-word `gh` subcommands the role may run. Absent: `gh` is as it was.
     #[serde(default)]
     pub(super) gh: Option<Vec<String>>,
+    /// D83: the role runs in its sandbox microVM (D82), so any command may run; the write,
+    /// credential, git and GitHub rules still apply. Absent: the allow-lists apply.
+    #[serde(default)]
+    pub(super) open_commands: bool,
 }
 
 /// The only value of `git_scope`.

@@ -130,7 +130,10 @@ fn layout_with(
     for policy in policies {
         let role_dir = dir.join("roles").join(&policy.role);
         let claude = role_dir.join("claude");
-        files.push((role_dir.join("policy.json"), policy_json(policy)));
+        files.push((
+            role_dir.join("policy.json"),
+            policy_json(policy, options.open_commands),
+        ));
         // The mechanical gate has no memory and no MCP server (CISO N3).
         let memory = mcp
             .filter(|_| policy.role != CI_GATE_ROLE)
@@ -178,6 +181,7 @@ pub(crate) fn rendered_files(
     // An eval image has no memory server and no project repositories to clone (yet).
     let options = InstallOptions {
         os_sandbox: true,
+        open_commands: false,
         dir: root.to_path_buf(),
         guard: PathBuf::from(guard),
         stack_commands: StackCommands::default(),
@@ -458,6 +462,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         let manifest = read_manifest(dir)?;
         Ok(InstallOptions {
             os_sandbox: manifest.os_sandbox,
+            open_commands: manifest.open_commands,
             dir: dir.to_path_buf(),
             guard: PathBuf::from(manifest.guard),
             stack_commands: StackCommands::new(manifest.stack_commands),
@@ -600,6 +605,7 @@ fn manifest_of(
         repos: options.repos.clone(),
         ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
         os_sandbox: options.os_sandbox,
+        open_commands: options.open_commands,
     }
 }
 

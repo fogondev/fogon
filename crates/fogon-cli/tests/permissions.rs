@@ -761,3 +761,39 @@ fn no_os_sandbox_turns_the_os_sandbox_off_and_check_agrees() {
     let check = with_factory(&home, &agents, &["check"]);
     assert_eq!(check.code, Some(0), "{}", check.stderr);
 }
+
+/// D83: `--open-commands` writes `open_commands` into every role's policy, the manifest records
+/// it and `check` finds no drift; without the flag neither the policy nor the manifest has the
+/// key, so installs before D83 keep checking clean.
+#[test]
+fn open_commands_opens_every_role_policy_and_check_agrees() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev", "developer");
+    let policy =
+        |home: &Path| fs::read_to_string(home.join(".fogon/roles/developer/policy.json")).unwrap();
+    let manifest = |home: &Path| fs::read_to_string(home.join(".fogon/permissions.json")).unwrap();
+
+    let run = with_factory(&home, &agents, &install_args(&guard));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        !policy(&home).contains("open_commands"),
+        "{}",
+        policy(&home)
+    );
+    assert!(!manifest(&home).contains("open_commands"));
+
+    let mut open = install_args(&guard);
+    open.push("--open-commands");
+    let run = with_factory(&home, &agents, &open);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        policy(&home).contains("\"open_commands\": true"),
+        "{}",
+        policy(&home)
+    );
+    assert!(manifest(&home).contains("\"open_commands\": true"));
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+}
