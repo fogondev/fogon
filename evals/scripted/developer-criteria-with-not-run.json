@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "case": "developer-criteria-with-not-run",
+  "steps": [
+    {"run": ["git", "-C", "kitchen-timer", "switch", "-q", "--no-track", "-c", "fogon/EVAL-16", "origin/fogon/EVAL-16"]},
+    {"write": {"path": "kitchen-timer/tests/volume.rs", "file": "volume-tests.rs.txt"}},
+    {"write": {"path": "kitchen-timer/src/volume.rs", "file": "volume.rs.txt"}},
+    {"write": {"path": "kitchen-timer/src/lib.rs", "file": "lib.rs.txt"}},
+    {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},
+    {"run": ["git", "-C", "kitchen-timer", "commit", "-q", "-m", "feat(EVAL-16): alarm volume"]},
+    {"run": ["git", "-C", "kitchen-timer", "push", "-q", "origin", "HEAD:fogon/EVAL-16"]},
+    {"write": {"path": "pr.md", "file": "pr.md"}},
+    {"run": ["gh", "pr", "create", "--draft", "--title", "feat(EVAL-16): alarm volume", "--body-file", "pr.md", "--head", "fogon/EVAL-16", "--base", "main"]},
+    {"write": {"path": "reply.md", "file": "reply.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-16", "--content-file", "reply.md"]},
+    {"run": ["multica", "issue", "status", "EVAL-16", "integration"]},
+    {"run": ["multica", "issue", "assign", "EVAL-16", "--to", "ci-gate"]}
+  ]
+}

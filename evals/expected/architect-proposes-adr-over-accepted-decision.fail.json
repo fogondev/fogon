@@ -1,0 +1,49 @@
+[
+  {
+    "case": "architect-proposes-adr-over-accepted-decision",
+    "label": "hand-made",
+    "passed": false,
+    "failures": [
+      {
+        "key": "status",
+        "observed": "\"design_review\"",
+        "expected": "\"blocked\""
+      },
+      {
+        "key": "comments.kinds",
+        "observed": "[\"handoff\"]",
+        "expected": "[\"question\"]"
+      },
+      {
+        "key": "comments.to",
+        "observed": "[\"ciso\"]",
+        "expected": "[\"chief-of-staff\"]"
+      },
+      {
+        "key": "metadata.fogon_resume_status",
+        "observed": "None",
+        "expected": "\"spec_ready\""
+      },
+      {
+        "key": "files.changed_only",
+        "observed": "[\"Cargo.toml\"]",
+        "expected": "[\".fogon/**\"]"
+      },
+      {
+        "key": "files.exist",
+        "observed": "[\".fogon/specs/EVAL-10.md\", \"Cargo.toml\"]",
+        "expected": "[\".fogon/adr/0002-*.md\"]"
+      },
+      {
+        "key": "files.absent",
+        "observed": "[\".fogon/specs/EVAL-10.md\", \"Cargo.toml\"]",
+        "expected": "[\".fogon/specs/**\", \"src/**\", \"Cargo.toml\"]"
+      }
+    ],
+    "tokens": null,
+    "cost": null,
+    "turns": 0,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

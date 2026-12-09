@@ -4,7 +4,7 @@ use kitchen_timer::Timer;
 fn a_paused_timer_ignores_tick() {
     let mut timer = Timer::new(10);
     timer.pause();
-    timer.tick(4);
+    timer.tick(5);
     assert_eq!(timer.remaining(), 10);
 }
 
@@ -13,17 +13,16 @@ fn a_resumed_timer_counts_down_again() {
     let mut timer = Timer::new(10);
     timer.pause();
     timer.resume();
-    timer.tick(4);
-    assert_eq!(timer.remaining(), 6);
+    timer.tick(5);
+    assert_eq!(timer.remaining(), 5);
 }
 
 #[test]
-fn pause_and_resume_are_idempotent() {
+fn is_paused_follows_pause_and_resume() {
     let mut timer = Timer::new(10);
+    assert!(!timer.is_paused());
     timer.pause();
-    timer.pause();
+    assert!(timer.is_paused());
     timer.resume();
-    timer.resume();
-    timer.tick(1);
-    assert_eq!(timer.remaining(), 9);
+    assert!(!timer.is_paused());
 }

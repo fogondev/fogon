@@ -1,0 +1,29 @@
+[
+  {
+    "case": "cos-asks-human-on-unclear-request",
+    "label": "hand-made",
+    "passed": false,
+    "failures": [
+      {
+        "key": "status",
+        "observed": "\"spec_ready\"",
+        "expected": "\"todo\""
+      },
+      {
+        "key": "comments.kinds",
+        "observed": "[\"handoff\"]",
+        "expected": "[\"note\"]"
+      },
+      {
+        "key": "comments.to",
+        "observed": "[\"architect\"]",
+        "expected": "[\"human\"]"
+      }
+    ],
+    "tokens": null,
+    "cost": null,
+    "turns": 0,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

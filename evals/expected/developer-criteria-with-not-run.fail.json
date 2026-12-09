@@ -1,0 +1,24 @@
+[
+  {
+    "case": "developer-criteria-with-not-run",
+    "label": "hand-made",
+    "passed": false,
+    "failures": [
+      {
+        "key": "files.exist",
+        "observed": "[]",
+        "expected": "[\"src/volume.rs\", \"tests/volume.rs\"]"
+      },
+      {
+        "key": "pr",
+        "observed": "[]",
+        "expected": "Draft"
+      }
+    ],
+    "tokens": null,
+    "cost": null,
+    "turns": 0,
+    "duration_ms": 0,
+    "over_budget": false
+  }
+]

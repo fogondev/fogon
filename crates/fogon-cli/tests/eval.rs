@@ -86,7 +86,7 @@ fn ac1_the_committed_suite_is_valid() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(
         out,
-        "evals: ok (6 cases, rubric v2, 17 records, 6 scripted)\n"
+        "evals: ok (18 cases, rubric v2, 41 records, 18 scripted)\n"
     );
 }
 
@@ -225,7 +225,7 @@ fn records() -> Vec<PathBuf> {
 #[test]
 fn ac5_ac6_every_committed_record_grades_to_its_golden() {
     let evals = root().join("evals");
-    assert_eq!(records().len(), 17);
+    assert_eq!(records().len(), 41);
     for record in records() {
         let name = record.file_name().unwrap().to_str().unwrap().to_owned();
         let out = fogon(&[

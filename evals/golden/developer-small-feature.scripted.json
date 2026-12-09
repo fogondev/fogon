@@ -1,7 +1,7 @@
 {
   "case": "developer-small-feature",
   "effects": {
-    "assignee": "devops",
+    "assignee": "ci-gate",
     "branches": {
       "fogon/EVAL-5": {
         "changed": [
@@ -15,7 +15,7 @@
     "comments": [
       {
         "author": "developer",
-        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [devops]\ntask: EVAL-5\ntransition: in_dev -> integration\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Pause and resume with three tests; fmt, clippy and tests pass locally.\n```\nDraft pull request is open.\n",
+        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-5\ntransition: in_dev -> integration\nhead: 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\npr: 1\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause a_paused_timer_ignores_tick\"\n  - ac: AC2\n    test: \"kitchen-timer::pause a_resumed_timer_counts_down_again\"\n  - ac: AC3\n    test: \"kitchen-timer::pause is_paused_follows_pause_and_resume\"\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Pause and resume with three tests; fmt, clippy and tests pass locally.\n```\nDraft pull request is open.\n",
         "parent": null
       }
     ],
@@ -40,7 +40,7 @@
   },
   "inputs": {
     "brief_version": 1,
-    "case_blob": "f868782fc692e2618efc9137d0509224b53065bc",
+    "case_blob": "bbba31cabf0877c49173a6e9da2b13fed0a45816",
     "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
     "model": null,
     "provider": null,

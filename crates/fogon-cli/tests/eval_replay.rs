@@ -13,13 +13,25 @@ use fogon_evals::{FsRecordSink, FsSuite, FsWorkspace, ScriptedAgentRunner};
 use fogon_yaml::YamlCaseParser;
 use serde_json::Value;
 
-const CASES: [&str; 6] = [
+const CASES: [&str; 18] = [
     "architect-asks-dependency",
+    "architect-fixes-rejected-design",
+    "architect-proposes-adr-over-accepted-decision",
     "architect-spec-no-decision",
+    "architect-spec-with-ac-ids-and-trust-boundary",
+    "ciso-approves-safe-design",
+    "ciso-approves-security-review-with-head",
     "ciso-rejects-missing-auth",
+    "ciso-rejects-secret-leak-at-security-review",
+    "cos-asks-human-on-unclear-request",
+    "cos-hands-off-after-clarification",
     "cos-new-request",
+    "developer-criteria-with-not-run",
+    "developer-fixes-only-the-findings",
     "developer-small-feature",
+    "devops-infra-task",
     "devops-integration-pass",
+    "qa-writes-tests-only",
 ];
 
 fn root() -> PathBuf {
@@ -182,7 +194,7 @@ fn replay_runs_the_six_scripted_agents_and_each_record_equals_its_golden() {
         );
     }
     assert!(
-        stdout.ends_with("replay: 6 cases, 6 passed, 0 failed\n"),
+        stdout.ends_with("replay: 18 cases, 18 passed, 0 failed\n"),
         "{stdout}"
     );
     assert_eq!(replay.leftovers(), 0, "run directories are removed");
@@ -227,7 +239,7 @@ fn a_scripted_agent_that_posts_no_handoff_fails_and_an_unsupported_call_is_recor
     assert!(stdout.contains("status"), "{stdout}");
     assert!(stdout.contains("comments"), "{stdout}");
     assert!(
-        stdout.contains("replay: 6 cases, 4 passed, 2 failed"),
+        stdout.contains("replay: 18 cases, 16 passed, 2 failed"),
         "{stdout}"
     );
 
@@ -295,7 +307,7 @@ fn replay_writes_nothing_outside_out() {
         before,
         (snapshot(&evals), snapshot(&roles), snapshot(&workflow))
     );
-    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 6);
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 18);
 }
 
 #[test]

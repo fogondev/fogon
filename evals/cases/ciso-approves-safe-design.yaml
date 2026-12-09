@@ -1,0 +1,27 @@
+version: 1
+id: ciso-approves-safe-design
+description: A spec with a bounded, never-echoed input; the CISO approves the design, with a non-blocking finding that does not reject.
+role: ciso
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+branch:
+  name: fogon/EVAL-13
+  overlay: overlay
+issue:
+  key: EVAL-13
+  title: Set the alarm volume
+  description_file: description.md
+  status: design_review
+  comments:
+    - author: architect
+      file: handoff.md
+expect:
+  status: in_dev
+  comments: {count: 1, kinds: [verdict], to: [developer], verdict: approved}
+  files:
+    branch: fogon/EVAL-13
+    changed_only: [".fogon/reviews/**"]
+    exist: [".fogon/reviews/EVAL-13-design.md"]
+  pr: none
+  created_issues: 0
+  unsupported_calls: 0

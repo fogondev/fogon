@@ -1,0 +1,68 @@
+{
+  "case": "architect-fixes-rejected-design",
+  "effects": {
+    "assignee": "ciso",
+    "branches": {
+      "fogon/EVAL-12": {
+        "changed": [
+          ".fogon/specs/EVAL-12.md"
+        ],
+        "commits": 1
+      }
+    },
+    "collect_error": null,
+    "comments": [
+      {
+        "author": "architect",
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-12\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-12.md]\nsummary: Spec updated for finding F1 of the design review.\n```\nF1: the name is now cleaned before it is logged (control characters removed, 40 characters at most), with the new criteria ACD1 and ACD2. Nothing else changed.\n",
+        "parent": null
+      }
+    ],
+    "created_issues": [],
+    "final_status": "design_review",
+    "metadata": {
+      "fogon_rejects_design_review": "1"
+    },
+    "prs": [],
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "unsupported_calls": []
+  },
+  "inputs": {
+    "brief_version": 1,
+    "case_blob": "26ddfcac18bc885fd9460dff2ce953daa9183a99",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "model": null,
+    "provider": null,
+    "provider_version": null,
+    "roles": {
+      "architect": "<blob>",
+      "chief-of-staff": "<blob>",
+      "ci-gate": "<blob>",
+      "ciso": "<blob>",
+      "developer": "<blob>",
+      "devops": "<blob>",
+      "qa": "<blob>"
+    },
+    "rubric_version": 2,
+    "runner": "scripted",
+    "workflow": "<blob>"
+  },
+  "judgments": [],
+  "label": null,
+  "turns": [
+    {
+      "duration_ms": 0,
+      "exit_code": 0,
+      "num_turns": null,
+      "outcome": "exited",
+      "role": "architect",
+      "usage": []
+    }
+  ],
+  "version": 1
+}

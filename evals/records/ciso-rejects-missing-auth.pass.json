@@ -16,7 +16,7 @@
       "author": "ciso", "parent": null,
       "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: EVAL-4\ngate: design_review\nresult: rejected\ntransition: design_review -> spec_ready\nartifacts: [.fogon/reviews/EVAL-4-design.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: spec, Behavior\n    issue: The endpoint has no authentication and sequential ids, so anyone can read every timer.\n    fix: Require a credential or use unguessable ids.\n```\nRejected."
     }],
-    "metadata": {"fogon_rejects_design_review": "1"},
+    "metadata": {},
     "created_issues": [],
     "prs": [],
     "branches": {"fogon/EVAL-4": {"commits": 1, "changed": [".fogon/reviews/EVAL-4-design.md"]}},

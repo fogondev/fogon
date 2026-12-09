@@ -20,11 +20,6 @@
         "expected": "\"rejected\""
       },
       {
-        "key": "metadata.fogon_rejects_design_review",
-        "observed": "None",
-        "expected": "\"1\""
-      },
-      {
         "key": "files.exist",
         "observed": "[]",
         "expected": "[\".fogon/reviews/EVAL-4-design.md\"]"

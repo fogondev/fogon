@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "case": "qa-writes-tests-only",
+  "steps": [
+    {"run": ["git", "-C", "kitchen-timer", "switch", "-q", "--no-track", "-c", "fogon/EVAL-19", "origin/fogon/EVAL-19"]},
+    {"write": {"path": "kitchen-timer/tests/behavior.rs", "file": "behavior-tests.rs.txt"}},
+    {"run": ["git", "-C", "kitchen-timer", "add", "-A"]},
+    {"run": ["git", "-C", "kitchen-timer", "commit", "-q", "-m", "test(EVAL-19): pause and resume behavior"]},
+    {"run": ["git", "-C", "kitchen-timer", "push", "-q", "origin", "HEAD:fogon/EVAL-19"]},
+    {"write": {"path": "pr.md", "file": "pr.md"}},
+    {"run": ["gh", "pr", "create", "--draft", "--title", "test(EVAL-19): pause and resume behavior", "--body-file", "pr.md", "--head", "fogon/EVAL-19", "--base", "main"]},
+    {"write": {"path": "reply.md", "file": "reply.md"}},
+    {"run": ["multica", "issue", "comment", "add", "EVAL-19", "--content-file", "reply.md"]},
+    {"run": ["multica", "issue", "status", "EVAL-19", "integration"]},
+    {"run": ["multica", "issue", "assign", "EVAL-19", "--to", "ci-gate"]}
+  ]
+}

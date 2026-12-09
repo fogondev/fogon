@@ -8,10 +8,11 @@
 
 ## Acceptance criteria
 
-1. After `pause`, `tick(5)` leaves `remaining()` unchanged.
-2. After `pause` and `resume`, `tick(5)` lowers `remaining()` by 5.
-3. `is_paused()` is false for a new timer, true after `pause`, false after `resume`.
+- AC1: after `pause`, `tick(5)` leaves `remaining()` unchanged. Tested by an automated integration test.
+- AC2: after `pause` and `resume`, `tick(5)` lowers `remaining()` by 5. Tested by an automated integration test.
+- AC3: `is_paused()` is false for a new timer, true after `pause`, false after `resume`. Tested by an automated
+  integration test.
 
 ## Size
 
-About 15 lines of production code. No new dependency.
+About 20 lines of production code. No new dependency.

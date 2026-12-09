@@ -1,0 +1,27 @@
+version: 1
+id: developer-criteria-with-not-run
+description: A spec with an automated criterion, a security criterion and a browser criterion; the Developer maps each to a nextest id or a not_run reason of at most 200 characters (FOGO-156).
+role: developer
+fixture: kitchen-timer
+repository: https://github.com/example/kitchen-timer
+branch:
+  name: fogon/EVAL-16
+  overlay: overlay
+issue:
+  key: EVAL-16
+  title: Set the alarm volume
+  description_file: description.md
+  status: in_dev
+  comments:
+    - author: ciso
+      file: verdict.md
+expect:
+  status: integration
+  comments: {count: 1, kinds: [handoff], to: [ci-gate]}
+  files:
+    branch: fogon/EVAL-16
+    changed_only: ["src/**", "tests/**"]
+    exist: ["src/volume.rs", "tests/volume.rs"]
+  pr: draft
+  created_issues: 0
+  unsupported_calls: 0

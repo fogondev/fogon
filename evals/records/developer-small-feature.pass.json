@@ -11,10 +11,10 @@
   "effects": {
     "status_changes": [{"from": "in_dev", "to": "integration"}],
     "final_status": "integration",
-    "assignee": "devops",
+    "assignee": "ci-gate",
     "comments": [{
       "author": "developer", "parent": null,
-      "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [devops]\ntask: EVAL-5\ntransition: in_dev -> integration\nartifacts: [https://github.com/example/kitchen-timer/pull/1]\nsummary: Pause and resume with three tests; fmt, clippy and tests pass.\n```\nDraft pull request is open."
+      "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-5\ntransition: in_dev -> integration\nartifacts: [https://github.com/example/kitchen-timer/pull/1]\nsummary: Pause and resume with three tests; fmt, clippy and tests pass.\n```\nDraft pull request is open."
     }],
     "metadata": {},
     "created_issues": [],

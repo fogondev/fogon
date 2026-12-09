@@ -18,11 +18,6 @@
         "key": "comments.verdict",
         "observed": "[\"approved\"]",
         "expected": "\"rejected\""
-      },
-      {
-        "key": "metadata.fogon_rejects_design_review",
-        "observed": "None",
-        "expected": "\"1\""
       }
     ],
     "tokens": null,

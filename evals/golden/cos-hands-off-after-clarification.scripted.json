@@ -1,0 +1,59 @@
+{
+  "case": "cos-hands-off-after-clarification",
+  "effects": {
+    "assignee": "architect",
+    "branches": {},
+    "collect_error": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "body": "```yaml\nfogon: handoff\nfrom: Chief of Staff (chief-of-staff)\nto: [architect]\ntask: EVAL-9\ntransition: todo -> spec_ready\nartifacts: []\nsummary: The human clarified the request: pause and resume only; no sound.\n```\nThe description now stands alone. The sound is a separate request and is not part of this one.\n",
+        "parent": null
+      }
+    ],
+    "created_issues": [],
+    "final_status": "spec_ready",
+    "metadata": {},
+    "prs": [],
+    "status_changes": [
+      {
+        "from": "todo",
+        "to": "spec_ready"
+      }
+    ],
+    "unsupported_calls": []
+  },
+  "inputs": {
+    "brief_version": 1,
+    "case_blob": "af25c1e40c81d699fd25cd7e879ccc97a9941599",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "model": null,
+    "provider": null,
+    "provider_version": null,
+    "roles": {
+      "architect": "<blob>",
+      "chief-of-staff": "<blob>",
+      "ci-gate": "<blob>",
+      "ciso": "<blob>",
+      "developer": "<blob>",
+      "devops": "<blob>",
+      "qa": "<blob>"
+    },
+    "rubric_version": 2,
+    "runner": "scripted",
+    "workflow": "<blob>"
+  },
+  "judgments": [],
+  "label": null,
+  "turns": [
+    {
+      "duration_ms": 0,
+      "exit_code": 0,
+      "num_turns": null,
+      "outcome": "exited",
+      "role": "chief-of-staff",
+      "usage": []
+    }
+  ],
+  "version": 1
+}
