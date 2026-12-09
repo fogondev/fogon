@@ -60,6 +60,8 @@ pub struct LiveAgent {
     pub instructions: String,
     /// The runtime it runs on.
     pub runtime_id: RemoteId,
+    /// The model it runs on; none when Multica reports an empty one (the runtime's default).
+    pub model: Option<String>,
 }
 
 /// One step of a workflow.
@@ -164,6 +166,8 @@ pub struct AgentSpec {
     pub instructions: String,
     /// Runtime.
     pub runtime_id: RemoteId,
+    /// Model, when the role sets one. None is never sent: a model set by hand stays.
+    pub model: Option<String>,
 }
 
 /// A workflow to create or to replace.

@@ -13,10 +13,21 @@ The design is `.fogon/specs/FOGO-59.md` (D48).
 | T2 scripted replay | the whole harness end to end with scripted agents (no model) | none | `fogon eval replay` |
 
 `fogon eval compare <baseline-dir> <candidate-dir>` compares two directories of records (no tokens): it refuses
-sides that differ in a suite input (case, fixture, brief, rubric version, runner, provider, model), lists the
+sides that differ in a suite input (case, fixture, brief, rubric version, runner, provider, image), lists the
 brigade inputs under test (`ROLE.md` and workflow blobs), and prints, per case, `pass k/n -> k'/n'`, the median
 tokens, cost and time with the percent change, and the rubric criteria that failed; then the aggregate statistics
 below. Exit 1 only when the aggregate pass rate is `worse`.
+
+### The model of a role
+
+Each side runs the role under test on the model of its own `ROLE.md` (`defaults.model`, an alias such as `opus` or
+`sonnet`, or a model id): `fogon eval run` passes it as `--model` to Claude Code, and the run record keeps it in
+`inputs.model`. A `ROLE.md` without `defaults.model` passes no flag, so the provider's default applies. The model is
+therefore a brigade input under test, not a suite input: a model experiment is a candidate pack whose `ROLE.md`
+differs from the baseline's only in `defaults.model` (for example the CISO on `sonnet`). The role's blob changes, so
+its cases run again on that side and `compare` lists `roles/<role>` under test. The model of a case file's own
+`model:` is used only when the role has none. The brigade install carries the same `defaults.model` to the Multica
+agent (`model` on create, and on update when it differs); a role without one never changes the model of its agent.
 
 ### Reading a comparison
 

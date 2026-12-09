@@ -802,3 +802,31 @@ fn role_texts_carry_the_reviews_only_rule() {
     let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
     assert!(ciso.contains("Commit the report alone: that commit touches nothing outside `.fogon/reviews/`, so the approved head still stands (D84)."));
 }
+
+/// Andrew's decision (2026-12-09): the model of each role is the one its Multica agent runs on.
+#[test]
+fn the_shipped_roles_carry_the_model_production_runs_them_on() {
+    let expected = [
+        (Role::ChiefOfStaff, Some("sonnet")),
+        (Role::Architect, Some("opus")),
+        (Role::Developer, Some("sonnet")),
+        (Role::DevOps, Some("sonnet")),
+        (Role::Ciso, Some("opus")),
+        (Role::Qa, Some("sonnet")),
+        (Role::CiGate, None),
+    ];
+    for (role, model) in expected {
+        let path = format!(
+            "{}/../../roles/{}/ROLE.md",
+            env!("CARGO_MANIFEST_DIR"),
+            role.id()
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            fogon_yaml::role_model(role, &text).unwrap().as_deref(),
+            model,
+            "{}",
+            role.id()
+        );
+    }
+}

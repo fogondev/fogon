@@ -20,6 +20,7 @@ permissions:
   network: false
 defaults:
   provider: claude-code
+  model: sonnet
 ---
 # Instructions
 

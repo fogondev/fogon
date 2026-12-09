@@ -560,7 +560,13 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
     let state = world.multica_state();
     for agent in list(&state, "agents") {
-        assert_eq!(agent["model"], "opus", "AC19: unowned fields survive");
+        // The model is owned by the role since D89 (`defaults.model`); the other fields survive.
+        let model = if ["architect", "ciso"].contains(&agent["name"].as_str().unwrap_or_default()) {
+            "opus"
+        } else {
+            "sonnet"
+        };
+        assert_eq!(agent["model"], model, "{agent}");
         assert_eq!(agent["custom_env"]["CLAUDE_CODE_OAUTH_TOKEN"], "keep-me");
         assert_ne!(agent["instructions"], "by hand");
     }

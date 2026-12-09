@@ -72,6 +72,9 @@ pub struct AgentInputs {
     pub role: String,
     /// The per-turn message rendered from the workflow template.
     pub message: String,
+    /// The model of the role on this side (`defaults.model` of its `ROLE.md`); the run passes it
+    /// to the provider. `None` leaves the provider's own default.
+    pub model: Option<String>,
 }
 
 /// A [`CaseWorkspace`] for real runs, one per side of the change.
@@ -583,7 +586,7 @@ where
             .and_then(|inputs| {
                 let args = self.provider.turn_args(
                     &inputs.message,
-                    case.model.as_deref(),
+                    inputs.model.as_deref().or(case.model.as_deref()),
                     case.limits.max_turns,
                 );
                 self.workspace

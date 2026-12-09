@@ -23,7 +23,7 @@ when the body is edited.
 
 | Kind | What changes | Proven with |
 | --- | --- | --- |
-| Behavior | how the agents act, what they cost, the quality of what they deliver | evals: the same cases on both sides |
+| Behavior | how the agents act, what they cost, the quality of what they deliver (including the model of a role: `defaults.model` in its `ROLE.md`) | evals: the same cases on both sides |
 | Permission | what the guard allows or refuses | the guard lists: dangerous actions 100% refused, legitimate commands 0 refused |
 | Fix | a bug or a security hole | tests, as any pull request; there is no better or worse to measure |
 

@@ -195,6 +195,21 @@ fn policies_of(roles: &Path) -> Result<Vec<fogon_core::factory::application::Rol
     Ok(policies)
 }
 
+/// The model of each role of a role pack directory: `defaults.model` of its `ROLE.md`. A role
+/// without one has none, and runs on the provider's default.
+fn models_of(roles: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut models = std::collections::BTreeMap::new();
+    for role in Role::ALL {
+        let Ok(text) = std::fs::read_to_string(roles.join(role.id()).join("ROLE.md")) else {
+            continue;
+        };
+        if let Some(model) = fogon_yaml::role_model(role, &text).map_err(|e| e.to_string())? {
+            models.insert(role.id().to_owned(), model);
+        }
+    }
+    Ok(models)
+}
+
 /// Where the image's guard is, as the container sees it.
 const CONTAINER_GUARD: &str = "/opt/fogon/bin/fogon";
 
@@ -386,12 +401,10 @@ fn run_inner(
      -> Result<ContainerWorkspace<ClaudeInstallRenderer>, String> {
         let inner = FsWorkspace::new(&args.evals, roles, workflow, &emulator)?.runs_under(&base);
         let renderer = ClaudeInstallRenderer::new(policies_of(roles)?, CONTAINER_GUARD, true);
-        Ok(ContainerWorkspace::new(
-            inner,
-            renderer,
-            image.clone(),
-            user,
-        ))
+        Ok(
+            ContainerWorkspace::new(inner, renderer, image.clone(), user)
+                .with_role_models(models_of(roles)?),
+        )
     };
     let baseline = side(&args.baseline, &args.baseline_workflow)?;
     let candidate = side(&args.candidate, &args.candidate_workflow)?;

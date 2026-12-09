@@ -38,6 +38,7 @@ fn agent_spec(name: &str) -> AgentSpec {
         description: "d".into(),
         instructions: "i".into(),
         runtime_id: id(RUNTIME),
+        model: None,
     }
 }
 
@@ -79,7 +80,7 @@ fn simulation() -> Server {
                 200,
                 &format!(
                     "[{{\"id\":\"{AGENT}\",\"name\":\"Dev\",\"description\":null,\
-                     \"instructions\":\"i\",\"runtime_id\":\"{RUNTIME}\",\"custom_env\":{{}}}},\
+                     \"instructions\":\"i\",\"runtime_id\":\"{RUNTIME}\",\"model\":\"sonnet\",\"custom_env\":{{}}}},\
                      {{\"id\":\"{NEW_ID}\",\"name\":\"Old\",\"runtime_id\":\"{RUNTIME}\",\
                      \"archived_at\":\"2026-01-01T00:00:00Z\"}}]"
                 ),
@@ -151,6 +152,7 @@ async fn snapshot_combines_the_six_listings_and_ignores_unknown_fields() {
     assert_eq!(live.agents.len(), 1, "archived agents are left out");
     assert_eq!(live.agents[0].description, "");
     assert_eq!(live.agents[0].runtime_id, id(RUNTIME));
+    assert_eq!(live.agents[0].model.as_deref(), Some("sonnet"));
 
     let workflow = &live.workflows[0];
     assert_eq!(workflow.project_ids, [id(PROJECT)]);
@@ -371,7 +373,7 @@ fn expected_requests() -> Vec<Exchange> {
 async fn update_agent_sends_only_the_owned_fields_that_differ() {
     let server = simulation();
     let sync = adapter(&server.url);
-    sync.snapshot().await.expect("snapshot"); // agent: Dev, "", i, RUNTIME
+    sync.snapshot().await.expect("snapshot"); // agent: Dev, "", i, RUNTIME, sonnet
     let before = server.requests().len();
 
     let mut changed = agent_spec("Dev");
@@ -396,7 +398,7 @@ async fn update_agent_sends_only_the_owned_fields_that_differ() {
         .expect("no-op");
     assert_eq!(server.requests().len(), before + 1);
 
-    // A new runtime and a new name (AC10: nothing but the four owned fields ever appears).
+    // A new runtime and a new name (AC10: nothing but the five owned fields ever appears).
     let mut moved = changed.clone();
     moved.name = "Dev2".into();
     moved.runtime_id = id(NEW_ID);
@@ -755,4 +757,44 @@ fn failing_owned(status: u16, body: String) -> Server {
 async fn the_debug_output_of_the_adapter_hides_the_token() {
     let server = simulation();
     assert!(!format!("{:?}", adapter(&server.url)).contains(TOKEN));
+}
+
+#[tokio::test]
+async fn create_agent_sends_the_model_only_when_the_role_sets_one() {
+    let server = simulation();
+    let sync = adapter(&server.url);
+    sync.create_agent(&agent_spec("Dev")).await.expect("create");
+    assert!(body_of(&server.requests()[0]).get("model").is_none());
+    let mut modeled = agent_spec("Dev");
+    modeled.model = Some("opus".into());
+    sync.create_agent(&modeled).await.expect("create");
+    assert_eq!(body_of(&server.requests()[1])["model"], "opus");
+}
+
+#[tokio::test]
+async fn update_agent_sends_a_model_that_differs_and_never_clears_one() {
+    let server = simulation();
+    let sync = adapter(&server.url);
+    sync.snapshot().await.expect("snapshot"); // the agent has no model there
+    let before = server.requests().len();
+
+    // The role sets one: it is sent, and only the model.
+    let mut modeled = agent_spec("Dev");
+    modeled.description = String::new();
+    modeled.model = Some("opus".into());
+    sync.update_agent(&id(AGENT), &modeled)
+        .await
+        .expect("update");
+    assert_eq!(
+        body_of(&server.requests()[before]),
+        json!({"model": "opus"})
+    );
+
+    // A role without a model sends no model field, whatever the agent has.
+    let mut plain = modeled.clone();
+    plain.model = None;
+    plain.instructions = "other".into();
+    sync.update_agent(&id(AGENT), &plain).await.expect("update");
+    let body = body_of(&server.requests()[before + 1]);
+    assert_eq!(body, json!({"instructions": "other"}));
 }

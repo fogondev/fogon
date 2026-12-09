@@ -463,3 +463,51 @@ fn the_run_root_size_is_measured_and_the_free_space_is_known() {
     assert!(workspace.free_bytes() > 0);
     workspace.discard(run);
 }
+
+#[test]
+fn the_model_of_the_role_goes_to_the_agent_and_into_the_inputs_of_its_record() {
+    let suite = Suite::new();
+    let plain = suite.workspace((1000, 1000));
+    let unpinned = Case {
+        model: None,
+        ..case()
+    };
+    assert_eq!(plain.agent_inputs(&unpinned).unwrap().model, None);
+    assert_eq!(plain.expected_inputs(&unpinned).unwrap().model, None);
+    // The case's own model is the fallback of a role that has none.
+    assert_eq!(plain.agent_inputs(&case()).unwrap().model, case().model);
+
+    let workspace = suite
+        .workspace((1000, 1000))
+        .with_role_models(BTreeMap::from([("dev".to_owned(), "opus".to_owned())]));
+    assert_eq!(
+        workspace.agent_inputs(&case()).unwrap().model.as_deref(),
+        Some("opus")
+    );
+    assert_eq!(
+        workspace.expected_inputs(&case()).unwrap().model.as_deref(),
+        Some("opus")
+    );
+}
+
+#[test]
+fn a_side_that_differs_only_in_the_model_has_different_inputs() {
+    // The ROLE.md blob and the model are both inputs: changing `defaults.model` alone reruns the role.
+    let with = |model: &str| {
+        let suite = Suite::new();
+        write(
+            &suite.dir.path().join("roles/dev/ROLE.md"),
+            &format!("---\ndefaults:\n  model: {model}\n---\n# the dev role\n"),
+        );
+        let workspace = suite
+            .workspace((1000, 1000))
+            .with_role_models(BTreeMap::from([("dev".to_owned(), model.to_owned())]));
+        let inputs = workspace.expected_inputs(&case()).unwrap();
+        (suite, inputs)
+    };
+    let (_a, sonnet) = with("sonnet");
+    let (_b, opus) = with("opus");
+    assert_ne!(sonnet.roles["dev"], opus.roles["dev"]);
+    assert_ne!(sonnet.model, opus.model);
+    assert_ne!(sonnet, opus);
+}

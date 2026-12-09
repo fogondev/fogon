@@ -45,6 +45,19 @@ fn agent_body(name: &str) -> Value {
         "visibility": "workspace", "max_concurrent_tasks": 1})
 }
 
+#[test]
+fn an_agent_takes_a_model_on_create_and_on_update() {
+    let fx = Fixture::new();
+    let mut body = agent_body("Modeled");
+    body["model"] = json!("sonnet");
+    let (status, created) = fx.send("POST", "/api/agents", &body);
+    assert_eq!(status, 201);
+    assert_eq!(created["model"], "sonnet");
+    let (status, updated) = fx.send("PUT", AGENT, &json!({"model": "sonnet"}));
+    assert_eq!(status, 200);
+    assert_eq!(updated["model"], "sonnet");
+}
+
 fn workflow_body(steps: &Value) -> Value {
     json!({"name": "Flow", "description": "d", "steps": steps})
 }

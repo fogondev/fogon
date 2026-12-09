@@ -96,6 +96,8 @@ struct AgentRow {
     description: Option<String>,
     instructions: Option<String>,
     runtime_id: String,
+    #[serde(default)]
+    model: Option<String>,
     archived_at: Option<String>,
 }
 
@@ -378,6 +380,8 @@ impl MulticaOrchestrator {
                 description: row.description.unwrap_or_default(),
                 instructions: row.instructions.unwrap_or_default(),
                 runtime_id: remote(&row.runtime_id)?,
+                // An empty model is the runtime's default: no model.
+                model: row.model.filter(|model| !model.is_empty()),
             };
             known.insert(row.id, spec_of(&agent));
             agents.push(agent);
@@ -556,14 +560,19 @@ impl OrchestratorSync for MulticaOrchestrator {
     }
 
     async fn create_agent(&self, agent: &AgentSpec) -> Result<RemoteId> {
-        let body = encode(&json!({
+        let mut body = json!({
             "name": agent.name,
             "description": agent.description,
             "instructions": agent.instructions,
             "runtime_id": uuid(&agent.runtime_id)?,
             "visibility": "workspace",
             "max_concurrent_tasks": 1,
-        }))?;
+        });
+        // The model is sent only when the role sets one.
+        if let Some(model) = &agent.model {
+            body["model"] = json!(model);
+        }
+        let body = encode(&body)?;
         self.create(AGENTS, body).await
     }
 
@@ -588,6 +597,13 @@ impl OrchestratorSync for MulticaOrchestrator {
         }
         if known.as_ref().map(|k| &k.runtime_id) != Some(&agent.runtime_id) {
             body.insert("runtime_id".into(), json!(uuid(&agent.runtime_id)?));
+        }
+        // Only a model the role sets is sent, and only when it differs: a role without one never
+        // clears the model somebody set by hand.
+        if let Some(model) = &agent.model
+            && known.as_ref().and_then(|k| k.model.as_ref()) != Some(model)
+        {
+            body.insert("model".into(), json!(model));
         }
         if body.is_empty() {
             return Ok(());
@@ -684,5 +700,6 @@ fn spec_of(agent: &LiveAgent) -> AgentSpec {
         description: agent.description.clone(),
         instructions: agent.instructions.clone(),
         runtime_id: agent.runtime_id.clone(),
+        model: agent.model.clone(),
     }
 }

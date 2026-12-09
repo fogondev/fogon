@@ -165,6 +165,8 @@ pub struct ContainerWorkspace<R> {
     renderer: R,
     image: ContainerImage,
     user: (u32, u32),
+    /// The model of each role on this side: `defaults.model` of its `ROLE.md`.
+    models: BTreeMap<String, String>,
 }
 
 impl<R: InstallRenderer> ContainerWorkspace<R> {
@@ -177,7 +179,21 @@ impl<R: InstallRenderer> ContainerWorkspace<R> {
             renderer,
             image,
             user,
+            models: BTreeMap::new(),
         }
+    }
+
+    /// The model each role runs on this side, by role id. A role without one runs on the
+    /// provider's default, as before.
+    #[must_use]
+    pub fn with_role_models(mut self, models: BTreeMap<String, String>) -> Self {
+        self.models = models;
+        self
+    }
+
+    /// The model of the role under test: its `ROLE.md`'s, else the case's own.
+    fn model_of(&self, case: &Case) -> Option<String> {
+        self.models.get(&case.role).or(case.model.as_ref()).cloned()
     }
 
     /// The first difference between what the host rendered and what is on disk now, if any.
@@ -231,7 +247,7 @@ impl<R: InstallRenderer> CaseWorkspace for ContainerWorkspace<R> {
         };
         inputs.provider = Some(self.image.provider.clone());
         inputs.provider_version = Some(self.image.provider_version.clone());
-        inputs.model.clone_from(&case.model);
+        inputs.model = self.model_of(case);
         inputs.image = Some(self.image.id.clone());
         Ok(Prepared {
             handle: ContainerRun {
@@ -269,7 +285,11 @@ impl<R: InstallRenderer> CaseWorkspace for ContainerWorkspace<R> {
 impl<R: InstallRenderer> RealWorkspace for ContainerWorkspace<R> {
     fn agent_inputs(&self, case: &Case) -> Result<AgentInputs, String> {
         let (role, message) = self.inner.render_step(case)?;
-        Ok(AgentInputs { role, message })
+        Ok(AgentInputs {
+            role,
+            message,
+            model: self.model_of(case),
+        })
     }
 
     fn expected_inputs(&self, case: &Case) -> Result<Inputs, String> {

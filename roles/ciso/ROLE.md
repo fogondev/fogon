@@ -17,6 +17,7 @@ permissions:
   network: false                 # scanner rule and vulnerability databases are allowed by the generated policy
 defaults:
   provider: claude-code
+  model: opus
 ---
 # Instructions
 

@@ -23,6 +23,7 @@ permissions:
   network: false                               # package registries are allowed by the generated policy
 defaults:
   provider: claude-code
+  model: sonnet
 ---
 # Instructions
 

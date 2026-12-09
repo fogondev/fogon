@@ -34,6 +34,8 @@ impl BrigadePack for FakePack {
                 role.id()
             ),
             permissions: RolePermissions::default(),
+            // Only the architect sets a model: the others show what a role without one does.
+            model: (role == Role::Architect).then(|| "opus".to_owned()),
         })
     }
 
@@ -152,6 +154,7 @@ impl OrchestratorSync for FakeOrchestrator {
                 description: agent.description.clone(),
                 instructions: agent.instructions.clone(),
                 runtime_id: agent.runtime_id.clone(),
+                model: agent.model.clone(),
             });
         });
         Ok(id)
@@ -169,6 +172,10 @@ impl OrchestratorSync for FakeOrchestrator {
             live.description = agent.description.clone();
             live.instructions = agent.instructions.clone();
             live.runtime_id = agent.runtime_id.clone();
+            // A spec without a model leaves the agent's own, as the adapter does.
+            if agent.model.is_some() {
+                live.model.clone_from(&agent.model);
+            }
             Ok(())
         })
     }
