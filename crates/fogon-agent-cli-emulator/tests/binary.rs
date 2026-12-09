@@ -982,6 +982,7 @@ fn gh_api_answers_the_contract_paths_from_the_state_beside_the_binary() {
         {"path": runs, "visible_after_calls": 1,
          "body": {"total_count": 1, "check_runs": [{"id": 1}]}},
         {"path": "repos/o/r/actions/jobs/9/logs", "body": "plain log\n"},
+        {"path": format!("repos/o/r/compare/{sha}...{sha}?per_page=1"), "body": {"status": "ahead"}},
         {"path": "repos/o/r/rules/branches/develop?per_page=100", "status": 502},
     ]);
     std::fs::write(bin.join("agent-cli-state.json"), state.to_string()).unwrap();
@@ -1001,6 +1002,11 @@ fn gh_api_answers_the_contract_paths_from_the_state_beside_the_binary() {
         "visible after one call"
     );
     assert_eq!(out(&gh("repos/o/r/actions/jobs/9/logs")), "plain log\n");
+    let range = format!("repos/o/r/compare/{sha}...{sha}?per_page=1");
+    assert!(out(&gh(&range)).contains(r#""status":"ahead""#));
+    let other = "f".repeat(40);
+    let unknown = gh(&format!("repos/o/r/compare/{other}...{sha}?per_page=1"));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("HTTP 404"));
     let missing = gh("repos/o/r/pulls/8");
     assert_eq!(missing.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("HTTP 404"));
