@@ -31,17 +31,25 @@ counter from `2026-01-01T00:00:00Z` (+1 s per comment), so the same calls on the
 
 ## `multica` subset
 
-`issue get`, `issue comment list` (`--roots-only`, `--thread`, `--tail` honored; `--summary`, `--compact`, `--since`
-accepted), `issue comment add` (`--content-file` only, relative to the working directory), `issue status`,
-`issue update`, `issue assign`, `issue metadata get` (`--key`: the value as JSON, a table with `--output table`; a missing key fails like the real
+`issue get`, `issue list` (`--status`, `--assignee`, `--limit`, `--offset`; the real table `KEY TITLE STATUS PRIORITY ASSIGNEE
+START DATE`, or `{issues, has_more}` as JSON), `issue pull-requests <id>` (the PRs whose head is `fogon/<KEY>` or whose
+title starts `<KEY>:`: a `NUMBER STATE TITLE URL` table plus the `PR auto-complete: ...` line, or
+`{auto_complete, pull_requests}` as JSON), `issue runs <id>` (the fixture has no runs: a header-only table, `[]` as
+JSON), `issue timeline <id>` (`TIME TYPE ACTOR DETAIL`: comments, then status changes; JSON `activity` entries;
+`--activity-only`, `--action`, `--tail`, `--since`), `issue comment list` (a `ID PARENT AUTHOR TYPE CONTENT CREATED`
+table; `--roots-only`, `--thread`, `--tail` honored; `--summary`, `--compact`, `--since` accepted; `--full` accepted
+and a no-op, as the fixture has no resolved threads), `issue comment add` (`--content-file` only, relative to the working directory), `issue status`,
+`issue update`, `issue assign` (`--to`, `--to-id` or `--unassign`; `--assignee` fails as in the real CLI, which has no such flag), `issue metadata get` (`--key`: the value as JSON, a table with `--output table`; a missing key fails like the real
 CLI: exit 1, `key "<K>" not found on issue`), `issue metadata list` (a `KEY VALUE TYPE` table, or a typed JSON object
 with `--output json`; values are typed as `set` without `--type` types them), `issue metadata set`, `issue create`, `issue children`, `repo checkout` (clones only a
-mapped URL into `<cwd>/<repo name>`). `--output json` prints the fields roles read.
+mapped URL into `<cwd>/<repo name>`). `--output json` prints the fields roles read. The real CLI has no `-o`: it fails like cobra (exit 1) rather than counting as unsupported.
 
 ## `gh` subset
 
-`pr create` (prints `https://github.invalid/eval/pull/<n>`), `pr edit`, `pr ready`, `pr view [<n>] [--json f,...]`,
-`pr list [--head H] [--json f,...]`. Nothing else.
+`pr create` (prints `https://github.invalid/eval/pull/<n>`; `--fill` needs no `--title`), `pr edit`, `pr ready`,
+`pr view [<n>] [--json f,...]`, `pr list [--head H] [--state open|closed|merged|all] [--json f,...]` (every recorded PR
+is open), `pr checks [<n>|<branch>] [--watch]` (no CI in the fixture: stderr `no checks reported on the '<head>'
+branch`, exit 1; an unknown PR fails too), `pr diff [<n>]` (empty). Nothing else.
 
 ```sh
 cargo build -p fogon-agent-cli-emulator
