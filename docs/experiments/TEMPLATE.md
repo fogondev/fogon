@@ -1,0 +1,43 @@
+# E-NNN: <short name>
+
+- **Status:** proposed | measuring | kept | dropped
+- **Kind:** behavior (evals) | permission (guard lists)
+- **Toggle:** `<where it is switched on, off by default>`
+- **Decision:** `D<N>` when it is kept, or the reason it was dropped
+
+## Change
+
+One line: what changes for the brigade.
+
+## Hypothesis
+
+"With this change, <metric> goes <down/up> because <reason>."
+
+## Main metric
+
+The one number that must improve, and where it comes from (`fogon eval run`, the guard lists, `fogon stats`).
+
+## Guards
+
+The numbers that must not get worse. For a behavior change, always: the eval pass rate per case.
+
+## Decision rule
+
+Written before measuring, with numbers. Example: "Kept when median tokens per case drop by 10% or more and no
+case passes fewer runs than the baseline. A tie keeps the baseline."
+
+## How it is measured
+
+The exact command, the cases and the number of repeats. Example:
+
+```sh
+fogon eval run --baseline roles --candidate <dir> --repeat 3
+```
+
+## Result
+
+Filled after measuring: the numbers of both sides, the command's report path, the decision and the date.
+
+## Real use
+
+After it is switched on: the per-event rates watched, for how long, and what was seen.
