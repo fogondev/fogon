@@ -11,7 +11,8 @@ use super::report::{Group, Groups, ReportRules, UNMAPPED_ROLE};
 use crate::factory::domain::{StateScope, Timestamp};
 use crate::metrics::domain::{
     ActorKind, ChangeActor, Cost, HeaderState, IssueKey, IssueTimeline, ModelId, StageTime,
-    StatusChange, StoredComment, StoredRun, TokenCounts, rejections, stage_times,
+    StatusChange, StoredComment, StoredRun, StoredRunMessages, TokenCounts, rejections,
+    stage_times,
 };
 use crate::workflow::domain::MessageKind;
 
@@ -20,12 +21,7 @@ const FAILED: &str = "failed";
 
 /// What the sheet cannot say yet: the data is not collected. The schema keeps a place for each,
 /// so adding one later changes no field name.
-pub const NOT_COLLECTED: [&str; 4] = [
-    "guard_refusals",
-    "recipe",
-    "ciso_findings_by_severity",
-    "pr_outcome",
-];
+pub const NOT_COLLECTED: [&str; 3] = ["recipe", "ciso_findings_by_severity", "pr_outcome"];
 
 /// The runs, tokens and cost of one role of an issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +30,20 @@ pub struct RoleFigures {
     pub group: Group<String>,
     /// Of those runs, the ones that failed.
     pub failed_runs: u64,
+    /// Tool calls of those runs whose messages were read.
+    pub tool_calls: u64,
+}
+
+/// The guard's refusals of an issue, by rule and by role. Only runs whose messages were read
+/// count; `runs_read` says how many that is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuardRefusals {
+    /// Refusals of the issue.
+    pub total: u64,
+    /// By normalized rule, most frequent first (then by rule).
+    pub by_rule: Vec<(String, u64)>,
+    /// By the role in the refusal, most frequent first (then by role).
+    pub by_role: Vec<(String, u64)>,
 }
 
 /// What people did on the issue.
@@ -77,6 +87,12 @@ pub struct IssueSheet {
     pub runs: u64,
     /// Runs that failed.
     pub failed_runs: u64,
+    /// Runs whose messages were read (counts and refusals cover only those).
+    pub runs_read: u64,
+    /// Tool calls of the runs read.
+    pub tool_calls: u64,
+    /// The guard's refusals.
+    pub guard_refusals: GuardRefusals,
     /// Every counter, summed.
     pub tokens: TokenCounts,
     /// Input + output + cache read + cache write.
@@ -156,6 +172,7 @@ fn run_section(runs: &[StoredRun], with: &ReportRules<'_>) -> Result<RunSection,
         .into_iter()
         .map(|group| RoleFigures {
             failed_runs: failed_by_role.get(&group.key).copied().unwrap_or_default(),
+            tool_calls: 0,
             group,
         })
         .collect();
@@ -167,6 +184,59 @@ fn run_section(runs: &[StoredRun], with: &ReportRules<'_>) -> Result<RunSection,
         by_role,
         unpriced,
     })
+}
+
+/// `count` more of `key`, which never wraps.
+pub(super) fn bump(
+    map: &mut BTreeMap<String, u64>,
+    key: &str,
+    count: u64,
+) -> Result<(), MetricsError> {
+    let total = map.entry(key.to_owned()).or_default();
+    *total = total.checked_add(count).ok_or(MetricsError::Overflow)?;
+    Ok(())
+}
+
+/// The counts, most frequent first and then by name.
+pub(super) fn ranked(map: BTreeMap<String, u64>) -> Vec<(String, u64)> {
+    let mut counts: Vec<(String, u64)> = map.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts
+}
+
+/// What the guard and the tools did in the runs of an issue whose messages were read.
+struct MessageSection {
+    runs_read: u64,
+    tool_calls: u64,
+    tool_calls_by_role: BTreeMap<String, u64>,
+    guard_refusals: GuardRefusals,
+}
+
+fn message_section(read: &[StoredRunMessages]) -> Result<MessageSection, MetricsError> {
+    let mut section = MessageSection {
+        runs_read: read.len() as u64,
+        tool_calls: 0,
+        tool_calls_by_role: BTreeMap::new(),
+        guard_refusals: GuardRefusals::default(),
+    };
+    let (mut by_rule, mut by_who) = (BTreeMap::new(), BTreeMap::new());
+    for stored in read {
+        let calls = stored.messages.tool_calls;
+        section.tool_calls = section
+            .tool_calls
+            .checked_add(calls)
+            .ok_or(MetricsError::Overflow)?;
+        let role = stored.role.map_or(UNMAPPED_ROLE, |role| role.id());
+        bump(&mut section.tool_calls_by_role, role, calls)?;
+        for refusal in &stored.messages.refusals {
+            section.guard_refusals.total += 1;
+            bump(&mut by_rule, &refusal.rule, 1)?;
+            bump(&mut by_who, &refusal.role, 1)?;
+        }
+    }
+    section.guard_refusals.by_rule = ranked(by_rule);
+    section.guard_refusals.by_role = ranked(by_who);
+    Ok(section)
 }
 
 /// What was said and done on the issue.
@@ -251,7 +321,21 @@ pub async fn issue_sheet(
         .into_iter()
         .filter(|stored| &stored.issue_key == key)
         .collect();
-    let section = run_section(&runs, with)?;
+    let read: Vec<StoredRunMessages> = store
+        .run_messages_between(scope, forever, end)
+        .await?
+        .into_iter()
+        .filter(|stored| &stored.issue_key == key)
+        .collect();
+    let calls = message_section(&read)?;
+    let mut section = run_section(&runs, with)?;
+    for figures in &mut section.by_role {
+        figures.tool_calls = calls
+            .tool_calls_by_role
+            .get(&figures.group.key)
+            .copied()
+            .unwrap_or_default();
+    }
     let talk = conversation_section(&timeline, &actors, &comments);
 
     let one = std::slice::from_ref(&timeline);
@@ -267,6 +351,9 @@ pub async fn issue_sheet(
         last_change: moments.last().copied(),
         incomplete_timeline: timeline.truncated,
         runs: runs.len() as u64,
+        runs_read: calls.runs_read,
+        tool_calls: calls.tool_calls,
+        guard_refusals: calls.guard_refusals,
         failed_runs: section.failed_runs,
         tokens: section.tokens,
         total_tokens: section.total_tokens,
@@ -295,7 +382,7 @@ pub struct IssueSheetDocument {
     ciso_findings_by_severity: Option<()>,
     cost: CostRow,
     gate_rejections: BTreeMap<String, u64>,
-    guard_refusals: Option<()>,
+    guard_refusals: GuardRow,
     human_interventions: InterventionRow,
     issue: String,
     messages_by_kind: BTreeMap<String, u64>,
@@ -307,6 +394,7 @@ pub struct IssueSheetDocument {
     status_changes: ChangesRow,
     time_in_state: Vec<StateRow>,
     tokens: TokenRow,
+    tool_calls: u64,
     unpriced_models: Vec<String>,
     unreadable_headers: UnreadableRow,
 }
@@ -318,7 +406,29 @@ struct RoleRow {
     failed_runs: u64,
     role: String,
     runs: u64,
+    tool_calls: u64,
     total_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct RuleCount {
+    count: u64,
+    rule: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct RoleCount {
+    count: u64,
+    role: String,
+}
+
+/// What the guard refused in the runs whose messages were read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct GuardRow {
+    by_role: Vec<RoleCount>,
+    by_rule: Vec<RuleCount>,
+    runs_read: u64,
+    total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -370,6 +480,32 @@ struct UnreadableRow {
     total: u64,
 }
 
+impl GuardRow {
+    fn new(sheet: &IssueSheet) -> Self {
+        let refusals = &sheet.guard_refusals;
+        Self {
+            by_role: refusals
+                .by_role
+                .iter()
+                .map(|(role, count)| RoleCount {
+                    count: *count,
+                    role: role.clone(),
+                })
+                .collect(),
+            by_rule: refusals
+                .by_rule
+                .iter()
+                .map(|(rule, count)| RuleCount {
+                    count: *count,
+                    rule: rule.clone(),
+                })
+                .collect(),
+            runs_read: sheet.runs_read,
+            total: refusals.total,
+        }
+    }
+}
+
 fn show(at: Timestamp) -> String {
     crate::shared::domain::format_rfc3339(at.0).unwrap_or_else(|| at.0.to_string())
 }
@@ -389,6 +525,7 @@ impl IssueSheetDocument {
                     failed_runs: r.failed_runs,
                     role: r.group.key.clone(),
                     runs: r.group.runs,
+                    tool_calls: r.tool_calls,
                     total_tokens: r.group.total_tokens,
                 })
                 .collect(),
@@ -397,6 +534,7 @@ impl IssueSheetDocument {
                 usd_micros: sheet.cost.micro_usd(),
             },
             gate_rejections: sheet.gate_rejections.clone(),
+            guard_refusals: GuardRow::new(sheet),
             human_interventions: InterventionRow {
                 comments_by_members: sheet.interventions.comments,
                 status_moves_by_members: sheet.interventions.status_moves,
@@ -408,7 +546,6 @@ impl IssueSheetDocument {
             pr_outcome: None,
             recipe: None,
             ciso_findings_by_severity: None,
-            guard_refusals: None,
             runs: RunsRow {
                 failed: sheet.failed_runs,
                 total: sheet.runs,
@@ -435,6 +572,7 @@ impl IssueSheetDocument {
                 output: sheet.tokens.output,
                 total: sheet.total_tokens,
             },
+            tool_calls: sheet.tool_calls,
             unpriced_models: sheet
                 .unpriced_models
                 .iter()

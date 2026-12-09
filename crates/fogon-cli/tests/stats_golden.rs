@@ -100,6 +100,7 @@ fn batch(key: &str, status: &str, runs: Vec<StoredRun>, changes: Vec<StatusChang
         changes,
         timeline_truncated: key == "FOGO-2",
         conversation: Conversation::default(),
+        run_messages: vec![],
         collected_at: updated,
     }
 }

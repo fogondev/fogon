@@ -4,8 +4,8 @@ use super::ports::{Collected, MetricsStore, UsageSource};
 use crate::factory::application::{Clock, OrchestratorError, StateError, StateStore};
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
-    Conversation, IssueBatch, IssueKey, RemoteComment, RemoteRun, StoredComment, StoredRun,
-    Timeline, TokenCounts, UsageTotal,
+    Conversation, IssueBatch, IssueCursor, IssueKey, RemoteComment, RemoteIssue, RemoteRun,
+    RunMessages, StoredComment, StoredRun, Timeline, TokenCounts, UsageTotal,
 };
 
 /// Everything `collect_usage` needs.
@@ -39,6 +39,8 @@ pub struct CollectSummary {
     pub changes_added: u64,
     /// Comments stored for the first time.
     pub comments_added: u64,
+    /// Runs whose messages were read (counts and guard refusals) for the first time.
+    pub messages_read: u64,
     /// One line per record or issue that was skipped.
     pub warnings: Vec<String>,
 }
@@ -85,6 +87,25 @@ async fn read_issue(
     })
 }
 
+/// The messages of the runs of an issue that are over and were not read before: counts and guard
+/// refusals only. A run whose messages the orchestrator does not have is kept as unreadable, so
+/// it is not asked for again.
+async fn read_run_messages(
+    ctx: &CollectContext<'_>,
+    issue: &RemoteId,
+    runs: &[RemoteRun],
+) -> Result<Vec<RunMessages>, MetricsError> {
+    let known = ctx.store.message_runs(ctx.scope, issue).await?;
+    let mut read = Vec::new();
+    for run in runs
+        .iter()
+        .filter(|run| !run.status.in_flight() && !known.contains(&run.id))
+    {
+        read.push(ctx.source.run_message_stats(&run.id).await?);
+    }
+    Ok(read)
+}
+
 /// The runs and comments of an issue with the role of their agents, when the state knows it.
 fn with_roles(
     key: &IssueKey,
@@ -113,6 +134,17 @@ fn with_roles(
         })
         .collect();
     (runs, comments)
+}
+
+/// Whether nothing needs the issue to be fetched again: its markers are the same, no run is in
+/// flight, and everything the collector keeps about it is stored.
+fn is_unchanged(cursor: &IssueCursor, issue: &RemoteIssue) -> bool {
+    cursor.updated_at == issue.updated_at
+        && cursor.last_activity_at == issue.last_activity_at
+        && !cursor.has_in_flight_run
+        && (cursor.has_title || issue.title.is_none())
+        && cursor.has_conversation
+        && !cursor.has_uncollected_messages
 }
 
 /// Reads the runs and status changes of every issue of the factory's projects into the metrics
@@ -156,13 +188,9 @@ pub async fn collect_usage(
         summary.warnings.extend(listed.skipped);
         for issue in listed.items {
             summary.issues_seen += 1;
-            let unchanged = cursors.get(&issue.id).is_some_and(|cursor| {
-                cursor.updated_at == issue.updated_at
-                    && cursor.last_activity_at == issue.last_activity_at
-                    && !cursor.has_in_flight_run
-                    && (cursor.has_title || issue.title.is_none())
-                    && cursor.has_conversation
-            });
+            let unchanged = cursors
+                .get(&issue.id)
+                .is_some_and(|cursor| is_unchanged(cursor, &issue));
             if unchanged && !full {
                 continue;
             }
@@ -186,6 +214,8 @@ pub async fn collect_usage(
             summary.warnings.extend(fetched.skipped);
             summary.warnings.extend(timeline.skipped);
             summary.warnings.extend(comments.skipped);
+            let run_messages = read_run_messages(ctx, &issue.id, &fetched.items).await?;
+            summary.messages_read += run_messages.len() as u64;
             let (runs, comments) = with_roles(&issue.key, fetched.items, comments.items, &roles);
             let batch = IssueBatch {
                 project: project.remote_id.clone(),
@@ -197,6 +227,7 @@ pub async fn collect_usage(
                     actors: timeline.actors,
                     comments,
                 },
+                run_messages,
                 collected_at: ctx.clock.now(),
             };
             let outcome = ctx.store.store_issue(ctx.scope, batch).await?;

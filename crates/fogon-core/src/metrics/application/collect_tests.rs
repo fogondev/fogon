@@ -18,8 +18,9 @@ use crate::factory::domain::{
 use crate::metrics::domain::{
     ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, BoardRun, ChangeActor, IssueBatch,
     IssueCursor, IssueKey, IssueTimeline, IssueTitle, MessageShape, ModelId, ProviderName,
-    RemoteComment, RemoteIssue, RemoteRun, RunStatus, RunTokens, StatusChange, StatusKey,
-    StoreOutcome, StoredComment, StoredRun, Timeline, TokenCounts, UsageLine,
+    RemoteComment, RemoteIssue, RemoteRun, RunMessages, RunStatus, RunTokens, StatusChange,
+    StatusKey, StoreOutcome, StoredComment, StoredRun, StoredRunMessages, Timeline, TokenCounts,
+    UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -76,10 +77,24 @@ struct FakeSource {
     run_requests: Mutex<Vec<String>>,
     timelines: Mutex<HashMap<String, Timeline>>,
     comments: Mutex<HashMap<String, Vec<RemoteComment>>>,
+    /// What a run's messages hold; a run with no entry reads as readable and empty.
+    messages: Mutex<HashMap<String, RunMessages>>,
+    message_requests: Mutex<Vec<String>>,
 }
 
 #[async_trait]
 impl UsageSource for FakeSource {
+    async fn run_message_stats(&self, run: &RemoteId) -> Result<RunMessages, OrchestratorError> {
+        self.message_requests.lock().unwrap().push(run.to_string());
+        Ok(self
+            .messages
+            .lock()
+            .unwrap()
+            .get(run.as_str())
+            .cloned()
+            .unwrap_or_else(|| RunMessages::summarize(run.clone(), [])))
+    }
+
     async fn comments(
         &self,
         issue: &RemoteId,
@@ -153,10 +168,54 @@ impl UsageSource for FakeSource {
 #[derive(Default)]
 struct FakeMetrics {
     issues: Mutex<HashMap<String, (IssueBatch, Vec<StoredRun>)>>,
+    messages: Mutex<HashMap<String, RunMessages>>,
 }
 
 #[async_trait]
 impl MetricsStore for FakeMetrics {
+    async fn message_runs(
+        &self,
+        _: &StateScope,
+        issue: &RemoteId,
+    ) -> Result<std::collections::HashSet<RemoteId>, StateError> {
+        let issues = self.issues.lock().unwrap();
+        let runs = issues
+            .get(issue.as_str())
+            .map_or_default(|(_, runs)| runs.clone());
+        let messages = self.messages.lock().unwrap();
+        Ok(runs
+            .iter()
+            .filter(|r| messages.contains_key(r.run.id.as_str()))
+            .map(|r| r.run.id.clone())
+            .collect())
+    }
+
+    async fn run_messages_between(
+        &self,
+        _: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRunMessages>, StateError> {
+        let messages = self.messages.lock().unwrap();
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(_, runs)| runs.clone())
+            .filter_map(|s| {
+                let at = s.run.started_at.unwrap_or(s.run.created_at);
+                let found = messages.get(s.run.id.as_str())?;
+                (found.readable && since <= at && at < until).then(|| StoredRunMessages {
+                    issue_key: s.issue_key.clone(),
+                    role: s.role,
+                    at,
+                    messages: found.clone(),
+                })
+            })
+            .collect())
+    }
+
     async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
         Ok(self
             .issues
@@ -185,6 +244,14 @@ impl MetricsStore for FakeMetrics {
                 has_in_flight_run: runs.iter().any(|r| r.run.status.in_flight()),
                 has_title: batch.issue.title.is_some(),
                 has_conversation: true,
+                has_uncollected_messages: runs.iter().any(|r| {
+                    !r.run.status.in_flight()
+                        && !self
+                            .messages
+                            .lock()
+                            .unwrap()
+                            .contains_key(r.run.id.as_str())
+                }),
             })
             .collect())
     }
@@ -261,6 +328,12 @@ impl MetricsStore for FakeMetrics {
                 Some(before) if before != stored => outcome.runs_updated += 1,
                 Some(_) => {}
             }
+        }
+        for messages in &batch.run_messages {
+            self.messages
+                .lock()
+                .unwrap()
+                .insert(messages.run.to_string(), messages.clone());
         }
         issues.insert(batch.issue.id.to_string(), (batch.clone(), batch.runs));
         Ok(outcome)
@@ -846,4 +919,96 @@ async fn the_actors_of_the_changes_and_the_comments_with_their_roles_reach_the_s
         vec![Some(Role::Developer), None],
         "an agent's comment gets its agent's role, a member's none"
     );
+}
+
+fn refusal(seq: u64) -> crate::metrics::domain::GuardRefusal {
+    crate::metrics::domain::GuardRefusal {
+        seq,
+        tool: Some("Bash".into()),
+        role: "developer".into(),
+        reason: "developer has not posted a handoff".into(),
+        rule: "<role> has not posted a handoff".into(),
+    }
+}
+
+#[tokio::test]
+async fn s6_the_messages_of_each_run_that_is_over_are_read_once_and_stored() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![
+            run("r1", "i1", (Some("agent-dev"), "completed"), 100, 10),
+            run("r2", "i1", (None, "running"), 200, 20),
+        ],
+    );
+    f.source.messages.lock().unwrap().insert(
+        "r1".into(),
+        RunMessages {
+            tool_calls: 5,
+            refusals: vec![refusal(3)],
+            ..RunMessages::summarize(remote("r1"), [])
+        },
+    );
+    let summary = f.collect(false).await.expect("first");
+    assert_eq!(summary.messages_read, 1);
+    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1"]);
+    {
+        let stored = f.store.messages.lock().unwrap();
+        assert_eq!(stored["r1"].tool_calls, 5);
+        assert_eq!(stored["r1"].refusals, [refusal(3)]);
+        assert!(!stored.contains_key("r2"), "an in-flight run is not read");
+    }
+
+    // A full collection fetches the issue again, never the messages of a run already stored.
+    f.collect(true).await.expect("full");
+    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1"]);
+
+    // The run ends: only it is read.
+    f.serve(
+        vec![issue("i1", "FOGO-1", 11)],
+        vec![
+            run("r1", "i1", (Some("agent-dev"), "completed"), 100, 10),
+            run("r2", "i1", (None, "completed"), 200, 20),
+        ],
+    );
+    let summary = f.collect(false).await.expect("third");
+    assert_eq!(summary.messages_read, 1);
+    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1", "r2"]);
+}
+
+#[tokio::test]
+async fn s6_a_run_whose_messages_are_gone_is_kept_unreadable_and_not_asked_again() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "completed"), 100, 10)],
+    );
+    f.source
+        .messages
+        .lock()
+        .unwrap()
+        .insert("r1".into(), RunMessages::unreadable(remote("r1")));
+    f.collect(false).await.expect("first");
+    assert!(!f.store.messages.lock().unwrap()["r1"].readable);
+    f.collect(true).await.expect("full");
+    assert_eq!(f.source.message_requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s6_runs_stored_before_messages_were_read_are_read_though_their_issue_is_unchanged() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "completed"), 100, 10)],
+    );
+    f.collect(false).await.expect("first");
+    // The state of an older version: the run is stored, its messages are not.
+    f.store.messages.lock().unwrap().clear();
+    f.source.message_requests.lock().unwrap().clear();
+    let summary = f.collect(false).await.expect("second");
+    assert_eq!((summary.issues_fetched, summary.messages_read), (1, 1));
+    assert_eq!(*f.source.message_requests.lock().unwrap(), ["r1"]);
+    // And once stored, an unchanged issue is not fetched again.
+    let summary = f.collect(false).await.expect("third");
+    assert_eq!((summary.issues_fetched, summary.messages_read), (0, 0));
 }

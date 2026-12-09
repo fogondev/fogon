@@ -1,10 +1,13 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 
 use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActivityQuery, ActivityRecord, BoardIssue, ChangeActor, IssueBatch, IssueCursor, IssueTimeline,
-    RemoteComment, RemoteIssue, RemoteRun, StoreOutcome, StoredComment, StoredRun, Timeline,
+    RemoteComment, RemoteIssue, RemoteRun, RunMessages, StoreOutcome, StoredComment, StoredRun,
+    StoredRunMessages, Timeline,
 };
 
 /// Records an adapter accepted, plus the records it refused. A refused record is named by its
@@ -57,6 +60,14 @@ pub trait UsageSource: Send + Sync {
         &self,
         issue: &RemoteId,
     ) -> Result<Collected<RemoteComment>, OrchestratorError>;
+
+    /// The messages of a run that is over, reduced to counts and the guard's refusal lines;
+    /// nothing else of any message is returned. A run whose messages are gone is
+    /// [`RunMessages::unreadable`], not an error.
+    ///
+    /// # Errors
+    /// Any other [`OrchestratorError`]; a collection stops at the first one.
+    async fn run_message_stats(&self, run: &RemoteId) -> Result<RunMessages, OrchestratorError>;
 }
 
 /// Port to where metrics are kept: the state (`fogon-sqlite`).
@@ -119,6 +130,29 @@ pub trait MetricsStore: Send + Sync {
         since: Timestamp,
         until: Timestamp,
     ) -> Result<Vec<StoredRun>, StateError>;
+
+    /// The runs of an issue whose messages were read (readable or not), so they are not read
+    /// again.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn message_runs(
+        &self,
+        scope: &StateScope,
+        issue: &RemoteId,
+    ) -> Result<HashSet<RemoteId>, StateError>;
+
+    /// The counts and guard refusals of the runs whose start (else creation) is in
+    /// `[since, until)` and whose messages could be read.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    async fn run_messages_between(
+        &self,
+        scope: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRunMessages>, StateError>;
 
     /// The stored status changes of every issue of the scope that has any, each issue's changes
     /// in time order.

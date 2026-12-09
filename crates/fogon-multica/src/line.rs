@@ -19,10 +19,10 @@ use serde_json::value::RawValue;
 use crate::MulticaOrchestrator;
 use crate::sync::uuid_text;
 
-const TASK_MESSAGES: &str = "/api/tasks/{id}/messages";
+pub(crate) const TASK_MESSAGES: &str = "/api/tasks/{id}/messages";
 const RUNS: &str = "/api/issues/{id}/task-runs";
 /// Multica has no paging, so the whole answer is capped while it streams.
-const MAX_MESSAGES_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_MESSAGES_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RUNS_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]

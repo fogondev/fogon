@@ -5,9 +5,10 @@
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    Actor, ActorKind, ChangeActor, Conversation, HeaderState, IssueBatch, IssueKey, IssueTitle,
-    MessageShape, ModelId, ProviderName, RemoteComment, RemoteIssue, RemoteRun, RunStatus,
-    StatusChange, StatusKey, StoredComment, StoredRun, TokenCounts, UsageLine,
+    Actor, ActorKind, ChangeActor, Conversation, GuardRefusal, HeaderState, IssueBatch, IssueKey,
+    IssueTitle, MessageShape, ModelId, ProviderName, RemoteComment, RemoteIssue, RemoteRun,
+    RunMessages, RunStatus, StatusChange, StatusKey, StoredComment, StoredRun, TokenCounts,
+    UsageLine,
 };
 use fogon_core::workflow::domain::MessageKind;
 use fogon_sqlite::SqliteStateStore;
@@ -64,6 +65,7 @@ fn batch(updated: i64, runs: Vec<StoredRun>) -> IssueBatch {
         changes: vec![],
         timeline_truncated: false,
         conversation: Conversation::default(),
+        run_messages: vec![],
         collected_at: Timestamp(updated + 1000),
     }
 }
@@ -657,4 +659,187 @@ async fn a_role_given_to_an_agent_reaches_its_stored_comments() {
         .map(|c| c.role)
         .collect();
     assert_eq!(roles, vec![Some(Role::Ciso), None]);
+}
+
+fn refused(seq: u64, role: &str) -> GuardRefusal {
+    GuardRefusal {
+        seq,
+        tool: Some("Bash".into()),
+        role: role.into(),
+        reason: format!("{role} has not posted a handoff for todo -> spec_ready"),
+        rule: "<role> has not posted a handoff for <status> -> <status>".into(),
+    }
+}
+
+fn read(id: &str, tool_calls: u64, refusals: Vec<GuardRefusal>) -> RunMessages {
+    RunMessages {
+        run: remote(id),
+        readable: true,
+        tool_calls,
+        text_messages: 2,
+        refusals,
+    }
+}
+
+fn batch_with_messages(runs: Vec<StoredRun>, messages: Vec<RunMessages>) -> IssueBatch {
+    let mut batch = batch(10, runs);
+    batch.run_messages = messages;
+    batch
+}
+
+#[tokio::test]
+async fn the_counts_and_refusals_of_a_run_round_trip_with_its_issue_and_role() {
+    let f = fixture().await;
+    let mut first = run("r1", Some("agent-1"), "completed", 10, 5);
+    first.role = Some(Role::Developer);
+    let second = run("r2", None, "completed", 20, 5);
+    let refusals = vec![refused(3, "developer"), refused(8, "developer")];
+    f.store
+        .store_issue(
+            &scope(),
+            batch_with_messages(
+                vec![first, second],
+                vec![
+                    read("r1", 5, refusals.clone()),
+                    RunMessages::unreadable(remote("r2")),
+                ],
+            ),
+        )
+        .await
+        .expect("store");
+
+    let known = f
+        .store
+        .message_runs(&scope(), &remote("i1"))
+        .await
+        .expect("known");
+    assert_eq!(known, [remote("r1"), remote("r2")].into_iter().collect());
+
+    let stored = f
+        .store
+        .run_messages_between(&scope(), Timestamp(0), Timestamp(100))
+        .await
+        .expect("messages");
+    assert_eq!(stored.len(), 1, "an unreadable run says nothing");
+    assert_eq!(stored[0].issue_key.as_str(), "FOGO-1");
+    assert_eq!(stored[0].role, Some(Role::Developer));
+    assert_eq!(stored[0].at, Timestamp(10));
+    assert_eq!(stored[0].messages, read("r1", 5, refusals));
+    let narrow = f
+        .store
+        .run_messages_between(&scope(), Timestamp(11), Timestamp(100))
+        .await
+        .expect("messages");
+    assert!(
+        narrow.is_empty(),
+        "the period is [since, until) on the run's start"
+    );
+}
+
+#[tokio::test]
+async fn storing_the_messages_of_a_run_again_replaces_them() {
+    let f = fixture().await;
+    let runs = vec![run("r1", None, "completed", 10, 5)];
+    for refusals in [
+        vec![refused(3, "developer"), refused(4, "developer")],
+        vec![refused(3, "developer")],
+    ] {
+        f.store
+            .store_issue(
+                &scope(),
+                batch_with_messages(runs.clone(), vec![read("r1", 5, refusals)]),
+            )
+            .await
+            .expect("store");
+    }
+    let stored = f
+        .store
+        .run_messages_between(&scope(), Timestamp(0), Timestamp(100))
+        .await
+        .expect("messages");
+    assert_eq!((stored.len(), stored[0].messages.refusals.len()), (1, 1));
+}
+
+async fn uncollected(f: &Fixture) -> bool {
+    f.store.issue_cursors(&scope()).await.expect("cursors")[0].has_uncollected_messages
+}
+
+#[tokio::test]
+async fn a_run_that_is_over_without_messages_is_uncollected_until_they_are_stored() {
+    let f = fixture().await;
+    let runs = vec![
+        run("r1", None, "completed", 10, 5),
+        run("r2", None, "running", 20, 5),
+    ];
+    f.store
+        .store_issue(&scope(), batch_with_messages(runs.clone(), vec![]))
+        .await
+        .expect("store");
+    assert!(uncollected(&f).await, "r1 is over and has none");
+    f.store
+        .store_issue(
+            &scope(),
+            batch_with_messages(runs, vec![read("r1", 1, vec![])]),
+        )
+        .await
+        .expect("store");
+    assert!(
+        !uncollected(&f).await,
+        "r2 is in flight: it is not waited for"
+    );
+}
+
+#[tokio::test]
+async fn only_the_refusal_fields_reach_the_database() {
+    let f = fixture().await;
+    f.store
+        .store_issue(
+            &scope(),
+            batch_with_messages(
+                vec![run("r1", None, "completed", 10, 5)],
+                vec![read("r1", 5, vec![refused(3, "developer")])],
+            ),
+        )
+        .await
+        .expect("store");
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&f.path)
+        .connect()
+        .await
+        .expect("connect");
+    let rows = sqlx::query(
+        "SELECT remote_run_id||'|'||seq||'|'||tool||'|'||role||'|'||reason||'|'||rule AS l FROM metric_guard_refusals",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .expect("rows");
+    let lines: Vec<String> = rows.iter().map(|r| r.get("l")).collect();
+    assert_eq!(
+        lines,
+        [
+            "r1|3|Bash|developer|developer has not posted a handoff for todo -> spec_ready|<role> has not posted a handoff for <status> -> <status>"
+        ]
+    );
+    let columns: Vec<String> =
+        sqlx::query("SELECT name FROM pragma_table_info('metric_guard_refusals')")
+            .fetch_all(&mut conn)
+            .await
+            .expect("columns")
+            .iter()
+            .map(|r| r.get("name"))
+            .collect();
+    assert_eq!(
+        columns,
+        [
+            "id",
+            "scope",
+            "remote_run_id",
+            "seq",
+            "tool",
+            "role",
+            "reason",
+            "rule"
+        ],
+        "no column can hold an output"
+    );
 }

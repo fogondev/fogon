@@ -8,8 +8,11 @@ use serde::Serialize;
 
 use super::collect::MetricsError;
 use super::ports::MetricsStore;
+use super::sheet::{bump, ranked};
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
-use crate::metrics::domain::{ActorKind, HeaderState, StageRules, StoredComment};
+use crate::metrics::domain::{
+    ActorKind, HeaderState, StageRules, StoredComment, StoredRunMessages,
+};
 use crate::workflow::domain::MessageKind;
 
 /// What the rates are grouped by until runs record their recipe.
@@ -72,6 +75,21 @@ pub struct RateGroup {
     pub gate_rejections_per_100_visits: Vec<GateRate>,
     /// Runs that failed per 100 runs.
     pub failed_runs_per_100_runs: Rate,
+    /// Guard refusals per 100 tool calls, over the runs whose messages were read.
+    pub guard_refusals_per_100_tool_calls: Rate,
+    /// Guard refusals per 100 runs whose messages were read.
+    pub guard_refusals_per_100_runs: Rate,
+    /// Guard refusals per 100 runs read, by normalized rule, most frequent first.
+    pub guard_refusals_per_100_runs_by_rule: Vec<RuleRate>,
+}
+
+/// One rule's refusals out of the runs read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleRate {
+    /// The normalized rule.
+    pub rule: String,
+    /// Refusals of the rule per 100 runs read.
+    pub rate: Rate,
 }
 
 /// Every rate of a period.
@@ -109,6 +127,33 @@ fn read_comments(comments: &[StoredComment]) -> CommentCounts {
         }
     }
     seen
+}
+
+/// What the runs read in a period say about the guard.
+#[derive(Default)]
+struct GuardCounts {
+    runs_read: u64,
+    tool_calls: u64,
+    refusals: u64,
+    by_rule: BTreeMap<String, u64>,
+}
+
+fn read_guard(read: &[StoredRunMessages]) -> Result<GuardCounts, MetricsError> {
+    let mut seen = GuardCounts {
+        runs_read: read.len() as u64,
+        ..GuardCounts::default()
+    };
+    for stored in read {
+        seen.tool_calls = seen
+            .tool_calls
+            .checked_add(stored.messages.tool_calls)
+            .ok_or(MetricsError::Overflow)?;
+        for refusal in &stored.messages.refusals {
+            seen.refusals += 1;
+            bump(&mut seen.by_rule, &refusal.rule, 1)?;
+        }
+    }
+    Ok(seen)
 }
 
 /// The rates of `[since, until)`.
@@ -154,6 +199,8 @@ pub async fn rates_report(
         }
     }
 
+    let read = store.run_messages_between(scope, since, until).await?;
+    let guard = read_guard(&read)?;
     let seen = read_comments(&comments);
     active.extend(comments.iter().map(|stored| &stored.comment.issue));
     let failed = runs
@@ -190,6 +237,15 @@ pub async fn rates_report(
             ),
             gate_rejections_per_100_visits: gates,
             failed_runs_per_100_runs: Rate::new(failed, runs.len() as u64, 100),
+            guard_refusals_per_100_tool_calls: Rate::new(guard.refusals, guard.tool_calls, 100),
+            guard_refusals_per_100_runs: Rate::new(guard.refusals, guard.runs_read, 100),
+            guard_refusals_per_100_runs_by_rule: ranked(guard.by_rule)
+                .into_iter()
+                .map(|(rule, count)| RuleRate {
+                    rule,
+                    rate: Rate::new(count, guard.runs_read, 100),
+                })
+                .collect(),
         }],
     })
 }
@@ -227,10 +283,20 @@ struct GateRow {
 struct GroupRow {
     failed_runs_per_100_runs: RateRow,
     gate_rejections_per_100_visits: Vec<GateRow>,
+    guard_refusals_per_100_runs: RateRow,
+    guard_refusals_per_100_runs_by_rule: Vec<RuleRow>,
+    guard_refusals_per_100_tool_calls: RateRow,
     human_interventions_per_issue: RateRow,
     malformed_headers_per_100_agent_messages: RateRow,
     malformed_headers_per_100_handoffs: RateRow,
     recipe: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct RuleRow {
+    rule: String,
+    #[serde(flatten)]
+    rate: RateRow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -271,6 +337,17 @@ impl RatesDocument {
                             rate: (&r.rate).into(),
                         })
                         .collect(),
+                    guard_refusals_per_100_runs: (&g.guard_refusals_per_100_runs).into(),
+                    guard_refusals_per_100_runs_by_rule: g
+                        .guard_refusals_per_100_runs_by_rule
+                        .iter()
+                        .map(|r| RuleRow {
+                            rule: r.rule.clone(),
+                            rate: (&r.rate).into(),
+                        })
+                        .collect(),
+                    guard_refusals_per_100_tool_calls: (&g.guard_refusals_per_100_tool_calls)
+                        .into(),
                     human_interventions_per_issue: (&g.human_interventions_per_issue).into(),
                     malformed_headers_per_100_agent_messages: (&g
                         .malformed_headers_per_100_agent_messages)

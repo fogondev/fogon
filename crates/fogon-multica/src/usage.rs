@@ -5,7 +5,9 @@
 //! invalid is skipped with a warning naming its ID, and nothing else of it (descriptions,
 //! run results, attributions) is read, kept or printed. A comment's text is read only to see what its
 //! header says (the shape, never the words) and is dropped at once; its author and time are kept. An issue's title is untrusted:
-//! it is escaped and cut to 200 characters as it is read, and never put in a warning.
+//! it is escaped and cut to 200 characters as it is read, and never put in a warning. The messages of a
+//! run (`listTaskMessages`, contract 1.12.0) give only counts and the guard's refusal lines: the
+//! `output` of a tool is read to find that line and is never kept in any other case.
 
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
@@ -15,9 +17,9 @@ use fogon_core::factory::application::{LiveProject, OrchestratorError, RETIRED_S
 use fogon_core::factory::domain::{RemoteId, Timestamp};
 use fogon_core::metrics::application::{Collected, UsageSource};
 use fogon_core::metrics::domain::{
-    Actor, ActorKind, ChangeActor, IssueKey, IssueTitle, ModelId, ProviderName, RemoteComment,
-    RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey, Timeline, TokenCounts, UsageLine,
-    read_comment_shape,
+    Actor, ActorKind, ChangeActor, IssueKey, IssueTitle, MessageEntry, ModelId, ProviderName,
+    RemoteComment, RemoteIssue, RemoteRun, RunMessages, RunStatus, StatusChange, StatusKey,
+    Timeline, TokenCounts, UsageLine, read_comment_shape,
 };
 use fogon_core::shared::domain::{parse_rfc3339, quote};
 use reqwest::Method;
@@ -26,6 +28,7 @@ use serde_json::Number;
 use serde_json::value::RawValue;
 
 use crate::MulticaOrchestrator;
+use crate::line::{MAX_MESSAGES_BYTES, TASK_MESSAGES};
 use crate::sync::{unexpected, uuid_text};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
@@ -138,6 +141,50 @@ struct KindOnly {
 #[derive(Deserialize)]
 struct IdOnly {
     id: String,
+}
+
+/// The start of a message: all the counts need, and what tells a `tool_result` apart.
+#[derive(Deserialize)]
+struct MessageHead {
+    seq: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    tool: Option<String>,
+}
+
+/// The `output` of a `tool_result`, read only to look for the guard's refusal line and then
+/// dropped. A value that is not text has no refusal.
+#[derive(Deserialize)]
+struct MessageOutput {
+    output: Option<serde_json::Value>,
+}
+
+/// The counts and the guard's refusals of a run's messages. A message that does not parse is
+/// skipped; no other text of any message is kept.
+fn summarize_rows(run: &RemoteId, rows: &[Box<RawValue>]) -> RunMessages {
+    let heads: Vec<(MessageHead, Option<String>)> = rows
+        .iter()
+        .filter_map(|raw| {
+            let head = serde_json::from_str::<MessageHead>(raw.get()).ok()?;
+            let output = (head.kind == "tool_result")
+                .then(|| serde_json::from_str::<MessageOutput>(raw.get()).ok())
+                .flatten()
+                .and_then(|row| match row.output {
+                    Some(serde_json::Value::String(text)) => Some(text),
+                    _ => None,
+                });
+            Some((head, output))
+        })
+        .collect();
+    RunMessages::summarize(
+        run.clone(),
+        heads.iter().map(|(head, output)| MessageEntry {
+            seq: head.seq,
+            kind: &head.kind,
+            tool: head.tool.as_deref(),
+            output: output.as_deref(),
+        }),
+    )
 }
 
 /// The name of a record in a warning: its ID (escaped and shortened), else its position.
@@ -479,5 +526,21 @@ impl UsageSource for MulticaOrchestrator {
             }
         }
         Ok(collected)
+    }
+
+    async fn run_message_stats(&self, run: &RemoteId) -> Result<RunMessages> {
+        // A run the server cannot give (an ID that is not a UUID, a 404) is unreadable: its
+        // counts mean nothing, and it is not asked for again.
+        let Ok(id) = uuid_text(run.as_str()) else {
+            return Ok(RunMessages::unreadable(run.clone()));
+        };
+        let path = format!("{}?since=0", TASK_MESSAGES.replace("{id}", id));
+        let sent = match self.call(Method::GET, TASK_MESSAGES, &path, None).await {
+            Ok(sent) => sent,
+            Err(OrchestratorError::NotFound) => return Ok(RunMessages::unreadable(run.clone())),
+            Err(error) => return Err(error),
+        };
+        let rows: Vec<Box<RawValue>> = self.read(sent, MAX_MESSAGES_BYTES).await?;
+        Ok(summarize_rows(run, &rows))
     }
 }

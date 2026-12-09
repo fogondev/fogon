@@ -774,3 +774,74 @@ async fn an_issue_without_a_comment_list_has_no_comments_and_a_cut_list_is_a_war
     assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
     assert!(found.skipped[0].contains("cut"));
 }
+
+const RUN_1: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const REFUSAL: &str = "PreToolUse:Bash hook error: [/opt/fogon/bin/fogon guard --policy /home/agent/.fogon/roles/chief-of-staff/policy.json]: fogon policy (chief-of-staff): chief-of-staff has not posted a handoff for todo -> spec_ready in this visit of todo";
+
+#[tokio::test]
+async fn the_messages_of_a_run_give_counts_and_the_guards_refusals_and_nothing_else() {
+    let rows = serde_json::json!([
+        {"task_id": RUN_1, "seq": 1, "type": "text", "content": MARKER},
+        {"task_id": RUN_1, "seq": 2, "type": "tool_use", "tool": "Bash", "call_id": "c1",
+         "input": {"command": MARKER}},
+        {"task_id": RUN_1, "seq": 3, "type": "tool_result", "tool": "Bash", "call_id": "c1",
+         "output": format!("AWS_SECRET_ACCESS_KEY={MARKER}")},
+        {"task_id": RUN_1, "seq": 4, "type": "thinking", "content": MARKER},
+        {"task_id": RUN_1, "seq": 5, "type": "tool_use", "tool": "Bash", "call_id": "c2"},
+        {"task_id": RUN_1, "seq": 6, "type": "tool_result", "tool": "Bash", "call_id": "c2",
+         "output": format!("\"{REFUSAL}\"")},
+        {"task_id": RUN_1, "seq": 7, "type": "tool_result", "output": {"not": "a string"}},
+    ])
+    .to_string();
+    let server = Server::start(move |request| {
+        if request.path == format!("/api/tasks/{RUN_1}/messages?since=0") {
+            return Reply::json(200, &rows);
+        }
+        Reply::status(404)
+    });
+    let stats = adapter(&server.url)
+        .run_message_stats(&id(RUN_1))
+        .await
+        .expect("stats");
+    assert!(stats.readable);
+    assert_eq!((stats.tool_calls, stats.text_messages), (2, 1));
+    assert_eq!(stats.refusals.len(), 1);
+    let refusal = &stats.refusals[0];
+    assert_eq!((refusal.seq, refusal.role.as_str()), (6, "chief-of-staff"));
+    assert_eq!(
+        refusal.rule,
+        "<role> has not posted a handoff for <status> -> <status> in this visit of <status>"
+    );
+    assert!(
+        !format!("{stats:?}").contains(MARKER),
+        "no other output is kept"
+    );
+}
+
+#[tokio::test]
+async fn a_run_whose_messages_are_gone_or_whose_id_is_not_a_uuid_is_unreadable() {
+    let server = Server::start(|_| Reply::status(404));
+    let gone = adapter(&server.url)
+        .run_message_stats(&id(RUN_1))
+        .await
+        .expect("stats");
+    assert!(!gone.readable);
+    let before = server.requests().len();
+    let odd = adapter(&server.url)
+        .run_message_stats(&id("not-a-uuid"))
+        .await
+        .expect("stats");
+    assert!(!odd.readable);
+    assert_eq!(server.requests().len(), before, "nothing was sent");
+}
+
+#[tokio::test]
+async fn the_messages_of_a_run_map_401_to_unauthorized_without_the_token() {
+    let server = Server::start(|_| Reply::status(401));
+    let error = adapter(&server.url)
+        .run_message_stats(&id(RUN_1))
+        .await
+        .expect_err("401");
+    assert_eq!(error, OrchestratorError::Unauthorized);
+    assert!(!error.to_string().contains(TOKEN));
+}

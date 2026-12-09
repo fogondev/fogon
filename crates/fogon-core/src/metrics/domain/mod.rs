@@ -8,6 +8,7 @@ mod board;
 mod conversation;
 mod cost;
 mod events;
+mod guard;
 mod stages;
 
 pub use crate::factory::domain::{Billing, Price};
@@ -25,6 +26,10 @@ pub use conversation::{
 };
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
 pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff, run_view};
+pub use guard::{
+    GuardRefusal, MAX_REASON, MessageEntry, RunMessages, StoredRunMessages, normalize_rule,
+    read_guard_refusal,
+};
 pub use stages::{
     Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
     UNKNOWN_STAGE, rejections, stage_at, stage_times,
@@ -250,6 +255,10 @@ pub struct StoredRun {
 }
 
 /// What the store remembers about an issue between collections.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts, each a reason to fetch the issue again"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueCursor {
     /// ID in the orchestrator.
@@ -265,6 +274,9 @@ pub struct IssueCursor {
     /// Whether the actors and comments were collected (issues collected before they were have
     /// none, and are fetched once more).
     pub has_conversation: bool,
+    /// Whether a stored run of the issue that is no longer in flight has no stored messages
+    /// (runs collected before the messages were are read once more).
+    pub has_uncollected_messages: bool,
 }
 
 /// One issue's data, stored in one transaction.
@@ -282,6 +294,8 @@ pub struct IssueBatch {
     pub timeline_truncated: bool,
     /// Who made each status change and who wrote each comment.
     pub conversation: Conversation,
+    /// The counts and guard refusals of the runs whose messages were read in this collection.
+    pub run_messages: Vec<RunMessages>,
     /// When the collection ran.
     pub collected_at: Timestamp,
 }

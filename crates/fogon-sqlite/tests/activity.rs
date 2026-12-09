@@ -92,6 +92,7 @@ fn issue(
         changes,
         timeline_truncated: false,
         conversation: Conversation::default(),
+        run_messages: vec![],
         collected_at: Timestamp(11),
     }
 }
