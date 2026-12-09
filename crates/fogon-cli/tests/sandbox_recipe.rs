@@ -110,7 +110,7 @@ fn the_recipe_is_written_before_the_turn_with_every_field() {
     assert_eq!(kept["run_id"], "t1");
     assert_eq!(kept["role"], "developer");
     assert_eq!(kept["model"], "sonnet");
-    assert_eq!(kept["toggles"], serde_json::json!({}));
+    assert_eq!(kept["toggles"], serde_json::json!({ "handoff_tool": true }));
     assert_eq!(kept["fogon_version"], env!("CARGO_PKG_VERSION"));
     let commit = kept["fogon_commit"].as_str().unwrap();
     assert!(

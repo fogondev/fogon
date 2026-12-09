@@ -28,10 +28,10 @@ class ExperimentPack(unittest.TestCase):
                 self.assertEqual(made.read_text(), expected.read_text(), role.name)
 
     def test_the_roles_directory_is_left_unchanged(self):
-        before = (ROOT / "roles/developer/ROLE.md").read_text()
+        before = (ROOT / "roles/qa/ROLE.md").read_text()
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(pack("E-001", str(Path(tmp) / "p")).returncode, 0)
-        self.assertEqual((ROOT / "roles/developer/ROLE.md").read_text(), before)
+        self.assertEqual((ROOT / "roles/qa/ROLE.md").read_text(), before)
         self.assertNotIn("fogon handoff", before)
 
     def test_refuses_an_existing_out(self):

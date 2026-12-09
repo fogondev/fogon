@@ -71,17 +71,25 @@ fn the_qa_role_has_the_permissions_of_the_spec() {
     assert!(!text.contains("fogon_rejects_qa") && !text.contains("gate: qa"));
 }
 
-/// Only the QA policy carries the `fogon qa run` entry.
+/// Only the QA policy carries the `fogon qa run` entry, and the only other `fogon` entry a role
+/// lists is `fogon handoff` (E-001, D87).
 #[test]
 fn only_the_qa_role_may_run_the_qa_runner() {
     for role in Role::ALL {
         let commands = EmbeddedBrigadePack.role(role).unwrap().permissions.commands;
         assert_eq!(
-            commands.iter().any(|c| c.starts_with("fogon")),
+            commands.iter().any(|c| c == "fogon qa run"),
             role == Role::Qa,
             "{}",
             role.id()
         );
+        for command in commands.iter().filter(|c| c.starts_with("fogon")) {
+            assert!(
+                command == "fogon qa run" || command == "fogon handoff",
+                "{}: {command}",
+                role.id()
+            );
+        }
     }
 }
 
@@ -101,9 +109,10 @@ fn the_handoff_transitions_skip_qa() {
     assert!(front(Role::CiGate).contains("approve: { integration: security_review }"));
     assert!(front(Role::Ciso).contains("security_review: ready_for_human"));
 
-    // The Developer's handoff carries the head, the pull request and the criteria.
+    // The Developer's handoff carries the head, the pull request and the criteria (through
+    // `fogon handoff`, D87).
     let developer = text(Role::Developer);
-    for field in ["to: [ci-gate]", "head:", "pr:", "criteria:", "not_run"] {
+    for field in ["--to ci-gate", "--head", "--pr", "criteria:", "not_run"] {
         assert!(developer.contains(field), "{field}");
     }
     assert!(developer.contains("the CI gate"));
@@ -741,14 +750,15 @@ fn role_texts_leave_the_counter_to_the_guard() {
         }
         assert!(!text.contains("Read the counter"), "{}", role.id());
     }
-    let head = "head: <";
+    // Both post through `fogon handoff` (D87): the CISO's security_review verdict and the DevOps
+    // handoff to the CISO still carry the head.
     let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
-    assert!(ciso.contains(head));
+    assert!(ciso.contains("`security_review`, which also needs `--head <"));
     let devops = EmbeddedBrigadePack.role(Role::DevOps).unwrap().instructions;
-    let handoff = devops
-        .split("transition: infra -> security_review\n")
-        .nth(1);
-    assert!(handoff.is_some_and(|rest| rest.starts_with(head)));
+    assert!(devops.lines().any(|line| {
+        line.contains("transition: infra -> security_review")
+            && line.contains("`head:` the 40-character SHA")
+    }));
     let chief = EmbeddedBrigadePack
         .role(Role::ChiefOfStaff)
         .unwrap()

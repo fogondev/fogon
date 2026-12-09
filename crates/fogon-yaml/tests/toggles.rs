@@ -35,11 +35,26 @@ fn the_toggle_is_on_only_when_the_role_lists_fogon_handoff() {
     assert!(role_toggles(&other).is_empty());
 }
 
+/// D87: E-001 is on for five roles; QA (E-005) and the CI gate keep the hand-written header.
 #[test]
-fn the_embedded_pack_has_every_toggle_off() {
+fn the_embedded_pack_has_the_handoff_tool_on_for_five_roles() {
     for role in Role::ALL {
         let doc = EmbeddedBrigadePack.role(role).unwrap();
-        assert!(role_toggles(&doc).is_empty(), "{}", role.id());
+        let on = matches!(
+            role,
+            Role::ChiefOfStaff | Role::Architect | Role::Developer | Role::DevOps | Role::Ciso
+        );
+        let expected: Vec<(&str, bool)> = if on {
+            vec![("handoff_tool", true)]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            role_toggles(&doc).into_iter().collect::<Vec<_>>(),
+            expected,
+            "{}",
+            role.id()
+        );
     }
 }
 

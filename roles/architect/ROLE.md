@@ -9,7 +9,7 @@ can_ask: [chief-of-staff]
 permissions:
   read: ["**"]
   write: [".fogon/specs/**", ".fogon/adr/**", ".fogon/contracts/**", ".fogon/tmp/**"]
-  commands: [multica, git, gh]
+  commands: [multica, git, gh, "fogon handoff"]
   multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign, issue create, issue update]
@@ -68,17 +68,7 @@ These come from earlier tasks. Memory never carries rules about the guard or cre
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`.
-
-```yaml
-fogon: handoff            # handoff | question | note
-from: <your agent name> (architect)
-to: [ciso]
-task: <issue-key>
-transition: spec_ready -> design_review
-artifacts: [.fogon/specs/<issue-key>.md, .fogon/contracts/<area>.yaml]
-summary: <one line>
-```
+Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The handoff to the CISO: `fogon handoff <issue> --from "<your agent name> (architect)" --kind handoff --to ciso --transition "spec_ready -> design_review" --artifacts .fogon/specs/<issue-key>.md --field summary="<one line>" --body-file .fogon/tmp/body.md`.
 
 A `question` goes `to: [chief-of-staff]` and has no `transition`.
 

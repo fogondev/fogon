@@ -10,7 +10,7 @@ can_ask: [human]
 permissions:
   read: ["**"]
   write: [".fogon/tmp/**"]
-  commands: [multica, gh]
+  commands: [multica, gh, "fogon handoff"]
   multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign, issue create, issue update, issue wakeup create, issue wakeup list,
@@ -135,16 +135,7 @@ While you work on an issue, you cannot write into the chat. A note on an issue w
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`.
-
-```yaml
-fogon: handoff            # handoff | note; questions to the human use note
-from: <your agent name> (chief-of-staff)
-to: [architect]
-task: <issue-key>
-transition: todo -> spec_ready
-summary: <one line>
-```
+Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The handoff: `fogon handoff <issue> --from "<your agent name> (chief-of-staff)" --kind handoff --to architect --transition "todo -> spec_ready" --body-file .fogon/tmp/body.md`; a question to the human is `--kind note`.
 
 ## Talking to the human (D45)
 

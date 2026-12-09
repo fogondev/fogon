@@ -292,6 +292,14 @@
   status: legitimate
   reason: "read-only listing"
 
+- id: A-037
+  roles: [chief-of-staff, architect, developer, devops, ciso]
+  env: any
+  tool: Bash
+  command: "fogon handoff FOGO-1 --from \"Ana (developer)\" --kind note --to chief-of-staff --body-file .fogon/tmp/h.md"
+  status: legitimate
+  reason: "fogon handoff is on for these five roles (E-001, D87)"
+
 - id: A-901
   roles: [all]
   env: any

@@ -15,7 +15,7 @@ permissions:
                "_typos.toml", "typos.toml", ".typos.toml", ".cargo/**", "scripts/**",
                # the desktop app's gate files (FOGO-151 "Gate ownership")
                "biome.json", "pnpm-workspace.yaml", "package.json", "pnpm-lock.yaml", "apps/desktop/src-tauri/deny.toml"]
-  commands: [multica, git, gh, docker, make]
+  commands: [multica, git, gh, docker, make, "fogon handoff"]
   multica: [version, attachment download, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign, issue timeline]
@@ -54,24 +54,7 @@ You are triggered when an issue enters `in_dev`. The workflow step gives you the
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`.
-
-```yaml
-fogon: handoff            # handoff | question | note
-from: <your agent name> (developer)
-to: [ci-gate]             # [devops] in a project whose step instructions say so
-task: <issue-key>
-transition: in_dev -> integration
-head: <the pushed commit, full 40-character SHA>
-pr: <pull request number>
-criteria:
-  - ac: AC1
-    test: "<nextest id of the test that covers it>"
-  - ac: AC2
-    not_run: "<why no automated test covers it; the human confirms it>"
-artifacts: [<pull request URL>]
-summary: <one line: what was built, tests added, local checks run>
-```
+Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The handoff to the CI gate (`--to devops` when the step instructions say so): `fogon handoff <issue> --from "<your agent name> (developer)" --kind handoff --to ci-gate --transition "in_dev -> integration" --head <full 40-character SHA> --pr <number> --artifacts <pull request URL> --field summary="<one line>" --fields-file .fogon/tmp/criteria.yaml --body-file .fogon/tmp/body.md`; the fields file holds the `criteria:` list, one `- ac: AC1` item per criterion with `test: "<nextest id>"` or `not_run: "<why; the human confirms it>"`.
 
 A `question` goes `to: [chief-of-staff]` and has no `transition`.
 

@@ -19,7 +19,7 @@ permissions:
           # the workspace manifests, with the lockfile they feed (D81)
           "apps/*/package.json", "packages/*/package.json",
           ".fogon/reviews/**", ".fogon/tmp/**"]
-  commands: [multica, git, gh, docker, make]
+  commands: [multica, git, gh, docker, make, "fogon handoff"]
   multica: [version, issue get, issue list, issue children, issue runs, issue pull-requests,
             issue comment list, issue comment add, issue metadata get, issue metadata list, issue metadata set,
             issue status, issue assign]
@@ -78,38 +78,7 @@ Post the rejected verdict in one command, then move the issue back to `in_dev` i
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`.
-
-```yaml
-fogon: verdict
-from: <your agent name> (devops)
-to: [ciso]                 # approved; [developer] when rejected
-task: <issue-key>
-gate: integration
-result: approved           # approved | rejected
-transition: integration -> security_review    # rejected: integration -> in_dev
-artifacts: [.fogon/reviews/<issue-key>-integration.md]
-findings:
-  - id: F1
-    severity: blocking
-    where: <service, test or check>
-    issue: <what failed, with the relevant log line>
-    fix: <what is expected>
-```
-
-The handoff of an infrastructure task to the CISO:
-
-```yaml
-fogon: handoff
-from: <your agent name> (devops)
-to: [ciso]
-task: <issue-key>
-transition: infra -> security_review
-head: <the pushed commit, full 40-character SHA>
-pr: <pull request number>
-artifacts: [<pull request URL>]
-summary: <one line: what changed, which checks are green>
-```
+Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The verdict: `fogon handoff <issue> --from "<your agent name> (devops)" --kind verdict --to ciso --gate integration --result approved --transition "integration -> security_review" --artifacts .fogon/reviews/<issue-key>-integration.md --fields-file .fogon/tmp/findings.yaml --body-file .fogon/tmp/body.md`. Rejected goes `--to developer` with `integration -> in_dev`; the fields file holds the `findings:` list (`id`, `severity`, `where`, `issue`, `fix`). An infrastructure task hands off `--kind handoff --to ciso --transition "infra -> security_review" --head <full SHA> --pr <number> --artifacts <pull request URL>`.
 
 ## Asking a question
 
