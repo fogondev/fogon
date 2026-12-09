@@ -729,9 +729,9 @@ Split by behavior. Each estimate counts the review findings placed in it.
 | FOGO-178 | 3 | The brigade runs with the rule on (policy rendering, template, role texts) | none | about 150 |
 | FOGO-179 | 3 | The guard restricts the `fogon_*` metadata writes | F1 (defence in depth) | about 150 |
 | FOGO-174 | 3 | Routing checks every agent move in the history, whatever run made it (read-only) | F1 (observed status), review F1 (every activity), N1 (queue), N2 (read-only port), N4 (`blocked` test), review 2 F2 (edited comments), N6 (failure counter), N7 (actor types) | about 680 |
-| FOGO-186 | 4 | Routing records every ended run, applies an approved verdict, a forward handoff or a rejection below the limit, and writes the counter | F2 (floor on `agent_moved`), N2 (statuses and metadata keys), review N1 (run cap), N3 (sealed write plan) | about 690 |
+| FOGO-186 | 4 | Routing records every ended run, applies an approved verdict, a forward handoff or a rejection below the limit, and writes the counter | F2 (floor on `agent_moved`), N2 (statuses and metadata keys), review N1 (run cap), N3 (sealed write plan), review 2 N8 (first revision) | about 700 |
 | FOGO-187 | 5 | Routing blocks an issue at the D19 limit and hands it to the Chief of Staff | N3 (note dedupe), N2 (note and assignee) | about 300 |
-| FOGO-177 | 6 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text) | about 300 |
+| FOGO-177 | 6 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text), review 2 N6 (unreadable issue) | about 320 |
 
 Revision 3 split the guard rule: the Developer estimated the old FOGO-173 at about 1,080 lines (table and facts 180,
 `check_move` 200, count 70, sweep parser 280, policy block 80, reader and adapter 150, wiring 120). FOGO-173 keeps the
@@ -757,7 +757,8 @@ FOGO-186 with the run classes. FOGO-174: table builder 120, facts cut by time 60
 read-only reader port and its `fogond` adapter path 60, sqlite (watermark, `routing_move`, `routing_queue`) 120,
 daemon wiring (queueing from runs and snapshot changes, the 40-issue bound, `last_error`) 160: about 640. Revision 6
 adds the edited-comment cut and the fail-closed count (about 30) and the failure counter of the queue (about 10):
-about 680. FOGO-186:
+about 680. It also adds N8's first-revision count to FOGO-186 (about 10, 700) and N6's escalation of an unreadable
+issue to FOGO-177 (about 20, 320). FOGO-186:
 the run rows table 50, run classes and the `illegal_move` precedence, R1, R4 and `judgment` 150, `listIssueRuns` and
 the active-run check 60, the run cap 40, R2 90, write path 170, F2 floor 20, ports and adapter checks 90, the sealed
 write plan 20: about 690. FOGO-187 does not change.
