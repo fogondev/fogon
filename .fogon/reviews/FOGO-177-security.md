@@ -166,3 +166,36 @@ reclassified with no write.
   `ready_for_human` recorded `system`, nothing written). Core and adapter tests cover the parts; add the daemon test.
 
 Still for the Chief of Staff before FOGO-172 closes: N1 of the FOGO-187 security review (edit cut on the count).
+
+---
+
+# FOGO-177 security review 3
+
+Reviewed: pull request #157 at `c17bdc5a30e82efb4f772ab40e9062609821a718` (fix commits `b138b86`, `718b65f`; `c17bdc5`
+only merges my review file), the integration verdict (19 rows, all passed).
+
+Result: **approved** (0 blocking, 1 non-blocking carried).
+
+## Scanners (CI, `security` workflow run 48289015420, head `c17bdc5`)
+
+| Scanner | Job | Outcome |
+| --- | --- | --- |
+| gitleaks | 148251242451 | success, no finding |
+| semgrep (`p/default`) | 148251242449 | success, no finding |
+| trivy | 148251241961 | success, no finding |
+
+Other required checks green (test, coverage and the rest).
+
+## Review 2 findings
+
+| Finding | Status | Where |
+| --- | --- | --- |
+| F1 | fixed | `wake_chief_closed` always gives the note for a closed status; assigns only when nobody or another brigade agent holds the issue; no resume, no status write. Test `ac32b_an_issue_closed_at_the_pass_gets_the_note_whoever_holds_it` (Chief of Staff and member holders, one note each, nothing on the second cycle). |
+| N2 | fixed | `ac32c_the_merge_from_blocked_is_a_system_move_and_posts_nothing` (daemon, emulator): `system` with no actor id after `ready_for_human -> blocked`, row `system`, no write to the issue. |
+| N1 | open, non-blocking | The exact `system` value and the missing `actor_id` were not confirmed against the server or a real timeline. The code fails closed: a different value makes merges `illegal_move` and escalated (noise, not a bypass). The Chief of Staff checks the first real merge after this ships and, if a note appears for it, has the contract and the match corrected. |
+
+Every acceptance criterion (AC30 to AC35c, AC32b to AC32e) is mapped to a test that exists at the head and exercises
+it. No writes to inherited or `/proc` descriptors, no nextest-shaped output, no new dependency, no gated file
+changed; `roles/chief-of-staff/ROLE.md` is the only role text change (AC35, AC35b), for the human's review.
+
+Still for the Chief of Staff before FOGO-172 closes: N1 of the FOGO-187 security review (edit cut on the count).
