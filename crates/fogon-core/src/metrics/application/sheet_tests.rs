@@ -7,9 +7,10 @@ use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, ChangeActor, CostRules, Gate,
-    HeaderState, IssueBatch, IssueCursor, IssueKey, IssueTimeline, MessageShape, ModelId,
-    ProviderName, RemoteComment, RemoteRun, RunStatus, StageRules, StatusChange, StatusKey,
-    StoreOutcome, StoredComment, StoredRun, TokenCounts, UsageLine,
+    GuardRefusal, HeaderState, IssueBatch, IssueCursor, IssueKey, IssueTimeline, MessageShape,
+    ModelId, ProviderName, RemoteComment, RemoteRun, RunMessages, RunStatus, StageRules,
+    StatusChange, StatusKey, StoreOutcome, StoredComment, StoredRun, StoredRunMessages,
+    TokenCounts, UsageLine,
 };
 use crate::workflow::domain::MessageKind;
 
@@ -19,6 +20,7 @@ struct Canned {
     timelines: Vec<IssueTimeline>,
     actors: Vec<ChangeActor>,
     comments: Vec<StoredComment>,
+    messages: Vec<StoredRunMessages>,
 }
 
 #[async_trait]
@@ -33,6 +35,28 @@ impl MetricsStore for Canned {
 
     async fn assign_role(&self, _: &StateScope, _: &RemoteId, _: Role) -> Result<u64, StateError> {
         Ok(0)
+    }
+
+    async fn message_runs(
+        &self,
+        _: &StateScope,
+        _: &RemoteId,
+    ) -> Result<std::collections::HashSet<RemoteId>, StateError> {
+        Ok(std::collections::HashSet::new())
+    }
+
+    async fn run_messages_between(
+        &self,
+        _: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRunMessages>, StateError> {
+        Ok(self
+            .messages
+            .iter()
+            .filter(|m| since <= m.at && m.at < until)
+            .cloned()
+            .collect())
     }
 
     async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
@@ -201,6 +225,65 @@ fn workflow(now: i64) -> StageRules {
     }
 }
 
+const RULE_A: &str =
+    "<role> has not posted a handoff for <status> -> <status> in this visit of <status>";
+const RULE_B: &str = "<role> may not run <n> commands";
+
+fn refused(seq: u64, by: &str, rule: &str) -> GuardRefusal {
+    GuardRefusal {
+        seq,
+        tool: Some("Bash".into()),
+        role: by.into(),
+        reason: rule.into(),
+        rule: rule.into(),
+    }
+}
+
+fn messages(stored: &StoredRun, tool_calls: u64, refusals: Vec<GuardRefusal>) -> StoredRunMessages {
+    StoredRunMessages {
+        issue_key: stored.issue_key.clone(),
+        role: stored.role,
+        at: stored.run.created_at,
+        messages: RunMessages {
+            run: stored.run.id.clone(),
+            readable: true,
+            tool_calls,
+            text_messages: 1,
+            refusals,
+        },
+    }
+}
+
+/// FOGO-1: three runs read (14 + 1 tool calls, 4 refusals); FOGO-2: one run read, 1 refusal.
+fn fogo_1_messages() -> Vec<StoredRunMessages> {
+    vec![
+        messages(
+            &run("FOGO-1", 5_000, "completed", Some(Role::Developer), 100),
+            10,
+            vec![
+                refused(3, "developer", RULE_A),
+                refused(5, "developer", RULE_A),
+                refused(9, "developer", RULE_B),
+            ],
+        ),
+        messages(
+            &run("FOGO-1", 6_000, "failed", Some(Role::Developer), 10),
+            4,
+            vec![],
+        ),
+        messages(
+            &run("FOGO-1", 7_000, "completed", None, 1),
+            1,
+            vec![refused(1, "chief-of-staff", RULE_A)],
+        ),
+        messages(
+            &run("FOGO-2", 8_000, "completed", Some(Role::Architect), 7),
+            6,
+            vec![refused(2, "architect", RULE_B)],
+        ),
+    ]
+}
+
 /// FOGO-1: sent back once at `design_review`, one move by a member, two comments by a member,
 /// three agent comments (a handoff, a missing header, an invalid one), one run failed.
 fn fogo_1() -> Canned {
@@ -225,6 +308,7 @@ fn fogo_1() -> Canned {
         ],
         timelines: vec![timeline("FOGO-1", changes), timeline("FOGO-2", vec![])],
         actors,
+        messages: fogo_1_messages(),
         comments: vec![
             written("FOGO-1", 1, 2_000, ActorKind::Agent, Some(handoff)),
             written(
@@ -398,4 +482,70 @@ async fn the_rates_cover_the_period_only_and_without_a_chance_they_have_no_value
 #[tokio::test]
 async fn until_runs_record_their_recipe_the_only_group_is_unknown() {
     assert_eq!(rates(&fogo_1(), 0, 100_000).await.recipe, "unknown");
+}
+
+#[tokio::test]
+async fn the_sheet_counts_tool_calls_and_guard_refusals_of_the_issue_only() {
+    let found = sheet(&fogo_1(), "FOGO-1").await.expect("sheet");
+    assert_eq!((found.runs_read, found.tool_calls), (3, 15));
+    let calls: Vec<_> = found
+        .by_role
+        .iter()
+        .map(|r| (r.group.key.as_str(), r.tool_calls))
+        .collect();
+    assert_eq!(calls, vec![("developer", 14), ("unmapped", 1)]);
+    let refusals = found.guard_refusals;
+    assert_eq!(refusals.total, 4);
+    assert_eq!(
+        refusals.by_rule,
+        vec![(RULE_A.to_owned(), 3), (RULE_B.to_owned(), 1)]
+    );
+    assert_eq!(
+        refusals.by_role,
+        vec![
+            ("developer".to_owned(), 3),
+            ("chief-of-staff".to_owned(), 1)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_issue_with_no_message_read_has_no_refusals_and_no_tool_calls() {
+    let found = sheet(&fogo_1(), "FOGO-2").await.expect("sheet");
+    assert_eq!((found.runs_read, found.tool_calls), (1, 6));
+    let mut bare = fogo_1();
+    bare.messages.clear();
+    let found = sheet(&bare, "FOGO-1").await.expect("sheet");
+    assert_eq!(
+        (
+            found.runs_read,
+            found.tool_calls,
+            found.guard_refusals.total
+        ),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn guard_refusals_are_counted_per_100_tool_calls_and_per_100_runs_read() {
+    let group = rates(&fogo_1(), 0, 100_000).await;
+    assert_eq!(counts(group.guard_refusals_per_100_tool_calls), (5, 21));
+    assert_eq!(counts(group.guard_refusals_per_100_runs), (5, 4));
+    let by_rule: Vec<_> = group
+        .guard_refusals_per_100_runs_by_rule
+        .iter()
+        .map(|r| (r.rule.as_str(), counts(r.rate)))
+        .collect();
+    assert_eq!(by_rule, vec![(RULE_A, (3, 4)), (RULE_B, (2, 4))]);
+}
+
+#[tokio::test]
+async fn the_refusal_rates_cover_the_period_only_and_have_no_value_without_a_run_read() {
+    let group = rates(&fogo_1(), 90_000, 100_000).await;
+    assert_eq!(counts(group.guard_refusals_per_100_runs), (0, 0));
+    assert_eq!(group.guard_refusals_per_100_runs.hundredths(), None);
+    assert_eq!(group.guard_refusals_per_100_tool_calls.hundredths(), None);
+    assert_eq!(group.guard_refusals_per_100_runs_by_rule, vec![]);
+    let group = rates(&fogo_1(), 7_500, 100_000).await;
+    assert_eq!(counts(group.guard_refusals_per_100_tool_calls), (1, 6));
 }

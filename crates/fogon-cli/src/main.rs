@@ -393,13 +393,16 @@ struct StatsArgs {
     no_collect: bool,
     /// The sheet of one issue (`FOGO-30`), whole life, instead of the period's report:
     /// tokens and cost by role, time in each state, runs, gate rejections, human
-    /// interventions, agents' messages by kind and comments with an unreadable header.
+    /// interventions, agents' messages by kind, comments with an unreadable header, tool
+    /// calls and the guard's refusals by rule and by role (read from the messages of each
+    /// run that is over; only the refusal lines are kept, never other output).
     /// With `--json` it prints `fogon.issue-sheet/v1`.
     #[arg(long, value_name = "KEY", conflicts_with = "rates")]
     issue: Option<String>,
     /// Per-event rates of the period (malformed headers per 100 agent messages and per 100
     /// handoffs, human interventions per issue, gate rejections per 100 gate visits, failed
-    /// runs per 100 runs), each with its numerator and denominator, instead of the usage
+    /// runs per 100 runs, guard refusals per 100 tool calls, per 100 runs and by rule), each
+    /// with its numerator and denominator, instead of the usage
     /// report. With `--json` it prints `fogon.rates/v1`. Rates describe real use; quality and
     /// cost are never compared across different features (D85).
     #[arg(long)]

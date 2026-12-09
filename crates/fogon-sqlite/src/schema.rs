@@ -144,6 +144,32 @@ pub(crate) enum MetricStatusChanges {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricRunMessages {
+    Table,
+    Id,
+    Scope,
+    RemoteRunId,
+    RemoteIssueId,
+    Readable,
+    ToolCalls,
+    TextMessages,
+    CollectedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum MetricGuardRefusals {
+    Table,
+    Id,
+    Scope,
+    RemoteRunId,
+    Seq,
+    Tool,
+    Role,
+    Reason,
+    Rule,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum MetricComments {
     Table,
     Id,

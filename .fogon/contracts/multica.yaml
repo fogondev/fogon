@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.11.0
+  version: 1.12.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -132,6 +132,17 @@ info:
     request merged; `actor_id` may be missing for it. `x-fogon-verify`: the Developer of FOGO-177 confirms the exact
     value and the `actor_id` of a merge move against the server source or an observed timeline, and corrects this
     file in the same PR if one differs.
+
+    1.12.0 (D85, self-measurement T6): additive, no new operation. The metrics collector (`fogon stats`, `fogond`)
+    also reads `listTaskMessages` (`?since=0`) once for each run that is over (status not in flight) whose messages
+    it has not stored, keeping per run only the number of `tool_use` and `text` messages and the guard's refusal
+    lines: a `tool_result` whose `output` (one leading `"` skipped, it may be JSON text) starts with `PreToolUse:`
+    and holds `fogon policy (<role>): <reason>` gives its sequence number, tool, role, the first line of the reason
+    (printable ASCII, at most 200 characters) and that reason with issue keys, statuses, roles and numbers as
+    placeholders. `output` is read only to find that line and is never kept in any other case; `content`, `input`
+    and every other field are not read. A 404, or a run ID that is not a UUID, makes the run unreadable (no request
+    for the ID that is not a UUID) and it is not asked for again. `TaskMessage` gains the optional `output`, which
+    1.7.0 said was not read.
 
     1.11.0 (D85, self-measurement T7a): additive. The metrics collector (`fogon stats`, `fogond`) also reads
     `listIssueComments` for each changed issue, keeping per comment only `id`, `author_type`, `author_id`,
@@ -2046,6 +2057,12 @@ components:
         tool:
           type: [string, 'null']
           description: The tool name of a `tool_use` (`Read`, `Bash`, `mcp__<server>__<tool>`, ...).
+        output:
+          type: [string, 'null']
+          description: |
+            Of a `tool_result`. Since 1.12.0, read by the metrics collector only to find the guard's refusal line
+            (`PreToolUse:<tool> hook error: [...]: fogon policy (<role>): <reason>`); never kept otherwise. A value
+            that is not text is ignored.
         created_at:
           type: [string, 'null']
           format: date-time

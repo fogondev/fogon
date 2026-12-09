@@ -16,9 +16,10 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ChatSessions, MetricComments, MetricIssues, MetricRuns, MetricStatusChanges,
-    MetricUsage, ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove,
-    RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    Agents, ChatSessions, MetricComments, MetricGuardRefusals, MetricIssues, MetricRunMessages,
+    MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects, RegistryRepos, Routing,
+    RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
+    SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -161,6 +162,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_routing_escalations(),
         add_status_change_actors(),
         add_comment_tables(),
+        add_run_message_tables(),
     ]
 }
 
@@ -298,6 +300,71 @@ fn add_comment_tables() -> Migration {
                     .col(MetricComments::Scope)
                     .col(MetricComments::RemoteIssueId)
                     .col(MetricComments::CreatedAt)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// Migration 13: what the messages of each run that is over say (D85): how many tool calls and text
+/// messages it made, and the guard's refusals, one row each with its role, reason (printable
+/// ASCII, at most 200 characters) and normalized rule. No other output of any message is kept.
+fn add_run_message_tables() -> Migration {
+    Migration {
+        version: 13,
+        name: "add_run_message_tables",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(MetricRunMessages::Table)
+                    .col(text_col(MetricRunMessages::Id).primary_key())
+                    .col(text_col(MetricRunMessages::Scope))
+                    .col(text_col(MetricRunMessages::RemoteRunId))
+                    .col(text_col(MetricRunMessages::RemoteIssueId))
+                    .col(
+                        ColumnDef::new(MetricRunMessages::Readable)
+                            .boolean()
+                            .not_null(),
+                    )
+                    .col(big_col(MetricRunMessages::ToolCalls))
+                    .col(big_col(MetricRunMessages::TextMessages))
+                    .col(big_col(MetricRunMessages::CollectedAt))
+                    .take(),
+            ),
+            unique_name_index(
+                "idx_metric_run_messages_scope_run",
+                MetricRunMessages::Table,
+                MetricRunMessages::Scope,
+                MetricRunMessages::RemoteRunId,
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_metric_run_messages_issue")
+                    .table(MetricRunMessages::Table)
+                    .col(MetricRunMessages::Scope)
+                    .col(MetricRunMessages::RemoteIssueId)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(MetricGuardRefusals::Table)
+                    .col(text_col(MetricGuardRefusals::Id).primary_key())
+                    .col(text_col(MetricGuardRefusals::Scope))
+                    .col(text_col(MetricGuardRefusals::RemoteRunId))
+                    .col(big_col(MetricGuardRefusals::Seq))
+                    .col(null_text_col(MetricGuardRefusals::Tool))
+                    .col(text_col(MetricGuardRefusals::Role))
+                    .col(text_col(MetricGuardRefusals::Reason))
+                    .col(text_col(MetricGuardRefusals::Rule))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_metric_guard_refusals_run")
+                    .table(MetricGuardRefusals::Table)
+                    .col(MetricGuardRefusals::Scope)
+                    .col(MetricGuardRefusals::RemoteRunId)
+                    .col(MetricGuardRefusals::Seq)
                     .take(),
             ),
         ],

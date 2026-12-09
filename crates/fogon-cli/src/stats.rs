@@ -649,6 +649,15 @@ fn sheet_roles(text: &mut String, sheet: &IssueSheet) {
         if !failed.is_empty() {
             let _ = write!(text, "\nFailed runs by role: {}", failed.join(", "));
         }
+        let calls: Vec<String> = sheet
+            .by_role
+            .iter()
+            .filter(|r| r.tool_calls > 0)
+            .map(|r| format!("{} {}", clean(&r.group.key), r.tool_calls))
+            .collect();
+        if !calls.is_empty() {
+            let _ = write!(text, "\nTool calls by role: {}", calls.join(", "));
+        }
     }
 }
 
@@ -700,8 +709,31 @@ fn sheet_people(text: &mut String, sheet: &IssueSheet) {
         bad.missing,
         bad.invalid
     );
+    sheet_guard(text, sheet);
     let pending: Vec<String> = NOT_COLLECTED.iter().map(|n| n.replace('_', " ")).collect();
     let _ = write!(text, "\nNot collected yet: {}.", pending.join(", "));
+}
+
+/// Tool calls and the guard's refusals: only runs whose messages were read count.
+fn sheet_guard(text: &mut String, sheet: &IssueSheet) {
+    let _ = write!(
+        text,
+        "\nTool calls: {} ({} runs read)",
+        sheet.tool_calls, sheet.runs_read
+    );
+    let refusals = &sheet.guard_refusals;
+    let _ = write!(text, "\nGuard refusals: {}", refusals.total);
+    if refusals.total > 0 {
+        let by_role: Vec<String> = refusals
+            .by_role
+            .iter()
+            .map(|(role, n)| format!("{} {n}", clean(role)))
+            .collect();
+        let _ = write!(text, " ({})", by_role.join(", "));
+        for (rule, n) in &refusals.by_rule {
+            let _ = write!(text, "\n  {n}  {}", clean(rule));
+        }
+    }
 }
 
 /// What the cost of a sheet means.
@@ -763,9 +795,25 @@ fn render_rates(period: &Period, summary: Option<&CollectSummary>, report: &Rate
                 &group.human_interventions_per_issue,
             ),
             ("failed runs per 100 runs", &group.failed_runs_per_100_runs),
+            (
+                "guard refusals per 100 tool calls",
+                &group.guard_refusals_per_100_tool_calls,
+            ),
+            (
+                "guard refusals per 100 runs",
+                &group.guard_refusals_per_100_runs,
+            ),
         ];
         for (name, rate) in lines {
             let _ = write!(text, "\n  {name}: {}", rate_text(rate));
+        }
+        for rule in &group.guard_refusals_per_100_runs_by_rule {
+            let _ = write!(
+                text,
+                "\n  guard refusals per 100 runs, {}: {}",
+                clean(&rule.rule),
+                rate_text(&rule.rate)
+            );
         }
         for gate in &group.gate_rejections_per_100_visits {
             let _ = write!(

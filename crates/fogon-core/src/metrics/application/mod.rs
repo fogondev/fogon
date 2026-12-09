@@ -22,12 +22,12 @@ pub use activity::{ActivityContext, ActivityFilter, ActivityPage, ActivityRun, a
 pub use collect::{CollectContext, CollectSummary, MetricsError, collect_usage, usage_total};
 pub use ports::{Collected, MetricsStore, UsageSource};
 pub use rates::{
-    GateRate, Rate, RateGroup, RatesDocument, RatesReport, UNKNOWN_RECIPE, rates_report,
+    GateRate, Rate, RateGroup, RatesDocument, RatesReport, RuleRate, UNKNOWN_RECIPE, rates_report,
 };
 pub use report::{Group, ModelKey, ReportRules, Stage, UNMAPPED_ROLE, UsageReport, usage_report};
 pub use service::{BoardContext, service_board, service_snapshot};
 pub use sheet::{
-    Interventions, IssueSheet, IssueSheetDocument, NOT_COLLECTED, RoleFigures, UnreadableHeaders,
-    issue_sheet,
+    GuardRefusals, Interventions, IssueSheet, IssueSheetDocument, NOT_COLLECTED, RoleFigures,
+    UnreadableHeaders, issue_sheet,
 };
 pub use stats::StatsDocument;

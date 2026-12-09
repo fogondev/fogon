@@ -15,6 +15,23 @@ struct Runs(Vec<StoredRun>, Vec<IssueTimeline>);
 
 #[async_trait]
 impl MetricsStore for Runs {
+    async fn message_runs(
+        &self,
+        _: &StateScope,
+        _: &RemoteId,
+    ) -> Result<std::collections::HashSet<RemoteId>, StateError> {
+        Ok(std::collections::HashSet::new())
+    }
+
+    async fn run_messages_between(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<Vec<crate::metrics::domain::StoredRunMessages>, StateError> {
+        Ok(vec![])
+    }
+
     async fn timelines(&self, _: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
         Ok(self.1.clone())
     }

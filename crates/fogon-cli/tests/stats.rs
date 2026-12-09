@@ -31,6 +31,8 @@ const MEMBER: &str = "99999999-9999-4999-8999-999999999999";
 const ISSUE_1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ISSUE_2: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const MARKER: &str = "PRIVATE-MARKER-9f3";
+/// A token-like string in the output of a tool that is not a refusal: it must never be kept.
+const SECRET: &str = "sk-live-NOT-A-REFUSAL-7c1";
 /// An issue title is kept since FOGO-89 (ADR 0015, Decision 6); descriptions and the rest are not.
 const TITLE: &str = "A title the board shows";
 const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
@@ -72,14 +74,14 @@ impl Sim {
             ),
             p if p == format!("/api/issues/{ISSUE_1}/task-runs") => ok(&json!([
                 run(
-                    "r0000001-0000-4000-8000-000000000001",
+                    "e0000001-0000-4000-8000-000000000001",
                     ISSUE_1,
                     Some(DEV_AGENT),
                     "2026-12-02T10:00:00Z",
                     100
                 ),
                 run(
-                    "r0000001-0000-4000-8000-000000000002",
+                    "e0000001-0000-4000-8000-000000000002",
                     ISSUE_1,
                     None,
                     "2026-12-03T10:00:00Z",
@@ -88,14 +90,14 @@ impl Sim {
             ])),
             p if p == format!("/api/issues/{ISSUE_2}/task-runs") => ok(&json!([
                 run(
-                    "r0000001-0000-4000-8000-000000000003",
+                    "e0000001-0000-4000-8000-000000000003",
                     ISSUE_2,
                     Some(DEV_AGENT),
                     "2026-12-04T10:00:00Z",
                     300
                 ),
                 run(
-                    "r0000001-0000-4000-8000-000000000004",
+                    "e0000001-0000-4000-8000-000000000004",
                     ISSUE_2,
                     None,
                     "2026-11-01T10:00:00Z",
@@ -103,9 +105,58 @@ impl Sim {
                 ),
             ])),
             p if p.ends_with("/timeline") => self.timeline(p),
+            p if p.starts_with("/api/tasks/") && p.ends_with("/messages") => Self::messages(p),
             p if p == format!("/api/issues/{ISSUE_1}/comments") => ok(&Self::comments()),
             _ => Reply::status(404),
         }
+    }
+
+    /// The messages of a run, as `listTaskMessages` sends them. Every output carries a marker that
+    /// must never be kept; only the guard's refusal lines are. The last run is gone (404).
+    fn messages(path: &str) -> Reply {
+        let tool = |seq: u64| json!({"seq": seq, "type": "tool_use", "tool": "Bash", "input": {"command": MARKER}});
+        let result = |seq: u64, output: String| json!({"seq": seq, "type": "tool_result", "tool": "Bash", "output": output});
+        let refused = |seq: u64, role: &str, reason: &str| {
+            result(
+                seq,
+                format!(
+                    "PreToolUse:Bash hook error: [/opt/fogon/bin/fogon guard --policy /home/agent/.fogon/roles/{role}/policy.json]: fogon policy ({role}): {reason}\n{MARKER}"
+                ),
+            )
+        };
+        let text = |seq: u64| json!({"seq": seq, "type": "text", "content": MARKER});
+        let rows = if path.contains("-000000000001/") {
+            json!([
+                text(1),
+                tool(2),
+                result(3, format!("token={SECRET} {MARKER}")),
+                tool(4),
+                refused(
+                    5,
+                    "developer",
+                    "developer has not posted a handoff for in_dev -> integration in this visit of in_dev"
+                ),
+                tool(6),
+                refused(
+                    7,
+                    "developer",
+                    "developer has not posted a handoff for spec_ready -> design_review in this visit of spec_ready"
+                ),
+            ])
+        } else if path.contains("-000000000002/") {
+            json!([tool(1), result(2, "ok".into()), tool(3), text(4)])
+        } else if path.contains("-000000000003/") {
+            json!([
+                tool(1),
+                tool(2),
+                tool(3),
+                tool(4),
+                refused(5, "ciso", "ciso blocked 3 files of FOGO-2"),
+            ])
+        } else {
+            return Reply::status(404);
+        };
+        Reply::json(200, &rows.to_string())
     }
 
     /// The comments of issue 1: a handoff, a verdict, an agent comment with no header, one with a
@@ -931,22 +982,37 @@ fn the_issue_sheet_counts_what_people_and_agents_did_on_one_issue() {
             .any(|s| s["state"] == "design_review")
     );
     // What is not collected yet has a place with no value, so the schema does not move later.
-    for field in [
-        "guard_refusals",
-        "recipe",
-        "ciso_findings_by_severity",
-        "pr_outcome",
-    ] {
+    for field in ["recipe", "ciso_findings_by_severity", "pr_outcome"] {
         assert_eq!(sheet[field], Value::Null, "{field}");
     }
     assert_eq!(
         sheet["not_collected"],
-        json!([
-            "guard_refusals",
-            "recipe",
-            "ciso_findings_by_severity",
-            "pr_outcome"
-        ])
+        json!(["recipe", "ciso_findings_by_severity", "pr_outcome"])
+    );
+    // The guard's refusals come from the messages of the runs: 5 tool calls in two runs, two
+    // refusals of the same rule though they name other statuses.
+    let rule = "<role> has not posted a handoff for <status> -> <status> in this visit of <status>";
+    assert_eq!(
+        sheet["guard_refusals"],
+        json!({"total": 2, "runs_read": 2,
+               "by_rule": [{"rule": rule, "count": 2}],
+               "by_role": [{"role": "developer", "count": 2}]})
+    );
+    assert_eq!(sheet["tool_calls"], 5);
+    let calls: Vec<_> = sheet["by_role"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["role"].as_str().unwrap(),
+                r["tool_calls"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        calls.contains(&("developer", 3)) && calls.contains(&("unmapped", 2)),
+        "{calls:?}"
     );
 }
 
@@ -963,7 +1029,10 @@ fn the_issue_sheet_as_text_names_each_figure() {
         "Human interventions: 2 (1 status moves by members, 1 comments by members)",
         "Agent messages by kind: handoff 1, note 0, question 0, verdict 1",
         "Agent comments with an unreadable header: 2 (1 missing, 1 invalid)",
-        "Not collected yet: guard refusals, recipe, ciso findings by severity, pr outcome.",
+        "Tool calls: 5 (2 runs read)",
+        "Guard refusals: 2 (developer 2)",
+        "  2  <role> has not posted a handoff for <status> -> <status> in this visit of <status>",
+        "Not collected yet: recipe, ciso findings by severity, pr outcome.",
     ] {
         assert!(run.stdout.contains(line), "{line}\n{}", run.stdout);
     }
@@ -1026,6 +1095,38 @@ fn the_rates_of_the_period_show_numerator_and_denominator() {
         rate("failed_runs_per_100_runs"),
         (Some(0), Some(3), Some(100), Some(0.0))
     );
+    // Three runs of the period were read: 9 tool calls and 3 refusals (2 of one rule, 1 of another).
+    assert_eq!(
+        rate("guard_refusals_per_100_tool_calls"),
+        (Some(3), Some(9), Some(100), Some(33.33))
+    );
+    assert_eq!(
+        rate("guard_refusals_per_100_runs"),
+        (Some(3), Some(3), Some(100), Some(100.0))
+    );
+    let by_rule: Vec<_> = group["guard_refusals_per_100_runs_by_rule"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["rule"].as_str().unwrap(),
+                r["numerator"].as_u64().unwrap(),
+                r["denominator"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        by_rule,
+        [
+            (
+                "<role> has not posted a handoff for <status> -> <status> in this visit of <status>",
+                2,
+                3
+            ),
+            ("<role> blocked <n> files of <issue>", 1, 3)
+        ]
+    );
     let gate = group["gate_rejections_per_100_visits"]
         .as_array()
         .unwrap()
@@ -1050,6 +1151,9 @@ fn the_rates_as_text_say_what_they_are() {
         "human interventions per issue: 1.00  (2 of 2)",
         "gate rejections per 100 visits, design_review: 50.00  (1 of 2)",
         "failed runs per 100 runs: 0.00  (0 of 3)",
+        "guard refusals per 100 tool calls: 33.33  (3 of 9)",
+        "guard refusals per 100 runs: 100.00  (3 of 3)",
+        "guard refusals per 100 runs, <role> blocked <n> files of <issue>: 33.33  (1 of 3)",
     ] {
         assert!(run.stdout.contains(line), "{line}\n{}", run.stdout);
     }
@@ -1115,4 +1219,92 @@ fn the_default_report_keeps_its_schema_and_adds_nothing_of_the_new_views() {
     assert_eq!(document["schema"], "fogon.stats/v1");
     let text = world.stats(&PERIOD);
     assert!(!text.stdout.contains("Recipe:") && !text.stdout.contains("Issue FOGO-1"));
+}
+
+fn message_requests(world: &World) -> usize {
+    world
+        .server
+        .requests()
+        .iter()
+        .filter(|r| r.path.contains("/api/tasks/") && r.path.ends_with("/messages?since=0"))
+        .count()
+}
+
+#[test]
+fn the_messages_of_a_run_are_read_once_and_only_the_refusal_lines_are_kept() {
+    let world = World::new();
+    world.seed_state();
+    assert_eq!(world.stats(&PERIOD).code, Some(0));
+    assert_eq!(message_requests(&world), 4, "one read per run that is over");
+    assert_eq!(world.stats(&PERIOD).code, Some(0));
+    assert_eq!(world.stats(&["--full"]).code, Some(0));
+    assert_eq!(
+        message_requests(&world),
+        4,
+        "a run whose messages are stored, or gone, is not read again"
+    );
+    let mut stored = Vec::new();
+    for entry in std::fs::read_dir(world.dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("state.db")
+        {
+            stored.extend(std::fs::read(path).unwrap());
+        }
+    }
+    let contains = |needle: &str| stored.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(
+        contains("ciso blocked 3 files of FOGO-2"),
+        "the refusal line is kept"
+    );
+    assert!(
+        !contains(SECRET),
+        "a tool output that is not a refusal is never kept"
+    );
+    assert!(
+        !contains(MARKER),
+        "nothing after the refusal's first line is kept"
+    );
+}
+
+#[test]
+fn the_default_report_and_its_text_do_not_change_with_the_guard_events() {
+    let world = World::new();
+    world.seed_state();
+    let json = world.stats(&["--json"]);
+    let document = json_of(&json);
+    assert_eq!(document["schema"], "fogon.stats/v1");
+    let keys: Vec<&str> = document
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "by_issue",
+            "by_model",
+            "by_role",
+            "by_stage",
+            "collection",
+            "human_wait",
+            "incomplete_timelines",
+            "period",
+            "schema",
+            "subscription_providers",
+            "total",
+            "unpriced_models"
+        ]
+    );
+    let text = world.stats(&PERIOD);
+    for word in ["refus", "tool call", "guard"] {
+        assert!(
+            !json.stdout.contains(word) && !text.stdout.contains(word),
+            "{word}"
+        );
+    }
 }

@@ -10,6 +10,15 @@ and status changes, who made each status change (member, agent or system, and it
 comments: author, time, role of the agent, and what the header at the start of the comment says. **The text
 of a comment is never stored or printed.**
 
+For each run that is over (completed, failed or cancelled) it also reads the run's messages once, and keeps:
+how many tool calls (`tool_use`) and text messages it made, and the guard's refusals. A refusal is a
+`tool_result` whose output starts with `PreToolUse:` and holds `fogon policy (<role>): <reason>`; of it the
+state keeps the sequence number, the tool, the role, the first line of the reason (printable ASCII, at most 200
+characters) and the rule: the reason with issue keys, statuses, roles and numbers replaced by `<issue>`,
+`<status>`, `<role>` and `<n>`, so the same rule groups together. **No other output of any tool is stored or
+printed**, because it can hold a secret. A run whose messages the server no longer has is kept as unreadable and
+counts for nothing. A run is read once; the first collection after an upgrade reads the runs already stored.
+
 The first collection after an upgrade fetches every issue once more, to fill those columns.
 
 ## The issue sheet: `fogon stats --issue FOGO-30`
@@ -21,6 +30,8 @@ Whole life of one issue, text or `--json` (`fogon.issue-sheet/v1`; `fogon.stats/
 | Tokens and estimated cost | `tokens`, `cost`, `by_role` | Same prices and notes as `fogon stats`. |
 | Time in each state | `time_in_state` | Seconds from the status changes; `open` is 1 for the state it is in now. |
 | Runs | `runs`, `by_role[].failed_runs` | `failed` is the run status `failed`. |
+| Tool calls | `tool_calls`, `by_role[].tool_calls` | `tool_use` messages of the runs read (a proxy for turns). |
+| Guard refusals | `guard_refusals` | `total`, `by_rule` (`rule`, `count`), `by_role` (`role`, `count`: the role in the refusal) and `runs_read`, the runs whose messages were read; tool calls and refusals cover only those. |
 | Gate rejections | `gate_rejections` | By gate, zero included. A rejection is a move from a gate to its `back` status. |
 | Human interventions | `human_interventions` | Status moves made by a member + comments written by a member, each counted and their total. |
 | Agent messages | `messages_by_kind` | `handoff`, `question`, `verdict`, `note` (the `fogon:` key of a valid header). |
@@ -28,7 +39,7 @@ Whole life of one issue, text or `--json` (`fogon.issue-sheet/v1`; `fogon.stats/
 | First and last status change | `status_changes` | `incomplete: true` when Multica cut the activity log. |
 
 Not collected yet, present as `null` so the schema does not move later, and listed in `not_collected`:
-`guard_refusals`, `recipe`, `ciso_findings_by_severity`, `pr_outcome`.
+`recipe`, `ciso_findings_by_severity`, `pr_outcome`.
 
 An issue the state does not have is an error (exit code 1). A key that is not a key is a usage error (2).
 
@@ -45,5 +56,11 @@ Per-event rates over the period (`[since, until)`, default the last 7 days), tex
 | `human_interventions_per_issue` | Status moves by a member + comments by a member | Issues with a run, status change or comment in the period |
 | `gate_rejections_per_100_visits` (by gate) | Moves from the gate back to its `back` status | Moves into the gate |
 | `failed_runs_per_100_runs` | Runs with status `failed` | Runs |
+| `guard_refusals_per_100_tool_calls` | Guard refusals | Tool calls of the runs read |
+| `guard_refusals_per_100_runs` | Guard refusals | Runs whose messages were read (it can pass 100) |
+| `guard_refusals_per_100_runs_by_rule` (JSON; text: one line per rule) | Refusals of one rule | Runs whose messages were read |
+
+The refusal rates count only runs whose messages were read, so a run the server no longer has does not dilute
+them. A rule is the normalized reason (see above): the most frequent first.
 
 Rates are grouped by `recipe` (`group_by`). Until runs record their recipe the only group is `unknown`.

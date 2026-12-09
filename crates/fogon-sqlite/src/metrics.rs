@@ -7,10 +7,10 @@ use fogon_core::factory::application::StateError;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, ChangeActor, HeaderState,
-    IssueBatch, IssueCursor, IssueKey, IssueTimeline, MessageShape, ModelId, ProviderName,
-    RemoteComment, RemoteRun, RunStatus, StoreOutcome, StoredComment, StoredRun, TokenCounts,
-    UsageLine,
+    ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, ChangeActor, GuardRefusal,
+    HeaderState, IssueBatch, IssueCursor, IssueKey, IssueTimeline, MessageShape, ModelId,
+    ProviderName, RemoteComment, RemoteRun, RunMessages, RunStatus, StoreOutcome, StoredComment,
+    StoredRun, StoredRunMessages, TokenCounts, UsageLine,
 };
 use fogon_core::workflow::domain::MessageKind;
 use sea_query::{Expr, ExprTrait, Func, Query};
@@ -18,7 +18,10 @@ use sqlx::Row;
 use sqlx::SqliteConnection;
 
 use crate::db::{exec, fetch, int, opt_int, opt_text, text};
-use crate::schema::{MetricComments, MetricIssues, MetricRuns, MetricStatusChanges, MetricUsage};
+use crate::schema::{
+    MetricComments, MetricGuardRefusals, MetricIssues, MetricRunMessages, MetricRuns,
+    MetricStatusChanges, MetricUsage,
+};
 use crate::store::{SqliteStateStore, corrupt, new_id, read_remote};
 
 /// The actor of a stored row: its kind, as `ActorKind::as_str` wrote it, and its ID.
@@ -418,6 +421,84 @@ async fn store_comments(
     Ok(added)
 }
 
+/// Replaces what the store knows of the messages of each run of the batch: the counts, and the
+/// guard's refusals one by one.
+async fn store_run_messages(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+    batch: &IssueBatch,
+) -> Result<(), StateError> {
+    let to_i64 = |value: u64| {
+        i64::try_from(value).map_err(|_| StateError::Invalid("a count above i64::MAX".into()))
+    };
+    for messages in &batch.run_messages {
+        let run = messages.run.as_str();
+        let mut delete = Query::delete();
+        delete
+            .from_table(MetricRunMessages::Table)
+            .and_where(Expr::col(MetricRunMessages::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricRunMessages::RemoteRunId).eq(run));
+        exec(conn, &delete).await?;
+        let mut delete = Query::delete();
+        delete
+            .from_table(MetricGuardRefusals::Table)
+            .and_where(Expr::col(MetricGuardRefusals::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricGuardRefusals::RemoteRunId).eq(run));
+        exec(conn, &delete).await?;
+        let mut insert = Query::insert();
+        insert
+            .into_table(MetricRunMessages::Table)
+            .columns([
+                MetricRunMessages::Id,
+                MetricRunMessages::Scope,
+                MetricRunMessages::RemoteRunId,
+                MetricRunMessages::RemoteIssueId,
+                MetricRunMessages::Readable,
+                MetricRunMessages::ToolCalls,
+                MetricRunMessages::TextMessages,
+                MetricRunMessages::CollectedAt,
+            ])
+            .values_panic([
+                new_id()?.as_str().into(),
+                scope.as_str().into(),
+                run.into(),
+                batch.issue.id.as_str().into(),
+                messages.readable.into(),
+                to_i64(messages.tool_calls)?.into(),
+                to_i64(messages.text_messages)?.into(),
+                batch.collected_at.0.into(),
+            ]);
+        exec(conn, &insert).await?;
+        for refusal in &messages.refusals {
+            let mut insert = Query::insert();
+            insert
+                .into_table(MetricGuardRefusals::Table)
+                .columns([
+                    MetricGuardRefusals::Id,
+                    MetricGuardRefusals::Scope,
+                    MetricGuardRefusals::RemoteRunId,
+                    MetricGuardRefusals::Seq,
+                    MetricGuardRefusals::Tool,
+                    MetricGuardRefusals::Role,
+                    MetricGuardRefusals::Reason,
+                    MetricGuardRefusals::Rule,
+                ])
+                .values_panic([
+                    new_id()?.as_str().into(),
+                    scope.as_str().into(),
+                    run.into(),
+                    to_i64(refusal.seq)?.into(),
+                    refusal.tool.clone().into(),
+                    refusal.role.as_str().into(),
+                    refusal.reason.as_str().into(),
+                    refusal.rule.as_str().into(),
+                ]);
+            exec(conn, &insert).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn insert_run(
     conn: &mut SqliteConnection,
     scope: &StateScope,
@@ -533,6 +614,73 @@ fn started_or_created() -> Expr {
     ]))
 }
 
+/// The counts of every readable run of the scope, by run ID: tool calls and text messages.
+async fn read_counts(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+) -> Result<BTreeMap<String, (u64, u64)>, StateError> {
+    let mut counts = Query::select();
+    counts
+        .columns([
+            MetricRunMessages::RemoteRunId,
+            MetricRunMessages::ToolCalls,
+            MetricRunMessages::TextMessages,
+        ])
+        .from(MetricRunMessages::Table)
+        .and_where(Expr::col(MetricRunMessages::Scope).eq(scope.as_str()))
+        .and_where(Expr::col(MetricRunMessages::Readable).eq(true));
+    let mut read = BTreeMap::new();
+    for row in fetch(conn, &counts).await? {
+        read.insert(
+            text(&row, "remote_run_id")?,
+            (
+                count(int(&row, "tool_calls")?)?,
+                count(int(&row, "text_messages")?)?,
+            ),
+        );
+    }
+    Ok(read)
+}
+
+fn count(value: i64) -> Result<u64, StateError> {
+    u64::try_from(value).map_err(|e| corrupt("count", &value.to_string(), e))
+}
+
+/// The guard's refusals of the scope, by run ID, each run's in sequence order.
+async fn read_refusals(
+    conn: &mut SqliteConnection,
+    scope: &StateScope,
+) -> Result<BTreeMap<String, Vec<GuardRefusal>>, StateError> {
+    let mut select = Query::select();
+    select
+        .columns([
+            MetricGuardRefusals::RemoteRunId,
+            MetricGuardRefusals::Seq,
+            MetricGuardRefusals::Tool,
+            MetricGuardRefusals::Role,
+            MetricGuardRefusals::Reason,
+            MetricGuardRefusals::Rule,
+        ])
+        .from(MetricGuardRefusals::Table)
+        .and_where(Expr::col(MetricGuardRefusals::Scope).eq(scope.as_str()))
+        .order_by(MetricGuardRefusals::RemoteRunId, sea_query::Order::Asc)
+        .order_by(MetricGuardRefusals::Seq, sea_query::Order::Asc);
+    let mut refusals: BTreeMap<String, Vec<GuardRefusal>> = BTreeMap::new();
+    for row in fetch(conn, &select).await? {
+        refusals
+            .entry(text(&row, "remote_run_id")?)
+            .or_default()
+            .push(GuardRefusal {
+                seq: count(int(&row, "seq")?)?,
+                tool: opt_text(&row, "tool")?,
+                role: text(&row, "role")?,
+                reason: text(&row, "reason")?,
+                rule: text(&row, "rule")?,
+            });
+    }
+    Ok(refusals)
+}
+
 #[async_trait]
 impl MetricsStore for SqliteStateStore {
     async fn issue_cursors(&self, scope: &StateScope) -> Result<Vec<IssueCursor>, StateError> {
@@ -553,6 +701,27 @@ impl MetricsStore for SqliteStateStore {
             .iter()
             .map(|row| text(row, "remote_issue_id"))
             .collect::<Result<_, _>>()?;
+        // Runs that are over and whose messages were never stored: their issue is read again.
+        let mut over = Query::select();
+        over.columns([MetricRuns::RemoteId, MetricRuns::RemoteIssueId])
+            .from(MetricRuns::Table)
+            .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricRuns::Status).is_in(["completed", "failed", "cancelled"]));
+        let mut kept = Query::select();
+        kept.column(MetricRunMessages::RemoteRunId)
+            .from(MetricRunMessages::Table)
+            .and_where(Expr::col(MetricRunMessages::Scope).eq(scope.as_str()));
+        let kept: HashSet<String> = fetch(&mut conn, &kept)
+            .await?
+            .iter()
+            .map(|row| text(row, "remote_run_id"))
+            .collect::<Result<_, _>>()?;
+        let mut uncollected: HashSet<String> = HashSet::new();
+        for row in fetch(&mut conn, &over).await? {
+            if !kept.contains(&text(&row, "remote_id")?) {
+                uncollected.insert(text(&row, "remote_issue_id")?);
+            }
+        }
         let mut select = Query::select();
         select
             .columns([
@@ -575,6 +744,7 @@ impl MetricsStore for SqliteStateStore {
                     has_in_flight_run: open.contains(&remote),
                     has_title: opt_text(row, "title")?.is_some(),
                     has_conversation: opt_int(row, "conversation_collected_at")?.is_some(),
+                    has_uncollected_messages: uncollected.contains(&remote),
                     issue: read_remote(&remote)?,
                 })
             })
@@ -599,8 +769,93 @@ impl MetricsStore for SqliteStateStore {
             outcome.runs_added += u64::from(added);
             outcome.runs_updated += u64::from(updated);
         }
+        store_run_messages(&mut tx, scope, &batch).await?;
         tx.commit().await.map_err(|e| crate::db::driver_error(&e))?;
         Ok(outcome)
+    }
+
+    async fn message_runs(
+        &self,
+        scope: &StateScope,
+        issue: &RemoteId,
+    ) -> Result<HashSet<RemoteId>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .column(MetricRunMessages::RemoteRunId)
+            .from(MetricRunMessages::Table)
+            .and_where(Expr::col(MetricRunMessages::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(MetricRunMessages::RemoteIssueId).eq(issue.as_str()));
+        fetch(&mut conn, &select)
+            .await?
+            .iter()
+            .map(|row| read_remote(&text(row, "remote_run_id")?))
+            .collect()
+    }
+
+    async fn run_messages_between(
+        &self,
+        scope: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRunMessages>, StateError> {
+        let mut conn = self.read().await?;
+        let mut select = Query::select();
+        select
+            .columns([
+                MetricRuns::RemoteId,
+                MetricRuns::RemoteIssueId,
+                MetricRuns::Role,
+                MetricRuns::CreatedAt,
+                MetricRuns::StartedAt,
+            ])
+            .from(MetricRuns::Table)
+            .and_where(Expr::col(MetricRuns::Scope).eq(scope.as_str()))
+            .and_where(started_or_created().gte(since.0))
+            .and_where(started_or_created().lt(until.0))
+            .order_by(MetricRuns::RemoteId, sea_query::Order::Asc);
+        let runs = fetch(&mut conn, &select).await?;
+
+        let read = read_counts(&mut conn, scope).await?;
+        let mut refusals = read_refusals(&mut conn, scope).await?;
+
+        let mut keys_select = Query::select();
+        keys_select
+            .columns([MetricIssues::RemoteId, MetricIssues::IssueKey])
+            .from(MetricIssues::Table)
+            .and_where(Expr::col(MetricIssues::Scope).eq(scope.as_str()));
+        let mut keys = BTreeMap::new();
+        for row in fetch(&mut conn, &keys_select).await? {
+            keys.insert(text(&row, "remote_id")?, text(&row, "issue_key")?);
+        }
+        let mut found = Vec::new();
+        for row in runs {
+            let run_id = text(&row, "remote_id")?;
+            let Some(&(tool_calls, text_messages)) = read.get(&run_id) else {
+                continue;
+            };
+            let issue_id = text(&row, "remote_issue_id")?;
+            let key = keys
+                .get(&issue_id)
+                .ok_or_else(|| corrupt("issue", &issue_id, "run without an issue"))?;
+            let role = opt_text(&row, "role")?
+                .map(|id| Role::parse(&id).ok_or_else(|| corrupt("role", &id, "unknown")))
+                .transpose()?;
+            found.push(StoredRunMessages {
+                issue_key: IssueKey::new(key)
+                    .map_err(|_| corrupt("issue key", key, "not valid"))?,
+                role,
+                at: Timestamp(opt_int(&row, "started_at")?.unwrap_or(int(&row, "created_at")?)),
+                messages: RunMessages {
+                    run: read_remote(&run_id)?,
+                    readable: true,
+                    tool_calls,
+                    text_messages,
+                    refusals: refusals.remove(&run_id).unwrap_or_default(),
+                },
+            });
+        }
+        Ok(found)
     }
 
     async fn timelines(&self, scope: &StateScope) -> Result<Vec<IssueTimeline>, StateError> {
