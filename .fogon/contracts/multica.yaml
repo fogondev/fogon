@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.9.1
+  version: 1.10.1
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -117,7 +117,17 @@ info:
     `server/internal/handler/issue*.go`, `comment*.go`) or with `multica --debug` before coding, and corrects this file
     in the same PR (a patch version) if one differs. The guard rule is built in FOGO-173, FOGO-180 and FOGO-181.
 
-    1.9.1 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
+    1.10.0 (FOGO-174, the CISO's FOGO-174 design review 2, F2 and N7): additive. `Comment` gains the optional
+    `updated_at` and `revision`, read by routing's move check, which reads a thread after the fact: a message counts
+    for a move at time T only if it was not changed after T (spec FOGO-172, "The move check"). `x-fogon-verify`: the
+    Developer of FOGO-174 confirms against the server source (`server/internal/handler/comment*.go`) whether a comment
+    can be edited and by whom, which field records the last edit (`updated_at`, `revision`, or an activity in the
+    timeline) and whether `updated_at` is set on creation; and lists every `actor_type` value the timeline can return
+    for `status_changed` (system actors such as automations or pull request merges, N7). If neither an edit time nor
+    a revision is exposed, the Developer stops and returns FOGO-174 to the Architect (no fallback), as N9 does for the
+    timeline. Corrections go into this file in the same PR as a patch version.
+
+    1.10.1 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
     `{"issues": [...]}`, not a bare array. 1.5.0 coded it from the CLI without a captured request
     (`x-fogon-verify`); the server's real answer, read 2026-12-09 with a member token on the brigade's workspace,
     is the wrapper, so every gate run stopped at "the sub-issues cannot be read". The adapter reads the wrapper
@@ -814,7 +824,7 @@ paths:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The children, under `issues` (verified 2026-12-09, 1.9.1).
+          description: The children, under `issues` (verified 2026-12-09, 1.10.1).
           content:
             application/json:
               schema:
@@ -1860,6 +1870,21 @@ components:
         created_at:
           type: string
           format: date-time
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+          x-fogon-verify: true
+          description: |
+            Since 1.10.0. The time of the last edit of `content`, read by routing's move check only (FOGO-174). Missing
+            or null: the edit time is unknown, and `revision` decides.
+        revision:
+          type: [integer, 'null']
+          minimum: 1
+          x-fogon-verify: true
+          description: |
+            Since 1.10.0. 1 for a comment never edited. Read by routing's move check only (FOGO-174): with no edit
+            time, a comment with `revision` above 1 never counts for a move. Missing or null with no `updated_at`:
+            the comment never counts for a move (fail closed).
         attachments:
           type: [array, 'null']
       additionalProperties: true

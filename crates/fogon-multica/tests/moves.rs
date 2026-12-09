@@ -109,6 +109,8 @@ async fn the_history_has_the_status_changes_with_their_actors_oldest_first() {
         .map(|a| (a.from.as_str(), a.to.as_str()))
         .collect();
     assert_eq!(moves, [("todo", "in_dev"), ("in_dev", "blocked")]);
+    let ids: Vec<_> = history.activities.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"], "the activity's own id keys a routing row");
     assert_eq!(
         history.activities[0].actor, None,
         "a system change has no actor id"

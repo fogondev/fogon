@@ -160,7 +160,8 @@ fn chief_of_staff(table: &Table, facts: &Facts, target: &str) -> Result<(), Refu
 
 /// `count(G)` (D19, F2): the larger of the handler's rejected verdicts after the reset point and
 /// the `fogon_rejects_<G>` counter (unreadable counts as the limit).
-fn rejections(table: &Table, facts: &Facts, gate: &str) -> u32 {
+#[must_use]
+pub fn rejections(table: &Table, facts: &Facts, gate: &str) -> u32 {
     let Some(id) = table.handler(gate).and_then(|role| table.agent(role)) else {
         return 0;
     };
@@ -175,7 +176,12 @@ fn rejections(table: &Table, facts: &Facts, gate: &str) -> u32 {
                 && m.result.as_deref() == Some("rejected")
                 && reset.is_none_or(|r| m.at > r)
         })
-        .count();
+        .count()
+        + facts
+            .edited
+            .iter()
+            .filter(|(author, at)| author == id && reset.is_none_or(|r| *at > r))
+            .count();
     let metadata = facts
         .rejects
         .get(gate)

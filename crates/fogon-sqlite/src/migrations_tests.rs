@@ -149,7 +149,9 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
             (4, "add_status_change_tables".into()),
             (5, "add_issue_title_columns".into()),
             (6, "add_activity_indexes".into()),
-            (7, "add_chat_sessions".into())
+            (7, "add_chat_sessions".into()),
+            (8, "add_routing_tables".into()),
+            (9, "add_routing_runs".into())
         ]
     );
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -178,7 +180,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (9, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (10, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -190,8 +192,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 9,
-            supported: 7
+            found: 10,
+            supported: 9
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));

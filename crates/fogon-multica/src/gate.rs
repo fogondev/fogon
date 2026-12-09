@@ -24,12 +24,39 @@ const ISSUE: &str = "/api/issues/{id}";
 const CHILDREN: &str = "/api/issues/{id}/children";
 const COMMENTS: &str = "/api/issues/{id}/comments";
 const METADATA: &str = "/api/issues/{id}/metadata/{key}";
-/// The only metadata keys the gate writes.
-const WRITABLE_KEYS: [&str; 2] = ["fogon_rejects_integration", "fogon_resume_status"];
+/// The only metadata keys `fogon` writes: the D19 counters and where a blocked issue resumes.
+const WRITABLE_KEYS: [&str; 4] = [
+    "fogon_rejects_integration",
+    "fogon_rejects_design_review",
+    "fogon_rejects_security_review",
+    "fogon_resume_status",
+];
+/// Statuses `fogon` never moves an issue to (N2 of the FOGO-174 design review).
+const FORBIDDEN_STATUSES: [&str; 4] = ["done", "cancelled", "backlog", "todo"];
+
+/// Whether `value` is what `key` takes: a status key for the resume status, a decimal 0 to 1000
+/// for a counter.
+fn metadata_value_ok(key: &str, value: &str) -> bool {
+    if key == "fogon_resume_status" {
+        return status_word(value);
+    }
+    !value.is_empty()
+        && value.len() <= 4
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<u16>().is_ok_and(|n| n <= 1000)
+}
+
+fn status_word(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
 /// Most characters of a comment (`CommentWrite`).
 const MAX_COMMENT_BYTES: usize = 64 * 1024;
 
-/// `listIssueChildren`: Multica answers `{"issues": [...]}` (contract 1.9.1); a bare array, as 1.5.0
+/// `listIssueChildren`: Multica answers `{"issues": [...]}` (contract 1.10.1); a bare array, as 1.5.0
 /// assumed, is still read.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -149,11 +176,14 @@ impl GateIssues for MulticaOrchestrator {
     }
 
     async fn set_status(&self, id: &RemoteId, status: &str) -> Result<()> {
+        if !status_word(status) || FORBIDDEN_STATUSES.contains(&status) {
+            return Err(unexpected("a status is not allowed; nothing was sent"));
+        }
         self.put_issue(id, &json!({ "status": status })).await
     }
 
     async fn set_metadata(&self, id: &RemoteId, key: &str, value: &str) -> Result<()> {
-        if !WRITABLE_KEYS.contains(&key) || value.len() > 256 {
+        if !WRITABLE_KEYS.contains(&key) || !metadata_value_ok(key, value) {
             return Err(unexpected(
                 "a metadata key or value is not allowed; nothing was sent",
             ));

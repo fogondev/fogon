@@ -754,3 +754,19 @@ fn role_texts_leave_the_counter_to_the_guard() {
         .instructions;
     assert!(chief.contains("`blocked_from`") && chief.contains("`spec_ready`"));
 }
+
+/// AC11 (FOGO-188): the Chief of Staff's Pass runs the reviews-only compare, and the CISO commits
+/// its report alone (D84).
+#[test]
+fn role_texts_carry_the_reviews_only_rule() {
+    let chief = EmbeddedBrigadePack
+        .role(Role::ChiefOfStaff)
+        .unwrap()
+        .instructions;
+    let command =
+        "gh api \"repos/<owner>/<repo>/compare/<verdict head>...<pr head>?per_page=1\" --jq '";
+    let rule = r#".status == "ahead" and (.files | type) == "array" and (.files | length) < 300 and all(.files[]; (.filename | startswith(".fogon/reviews/")) and ((.previous_filename // ".fogon/reviews/") | startswith(".fogon/reviews/")))"#;
+    assert!(chief.contains(&format!("{command}{rule}'")));
+    let ciso = EmbeddedBrigadePack.role(Role::Ciso).unwrap().instructions;
+    assert!(ciso.contains("Commit the report alone: that commit touches nothing outside `.fogon/reviews/`, so the approved head still stands (D84)."));
+}

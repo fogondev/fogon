@@ -12,6 +12,8 @@ fn by(agent: &str, body: &str, at: i64) -> ThreadComment {
         body: body.to_owned(),
         at: Timestamp(at),
         attachments: 0,
+        updated_at: None,
+        revision: None,
     }
 }
 
@@ -95,6 +97,7 @@ fn a_rejected_verdict_has_a_header_the_next_evaluation_can_read() {
         ignored: &[],
         from_test_suite: false,
         criteria: None,
+        accepted_from: None,
     };
     let text = verdict_comment(&facts);
     let header = MessageHeader::parse(&text).unwrap();
@@ -131,6 +134,7 @@ fn an_approved_verdict_goes_to_the_ciso_and_has_no_counter() {
         ignored: &["check x from y was ignored: not the required source".to_owned()],
         from_test_suite: false,
         criteria: None,
+        accepted_from: None,
     });
     assert!(text.contains("to: [ciso]") && text.contains("integration -> security_review"));
     assert!(!text.contains("rejections:"));
@@ -156,7 +160,30 @@ fn yaml_values_are_quoted_and_the_comment_is_capped() {
         ignored: &[],
         from_test_suite: false,
         criteria: None,
+        accepted_from: None,
     });
     assert!(text.len() <= MAX_COMMENT_BYTES);
     assert!(error_note("FOGO-1", "boom `x`").contains("boom x"));
+}
+
+#[test]
+fn an_accepted_later_head_is_named_in_the_approval() {
+    let none = Rejection::default();
+    let text = verdict_comment(&VerdictFacts {
+        key: "FOGO-1",
+        head: Some("b".repeat(40).as_str()),
+        pr: Some(12),
+        handoff_at: None,
+        outcome: Outcome::Approved,
+        rejection: &none,
+        ignored: &[],
+        from_test_suite: false,
+        criteria: None,
+        accepted_from: Some("a".repeat(40).as_str()),
+    });
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    assert!(text.contains(&format!("head: {b}")));
+    assert!(text.contains(&format!(
+        "head {b} accepted: only .fogon/reviews/ changed since the handed-off {a} (D84)"
+    )));
 }

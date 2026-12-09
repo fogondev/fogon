@@ -15,6 +15,7 @@ mod gate;
 mod line;
 mod moves;
 mod pulls;
+mod routing;
 mod sync;
 mod threads;
 mod usage;
