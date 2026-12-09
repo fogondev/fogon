@@ -4922,7 +4922,7 @@ fn routing_rows(home: &Home) -> Vec<(String, String, Option<String>)> {
         })
 }
 
-/// AC32c (N15): the pull request merge of an issue that was at The Pass, seen after a `blocked`,
+/// `AC32c` (N15): the pull request merge of an issue that was at The Pass, seen after a `blocked`,
 /// is recorded `system` and Multica gets no write.
 #[test]
 fn ac32c_the_merge_from_blocked_is_a_system_move_and_posts_nothing() {
@@ -4962,9 +4962,9 @@ fn ac32c_the_merge_from_blocked_is_a_system_move_and_posts_nothing() {
             .any(|row| row.0 == uid(0x400 + 61))
     });
     for _ in 0..2 {
-        let seen = collector(&daemon)["last_success_at"].clone();
+        let before = collector(&daemon)["last_success_at"].clone();
         wait_for("another cycle", || {
-            collector(&daemon)["last_success_at"] != seen
+            collector(&daemon)["last_success_at"] != before
         });
     }
     let rows = routing_rows(&home);
