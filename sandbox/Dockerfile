@@ -19,6 +19,9 @@ COPY crates ./crates
 COPY roles ./roles
 COPY templates ./templates
 RUN cargo build --release --locked -p fogon-cli
+# The memory server runs on the host (D82): the sandbox's fogon-mcp only relays to the bridge.
+RUN printf '#!/bin/sh\n# The memory server runs on the host (D82): relay to the bridge.\nexec /opt/fogon/bin/fogon sandbox relay "$@"\n' \
+      > /src/fogon-mcp
 
 # Stage 2: the template.
 FROM ${KIT_IMAGE}
@@ -69,11 +72,7 @@ RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install chromium && rm -rf /home/a
 # run does not rebuild every dependency (ADR 0012, as the host runtime did).
 ENV RUSTC_WRAPPER=/home/agent/.cargo/bin/sccache CARGO_INCREMENTAL=0 \
     SCCACHE_DIR=/home/agent/.cache/sccache SCCACHE_CACHE_SIZE=20G
-# Fogón itself last: a code change rebuilds only these layers.
-USER root
-COPY --from=builder /src/target/release/fogon /opt/fogon/bin/
-RUN printf '#!/bin/sh\n# The memory server runs on the host (D82): relay to the bridge.\nexec /opt/fogon/bin/fogon sandbox relay "$@"\n' \
-      > /opt/fogon/bin/fogon-mcp \
- && chmod 0755 /opt/fogon/bin/fogon /opt/fogon/bin/fogon-mcp
-USER 1000
+# Fogón itself last: a code change rebuilds only this layer. COPY writes as root whatever the
+# USER, so the image never switches back to root (and ends as the agent user).
+COPY --from=builder --chmod=0755 /src/target/release/fogon /src/fogon-mcp /opt/fogon/bin/
 LABEL dev.fogon.sandbox-template="1"

@@ -37,10 +37,13 @@ struct PolicyFile<'a> {
     git_scope: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gh: Option<&'a [String]>,
+    /// D83: written only when on, so the policies of other installs do not change.
+    #[serde(skip_serializing_if = "is_off")]
+    open_commands: bool,
 }
 
 /// `policy.json`: what the guard enforces for the role.
-pub(super) fn policy_json(policy: &RolePolicy) -> String {
+pub(super) fn policy_json(policy: &RolePolicy, open_commands: bool) -> String {
     pretty(&PolicyFile {
         role: &policy.role,
         write: &policy.write,
@@ -50,6 +53,7 @@ pub(super) fn policy_json(policy: &RolePolicy) -> String {
         network: policy.network,
         git_scope: policy.git_scope.map(GitScope::as_str),
         gh: policy.gh.as_deref(),
+        open_commands,
     })
 }
 
@@ -502,6 +506,10 @@ pub(super) struct McpRecord {
 }
 
 /// `permissions.json`: the inputs of an install, so `check` can regenerate the same files.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent install switches, recorded one by one"
+)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -530,6 +538,17 @@ pub(super) struct Manifest {
     /// Written only when off (D82, a microVM per role); absent means on, as every install before.
     #[serde(default = "os_sandbox_on", skip_serializing_if = "is_on")]
     pub(super) os_sandbox: bool,
+    /// Written only when on (D83, a microVM per role); absent means the allow-lists apply.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub(super) open_commands: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+const fn is_off(value: &bool) -> bool {
+    !*value
 }
 
 const fn os_sandbox_on() -> bool {
@@ -597,10 +616,18 @@ mod tests {
     #[test]
     fn policy_json_writes_git_scope_and_gh_only_for_a_role_that_has_them() {
         let with = policy(Some(GitScope::Workdir), Some(vec!["pr view".to_owned()]));
-        let text = policy_json(&with);
+        let text = policy_json(&with, false);
         assert!(text.contains("\"git_scope\": \"workdir\""), "{text}");
         assert!(text.contains("\"pr view\""), "{text}");
-        let without = policy_json(&policy(None, None));
+        let without = policy_json(&policy(None, None), false);
         assert!(!without.contains("git_scope") && !without.contains("\"gh\""));
+        assert!(!without.contains("open_commands"));
+    }
+
+    /// D83: `open_commands` is written only when on.
+    #[test]
+    fn policy_json_writes_open_commands_only_when_on() {
+        let text = policy_json(&policy(None, None), true);
+        assert!(text.contains("\"open_commands\": true"), "{text}");
     }
 }

@@ -29,6 +29,8 @@ pub(crate) struct InstallArgs {
     pub(crate) state: Option<PathBuf>,
     /// `--no-os-sandbox`: the roles run inside a microVM (D82).
     pub(crate) no_os_sandbox: bool,
+    /// D83: every role's policy opens its command allow-list.
+    pub(crate) open_commands: bool,
 }
 
 /// `$HOME/.fogon` unless `--dir` says otherwise.
@@ -143,13 +145,14 @@ fn install_options(
         memory: memory_path(args.memory, std::env::var("FOGON_MEMORY_PATH").ok(), home)?,
         allow_group_writable_guard: args.allow_group_writable_guard,
     };
-    let (state, os_sandbox) = (args.state, !args.no_os_sandbox);
+    let (state, os_sandbox, open_commands) = (args.state, !args.no_os_sandbox, args.open_commands);
     match factory {
         Some(factory) => {
             let mut options =
                 install_inputs(factory, machine, stack).map_err(|error| error.to_string())?;
             options.ci_gate = ci_gate_inputs(factory, state)?;
             options.os_sandbox = os_sandbox;
+            options.open_commands = open_commands;
             Ok(options)
         }
         None => Ok(InstallOptions {
@@ -167,6 +170,7 @@ fn install_options(
             repos: Vec::new(),
             ci_gate: None,
             os_sandbox,
+            open_commands,
         }),
     }
 }

@@ -8,6 +8,10 @@ use super::pack::{BrigadePack, PackError};
 use super::role_policy::{RolePolicy, role_policy};
 
 /// What an install or a check works with.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent install switches, each its own option"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallOptions {
     /// Where the files go (an absolute path).
@@ -35,6 +39,8 @@ pub struct InstallOptions {
     /// Claude Code's OS sandbox in every role's settings (D68). `false` only where a microVM is
     /// the boundary instead: the Docker Sandboxes runtime (D82).
     pub os_sandbox: bool,
+    /// D83: every role's policy opens its command allow-list. Only inside a microVM (D82).
+    pub open_commands: bool,
 }
 
 /// The inputs of the `ci-gate` role's `fogon gate integration` hook (D76).
@@ -260,6 +266,7 @@ mod tests {
     fn options(stack: &[&str]) -> InstallOptions {
         InstallOptions {
             os_sandbox: true,
+            open_commands: false,
             dir: PathBuf::from("/d"),
             guard: PathBuf::from("/g"),
             stack_commands: StackCommands::new(stack.iter().map(|s| (*s).to_owned()).collect()),

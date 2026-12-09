@@ -21,7 +21,9 @@ const LOCATIONS: [&[&str]; 6] = [
 /// File names of the token files.
 const TOKENS: [&str; 2] = ["claude-oauth-token", "github-token"];
 /// Commands whose words never open a file by name: an unknown value in them is skipped.
-const EXEMPT: [&str; 6] = ["echo", "printf", "test", "[", "true", "false"];
+const EXEMPT: [&str; 9] = [
+    "echo", "printf", "test", "[", "true", "false", "kill", "sleep", "wait",
+];
 /// Relative candidates times directories above which a command is too complex.
 const MAX_PAIRS: usize = 100_000;
 /// Directory entries read while expanding globs, per tool call.

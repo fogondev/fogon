@@ -266,6 +266,11 @@ enum PermissionsCommand {
         /// inside its own microVM, as `fogon sandbox up` does (D82).
         #[arg(long)]
         no_os_sandbox: bool,
+        /// Open every role's command allow-list: any command may run, while the guard keeps the
+        /// write, credential, git and GitHub rules. Only inside a microVM, as `fogon sandbox up`
+        /// does (D83).
+        #[arg(long)]
+        open_commands: bool,
         /// Brasa's database the memory servers use (default `$FOGON_MEMORY_PATH`, then
         /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
@@ -322,6 +327,7 @@ fn permissions_command(
             guard,
             allow_group_writable_guard,
             no_os_sandbox,
+            open_commands,
             memory,
             mcp_server,
         } => {
@@ -334,6 +340,7 @@ fn permissions_command(
                 mcp_server,
                 state,
                 no_os_sandbox,
+                open_commands,
             };
             permissions::install(out, err, args, config, home.as_deref())
         }

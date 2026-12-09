@@ -327,6 +327,8 @@ fn the_bridge_runs_the_host_command_and_streams_both_ways() {
         base_env: BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]),
     });
     std::thread::spawn(move || bridge::serve(&listener, &served, &log));
+    // A port check (`fogon sandbox status`): connects and closes without a word.
+    drop(std::net::TcpStream::connect(&address).unwrap());
 
     let header = Header {
         token: "tok-dev".to_owned(),
@@ -382,6 +384,7 @@ fn the_bridge_runs_the_host_command_and_streams_both_ways() {
         "{logged}"
     );
     assert!(logged.contains("unknown token"), "{logged}");
+    assert!(!logged.contains("bad header"), "{logged}");
 }
 
 #[test]
