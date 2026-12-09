@@ -19,6 +19,6 @@ crates/fogon-sandbox/src/**
 sandbox/Dockerfile
 
 # The memory every role reads (Brasa)
-crates/brasa/src/**
+crates/brasa/*/src/**
 crates/fogon-brasa/src/**
 crates/fogon-mcp/src/**

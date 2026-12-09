@@ -88,6 +88,24 @@ class Verdict(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("reason", message)
 
+    def test_a_word_that_only_starts_with_fix_is_not_a_fix(self):
+        for value in ("fixate", "fixture: x", "fixes: y"):
+            ok, _ = self.check(["crates/fogon-sandbox/src/shim.rs"], f"Experiment: {value}")
+            self.assertFalse(ok, value)
+
+    def test_a_card_must_be_a_regular_file(self):
+        cards = self.root / "docs/experiments"
+        (cards / "E-002-dir.md").mkdir()
+        (cards / "E-003-link.md").symlink_to(cards / "E-001-fogon-handoff.md")
+        for card in ("E-002", "E-003"):
+            ok, _ = self.check(["roles/ciso/ROLE.md"], f"Experiment: {card}")
+            self.assertFalse(ok, card)
+
+    def test_the_brasa_crates_are_brigade_inputs(self):
+        real = ce.parse_patterns(Path(__file__).resolve().parent.parent.joinpath(ce.INPUTS).read_text())
+        self.assertTrue(ce.matches("crates/brasa/brasa-core/src/store.rs", real))
+        self.assertTrue(ce.matches("crates/fogon-brasa/src/lib.rs", real))
+
     def test_anything_else_fails(self):
         ok, _ = self.check(["roles/ciso/ROLE.md"], "Experiment: later")
         self.assertFalse(ok)

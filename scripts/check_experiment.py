@@ -2,7 +2,7 @@
 
 The brigade's inputs are the globs in docs/experiments/brigade-inputs.txt. The pull request body declares one line:
 
-    Experiment: E-NNN          the card docs/experiments/E-NNN-<name>.md, which must exist in the pull request
+    Experiment: E-NNN          the card docs/experiments/E-NNN-<name>.md, a regular file in the pull request's tree
     Experiment: fix: <reason>  a bug or security fix, proven by tests
 
 Usage (CI): PR_BODY="<body>" python3 scripts/check_experiment.py --base <base sha>
@@ -68,13 +68,16 @@ def check(changed: list, body: str, patterns: list, root: Path):
     value = declared(body)
     if value is None:
         return False, f"this pull request changes brigade inputs (D85):\n{listing}\n{HELP}"
-    if value.lower().startswith("fix"):
-        reason = value[3:].lstrip(" :").strip()
+    head, _, rest = value.partition(":")
+    if head.strip().lower() == "fix":
+        reason = rest.strip()
         if reason:
             return True, f"declared as a fix: {reason}"
         return False, f"`Experiment: fix` needs a reason: `Experiment: fix: <reason>`\n{listing}"
     if CARD_ID.fullmatch(value):
-        cards = sorted((root / CARDS).glob(f"{value}-*.md"))
+        cards = sorted(
+            p for p in (root / CARDS).glob(f"{value}-*.md") if p.is_file() and not p.is_symlink()
+        )
         if cards:
             return True, f"experiment card: {cards[0].relative_to(root)}"
         return False, f"no card {value} in {CARDS}/ ({value}-<name>.md)\n{listing}\n{HELP}"
