@@ -45,7 +45,7 @@ None of the tests writes to inherited or `/proc` file descriptors or fakes nexte
 - Issue identity: `read_issue` keeps the FOGO-173 identity check (key or UUID, compared with the returned
   `identifier` or `id`). The refactor of `check_target` keeps its order: no workflow means allow, then the form check,
   then the read.
-- Rules (`workflow.rs:283-339`) match the spec:
+- Rules (`workflow.rs:285-339`) match the spec:
   - `fogon_kind`: only the Chief of Staff, only in backlog, value infrastructure/test_suite.
   - `fogon_rejects_<gate>`: only the Chief of Staff, value 0, number type, gates only. `integration` has a `back`, so
     the Chief of Staff's documented reset of `fogon_rejects_integration` still works.
@@ -75,7 +75,7 @@ None of the tests writes to inherited or `/proc` file descriptors or fakes nexte
 
 ### Non-blocking findings
 
-- N1. `workflow.rs:302`: a refusal echoes the agent-supplied `--key` in full (`format!("{key}: {why}")`). The module
+- N1. `workflow.rs:303`: a refusal echoes the agent-supplied `--key` in full (`format!("{key}: {why}")`). The module
   says "Every refusal is one fixed line". Bound the key, for example with the existing `shown()` or by truncating to 60
   characters, or use a fixed message.
 - N2. A key that differs only in case or surrounding whitespace (`FOGON_KIND`, `" fogon_kind"`) is treated as a
