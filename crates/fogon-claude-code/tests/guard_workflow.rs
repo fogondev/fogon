@@ -132,7 +132,7 @@ fn change(from: &str, to: &str, at: i64) -> Activity {
 fn policy_file(dir: &tempfile::TempDir, role: &str, workflow: bool) -> std::path::PathBuf {
     let mut policy = json!({
         "role": role, "write": ["**"], "deny_write": [], "commands": ["multica"],
-        "multica": ["issue status", "issue comment add"], "network": false,
+        "multica": ["issue status", "issue comment add", "issue update", "issue create", "issue wakeup create"], "network": false,
     });
     if workflow {
         policy["workflow"] = serde_json::from_str(WORKFLOW).unwrap();
@@ -559,5 +559,251 @@ fn ac14_posting_and_moving_in_one_call_is_refused_with_its_own_reason() {
         "developer",
         &none,
         "multica issue comment add FOGO-1 --content-file c.md && multica issue status FOGO-1 blocked",
+    );
+}
+
+fn dev_ready() -> Fake {
+    world(
+        "in_dev",
+        vec![message(
+            &handoff("in_dev", "integration"),
+            agent("a-dev"),
+            150,
+        )],
+    )
+}
+
+#[test]
+fn ac3_the_developer_cannot_move_past_integration_through_update() {
+    let ok = dev_ready();
+    allowed(
+        "developer",
+        &ok,
+        "multica issue update FOGO-1 --status integration",
+    );
+    allowed("developer", &ok, "multica issue update FOGO-1 --title x");
+    for command in [
+        "multica issue status FOGO-1 ready_for_human",
+        "multica issue update FOGO-1 --status security_review",
+        "multica issue update FOGO-1 --status=done",
+        "multica issue update FOGO-1 --status done",
+    ] {
+        refused("developer", &ok, command, "may not move");
+    }
+}
+
+#[test]
+fn ac5_update_refuses_what_decides_how_an_issue_moves_for_every_role() {
+    let ok = dev_ready();
+    for role in ["developer", "chief-of-staff"] {
+        for command in [
+            "multica issue update FOGO-1 --pr-auto-complete off",
+            "multica issue update FOGO-1 --pr-auto-complete=on",
+            "multica issue update FOGO-1 --project P",
+        ] {
+            refused(role, &ok, command, "not allowed");
+        }
+        refused(
+            role,
+            &ok,
+            "multica issue update FOGO-1 --status in_dev --status done",
+            "status move not understood",
+        );
+    }
+}
+
+#[test]
+fn ac5b_duplicate_of_is_checked_as_cancelled() {
+    refused(
+        "developer",
+        &dev_ready(),
+        "multica issue update FOGO-1 --duplicate-of FOGO-2",
+        "may not move",
+    );
+    allowed(
+        "chief-of-staff",
+        &world("in_dev", vec![]),
+        "multica issue update FOGO-1 --duplicate-of FOGO-2",
+    );
+    refused(
+        "chief-of-staff",
+        &dev_ready(),
+        "multica issue update FOGO-1 --status todo --duplicate-of FOGO-2",
+        "not understood",
+    );
+}
+
+#[test]
+fn ac5f_short_and_abbreviated_status_flags_are_refused() {
+    let ok = dev_ready();
+    for command in [
+        "multica issue update FOGO-1 -s in_dev",
+        "multica issue update FOGO-1 --stat=in_dev",
+        "multica issue update FOGO-1 --sta in_dev",
+        "multica issue update FOGO-1 --status in_dev --status=done",
+        "multica issue update --status in_dev",
+        "multica issue update FOGO-1 FOGO-2 --status in_dev",
+        "multica issue create --title x -s todo",
+        "multica issue create --stat=todo",
+        "multica issue create FOGO-1 --status backlog",
+    ] {
+        refused("chief-of-staff", &ok, command, "status move not understood");
+    }
+}
+
+#[test]
+fn ac11_create_status_depends_on_the_role() {
+    let ok = dev_ready();
+    allowed(
+        "developer",
+        &ok,
+        "multica issue create --title x --status backlog",
+    );
+    refused(
+        "developer",
+        &ok,
+        "multica issue create --title x --status todo",
+        "not allowed",
+    );
+    refused(
+        "developer",
+        &ok,
+        "multica issue create --title x --status in_dev",
+        "not allowed",
+    );
+    refused(
+        "developer",
+        &ok,
+        "multica issue create --title x",
+        "--status backlog",
+    );
+    allowed(
+        "chief-of-staff",
+        &ok,
+        "multica issue create --title x --status todo",
+    );
+    allowed(
+        "chief-of-staff",
+        &ok,
+        "multica issue create --title x --status backlog",
+    );
+    refused(
+        "chief-of-staff",
+        &ok,
+        "multica issue create --title x --status in_dev",
+        "not allowed",
+    );
+}
+
+#[test]
+fn ac11_create_refuses_pr_auto_complete_and_project_for_every_role() {
+    let ok = dev_ready();
+    for role in ["developer", "chief-of-staff"] {
+        for command in [
+            "multica issue update FOGO-1 --pr-auto-complete on",
+            "multica issue update FOGO-1 --pr-auto-complete=off",
+            "multica issue update FOGO-1 --project p2",
+            "multica issue create --title x --status backlog --pr-auto-complete on",
+            "multica issue create --title x --status backlog --project p2",
+        ] {
+            refused(role, &ok, command, "not allowed");
+        }
+    }
+}
+
+#[test]
+fn ac5c_an_environment_change_with_a_checked_form_is_refused() {
+    let ok = dev_ready();
+    for command in [
+        "HOME=/tmp/x multica issue status FOGO-1 integration",
+        "MULTICA_WORKSPACE_ID=x multica issue status FOGO-1 integration",
+        "XDG_CONFIG_HOME=/tmp/x multica issue update FOGO-1 --status integration",
+        "FOO=1 && multica issue create --title x --status backlog",
+        "multica issue status FOGO-1 integration; FOO=1",
+    ] {
+        refused(
+            "developer",
+            &ok,
+            command,
+            "environment change with a status move",
+        );
+    }
+    allowed(
+        "developer",
+        &ok,
+        "cd /x && multica issue status FOGO-1 integration",
+    );
+    for command in [
+        "MULTICA_TOKEN=x; multica issue status FOGO-1 integration",
+        "export MULTICA_TOKEN=x; multica issue status FOGO-1 integration",
+        "export HOME=/tmp/x && multica issue status FOGO-1 integration",
+        "env HOME=/tmp/x multica issue status FOGO-1 integration",
+        "unset HOME; multica issue status FOGO-1 integration",
+        "set -a; multica issue status FOGO-1 integration",
+        "declare -x A=1; multica issue status FOGO-1 integration",
+    ] {
+        assert!(
+            matches!(run("developer", Some(&ok), command), Verdict::Block { .. }),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn ac5e_every_grantable_multica_path_is_classified() {
+    // Paths that never change a status, or whose rule lives elsewhere, and the checked ones.
+    const CLASSIFIED: [&str; 33] = [
+        "version",
+        "attachment download",
+        "issue get",
+        "issue list",
+        "issue search",
+        "issue children",
+        "issue runs",
+        "issue timeline",
+        "issue usage",
+        "issue pull-requests",
+        "issue comment list",
+        "issue comment add",
+        "issue metadata get",
+        "issue metadata list",
+        "issue metadata set",
+        "issue status",
+        "issue assign",
+        "issue create",
+        "issue update",
+        "issue wakeup create",
+        "issue wakeup list",
+        "issue wakeup get",
+        "issue wakeup disable",
+        "issue wakeup checkin",
+        "chat history",
+        "chat thread",
+        "chat wakeup create",
+        "chat wakeup list",
+        "chat wakeup get",
+        "chat wakeup cancel",
+        "chat wakeup checkin",
+        "chat wakeup finish",
+        "chat wakeup update",
+    ];
+    let catalog: std::collections::BTreeSet<_> = fogon_core::factory::domain::GRANTABLE_MULTICA
+        .iter()
+        .collect();
+    let classified: std::collections::BTreeSet<_> = CLASSIFIED.iter().collect();
+    assert_eq!(
+        catalog, classified,
+        "classify new catalog paths in the spec's sweep table"
+    );
+}
+
+#[test]
+fn ac5e_a_wakeup_form_is_not_a_status_move() {
+    // No wakeup flag sets a status (checked with `--help`): `--until-status` is only a condition.
+    let ok = dev_ready();
+    allowed(
+        "developer",
+        &ok,
+        "multica issue wakeup create FOGO-1 --until-status integration --instruction x",
     );
 }

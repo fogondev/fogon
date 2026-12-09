@@ -575,6 +575,41 @@ fn posts_a_comment(words: &[String]) -> bool {
     })
 }
 
+/// Whether a segment is a `multica` form that can move an issue or decide how it moves.
+fn is_checked_form(words: &[String]) -> bool {
+    words.first().is_some_and(|w| basename(w) == "multica")
+        && words.get(1).map(String::as_str) == Some("issue")
+        && matches!(
+            words.get(2).map(String::as_str),
+            Some("status" | "update" | "create")
+        )
+}
+
+/// FOGO-181 (N7): a call with a checked `multica` form and any environment change is refused, so
+/// `HOME` or `XDG_CONFIG_HOME` cannot point the CLI at another profile.
+fn check_environment(all_words: &[Option<Vec<String>>], rules: &Rules, policy: &Policy) -> Check {
+    if policy.workflow.is_none() {
+        return Ok(());
+    }
+    let mut checked = false;
+    let mut changes = false;
+    for words in all_words.iter().flatten() {
+        let (assignments, command) = split_assignments(words, rules);
+        changes |= !assignments.is_empty()
+            || command.first().is_some_and(|c| {
+                matches!(
+                    basename(c),
+                    "export" | "env" | "set" | "declare" | "typeset" | "unset"
+                )
+            });
+        checked |= is_checked_form(command);
+    }
+    if checked && changes {
+        return Err(Blocked::new("environment change with a status move"));
+    }
+    Ok(())
+}
+
 /// Blocks a `Bash` command the role may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
@@ -615,6 +650,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
     }
     check_paths(&all_words, rules, ctx)?;
+    check_environment(&all_words, rules, policy)?;
     let changes_dir = all_words
         .iter()
         .flatten()
