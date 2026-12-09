@@ -63,6 +63,7 @@ fn facts(status: &str, kind: Option<&str>, messages: Vec<Message>) -> Facts {
         rejects: BTreeMap::new(),
         messages,
         edited: Vec::new(),
+        unreadable: Vec::new(),
     }
 }
 
@@ -681,4 +682,147 @@ fn the_policy_block_has_limits_and_refuses_unknown_keys() {
         serde_json::from_str::<WorkflowPolicy>(r#"{"limit":3,"agents":{},"projects":{},"x":1}"#)
             .is_err()
     );
+}
+
+// FOGO-191: the refusal tells "no readable header" apart from "has not posted".
+
+const GOOD_HANDOFF: &str =
+    "```yaml\nfogon: handoff\ntask: FOGO-1\ntransition: in_dev -> integration\n```\nbody";
+const OTHER_HANDOFF: &str =
+    "```yaml\nfogon: handoff\ntask: FOGO-1\ntransition: in_dev -> infra\n```\nbody";
+const PLAIN: &str = "fogon: handoff\nSENTINEL-TEXT\nmore";
+
+fn facts_in(status: &str, comments: Vec<ThreadComment>) -> Facts {
+    let mut i = issue(AuthorKind::Member, "m", false, None);
+    i.status = status.into();
+    let history = History {
+        activities: vec![change("todo", status, 100)],
+        truncated: false,
+    };
+    Facts::build(&i, &history, &thread(comments, false), &table()).unwrap()
+}
+
+fn refusal_in(status: &str, role: &str, target: &str, comments: Vec<ThreadComment>) -> String {
+    reason(check_move(
+        &table(),
+        role,
+        &facts_in(status, comments),
+        target,
+    ))
+}
+
+fn dev_refusal(comments: Vec<ThreadComment>) -> String {
+    refusal_in("in_dev", "developer", "integration", comments)
+}
+
+const NOT_POSTED: &str =
+    "developer has not posted a handoff for in_dev -> integration in this visit of in_dev";
+const MISSING: &str = "developer's comment in this visit of in_dev has no readable header: it must start with a ```yaml block holding fogon: handoff (see ROLE.md)";
+
+#[test]
+fn no_comment_keeps_the_has_not_posted_text() {
+    assert_eq!(dev_refusal(vec![]), NOT_POSTED);
+}
+
+#[test]
+fn an_unfenced_comment_is_named_as_missing_header() {
+    let c = comment(AuthorKind::Agent, "a-dev", 150, PLAIN);
+    assert_eq!(dev_refusal(vec![c]), MISSING);
+}
+
+#[test]
+fn an_invalid_fenced_header_is_named_as_invalid() {
+    let invalid = |body: &str| {
+        let r = dev_refusal(vec![comment(AuthorKind::Agent, "a-dev", 150, body)]);
+        assert_eq!(
+            r,
+            "developer's comment in this visit of in_dev has an invalid header: its ```yaml block is not closed or breaks the message format (see ROLE.md)"
+        );
+    };
+    invalid("```yaml\nfogon: handoff\ntask: FOGO-1\n");
+    invalid("```yaml\nfogon: handoff\ntask: FOGO-1\ntask: FOGO-2\n```\n");
+}
+
+#[test]
+fn a_valid_header_for_another_transition_is_still_not_posted() {
+    let c = comment(AuthorKind::Agent, "a-dev", 150, OTHER_HANDOFF);
+    assert_eq!(dev_refusal(vec![c]), NOT_POSTED);
+}
+
+#[test]
+fn gates_name_the_verdict_for_approved_and_rejected() {
+    let plain = || vec![comment(AuthorKind::Agent, "a-ciso", 150, PLAIN)];
+    let want = "ciso's comment in this visit of security_review has no readable header: it must start with a ```yaml block holding fogon: verdict (see ROLE.md)";
+    assert_eq!(
+        refusal_in("security_review", "ciso", "ready_for_human", plain()),
+        want
+    );
+    assert_eq!(
+        refusal_in("security_review", "ciso", "in_dev", plain()),
+        want
+    );
+    let bad = vec![comment(
+        AuthorKind::Agent,
+        "a-ciso",
+        150,
+        "```yaml\nfogon: verdict\n",
+    )];
+    assert!(refusal_in("security_review", "ciso", "in_dev", bad).contains("has an invalid header"));
+}
+
+#[test]
+fn only_the_actors_own_comments_of_this_visit_change_the_text() {
+    assert_eq!(
+        dev_refusal(vec![comment(AuthorKind::Member, "a-dev", 150, PLAIN)]),
+        NOT_POSTED
+    );
+    assert_eq!(
+        dev_refusal(vec![comment(AuthorKind::Agent, "a-qa", 150, PLAIN)]),
+        NOT_POSTED
+    );
+    assert_eq!(
+        dev_refusal(vec![comment(AuthorKind::Agent, "a-dev", 50, PLAIN)]),
+        NOT_POSTED
+    );
+}
+
+#[test]
+fn the_newest_own_comment_decides() {
+    let bad = comment(AuthorKind::Agent, "a-dev", 140, PLAIN);
+    let other = comment(AuthorKind::Agent, "a-dev", 150, OTHER_HANDOFF);
+    assert_eq!(dev_refusal(vec![bad, other.clone()]), NOT_POSTED);
+    let bad_later = comment(AuthorKind::Agent, "a-dev", 160, PLAIN);
+    assert_eq!(dev_refusal(vec![other, bad_later]), MISSING);
+}
+
+#[test]
+fn the_refusal_never_echoes_the_comment() {
+    let r = dev_refusal(vec![comment(AuthorKind::Agent, "a-dev", 150, PLAIN)]);
+    assert!(!r.contains('\n') && !r.contains("SENTINEL-TEXT"));
+}
+
+#[test]
+fn an_older_unreadable_comment_does_not_stop_a_valid_handoff() {
+    let comments = vec![
+        comment(AuthorKind::Agent, "a-dev", 120, PLAIN),
+        comment(AuthorKind::Agent, "a-dev", 150, GOOD_HANDOFF),
+    ];
+    let f = facts_in("in_dev", comments);
+    assert_eq!(check_move(&table(), "developer", &f, "integration"), Ok(()));
+}
+
+#[test]
+fn an_unreadable_rejected_verdict_does_not_count_for_d19() {
+    let count = |extra: bool| {
+        let mut comments = vec![comment(AuthorKind::Agent, "a-ciso", 110, VERDICT)];
+        if extra {
+            comments.push(comment(AuthorKind::Agent, "a-ciso", 120, PLAIN));
+        }
+        rejections(
+            &table(),
+            &facts_in("security_review", comments),
+            "security_review",
+        )
+    };
+    assert_eq!(count(true), count(false));
 }
