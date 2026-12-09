@@ -68,6 +68,20 @@ fn ac34_every_listed_test_with_a_pass_line_approves_and_counts() {
     );
 }
 
+/// Specs number design criteria `ACD1`, `ACD2`... (FOGO-151): one capital letter may lead the number.
+#[test]
+fn a_criterion_id_may_carry_one_capital_letter_before_its_number() {
+    for good in ["ACD1", "ACD3", "ACX12b"] {
+        assert!(
+            parse_mapping(&[raw(good, Some(A), None)]).is_some(),
+            "{good}"
+        );
+    }
+    for bad in ["ACDE1", "ACd1", "ACD", "ACD12345"] {
+        assert!(parse_mapping(&[raw(bad, Some(A), None)]).is_none(), "{bad}");
+    }
+}
+
 #[test]
 fn ac35_a_mapping_outside_its_rules_is_invalid() {
     let ok = raw("AC1", Some(A), None);

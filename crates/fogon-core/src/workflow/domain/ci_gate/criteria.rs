@@ -42,10 +42,15 @@ pub struct Criterion {
     pub covers: Covers,
 }
 
+/// `^AC[A-Z]?[0-9]{1,4}[a-z]?$`: the optional capital names a family of criteria, such as the
+/// design criteria `ACD1` of a spec.
 fn valid_ac(ac: &str) -> bool {
     let Some(rest) = ac.strip_prefix("AC") else {
         return false;
     };
+    let rest = rest
+        .strip_prefix(|c: char| c.is_ascii_uppercase())
+        .unwrap_or(rest);
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let tail = &rest[digits..];
     (1..=4).contains(&digits)
