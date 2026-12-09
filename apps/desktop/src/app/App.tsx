@@ -3,6 +3,7 @@ import { useState } from "react";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { createAppClient, FogondProvider } from "./connection.tsx";
+import { EventStreamProvider } from "./events.tsx";
 import { GALLERY_ENABLED } from "./features.ts";
 import { appRoutes } from "./routes.tsx";
 
@@ -18,7 +19,9 @@ export function App() {
   return (
     <FogondProvider client={client}>
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <EventStreamProvider>
+          <RouterProvider router={router} />
+        </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>
   );
