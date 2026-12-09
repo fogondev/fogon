@@ -135,6 +135,12 @@ pub(super) fn check_multica(
     if allowed && path.starts_with(&["issue", "status"]) {
         return super::workflow::check_status(args, policy, ctx, posts);
     }
+    if allowed && path.starts_with(&["issue", "update"]) {
+        return super::workflow::check_update(args, policy, ctx, posts);
+    }
+    if allowed && path.starts_with(&["issue", "create"]) {
+        return super::workflow::check_create(args, policy);
+    }
     if allowed {
         return Ok(());
     }
