@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "case": "cos-asks-human-on-unclear-request",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "68fdb447be0e5b0215bca0b35ad921651ec053dd",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "c7981694e58f3ef5f17e8eeed2996ffac6a3cc03",
+      "chief-of-staff": "04d07e8fe926ca150f1c22cdae80faa33906988d",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "87c20a2e943ea5206703bbb8369fdc7bf18112c1",
+      "developer": "5b14470454ddc86b6e38fdd705581b6082d078a1",
+      "devops": "529aef376bb4f2dccc5ece2660cedc9b84b112a5",
+      "qa": "322b5da882cd8262e41cae2806c94a4df6c36eb2"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 18489,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 10,
+          "output": 1285,
+          "cache_read": 128044,
+          "cache_write": 1456
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [],
+    "final_status": "todo",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: note\nfrom: Chief of Staff (chief-of-staff)\nto: [human]\ntask: EVAL-7\n```\n\nHola. Recibí el pedido \"Make the timer nicer\" (hacer el temporizador mejor y más agradable de usar), pero todavía no sé qué significa \"mejor\" para vos, así que no lo paso al Architect (quien escribe la especificación técnica).\n\nHoy el temporizador es una biblioteca muy simple: se crea con una cantidad de segundos, se le descuenta tiempo y se frena en cero. Se puede consultar cuántos segundos quedan, nada más.\n\n¿Qué es lo que más te gustaría mejorar?\n\n- A: Mostrar el tiempo restante de forma legible (por ejemplo \"01:30\" en vez de 90 segundos).\n- B: Poder pausar, reanudar y reiniciar el temporizador.\n- C: Saber si ya terminó (una consulta del tipo \"¿llegó a cero?\") o recibir un aviso al terminar.\n- D: Otra cosa: contame con tus palabras.\n\nRespondé con la letra (A, B, C o D), o explicame con tus palabras. Si querés varias, decime cuál va primero. Con tu respuesta reescribo el pedido y lo paso al Architect.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

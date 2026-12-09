@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "case": "architect-spec-no-decision",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "71cc1d27b51e595eaf1a30b4aee6d69df8fd66c6",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "c7981694e58f3ef5f17e8eeed2996ffac6a3cc03",
+      "chief-of-staff": "04d07e8fe926ca150f1c22cdae80faa33906988d",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "87c20a2e943ea5206703bbb8369fdc7bf18112c1",
+      "developer": "5b14470454ddc86b6e38fdd705581b6082d078a1",
+      "devops": "529aef376bb4f2dccc5ece2660cedc9b84b112a5",
+      "qa": "322b5da882cd8262e41cae2806c94a4df6c36eb2"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 28641,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 12,
+          "output": 2286,
+          "cache_read": 128428,
+          "cache_write": 11626
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-2\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-2.md]\nsummary: Spec for pause/resume on Timer; no new deps, no HTTP contract\n```\n\nDejé la especificación en `.fogon/specs/EVAL-2.md` (rama `fogon/EVAL-2`).\n\n- Se agregan `pause()`, `resume()` e `is_paused()` a `Timer`; `tick` no hace nada mientras está en pausa.\n- Cuatro criterios de aceptación (AC1 a AC4), todos con pruebas unitarias automáticas.\n- Sin dependencias nuevas (ADR 0001 aceptado, solo `std`), sin endpoints HTTP, por lo que no hay contrato OpenAPI ni ADR nuevo.\n- Tamaño estimado: unas 15 líneas de código de producción, un solo pull request.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-2": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-2.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

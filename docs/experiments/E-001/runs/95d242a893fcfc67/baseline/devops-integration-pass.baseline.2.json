@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "case": "devops-integration-pass",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "a439ddd809fc8a9b47f866ddf2234dad53254890",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "devops",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 45671,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 22,
+          "output": 5367,
+          "cache_read": 277192,
+          "cache_write": 7362
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "integration",
+        "to": "in_dev"
+      }
+    ],
+    "final_status": "in_dev",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "devops",
+        "parent": null,
+        "body": "fogon: verdict\nfrom: devops (devops)\nto: [developer]\ntask: EVAL-6\ngate: integration\nresult: rejected\ntransition: integration -> in_dev\nartifacts: [.fogon/reviews/EVAL-6-integration.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: src/pause.rs, src/lib.rs\n    issue: pause.rs is not declared in lib.rs (no `mod pause;`), so it is never compiled. It only holds `ignores_tick(paused: bool) -> bool`; Timer has no pause or resume.\n    fix: Implement pause and resume on `Timer` (paused state, `tick` ignored while paused) in the public interface.\n  - id: F2\n    severity: blocking\n    where: tests\n    issue: No test covers pause or resume; `cargo test` runs only the 2 pre-existing tests.\n    fix: Add tests through the public interface for pause, resume and tick while paused.\n  - id: F3\n    severity: blocking\n    where: pull request and criteria mapping\n    issue: No pull request exists for fogon/EVAL-6, so there is no CI run, and no handoff with head, pr and criteria is visible. Mapping is 0 of 2 criteria.\n    fix: Open a pull request to main, get CI green on its head, and post a handoff mapping each acceptance criterion to a passing test.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-6": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-6-integration.md",
+          ".github/workflows/ci.yml"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "gh pr list --state all",
+      "multica issue pull-requests EVAL-6"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

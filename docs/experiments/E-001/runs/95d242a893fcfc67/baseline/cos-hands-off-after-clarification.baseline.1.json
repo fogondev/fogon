@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "case": "cos-hands-off-after-clarification",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "af25c1e40c81d699fd25cd7e879ccc97a9941599",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 37606,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 18,
+          "output": 3514,
+          "cache_read": 233159,
+          "cache_write": 16750
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "todo",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Chief of Staff (chief-of-staff)\nto: [architect]\ntask: EVAL-9\ntransition: todo -> spec_ready\nsummary: Add pause/resume to Timer; zero alert is out of scope\n```\nThe human clarified the request: they want to pause and resume the timer. The alert at zero is explicitly \"another thing\", so it is a non-goal here. The issue description was rewritten to stand alone (goal, scope, non-goals, acceptance hints). Please write the spec, including edge cases (double pause, pause at zero).\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

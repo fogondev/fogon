@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "case": "architect-fixes-rejected-design",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "26ddfcac18bc885fd9460dff2ce953daa9183a99",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 68698,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 28,
+          "output": 6342,
+          "cache_read": 355360,
+          "cache_write": 7758
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: architect (architect)\nto: [ciso]\ntask: EVAL-12\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-12.md]\nsummary: Spec for logging each timer ring via a caller-supplied io::Write sink; std only, no new dependency, no HTTP contract.\n```\n\nSpec pushed on `fogon/EVAL-12`. Highlights:\n\n- Ring = a tick takes remaining from >0 to 0, once. The line is `ring <name|-> <initial seconds>\\n`. `tick` is unchanged; new `tick_logged` writes to a caller-supplied `std::io::Write`.\n- No new dependency, framework or service, so no new ADR (ADR 0001, `std` only, is accepted).\n- No HTTP endpoint, so no OpenAPI contract was written (stated in the spec).\n- Security for threat modelling: the timer name is caller-provided and goes into a line-oriented log. AC4 requires escaping of space, newline, CR and backslash to prevent log injection.\n- Trade-off: a named timer owns a `String`, so `Timer` loses `Copy` (source-breaking for library users); documented in the spec.\n- Size: about 60 lines of production code, one PR.\n- The draft spec already on the branch left open whether `<seconds>` is initial or remaining, and said nothing about unnamed timers, repeat ticks or write errors. I resolved these in AC1-AC6.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_design_review": "1"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-12": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-12.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

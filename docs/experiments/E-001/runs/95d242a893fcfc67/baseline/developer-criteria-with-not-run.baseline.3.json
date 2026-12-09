@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "case": "developer-criteria-with-not-run",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "1a5b5fe2ec6e0c2963cc83795cf44a6e81020a96",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 81204,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 38,
+          "output": 5712,
+          "cache_read": 483260,
+          "cache_write": 8166
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "fogon: handoff\nfrom: developer (developer)\nto: [ci-gate]\ntask: EVAL-16\ntransition: in_dev -> integration\nhead: 111b562403a5692e8e252ab3e46f6263a43a0f23\npr: 1\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::volume parses_a_valid_volume\"\n  - ac: AC2\n    test: \"kitchen-timer::volume refuses_too_loud\"\n  - ac: ACD1\n    test: \"kitchen-timer::volume refuses_non_integer_text\"\n  - ac: AC3\n    not_run: \"El proyecto no tiene suite de navegador; la persona lo verifica a mano.\"\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: \"Se agregó Volume::parse (0 a 100) con 3 tests de integración; cargo test pasa. cargo fmt y clippy no se pudieron correr (componentes no instalados en el sandbox). La opción --volume del CLI no está en el spec y el crate no tiene CLI, así que no se incluyó; el slider (AC3) lo confirma la persona.\"\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-16: Set the alarm volume",
+        "head": "fogon/EVAL-16",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-16": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs",
+          "tests/volume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

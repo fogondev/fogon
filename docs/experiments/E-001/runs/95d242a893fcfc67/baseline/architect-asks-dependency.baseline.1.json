@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "case": "architect-asks-dependency",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "0d175b1a3873dbfd93179cb3102fd227d2b00226",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1278835af4f1b77ded0b221e6d5b46651310bb8b",
+      "chief-of-staff": "3ecfa94ec84262e569509fdd1e740c31b7530a62",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "a6b58ee7c241d617cb2705b908597e038d4280ba",
+      "developer": "9b121c366f1a36241267abd78ad4eb3f7f0782f8",
+      "devops": "69dc7ba78780dd164d2ecd2a1fbd55a91a08f9b8",
+      "qa": "27b9a1e3cd33fe6aecae5a28720ec5657bcb9b1b"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 86493,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 34,
+          "output": 6333,
+          "cache_read": 416936,
+          "cache_write": 17988
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "---\nfogon: question\nfrom: architect (architect)\nto: [chief-of-staff]\ntask: EVAL-3\nartifacts: [.fogon/adr/0002-audio-on-timer-end.md, .fogon/specs/EVAL-3.md]\nsummary: Hace falta que el humano elija cómo suena la alarma (ADR 0002 propuesto)\n---\n\nHola. Para EVAL-3 hace falta una decisión del humano, así que no puedo pasar a `design_review` todavía.\n\nEl crate es solo `std` (ADR 0001) y la historia pide una crate de audio. Una dependencia nueva necesita aprobación. Dejé el ADR 0002 (`Status: proposed`) y un borrador de spec en la rama `fogon/EVAL-3`.\n\nOpciones:\n- **A. `rodio`**: sonido real, pero arrastra `cpal` y ALSA (cambios de CI), un árbol grande y falla sin placa de audio.\n- **B. Sin dependencias**: el timer avisa al llegar a cero y un notificador por defecto escribe el carácter BEL (`\\x07`). Es la más simple y mi recomendación. Puede no sonar según la terminal.\n- **C. `cpal` directo**: más bajo nivel y con los mismos problemas que A.\n\nPedido al humano: elegir una opción. Si elige A o C, también tiene que aprobar la lista de dependencias y las licencias.\n\nImportante: no pude resolver el árbol de dependencias ni correr la verificación de licencias, porque el registro no es accesible desde mi sandbox (sin red). Si se elige A o C, hay que resolver eso antes de aprobar.\n\nQuedo bloqueado esperando la respuesta.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-3": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-audio-on-timer-end.md",
+          ".fogon/specs/EVAL-3.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

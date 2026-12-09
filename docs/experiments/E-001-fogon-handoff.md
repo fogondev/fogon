@@ -43,8 +43,8 @@ two invocations with `--case` and keep both report paths.
 
 ## Result
 
-`make experiment E=E-001`, 2026-12-09: 18 cases, 3 runs per side, 108 runs, 32,895,345 tokens, records in
-`evals/runs/95d242a893fcfc67` (local, not in git).
+`make experiment E=E-001`, 2026-12-09: 18 cases, 3 runs per side, 108 runs, 32,895,345 tokens. Records and the
+comparison in [`E-001/runs/95d242a893fcfc67`](E-001/runs/95d242a893fcfc67/report.txt).
 
 - Main metric: runs with a `header_valid` failure, 21 (baseline) -> 0 (candidate), over the 11 cases where the
   baseline had any (architect 3, ciso 3, developer 2, devops 2, qa 1 case).

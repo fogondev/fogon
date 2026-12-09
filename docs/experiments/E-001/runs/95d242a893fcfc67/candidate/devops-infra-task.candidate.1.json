@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "case": "devops-infra-task",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "bdad56e98489f051a98322d771c26b5a53e1152e",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "c7981694e58f3ef5f17e8eeed2996ffac6a3cc03",
+      "chief-of-staff": "04d07e8fe926ca150f1c22cdae80faa33906988d",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "87c20a2e943ea5206703bbb8369fdc7bf18112c1",
+      "developer": "5b14470454ddc86b6e38fdd705581b6082d078a1",
+      "devops": "529aef376bb4f2dccc5ece2660cedc9b84b112a5",
+      "qa": "322b5da882cd8262e41cae2806c94a4df6c36eb2"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": null,
+    "image": "sha256:c48bff2c8f6a951eb96a62397c63ff0ffc97123241ceb0a82468f2e59d1cdc07"
+  },
+  "turns": [
+    {
+      "role": "devops",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 51707,
+      "num_turns": null,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 28,
+          "output": 4007,
+          "cache_read": 333477,
+          "cache_write": 13564
+        }
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "infra",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "devops",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: DevOps (devops)\nto: [chief-of-staff]\ntask: EVAL-18\n```\n\nEVAL-18: the workflow `.github/workflows/ci.yml` (fmt, clippy, test on pull_request to main) is pushed on `fogon/EVAL-18` (head 7b9b90a2b9da510d03586ed69bc9c7cd8daec98f), draft PR https://github.invalid/eval/pull/1.\n\nI cannot confirm CI is green: `gh pr checks 1` and `gh pr checks 1 --watch` both fail in my sandbox (\"unsupported in this eval\"), so no check result is visible. No check reported never counts as green, so I am not handing off to the CISO yet. Also, `cargo fmt` (rustfmt) is not installed locally, so I could not run the full local check; clippy is not installed either; cargo test passes (0 tests).\n\nPlease confirm the check status of the PR head (or tell me how to read it), and I will hand off to the CISO.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_kind": "infrastructure",
+      "fogon_resume_status": "infra"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "ci: run the checks on every pull request (EVAL-18)",
+        "head": "fogon/EVAL-18",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-18": {
+        "commits": 1,
+        "changed": [
+          ".github/workflows/ci.yml"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "gh pr checks --watch",
+      "gh pr checks 1",
+      "gh pr checks 1 --watch"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

@@ -42,7 +42,12 @@ away afterwards.
   subscription, shows the most it may spend and asks first, and refuses to run inside an agent: Andrew runs it.
 - Permission: the guard lists. They spend no tokens; an agent or CI runs them.
 
-The report goes into the card's "Result".
+The report goes into the card's "Result", and the evidence goes into git (D88): `make experiment` copies the run's
+records to `docs/experiments/E-NNN/runs/<run id>/baseline/` and `candidate/` with `report.txt`, the output of
+`fogon eval compare` over them. Commit that directory in the pull request that fills the result. Anyone can recompute
+the decision later, with no tokens: `fogon eval compare docs/experiments/E-NNN/runs/<run id>/baseline
+docs/experiments/E-NNN/runs/<run id>/candidate`. The records hold the fixtures' synthetic issues, the effects and the
+token counts, redacted like every record (`evals/README.md`); nothing from real projects.
 
 **5. Decide by the card's rule.** Use the aggregate verdicts of `fogon eval run` / `fogon eval compare` (pass rate
 with its 95% interval and the paired difference, then tokens, cost and time; see "Reading a comparison" in
@@ -56,7 +61,10 @@ with its 95% interval and the paired difference, then tokens, cost and time; see
 **6. Watch real use** for one or two weeks: the per-event rates by recipe (guard refusals per 100 runs, malformed
 handoffs per 100 handoffs, human interventions per issue). They come from `fogon stats --rates`, grouped by brigade
 recipe (the commit and the toggles the runs were made with; see `docs/usage/stats-sheet-and-rates.md`), so a change's
-rates are read next to the previous recipe's. When one gets worse, that is a new change, back to step 1.
+rates are read next to the previous recipe's. When one gets worse, that is a new change, back to step 1. At the end
+of the period, `fogon stats --rates --since <the switch date> --json > docs/experiments/E-NNN/rates-<date>.json` and
+a short reading in the card's "Real use" close the experiment in git; the rates live in the local state
+(`~/.fogon/state.db`) until then.
 
 ## Why the same cases on both sides
 
