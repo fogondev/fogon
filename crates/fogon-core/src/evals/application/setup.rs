@@ -205,7 +205,7 @@ pub fn eval_setup(
     out: &mut dyn Write,
 ) -> Result<(), SetupError> {
     if let Some(reason) = refuse_agent_context(ports.host) {
-        return fail(reason);
+        return fail(&reason);
     }
     let key = eval_credential_key();
     let store_name = ports.store.name();

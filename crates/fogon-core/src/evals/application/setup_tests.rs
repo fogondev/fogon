@@ -294,7 +294,7 @@ fn it_refuses_without_a_terminal_and_with_each_agent_marker() {
         "CLAUDECODE",
         "CLAUDE_CODE_ENTRYPOINT",
         "MULTICA_CLI_PATH",
-        "MULTICA_X",
+        "MULTICA_AGENT_NAME",
         "FOGON_AGENT_CLI_STATE",
     ] {
         let engine = Engine::running();
@@ -308,7 +308,7 @@ fn it_refuses_without_a_terminal_and_with_each_agent_marker() {
         );
         assert_eq!(
             result.unwrap_err().0,
-            "real runs cannot start inside an agent session"
+            format!("real runs cannot start inside an agent session ({marker} is set)")
         );
         assert!(
             engine.calls.borrow().is_empty(),

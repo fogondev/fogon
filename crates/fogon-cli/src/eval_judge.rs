@@ -110,7 +110,7 @@ fn judge_inner(
 ) -> Result<ExitCode, String> {
     // 1. Before any argument file is read: nothing is read, asked or called in an agent session.
     if let Some(reason) = refuse_agent_context(&ProcessHost) {
-        return Err(reason.to_owned());
+        return Err(reason);
     }
     // 2. The records and the rubric.
     let records = read_records_to_judge(args.records)?;

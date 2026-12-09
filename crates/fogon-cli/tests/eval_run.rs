@@ -296,7 +296,7 @@ fn each_agent_marker_refuses_run_before_any_engine_call() {
         "CLAUDECODE",
         "CLAUDE_CODE_ENTRYPOINT",
         "MULTICA_CLI_PATH",
-        "MULTICA_TOKEN",
+        "MULTICA_TASK_ID",
         "FOGON_AGENT_CLI_STATE",
     ] {
         let output = world.command(&[]).env(marker, "1").output().unwrap();

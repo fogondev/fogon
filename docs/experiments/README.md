@@ -38,7 +38,7 @@ away afterwards.
 
 **4. Measure.**
 
-- Behavior: `fogon eval run --baseline <pack> --candidate <pack> --repeat 3`. It spends tokens of Andrew's
+- Behavior: `make experiment E=E-NNN` (it builds the candidate pack and runs `fogon eval run --baseline roles --candidate <pack> --repeat 3`). It spends tokens of Andrew's
   subscription, shows the most it may spend and asks first, and refuses to run inside an agent: Andrew runs it.
 - Permission: the guard lists. They spend no tokens; an agent or CI runs them.
 
