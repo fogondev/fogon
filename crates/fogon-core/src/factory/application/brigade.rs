@@ -56,6 +56,8 @@ pub fn install_inputs(
     stack_override: Option<StackCommands>,
 ) -> Result<InstallOptions, PermissionsError> {
     Ok(InstallOptions {
+        os_sandbox: true,
+        open_commands: false,
         dir: machine.dir,
         guard: machine.guard,
         stack_commands: stack_override.unwrap_or_else(|| factory.stack_commands().clone()),
@@ -391,6 +393,8 @@ mod tests {
             }
         }
         let options = InstallOptions {
+            os_sandbox: true,
+            open_commands: false,
             dir: PathBuf::from("/d"),
             guard: PathBuf::from("/g"),
             stack_commands: StackCommands::default(),

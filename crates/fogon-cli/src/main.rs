@@ -18,6 +18,7 @@ mod memory;
 mod permissions;
 mod prepare_run;
 mod qa;
+mod sandbox;
 mod stats;
 mod store;
 mod sync;
@@ -141,6 +142,13 @@ enum Command {
     /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
     /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
     Memory(memory::MemoryArgs),
+    /// Run the brigade in Docker Sandboxes: one microVM per role (D82).
+    ///
+    /// `build` makes the template, `up` creates the sandboxes and installs the roles' settings,
+    /// `serve` runs the memory bridge and the Multica daemon, `status` and `down` manage them.
+    /// Settings in `~/.fogon/sandbox.yaml` (every key optional). Exit code 0 when done, 1 when it
+    /// failed, 2 on a usage or configuration error.
+    Sandbox(sandbox::SandboxArgs),
     /// Make Multica match `factory.yaml`.
     ///
     /// Without options it prints the plan (what would be created, updated and deleted, with a
@@ -254,6 +262,15 @@ enum PermissionsCommand {
         /// Accept a guard, or a directory above it, that is writable by its group.
         #[arg(long)]
         allow_group_writable_guard: bool,
+        /// Leave Claude Code's OS sandbox off in every role's settings: only where each role runs
+        /// inside its own microVM, as `fogon sandbox up` does (D82).
+        #[arg(long)]
+        no_os_sandbox: bool,
+        /// Open every role's command allow-list: any command may run, while the guard keeps the
+        /// write, credential, git and GitHub rules. Only inside a microVM, as `fogon sandbox up`
+        /// does (D83).
+        #[arg(long)]
+        open_commands: bool,
         /// Brasa's database the memory servers use (default `$FOGON_MEMORY_PATH`, then
         /// `$HOME/.fogon/brasa/memory.db`). It must resolve to a place under `$HOME/.fogon/`.
         #[arg(long, value_name = "PATH")]
@@ -300,7 +317,7 @@ fn permissions_command(
     out: &mut dyn Write,
     err: &mut dyn Write,
     command: PermissionsCommand,
-    config: &std::path::Path,
+    (config, state): (&std::path::Path, Option<PathBuf>),
 ) -> ExitCode {
     let home = std::env::var("HOME").ok();
     match command {
@@ -309,6 +326,8 @@ fn permissions_command(
             stack_commands,
             guard,
             allow_group_writable_guard,
+            no_os_sandbox,
+            open_commands,
             memory,
             mcp_server,
         } => {
@@ -319,6 +338,9 @@ fn permissions_command(
                 allow_group_writable_guard,
                 memory,
                 mcp_server,
+                state,
+                no_os_sandbox,
+                open_commands,
             };
             permissions::install(out, err, args, config, home.as_deref())
         }
@@ -383,25 +405,15 @@ fn stats_command(
     stats::command(out, err, setup, &args)
 }
 
-/// The CI gate hook (D76): needs no configuration and must never fail before it blocks.
-fn gate_hook(
-    out: &mut impl Write,
-    err: &mut impl Write,
-    args: &[String],
-    home_dir: Option<&Path>,
-) -> ExitCode {
-    gate::run(out, err, args, home_dir)
-}
-
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(Command::Gate { args }) = &cli.command {
-        return gate_hook(&mut out, &mut err, args, home_dir.as_deref());
-    }
     let config = config::locate(cli.config.clone(), home_dir.as_deref());
+    if let Some(code) = before_keychain(&mut cli, &config, home_dir.as_deref()) {
+        return code;
+    }
     let keychain = store::open(&mut err);
     let action = match cli.command {
         Some(Command::Doctor { host, dir }) => {
@@ -432,9 +444,9 @@ fn main() -> ExitCode {
             return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
         Some(Command::Permissions(command)) => {
-            return permissions_command(&mut out, &mut err, command, &config);
+            return permissions_command(&mut out, &mut err, command, (&config, cli.state));
         }
-        Some(Command::Gate { .. }) | None => return ExitCode::SUCCESS,
+        Some(Command::Gate { .. } | Command::Sandbox(_)) | None => return ExitCode::SUCCESS,
         Some(Command::Stats {
             since,
             until,
@@ -488,9 +500,11 @@ fn prepare_run_command(repos: &[String]) -> ExitCode {
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
     let home = std::env::var("HOME").ok();
+    let staging = std::env::var("FOGON_PREPARE_RUN_STAGING").ok();
     let place = prepare_run::Place {
         project: project.as_deref(),
         home: home.as_deref(),
+        staging: staging.as_deref(),
     };
     prepare_run::run(
         &mut out,
@@ -502,6 +516,21 @@ fn prepare_run_command(repos: &[String]) -> ExitCode {
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.
+/// The commands that never open the keychain: the `ci-gate` hook (D76: needs no configuration and
+/// must never fail before it blocks), and `fogon sandbox` (`exec`
+/// starts every brigade turn, `relay` runs inside a sandbox).
+fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<ExitCode> {
+    let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
+    match cli.command.take() {
+        Some(Command::Gate { args }) => Some(gate::run(out, err, &args, home)),
+        Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
+        other => {
+            cli.command = other;
+            None
+        }
+    }
+}
+
 fn say(out: &mut dyn Write, line: &str) {
     let _ = writeln!(out, "{line}");
 }

@@ -100,14 +100,15 @@ struct Layout {
     files: Vec<(PathBuf, String)>,
 }
 
-/// The files of `fogon permissions install` (D68: Claude Code's OS sandbox on).
+/// The files of `fogon permissions install`: Claude Code's OS sandbox on (D68) unless the
+/// options turn it off for a microVM (D82).
 fn layout(
     policies: &[RolePolicy],
     guard: &str,
     dirs: (&Path, &str),
     options: &InstallOptions,
 ) -> Layout {
-    layout_with(policies, guard, dirs, options, true)
+    layout_with(policies, guard, dirs, options, options.os_sandbox)
 }
 
 fn layout_with(
@@ -129,7 +130,10 @@ fn layout_with(
     for policy in policies {
         let role_dir = dir.join("roles").join(&policy.role);
         let claude = role_dir.join("claude");
-        files.push((role_dir.join("policy.json"), policy_json(policy)));
+        files.push((
+            role_dir.join("policy.json"),
+            policy_json(policy, options.open_commands),
+        ));
         // The mechanical gate has no memory and no MCP server (CISO N3).
         let memory = mcp
             .filter(|_| policy.role != CI_GATE_ROLE)
@@ -176,6 +180,8 @@ pub(crate) fn rendered_files(
     let root = Path::new(dir);
     // An eval image has no memory server and no project repositories to clone (yet).
     let options = InstallOptions {
+        os_sandbox: true,
+        open_commands: false,
         dir: root.to_path_buf(),
         guard: PathBuf::from(guard),
         stack_commands: StackCommands::default(),
@@ -439,24 +445,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             write_atomic(path, content)?;
             written.push(path.clone());
         }
-        let manifest = Manifest {
-            format: MANIFEST_FORMAT,
-            fogon_version: env!("CARGO_PKG_VERSION").to_owned(),
-            guard: guard_text.to_owned(),
-            dir: dir_text.to_owned(),
-            stack_commands: options.stack_commands.names().to_vec(),
-            allow_group_writable_guard: options.allow_group_writable_guard,
-            attribution: options.attribution,
-            roles: policies.iter().map(|policy| policy.role.clone()).collect(),
-            mcp: options.mcp.as_ref().map(|mcp| McpRecord {
-                server: mcp.server.display().to_string(),
-                memory: mcp.memory.display().to_string(),
-                agents: mcp.agents.clone(),
-            }),
-            orchestrator_host: options.orchestrator_host.clone(),
-            repos: options.repos.clone(),
-            ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
-        };
+        let manifest = manifest_of(policies, options, (guard_text, dir_text));
         let manifest_path = options.dir.join(MANIFEST);
         write_atomic(&manifest_path, &manifest.to_json())?;
         written.push(manifest_path);
@@ -472,6 +461,8 @@ impl PermissionsInstaller for FsPermissionsInstaller {
     fn recorded_options(&self, dir: &Path) -> Result<InstallOptions, PermissionsError> {
         let manifest = read_manifest(dir)?;
         Ok(InstallOptions {
+            os_sandbox: manifest.os_sandbox,
+            open_commands: manifest.open_commands,
             dir: dir.to_path_buf(),
             guard: PathBuf::from(manifest.guard),
             stack_commands: StackCommands::new(manifest.stack_commands),
@@ -587,6 +578,34 @@ fn check_file(path: &Path, want: &str, problems: &mut Vec<String>) {
         && read_bounded(path).is_ok_and(|bytes| bytes == want.as_bytes());
     if !same {
         problems.push(format!("differs {}", path.display()));
+    }
+}
+
+/// What an install records, so `check` can render the same files again.
+fn manifest_of(
+    policies: &[RolePolicy],
+    options: &InstallOptions,
+    (guard_text, dir_text): (&str, &str),
+) -> Manifest {
+    Manifest {
+        format: MANIFEST_FORMAT,
+        fogon_version: env!("CARGO_PKG_VERSION").to_owned(),
+        guard: guard_text.to_owned(),
+        dir: dir_text.to_owned(),
+        stack_commands: options.stack_commands.names().to_vec(),
+        allow_group_writable_guard: options.allow_group_writable_guard,
+        attribution: options.attribution,
+        roles: policies.iter().map(|policy| policy.role.clone()).collect(),
+        mcp: options.mcp.as_ref().map(|mcp| McpRecord {
+            server: mcp.server.display().to_string(),
+            memory: mcp.memory.display().to_string(),
+            agents: mcp.agents.clone(),
+        }),
+        orchestrator_host: options.orchestrator_host.clone(),
+        repos: options.repos.clone(),
+        ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
+        os_sandbox: options.os_sandbox,
+        open_commands: options.open_commands,
     }
 }
 

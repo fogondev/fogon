@@ -676,3 +676,124 @@ fn a_ci_project_needs_gh_and_a_synced_state_to_install() {
     assert!(stderr.contains("run fogon sync first"), "{stderr}");
     assert!(!home.join(".fogon/roles/ci-gate").exists());
 }
+
+/// The `ci-gate` ids come from the state `--state` names, never from the default one (D82: the
+/// sandboxes install from a copy of the state).
+#[test]
+fn the_ci_gate_ids_come_from_the_state_the_flag_names() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let config = home.join("factory.yaml");
+    fs::write(
+        &config,
+        format!(
+            "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: ws\n{CI_FACTORY}"
+        ),
+    )
+    .unwrap();
+    let named = home.join("copy").join("state.db");
+    fs::create_dir_all(named.parent().unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
+        .args(["--config", config.to_str().unwrap()])
+        .args(["--state", named.to_str().unwrap()])
+        .args(["permissions", "install", "--guard", &guard])
+        .args(["--mcp-server", MCP_SERVER])
+        .env_remove("FOGON_MEMORY_PATH")
+        .env_remove("FOGON_STATE_PATH")
+        .env("HOME", &home)
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("MULTICA_API_TOKEN", "t")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("gh was not found") {
+        println!("skipped: no gh on this machine's PATH");
+        return;
+    }
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("run fogon sync first"), "{stderr}");
+    assert!(named.exists(), "the named state was not used");
+    assert!(
+        !home.join(".fogon/state.db").exists(),
+        "the default state was used"
+    );
+}
+
+/// D82: `--no-os-sandbox` turns Claude Code's OS sandbox off for every role, the manifest records
+/// it and `check` finds no drift; without the flag the sandbox stays on and the manifest has no
+/// new key (installs before D82 keep checking clean).
+#[test]
+fn no_os_sandbox_turns_the_os_sandbox_off_and_check_agrees() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev", "developer");
+    let settings = |home: &Path| -> serde_json::Value {
+        serde_json::from_str(
+            &fs::read_to_string(home.join(".fogon/roles/developer/claude/settings.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let manifest = |home: &Path| fs::read_to_string(home.join(".fogon/permissions.json")).unwrap();
+
+    let run = with_factory(&home, &agents, &install_args(&guard));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(settings(&home)["sandbox"]["enabled"], true);
+    assert_eq!(settings(&home)["sandbox"]["failIfUnavailable"], true);
+    assert!(!manifest(&home).contains("os_sandbox"));
+
+    let mut off = install_args(&guard);
+    off.push("--no-os-sandbox");
+    let run = with_factory(&home, &agents, &off);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(settings(&home)["sandbox"]["enabled"], false);
+    assert_eq!(settings(&home)["sandbox"]["failIfUnavailable"], false);
+    assert!(manifest(&home).contains("\"os_sandbox\": false"));
+    // The guard is still the hook: separation of duties does not depend on the OS sandbox.
+    assert!(
+        settings(&home)["hooks"]["PreToolUse"]
+            .to_string()
+            .contains("guard --policy"),
+        "{}",
+        settings(&home)
+    );
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+}
+
+/// D83: `--open-commands` writes `open_commands` into every role's policy, the manifest records
+/// it and `check` finds no drift; without the flag neither the policy nor the manifest has the
+/// key, so installs before D83 keep checking clean.
+#[test]
+fn open_commands_opens_every_role_policy_and_check_agrees() {
+    let Some((_tmp, home, guard)) = setup() else {
+        return;
+    };
+    let agents = agent_yaml("dev", "developer");
+    let policy =
+        |home: &Path| fs::read_to_string(home.join(".fogon/roles/developer/policy.json")).unwrap();
+    let manifest = |home: &Path| fs::read_to_string(home.join(".fogon/permissions.json")).unwrap();
+
+    let run = with_factory(&home, &agents, &install_args(&guard));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        !policy(&home).contains("open_commands"),
+        "{}",
+        policy(&home)
+    );
+    assert!(!manifest(&home).contains("open_commands"));
+
+    let mut open = install_args(&guard);
+    open.push("--open-commands");
+    let run = with_factory(&home, &agents, &open);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        policy(&home).contains("\"open_commands\": true"),
+        "{}",
+        policy(&home)
+    );
+    assert!(manifest(&home).contains("\"open_commands\": true"));
+    let check = with_factory(&home, &agents, &["check"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+}

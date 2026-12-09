@@ -207,6 +207,49 @@ fogon sync --apply <fingerprint>
 Projects you do not adopt (and their workflows) stay unmanaged. If a runtime ever resolves to another machine,
 sync blocks until you accept it with `fogon adopt runtime <name> <daemon-id>`.
 
+## Running the brigade in Docker Sandboxes: `fogon sandbox`
+
+Each role runs its turns inside its own [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) microVM
+(`fogon-developer`, `fogon-ciso`, ...). A sandbox keeps what the role installs (packages, caches, Claude Code's
+sessions) between runs; Brasa's memory stays on the host. Inside, the role can bind ports, run Docker and reach the
+hosts the `sbx` network policy allows; Fogón's guard still keeps each role to its own files and transitions (D82).
+
+Once per machine:
+
+```sh
+brew install --cask docker/tap/sbx && sbx login  # Docker Sandboxes
+claude setup-token                                # a long-lived token of your Claude subscription
+( umask 077; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' '<token>' > ~/.fogon/sandbox.env )
+( umask 077; mkdir -p ~/.fogon/sandbox/secrets; printf '%s' '<brigade GitHub token>' > ~/.fogon/sandbox/secrets/github-token )
+multica --profile fogon-sandbox login --token   # the brigade's Multica account (member of the brigade's workspace only)
+```
+
+Then, from the repository root:
+
+```sh
+fogon sandbox build      # template image from sandbox/Dockerfile, loaded into sbx (again after Fogón changes)
+fogon sandbox up         # one sandbox per role of factory.yaml, with the roles' settings installed inside
+fogon sandbox serve      # memory bridge + the brigade's Multica daemon, in the foreground
+fogon sandbox service install   # keep serve running: a launchd agent of this user, at login and after a stop
+fogon sandbox status     # template, tokens, bridge and sandboxes at a glance
+fogon sandbox down       # stop them (they keep their disks); --remove deletes them
+```
+
+Everything is optional in `~/.fogon/sandbox.yaml`: memory and CPUs per role, published ports, extra network rules and
+mounts, the Multica profile, the token files. [`sandbox/sandbox.example.yaml`](sandbox/sandbox.example.yaml) lists
+every key with its default. `up` is safe to run again: it creates what is missing and reinstalls the settings, so run
+it after `fogon sync` changes the brigade. The Claude token reaches the sandboxes through `sbx exec --env-file`; the
+GitHub token goes to `sbx`'s credential proxy and never enters a microVM.
+
+Run `service install` from the `fogon` that should serve (for example a copy in `~/.fogon/bin`, not a build directory)
+and from a shell whose `PATH` finds `sbx`, `multica` and `docker`: the agent keeps both. Its log is
+`~/.fogon/sandbox/serve.log`; `fogon sandbox service uninstall` removes it.
+
+Inside its microVM a role may run any command (D83): `up` installs the policies with `--open-commands`. The guard still
+keeps each role off the files it must not write (also when a command names them as arguments), off the credentials,
+and off the git and GitHub actions that are the human's (`gh api` reads only). A script can still write what its own
+code names; the CI gate and the review catch that.
+
 ## Development
 
 Requirements: [rustup](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`), Python 3 and Ruby

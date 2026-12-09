@@ -271,6 +271,86 @@ pub(super) fn check_write(path: &str, policy: &Policy, ctx: &Context) -> Check {
     Ok(())
 }
 
+/// D83: blocks a write an opened command could make by name: git internals, Claude Code's
+/// settings, the role's `deny_write`, and a directory that holds a denied path or the
+/// workspace itself (a recursive `rm`, `mv` or a copy into it reaches what it holds). The rules
+/// are read from the repository the path is in, or from the working directory. Unlike
+/// [`check_write`], a path no rule names is allowed, inside the workspace or not: inside its
+/// microVM the role may write anywhere else. Without `reach`, only the path itself is checked,
+/// not the directories it holds (for a quoted word that may be text).
+pub(super) fn check_denied(path: &str, policy: &Policy, ctx: &Context, reach: bool) -> Check {
+    let Expanded::Path(expanded) = expand(path, ctx.home.as_deref()) else {
+        return Ok(());
+    };
+    let full = realpath(&ctx.cwd.join(expanded));
+    let root = realpath(&ctx.cwd);
+    if reach && root.starts_with(&full) && root != full {
+        return Err(Blocked::new(format!(
+            "write denied for this role: {path} holds the workspace"
+        )));
+    }
+    let parts: Vec<String> = full
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if parts.iter().any(|part| part.eq_ignore_ascii_case(".git")) {
+        return Err(Blocked::new("writing git internals"));
+    }
+    let settings = parts
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case(".claude"))
+        || parts
+            .last()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".mcp.json"));
+    if settings {
+        return Err(Blocked::new("writing Claude Code settings"));
+    }
+    let relative = |base: &Path| {
+        full.strip_prefix(base).ok().map(|rel| {
+            let rel: Vec<_> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            if rel.is_empty() {
+                ".".to_owned()
+            } else {
+                rel.join("/")
+            }
+        })
+    };
+    let repository = full.ancestors().find(|dir| dir.join(".git").exists());
+    let candidates: Vec<String> = [repository.and_then(relative), relative(&root)]
+        .into_iter()
+        .flatten()
+        .collect();
+    for rel in &candidates {
+        if matches(rel, &policy.deny_write) {
+            return Err(Blocked::new(format!("write denied for this role: {rel}")));
+        }
+        let held = policy.deny_write.iter().find(|p| reach && holds(rel, p));
+        if let Some(pattern) = held {
+            return Err(Blocked::new(format!(
+                "write denied for this role: {rel} holds {pattern}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the directory `rel` (relative, `.` for the root) holds what `pattern` names: its
+/// components are a prefix of the pattern's literal ones, before the first wildcard.
+fn holds(rel: &str, pattern: &str) -> bool {
+    if rel == "." {
+        return true;
+    }
+    let literal: Vec<&str> = pattern
+        .split('/')
+        .take_while(|part| !part.contains(['*', '?', '[']))
+        .collect();
+    let rel: Vec<&str> = rel.split('/').collect();
+    rel.len() <= literal.len() && rel.iter().zip(&literal).all(|(a, b)| a == b)
+}
+
 fn credentials() -> Blocked {
     Blocked::new("reading credentials")
 }

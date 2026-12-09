@@ -89,8 +89,23 @@ fn prepare(scene: &Scene, args: &[&str], stdin: &[u8]) -> Out {
 
 /// Runs the hook with `CLAUDE_PROJECT_DIR` set to `project` (unset for `None`).
 fn prepare_in(scene: &Scene, project: Option<&Path>, args: &[&str], stdin: &[u8]) -> Out {
+    prepare_with(scene, project, None, args, stdin)
+}
+
+/// Like `prepare_in`, with `FOGON_PREPARE_RUN_STAGING` set to `staging` (unset for `None`).
+fn prepare_with(
+    scene: &Scene,
+    project: Option<&Path>,
+    staging: Option<&Path>,
+    args: &[&str],
+    stdin: &[u8],
+) -> Out {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
     command.env_remove("CLAUDE_PROJECT_DIR");
+    command.env_remove("FOGON_PREPARE_RUN_STAGING");
+    if let Some(staging) = staging {
+        command.env("FOGON_PREPARE_RUN_STAGING", staging);
+    }
     if let Some(project) = project {
         command.env("CLAUDE_PROJECT_DIR", project);
     }
@@ -232,6 +247,50 @@ fn the_staging_area_is_private_and_left_empty() {
         0o700
     );
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+}
+
+#[test]
+fn the_staging_variable_moves_the_staging_area_next_to_the_run_directory() {
+    // D82: inside a sandbox the run directory is a mount of the host; a clone built on the
+    // VM's own disk cannot enter it with one `rename`, so the staging area moves onto the mount.
+    let s = scene();
+    let staging = s.root.join("workspaces-staging");
+    let out = prepare_with(
+        &s,
+        Some(&s.run),
+        Some(&staging),
+        &["--repo", URL],
+        &event(&s.run),
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(s.run.join("kitchen/README.md").is_file(), "{}", out.stderr);
+    let mode = std::fs::metadata(&staging).unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o700
+    );
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+    assert!(!s.root.join(".fogon/run/prepare-run").exists());
+}
+
+#[test]
+fn a_relative_staging_variable_clones_nothing_and_never_fails_the_turn() {
+    let s = scene();
+    let out = prepare_with(
+        &s,
+        Some(&s.run),
+        Some(Path::new("staging")),
+        &["--repo", URL],
+        &event(&s.run),
+    );
+    assert_eq!(out.code, Some(0));
+    assert!(
+        out.stderr
+            .contains("FOGON_PREPARE_RUN_STAGING is not absolute; nothing cloned"),
+        "{}",
+        out.stderr
+    );
+    assert!(!s.run.join("kitchen").exists());
 }
 
 #[test]

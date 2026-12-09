@@ -79,6 +79,19 @@ impl Harness {
         }
     }
 
+    /// The same policies with `open_commands` (D83: a role inside its sandbox microVM).
+    pub fn open() -> Self {
+        let harness = Self::new();
+        for role in Role::ALL {
+            let path = harness.policy_path(role.id());
+            let mut policy: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            policy["open_commands"] = json!(true);
+            std::fs::write(&path, policy.to_string()).unwrap();
+        }
+        harness
+    }
+
     /// Adds a policy under `name`, for roles that do not exist yet (a `qa`-like policy).
     pub fn add_policy(&self, name: &str, policy: &Value) {
         std::fs::write(

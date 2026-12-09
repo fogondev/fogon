@@ -21,7 +21,9 @@ const LOCATIONS: [&[&str]; 6] = [
 /// File names of the token files.
 const TOKENS: [&str; 2] = ["claude-oauth-token", "github-token"];
 /// Commands whose words never open a file by name: an unknown value in them is skipped.
-const EXEMPT: [&str; 6] = ["echo", "printf", "test", "[", "true", "false"];
+const EXEMPT: [&str; 9] = [
+    "echo", "printf", "test", "[", "true", "false", "kill", "sleep", "wait",
+];
 /// Relative candidates times directories above which a command is too complex.
 const MAX_PAIRS: usize = 100_000;
 /// Directory entries read while expanding globs, per tool call.
@@ -324,7 +326,7 @@ impl<'a> Protected<'a> {
                 **c == ".."
                     || (has_glob(c)
                         && if bash {
-                            c.starts_with('.')
+                            may_match_dot_dot(c)
                         } else {
                             fnmatch("..", c)
                         })
@@ -486,6 +488,18 @@ impl<'a> Protected<'a> {
         bases.extend(added);
         Ok(())
     }
+}
+
+/// Whether a shell glob component can match `..`. The shell matches a leading dot only with a
+/// literal dot, so the rest must be able to match one `.`: stars, `?`, `.` or one bracket
+/// expression (any, to stay on the safe side). `.x*` or `.files[]` cannot (FOGO-185).
+fn may_match_dot_dot(component: &str) -> bool {
+    let Some(rest) = component.strip_prefix('.') else {
+        return false;
+    };
+    let rest: String = rest.chars().filter(|&c| c != '*').collect();
+    matches!(rest.as_str(), "" | "?" | "." | "\\.")
+        || (rest.starts_with('[') && rest.ends_with(']'))
 }
 
 fn fold_all(comps: &[String]) -> Vec<String> {
