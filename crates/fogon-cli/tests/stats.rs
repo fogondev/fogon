@@ -369,6 +369,8 @@ impl World {
             .args(["--state", self.state_path().to_str().unwrap()])
             .env("MULTICA_URL", &self.server.url)
             .env("MULTICA_WORKSPACE", WORKSPACE)
+            // The recipes of the runs are read from `$HOME/.fogon/run/recipes`.
+            .env("HOME", self.dir.path())
             .env_remove("MULTICA_API_TOKEN");
         if with_token {
             command.env("MULTICA_API_TOKEN", TOKEN);
@@ -384,6 +386,19 @@ impl World {
             "the token leaked"
         );
         run
+    }
+
+    /// Writes the recipe file of a run, as the shim does (`fogon.recipe/v1`).
+    fn recipe(&self, run: &str, commit: &str, toggles: &Value) {
+        let dir = self.dir.path().join(".fogon/run/recipes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = json!({
+            "schema": "fogon.recipe/v1", "run_id": run, "role": "developer",
+            "started_at": "2026-12-02T10:00:00Z", "fogon_commit": commit,
+            "fogon_version": "0.1.0", "role_md_sha256": "a".repeat(64),
+            "policy_sha256": null, "model": "sonnet", "toggles": toggles,
+        });
+        std::fs::write(dir.join(format!("{run}.json")), body.to_string()).unwrap();
     }
 
     fn run_requests(&self) -> usize {
@@ -982,12 +997,20 @@ fn the_issue_sheet_counts_what_people_and_agents_did_on_one_issue() {
             .any(|s| s["state"] == "design_review")
     );
     // What is not collected yet has a place with no value, so the schema does not move later.
-    for field in ["recipe", "ciso_findings_by_severity", "pr_outcome"] {
+    for field in ["ciso_findings_by_severity", "pr_outcome"] {
         assert_eq!(sheet[field], Value::Null, "{field}");
     }
     assert_eq!(
         sheet["not_collected"],
-        json!(["recipe", "ciso_findings_by_severity", "pr_outcome"])
+        json!(["ciso_findings_by_severity", "pr_outcome"])
+    );
+    // No recipe file exists: each run is listed as unknown under its role.
+    assert_eq!(
+        sheet["recipe"],
+        json!([
+            {"role": "developer", "role_recipe": "unknown", "fogon_commit": null, "model": null, "runs": 1},
+            {"role": "unmapped", "role_recipe": "unknown", "fogon_commit": null, "model": null, "runs": 1},
+        ])
     );
     // The guard's refusals come from the messages of the runs: 5 tool calls in two runs, two
     // refusals of the same rule though they name other statuses.
@@ -1032,7 +1055,9 @@ fn the_issue_sheet_as_text_names_each_figure() {
         "Tool calls: 5 (2 runs read)",
         "Guard refusals: 2 (developer 2)",
         "  2  <role> has not posted a handoff for <status> -> <status> in this visit of <status>",
-        "Not collected yet: recipe, ciso findings by severity, pr outcome.",
+        "Not collected yet: ciso findings by severity, pr outcome.",
+        "Recipes of the runs (role, key, commit, model, runs)",
+        "  developer  unknown  —  —  1",
     ] {
         assert!(run.stdout.contains(line), "{line}\n{}", run.stdout);
     }
@@ -1307,4 +1332,202 @@ fn the_default_report_and_its_text_do_not_change_with_the_guard_events() {
             "{word}"
         );
     }
+}
+
+// ---- Recipes (D85) ----
+
+const RUN_1: &str = "e0000001-0000-4000-8000-000000000001";
+const RUN_2: &str = "e0000001-0000-4000-8000-000000000002";
+const RUN_3: &str = "e0000001-0000-4000-8000-000000000003";
+
+fn rates_json(world: &World, extra: &[&str]) -> Value {
+    let mut args = vec![
+        PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--rates", "--json",
+    ];
+    args.extend(extra);
+    let run = world.stats(&args);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    json_of(&run)
+}
+
+fn groups_of(rates: &Value) -> Vec<(String, u64)> {
+    rates["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["recipe"].as_str().unwrap().to_owned(),
+                g["runs"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Issue 1 ran under commit A (runs 1 and 2), issue 2's period run under commit B with a toggle;
+/// issue 2's first run (4, a month earlier) has no recipe.
+fn with_two_recipes() -> World {
+    let world = World::new();
+    world.seed_state();
+    world.recipe(RUN_1, "aaaaaaa", &json!({}));
+    world.recipe(RUN_2, "aaaaaaa", &json!({}));
+    world.recipe(RUN_3, "bbbbbbb", &json!({"e001": true}));
+    world
+}
+
+#[test]
+fn s6_the_rates_make_one_group_per_recipe_and_one_for_what_has_none() {
+    let world = with_two_recipes();
+    let rates = rates_json(&world, &[]);
+    let groups = rates["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 3, "{rates}");
+    let (a, b, unknown) = (&groups[0], &groups[1], &groups[2]);
+    assert_eq!(
+        (a["fogon_commit"].as_str(), a["runs"].as_u64()),
+        (Some("aaaaaaa"), Some(2))
+    );
+    assert_eq!(a["toggles"], "{}");
+    assert_eq!(a["first_run_at"], "2026-12-02T10:00:00Z");
+    assert_eq!(a["last_run_at"], "2026-12-03T10:00:00Z");
+    assert_eq!(
+        (b["fogon_commit"].as_str(), b["runs"].as_u64()),
+        (Some("bbbbbbb"), Some(1))
+    );
+    assert_eq!(b["toggles"], r#"{"e001":true}"#);
+    assert_eq!(unknown["recipe"], "unknown");
+    assert_eq!(unknown["fogon_commit"], Value::Null);
+    assert_ne!(a["recipe"], b["recipe"]);
+    // Run figures go to the group of the run: run 3 was refused once (4 tool calls), runs 1 and
+    // 2 twice (5 tool calls).
+    let refusals = |g: &Value| {
+        let r = &g["guard_refusals_per_100_tool_calls"];
+        (r["numerator"].as_u64(), r["denominator"].as_u64())
+    };
+    assert_eq!(refusals(a), (Some(2), Some(5)));
+    assert_eq!(refusals(b), (Some(1), Some(4)));
+    // Issue figures go to the group of the issue's first run: issue 1 (the member's move and
+    // comment) to A; issue 2, whose first run has no recipe, to unknown.
+    let people = |g: &Value| {
+        let r = &g["human_interventions_per_issue"];
+        (r["numerator"].as_u64(), r["denominator"].as_u64())
+    };
+    assert_eq!(people(a), (Some(2), Some(1)));
+    assert_eq!(people(b), (Some(0), Some(0)));
+    assert_eq!(people(unknown), (Some(0), Some(1)));
+}
+
+#[test]
+fn s6_recipe_filters_keep_one_group_and_the_text_names_the_recipe() {
+    let world = with_two_recipes();
+    let all = rates_json(&world, &[]);
+    let key = all["groups"][1]["recipe"].as_str().unwrap().to_owned();
+    let only = rates_json(&world, &["--recipe", &key]);
+    assert_eq!(groups_of(&only), [(key.clone(), 1)]);
+    assert_eq!(
+        groups_of(&rates_json(&world, &["--recipe", "unknown"])),
+        [("unknown".to_owned(), 0)]
+    );
+    let text = world.stats(&[
+        PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--rates", "--recipe", &key,
+    ]);
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    assert!(
+        text.stdout.contains(&format!(
+            "Recipe: {key}  (commit bbbbbbb, toggles {{\"e001\":true}})"
+        )),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout
+            .contains("runs: 1, first 2026-12-04T10:00:00Z, last 2026-12-04T10:00:00Z"),
+        "{}",
+        text.stdout
+    );
+    assert!(!text.stdout.contains("Recipe: unknown"));
+}
+
+#[test]
+fn s6_recipe_needs_rates_and_a_plain_key() {
+    let world = with_two_recipes();
+    assert_eq!(world.stats(&["--recipe", "abc"]).code, Some(2));
+    assert_eq!(
+        world.stats(&["--rates", "--recipe", "not a key"]).code,
+        Some(2)
+    );
+    assert_eq!(world.stats(&["--rates", "--recipe", ""]).code, Some(2));
+}
+
+#[test]
+fn s6_a_recipe_that_appears_after_the_run_was_stored_is_joined_on_the_next_collection() {
+    let world = World::new();
+    world.seed_state();
+    assert_eq!(
+        groups_of(&rates_json(&world, &[])),
+        [("unknown".to_owned(), 3)]
+    );
+    world.recipe(RUN_1, "aaaaaaa", &json!({}));
+    let requests = world.run_requests();
+    let groups = groups_of(&rates_json(&world, &[]));
+    assert_eq!(world.run_requests(), requests, "no issue was fetched again");
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert_eq!(groups[0].1, 1);
+    // From the state alone (`--no-collect`) nothing is read.
+    world.recipe(RUN_2, "aaaaaaa", &json!({}));
+    let state_only = world.stats(&[
+        PERIOD[0],
+        PERIOD[1],
+        PERIOD[2],
+        PERIOD[3],
+        "--rates",
+        "--json",
+        "--no-collect",
+    ]);
+    assert_eq!(groups_of(&json_of(&state_only))[0].1, 1);
+}
+
+#[test]
+fn s6_a_recipe_file_that_cannot_be_trusted_leaves_the_run_unknown() {
+    let world = World::new();
+    world.seed_state();
+    let dir = world.dir.path().join(".fogon/run/recipes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{RUN_1}.json")), "{ not json").unwrap();
+    std::fs::write(dir.join(format!("{RUN_2}.json")), "x".repeat(70_000)).unwrap();
+    let outside = world.dir.path().join("outside.json");
+    std::fs::write(&outside, "{}").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join(format!("{RUN_3}.json"))).unwrap();
+    let run = world.stats(&[
+        PERIOD[0], PERIOD[1], PERIOD[2], PERIOD[3], "--rates", "--json",
+    ]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(groups_of(&json_of(&run)), [("unknown".to_owned(), 3)]);
+    assert!(
+        !run.stderr.contains("not json"),
+        "a file's content is never printed"
+    );
+}
+
+#[test]
+fn s6_the_sheet_lists_the_role_recipes_of_the_issue() {
+    let world = with_two_recipes();
+    let run = world.stats(&["--issue", "FOGO-1", "--json"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let sheet = json_of(&run);
+    let used = sheet["recipe"].as_array().unwrap();
+    assert_eq!(used.len(), 1, "both runs share one role recipe: {used:?}");
+    assert_eq!(used[0]["role"], "developer");
+    assert_eq!(used[0]["runs"], 2);
+    assert_eq!(used[0]["fogon_commit"], "aaaaaaa");
+    assert_eq!(used[0]["model"], "sonnet");
+    assert_eq!(used[0]["role_recipe"].as_str().unwrap().len(), 16);
+    let text = world.stats(&["--issue", "FOGO-1"]);
+    assert!(
+        text.stdout.contains(&format!(
+            "  developer  {}  aaaaaaa  sonnet  2",
+            used[0]["role_recipe"].as_str().unwrap()
+        )),
+        "{}",
+        text.stdout
+    );
 }

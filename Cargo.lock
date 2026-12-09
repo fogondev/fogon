@@ -932,6 +932,7 @@ dependencies = [
  "fogon-keyring",
  "fogon-multica",
  "fogon-multica-emulator",
+ "fogon-sandbox",
  "fogon-sqlite",
  "fogon-yaml",
  "getrandom 0.4.3",
@@ -1058,9 +1059,11 @@ dependencies = [
 name = "fogon-sandbox"
 version = "0.1.0"
 dependencies = [
+ "fogon-core",
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

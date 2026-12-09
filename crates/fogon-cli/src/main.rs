@@ -2,6 +2,7 @@
 //!
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
+mod build_info;
 mod config;
 mod doctor;
 mod doctor_host;
@@ -32,7 +33,7 @@ use fogon_core::factory::application::{AdoptTarget, CredentialStore, Environment
 
 /// Fogón command line: init, sync, doctor and login.
 #[derive(Debug, Parser)]
-#[command(name = "fogon", version, about)]
+#[command(name = "fogon", version = build_info::VERSION, about)]
 struct Cli {
     /// Path to the factory configuration file (default: `./factory.yaml`, else
     /// `~/.fogon/factory.yaml`).
@@ -396,6 +397,7 @@ struct StatsArgs {
     /// interventions, agents' messages by kind, comments with an unreadable header, tool
     /// calls and the guard's refusals by rule and by role (read from the messages of each
     /// run that is over; only the refusal lines are kept, never other output).
+    /// It lists the role recipes its runs used (role, key, commit, model, runs).
     /// With `--json` it prints `fogon.issue-sheet/v1`.
     #[arg(long, value_name = "KEY", conflicts_with = "rates")]
     issue: Option<String>,
@@ -403,10 +405,17 @@ struct StatsArgs {
     /// handoffs, human interventions per issue, gate rejections per 100 gate visits, failed
     /// runs per 100 runs, guard refusals per 100 tool calls, per 100 runs and by rule), each
     /// with its numerator and denominator, instead of the usage
-    /// report. With `--json` it prints `fogon.rates/v1`. Rates describe real use; quality and
-    /// cost are never compared across different features (D85).
+    /// report. They are grouped by brigade recipe (the commit and the toggles the runs were made
+    /// with): a run's figures go to its recipe's group, an issue's figures (human interventions,
+    /// agents' comments, gate visits and rejections) to the group of the issue's first run, and
+    /// what has no recipe to `unknown`. With `--json` it prints `fogon.rates/v1`. Rates
+    /// describe real use; quality and cost are never compared across different features (D85).
     #[arg(long)]
     rates: bool,
+    /// With `--rates`: only the group of this brigade recipe key (the `Recipe:` line of the
+    /// rates, `recipe` in the JSON), or `unknown` for the runs that have no recipe.
+    #[arg(long, value_name = "KEY", requires = "rates")]
+    recipe: Option<String>,
 }
 
 /// `fogon stats`.
@@ -427,6 +436,7 @@ fn stats_command(
         full: typed.full,
         json: typed.json,
         no_collect: typed.no_collect,
+        recipe: typed.recipe.as_deref(),
         view,
     };
     stats::command(out, err, setup, &args)

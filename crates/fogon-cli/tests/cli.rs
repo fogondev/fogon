@@ -26,9 +26,16 @@ fn run(args: &[&str]) -> Run {
 fn prints_its_name_and_version() {
     let Run { code, stdout, .. } = run(&["--version"]);
     assert_eq!(code, Some(0));
-    assert_eq!(
-        stdout.trim(),
-        format!("fogon {}", env!("CARGO_PKG_VERSION"))
+    // `fogon <version> (<commit>)`: the commit the binary was built from, `unknown` without git.
+    let line = stdout.trim();
+    let rest = line
+        .strip_prefix(&format!("fogon {} (", env!("CARGO_PKG_VERSION")))
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(
+        rest == "unknown"
+            || (7..=40).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{line}"
     );
 }
 

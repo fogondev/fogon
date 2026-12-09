@@ -6,7 +6,7 @@ use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
     Actor, ActorKind, ChangeActor, Conversation, GuardRefusal, HeaderState, IssueBatch, IssueKey,
-    IssueTitle, MessageShape, ModelId, ProviderName, RemoteComment, RemoteIssue, RemoteRun,
+    IssueTitle, MessageShape, ModelId, ProviderName, Recipe, RemoteComment, RemoteIssue, RemoteRun,
     RunMessages, RunStatus, StatusChange, StatusKey, StoredComment, StoredRun, TokenCounts,
     UsageLine,
 };
@@ -841,5 +841,168 @@ async fn only_the_refusal_fields_reach_the_database() {
             "rule"
         ],
         "no column can hold an output"
+    );
+}
+
+// ---- Recipes (D85) ----
+
+fn recipe(commit: &str, model: Option<&str>) -> Recipe {
+    Recipe::new(
+        "developer",
+        commit,
+        (Some(&"a".repeat(64)), None),
+        model,
+        r#"{"e001":true}"#,
+    )
+    .expect("recipe")
+}
+
+async fn with_two_runs(f: &Fixture) {
+    f.store
+        .store_issue(
+            &scope(),
+            batch(
+                10,
+                vec![
+                    run("r1", None, "completed", 100, 1),
+                    run("r2", None, "completed", 200, 2),
+                ],
+            ),
+        )
+        .await
+        .expect("store");
+}
+
+#[tokio::test]
+async fn s6_a_stored_recipe_round_trips_with_its_two_keys() {
+    let f = fixture().await;
+    with_two_runs(&f).await;
+    let one = recipe("aaaaaaa", Some("sonnet"));
+    let two = recipe("bbbbbbb", None);
+    let filled = f
+        .store
+        .store_recipes(
+            &scope(),
+            &[(remote("r1"), one.clone()), (remote("r2"), two.clone())],
+        )
+        .await
+        .expect("store");
+    assert_eq!(filled, 2);
+    let mut found = f
+        .store
+        .recipes_between(&scope(), Timestamp(0), Timestamp(1000))
+        .await
+        .expect("read");
+    found.sort_by(|a, b| a.run.as_str().cmp(b.run.as_str()));
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].run, remote("r1"));
+    assert_eq!(found[0].recipe, one);
+    assert_eq!(found[0].role_recipe, one.role_recipe());
+    assert_eq!(found[0].brigade_recipe, one.brigade_recipe());
+    assert_eq!(found[1].recipe, two);
+    assert_ne!(found[0].brigade_recipe, found[1].brigade_recipe);
+}
+
+#[tokio::test]
+async fn s6_runs_without_a_recipe_are_listed_from_the_given_creation_time_until_one_is_stored() {
+    let f = fixture().await;
+    with_two_runs(&f).await;
+    let ids = |found: Vec<RemoteId>| found.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        ids(f
+            .store
+            .runs_without_recipe(&scope(), Timestamp(0))
+            .await
+            .expect("read")),
+        ["r1", "r2"]
+    );
+    assert_eq!(
+        ids(f
+            .store
+            .runs_without_recipe(&scope(), Timestamp(150))
+            .await
+            .expect("read")),
+        ["r2"]
+    );
+    f.store
+        .store_recipes(&scope(), &[(remote("r1"), recipe("aaaaaaa", None))])
+        .await
+        .expect("store");
+    assert_eq!(
+        ids(f
+            .store
+            .runs_without_recipe(&scope(), Timestamp(0))
+            .await
+            .expect("read")),
+        ["r2"]
+    );
+}
+
+#[tokio::test]
+async fn s6_a_stored_recipe_is_never_replaced_and_a_run_that_is_not_stored_is_ignored() {
+    let f = fixture().await;
+    with_two_runs(&f).await;
+    let first = recipe("aaaaaaa", None);
+    f.store
+        .store_recipes(&scope(), &[(remote("r1"), first.clone())])
+        .await
+        .expect("store");
+    let again = f
+        .store
+        .store_recipes(
+            &scope(),
+            &[
+                (remote("r1"), recipe("ccccccc", None)),
+                (remote("ghost"), recipe("ddddddd", None)),
+            ],
+        )
+        .await
+        .expect("store");
+    assert_eq!(again, 0);
+    let found = f
+        .store
+        .recipes_between(&scope(), Timestamp(0), Timestamp(1000))
+        .await
+        .expect("read");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].recipe, first);
+}
+
+#[tokio::test]
+async fn s6_storing_the_run_again_keeps_its_recipe_and_the_window_follows_the_start() {
+    let f = fixture().await;
+    with_two_runs(&f).await;
+    f.store
+        .store_recipes(&scope(), &[(remote("r2"), recipe("aaaaaaa", Some("opus")))])
+        .await
+        .expect("store");
+    // The run changes (it ends) and its issue is stored again.
+    f.store
+        .store_issue(
+            &scope(),
+            batch(
+                20,
+                vec![
+                    run("r1", None, "completed", 100, 1),
+                    run("r2", None, "failed", 200, 2),
+                ],
+            ),
+        )
+        .await
+        .expect("store again");
+    let found = f
+        .store
+        .recipes_between(&scope(), Timestamp(150), Timestamp(250))
+        .await
+        .expect("read");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].recipe.model.as_deref(), Some("opus"));
+    assert!(
+        f.store
+            .recipes_between(&scope(), Timestamp(0), Timestamp(200))
+            .await
+            .expect("read")
+            .is_empty(),
+        "the end of the window is excluded, and a run with no recipe is not listed"
     );
 }

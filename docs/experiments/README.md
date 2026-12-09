@@ -51,7 +51,9 @@ The report goes into the card's "Result".
 - Tie: the simpler side wins. A change that adds complexity and improves nothing does not go in.
 
 **6. Watch real use** for one or two weeks: the per-event rates by recipe (guard refusals per 100 runs, malformed
-handoffs per 100 handoffs, human interventions per issue). When one gets worse, that is a new change, back to step 1.
+handoffs per 100 handoffs, human interventions per issue). They come from `fogon stats --rates`, grouped by brigade
+recipe (the commit and the toggles the runs were made with; see `docs/usage/stats-sheet-and-rates.md`), so a change's
+rates are read next to the previous recipe's. When one gets worse, that is a new change, back to step 1.
 
 ## Why the same cases on both sides
 

@@ -163,6 +163,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_status_change_actors(),
         add_comment_tables(),
         add_run_message_tables(),
+        add_run_recipe_columns(),
     ]
 }
 
@@ -303,6 +304,30 @@ fn add_comment_tables() -> Migration {
                     .take(),
             ),
         ],
+    }
+}
+
+/// Migration 14: the recipe of each run (D85), read from the file the shim wrote on the host: the
+/// role it ran as, the commit of `fogon`, the hashes of `ROLE.md` and `policy.json`, the model and
+/// the toggles (canonical JSON), and the two keys that group runs: the role recipe and the brigade
+/// recipe. All null until the run's recipe is read; a null brigade recipe means unknown.
+fn add_run_recipe_columns() -> Migration {
+    Migration {
+        version: 14,
+        name: "add_run_recipe_columns",
+        statements: [
+            MetricRuns::RecipeRole,
+            MetricRuns::RecipeCommit,
+            MetricRuns::RecipeRoleMdSha256,
+            MetricRuns::RecipePolicySha256,
+            MetricRuns::RecipeModel,
+            MetricRuns::RecipeToggles,
+            MetricRuns::RoleRecipe,
+            MetricRuns::BrigadeRecipe,
+        ]
+        .into_iter()
+        .map(|column| add_to(MetricRuns::Table, null_text_col(column)))
+        .collect(),
     }
 }
 

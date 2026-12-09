@@ -8,4 +8,6 @@
 
 pub mod bridge;
 pub mod config;
+pub mod recipe;
+pub mod recipe_files;
 pub mod shim;

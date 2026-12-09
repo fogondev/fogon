@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use super::RecipeSource;
 use super::{
     BoardContext, CollectContext, Collected, MetricsError, MetricsStore, UsageSource,
     collect_usage, service_board, usage_total,
@@ -17,10 +18,10 @@ use crate::factory::domain::{
 };
 use crate::metrics::domain::{
     ActivityQuery, ActivityRecord, Actor, ActorKind, BoardIssue, BoardRun, ChangeActor, IssueBatch,
-    IssueCursor, IssueKey, IssueTimeline, IssueTitle, MessageShape, ModelId, ProviderName,
+    IssueCursor, IssueKey, IssueTimeline, IssueTitle, MessageShape, ModelId, ProviderName, Recipe,
     RemoteComment, RemoteIssue, RemoteRun, RunMessages, RunStatus, RunTokens, StatusChange,
-    StatusKey, StoreOutcome, StoredComment, StoredRun, StoredRunMessages, Timeline, TokenCounts,
-    UsageLine,
+    StatusKey, StoreOutcome, StoredComment, StoredRecipe, StoredRun, StoredRunMessages, Timeline,
+    TokenCounts, UsageLine,
 };
 use crate::shared::domain::Name;
 
@@ -169,10 +170,88 @@ impl UsageSource for FakeSource {
 struct FakeMetrics {
     issues: Mutex<HashMap<String, (IssueBatch, Vec<StoredRun>)>>,
     messages: Mutex<HashMap<String, RunMessages>>,
+    recipes: Mutex<HashMap<String, Recipe>>,
+}
+
+/// The recipe files of the host: a recipe per run, and how many times each run was looked up.
+#[derive(Default)]
+struct FakeRecipes {
+    files: Mutex<HashMap<String, Recipe>>,
+    lookups: Mutex<Vec<String>>,
+}
+
+impl RecipeSource for FakeRecipes {
+    fn recipe(&self, run: &RemoteId) -> Option<Recipe> {
+        self.lookups.lock().unwrap().push(run.to_string());
+        self.files.lock().unwrap().get(run.as_str()).cloned()
+    }
 }
 
 #[async_trait]
 impl MetricsStore for FakeMetrics {
+    async fn runs_without_recipe(
+        &self,
+        _: &StateScope,
+        created_since: Timestamp,
+    ) -> Result<Vec<RemoteId>, StateError> {
+        let recipes = self.recipes.lock().unwrap();
+        let mut ids: Vec<RemoteId> = self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(_, runs)| runs.clone())
+            .filter(|s| {
+                s.run.created_at >= created_since && !recipes.contains_key(s.run.id.as_str())
+            })
+            .map(|s| s.run.id)
+            .collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(ids)
+    }
+
+    async fn store_recipes(
+        &self,
+        _: &StateScope,
+        found: &[(RemoteId, Recipe)],
+    ) -> Result<u64, StateError> {
+        let mut recipes = self.recipes.lock().unwrap();
+        let mut filled = 0;
+        for (run, recipe) in found {
+            if !recipes.contains_key(run.as_str()) {
+                recipes.insert(run.to_string(), recipe.clone());
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+
+    async fn recipes_between(
+        &self,
+        _: &StateScope,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<StoredRecipe>, StateError> {
+        let recipes = self.recipes.lock().unwrap();
+        Ok(self
+            .issues
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|(_, runs)| runs.clone())
+            .filter_map(|s| {
+                let at = s.run.started_at.unwrap_or(s.run.created_at);
+                let recipe = recipes.get(s.run.id.as_str())?;
+                (since <= at && at < until).then(|| StoredRecipe {
+                    run: s.run.id.clone(),
+                    role_recipe: recipe.role_recipe(),
+                    brigade_recipe: recipe.brigade_recipe(),
+                    recipe: recipe.clone(),
+                })
+            })
+            .collect())
+    }
+
     async fn message_runs(
         &self,
         _: &StateScope,
@@ -416,6 +495,7 @@ struct Fixture {
     state: FakeState,
     source: FakeSource,
     store: FakeMetrics,
+    recipes: FakeRecipes,
     scope: StateScope,
 }
 
@@ -465,6 +545,7 @@ impl Fixture {
             state,
             source: FakeSource::default(),
             store: FakeMetrics::default(),
+            recipes: FakeRecipes::default(),
             scope,
         }
     }
@@ -486,6 +567,7 @@ impl Fixture {
         let ctx = CollectContext {
             state: &self.state,
             source: &self.source,
+            recipes: &self.recipes,
             store: &self.store,
             scope: &self.scope,
             clock: &Fixed,
@@ -1011,4 +1093,102 @@ async fn s6_runs_stored_before_messages_were_read_are_read_though_their_issue_is
     // And once stored, an unchanged issue is not fetched again.
     let summary = f.collect(false).await.expect("third");
     assert_eq!((summary.issues_fetched, summary.messages_read), (0, 0));
+}
+
+fn recipe_of(commit: &str) -> Recipe {
+    Recipe::new("developer", commit, (None, None), Some("sonnet"), "{}").expect("recipe")
+}
+
+#[tokio::test]
+async fn s6_the_recipe_of_a_run_is_stored_when_the_run_is_first_stored() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "completed"), 100, 10)],
+    );
+    f.recipes
+        .files
+        .lock()
+        .unwrap()
+        .insert("r1".into(), recipe_of("aaaaaaa"));
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!(summary.recipes_joined, 1);
+    assert_eq!(f.store.recipes.lock().unwrap()["r1"], recipe_of("aaaaaaa"));
+}
+
+#[tokio::test]
+async fn s6_a_run_without_a_readable_recipe_stays_unknown_and_never_stops_collection() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "completed"), 100, 10)],
+    );
+    let summary = f.collect(false).await.expect("collect");
+    assert_eq!(summary.recipes_joined, 0);
+    assert!(f.store.recipes.lock().unwrap().is_empty());
+    assert_eq!(summary.runs_added, 1);
+}
+
+#[tokio::test]
+async fn s6_a_recipe_that_appears_later_is_joined_though_its_issue_is_unchanged() {
+    let f = Fixture::new(true).await;
+    f.serve(
+        vec![issue("i1", "FOGO-1", 10)],
+        vec![run("r1", "i1", (None, "completed"), 100, 10)],
+    );
+    f.collect(false).await.expect("first");
+    assert!(f.store.recipes.lock().unwrap().is_empty());
+    f.recipes
+        .files
+        .lock()
+        .unwrap()
+        .insert("r1".into(), recipe_of("bbbbbbb"));
+    let summary = f.collect(false).await.expect("second");
+    assert_eq!((summary.issues_fetched, summary.recipes_joined), (0, 1));
+    assert_eq!(f.store.recipes.lock().unwrap()["r1"], recipe_of("bbbbbbb"));
+    // Once stored it is never read again, nor replaced.
+    f.recipes.lookups.lock().unwrap().clear();
+    f.recipes
+        .files
+        .lock()
+        .unwrap()
+        .insert("r1".into(), recipe_of("ccccccc"));
+    let summary = f.collect(true).await.expect("third");
+    assert_eq!(summary.recipes_joined, 0);
+    assert!(f.recipes.lookups.lock().unwrap().is_empty());
+    assert_eq!(f.store.recipes.lock().unwrap()["r1"], recipe_of("bbbbbbb"));
+}
+
+#[tokio::test]
+async fn s6_a_new_run_is_looked_up_whatever_its_age_and_an_old_unknown_one_is_not_looked_up_again()
+{
+    let f = Fixture::new(true).await;
+    // The clock is at 1_000 ms: a run created 31 days earlier is out of the 30 days window.
+    let day = 24 * 3_600_000_i64;
+    let now = Fixed.now().0;
+    let mut old = run("old", "i1", (None, "completed"), now - 31 * day, 1);
+    old.created_at = Timestamp(now - 31 * day);
+    let mut recent = run("new", "i1", (None, "completed"), now - 29 * day, 1);
+    recent.created_at = Timestamp(now - 29 * day);
+    f.serve(vec![issue("i1", "FOGO-1", 10)], vec![old, recent]);
+    f.collect(false).await.expect("first");
+    let mut first = f.recipes.lookups.lock().unwrap().clone();
+    first.sort();
+    assert_eq!(
+        first,
+        ["new", "old"],
+        "a run just stored is looked up at any age"
+    );
+
+    f.recipes.lookups.lock().unwrap().clear();
+    f.collect(true).await.expect("second");
+    assert_eq!(*f.recipes.lookups.lock().unwrap(), ["new"]);
+    // The file of the old run appears too late: it stays unknown.
+    f.recipes
+        .files
+        .lock()
+        .unwrap()
+        .insert("old".into(), recipe_of("ccccccc"));
+    f.collect(true).await.expect("third");
+    assert!(!f.store.recipes.lock().unwrap().contains_key("old"));
 }

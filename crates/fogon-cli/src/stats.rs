@@ -24,6 +24,8 @@ use fogon_yaml::EmbeddedBrigadePack;
 use crate::sync::{Setup, SystemClock};
 use crate::{config, say};
 
+use fogon_sandbox::recipe_files::RecipeFiles;
+
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 /// Longest "back from now" accepted: 3650 days.
@@ -81,6 +83,8 @@ pub(crate) struct Args<'a> {
     pub(crate) full: bool,
     pub(crate) json: bool,
     pub(crate) no_collect: bool,
+    /// `--recipe`: with `--rates`, only the group of this brigade recipe key.
+    pub(crate) recipe: Option<&'a str>,
     /// What to print.
     pub(crate) view: View<'a>,
 }
@@ -156,6 +160,17 @@ pub(crate) fn command(
             }
         },
     };
+    if let Some(key) = args.recipe {
+        let plain =
+            !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !plain {
+            say(
+                err,
+                "error: --recipe: a recipe key is letters and digits (see the Recipe line of --rates), or unknown",
+            );
+            return ExitCode::from(2);
+        }
+    }
     let offline = config::WithoutToken(setup.env);
     let env: &dyn Environment = if args.no_collect { &offline } else { setup.env };
     let Some(factory) = config::load(err, setup.config, env) else {
@@ -175,10 +190,11 @@ pub(crate) fn command(
             return ExitCode::FAILURE;
         }
     };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     let path = match resolve_state_path(
         setup.state,
         std::env::var_os("FOGON_STATE_PATH"),
-        std::env::var_os("HOME").map(PathBuf::from),
+        home.clone(),
     ) {
         Ok(path) => path,
         Err(error) => {
@@ -198,6 +214,7 @@ pub(crate) fn command(
         orchestrator: &orchestrator,
         scope: &scope,
         path: &path,
+        recipes: RecipeFiles::of_home(home.as_deref()),
         rules: &rules,
         shown: &shown,
     };
@@ -209,6 +226,8 @@ struct Target<'a> {
     orchestrator: &'a MulticaOrchestrator,
     scope: &'a StateScope,
     path: &'a Path,
+    /// Where the recipes of the runs are read from.
+    recipes: RecipeFiles,
     rules: &'a CostRules,
     shown: &'a Shown,
 }
@@ -256,7 +275,7 @@ async fn collect_and_report(
                     render_sheet(&sheet)
                 }
             }),
-        Shown::Rates => rates_report(&store, target.scope, since, until, &stages)
+        Shown::Rates => rates_report(&store, target.scope, (since, until), &stages, args.recipe)
             .await
             .map(|report| {
                 if json {
@@ -306,6 +325,7 @@ async fn collect_if_wanted(
     let ctx = CollectContext {
         state: store,
         source: target.orchestrator,
+        recipes: &target.recipes,
         store,
         scope: target.scope,
         clock: &SystemClock,
@@ -622,6 +642,7 @@ fn render_sheet(sheet: &IssueSheet) -> String {
         sheet.runs, sheet.failed_runs
     );
     sheet_roles(&mut text, sheet);
+    sheet_recipes(&mut text, sheet);
     sheet_states(&mut text, sheet);
     sheet_people(&mut text, sheet);
     for note in sheet_notes(sheet) {
@@ -658,6 +679,27 @@ fn sheet_roles(text: &mut String, sheet: &IssueSheet) {
         if !calls.is_empty() {
             let _ = write!(text, "\nTool calls by role: {}", calls.join(", "));
         }
+    }
+}
+
+/// The role recipes the runs of the issue used.
+fn sheet_recipes(text: &mut String, sheet: &IssueSheet) {
+    text.push_str("\n\nRecipes of the runs (role, key, commit, model, runs)");
+    if sheet.recipes.is_empty() {
+        text.push_str(": no runs");
+    }
+    for used in &sheet.recipes {
+        let _ = write!(
+            text,
+            "\n  {}  {}  {}  {}  {}",
+            clean(&used.role),
+            clean(&used.role_recipe),
+            used.fogon_commit
+                .as_deref()
+                .map_or_else(|| "—".to_owned(), clean),
+            used.model.as_deref().map_or_else(|| "—".to_owned(), clean),
+            used.runs
+        );
     }
 }
 
@@ -781,6 +823,21 @@ fn render_rates(period: &Period, summary: Option<&CollectSummary>, report: &Rate
     );
     for group in &report.groups {
         let _ = write!(text, "\n\nRecipe: {}", clean(&group.recipe));
+        match (&group.fogon_commit, &group.toggles) {
+            (Some(commit), Some(toggles)) => {
+                let _ = write!(
+                    text,
+                    "  (commit {}, toggles {})",
+                    clean(commit),
+                    clean(toggles)
+                );
+            }
+            _ => text.push_str("  (runs, and issues whose first run, have no recipe)"),
+        }
+        let _ = write!(text, "\n  runs: {}", group.runs);
+        if let (Some(first), Some(last)) = (group.first_run_at, group.last_run_at) {
+            let _ = write!(text, ", first {}, last {}", show(first.0), show(last.0));
+        }
         let lines = [
             (
                 "malformed headers per 100 agent messages",

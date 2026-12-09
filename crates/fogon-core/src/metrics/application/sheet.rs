@@ -1,18 +1,18 @@
 //! The issue sheet: everything the state knows about one issue, whole life. Quality and cost are
 //! never compared across issues (D85): the sheet is for reading one issue, not for ranking.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
 use super::collect::MetricsError;
 use super::ports::MetricsStore;
 use super::report::{Group, Groups, ReportRules, UNMAPPED_ROLE};
-use crate::factory::domain::{StateScope, Timestamp};
+use crate::factory::domain::{RemoteId, StateScope, Timestamp};
 use crate::metrics::domain::{
     ActorKind, ChangeActor, Cost, HeaderState, IssueKey, IssueTimeline, ModelId, StageTime,
-    StatusChange, StoredComment, StoredRun, StoredRunMessages, TokenCounts, rejections,
-    stage_times,
+    StatusChange, StoredComment, StoredRecipe, StoredRun, StoredRunMessages, TokenCounts,
+    UNKNOWN_RECIPE, rejections, stage_times,
 };
 use crate::workflow::domain::MessageKind;
 
@@ -21,7 +21,7 @@ const FAILED: &str = "failed";
 
 /// What the sheet cannot say yet: the data is not collected. The schema keeps a place for each,
 /// so adding one later changes no field name.
-pub const NOT_COLLECTED: [&str; 3] = ["recipe", "ciso_findings_by_severity", "pr_outcome"];
+pub const NOT_COLLECTED: [&str; 2] = ["ciso_findings_by_severity", "pr_outcome"];
 
 /// The runs, tokens and cost of one role of an issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,9 +72,27 @@ pub struct UnreadableHeaders {
     pub invalid: u64,
 }
 
+/// One role recipe an issue's runs used, and how many runs used it. The recipe of a run whose
+/// file was never read is [`UNKNOWN_RECIPE`], with no commit and no model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleRecipeUse {
+    /// The role (`unmapped` for a run of an unknown agent that has no recipe either).
+    pub role: String,
+    /// The role recipe key, or [`UNKNOWN_RECIPE`].
+    pub role_recipe: String,
+    /// The commit the recipe's `fogon` was built from.
+    pub fogon_commit: Option<String>,
+    /// The model the turn was asked for.
+    pub model: Option<String>,
+    /// Runs of the issue that used it.
+    pub runs: u64,
+}
+
 /// One issue, whole life.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueSheet {
+    /// The role recipes of its runs, by role then key.
+    pub recipes: Vec<RoleRecipeUse>,
     /// The issue.
     pub key: IssueKey,
     /// The first status change.
@@ -295,6 +313,35 @@ fn conversation_section(
     }
 }
 
+/// The role recipes the runs of an issue used, by role then key; a run with no recipe counts as
+/// [`UNKNOWN_RECIPE`] under its agent's role.
+fn recipe_uses(runs: &[StoredRun], recipes: &[StoredRecipe]) -> Vec<RoleRecipeUse> {
+    let by_run: HashMap<&RemoteId, &StoredRecipe> = recipes.iter().map(|r| (&r.run, r)).collect();
+    let mut uses: BTreeMap<(String, String), RoleRecipeUse> = BTreeMap::new();
+    for stored in runs {
+        let found = by_run.get(&stored.run.id);
+        let role = found.map_or_else(
+            || {
+                stored
+                    .role
+                    .map_or_else(|| UNMAPPED_ROLE.to_owned(), |role| role.id().to_owned())
+            },
+            |r| r.recipe.role.clone(),
+        );
+        let key = found.map_or_else(|| UNKNOWN_RECIPE.to_owned(), |r| r.role_recipe.clone());
+        uses.entry((role.clone(), key.clone()))
+            .or_insert_with(|| RoleRecipeUse {
+                role,
+                role_recipe: key,
+                fogon_commit: found.map(|r| r.recipe.fogon_commit.clone()),
+                model: found.and_then(|r| r.recipe.model.clone()),
+                runs: 0,
+            })
+            .runs += 1;
+    }
+    uses.into_values().collect()
+}
+
 /// The sheet of one issue, from the stored runs, status changes and comments.
 ///
 /// # Errors
@@ -321,6 +368,7 @@ pub async fn issue_sheet(
         .into_iter()
         .filter(|stored| &stored.issue_key == key)
         .collect();
+    let stored_recipes = store.recipes_between(scope, forever, end).await?;
     let read: Vec<StoredRunMessages> = store
         .run_messages_between(scope, forever, end)
         .await?
@@ -346,6 +394,7 @@ pub async fn issue_sheet(
     let mut moments: Vec<Timestamp> = timeline.changes.iter().map(|c| c.at).collect();
     moments.sort();
     Ok(IssueSheet {
+        recipes: recipe_uses(&runs, &stored_recipes),
         key: key.clone(),
         first_change: moments.first().copied(),
         last_change: moments.last().copied(),
@@ -388,7 +437,7 @@ pub struct IssueSheetDocument {
     messages_by_kind: BTreeMap<String, u64>,
     not_collected: Vec<&'static str>,
     pr_outcome: Option<()>,
-    recipe: Option<()>,
+    recipe: Vec<RecipeRow>,
     runs: RunsRow,
     schema: &'static str,
     status_changes: ChangesRow,
@@ -397,6 +446,16 @@ pub struct IssueSheetDocument {
     tool_calls: u64,
     unpriced_models: Vec<String>,
     unreadable_headers: UnreadableRow,
+}
+
+/// One role recipe the issue's runs used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct RecipeRow {
+    fogon_commit: Option<String>,
+    model: Option<String>,
+    role: String,
+    role_recipe: String,
+    runs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -544,7 +603,17 @@ impl IssueSheetDocument {
             messages_by_kind: sheet.messages_by_kind.clone(),
             not_collected: NOT_COLLECTED.to_vec(),
             pr_outcome: None,
-            recipe: None,
+            recipe: sheet
+                .recipes
+                .iter()
+                .map(|r| RecipeRow {
+                    fogon_commit: r.fogon_commit.clone(),
+                    model: r.model.clone(),
+                    role: r.role.clone(),
+                    role_recipe: r.role_recipe.clone(),
+                    runs: r.runs,
+                })
+                .collect(),
             ciso_findings_by_severity: None,
             runs: RunsRow {
                 failed: sheet.failed_runs,

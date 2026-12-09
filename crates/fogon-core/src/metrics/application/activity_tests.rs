@@ -13,8 +13,8 @@ use crate::factory::domain::{
 };
 use crate::metrics::domain::{
     ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun,
-    ChangeActor, IssueBatch, IssueCursor, IssueKey, IssueTimeline, RunStatus, RunTokens, StatusKey,
-    StoreOutcome, StoredComment, StoredRun,
+    ChangeActor, IssueBatch, IssueCursor, IssueKey, IssueTimeline, Recipe, RunStatus, RunTokens,
+    StatusKey, StoreOutcome, StoredComment, StoredRecipe, StoredRun,
 };
 use crate::shared::domain::Name;
 
@@ -30,6 +30,31 @@ struct Canned {
 
 #[async_trait]
 impl MetricsStore for Canned {
+    async fn runs_without_recipe(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+    ) -> Result<Vec<RemoteId>, StateError> {
+        Ok(vec![])
+    }
+
+    async fn store_recipes(
+        &self,
+        _: &StateScope,
+        _: &[(RemoteId, Recipe)],
+    ) -> Result<u64, StateError> {
+        Ok(0)
+    }
+
+    async fn recipes_between(
+        &self,
+        _: &StateScope,
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<Vec<StoredRecipe>, StateError> {
+        Ok(vec![])
+    }
+
     async fn activity(
         &self,
         _: &StateScope,
