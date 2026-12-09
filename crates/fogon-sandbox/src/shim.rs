@@ -181,7 +181,8 @@ pub fn kill_args(plan: &ExecPlan, grace_secs: u32) -> Vec<String> {
 }
 
 /// The command line for `claude` inside the sandbox: the role's own memory server replaces the
-/// daemon's `--mcp-config` (a host file), and a host `--settings` file goes inline.
+/// daemon's `--mcp-config` (a host file), and a host `--settings` file goes inline. A role the
+/// daemon gives no `--mcp-config` (the CI gate) has no `mcp.json` in its sandbox and gets none.
 fn claude_args(
     role: &str,
     args: &[String],
@@ -189,9 +190,11 @@ fn claude_args(
 ) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len() + 2);
     let mut iter = args.iter();
+    let mut mcp = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--mcp-config" => {
+                mcp = true;
                 iter.next();
             }
             "--settings" => {
@@ -206,8 +209,10 @@ fn claude_args(
             _ => out.push(arg.clone()),
         }
     }
-    out.push("--mcp-config".to_owned());
-    out.push(format!("{GUEST_FOGON}/roles/{role}/mcp.json"));
+    if mcp {
+        out.push("--mcp-config".to_owned());
+        out.push(format!("{GUEST_FOGON}/roles/{role}/mcp.json"));
+    }
     out
 }
 
