@@ -35,3 +35,7 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }
+
+# sysinfo has no user until A4 (FOGO-156) adds the fogond process check; A4 removes this entry.
+[package.metadata.cargo-machete]
+ignored = ["sysinfo"]
