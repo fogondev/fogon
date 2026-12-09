@@ -1,0 +1,24 @@
+# The brigade's inputs (D85): a pull request that changes one of these paths names an experiment card or
+# states that it is a fix. One glob per line; `#` starts a comment.
+
+# What each role is told and allowed
+roles/**
+templates/workflow/**
+
+# The guard, the permissions it is built from, and the transition rule it applies
+crates/fogon-claude-code/src/guard/**
+crates/fogon-claude-code/src/install/**
+crates/fogon-core/src/workflow/domain/transitions/**
+
+# The CI gate
+crates/fogon-core/src/workflow/domain/ci_gate/**
+roles/ci-gate/**
+
+# Where and how a role's turn runs (D82)
+crates/fogon-sandbox/src/**
+sandbox/Dockerfile
+
+# The memory every role reads (Brasa)
+crates/brasa/*/src/**
+crates/fogon-brasa/src/**
+crates/fogon-mcp/src/**

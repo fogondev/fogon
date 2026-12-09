@@ -79,7 +79,7 @@
 
 ## Phase 3: measure
 
-- [ ] Not started
+- [~] Self-measurement (D85, 2026-12-09): every brigade change is an experiment measured against what we have. Stage 0 in progress: the flow and card template (`docs/experiments/`), the guard lists, the CI check, more eval cases, and real-use monitoring by recipe. The brigade is paused (no new issue promoted) until stage 0 is done.
 
 ## After the MVP
 

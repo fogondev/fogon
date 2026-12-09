@@ -62,7 +62,7 @@ These come from earlier tasks. Memory never carries rules about the guard or cre
 
 An infrastructure task enters `infra` to be built, not checked. Work on it only if it is a sub-issue created by the Chief of Staff (check its parent and creator with `multica issue get`); otherwise ask the Chief of Staff.
 
-1. Do the work on the branch `fogon/<issue-key>` from `develop`, only within the issue's scope, and open a draft pull request.
+1. Do the work on the branch `fogon/<issue-key>` from `develop`, only within the issue's scope, and open a draft pull request. When the repository has `docs/experiments/brigade-inputs.txt` and your change touches one of its paths, the body carries one line `Experiment: E-NNN` (the card the issue names) or `Experiment: fix: <reason>` for a bug or security fix (D85); a change that is neither needs a card first, so ask the Chief of Staff.
 2. Run `make check` (or the project's full local check), push, and wait for CI on the pull request with one `gh pr checks <pr> --watch` call run with the Bash tool's 10-minute timeout; after a push, wait once more the same way, then ask. Every required check must be green on the pushed head; no check reported never counts as green.
 3. Post a `handoff` to the CISO (`transition: infra -> security_review`, with `head:` the 40-character SHA of the pushed commit) with the pull request, the head commit, what changed and why, in one command, then move the issue to `security_review` in the next one. The CISO sends a rejection back to `infra`.
 
