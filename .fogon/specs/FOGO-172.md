@@ -317,37 +317,51 @@ watermark, is checked once, whatever run made it, however that run ended, and ev
   timeline can return (contract 1.10.0, N7 of the FOGO-174 review 2), so routine system moves do not surprise the
   Chief of Staff. One exception, the pull request merge (FOGO-177, "System moves" below): `system`, not checked.
 
-#### System moves (revision 7, N15 of the FOGO-174 security review, F2 of the FOGO-177 security review)
+#### System moves (revision 7, N15 of the FOGO-174 security review, F2 of the FOGO-177 security review; revision 8, design review of FOGO-177)
 
 The Developer of FOGO-174 saw activities with `actor_type: system`: Multica moves an issue to `done` when a pull
 request linked to it is merged (the Chief of Staff's role text relies on it: it leaves the issue in `ready_for_human`
 and the human's merge closes it). Merging is the human's decision; no role merges. Decision:
 
 - An activity is `system` (a new `routing_move` outcome, like `member`: recorded, not checked, never escalated) only
-  when all three hold: `actor_type` is exactly `system` (with or without `actor_id`), `to` is `done`, and `from` is
-  `ready_for_human` or `blocked`. `blocked` is included because the human may merge while the issue waits for the
-  Chief of Staff (seen in FOGO-174's runs); the merge is still the human's act.
+  when all of these hold: `actor_type` is exactly `system` (with or without `actor_id`), `to` is `done`, and either
+  `from` is `ready_for_human`, or `from` is `blocked` and `blocked_from` at the activity's time (the `from` of the
+  newest move into `blocked` before it, from the history cut as for every check) is `ready_for_human`. The second case
+  is the human merging while an issue already at The Pass waits for the Chief of Staff (seen in FOGO-174's runs).
+  Revision 8 (F1 of the FOGO-177 design review): any role may move its issue to `blocked` (M4), so `blocked -> done`
+  with `blocked_from` at an earlier step (`in_dev`, `integration`, ...) or unknown is a merge that skipped gates:
+  `illegal_move`, escalated as AC32b.
 - Every other system-actor activity stays `illegal_move` ("unknown actor") and is escalated: a merge while the issue
-  is at an earlier step (`in_dev`, `integration`, ...) skipped gates, and the Chief of Staff must know; any other
-  system move (to `cancelled`, `backlog`, `todo`, a working status, or an automation nobody listed) is unknown and
-  fails closed. An `actor_type` other than `member`, `agent` or `system`, or an activity without `actor_type`, is
-  `illegal_move` as before. The value is matched exactly: `System`, `""` or `bot` are not `system`.
+  is at an earlier step skipped gates, and the Chief of Staff must know; any other system move (to `cancelled`,
+  `backlog`, `todo`, a working status, or an automation nobody listed) is unknown and fails closed. An `actor_type`
+  other than `member`, `agent` or `system`, or an activity without `actor_type`, is `illegal_move` as before. The value
+  is matched exactly: `System`, `""` or `bot` are not `system`. Keeping `actor_type` without `actor_id` applies to
+  `system` only: an `agent` or `member` activity without `actor_id` is still `illegal_move` ("unknown actor", AC25d;
+  N3 of the FOGO-177 design review).
 - Why not "accept the noise": every merge would post a note and assign the Chief of Staff on a `done` issue, which
   trains the Chief of Staff and the human to ignore routing notes. Why not "every system move is fine": the actor type
   is the server's, but which automations exist is not under Fogón's control, and fail closed is the rule.
 - Limits of the trust (lesson of FOGO-96): the exception trusts Multica to record `system` only for its own
   automations; an agent token's move records `agent` (FOGO-173's `x-fogon-verify`). Anyone who can merge a linked pull
-  request produces this move. Roles never merge (role texts; the human approves on GitHub), so code that merged a
-  pull request on its own would close the issue without a note. Residual, accepted: the merge itself is on GitHub
-  under the merger's account, and the human reviews every merge. The Developer confirms the value name and whether
-  `actor_id` is set for a merge move against the server source or the observed timeline (contract 1.10.1,
-  `x-fogon-verify`); if Multica records merges with another value, the exception uses that exact value and the
-  contract says so.
+  request produces this move. That roles never merge rests on controls outside routing (N2 of the FOGO-177 design
+  review): the base branch rule of this repository (`develop`: one approving review, approval of the last push), and
+  the guard refusing `--pr-auto-complete`; the role texts only say it. A project whose base branch requires no review
+  loses this guarantee: code a role runs could merge a linked pull request and close its issue with no note.
+  The Developer confirms the value name and whether `actor_id` is set for a merge move against the server source or
+  the observed timeline (contract 1.10.1, `x-fogon-verify`); if Multica records merges with another value, the
+  exception uses that exact value and the contract says so.
+- Residual, accepted (N1 of the FOGO-177 design review): Multica links a pull request to an issue by the issue key in
+  its branch or title, and any role with `gh` can edit a title. A role can put an issue's key in a pull request the
+  human is about to merge, so that merge closes an issue whose own pull request was never merged, with no note. With
+  the `blocked_from` rule this only reaches issues at `ready_for_human`, whose work passed every gate: the impact is a
+  closed issue with an approved but unmerged pull request, which the human sees on GitHub. Not hardened (checking the
+  issue's linked pull requests at check time would add a read per merge for a case that needs a forged title and the
+  human's own merge).
 - FOGO-174's move check changes, built in FOGO-177 (FOGO-174 is merged): `check_activity` returns the new verdict, and
   the adapter keeps `actor_type` when `actor_id` is missing (today such an activity has no actor at all). Rows already
   recorded `illegal_move` with "unknown actor" before FOGO-177 is live are reconsidered by FOGO-177 (below): before
-  escalating such a row, it reads that activity in the issue's timeline and, if it matches the exception, sets the row
-  to `system` and writes nothing to Multica.
+  escalating such a row, it reads that activity in the issue's timeline and, if it matches the exception (the same
+  rule, `blocked_from` included), sets the row to `system` and writes nothing to Multica.
 
 #### Edited comments (F2 of the FOGO-174 review 2)
 
