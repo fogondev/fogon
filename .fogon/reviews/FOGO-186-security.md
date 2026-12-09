@@ -93,3 +93,41 @@ All SQL goes through sea_query with bound values. No new dependency, secret or l
 - N1 (edit cut at `completed_at` for the count): FOGO-187.
 - N6 of the FOGO-174 review 2 (escalation of an unreadable issue): FOGO-177, AC35c.
 - N15 of the FOGO-174 security review (system actor moves): before FOGO-177.
+
+---
+
+# Security review 2 (head `192c6a6083a3f15ea480fbdd7d84cbf2055840c2`)
+
+Result: **approved** (0 blocking). Integration verdict: approved on the same head (10 passed, 1 not run: AC29b).
+
+Why there is a second review: my first report commit (`121a643`) moved the pull request head after the integration
+verdict. The `test` check on that head then failed in `ac31c_at_most_two_reads_run_at_once_and_a_request_waits_a_bounded_time`,
+which the Developer and the Chief of Staff take for a timing flake. The Developer pushed an empty commit to re-run CI.
+
+## Delta since review 1
+
+`git diff --stat ecec868 192c6a6`: only `.fogon/reviews/FOGO-186-security.md` (my report, 95 lines added). `192c6a6`
+is an empty commit. No production or test code changed, so the findings of review 1 stand as written.
+
+## Scanners (CI, `security` workflow, run 48268101536, head `192c6a6`)
+
+| Scanner | Outcome |
+|---|---|
+| gitleaks | success |
+| semgrep (`p/default`) | success |
+| trivy | success |
+
+The required checks architecture, coverage, deny, lint, test, gate and biome-rules are green on the same head,
+`ac31c` included. The web jobs were skipped.
+
+## Findings
+
+Unchanged from review 1: N1 to N5, all non-blocking. N1 (edit cut on the count) is carried to FOGO-187.
+
+## Process note (non-blocking, for the Chief of Staff)
+
+- **N6.** The report commit itself moves the head after the integration verdict. This commit (review 2) moves it again,
+  and it touches only `.fogon/reviews/FOGO-186-security.md`. The Pass should accept a delta from the integration head
+  that is only under `.fogon/reviews/`, or reports should go somewhere other than the pull request branch. Otherwise
+  every approval sends the issue back to integration, and each such return counts as an integration rejection under
+  D19.
