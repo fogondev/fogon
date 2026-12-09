@@ -32,6 +32,22 @@ fn issue_with(metadata: &str) -> String {
     )
 }
 
+/// Multica answers `{"issues": [...]}` (contract 1.8.1); a bare array is still read.
+#[tokio::test]
+async fn the_children_are_read_from_the_servers_wrapper() {
+    let body = format!(
+        "{{\"issues\":[{{\"id\":\"{ISSUE}\",\"identifier\":\"FOGO-2\",\"status\":\"infra\",\
+         \"metadata\":{{\"fogon_kind\":\"infrastructure\"}}}}]}}"
+    );
+    let server = Server::start(move |_| Reply::json(200, &body));
+    let children = adapter(&server.url).children(&id(ISSUE)).await.unwrap();
+    let seen: Vec<_> = children
+        .iter()
+        .map(|c| (c.key.as_str(), c.status.as_str(), c.kind.as_deref()))
+        .collect();
+    assert_eq!(seen, [("FOGO-2", "infra", Some("infrastructure"))]);
+}
+
 #[tokio::test]
 async fn the_children_are_read_with_their_status_and_kind() {
     let body = format!(

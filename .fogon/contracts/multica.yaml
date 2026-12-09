@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.8.0
+  version: 1.8.1
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -96,6 +96,12 @@ info:
     1.8.0 (FOGO-94, part C7 of FOGO-85): `listIssuePullRequests` (the pass, `pr_count`, `pr.shipped`), with
     `x-fogon-verify` on its path (see the operation). Additive. If `develop` holds a newer version when C7 merges, C7
     takes the next free minor and says so in its PR.
+
+    1.8.1 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
+    `{"issues": [...]}`, not a bare array. 1.5.0 coded it from the CLI without a captured request
+    (`x-fogon-verify`); the server's real answer, read 2026-12-09 with a member token on the brigade's workspace,
+    is the wrapper, so every gate run stopped at "the sub-issues cannot be read". The adapter reads the wrapper
+    and still accepts a bare array.
 servers:
   - url: '{multicaUrl}'
     description: Base URL of the self-hosted Multica (`orchestrator.url`, no trailing slash).
@@ -767,7 +773,6 @@ paths:
     get:
       operationId: listIssueChildren
       summary: The sub-issues of one issue (FOGO-143, D76).
-      x-fogon-verify: path and wrapper of `multica issue children --output json`.
       description: |
         Sent by the CI gate with the run's task token and `X-Workspace-ID`. Response capped at 8 MiB. Only `id`,
         `identifier`, `status` and `metadata.fogon_kind` of each child are read.
@@ -776,13 +781,17 @@ paths:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The children, a bare array.
+          description: The children, under `issues` (verified 2026-12-09, 1.8.1).
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/IssueDetail'
+                type: object
+                required: [issues]
+                properties:
+                  issues:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IssueDetail'
         '404':
           $ref: '#/components/responses/Error'
   /api/issues/{id}/metadata/{key}:

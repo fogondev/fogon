@@ -157,8 +157,9 @@ fn children_are_the_issues_with_this_parent() {
         "/api/issues/00000000-0000-4000-8000-000000000101/children",
     )
     .body;
-    assert_eq!(children.as_array().unwrap().len(), 1);
-    assert_eq!(children[0]["identifier"], "FOGO-2");
+    // As the real server answers (contract 1.8.1): the children under `issues`.
+    assert_eq!(children["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(children["issues"][0]["identifier"], "FOGO-2");
     assert_eq!(
         get(addr, &format!("/api/issues/{UNKNOWN}/children")).status,
         404

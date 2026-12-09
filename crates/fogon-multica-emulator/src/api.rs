@@ -852,11 +852,12 @@ impl State {
             return Err(refuse(404, "issue not found"));
         }
         let rows = self.doc["issues"].as_array().into_iter().flatten();
-        ok!(Value::Array(
-            rows.filter(|issue| issue["parent_issue_id"] == id)
-                .cloned()
-                .collect()
-        ))
+        // As the real server answers (contract 1.8.1): the children under `issues`.
+        let children: Vec<Value> = rows
+            .filter(|issue| issue["parent_issue_id"] == id)
+            .cloned()
+            .collect();
+        ok!(serde_json::json!({ "issues": children }))
     }
 
     /// `addIssueComment`: a top-level comment. Its author is the agent of the issue's latest run
