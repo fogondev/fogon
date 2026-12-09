@@ -134,6 +134,7 @@ fn a_turn_becomes_an_sbx_exec_in_the_role_sandbox() {
         ("MULTICA_AGENT_NAME", "Developer"),
         ("MULTICA_TASK_ID", "t-1/../x"),
         ("MULTICA_TOKEN", "mat_secret"),
+        ("MULTICA_CLI_PATH", "/opt/homebrew/bin/multica"),
         ("ANTHROPIC_API_KEY", "must-not-pass"),
         ("HOME", "/Users/dev"),
     ]);
@@ -177,6 +178,18 @@ fn a_turn_becomes_an_sbx_exec_in_the_role_sandbox() {
     assert!(joined.contains("-e CLAUDE_CONFIG_DIR=/home/agent/.fogon/roles/developer/claude"));
     assert!(!joined.contains("ANTHROPIC_API_KEY"));
     assert!(!joined.contains("HOME="));
+    // The host's multica is a macOS binary: the VM has its own Linux one.
+    assert!(!joined.contains("/opt/homebrew/bin/multica"), "{joined}");
+    assert!(
+        joined.contains("-e MULTICA_CLI_PATH=/opt/fogon/bin/multica"),
+        "{joined}"
+    );
+    // D70's clone must enter the run directory with one rename, so it is built on the same mount.
+    assert!(
+        joined
+            .contains("-e FOGON_PREPARE_RUN_STAGING=/Users/dev/multica_workspaces/.fogon-staging"),
+        "{joined}"
+    );
     assert!(!joined.contains("/tmp/multica-task-1/mcp.json"));
     assert!(joined.ends_with(
         "-p --output-format stream-json --resume s1 --settings {\"a\":1} --mcp-config /home/agent/.fogon/roles/developer/mcp.json"

@@ -25,6 +25,9 @@ pub(crate) struct Place<'a> {
     pub(crate) project: Option<&'a str>,
     /// `HOME`.
     pub(crate) home: Option<&'a str>,
+    /// `FOGON_PREPARE_RUN_STAGING`: the staging area, when it must sit on the run directory's
+    /// filesystem (D82: inside a sandbox the run directory is a mount of the host's disk).
+    pub(crate) staging: Option<&'a str>,
 }
 
 /// Reads (and ignores) the hook event on `stdin`, then clones every missing repository of
@@ -39,7 +42,7 @@ pub(crate) fn run(
 ) -> ExitCode {
     // Claude Code writes the event whatever the hook does with it; read it so it never blocks.
     let _ = std::io::copy(&mut stdin.take(MAX_EVENT_BYTES), &mut std::io::sink());
-    let dirs = run_directory(place.project).and_then(|dir| Ok((dir, staging(place.home)?)));
+    let dirs = run_directory(place.project).and_then(|dir| Ok((dir, staging(place)?)));
     let (dir, staging) = match dirs {
         Ok(dirs) => dirs,
         Err(reason) => {
@@ -75,10 +78,18 @@ fn run_directory(project: Option<&str>) -> Result<PathBuf, String> {
 }
 
 /// `<home>/.fogon/run/prepare-run`, private to the agent user: outside every sandbox's writes.
-fn staging(home: Option<&str>) -> Result<PathBuf, String> {
+/// `FOGON_PREPARE_RUN_STAGING` replaces it, with the same checks.
+fn staging(place: &Place<'_>) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let home = PathBuf::from(home.ok_or("HOME is not set")?);
-    let dir = home.join(".fogon/run/prepare-run");
+    let dir = if let Some(staging) = place.staging {
+        let dir = PathBuf::from(staging);
+        if !dir.is_absolute() {
+            return Err("FOGON_PREPARE_RUN_STAGING is not absolute".to_owned());
+        }
+        dir
+    } else {
+        PathBuf::from(place.home.ok_or("HOME is not set")?).join(".fogon/run/prepare-run")
+    };
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

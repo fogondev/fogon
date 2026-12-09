@@ -140,6 +140,16 @@ pub(crate) fn run(
 // ---------------------------------------------------------------------------------------------
 // build
 
+/// The version in `multica version`'s first line (`multica 0.11.1 (commit: ...)`).
+fn multica_version(text: &str) -> Option<String> {
+    let version = text.lines().next()?.strip_prefix("multica ")?;
+    let version = version.split_whitespace().next()?;
+    version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        .then(|| version.to_owned())
+}
+
 fn build(
     out: &mut dyn Write,
     config: &SandboxConfig,
@@ -161,14 +171,22 @@ fn build(
             config.template
         ),
     );
-    status_of(
-        Command::new(&docker)
-            .args(["build", "-f"])
-            .arg(&dockerfile)
-            .args(["-t", &config.template])
-            .arg(context),
-        "docker build",
-    )?;
+    let mut docker_build = Command::new(&docker);
+    docker_build
+        .args(["build", "-f"])
+        .arg(&dockerfile)
+        .args(["-t", &config.template]);
+    // The roles' multica CLI matches the host's daemon; without one, the Dockerfile's default.
+    let multica = Command::new(program("FOGON_MULTICA", "multica"))
+        .arg("version")
+        .output()
+        .ok()
+        .and_then(|o| multica_version(&String::from_utf8_lossy(&o.stdout)));
+    if let Some(version) = &multica {
+        say(out, &format!("multica CLI for the roles: {version}"));
+        docker_build.args(["--build-arg", &format!("MULTICA_VERSION={version}")]);
+    }
+    status_of(docker_build.arg(context), "docker build")?;
     let version = output_of(
         Command::new(&docker).args([
             "run",
@@ -1049,7 +1067,17 @@ fn output_of(command: &mut Command, what: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::referenced_vars;
+    use super::{multica_version, referenced_vars};
+
+    #[test]
+    fn the_multica_version_comes_from_its_first_line() {
+        assert_eq!(
+            multica_version("multica 0.11.1 (commit: e1fe10d66, built: x)\ngo: go1.27.4\n"),
+            Some("0.11.1".to_owned())
+        );
+        assert_eq!(multica_version("multica 0.11.1;rm -rf /\n"), None);
+        assert_eq!(multica_version("something else\n"), None);
+    }
 
     #[test]
     fn finds_the_factory_variables_once() {

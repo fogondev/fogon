@@ -493,9 +493,11 @@ fn prepare_run_command(repos: &[String]) -> ExitCode {
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
     let home = std::env::var("HOME").ok();
+    let staging = std::env::var("FOGON_PREPARE_RUN_STAGING").ok();
     let place = prepare_run::Place {
         project: project.as_deref(),
         home: home.as_deref(),
+        staging: staging.as_deref(),
     };
     prepare_run::run(
         &mut out,

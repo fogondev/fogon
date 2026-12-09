@@ -31,6 +31,8 @@ ARG DENY_VERSION=0.22.3
 ARG TYPOS_VERSION=1.53.0
 ARG MACHETE_VERSION=0.10.1
 ARG SCCACHE_VERSION=0.21.0
+# `fogon sandbox build` passes the host's version: the agents' CLI matches the daemon.
+ARG MULTICA_VERSION=0.11.1
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev sqlite3 xz-utils unzip \
@@ -46,6 +48,13 @@ RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate
 # Playwright's system libraries for Chromium (the browser itself goes in the agent's home below).
 # HOME is /home/agent even for root here, so npm's root-owned cache is removed before switching users.
 RUN npx -y "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium && rm -rf /var/lib/apt/lists/* /home/agent/.npm /root/.npm
+# The multica CLI the roles call ($MULTICA_CLI_PATH), checked against the release's checksums.
+RUN set -eu; arch=$(dpkg --print-architecture); f="multica-cli-${MULTICA_VERSION}-linux-${arch}.tar.gz"; \
+    base="https://github.com/multica-ai/multica/releases/download/v${MULTICA_VERSION}"; cd /tmp; \
+    curl -fsSLO "${base}/${f}"; \
+    curl -fsSL "${base}/checksums.txt" | grep " ${f}\$" | sha256sum -c -; \
+    mkdir -p /opt/fogon/bin; tar -xzf "$f" -C /opt/fogon/bin multica; rm "$f"; \
+    chmod 0755 /opt/fogon/bin/multica; /opt/fogon/bin/multica version
 USER 1000
 ENV CARGO_HOME=/home/agent/.cargo RUSTUP_HOME=/home/agent/.rustup
 ENV PATH=/home/agent/.cargo/bin:/opt/fogon/bin:${PATH}

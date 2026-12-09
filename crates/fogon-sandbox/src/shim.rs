@@ -11,6 +11,13 @@ pub const GUEST_HOME: &str = "/home/agent";
 /// Where `fogon sandbox up` installs the roles' settings inside a sandbox.
 pub const GUEST_FOGON: &str = "/home/agent/.fogon";
 
+/// The Linux multica CLI of the template; the daemon's `MULTICA_CLI_PATH` names the host's.
+pub const GUEST_MULTICA: &str = "/opt/fogon/bin/multica";
+
+/// The directory, under the workspaces, where `fogon prepare-run` builds its clones: on the
+/// run directory's mount, so the clone enters it with one `rename` (D70, D82).
+pub const STAGING_DIR: &str = ".fogon-staging";
+
 /// Variables a run always gets from the daemon, by prefix.
 const PASSED_PREFIXES: [&str; 1] = ["MULTICA_"];
 
@@ -107,10 +114,11 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         sbx.push(config.env_file.display().to_string());
     }
     for (name, value) in env {
-        let passed = PASSED_PREFIXES
+        let passed = (PASSED_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
-            || config.pass_env.contains(name);
+            || config.pass_env.contains(name))
+            && name != "MULTICA_CLI_PATH";
         if passed {
             sbx.push("-e".to_owned());
             sbx.push(format!("{name}={value}"));
@@ -119,6 +127,13 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
     sbx.push("-e".to_owned());
     sbx.push(format!(
         "CLAUDE_CONFIG_DIR={GUEST_FOGON}/roles/{role}/claude"
+    ));
+    sbx.push("-e".to_owned());
+    sbx.push(format!("MULTICA_CLI_PATH={GUEST_MULTICA}"));
+    sbx.push("-e".to_owned());
+    sbx.push(format!(
+        "FOGON_PREPARE_RUN_STAGING={}",
+        config.workspaces.join(STAGING_DIR).display()
     ));
     sbx.push("-e".to_owned());
     sbx.push(format!("FOGON_RUN_ID={run_id}"));
