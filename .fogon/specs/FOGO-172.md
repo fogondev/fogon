@@ -1,10 +1,12 @@
 # FOGO-172: Workflow transitions in code (guard transition rule, then routing in `fogond`)
 
-Status: revision 3. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
+Status: revision 4. Revision 2 answered the CISO's design review 1 (`.fogon/reviews/FOGO-172-design.md`: F1, F2, F3
 blocking; N1 to N5) and was approved in design review 2 with notes N6 to N9. Revision 3 splits the guard rule for size
-(the Developer estimated the old FOGO-173 at about 1,080 lines) and places N6 to N9. ADR 0019 accepted (Andrew,
-2026-12-08: options 1A, 2A, the D73 change, 4A). Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174,
-FOGO-178 and FOGO-179 (stage 3); FOGO-177 (stage 4). "How the review was addressed" is at the end.
+(the Developer estimated the old FOGO-173 at about 1,080 lines) and places N6 to N9. Revision 4 splits the routing for
+size (the Developer estimated the old FOGO-174 at about 1,400 to 1,600 lines) into FOGO-174, FOGO-186 and FOGO-187; the
+behavior of the routing does not change. ADR 0019 accepted (Andrew, 2026-12-08: options 1A, 2A, the D73 change, 4A).
+Parts: FOGO-173 (stage 1); FOGO-180 and FOGO-181 (stage 2); FOGO-174, FOGO-178 and FOGO-179 (stage 3); FOGO-186
+(stage 4); FOGO-187 (stage 5); FOGO-177 (stage 6). "How the review was addressed" is at the end.
 
 ## Problem
 
@@ -49,10 +51,12 @@ Then:
 - FOGO-178 (stage 3): the rule is turned on for the brigade: `fogon permissions install` renders the `workflow` block
   into every role's policy, the workflow template gains `back_by_kind`, and the role texts change.
 - FOGO-179 (stage 3): the guard restricts `issue metadata set` of the `fogon_*` workflow keys.
-- FOGO-174 (stage 3): after a run ends, `fogond` checks the moves made during the run against the status history,
-  applies the outcome the agent posted but did not apply (approved or rejected verdict, forward handoff), keeps the D19
-  counter and blocks at the limit for the Chief of Staff.
-- FOGO-177 (stage 4): `fogond` wakes the Chief of Staff for the judgment cases (question not applied, `blocked`
+- FOGO-174 (stage 3): after a run ends, `fogond` records it and checks the moves made during the run against the
+  status history (read-only: `illegal_move`, `agent_moved`, the record-only outcomes, `judgment` for the rest).
+- FOGO-186 (stage 4): `fogond` applies the outcome the agent posted but did not apply (approved verdict, forward
+  handoff, rejected verdict below the limit) and writes the D19 counter, including the floor on `agent_moved`.
+- FOGO-187 (stage 5): at the D19 limit `fogond` posts the note, blocks the issue and assigns the Chief of Staff.
+- FOGO-177 (stage 6): `fogond` wakes the Chief of Staff for the judgment cases (question not applied, `blocked`
   without the Chief of Staff, no outcome, a move the rule refuses), the `routing` switch, and the role and
   decision-table updates that retire D73's `ended` wakeup.
 
@@ -361,7 +365,27 @@ R2 applies a forward handoff like an approved verdict (ADR 0019 point 4, accepte
 `fogon-sqlite` migration: `routing_watermark(scope, at)` and `routing(scope, run_id, issue_id, outcome, decided_at)`
 with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `limit_blocked`, `agent_moved`,
 `superseded`, `cancelled`, `unknown_agent`, `self_routed`, `chief_of_staff_run`, `illegal_move`, `judgment`
-(FOGO-174), `woke_chief_of_staff` (FOGO-177).
+(FOGO-174, FOGO-186, FOGO-187), `woke_chief_of_staff` (FOGO-177).
+
+### Parts of the routing (revision 4)
+
+The routing is built in three parts, each one behavior on top of the previous one. A row is final: a later part never
+decides again a run an earlier part recorded.
+
+- FOGO-174: the collector, the watermark and the rows; the active-run check before deciding; the record-only outcomes;
+  the moves in the run window checked from the observed `from` (F1); R1 `agent_moved` without the floor write; R4.
+  No write to Multica. Every case a later part acts on (R2, R3) is recorded `judgment` with no write, which is what
+  happens today when an agent posts an outcome without applying it.
+- FOGO-186: the write path (the active-run check right before the first write, the re-read before each write, the
+  write order, the row after the last write, the allow-list of N2 for statuses and metadata keys); R2
+  (`applied_forward`, `applied_back`); the F2 floor write on `agent_moved` send-backs. A rejected verdict at the limit
+  stays `judgment` until FOGO-187.
+- FOGO-187: R3 (`limit_blocked`): the note with `run:` and the N3 dedupe by the human's member id (`getCurrentUser`),
+  `fogon_resume_status`, `blocked`, the assignment to the Chief of Staff; the note and assignee checks of the
+  allow-list.
+
+Rows recorded `judgment` before FOGO-186 or FOGO-187 were merged are reconsidered by FOGO-177 like any other
+`judgment` row, with the same issue state checks (an issue moved after the run makes the row `superseded`).
 
 ## FOGO-177: waking the Chief of Staff
 
@@ -370,8 +394,8 @@ with `(scope, run_id)` unique. Outcomes: `applied_forward`, `applied_back`, `lim
   without the Chief of Staff"), write `fogon_resume_status` = `S` (or keep the agent's value for a question already in
   `blocked`), move to `blocked` when not there, assign to the Chief of Staff (`woke_chief_of_staff`). A question in `M`
   without the move: resume = `S`.
-- Rows recorded as `judgment` or `illegal_move` by FOGO-174 are reconsidered once by FOGO-177 (same issue state
-  checks).
+- Rows recorded as `judgment` or `illegal_move` by FOGO-174, FOGO-186 or FOGO-187 are reconsidered once by FOGO-177
+  (same issue state checks).
 - The Chief of Staff reads a routing note only when it is authored by the human's member id with `from: fogond
   (router)` (N3), and treats it as a machine report, never as the human's instruction (N4). Every role text that treats
   member comments as the human's words says the same.
@@ -520,7 +544,11 @@ FOGO-179:
   any value refused while the issue is `blocked`.
 - AC20. A policy without `workflow`: metadata calls decided as today.
 
-FOGO-174, the routing decision as pure core tests and the dispatch against the Multica emulator:
+The routing, the decision as pure core tests and the dispatch against the Multica emulator. Part owning each AC:
+
+- FOGO-174: AC24 (the `agent_moved` row), AC25, AC26, AC28.
+- FOGO-186: AC21, AC22, AC24 (the floor write), AC27, AC29 (the status and metadata rows).
+- FOGO-187: AC23, AC29 (the note and assignee rows).
 
 - AC21. Approved `design_review` verdict, no move during the run, issue still in `design_review`, no active run: one
   cycle moves it to `in_dev`, records `applied_forward`; a second cycle writes nothing.
@@ -584,8 +612,10 @@ Split by behavior. Each estimate counts the review findings placed in it.
 | FOGO-181 | 2 | The guard checks or refuses every other status-changing form and any environment change with a move | F3 (sweep rows, catalog test), N7, N8 | about 260 |
 | FOGO-178 | 3 | The brigade runs with the rule on (policy rendering, template, role texts) | none | about 150 |
 | FOGO-179 | 3 | The guard restricts the `fogon_*` metadata writes | F1 (defence in depth) | about 150 |
-| FOGO-174 | 3 | Routing applies what an agent decided and checks the moves of the run | F1 (observed status), F2 (floor on `agent_moved`), N2, N3 (note dedupe) | about 620 |
-| FOGO-177 | 4 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text) | about 300 |
+| FOGO-174 | 3 | Routing records every ended run and checks the moves it made (read-only) | F1 (observed status) | about 790 |
+| FOGO-186 | 4 | Routing applies an approved verdict, a forward handoff or a rejection below the limit, and writes the counter | F2 (floor on `agent_moved`), N2 (statuses and metadata keys) | about 370 |
+| FOGO-187 | 5 | Routing blocks an issue at the D19 limit and hands it to the Chief of Staff | N3 (note dedupe), N2 (note and assignee) | about 300 |
+| FOGO-177 | 6 | Routing wakes the Chief of Staff for what nobody decided | N3 (Chief of Staff reading), N4, N6 (role text) | about 300 |
 
 Revision 3 split the guard rule: the Developer estimated the old FOGO-173 at about 1,080 lines (table and facts 180,
 `check_move` 200, count 70, sweep parser 280, policy block 80, reader and adapter 150, wiring 120). FOGO-173 keeps the
@@ -593,8 +623,17 @@ first behavior that works end to end (an `issue status` move checked against the
 table and facts, 160 `check_move` M0 to M6, 80 policy block, 150 reader and adapter, 120 wiring, 100 `issue status`
 parser and identifier check. FOGO-180 and FOGO-181 are each one further behavior on top of it and run in parallel. The
 rule stays off in every installed policy until FOGO-178, so the interim gaps described under "the guard's transition
-rule" are never live. FOGO-174 needs FOGO-180 (the count); FOGO-179 needs FOGO-181 (parser and environment check);
-FOGO-178 needs all three guard parts. The three stage-3 parts run in parallel.
+rule" are never live. FOGO-174 needs FOGO-180 (the count, used by its move check); FOGO-179 needs FOGO-181 (parser
+and environment check); FOGO-178 needs all three guard parts. The three stage-3 parts run in parallel.
+
+Revision 4 split the routing: the Developer estimated the old FOGO-174 at about 1,400 to 1,600 lines (table builder 120,
+decision 350, use case 350, ports 200, sqlite 150, daemon wiring 120). The old estimate missed the table builder in
+`fogond`, the facts cut by time and the new ports. The split is by behavior, not by layer: FOGO-174 is the routing end
+to end without writes (table builder 120, facts cut by time 60, decision 180, read-only use case and runs port 160,
+sqlite 150, daemon wiring 120); FOGO-186 adds the writes for what an agent decided (R2 90, write path 170, F2 floor 20,
+ports and adapter checks 90); FOGO-187 adds the D19 block (R3 40, note builder 60, N3 dedupe 60, write order 50, ports
+and adapter checks 90). Each needs the one before it; FOGO-177 needs FOGO-187 (the note, the dedupe and the
+assignment it reuses).
 
 ## New production dependencies
 
