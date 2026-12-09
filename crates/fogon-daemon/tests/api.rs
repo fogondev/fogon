@@ -4960,12 +4960,26 @@ fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
     // AC25i: the handoff edited after the move does not count; edited before it does.
     assert_eq!(outcome(29).map(|row| row.0), Some("illegal_move"));
     assert_eq!(outcome(30).map(|row| row.0), Some("allowed"));
-    // AC25g: only reads reached Multica.
+    // AC25g: the move check itself only reads. The only writes that reach Multica are the hand-over
+    // of an `illegal_move` row to the Chief of Staff (FOGO-177): the routing note, the resume
+    // status, `blocked` and the assignment; never a status set back.
     let writes: Vec<Value> = requests(&emulator)
         .into_iter()
         .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
         .collect();
-    assert!(writes.is_empty(), "{writes:?}");
+    let handover = |r: &Value| {
+        let body = r["body"].as_str().unwrap_or_default();
+        match r["method"].as_str() {
+            Some("POST") => body.contains("from: fogond (router)") && body.contains("move: "),
+            _ => {
+                path_has(r, "/metadata/fogon_resume_status")
+                    || body == "{\"status\":\"blocked\"}"
+                    || body.contains("\"assignee_type\":\"agent\"")
+            }
+        }
+    };
+    assert!(writes.iter().all(handover), "{writes:?}");
+    assert!(writes.len() <= 8, "{writes:?}");
 }
 
 /// The `routing` rows (run id, outcome) of the state database.
