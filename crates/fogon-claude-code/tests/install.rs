@@ -60,6 +60,7 @@ fn setup() -> Option<Setup> {
 impl Setup {
     fn options(&self) -> InstallOptions {
         InstallOptions {
+            os_sandbox: true,
             dir: self.dir.clone(),
             guard: self.guard.clone(),
             stack_commands: StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]),

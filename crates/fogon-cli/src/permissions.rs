@@ -25,6 +25,10 @@ pub(crate) struct InstallArgs {
     pub(crate) allow_group_writable_guard: bool,
     pub(crate) memory: Option<PathBuf>,
     pub(crate) mcp_server: Option<PathBuf>,
+    /// The global `--state`: where `fogon sync` recorded the ids the `ci-gate` role needs.
+    pub(crate) state: Option<PathBuf>,
+    /// `--no-os-sandbox`: the roles run inside a microVM (D82).
+    pub(crate) no_os_sandbox: bool,
 }
 
 /// `$HOME/.fogon` unless `--dir` says otherwise.
@@ -139,11 +143,13 @@ fn install_options(
         memory: memory_path(args.memory, std::env::var("FOGON_MEMORY_PATH").ok(), home)?,
         allow_group_writable_guard: args.allow_group_writable_guard,
     };
+    let (state, os_sandbox) = (args.state, !args.no_os_sandbox);
     match factory {
         Some(factory) => {
             let mut options =
                 install_inputs(factory, machine, stack).map_err(|error| error.to_string())?;
-            options.ci_gate = ci_gate_inputs(factory)?;
+            options.ci_gate = ci_gate_inputs(factory, state)?;
+            options.os_sandbox = os_sandbox;
             Ok(options)
         }
         None => Ok(InstallOptions {
@@ -160,6 +166,7 @@ fn install_options(
             orchestrator_host: None,
             repos: Vec::new(),
             ci_gate: None,
+            os_sandbox,
         }),
     }
 }
@@ -180,7 +187,10 @@ fn find_gh(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
 
 /// What the `ci-gate` hook needs (D76): `gh`, and the ids `fogon sync` recorded for the Chief of
 /// Staff and each `ci` project. `None` when no project runs the CI gate.
-fn ci_gate_inputs(factory: &Factory) -> Result<Option<CiGateSettings>, String> {
+fn ci_gate_inputs(
+    factory: &Factory,
+    state: Option<PathBuf>,
+) -> Result<Option<CiGateSettings>, String> {
     use fogon_core::factory::application::{StateStore, ci_gate_settings, sync_scope};
     use fogon_core::factory::domain::IntegrationGate;
     if factory
@@ -198,7 +208,7 @@ fn ci_gate_inputs(factory: &Factory) -> Result<Option<CiGateSettings>, String> {
     )
     .map_err(|error| error.to_string())?;
     let path = fogon_sqlite::resolve_state_path(
-        None,
+        state,
         std::env::var_os("FOGON_STATE_PATH"),
         std::env::var_os("HOME").map(PathBuf::from),
     )

@@ -1,0 +1,1091 @@
+//! `fogon sandbox`: the brigade's Docker Sandboxes runtime (D82).
+//!
+//! `build` makes the template, `up` creates one sandbox per role and installs the roles' settings
+//! inside, `serve` runs the memory bridge and the brigade's Multica daemon with this command's
+//! `exec` as its `claude`. `relay` is the `fogon-mcp` the sandboxes run.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use fogon_sandbox::bridge::{self, Bridge, Header};
+use fogon_sandbox::config::SandboxConfig;
+use fogon_sandbox::shim::{self, ExecPlan, GUEST_FOGON, Run};
+
+use crate::say;
+
+/// `fogon sandbox` and its options.
+#[derive(Debug, clap::Args)]
+pub(crate) struct SandboxArgs {
+    /// The sandbox configuration (default `~/.fogon/sandbox.yaml`; every key is optional).
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+    #[command(subcommand)]
+    command: SandboxCommand,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum SandboxCommand {
+    /// Build the template image from `sandbox/Dockerfile` and load it into Docker Sandboxes.
+    ///
+    /// Run it from the repository root (or pass `--context`). Existing sandboxes keep the template
+    /// they were created from: recreate them with `fogon sandbox down --remove` and `up`.
+    Build {
+        /// The repository root, the build context.
+        #[arg(long, default_value = ".")]
+        context: PathBuf,
+    },
+    /// Create (or update) one sandbox per role and install the roles' settings inside.
+    ///
+    /// Without roles, every role of `factory.yaml`. Safe to run again: it only creates what is
+    /// missing and reinstalls the settings. The sandboxes are left stopped: each starts with its
+    /// role's first turn.
+    Up {
+        /// Only these roles (for example `developer devops`).
+        roles: Vec<String>,
+    },
+    /// Show the template, the token file, the bridge and the sandboxes.
+    Status,
+    /// Stop the sandboxes (they keep their disks); `--remove` deletes them.
+    Down {
+        /// Delete the sandboxes and everything installed in them.
+        #[arg(long)]
+        remove: bool,
+        /// Only these roles.
+        roles: Vec<String>,
+    },
+    /// Run the memory bridge and the brigade's Multica daemon, in the foreground.
+    Serve,
+    /// Run only the memory bridge, in the foreground.
+    Bridge,
+    /// The `claude` the Multica daemon starts: runs the turn inside the role's sandbox.
+    #[command(hide = true)]
+    Exec {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// The `fogon-mcp` inside a sandbox: sends the command to the memory bridge.
+    #[command(hide = true)]
+    Relay {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+/// Where the host keeps the runtime's own files.
+fn state_dir(home: &Path) -> PathBuf {
+    home.join(".fogon").join("sandbox")
+}
+
+fn program(var: &str, default: &str) -> String {
+    std::env::var(var)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+fn sbx() -> Command {
+    Command::new(program("FOGON_SBX", "sbx"))
+}
+
+/// Runs one `fogon sandbox` command.
+pub(crate) fn run(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    args: SandboxArgs,
+    factory_file: &Path,
+    home: Option<&Path>,
+) -> ExitCode {
+    if let SandboxCommand::Relay { args } = &args.command {
+        return relay(err, args, home);
+    }
+    let Some(home) = home else {
+        say(err, "fogon sandbox: HOME is not set");
+        return ExitCode::from(2);
+    };
+    let file = args
+        .file
+        .clone()
+        .unwrap_or_else(|| home.join(".fogon").join("sandbox.yaml"));
+    let config = match SandboxConfig::load(&file, home) {
+        Ok(config) => config,
+        Err(error) => {
+            say(err, &format!("fogon sandbox: {error}"));
+            return ExitCode::from(2);
+        }
+    };
+    let result = match args.command {
+        SandboxCommand::Exec { args } => return exec(out, err, &config, &args, home),
+        SandboxCommand::Relay { .. } => unreachable!("handled above"),
+        SandboxCommand::Build { context } => build(out, &config, &context, home),
+        SandboxCommand::Up { roles } => up(out, &config, factory_file, roles, home),
+        SandboxCommand::Status => status(out, &config, &file, home),
+        SandboxCommand::Down { remove, roles } => down(out, &config, factory_file, roles, remove),
+        SandboxCommand::Serve => serve(out, &config, home, true),
+        SandboxCommand::Bridge => serve(out, &config, home, false),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            say(err, &format!("fogon sandbox: {error}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// build
+
+/// The version in `multica version`'s first line (`multica 0.11.1 (commit: ...)`).
+fn multica_version(text: &str) -> Option<String> {
+    let version = text.lines().next()?.strip_prefix("multica ")?;
+    let version = version.split_whitespace().next()?;
+    version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        .then(|| version.to_owned())
+}
+
+fn build(
+    out: &mut dyn Write,
+    config: &SandboxConfig,
+    context: &Path,
+    home: &Path,
+) -> Result<(), String> {
+    let dockerfile = context.join("sandbox").join("Dockerfile");
+    if !dockerfile.is_file() {
+        return Err(format!(
+            "{} not found: run it from the repository root or pass --context",
+            dockerfile.display()
+        ));
+    }
+    let docker = program("FOGON_DOCKER", "docker");
+    say(
+        out,
+        &format!(
+            "building {} (this takes a while the first time)",
+            config.template
+        ),
+    );
+    let mut docker_build = Command::new(&docker);
+    docker_build
+        .args(["build", "-f"])
+        .arg(&dockerfile)
+        .args(["-t", &config.template]);
+    // The roles' multica CLI matches the host's daemon; without one, the Dockerfile's default.
+    let multica = Command::new(program("FOGON_MULTICA", "multica"))
+        .arg("version")
+        .output()
+        .ok()
+        .and_then(|o| multica_version(&String::from_utf8_lossy(&o.stdout)));
+    if let Some(version) = &multica {
+        say(out, &format!("multica CLI for the roles: {version}"));
+        docker_build.args(["--build-arg", &format!("MULTICA_VERSION={version}")]);
+    }
+    status_of(docker_build.arg(context), "docker build")?;
+    let version = output_of(
+        Command::new(&docker).args([
+            "run",
+            "--rm",
+            "--entrypoint",
+            "claude",
+            &config.template,
+            "--version",
+        ]),
+        "claude --version in the template",
+    )?;
+    let dir = state_dir(home);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(dir.join("claude-version"), version.trim())
+        .map_err(|e| format!("claude-version: {e}"))?;
+    let tar = dir.join("template.tar");
+    status_of(
+        Command::new(&docker)
+            .args(["save", "-o"])
+            .arg(&tar)
+            .arg(&config.template),
+        "docker save",
+    )?;
+    let loaded = status_of(
+        sbx().args(["template", "load"]).arg(&tar),
+        "sbx template load",
+    );
+    let _ = std::fs::remove_file(&tar);
+    loaded?;
+    say(
+        out,
+        &format!("loaded {} ({})", config.template, version.trim()),
+    );
+    say(
+        out,
+        "existing sandboxes keep their old template: `fogon sandbox down --remove` and `fogon sandbox up` to recreate them",
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// up
+
+fn factory_roles(
+    factory_file: &Path,
+) -> Result<(fogon_core::factory::domain::Factory, Vec<String>), String> {
+    let env = crate::ProcessEnvironment;
+    let factory = crate::config::try_load(factory_file, &crate::config::WithoutToken(&env))
+        .map_err(|failure| match failure {
+            crate::config::Failure::Source(text) => text,
+            crate::config::Failure::Issues(lines) => lines.join("; "),
+        })?;
+    let roles: BTreeSet<String> = factory
+        .agents()
+        .iter()
+        .map(|agent| agent.role.id().to_owned())
+        .collect();
+    Ok((factory, roles.into_iter().collect()))
+}
+
+fn chosen_roles(factory_file: &Path, roles: Vec<String>) -> Result<Vec<String>, String> {
+    if roles.is_empty() {
+        return factory_roles(factory_file).map(|(_, roles)| roles);
+    }
+    for role in &roles {
+        if !fogon_sandbox::config::is_role_name(role) {
+            return Err(format!("{role:?} is not a role name"));
+        }
+    }
+    Ok(roles)
+}
+
+fn up(
+    out: &mut dyn Write,
+    config: &SandboxConfig,
+    factory_file: &Path,
+    roles: Vec<String>,
+    home: &Path,
+) -> Result<(), String> {
+    let (factory, all) = factory_roles(factory_file)?;
+    let roles = if roles.is_empty() {
+        all
+    } else {
+        chosen_roles(factory_file, roles)?
+    };
+    if !config.workspaces.is_dir() {
+        std::fs::create_dir_all(&config.workspaces)
+            .map_err(|e| format!("{}: {e}", config.workspaces.display()))?;
+    }
+    if !config.env_file.is_file() {
+        say(
+            out,
+            &format!(
+                "warning: {} is missing: the sandboxes have no Claude session. Create it with CLAUDE_CODE_OAUTH_TOKEN=<token from `claude setup-token`> (mode 0600)",
+                config.env_file.display()
+            ),
+        );
+    }
+    let dir = state_dir(home);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tokens_file = dir.join("bridge.json");
+    let mut tokens = read_tokens(&tokens_file);
+    let seed = Seed::new(&factory, factory_file, home)?;
+    for role in &roles {
+        let name = config.sandbox_name(role);
+        say(out, &format!("== {name}"));
+        ensure_sandbox(out, config, role, &name)?;
+        let token = tokens.entry(role.clone()).or_insert_with(new_token).clone();
+        seed.install(out, config, &name, &token)?;
+        // Stopped until its first turn: `sbx exec` starts it again in about a second.
+        let _ = sbx()
+            .args(["stop", &name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    write_private(
+        &tokens_file,
+        &serde_json::to_string_pretty(&tokens).map_err(|e| e.to_string())?,
+    )?;
+    let wrapper = write_wrapper(&dir)?;
+    say(
+        out,
+        &format!("claude for the Multica daemon: {}", wrapper.display()),
+    );
+    say(
+        out,
+        "next: `fogon sandbox serve` (bridge + daemon), `fogon sandbox status` to check",
+    );
+    Ok(())
+}
+
+fn ensure_sandbox(
+    out: &mut dyn Write,
+    config: &SandboxConfig,
+    role: &str,
+    name: &str,
+) -> Result<(), String> {
+    let settings = config.role(role);
+    let exists = sbx()
+        .args(["inspect", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if exists {
+        say(out, "exists");
+    } else {
+        let mut create = sbx();
+        create.args([
+            "create",
+            "--name",
+            name,
+            "--pull",
+            "never",
+            "-t",
+            &config.template,
+            "--no-progress",
+        ]);
+        if let Some(memory) = &settings.memory {
+            create.args(["-m", memory]);
+        }
+        if let Some(cpus) = settings.cpus {
+            create.args(["--cpus", &cpus.to_string()]);
+        }
+        create
+            .arg("claude")
+            .arg(&config.workspaces)
+            .args(&settings.mounts);
+        status_of(&mut create, "sbx create")?;
+    }
+    let port = config.bridge_port;
+    let mut rules = vec![
+        format!("localhost:{port}"),
+        format!("host.docker.internal:{port}"),
+    ];
+    rules.extend(settings.network.iter().cloned());
+    for rule in rules {
+        // An allow rule that is already there is refused: that is fine.
+        let _ = sbx()
+            .args(["policy", "allow", "network", "--sandbox", name, &rule])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    github_secret(out, config, name)?;
+    for port in &settings.ports {
+        let _ = sbx()
+            .args(["port", "publish", name, port])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    Ok(())
+}
+
+/// Hands the brigade's GitHub token to the sandbox's credential proxy, through stdin.
+fn github_secret(out: &mut dyn Write, config: &SandboxConfig, name: &str) -> Result<(), String> {
+    let Ok(token) = std::fs::read(&config.github_token_file) else {
+        say(
+            out,
+            &format!(
+                "warning: {} is missing: this sandbox cannot push or use gh",
+                config.github_token_file.display()
+            ),
+        );
+        return Ok(());
+    };
+    // `--force` replaces the token `up` set before; the prompt and its echo stay out of the output.
+    let mut child = sbx()
+        .args([
+            "--no-input",
+            "secret",
+            "set",
+            "github",
+            "--force",
+            "--sandbox",
+            name,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("sbx: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(String::from_utf8_lossy(&token).trim().as_bytes())
+            .map_err(|e| format!("sbx secret set: {e}"))?;
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        say(out, "github token handed to the credential proxy");
+        Ok(())
+    } else {
+        // sbx masks the secret in its messages; the first line says why.
+        let why = String::from_utf8_lossy(&output.stderr);
+        let why = why
+            .lines()
+            .find(|line| line.contains("error"))
+            .unwrap_or("")
+            .trim();
+        Err(format!(
+            "sbx secret set github --sandbox {name} failed: {why}"
+        ))
+    }
+}
+
+/// What every sandbox gets: the factory file, a copy of the sync state and the variables the
+/// factory names.
+struct Seed {
+    factory_text: Vec<u8>,
+    state: Vec<u8>,
+    env: Vec<(String, String)>,
+}
+
+impl Seed {
+    fn new(
+        factory: &fogon_core::factory::domain::Factory,
+        factory_file: &Path,
+        home: &Path,
+    ) -> Result<Self, String> {
+        let factory_text =
+            std::fs::read(factory_file).map_err(|e| format!("{}: {e}", factory_file.display()))?;
+        let state_path = fogon_sqlite::resolve_state_path(
+            None,
+            std::env::var_os("FOGON_STATE_PATH"),
+            Some(home.to_path_buf()),
+        )
+        .map_err(|e| e.to_string())?;
+        let copy = state_dir(home).join("state-copy.db");
+        let _ = std::fs::remove_file(&copy);
+        // A consistent single-file copy, WAL included, without writing to the live database.
+        status_of(
+            Command::new(program("FOGON_SQLITE3", "sqlite3"))
+                .arg("-readonly")
+                .arg(&state_path)
+                .arg(format!(".backup '{}'", copy.display())),
+            "sqlite3 .backup of the sync state",
+        )?;
+        let state = std::fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+        let _ = std::fs::remove_file(&copy);
+        let text = String::from_utf8_lossy(&factory_text);
+        let mut env = vec![
+            (
+                "MULTICA_URL".to_owned(),
+                factory.orchestrator().url().to_owned(),
+            ),
+            (
+                "MULTICA_WORKSPACE".to_owned(),
+                factory.orchestrator().workspace().to_owned(),
+            ),
+        ];
+        for name in referenced_vars(&text) {
+            let value = if name.to_ascii_uppercase().contains("TOKEN") {
+                "not-used".to_owned()
+            } else {
+                std::env::var(&name).unwrap_or_default()
+            };
+            env.retain(|(known, _)| known != &name);
+            env.push((name, value));
+        }
+        Ok(Self {
+            factory_text,
+            state,
+            env,
+        })
+    }
+
+    fn install(
+        &self,
+        out: &mut dyn Write,
+        config: &SandboxConfig,
+        name: &str,
+        token: &str,
+    ) -> Result<(), String> {
+        put(name, ".fogon/seed/factory.yaml", &self.factory_text)?;
+        put(name, ".fogon/seed/state.db", &self.state)?;
+        let bridge = serde_json::json!({
+            "address": format!("host.docker.internal:{}", config.bridge_port),
+            "token": token,
+        });
+        put(name, ".fogon/bridge.json", bridge.to_string().as_bytes())?;
+        let mut install = sbx();
+        install.args([
+            "exec",
+            "-e",
+            &format!("FOGON_STATE_PATH={GUEST_FOGON}/seed/state.db"),
+        ]);
+        for (key, value) in &self.env {
+            install.args(["-e", &format!("{key}={value}")]);
+        }
+        install.args([
+            name,
+            "sh",
+            "-c",
+            &format!(
+                "cd {GUEST_FOGON} && mkdir -p brasa && fogon permissions install --no-os-sandbox --config seed/factory.yaml --state seed/state.db --stack-commands '{}'",
+                config.stack_commands.replace('\'', "")
+            ),
+        ]);
+        let text = output_of(&mut install, "fogon permissions install in the sandbox")?;
+        if let Some(line) = text.lines().last() {
+            say(out, line);
+        }
+        for (key, value) in [
+            ("user.name", &config.git_name),
+            ("user.email", &config.git_email),
+        ] {
+            if let Some(value) = value {
+                status_of(
+                    sbx().args(["exec", name, "git", "config", "--global", key, value]),
+                    "git config",
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `${NAME}` references in the factory file.
+fn referenced_vars(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        rest = &rest[start + 2..];
+        if let Some(end) = rest.find('}') {
+            let name = &rest[..end];
+            if !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !names.iter().any(|known| known == name)
+            {
+                names.push(name.to_owned());
+            }
+            rest = &rest[end..];
+        }
+    }
+    names
+}
+
+/// Writes `bytes` to `path` (relative to the agent's home) inside the sandbox, mode 0600.
+fn put(sandbox: &str, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let script =
+        format!("umask 077; mkdir -p \"$(dirname \"$HOME/{path}\")\" && cat > \"$HOME/{path}\"");
+    let mut child = sbx()
+        .args(["exec", "-i", sandbox, "sh", "-c", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("sbx: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(bytes)
+            .map_err(|e| format!("writing {path}: {e}"))?;
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("could not write {path} in {sandbox}"))
+    }
+}
+
+fn read_tokens(path: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn new_token() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 24];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    assert!(read.is_ok(), "no /dev/urandom: cannot make a bridge token");
+    bytes
+        .iter()
+        .fold(String::with_capacity(48), |mut hex, byte| {
+            let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+            hex
+        })
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `~/.fogon/sandbox/bin/claude`: what `MULTICA_CLAUDE_PATH` points at.
+fn write_wrapper(dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = std::env::current_exe().map_err(|e| format!("this executable: {e}"))?;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let path = bin.join("claude");
+    let text = format!(
+        "#!/bin/sh\n# Written by `fogon sandbox up`: runs each brigade turn inside the role's sandbox.\nexec '{}' sandbox exec \"$@\"\n",
+        exe.display().to_string().replace('\'', "'\\''")
+    );
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+// ---------------------------------------------------------------------------------------------
+// status, down
+
+fn status(
+    out: &mut dyn Write,
+    config: &SandboxConfig,
+    file: &Path,
+    home: &Path,
+) -> Result<(), String> {
+    let mark = |ok: bool| if ok { "ok  " } else { "MISSING" };
+    say(
+        out,
+        &format!(
+            "config     {} ({})",
+            file.display(),
+            if file.is_file() { "file" } else { "defaults" }
+        ),
+    );
+    let templates =
+        output_of(sbx().args(["template", "ls"]), "sbx template ls").unwrap_or_default();
+    let (repo, tag) = config
+        .template
+        .split_once(':')
+        .unwrap_or((&config.template, "latest"));
+    let has_template = templates
+        .lines()
+        .any(|line| line.contains(repo) && line.split_whitespace().nth(1) == Some(tag));
+    say(
+        out,
+        &format!("{} template {}", mark(has_template), config.template),
+    );
+    say(
+        out,
+        &format!(
+            "{} token    {}",
+            mark(config.env_file.is_file()),
+            config.env_file.display()
+        ),
+    );
+    let version =
+        std::fs::read_to_string(state_dir(home).join("claude-version")).unwrap_or_default();
+    say(
+        out,
+        &format!("{} claude   {}", mark(!version.is_empty()), version.trim()),
+    );
+    let bridge = TcpStream::connect_timeout(
+        &([127, 0, 0, 1], config.bridge_port).into(),
+        Duration::from_millis(300),
+    )
+    .is_ok();
+    say(
+        out,
+        &format!("{} bridge   127.0.0.1:{}", mark(bridge), config.bridge_port),
+    );
+    say(
+        out,
+        &format!("     workspaces {}", config.workspaces.display()),
+    );
+    let list = output_of(sbx().arg("ls"), "sbx ls")?;
+    for (index, line) in list.lines().enumerate() {
+        if index == 0 || line.trim_start().starts_with(&config.prefix) {
+            say(out, line);
+        }
+    }
+    Ok(())
+}
+
+fn down(
+    out: &mut dyn Write,
+    config: &SandboxConfig,
+    factory_file: &Path,
+    roles: Vec<String>,
+    remove: bool,
+) -> Result<(), String> {
+    let roles = if roles.is_empty() {
+        let names = output_of(sbx().args(["ls", "-q"]), "sbx ls")?;
+        names
+            .lines()
+            .filter_map(|name| name.trim().strip_prefix(&config.prefix).map(str::to_owned))
+            .collect()
+    } else {
+        chosen_roles(factory_file, roles)?
+    };
+    for role in roles {
+        let name = config.sandbox_name(&role);
+        let verb = if remove {
+            ["rm", "-f"].as_slice()
+        } else {
+            ["stop"].as_slice()
+        };
+        let ok = sbx()
+            .args(verb)
+            .arg(&name)
+            .status()
+            .is_ok_and(|s| s.success());
+        say(
+            out,
+            &format!(
+                "{} {name}",
+                if ok {
+                    if remove { "removed" } else { "stopped" }
+                } else {
+                    "failed"
+                }
+            ),
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// serve, bridge
+
+fn serve(
+    out: &mut dyn Write,
+    config: &SandboxConfig,
+    home: &Path,
+    with_daemon: bool,
+) -> Result<(), String> {
+    let db = start_bridge(config, home)?;
+    say(
+        out,
+        &format!(
+            "memory bridge on port {} → {}",
+            config.bridge_port,
+            db.display()
+        ),
+    );
+    if !with_daemon {
+        loop {
+            std::thread::park();
+        }
+    }
+    let wrapper = state_dir(home).join("bin").join("claude");
+    if !wrapper.is_file() {
+        return Err("no claude wrapper: run `fogon sandbox up` first".to_owned());
+    }
+    let multica = program("FOGON_MULTICA", "multica");
+    say(
+        out,
+        &format!(
+            "Multica daemon: profile {}, runs in {}",
+            config.multica_profile,
+            config.workspaces.display()
+        ),
+    );
+    let _ = out.flush();
+    let mut daemon = Command::new(&multica);
+    daemon
+        .args([
+            "--profile",
+            &config.multica_profile,
+            "daemon",
+            "start",
+            "--foreground",
+        ])
+        .arg("--workspaces-root")
+        .arg(&config.workspaces)
+        .env("MULTICA_CLAUDE_PATH", &wrapper)
+        // Only the sandboxed claude: no other agent CLI on the daemon's PATH.
+        .env("PATH", daemon_path(&multica));
+    if let Some(id) = &config.daemon_id {
+        daemon.env("MULTICA_DAEMON_ID", id);
+    }
+    // Run directories are never reused: their Rust target/ and node_modules/ are dead weight
+    // once the run ends, so the daemon's GC removes them after an hour (unless already set).
+    for (key, value) in [
+        (
+            "MULTICA_GC_ARTIFACT_PATTERNS",
+            "node_modules,.next,.turbo,target",
+        ),
+        ("MULTICA_GC_ARTIFACT_TTL", "1h"),
+        ("MULTICA_GC_INTERVAL", "30m"),
+    ] {
+        if std::env::var_os(key).is_none() {
+            daemon.env(key, value);
+        }
+    }
+    let status = daemon.status().map_err(|e| format!("{multica}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("the Multica daemon ended: {status}"))
+    }
+}
+
+/// Starts the bridge's listeners (IPv4 and IPv6 loopback) in the background; returns Brasa's
+/// database it serves.
+fn start_bridge(config: &SandboxConfig, home: &Path) -> Result<PathBuf, String> {
+    let tokens: BTreeMap<String, String> = read_tokens(&state_dir(home).join("bridge.json"))
+        .into_iter()
+        .map(|(role, token)| (token, role))
+        .collect();
+    if tokens.is_empty() {
+        return Err("no bridge tokens: run `fogon sandbox up` first".to_owned());
+    }
+    let mcp = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("fogon-mcp")))
+        .filter(|path| path.is_file())
+        .ok_or("fogon-mcp is not next to this fogon")?;
+    let db = std::env::var_os("FOGON_MEMORY_PATH")
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || home.join(".fogon").join("brasa").join("memory.db"),
+            PathBuf::from,
+        );
+    if let Some(parent) = db.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let base_env = ["HOME", "PATH", "LANG", "TMPDIR"]
+        .iter()
+        .filter_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|value| ((*key).to_owned(), value))
+        })
+        .collect();
+    let served = Arc::new(Bridge {
+        mcp,
+        db: db.clone(),
+        tokens,
+        base_env,
+    });
+    let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| {
+        let _ = writeln!(std::io::stderr(), "fogon sandbox bridge: {line}");
+    });
+    let mut bound = 0;
+    for address in [
+        format!("127.0.0.1:{}", config.bridge_port),
+        format!("[::1]:{}", config.bridge_port),
+    ] {
+        match TcpListener::bind(&address) {
+            Ok(listener) => {
+                bound += 1;
+                let served = Arc::clone(&served);
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || bridge::serve(&listener, &served, &log));
+            }
+            Err(error) if bound == 0 => return Err(format!("bridge on {address}: {error}")),
+            Err(_) => {}
+        }
+    }
+    Ok(db)
+}
+
+fn daemon_path(multica: &str) -> String {
+    let mut path = "/usr/bin:/bin:/usr/sbin:/sbin".to_owned();
+    let located = Path::new(multica)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("PATH").and_then(|paths| {
+                std::env::split_paths(&paths).find(|dir| dir.join(multica).is_file())
+            })
+        });
+    if let Some(dir) = located {
+        path = format!("{}:{path}", dir.display());
+    }
+    path
+}
+
+// ---------------------------------------------------------------------------------------------
+// exec, relay
+
+fn exec(
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    config: &SandboxConfig,
+    args: &[String],
+    home: &Path,
+) -> ExitCode {
+    if args == ["--version"] {
+        let version =
+            std::fs::read_to_string(state_dir(home).join("claude-version")).unwrap_or_default();
+        if version.trim().is_empty() {
+            say(
+                err,
+                "fogon sandbox exec: no template yet: run `fogon sandbox build`",
+            );
+            return ExitCode::FAILURE;
+        }
+        say(out, version.trim());
+        return ExitCode::SUCCESS;
+    }
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let read = |path: &Path| std::fs::read_to_string(path).ok();
+    let plan = match shim::plan(
+        config,
+        &Run {
+            env: &env,
+            args,
+            cwd: &cwd,
+            pid: std::process::id(),
+            read_settings: &read,
+        },
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            say(err, &format!("fogon sandbox exec: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    match run_turn(&plan) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            say(err, &format!("fogon sandbox exec: {error}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the turn; on SIGTERM or SIGINT (a cancel) ends the process group inside the sandbox,
+/// because ending `sbx exec` does not.
+fn run_turn(plan: &ExecPlan) -> Result<u8, String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut child = sbx()
+        .args(&plan.sbx_args)
+        .spawn()
+        .map_err(|e| format!("sbx: {e}"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let kill = shim::kill_args(plan, 10);
+    runtime.block_on(async move {
+        let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+        let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+        let wait = tokio::task::spawn_blocking(move || child.wait());
+        tokio::pin!(wait);
+        let code = |status: std::process::ExitStatus| {
+            u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)
+        };
+        tokio::select! {
+            status = &mut wait => {
+                let status = status.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                Ok(code(status))
+            }
+            _ = term.recv() => cancel(kill, wait).await,
+            _ = int.recv() => cancel(kill, wait).await,
+        }
+    })
+}
+
+async fn cancel(
+    kill: Vec<String>,
+    wait: std::pin::Pin<&mut tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>>,
+) -> Result<u8, String> {
+    let _ = tokio::task::spawn_blocking(move || {
+        sbx()
+            .args(&kill)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    })
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(15), wait).await;
+    Ok(143)
+}
+
+fn relay(err: &mut dyn Write, args: &[String], home: Option<&Path>) -> ExitCode {
+    // A hook must never block the role's turn: `pack` and `reflected` exit 0 on failure.
+    let hook = matches!(args.first().map(String::as_str), Some("pack" | "reflected"));
+    let fail = |err: &mut dyn Write, message: &str| {
+        say(err, &format!("fogon-mcp (sandbox relay): {message}"));
+        if hook {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    };
+    let Some(home) = home else {
+        return fail(err, "HOME is not set");
+    };
+    let path = home.join(".fogon").join("bridge.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return fail(
+            err,
+            &format!(
+                "{} is missing: run `fogon sandbox up` on the host",
+                path.display()
+            ),
+        );
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return fail(err, &format!("{} is not valid", path.display()));
+    };
+    let (Some(address), Some(token)) = (value["address"].as_str(), value["token"].as_str()) else {
+        return fail(err, &format!("{} has no address or token", path.display()));
+    };
+    let header = Header {
+        token: token.to_owned(),
+        args: args.to_vec(),
+        env: std::env::vars()
+            .filter(|(name, _)| name.starts_with("MULTICA_"))
+            .collect(),
+    };
+    match bridge::relay(address, &header, std::io::stdin(), &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(err, &format!("memory bridge at {address}: {error}")),
+    }
+}
+
+fn status_of(command: &mut Command, what: &str) -> Result<(), String> {
+    let status = command.status().map_err(|e| format!("{what}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{what} failed ({status})"))
+    }
+}
+
+fn output_of(command: &mut Command, what: &str) -> Result<String, String> {
+    let output = command
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("{what}: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!("{what} failed ({})", output.status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{multica_version, referenced_vars};
+
+    #[test]
+    fn the_multica_version_comes_from_its_first_line() {
+        assert_eq!(
+            multica_version("multica 0.11.1 (commit: e1fe10d66, built: x)\ngo: go1.27.4\n"),
+            Some("0.11.1".to_owned())
+        );
+        assert_eq!(multica_version("multica 0.11.1;rm -rf /\n"), None);
+        assert_eq!(multica_version("something else\n"), None);
+    }
+
+    #[test]
+    fn finds_the_factory_variables_once() {
+        assert_eq!(
+            referenced_vars(
+                "url: ${MULTICA_URL}\ntoken: ${MULTICA_TOKEN}\nw: ${MULTICA_URL} ${bad-name} ${}"
+            ),
+            vec!["MULTICA_URL".to_owned(), "MULTICA_TOKEN".to_owned()]
+        );
+    }
+}
