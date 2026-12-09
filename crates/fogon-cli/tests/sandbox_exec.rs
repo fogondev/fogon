@@ -143,3 +143,44 @@ fn a_spawn_failure_leaves_no_file_and_no_value() {
     assert!(!stderr.contains("mat_secret"), "{stderr}");
     assert_eq!(leftovers(&scene).len(), 0);
 }
+
+/// AC6: a directory that is a symlink is refused, and nothing is written through it.
+#[test]
+fn a_symlinked_env_directory_is_refused_and_its_target_stays_empty() {
+    let scene = scene();
+    let target = scene.home.join("elsewhere");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(scene.home.join(".fogon/run")).unwrap();
+    std::os::unix::fs::symlink(&target, scene.home.join(".fogon/run/exec-env")).unwrap();
+    let output = command(&scene, &scene.fake, "0").output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("exec-env"), "{stderr}");
+    assert!(!stderr.contains("mat_secret"), "{stderr}");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    assert!(!scene.dir.join("args").exists());
+}
+
+/// AC8: a run sweeps files an hour old, keeps fresh ones, and leaves other runs' files alone.
+#[test]
+fn a_run_sweeps_old_env_files_and_keeps_fresh_ones() {
+    let scene = scene();
+    let dir = scene.home.join(".fogon/run/exec-env");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let (old, fresh) = (dir.join("old-1.env"), dir.join("fresh-2.env"));
+    fs::write(&old, "x").unwrap();
+    fs::write(&fresh, "x").unwrap();
+    let two_hours = std::time::SystemTime::now() - Duration::from_secs(7200);
+    fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(two_hours)
+        .unwrap();
+    let status = command(&scene, &scene.fake, "0").status().unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert!(!old.exists());
+    assert!(fresh.exists());
+    assert_eq!(leftovers(&scene), vec![fresh]);
+}
