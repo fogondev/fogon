@@ -233,7 +233,8 @@ fn add_routing_runs() -> Migration {
 }
 
 /// Migration 10: what the routing already handed to the Chief of Staff (FOGO-177), one row per
-/// subject (`run:<id>`, `move:<activity>`, `unreadable:<issue>`).
+/// subject (`run:<id>`, `move:<activity>`, `unreadable:<issue>`): `done` once handed over, with
+/// the failed attempts before.
 fn add_routing_escalations() -> Migration {
     Migration {
         version: 10,
@@ -244,6 +245,8 @@ fn add_routing_escalations() -> Migration {
                 .col(text_col(RoutingEscalation::Scope))
                 .col(text_col(RoutingEscalation::Subject))
                 .col(big_col(RoutingEscalation::At))
+                .col(big_col(RoutingEscalation::Failures))
+                .col(big_col(RoutingEscalation::Done))
                 .primary_key(
                     Index::create()
                         .col(RoutingEscalation::Scope)

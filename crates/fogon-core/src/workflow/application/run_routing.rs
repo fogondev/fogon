@@ -12,8 +12,8 @@ use crate::factory::application::{OrchestratorError, StateError};
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
 use crate::workflow::domain::AuthorKind;
 use crate::workflow::domain::routing::{
-    FORBIDDEN_STATUSES, Plan, Routed, RunFacts, Seen, classify, note_allowed, note_header_for,
-    note_text_for, refused, route, safe, wake_chief,
+    FORBIDDEN_STATUSES, Holder, Plan, Routed, RunFacts, Seen, blocked_without_chief, classify,
+    note_allowed, note_header_for, note_text_for, refused, route, safe, wake_chief,
 };
 use crate::workflow::domain::transitions::{
     CHIEF_OF_STAFF, Facts, MoveIssue, Table, WorkflowPolicy,
@@ -352,7 +352,7 @@ async fn hand_over_move(
         .unwrap_or("unknown");
     let sentence = refused(&activity.from, &activity.to, by, row.rule.as_deref());
     let plan = (issue.status == activity.to)
-        .then(|| wake_chief(table, &issue.status, issue.assignee.as_deref(), &sentence))
+        .then(|| wake_chief(table, &issue.status, Holder::of(issue), &sentence))
         .flatten();
     let handed = match plan {
         None => Handover::Nothing,
@@ -377,8 +377,36 @@ async fn hand_over_move(
     Ok(handed)
 }
 
+/// Failed hand-overs of one subject after which it is given up, with one line.
+const GIVE_UP_AFTER: u32 = 5;
+
+/// Counts a failed hand-over of `subject`: it goes behind the others, and after
+/// [`GIVE_UP_AFTER`] failures it is marked and one line says it could not be handed over.
+async fn failed(
+    ports: &RunPorts<'_>,
+    cycle: &RunCycle<'_>,
+    (subject, what): (&str, &str),
+    lines: &mut Vec<String>,
+) -> Result<(), StateError> {
+    let failures = ports
+        .queue
+        .fail_subject(cycle.scope, subject, cycle.now)
+        .await?;
+    if failures >= GIVE_UP_AFTER {
+        ports
+            .queue
+            .escalate(cycle.scope, subject, cycle.now)
+            .await?;
+        lines.push(format!(
+            "{what} could not be handed over to the Chief of Staff"
+        ));
+    }
+    Ok(())
+}
+
 /// Hands over what no run covers: every `illegal_move` row of the move check, and the issues whose
-/// timeline could not be read 5 cycles in a row. Each is handed over once.
+/// timeline could not be read 5 cycles in a row. Each is handed over once; a subject that keeps
+/// failing goes to the back and is given up after a few cycles.
 async fn escalate(
     ports: &RunPorts<'_>,
     cycle: &RunCycle<'_>,
@@ -390,16 +418,14 @@ async fn escalate(
         .unescalated_moves(cycle.scope, ESCALATED_PER_CYCLE)
         .await?
     {
+        let subject = subject_of("move", &row.activity);
+        let what = format!("move {}", row.activity);
         let Some((issue, table)) = readable(ports, cycle, &row.issue).await else {
-            lines.push(format!(
-                "{}: move check could not read the issue",
-                row.issue
-            ));
+            failed(ports, cycle, (&subject, &what), lines).await?;
             continue;
         };
         let Some(table) = table else {
             // No table, no way to hand it over: it is never looked at again.
-            let subject = subject_of("move", &row.activity);
             ports
                 .queue
                 .escalate(cycle.scope, &subject, cycle.now)
@@ -410,57 +436,52 @@ async fn escalate(
             hand_over_move(ports, cycle, &table, &issue, &row).await?,
             Handover::Failed
         ) {
-            lines.push(format!(
-                "{}: routing could not write to the issue",
-                issue.key
-            ));
+            failed(ports, cycle, (&subject, &what), lines).await?;
         }
     }
-    let stuck: Vec<&QueuedIssue> = queue
+    let stuck: Vec<(&QueuedIssue, String)> = queue
         .iter()
         .filter(|q| q.failures >= UNREADABLE_AFTER)
-        .take(ESCALATED_PER_CYCLE)
+        .map(|q| (q, subject_of("unreadable", q.id.as_str())))
         .collect();
-    let subjects: Vec<String> = stuck
-        .iter()
-        .map(|q| subject_of("unreadable", q.id.as_str()))
-        .collect();
+    let subjects: Vec<String> = stuck.iter().map(|(_, s)| s.clone()).collect();
     let marked = ports.queue.escalated(cycle.scope, &subjects).await?;
-    for (queued, subject) in stuck.into_iter().zip(subjects) {
-        if !marked.contains(&subject) && hand_over_unreadable(ports, cycle, queued, lines).await? {
+    let pending = stuck
+        .into_iter()
+        .filter(|(_, subject)| !marked.contains(subject))
+        .take(ESCALATED_PER_CYCLE);
+    for (queued, subject) in pending {
+        if hand_over_unreadable(ports, cycle, queued).await? {
             ports
                 .queue
                 .escalate(cycle.scope, &subject, cycle.now)
                 .await?;
+        } else {
+            let what = format!("issue {}", queued.key);
+            failed(ports, cycle, (&subject, &what), lines).await?;
         }
     }
     Ok(())
 }
 
-/// Tells the Chief of Staff that the move check cannot read `queued`. `false`: try again next
-/// cycle.
+/// Tells the Chief of Staff that the move check cannot read `queued`. `false`: a read or a write
+/// failed, or the issue was busy; try again next cycle.
 async fn hand_over_unreadable(
     ports: &RunPorts<'_>,
     cycle: &RunCycle<'_>,
     queued: &QueuedIssue,
-    lines: &mut Vec<String>,
 ) -> Result<bool, StateError> {
     let Some((issue, Some(table))) = readable(ports, cycle, &queued.id).await else {
         return Ok(false);
     };
     let sentence = format!("move check cannot read {}", safe(&queued.key));
-    let Some(plan) = wake_chief(&table, &issue.status, issue.assignee.as_deref(), &sentence) else {
+    let Some(plan) = wake_chief(&table, &issue.status, Holder::of(&issue), &sentence) else {
         return Ok(true);
     };
     let subject = (&queued.id, "issue", queued.id.as_str());
-    if let Ok(done) = write(ports, cycle, &table, subject, &plan).await {
-        return Ok(done);
-    }
-    lines.push(format!(
-        "{}: routing could not write to the issue",
-        queued.key
-    ));
-    Ok(false)
+    Ok(write(ports, cycle, &table, subject, &plan)
+        .await
+        .unwrap_or(false))
 }
 
 /// The issue, and the table of its project when the policy has one; `None` when it cannot be read.
@@ -570,18 +591,22 @@ fn run_facts(run: &RunRecord, candidate: &Candidate) -> RunFacts {
     }
 }
 
-/// A run whose agent moved the issue illegally: the first of its refused moves is handed over, and
-/// the others of the run are marked so that they do not make a second note.
+/// A run whose agent moved the issue illegally: the newest of its refused moves that the issue
+/// still stands on is handed over; the others of the run are marked once a note was posted or
+/// nothing is left to hand over, so that they do not make a second note.
 async fn illegal_run(
     ports: &RunPorts<'_>,
     cycle: &RunCycle<'_>,
     (table, issue): (&Table, &MoveIssue),
     illegal: &[&MoveRow],
 ) -> Result<Handover, StateError> {
-    let Some(first) = illegal.first() else {
-        return Ok(Handover::Nothing);
-    };
-    let step = hand_over_move(ports, cycle, table, issue, first).await?;
+    let mut step = Handover::Nothing;
+    for row in illegal.iter().rev() {
+        step = hand_over_move(ports, cycle, table, issue, row).await?;
+        if !matches!(step, Handover::Nothing) {
+            break;
+        }
+    }
     if matches!(step, Handover::Woke | Handover::Nothing) {
         for row in illegal {
             let subject = subject_of("move", &row.activity);
@@ -713,7 +738,12 @@ async fn decision(
     let history = ports.source.move_history(&issue.id).await.ok()?;
     let facts = Facts::build(issue, &history, &thread, table).ok()?;
     if again && history.activities.iter().any(|a| a.at > run.completed) {
-        return Some(Routed::superseded());
+        // Moved on since: nothing to decide, except an issue left `blocked` without the Chief of
+        // Staff.
+        return Some(
+            blocked_without_chief(table, &facts, Holder::of(issue))
+                .unwrap_or_else(Routed::superseded),
+        );
     }
     let moved: Vec<_> = history
         .activities
@@ -730,7 +760,7 @@ async fn decision(
         moved: &moved,
         facts: &facts,
         history: &history,
-        assignee: issue.assignee.as_deref(),
+        holder: Holder::of(issue),
     };
     Some(route(table, role, run, &seen))
 }

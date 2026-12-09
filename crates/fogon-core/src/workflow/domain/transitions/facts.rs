@@ -25,8 +25,8 @@ pub struct MoveIssue {
     pub created_at: Timestamp,
     /// Whether it is a sub-issue.
     pub has_parent: bool,
-    /// The agent it is assigned to, when the assignee is an agent.
-    pub assignee: Option<String>,
+    /// Who it is assigned to, when it is assigned.
+    pub assignee: Option<Author>,
     /// `fogon_kind` of its metadata: untrusted by itself.
     pub kind: Option<String>,
     /// `fogon_rejects_<gate>` of its metadata, by gate: untrusted, only a floor for the count.

@@ -129,9 +129,13 @@ impl MoveSource for MulticaOrchestrator {
             },
             created_at: time(&row.created_at)?,
             has_parent: row.parent_issue_id.is_some_and(|parent| !parent.is_empty()),
-            assignee: row
-                .assignee_id
-                .filter(|id| !id.is_empty() && row.assignee_type.as_deref() == Some("agent")),
+            assignee: match (row.assignee_type.as_deref(), row.assignee_id.as_deref()) {
+                (Some(kind), Some(id)) if !id.is_empty() => Some(Author {
+                    kind: AuthorKind::from_name(kind),
+                    id: remote(id)?,
+                }),
+                _ => None,
+            },
             kind: row
                 .metadata
                 .as_ref()

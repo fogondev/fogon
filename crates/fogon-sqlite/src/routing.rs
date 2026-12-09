@@ -17,6 +17,41 @@ use crate::db::{driver_error, exec, fetch, int, opt_text, text};
 use crate::schema::{Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark};
 use crate::store::{SqliteStateStore, read_remote};
 
+/// The escalation row of a subject with `failures` failed attempts and `done` (1 once handed
+/// over); a subject that has a row is set to `done` when it is inserted done.
+fn escalation_row(
+    scope: &StateScope,
+    subject: &str,
+    now: Timestamp,
+    (failures, done): (i64, i64),
+) -> sea_query::InsertStatement {
+    let mut insert = Query::insert();
+    insert
+        .into_table(RoutingEscalation::Table)
+        .columns([
+            RoutingEscalation::Scope,
+            RoutingEscalation::Subject,
+            RoutingEscalation::At,
+            RoutingEscalation::Failures,
+            RoutingEscalation::Done,
+        ])
+        .values_panic([
+            scope.as_str().into(),
+            subject.into(),
+            now.0.into(),
+            failures.into(),
+            done.into(),
+        ]);
+    if done == 1 {
+        insert.on_conflict(
+            OnConflict::columns([RoutingEscalation::Scope, RoutingEscalation::Subject])
+                .value(RoutingEscalation::Done, 1)
+                .to_owned(),
+        );
+    }
+    insert
+}
+
 /// The watermark row of the scope, when there is one.
 async fn start_of(
     conn: &mut SqliteConnection,
@@ -237,6 +272,7 @@ impl RoutingStore for SqliteStateStore {
             .column(RoutingEscalation::Subject)
             .from(RoutingEscalation::Table)
             .and_where(Expr::col(RoutingEscalation::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RoutingEscalation::Done).eq(1))
             .and_where(
                 Expr::col(RoutingEscalation::Subject).is_in(subjects.iter().map(String::as_str)),
             );
@@ -254,22 +290,42 @@ impl RoutingStore for SqliteStateStore {
         now: Timestamp,
     ) -> Result<(), StateError> {
         let mut tx = self.write().await?;
-        let mut insert = Query::insert();
-        insert
-            .into_table(RoutingEscalation::Table)
-            .columns([
-                RoutingEscalation::Scope,
-                RoutingEscalation::Subject,
-                RoutingEscalation::At,
-            ])
-            .values_panic([scope.as_str().into(), subject.into(), now.0.into()])
-            .on_conflict(
-                OnConflict::columns([RoutingEscalation::Scope, RoutingEscalation::Subject])
-                    .do_nothing()
-                    .to_owned(),
-            );
+        let insert = escalation_row(scope, subject, now, (0, 1));
         exec(&mut tx, &insert).await?;
         tx.commit().await.map_err(|e| driver_error(&e))
+    }
+
+    async fn fail_subject(
+        &self,
+        scope: &StateScope,
+        subject: &str,
+        now: Timestamp,
+    ) -> Result<u32, StateError> {
+        let mut tx = self.write().await?;
+        let mut insert = escalation_row(scope, subject, now, (1, 0));
+        insert.on_conflict(
+            OnConflict::columns([RoutingEscalation::Scope, RoutingEscalation::Subject])
+                .value(
+                    RoutingEscalation::Failures,
+                    Expr::col(RoutingEscalation::Failures).add(1),
+                )
+                .to_owned(),
+        );
+        exec(&mut tx, &insert).await?;
+        let mut select = Query::select();
+        select
+            .column(RoutingEscalation::Failures)
+            .from(RoutingEscalation::Table)
+            .and_where(Expr::col(RoutingEscalation::Scope).eq(scope.as_str()))
+            .and_where(Expr::col(RoutingEscalation::Subject).eq(subject));
+        let failures = fetch(&mut tx, &select)
+            .await?
+            .first()
+            .map(|row| int(row, "failures"))
+            .transpose()?
+            .unwrap_or(1);
+        tx.commit().await.map_err(|e| driver_error(&e))?;
+        Ok(u32::try_from(failures).unwrap_or(u32::MAX))
     }
 
     async fn unescalated_moves(
@@ -292,9 +348,18 @@ impl RoutingStore for SqliteStateStore {
             .and_where(Expr::col(RoutingMove::Outcome).eq("illegal_move"))
             .and_where(Expr::cust(
                 "NOT EXISTS (SELECT 1 FROM routing_escalation e \
-                 WHERE e.scope = routing_move.scope \
+                 WHERE e.scope = routing_move.scope AND e.done = 1 \
                  AND e.subject = 'move:' || routing_move.activity_id)",
             ))
+            // The rows that failed before go behind the others.
+            .order_by_expr(
+                Expr::cust(
+                    "COALESCE((SELECT e.failures FROM routing_escalation e \
+                     WHERE e.scope = routing_move.scope \
+                     AND e.subject = 'move:' || routing_move.activity_id), 0)",
+                ),
+                Order::Asc,
+            )
             .order_by(RoutingMove::At, Order::Asc)
             .limit(u64::try_from(limit).unwrap_or(u64::MAX));
         fetch(&mut conn, &select)

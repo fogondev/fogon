@@ -4922,6 +4922,29 @@ fn routing_rows(home: &Home) -> Vec<(String, String, Option<String>)> {
         })
 }
 
+/// AC33: with `routing: off` the daemon records no row and writes nothing to Multica.
+#[test]
+fn ac33_routing_off_records_nothing_and_writes_nothing() {
+    let emulator =
+        Emulator::start(Seed::from_json(&routing_seed(now_millis()).to_string()).unwrap()).unwrap();
+    let home = Home::new();
+    let factory = FACTORY.replace("https://multica.example.invalid", emulator.url());
+    fs::write(home.factory(), format!("{factory}routing: off\n")).unwrap();
+    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    for _ in 0..3 {
+        let seen = collector(&daemon)["last_success_at"].clone();
+        wait_for("a cycle", || collector(&daemon)["last_success_at"] != seen);
+    }
+    assert_eq!(routing_rows(&home), Vec::new());
+    assert_eq!(run_rows(&home), Vec::new());
+    let writes: Vec<Value> = requests(&emulator)
+        .into_iter()
+        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
+        .collect();
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
 #[test]
 fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
     let emulator =

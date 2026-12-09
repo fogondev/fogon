@@ -105,8 +105,12 @@ struct World {
     queued: Vec<RemoteId>,
     /// Failed timeline reads of every queued issue.
     failures: u32,
-    /// The agent the issue is assigned to.
-    assignee: Mutex<Option<String>>,
+    /// Who the issue is assigned to.
+    assignee: Mutex<Option<Author>>,
+    /// Issues Multica cannot read.
+    unreadable: HashSet<String>,
+    /// Failed hand-overs by subject.
+    failed: Mutex<HashMap<String, u32>>,
     /// What routing marked as handed over.
     escalated: Mutex<HashSet<String>>,
     /// Writes in order, as `metadata key=value` or `status x`.
@@ -131,6 +135,8 @@ impl World {
             queued: Vec::new(),
             failures: 0,
             assignee: Mutex::new(None),
+            unreadable: HashSet::new(),
+            failed: Mutex::new(HashMap::new()),
             escalated: Mutex::new(HashSet::new()),
             writes: Mutex::new(Vec::new()),
             recorded: Mutex::new(BTreeMap::new()),
@@ -163,6 +169,9 @@ impl World {
 #[async_trait]
 impl MoveSource for World {
     async fn move_issue(&self, word: &str) -> Result<MoveIssue, OrchestratorError> {
+        if self.unreadable.contains(word) {
+            return Err(OrchestratorError::NotFound);
+        }
         let mut reads = self.reads.lock().unwrap();
         *reads += 1;
         let flip = self.flip_after.lock().unwrap().clone();
@@ -325,20 +334,41 @@ impl RoutingStore for World {
         Ok(())
     }
 
+    async fn fail_subject(
+        &self,
+        _: &StateScope,
+        subject: &str,
+        _: Timestamp,
+    ) -> Result<u32, StateError> {
+        let mut failed = self.failed.lock().unwrap();
+        let count = failed.entry(subject.to_owned()).or_insert(0);
+        *count += 1;
+        Ok(*count)
+    }
+
     async fn unescalated_moves(
         &self,
         _: &StateScope,
-        _: usize,
+        limit: usize,
     ) -> Result<Vec<MoveRow>, StateError> {
         let marked = self.escalated.lock().unwrap();
-        Ok(self
+        let failed = self.failed.lock().unwrap();
+        let mut rows: Vec<MoveRow> = self
             .moves
             .iter()
             .filter(|m| {
                 m.outcome == "illegal_move" && !marked.contains(&format!("move:{}", m.activity))
             })
             .cloned()
-            .collect())
+            .collect();
+        rows.sort_by_key(|m| {
+            failed
+                .get(&format!("move:{}", m.activity))
+                .copied()
+                .unwrap_or(0)
+        });
+        rows.truncate(limit);
+        Ok(rows)
     }
 }
 
@@ -834,7 +864,7 @@ async fn ac31_a_question_already_blocked_with_the_chief_of_staff_writes_nothing(
     let mut world = handed_off();
     world.comments = vec![message("a-dev", "question", "", 15)];
     *world.status.lock().unwrap() = "blocked".into();
-    *world.assignee.lock().unwrap() = Some("a-chief".into());
+    *world.assignee.lock().unwrap() = Some(author(AuthorKind::Agent, "a-chief"));
     one(&world).await;
     assert_eq!(world.outcome("r1").as_deref(), Some("judgment"));
     assert_eq!(world.writes(), Vec::<String>::new());
@@ -1036,4 +1066,104 @@ async fn ac29_a_next_step_outside_the_table_or_forbidden_is_never_written() {
     )];
     one(&world).await;
     assert_eq!(world.writes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn f1_two_illegal_moves_in_one_run_hand_over_the_one_the_issue_stands_on() {
+    let mut world = handed_off();
+    let mut first = move_row("act-16", "a-dev", "illegal_move");
+    first.rule = Some("M2 needs a handoff".into());
+    let mut second = move_row("act-17", "a-dev", "illegal_move");
+    second.rule = Some("M2 needs a handoff".into());
+    world.moves = vec![first, second];
+    world.history = vec![
+        activity(16, "a-dev", "in_dev", "security_review"),
+        activity(17, "a-dev", "security_review", "ready_for_human"),
+    ];
+    *world.status.lock().unwrap() = "ready_for_human".into();
+    one(&world).await;
+    assert_eq!(world.writes(), woke_writes("ready_for_human"));
+    assert!(only_note(&world).contains("move: act-17"));
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+    one(&world).await;
+    assert_eq!(world.writes().len(), 4);
+}
+
+/// The failed-assignment scenario of the D19 block: `blocked`, the note posted, the gate's agent
+/// still the assignee.
+fn blocked_with_the_gate() -> World {
+    let mut world = rejected_by_ciso(3);
+    *world.status.lock().unwrap() = "blocked".into();
+    *world.assignee.lock().unwrap() = Some(author(AuthorKind::Agent, "a-ciso"));
+    world.history = vec![activity(210, "a-chief", "security_review", "blocked")];
+    world.comments.push(ThreadComment {
+        author: author(AuthorKind::Member, HUMAN),
+        body: note_text("r1", "rejection limit reached on FOGO-1 at security_review"),
+        at: Timestamp(205),
+        attachments: 0,
+        updated_at: None,
+        revision: Some(1),
+    });
+    world
+}
+
+#[tokio::test]
+async fn f3_a_blocked_issue_left_with_the_gate_agent_gets_the_chief_of_staff() {
+    let world = blocked_with_the_gate();
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), vec!["assign a-chief"]);
+    assert_eq!(world.outcome("r1").as_deref(), Some("woke_chief_of_staff"));
+}
+
+#[tokio::test]
+async fn f3_a_reconsidered_row_of_such_an_issue_gets_it_too() {
+    let world = blocked_with_the_gate();
+    world
+        .recorded
+        .lock()
+        .unwrap()
+        .insert("r1".into(), "judgment".into());
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), vec!["assign a-chief"]);
+}
+
+#[tokio::test]
+async fn n3_an_issue_a_member_holds_is_never_taken() {
+    let world = blocked_with_the_gate();
+    *world.assignee.lock().unwrap() = Some(author(AuthorKind::Member, "someone"));
+    cycle(&world, &[candidate("r1", "i1", 200)], &HashSet::new()).await;
+    assert_eq!(world.writes(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn f4_rows_of_unreadable_issues_do_not_hold_back_a_readable_one() {
+    let mut world = illegal_world();
+    world.runs = Vec::new();
+    let mut rows = Vec::new();
+    for n in 0..10 {
+        let mut row = move_row(&format!("gone-{n}"), "a-dev", "illegal_move");
+        row.issue = id(&format!("gone{n}"));
+        rows.push(row);
+        world.unreadable.insert(format!("gone{n}"));
+    }
+    rows.extend(world.moves.clone());
+    world.moves = rows;
+    let mut lines = Vec::new();
+    for _ in 0..6 {
+        lines.extend(cycle(&world, &[], &HashSet::new()).await.lines);
+    }
+    // The readable row got its note in the second cycle; the unreadable ones were given up.
+    assert_eq!(world.writes(), woke_writes("ready_for_human"));
+    assert!(only_note(&world).contains("move: act-16"));
+    assert!(lines.iter().any(|l| l.contains("could not be handed over")));
+    assert_eq!(
+        world
+            .escalated
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.starts_with("move:gone"))
+            .count(),
+        10
+    );
 }

@@ -130,7 +130,20 @@ pub trait RoutingStore: Send + Sync {
         now: Timestamp,
     ) -> Result<(), StateError>;
 
-    /// The `limit` oldest `illegal_move` rows whose `move:<activity>` subject is not escalated.
+    /// A failed hand-over of a subject: its failures grow by one and it goes behind the subjects
+    /// that failed less. Returns the failures now.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    async fn fail_subject(
+        &self,
+        scope: &StateScope,
+        subject: &str,
+        now: Timestamp,
+    ) -> Result<u32, StateError>;
+
+    /// The `limit` `illegal_move` rows whose `move:<activity>` subject is not escalated, the ones
+    /// that failed least first, then the oldest.
     ///
     /// # Errors
     /// When the store cannot be read.

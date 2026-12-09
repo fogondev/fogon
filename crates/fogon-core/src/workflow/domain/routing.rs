@@ -2,14 +2,37 @@
 //! ended. Pure: it reads facts and returns an outcome with, when something is to be written, a
 //! [`Plan`]. A [`Plan`] has no public constructor, so only [`route`] can make one.
 
-use super::MessageKind;
 use super::transitions::{
-    Activity, CHIEF_OF_STAFF, Facts, History, Message, Table, check_move, rejections,
+    Activity, CHIEF_OF_STAFF, Facts, History, Message, MoveIssue, Table, check_move, rejections,
 };
+use super::{AuthorKind, MessageKind};
 use crate::factory::domain::Timestamp;
 
 /// The role of the CI gate: its runs are never routed.
 const CI_GATE: &str = "ci-gate";
+
+/// Who an issue is assigned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder<'a> {
+    /// Nobody.
+    Nobody,
+    /// An agent, by id.
+    Agent(&'a str),
+    /// A member: routing never takes an issue from one.
+    Member,
+}
+
+impl<'a> Holder<'a> {
+    /// The holder of `issue`.
+    #[must_use]
+    pub fn of(issue: &'a MoveIssue) -> Self {
+        match &issue.assignee {
+            None => Self::Nobody,
+            Some(who) if who.kind == AuthorKind::Agent => Self::Agent(who.id.as_str()),
+            Some(_) => Self::Member,
+        }
+    }
+}
 
 /// What routing knows about the run itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,8 +252,8 @@ pub struct Seen<'a> {
     pub facts: &'a Facts,
     /// The status history now.
     pub history: &'a History,
-    /// The agent the issue is assigned to now, when it is an agent.
-    pub assignee: Option<&'a str>,
+    /// Who the issue is assigned to now.
+    pub holder: Holder<'a>,
 }
 
 /// R1 to R4 and `judgment` for a run whose agent has role `role`.
@@ -240,13 +263,16 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
         moved,
         facts,
         history,
-        assignee,
+        holder,
     } = *seen;
-    let wake = |sentence: String| woke(table, facts, assignee, &sentence);
+    let wake = |sentence: String| woke(table, facts, holder, &sentence);
     let state = facts.status.as_str();
     let kind = facts.kind.as_deref();
     if let Some(last) = moved.iter().max_by_key(|a| a.at) {
-        return agent_moved(table, facts, assignee, last);
+        return agent_moved(table, facts, holder, last);
+    }
+    if let Some(handed) = blocked_without_chief(table, facts, holder) {
+        return handed;
     }
     let Some(message) = newest_in_window(table, role, run, facts) else {
         return wake(format!("ended with no outcome run {}", safe(&run.status)));
@@ -302,13 +328,24 @@ pub fn route(table: &Table, role: &str, run: &RunFacts, seen: &Seen<'_>) -> Rout
     wake(refused(from, to, role, None))
 }
 
+/// An issue `blocked` and held by a brigade agent that is not the Chief of Staff (for example after
+/// the router's own block whose assignment failed): the Chief of Staff gets it. An issue nobody or
+/// a member holds is left alone. `None` when there is nothing to do.
+#[must_use]
+pub fn blocked_without_chief(table: &Table, facts: &Facts, holder: Holder<'_>) -> Option<Routed> {
+    let stuck = matches!(holder, Holder::Agent(agent)
+        if table.role_of(agent).is_some_and(|r| r != CHIEF_OF_STAFF));
+    let handed = woke(table, facts, holder, "blocked without the Chief of Staff");
+    (facts.status == "blocked" && stuck && handed.plan.is_some()).then_some(handed)
+}
+
 /// The outcome of a run that woke the Chief of Staff.
 const WOKE: &str = "woke_chief_of_staff";
 
 /// A run that needs the Chief of Staff: the writes of [`wake_chief`], or `judgment` when there is
 /// nothing to write.
-fn woke(table: &Table, facts: &Facts, assignee: Option<&str>, sentence: &str) -> Routed {
-    wake_chief(table, &facts.status, assignee, sentence).map_or_else(
+fn woke(table: &Table, facts: &Facts, holder: Holder<'_>, sentence: &str) -> Routed {
+    wake_chief(table, &facts.status, holder, sentence).map_or_else(
         || record("judgment"),
         |plan| Routed {
             outcome: WOKE,
@@ -319,9 +356,12 @@ fn woke(table: &Table, facts: &Facts, assignee: Option<&str>, sentence: &str) ->
 
 /// R1: the run moved the issue. The counter floor after a send-back from a gate; the Chief of
 /// Staff when the issue was left `blocked` without them.
-fn agent_moved(table: &Table, facts: &Facts, assignee: Option<&str>, last: &Activity) -> Routed {
-    if facts.status == "blocked" && table.agent(CHIEF_OF_STAFF) != assignee {
-        let handed = woke(table, facts, assignee, "blocked without the Chief of Staff");
+fn agent_moved(table: &Table, facts: &Facts, holder: Holder<'_>, last: &Activity) -> Routed {
+    if let Some(handed) = blocked_without_chief(table, facts, holder) {
+        return handed;
+    }
+    if facts.status == "blocked" && holder == Holder::Nobody {
+        let handed = woke(table, facts, holder, "blocked without the Chief of Staff");
         if handed.plan.is_some() {
             return handed;
         }
@@ -374,18 +414,18 @@ pub fn refused(from: &str, to: &str, by: &str, rule: Option<&str>) -> String {
 /// only gets the assignment; one already assigned to the Chief of Staff gets nothing. `None` when
 /// there is nothing to write, or when the table cannot do it.
 #[must_use]
-pub fn wake_chief(
-    table: &Table,
-    status: &str,
-    assignee: Option<&str>,
-    sentence: &str,
-) -> Option<Plan> {
+pub fn wake_chief(table: &Table, status: &str, holder: Holder<'_>, sentence: &str) -> Option<Plan> {
     let chief = table.agent(CHIEF_OF_STAFF)?;
     if !table.has("blocked") || !table.has(status) || FORBIDDEN_STATUSES.contains(&status) {
         return None;
     }
     let blocked = status == "blocked";
-    if blocked && assignee == Some(chief) {
+    if blocked
+        && matches!(holder, Holder::Agent(agent) if agent == chief || table.role_of(agent).is_none())
+    {
+        return None;
+    }
+    if blocked && holder == Holder::Member {
         return None;
     }
     Some(Plan {

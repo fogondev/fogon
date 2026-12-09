@@ -204,6 +204,8 @@ pub(crate) enum RoutingEscalation {
     Scope,
     Subject,
     At,
+    Failures,
+    Done,
 }
 
 #[derive(Iden, Clone, Copy)]
