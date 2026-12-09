@@ -94,3 +94,38 @@ under `scripts/`. The `.gitignore` entry is DevOps's (N12).
 
 - N11 of design review 3 (the edit cut at `completed_at` for R2 and R3): FOGO-186's design review.
 - N6 (escalation of an unreadable issue): FOGO-177, AC35c.
+
+---
+
+# Security review 2 (head `8481dcbff4885fb907e14fc9189b6d58e3b2e733`)
+
+Result: **approved** (0 blocking). Integration verdict: approved on the same head (8 passed, 2 not run: AC25b and
+AC25c, accepted in review 1 because the check has no run-state input).
+
+## Scanners (CI, `security` workflow, run 48260684660, head `8481dcb`)
+
+| Scanner | Outcome |
+|---|---|
+| gitleaks | success |
+| semgrep (`p/default`) | success |
+| trivy | success |
+
+Required checks architecture, coverage, deny, lint, test, gate, biome-rules and changes are green on the same head. The
+web jobs were skipped because no web path changed.
+
+## Review 1 findings
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 | fixed | `8481dcb` deletes the 10 `.pyc` files; no file under `scripts/` at the head is a `.pyc`, and the branch diff against the base touches nothing under `scripts/`. |
+| N9 | fixed | `facts.rs` `settled`: `edit < moved.at`; AC25i asserts an edit at the move's instant does not count. |
+| N10 | open, accepted | Not verified against the server; the effect can only be extra `illegal_move` rows. |
+| N12 | open, for DevOps | `.gitignore` should list `__pycache__/` and `*.pyc`. |
+| N13 | fixed | Emulator seed move 14 by the run's own agent after `completed_at`; its row is asserted. |
+| N14 | fixed | `completed_at >= cursor`; core test for a run that ended at the cursor. |
+| N15 | open, for the Architect and the Chief of Staff | System actor moves are `illegal_move`; decide before FOGO-177. |
+
+The delta since review 1 is these fixes only (5 source and test files, plus the deleted bytecode). Nothing else changed.
+
+Still open for other parts: N11 of design review 3 (edit cut at `completed_at`) at FOGO-186's design review; N6
+(unreadable issue escalation) in FOGO-177, AC35c.
