@@ -414,3 +414,17 @@ fn ac21_to_23_read_tools() {
         "too complex",
     );
 }
+
+/// FOGO-185: after `cd x` the guard also follows `~/x` (`CDPATH`), and a word starting with a
+/// dot was taken as able to climb to the home. Only a glob that can match `..` climbs.
+#[test]
+fn ac7_a_dot_glob_that_cannot_match_dot_dot_does_not_climb() {
+    allowed("cd fogon.dev; echo '.files[]'");
+    allowed("cd fogon.dev; echo '.check_runs[]|[.name,.status]|@tsv'");
+    allowed("cd fogon.dev; ls ./.x*");
+    refused("cd fogon.dev; ls ./.*");
+    refused("cd fogon.dev; ls ./.?");
+    refused("cd fogon.dev; ls ./.[.]");
+    refused("cd fogon.dev; ls ./.**");
+    refused("cd fogon.dev; cat ./.*/.ssh/id_ed25519");
+}
