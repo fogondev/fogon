@@ -733,17 +733,26 @@ async fn ac34_a_mapped_test_that_passed_in_the_required_log_approves_with_the_ta
 }
 
 #[tokio::test]
-async fn ac35_a_missing_or_invalid_mapping_rejects_without_reading_logs() {
-    for extra in ["", "criteria:\n  - ac: AC1\n    test: \"nope\"\n"] {
+async fn ac6_ac7_an_invalid_mapping_rejects_naming_its_entry_without_reading_logs() {
+    let cases = [
+        ("", "criteria mapping: no criteria field"),
+        (
+            "criteria:\n  - ac: AC1\n    test: \"nope\"\n",
+            "criteria mapping: entry 1 (`AC1`): test must be \"<binary id> <test name>\"",
+        ),
+        (
+            "criteria:\n  - ac: AC1\n    not_run: \"ok\"\n  - ac: ACDE1\n    not_run: \"ok\"\n",
+            "criteria mapping: entry 2 (`ACDE1`): ac must match `^AC[A-Z]?[0-9]{1,4}[a-z]?$`",
+        ),
+    ];
+    for (extra, expected) in cases {
         let forge = FakeForge::new(green_job(42)).with_log(Some(NEXTEST));
         let issues = FakeIssues::new(vec![handoff_with(HEAD, extra)]);
         let outcome = evaluate(&forge, &issues, true).await;
         assert!(matches!(outcome, GateOutcome::Rejected { .. }), "{extra}");
         let text = &issues.writes()[1];
-        assert!(
-            text.contains("the handoff has no valid criteria mapping"),
-            "{text}"
-        );
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("no valid criteria mapping"), "{text}");
         assert!(!text.contains("criteria: {passed"), "{text}");
         assert!(forge.logs_asked.lock().unwrap().is_empty());
     }

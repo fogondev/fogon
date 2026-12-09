@@ -21,7 +21,8 @@ mod reviews_only_tests;
 mod verdict_tests;
 
 pub use criteria::{
-    Covers, CriteriaReport, Criterion, LogRead, Proof, Row, check_mapping, parse_mapping,
+    Covers, CriteriaReport, Criterion, EntryError, LogRead, MappingError, Proof, Row,
+    check_mapping, parse_mapping,
 };
 pub use decide::{
     Case, CheckRun, Child, Decision, FailedCheck, Finding, Limits, Observation, Pull, Rejection,

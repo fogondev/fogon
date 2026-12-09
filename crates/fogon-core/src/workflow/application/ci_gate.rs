@@ -9,10 +9,10 @@ use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
     Annotation, Case, CheckRun, Child, Comparison, Covers, CriteriaReport, Criterion, Decision,
-    Handoff, JobLog, Limits, LogRead, Observation, Outcome, Pull, REJECT_LIMIT, Rejection,
-    RejectsMetadata, RequiredCheck, Review, VerdictFacts, check_mapping, decide, error_note,
-    excerpt, newest_handoff, next_count, no_handoff, no_mapping, rejection_of, rejections_in,
-    reviews_only, verdict_comment,
+    Handoff, JobLog, Limits, LogRead, MappingError, Observation, Outcome, Pull, REJECT_LIMIT,
+    Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts, check_mapping, decide,
+    error_note, excerpt, newest_handoff, next_count, no_handoff, no_mapping, rejection_of,
+    rejections_in, reviews_only, verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
 
@@ -267,7 +267,9 @@ async fn evaluate(
                     Decision::Rejected(with_excerpts(ports, project.repo.as_str(), rejection).await)
                 }
                 Ok(Decision::Approved { ignored, jobs }) => {
-                    let mapping = handoff.as_ref().and_then(|h| h.criteria.as_deref());
+                    let missing = Err(MappingError::Missing);
+                    let mapping = handoff.as_ref().map_or(&missing, |h| &h.criteria);
+                    let mapping = mapping.as_deref();
                     let (decision, judged_report) =
                         check_criteria(ports, &project.repo, mapping, ignored, &jobs).await;
                     report = judged_report;
@@ -432,12 +434,13 @@ async fn with_excerpts(ports: &CiGatePorts<'_>, repo: &str, mut rejection: Rejec
 async fn check_criteria(
     ports: &CiGatePorts<'_>,
     repo: &str,
-    mapping: Option<&[Criterion]>,
+    mapping: Result<&[Criterion], &MappingError>,
     ignored: Vec<String>,
     jobs: &[Option<u64>],
 ) -> (Decision, Option<CriteriaReport>) {
-    let Some(mapping) = mapping else {
-        return (Decision::Rejected(no_mapping(ignored)), None);
+    let mapping = match mapping {
+        Ok(mapping) => mapping,
+        Err(error) => return (Decision::Rejected(no_mapping(error, ignored)), None),
     };
     let mut texts: Vec<Option<String>> = Vec::new();
     // Only a mapping with a test needs the logs.

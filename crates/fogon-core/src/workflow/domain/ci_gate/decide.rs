@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use super::criteria::MappingError;
+
 /// A pull request, as far as the gate reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pull {
@@ -174,12 +176,12 @@ pub fn no_handoff() -> Rejection {
 
 /// The finding of a handoff without a valid `criteria` mapping (part A3).
 #[must_use]
-pub fn no_mapping(ignored: Vec<String>) -> Rejection {
+pub fn no_mapping(error: &MappingError, ignored: Vec<String>) -> Rejection {
     let mut rejection = Rejection {
         ignored,
         ..Rejection::default()
     };
-    let issue = "the handoff has no valid criteria mapping".to_owned();
+    let issue = format!("criteria mapping: {error}");
     let fix = "hand off again with `criteria:` listing each acceptance criterion and its test, or `not_run` with a reason";
     add(&mut rejection, None, issue, fix);
     rejection

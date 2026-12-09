@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::criteria::{Criterion, parse_mapping};
+use super::criteria::{Criterion, MappingError, parse_mapping};
 use crate::evals::domain::MessageHeader;
 use crate::factory::domain::Timestamp;
 use crate::workflow::domain::{AuthorKind, ThreadComment};
@@ -250,8 +250,8 @@ pub struct Handoff {
     pub head: Option<String>,
     /// The pull request number; `None` when the header has no valid `pr`.
     pub pr: Option<u64>,
-    /// The criteria mapping (part A3); `None` when it is missing or invalid.
-    pub criteria: Option<Vec<Criterion>>,
+    /// The criteria mapping (part A3), or the first rule it breaks.
+    pub criteria: Result<Vec<Criterion>, MappingError>,
 }
 
 impl Handoff {
@@ -310,7 +310,11 @@ fn handoff_of(comment: &ThreadComment, key: &str) -> Option<Handoff> {
                 transition,
                 head,
                 pr,
-                criteria: parse_mapping(&header.entries),
+                criteria: if header.fields.contains_key("criteria") {
+                    parse_mapping(&header.entries)
+                } else {
+                    Err(MappingError::Missing)
+                },
             })
         }
         HeaderRead::Invalid => {
@@ -323,7 +327,7 @@ fn handoff_of(comment: &ThreadComment, key: &str) -> Option<Handoff> {
                 transition: transition(plain.transition.as_deref())?,
                 head: None,
                 pr: None,
-                criteria: None,
+                criteria: Err(MappingError::Missing),
             })
         }
     }
