@@ -573,7 +573,7 @@ fn dev_ready() -> Fake {
 }
 
 #[test]
-fn ac5_update_status_and_duplicate_of_are_checked_as_moves() {
+fn ac3_the_developer_cannot_move_past_integration_through_update() {
     let ok = dev_ready();
     allowed(
         "developer",
@@ -581,15 +581,41 @@ fn ac5_update_status_and_duplicate_of_are_checked_as_moves() {
         "multica issue update FOGO-1 --status integration",
     );
     allowed("developer", &ok, "multica issue update FOGO-1 --title x");
-    refused(
-        "developer",
-        &ok,
+    for command in [
+        "multica issue status FOGO-1 ready_for_human",
+        "multica issue update FOGO-1 --status security_review",
+        "multica issue update FOGO-1 --status=done",
         "multica issue update FOGO-1 --status done",
-        "may not move",
-    );
+    ] {
+        refused("developer", &ok, command, "may not move");
+    }
+}
+
+#[test]
+fn ac5_update_refuses_what_decides_how_an_issue_moves_for_every_role() {
+    let ok = dev_ready();
+    for role in ["developer", "chief-of-staff"] {
+        for command in [
+            "multica issue update FOGO-1 --pr-auto-complete off",
+            "multica issue update FOGO-1 --pr-auto-complete=on",
+            "multica issue update FOGO-1 --project P",
+        ] {
+            refused(role, &ok, command, "not allowed");
+        }
+        refused(
+            role,
+            &ok,
+            "multica issue update FOGO-1 --status in_dev --status done",
+            "status move not understood",
+        );
+    }
+}
+
+#[test]
+fn ac5b_duplicate_of_is_checked_as_cancelled() {
     refused(
         "developer",
-        &ok,
+        &dev_ready(),
         "multica issue update FOGO-1 --duplicate-of FOGO-2",
         "may not move",
     );
@@ -600,7 +626,7 @@ fn ac5_update_status_and_duplicate_of_are_checked_as_moves() {
     );
     refused(
         "chief-of-staff",
-        &ok,
+        &dev_ready(),
         "multica issue update FOGO-1 --status todo --duplicate-of FOGO-2",
         "not understood",
     );
@@ -625,7 +651,7 @@ fn ac5f_short_and_abbreviated_status_flags_are_refused() {
 }
 
 #[test]
-fn ac5b_create_status_depends_on_the_role() {
+fn ac11_create_status_depends_on_the_role() {
     let ok = dev_ready();
     allowed(
         "developer",
@@ -669,7 +695,7 @@ fn ac5b_create_status_depends_on_the_role() {
 }
 
 #[test]
-fn ac5c_pr_auto_complete_and_project_are_refused_for_every_role() {
+fn ac11_create_refuses_pr_auto_complete_and_project_for_every_role() {
     let ok = dev_ready();
     for role in ["developer", "chief-of-staff"] {
         for command in [
@@ -685,10 +711,11 @@ fn ac5c_pr_auto_complete_and_project_are_refused_for_every_role() {
 }
 
 #[test]
-fn ac5e_an_environment_change_with_a_checked_form_is_refused() {
+fn ac5c_an_environment_change_with_a_checked_form_is_refused() {
     let ok = dev_ready();
     for command in [
         "HOME=/tmp/x multica issue status FOGO-1 integration",
+        "MULTICA_WORKSPACE_ID=x multica issue status FOGO-1 integration",
         "XDG_CONFIG_HOME=/tmp/x multica issue update FOGO-1 --status integration",
         "FOO=1 && multica issue create --title x --status backlog",
         "multica issue status FOGO-1 integration; FOO=1",
@@ -700,7 +727,14 @@ fn ac5e_an_environment_change_with_a_checked_form_is_refused() {
             "environment change with a status move",
         );
     }
+    allowed(
+        "developer",
+        &ok,
+        "cd /x && multica issue status FOGO-1 integration",
+    );
     for command in [
+        "MULTICA_TOKEN=x; multica issue status FOGO-1 integration",
+        "export MULTICA_TOKEN=x; multica issue status FOGO-1 integration",
         "export HOME=/tmp/x && multica issue status FOGO-1 integration",
         "env HOME=/tmp/x multica issue status FOGO-1 integration",
         "unset HOME; multica issue status FOGO-1 integration",
@@ -715,7 +749,7 @@ fn ac5e_an_environment_change_with_a_checked_form_is_refused() {
 }
 
 #[test]
-fn ac11_every_grantable_multica_path_is_classified() {
+fn ac5e_every_grantable_multica_path_is_classified() {
     // Paths that never change a status, or whose rule lives elsewhere, and the checked ones.
     const CLASSIFIED: [&str; 33] = [
         "version",
