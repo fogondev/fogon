@@ -261,6 +261,21 @@ async fn a_job_log_is_read_cut_at_4_mib_and_a_404_means_not_available() {
     assert!(broken.job_log("o/r", 0).await.is_err());
 }
 
+/// GitHub Actions logs are coloured (nextest in CI), and `gh` refuses to print escape sequences
+/// unless asked (FOGO-173's gate could verify no test). The log is asked with the flag and comes
+/// back as plain text.
+#[tokio::test]
+async fn a_coloured_job_log_is_read_as_plain_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "case \" $* \" in\n\
+                  *' --allow-escape-sequences '*) printf '\\033[32;1m        PASS\\033[0m [   0.048s] ( 1/2) \\033[35;1mc::b\\033[0m \\033[34;1mt\\033[0m\\n';;\n\
+                  *) echo 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2; exit 1;;\n\
+                  esac";
+    let forge = gh(dir.path(), script);
+    let text = forge.job_log("o/r", 5).await.unwrap().unwrap();
+    assert_eq!(text, "        PASS [   0.048s] ( 1/2) c::b t\n");
+}
+
 /// A `gh` that serves `pages` pages of `per_page` reviews (ids count up), 100 on all but the last.
 fn reviews_gh(dir: &Path, full_pages: u64, last: u64) -> GhForge {
     let mut page = 0;
