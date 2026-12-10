@@ -1,4 +1,4 @@
-//! `gh api --method GET <path>` for the paths of `.fogon/contracts/github.yaml` 1.2.0 (FOGO-143, FOGO-188).
+//! `gh api --method GET <path>` for the paths of `.fogon/contracts/github.yaml` 1.3.0 (FOGO-143, FOGO-188).
 //!
 //! Answers come from `state.api`: entries by path. An entry becomes visible after that many earlier
 //! calls of the same path, so a check can go from missing to pending to completed across polls.
@@ -41,12 +41,14 @@ fn in_contract(path: &str) -> bool {
             name(o) && name(r) && number(id) && query.is_empty()
         }
         ["repos", o, r, "compare", range] => {
-            let sha_ok = |sha: &str| {
-                sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            // The base may be a verdict's abbreviated commit (7 to 40 hex); the head is whole.
+            let sha_ok = |sha: &str, least: usize| {
+                (least..=40).contains(&sha.len())
+                    && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             };
             let both = range
                 .split_once("...")
-                .is_some_and(|(a, b)| sha_ok(a) && sha_ok(b));
+                .is_some_and(|(a, b)| sha_ok(a, 7) && b.len() == 40 && sha_ok(b, 40));
             name(o) && name(r) && both && query == "per_page=1"
         }
         _ => false,
@@ -103,6 +105,7 @@ mod tests {
             "repos/o/r/check-runs/9/annotations?per_page=50".to_owned(),
             "repos/o/r/actions/jobs/9/logs".to_owned(),
             format!("repos/o/r/compare/{sha}...{sha}?per_page=1"),
+            format!("repos/o/r/compare/0123456...{sha}?per_page=1"),
         ] {
             assert!(in_contract(&ok), "{ok}");
         }
@@ -118,6 +121,7 @@ mod tests {
             "repos/o/r/git/refs".to_owned(),
             format!("repos/o/r/compare/{sha}...{sha}"),
             "repos/o/r/compare/main...develop?per_page=1".to_owned(),
+            format!("repos/o/r/compare/012345...{sha}?per_page=1"),
             "user".to_owned(),
         ] {
             assert!(!in_contract(&bad), "{bad}");

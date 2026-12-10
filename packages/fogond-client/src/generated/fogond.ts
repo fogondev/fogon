@@ -454,6 +454,9 @@ export interface paths {
          *     `github: unavailable` with its reason, `prs: []`, and `checks` still served. Since 1.3.0 (C7): no `memory`
          *     member (D63: memory is Brasa and has no pending proposals for the human); `github_reason`, `prs_ignored`, and
          *     `checks` from verdict comments.
+         *     Since 1.4.0 each PR carries `since_checks`: when its head is not the commit the newest check names, the
+         *     daemon reads GitHub's comparison of the two (cached for a minute) and lists the files that changed since, so
+         *     the human sees a commit no gate saw. It never changes what the merge does.
          */
         get: operations["getPass"];
         put?: never;
@@ -972,7 +975,7 @@ export interface components {
             /** @description The role's generated Claude Code `settings.json`, as rendered for install with the placeholders above, without its top-level `env` object (no environment values). */
             provider_config: Record<string, never>;
         };
-        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). */
+        /** @description One linked PR of one of the project's repositories, as GitHub shows it now, never from a fork: GitHub's `head.repo` and `base.repo` both equal the linked repository (spec FOGO-94, CISO F1). `url` is built by the daemon as `https://github.com/<repo>/pull/<number>`, never copied from Multica or GitHub. `repo` is `owner/name` (validated `[A-Za-z0-9._-]{1,100}` each). `review_decision` is computed from the latest review of each reviewer and is never `review_required` in v1 (the value stays in the enum for G2 or later). `ci` rolls up the check runs of `head_sha` (commit statuses are not read). `since_checks` says whether the PR moved after the gates approved it (since 1.4.0): the reference is the `head` of the newest (by `at`) entry of the pass's `checks` that names one; it is null when no check names a head, or when `head_sha` starts with it (heads are 7 to 40 hex characters). Otherwise the daemon reads GitHub's comparison of that commit with `head_sha` (one read per PR, only then), and the merge still merges exactly the `head_sha` shown. */
         PullRequest: {
             url: string;
             number: number;
@@ -985,6 +988,14 @@ export interface components {
             review_decision: "approved" | "changes_requested" | "review_required" | null;
             /** @enum {string} */
             ci: "passing" | "failing" | "pending" | "none";
+            /** @description Null when the PR is at the checked commit or no check names a head. `head` is the checked commit as the verdict wrote it. `status`: `ahead` (GitHub's `ahead`: only commits were added after it), `diverged` (GitHub's `diverged` or `behind`: the history was rewritten) or `unknown` (the comparison failed, or the commit is not in this repository; one line in the daemon's log, never `gh` output). `files` are the changed file names of the comparison, sorted, at most 50, each escaped like other untrusted text and cut at 200 characters; `[]` for `unknown`. `files_truncated` is true when GitHub's list had more than 50 names, GitHub cut it (300 files) or gave none. */
+            since_checks: {
+                head: string;
+                /** @enum {string} */
+                status: "ahead" | "diverged" | "unknown";
+                files: string[];
+                files_truncated: boolean;
+            } | null;
         };
         Pass: {
             issue: components["schemas"]["IssueRef"];

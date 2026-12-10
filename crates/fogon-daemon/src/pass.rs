@@ -14,7 +14,7 @@ use fogon_core::factory::domain::{RemoteId, StateScope};
 use fogon_core::metrics::domain::{IssueRef, IssueTitle, Snapshot};
 use fogon_core::pass::application::{LinkedPrs, LinkedPrsError};
 use fogon_core::pass::domain::{
-    Candidate, Check, Gate, PassTracker, PrFacts, ReviewDecision, Station, ci_rollup,
+    Candidate, Check, Gate, PassTracker, PrFacts, ReviewDecision, Station, checked_head, ci_rollup,
     filter_linked, is_same_repo, pull_url, review_decision, select_checks,
 };
 use fogon_core::shared::domain::format_rfc3339;
@@ -32,9 +32,11 @@ use tokio::time::timeout;
 use crate::events::EventLog;
 
 mod actions;
+mod since;
 
 use actions::Writes;
 pub(crate) use actions::{ActionFailure, MergeRequest, SendBackRequest};
+use since::Since;
 
 /// Pass reads that run at once, and how long a request waits for one.
 const READS: usize = 2;
@@ -200,6 +202,9 @@ impl Shipped {
 #[derive(Default)]
 struct Inner {
     cache: HashMap<(String, u64), Cached>,
+    /// What changed after a checked commit, by repository, checked commit and head: it never changes
+    /// for the same three.
+    since: HashMap<(String, String, String), (Instant, Since)>,
     refreshes: VecDeque<Instant>,
     counts: HashMap<String, u64>,
     tracker: PassTracker,
@@ -340,7 +345,7 @@ fn facts_of(fact: &Fact) -> PrFacts {
     }
 }
 
-fn pr_json(fact: &Fact) -> Value {
+fn pr_json(fact: &Fact, since: Option<&Since>) -> Value {
     json!({
         "url": pull_url(&fact.repo, fact.number),
         "number": fact.number,
@@ -350,6 +355,7 @@ fn pr_json(fact: &Fact) -> Value {
         "head_sha": fact.head_sha,
         "review_decision": fact.review,
         "ci": fact.ci,
+        "since_checks": since.map(Since::json),
     })
 }
 
@@ -527,11 +533,21 @@ impl PassHub {
         let checks = select_checks(&self.setup.gates, &stations, &issue.key, &thread);
         let candidates = filter_linked(&linked.rows, repos);
         let mut ignored = candidates.ignored + linked.dropped;
+        let deadline = Deadline::after(self.tuning.deadline);
+        let mut sinces: Vec<Option<Since>> = Vec::new();
         let (github, reason, prs) = match self.access().await {
             Access::Missing => ("unavailable", Some("gh_missing"), Vec::new()),
             Access::SignedOut => ("unavailable", Some("gh_signed_out"), Vec::new()),
-            Access::Ready(gh) => match self.confirm(&gh, &candidates.list, &mut ignored).await {
-                Some(prs) => ("available", None, prs),
+            Access::Ready(gh) => match self
+                .confirm(&gh, deadline, &candidates.list, &mut ignored)
+                .await
+            {
+                Some(prs) => {
+                    for fact in &prs {
+                        sinces.push(self.since(&gh, deadline, fact, &checks.entries).await);
+                    }
+                    ("available", None, prs)
+                }
                 None => ("unavailable", Some("github_failed"), Vec::new()),
             },
         };
@@ -539,7 +555,7 @@ impl PassHub {
             "issue": issue_json(issue),
             "github": github,
             "github_reason": reason,
-            "prs": prs.iter().map(pr_json).collect::<Vec<_>>(),
+            "prs": prs.iter().zip(&sinces).map(|(fact, since)| pr_json(fact, since.as_ref())).collect::<Vec<_>>(),
             "prs_ignored": ignored,
             "checks_truncated": checks.truncated,
             "checks": checks.entries.iter().map(check_json).collect::<Vec<_>>(),
@@ -551,10 +567,10 @@ impl PassHub {
     async fn confirm(
         &self,
         gh: &Path,
+        deadline: Deadline,
         candidates: &[Candidate],
         ignored: &mut usize,
     ) -> Option<Vec<Fact>> {
-        let deadline = Deadline::after(self.tuning.deadline);
         let mut shown = Vec::new();
         for (at, candidate) in candidates.iter().enumerate() {
             if shown.len() == MAX_SHOWN {
@@ -577,6 +593,58 @@ impl PassHub {
             }
         }
         Some(shown)
+    }
+
+    /// What changed in `fact`'s pull request after the commit the gates approved: `None` when the
+    /// pull request is at it, or no check names one. One compare read, kept for the window; a
+    /// failed read (or one past the deadline) is `unknown`, never an error of the pass.
+    async fn since(
+        &self,
+        gh: &Path,
+        deadline: Deadline,
+        fact: &Fact,
+        checks: &[Check],
+    ) -> Option<Since> {
+        let head = checked_head(checks, &fact.head_sha)?.to_owned();
+        let key = (key_of(&fact.repo, 0).0, head.clone(), fact.head_sha.clone());
+        let cached = self
+            .inner()
+            .since
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() <= self.tuning.window)
+            .map(|(_, since)| since.clone());
+        if let Some(since) = cached {
+            return Some(since);
+        }
+        let (path, repo, base, to) = (
+            gh.to_owned(),
+            fact.repo.clone(),
+            head.clone(),
+            fact.head_sha.clone(),
+        );
+        let number = fact.number;
+        let read = blocking(move |_| {
+            let reader = forge(&path, deadline)?;
+            let read = reader.changes_since(&repo, &base, &to);
+            if read.is_err() {
+                log_failure("comparison", &repo, number);
+            }
+            Some(read)
+        })
+        .await
+        .flatten()
+        .unwrap_or_else(|| {
+            log_failure("comparison", &fact.repo, number);
+            Err(fogon_core::workflow::application::ForgeError)
+        });
+        let since = Since::of(&head, read);
+        let mut inner = self.inner();
+        if inner.since.len() >= CACHE_KEPT {
+            let window = self.tuning.window * 5;
+            inner.since.retain(|_, (at, _)| at.elapsed() < window);
+        }
+        inner.since.insert(key, (Instant::now(), since.clone()));
+        Some(since)
     }
 
     /// The factory's agents as the pass trusts them: role and orchestrator ID from Fogón's state.

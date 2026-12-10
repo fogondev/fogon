@@ -41,7 +41,7 @@ use crate::setup;
 use crate::sse::{Stream, pump};
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
-pub(crate) const CONTRACT_VERSION: &str = "1.3.0";
+pub(crate) const CONTRACT_VERSION: &str = "1.4.0";
 
 /// The origins of the desktop app's webview.
 const APP_ORIGINS: [&str; 3] = [

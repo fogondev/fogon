@@ -1,5 +1,5 @@
 //! GitHub adapter: implements the [`Forge`] port (the CI gate's reads and the pass's) with the
-//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.2.0.
+//! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.3.0.
 //!
 //! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
 //! (never a shell), with a clean environment, at the absolute path recorded at install. Fogón never
@@ -97,6 +97,11 @@ fn split_repo(repo: &str) -> Result<(&str, &str), ForgeError> {
 
 fn sha_ok(sha: &str) -> bool {
     sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A commit as a verdict writes it: 7 to 40 lowercase hex characters.
+fn short_sha_ok(sha: &str) -> bool {
+    (7..=40).contains(&sha.len()) && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -232,18 +237,32 @@ fn changed_files(files: Option<serde_json::Value>) -> Option<Vec<ChangedFile>> {
         .collect()
 }
 
-#[async_trait]
-impl Forge for GhForge {
-    async fn compare(
+impl GhForge {
+    /// The comparison of `base` (7 to 40 hex characters, as a gate's verdict names a commit) and
+    /// `head` (40), for the pass's "changed after the checks" notice. The same read as
+    /// [`Forge::compare`]: `None` when GitHub does not know one of the commits.
+    ///
+    /// # Errors
+    /// [`ForgeError`] when a commit is malformed or the read fails.
+    pub fn changes_since(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<Comparison>, ForgeError> {
+        if !short_sha_ok(base) || !sha_ok(head) {
+            return Err(ForgeError);
+        }
+        self.read_comparison(repo, base, head)
+    }
+
+    fn read_comparison(
         &self,
         repo: &str,
         base: &str,
         head: &str,
     ) -> Result<Option<Comparison>, ForgeError> {
         let (owner, name) = split_repo(repo)?;
-        if !sha_ok(base) || !sha_ok(head) {
-            return Err(ForgeError);
-        }
         let path = format!("repos/{owner}/{name}/compare/{base}...{head}?per_page=1");
         match self.call(&path) {
             Ok(body) => Ok(Some(match serde_json::from_slice::<CompareRow>(&body) {
@@ -260,6 +279,22 @@ impl Forge for GhForge {
             Err(Call::NotFound) => Ok(None),
             Err(Call::Failed) => Err(ForgeError),
         }
+    }
+}
+
+#[async_trait]
+impl Forge for GhForge {
+    async fn compare(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<Comparison>, ForgeError> {
+        split_repo(repo)?;
+        if !sha_ok(base) || !sha_ok(head) {
+            return Err(ForgeError);
+        }
+        self.read_comparison(repo, base, head)
     }
 
     async fn pull(&self, repo: &str, number: u64) -> Result<Option<Pull>, ForgeError> {

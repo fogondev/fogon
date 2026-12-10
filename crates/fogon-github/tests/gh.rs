@@ -454,6 +454,49 @@ async fn compare_reads_status_and_file_names_and_refuses_bad_shas() {
     );
 }
 
+#[test]
+fn changes_since_reads_the_compare_path_from_an_abbreviated_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let later = "b".repeat(40);
+    let script = format!(
+        "echo \"$@\" >> {log}\ncase \"$4\" in\n\
+         *aaaaaaa...{later}?per_page=1) echo '{{\"status\":\"diverged\",\"files\":[{{\"filename\":\"x.rs\"}}]}}';;\n\
+         *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;\nesac",
+        log = log.display(),
+    );
+    let forge = gh(dir.path(), &script);
+    let found = forge
+        .changes_since("o/r", "aaaaaaa", &later)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.status, "diverged");
+    assert_eq!(found.files.unwrap()[0].filename, "x.rs");
+    assert!(std::fs::read_to_string(&log).unwrap().contains(&format!(
+        "api --method GET repos/o/r/compare/aaaaaaa...{later}?per_page=1\n"
+    )));
+    assert!(
+        forge
+            .changes_since("o/r", &"c".repeat(40), &later)
+            .unwrap()
+            .is_none()
+    );
+    let before = std::fs::read_to_string(&log).unwrap();
+    for (base, head) in [
+        ("aaaaaa", later.as_str()),
+        ("AAAAAAA", later.as_str()),
+        ("aaaaaaa", "bbbbbbb"),
+        ("aaaaaaa/x", later.as_str()),
+    ] {
+        assert!(forge.changes_since("o/r", base, head).is_err());
+    }
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        before,
+        "gh never ran"
+    );
+}
+
 #[tokio::test]
 async fn a_merge_is_one_merge_commit_at_the_head_and_never_an_admin_one() {
     use fogon_core::pass::application::PullMerger;

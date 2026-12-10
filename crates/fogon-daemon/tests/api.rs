@@ -1934,8 +1934,8 @@ fn the_routes_of_part_ch1_are_the_contracts() {
     let home = Home::new();
     let daemon = home.start(&[]);
     assert_eq!(daemon.health_contract(), contract_version());
-    // C7 (FOGO-94) made the contract 1.3.0; the daemon answers the version the file declares.
-    assert_eq!(contract_version(), "1.3.0");
+    // C7 (FOGO-94) made the contract 1.3.0 and the pass's `since_checks` 1.4.0; the daemon answers the version the file declares.
+    assert_eq!(contract_version(), "1.4.0");
 }
 
 // ---- Part CH1, daemon level: the poller, the guard, the notices and the secrets ----
@@ -4459,18 +4459,34 @@ fn check_run_of(status: &str, conclusion: Option<&str>) -> Value {
 /// What GitHub answers for pull request `number` of `example/demo`: its pull, its check runs and
 /// its reviews. `from` is the head repository, `runs` the check runs.
 fn github_pr(number: u32, merged: bool, from: &str, runs: &[Value]) -> Vec<Value> {
+    github_pr_at(number, merged, from, runs, PASS_SHA)
+}
+
+/// [`github_pr`] with the pull request's head at `sha`.
+fn github_pr_at(number: u32, merged: bool, from: &str, runs: &[Value], sha: &str) -> Vec<Value> {
     let state = if merged { "closed" } else { "open" };
     let pull = json!({"number": number, "title": format!("Pull {number}"), "state": state,
         "merged": merged, "mergeable": null, "mergeable_state": "clean",
-        "head": {"ref": "fogon/FOGO-4", "sha": PASS_SHA, "repo": {"full_name": from}},
+        "head": {"ref": "fogon/FOGO-4", "sha": sha, "repo": {"full_name": from}},
         "base": {"ref": "develop", "sha": "b", "repo": {"full_name": "example/demo"}}});
     vec![
         json!({"path": format!("repos/example/demo/pulls/{number}"), "body": pull}),
         json!({"path": format!("repos/example/demo/pulls/{number}/reviews?per_page=100&page=1"),
             "body": []}),
-        json!({"path": format!("repos/example/demo/commits/{PASS_SHA}/check-runs?per_page=100&page=1"),
+        json!({"path": format!("repos/example/demo/commits/{sha}/check-runs?per_page=100&page=1"),
             "body": {"total_count": runs.len(), "check_runs": runs}}),
     ]
+}
+
+/// An open, passing pull request #7 whose head is `sha`.
+fn open_pr_at(sha: &str) -> Vec<Value> {
+    github_pr_at(
+        7,
+        false,
+        "example/demo",
+        &[check_run_of("completed", Some("success"))],
+        sha,
+    )
 }
 
 fn open_pr(number: u32) -> Vec<Value> {
@@ -4614,7 +4630,7 @@ fn the_routes_of_part_c7_are_the_contracts() {
     let expected: BTreeSet<(String, String)> =
         std::iter::once(("GET".to_owned(), "/v1/issues/{key}/pass".to_owned())).collect();
     assert_eq!(contract_operations("C7"), expected);
-    assert_eq!(contract_version(), "1.3.0");
+    assert_eq!(contract_version(), "1.4.0");
     let world = PassWorld::new(vec![], vec![], vec![]);
     let daemon = world.start(&[]);
     assert_eq!(pass_of(&daemon).status, 200);
@@ -4767,6 +4783,172 @@ fn ac36_the_checks_are_the_verdicts_of_the_gate_stations_only() {
     assert_eq!(check["head"], PASS_SHA);
     assert_eq!(check["station"], "devops");
     assert!(!pass.to_string().contains("Text"));
+}
+
+// ---- The pass says when the head moved after the checks -----------------------------------------
+
+/// The commit the gates approved, 40 characters.
+const CHECKED_SHA: &str = "44acd3e9876543210fedcba9876543210fedcba9";
+
+fn compare_path(base: &str, head: &str) -> String {
+    format!("repos/example/demo/compare/{base}...{head}?per_page=1")
+}
+
+/// One approving verdict of the integration gate that names `head`.
+fn verdict_at(head: &str) -> Vec<Value> {
+    vec![verdict_comment(
+        1,
+        ("agent", DEVOPS),
+        &format!(
+            "gate: integration\ntask: FOGO-4\nresult: approved\nhead: {head}\ntransition: integration -> ready_for_human"
+        ),
+    )]
+}
+
+fn since_checks_of(world: &PassWorld) -> (Value, Value) {
+    let daemon = world.start(&[]);
+    let reply = pass_of(&daemon);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let pass = reply.json();
+    (pass["prs"][0]["since_checks"].clone(), pass)
+}
+
+#[test]
+fn since_checks_is_null_when_the_pull_request_is_at_the_checked_commit() {
+    for checked in [PASS_SHA, &PASS_SHA[..7]] {
+        let world = PassWorld::new(
+            vec![home_row(7, "open")],
+            open_pr_at(PASS_SHA),
+            verdict_at(checked),
+        );
+        let (since, pass) = since_checks_of(&world);
+        assert_eq!(since, Value::Null, "{pass}");
+        assert!(
+            pass["prs"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("since_checks")
+        );
+        // The rest of the pull request is what it was, and nothing was compared.
+        let pr = &pass["prs"][0];
+        assert_eq!(pr["head_sha"], PASS_SHA);
+        assert_eq!(pr["ci"], "passing");
+        assert_eq!(pr["state"], "open");
+        assert_eq!(pr["review_decision"], Value::Null);
+        assert_eq!(pr["number"], 7);
+        assert_eq!(world.reads_of(&compare_path(checked, PASS_SHA)), 0);
+    }
+}
+
+#[test]
+fn since_checks_lists_the_files_changed_after_the_checked_commit() {
+    let mut api = open_pr_at(PASS_SHA);
+    api.push(
+        json!({"path": compare_path(CHECKED_SHA, PASS_SHA), "body": {
+        "status": "ahead",
+        "files": [{"filename": "src/z.rs"}, {"filename": ".fogon/reviews/FOGO-193-qa.md"},
+            {"filename": "bad\u{202e}name.md"}]}}),
+    );
+    let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
+    let (since, pass) = since_checks_of(&world);
+    assert_eq!(since["head"], CHECKED_SHA, "{pass}");
+    assert_eq!(since["status"], "ahead");
+    assert_eq!(
+        since["files"],
+        json!([
+            ".fogon/reviews/FOGO-193-qa.md",
+            "bad<U+202E>name.md",
+            "src/z.rs"
+        ])
+    );
+    assert_eq!(since["files_truncated"], false);
+    assert_eq!(pass["prs"][0]["head_sha"], PASS_SHA);
+}
+
+#[test]
+fn since_checks_cuts_a_long_list_at_50_files_sorted() {
+    let files: Vec<Value> = (0..60)
+        .rev()
+        .map(|n| json!({"filename": format!("f{n:02}.rs")}))
+        .collect();
+    let mut api = open_pr_at(PASS_SHA);
+    api.push(json!({"path": compare_path(CHECKED_SHA, PASS_SHA),
+        "body": {"status": "ahead", "files": files}}));
+    let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
+    let (since, _) = since_checks_of(&world);
+    let listed = since["files"].as_array().unwrap();
+    assert_eq!(listed.len(), 50);
+    assert_eq!(listed[0], "f00.rs");
+    assert_eq!(listed[49], "f49.rs");
+    assert_eq!(since["files_truncated"], true);
+}
+
+#[test]
+fn since_checks_says_diverged_when_the_history_was_rewritten() {
+    for status in ["diverged", "behind"] {
+        let mut api = open_pr_at(PASS_SHA);
+        api.push(
+            json!({"path": compare_path(CHECKED_SHA, PASS_SHA), "body": {
+            "status": status, "files": [{"filename": "a.rs"}]}}),
+        );
+        let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
+        let (since, pass) = since_checks_of(&world);
+        assert_eq!(since["status"], "diverged", "{pass}");
+        assert_eq!(since["head"], CHECKED_SHA);
+        assert_eq!(since["files_truncated"], false);
+    }
+}
+
+#[test]
+fn since_checks_is_unknown_when_the_comparison_fails_and_never_shows_gh_text() {
+    // No entry for the compare path: `gh` answers 404; a 422 is the same.
+    let missing = PassWorld::new(
+        vec![home_row(7, "open")],
+        open_pr_at(PASS_SHA),
+        verdict_at(CHECKED_SHA),
+    );
+    let (since, pass) = since_checks_of(&missing);
+    assert_eq!(since["status"], "unknown", "{pass}");
+    assert_eq!(since["head"], CHECKED_SHA);
+    assert_eq!(since["files"], json!([]));
+    assert_eq!(since["files_truncated"], false);
+    assert_eq!(pass["github"], "available");
+    let mut api = open_pr_at(PASS_SHA);
+    api.push(json!({"path": compare_path(CHECKED_SHA, PASS_SHA), "status": 422, "body": {}}));
+    let failing = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
+    let (since, pass) = since_checks_of(&failing);
+    assert_eq!(since["status"], "unknown", "{pass}");
+    assert!(!pass.to_string().contains("HTTP"));
+}
+
+#[test]
+fn since_checks_is_null_without_a_verdict_head_and_nothing_is_compared() {
+    let world = PassWorld::new(vec![home_row(7, "open")], open_pr_at(PASS_SHA), vec![]);
+    let (since, pass) = since_checks_of(&world);
+    assert_eq!(since, Value::Null, "{pass}");
+    assert!(
+        pass["prs"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("since_checks")
+    );
+    assert!(
+        world
+            .calls()
+            .iter()
+            .all(|args| !args.iter().any(|arg| arg.contains("/compare/")))
+    );
+}
+
+#[test]
+fn since_checks_reads_a_short_checked_head_as_written() {
+    let mut api = open_pr_at(PASS_SHA);
+    api.push(json!({"path": compare_path("44acd3e", PASS_SHA),
+        "body": {"status": "ahead", "files": [{"filename": "a.rs"}]}}));
+    let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at("44acd3e"));
+    let (since, pass) = since_checks_of(&world);
+    assert_eq!(since["head"], "44acd3e", "{pass}");
+    assert_eq!(since["files"], json!(["a.rs"]));
 }
 
 #[test]
