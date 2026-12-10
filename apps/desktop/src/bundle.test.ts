@@ -28,7 +28,7 @@ function text(file: Emitted): string {
 }
 
 describe("the release bundle", () => {
-  it("has no /dev/gallery route, no e2e connection provider, and serves fonts from the bundle", async () => {
+  it("has no /dev/gallery route, no e2e connection provider or folder picker, and serves fonts from the bundle", async () => {
     const files = await releaseBuild();
     const sources = files.filter((file) => /\.(js|css|html)$/.test(file.fileName));
     expect(sources.length).toBeGreaterThan(0);
@@ -38,6 +38,9 @@ describe("the release bundle", () => {
       expect(body, `${file.fileName} has the gallery route`).not.toContain("/dev/gallery");
       expect(body, `${file.fileName} has the e2e provider`).not.toContain(
         "__FOGON_E2E_CONNECTION__",
+      );
+      expect(body, `${file.fileName} has the e2e folder picker`).not.toContain(
+        "__FOGON_E2E_PICK_FOLDER__",
       );
     }
 

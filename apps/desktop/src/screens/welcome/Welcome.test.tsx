@@ -30,7 +30,14 @@ function mount(
   path = "/welcome",
   start?: () => Promise<ConnectionResult>,
 ) {
-  const fetchFn = vi.fn(async () => Response.json(health)) as unknown as typeof fetch;
+  const fetchFn = vi.fn(async (input: RequestInfo | URL) =>
+    new URL(String(input)).pathname === "/v1/projects"
+      ? Response.json({
+          projects: [{ name: "fogon", source: "factory", path: null, chat: true }],
+          warnings: [],
+        })
+      : Response.json(health),
+  ) as unknown as typeof fetch;
   const client = createClient({ provider, fetch: fetchFn });
   const router = createMemoryRouter(appRoutes({ gallery: false }), { initialEntries: [path] });
   render(

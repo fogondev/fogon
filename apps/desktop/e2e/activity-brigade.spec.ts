@@ -21,7 +21,7 @@ test("the brigade lists the v1 stations and opens a read-only detail (AC46)", as
     }
     await page.goto("/brigade/developer");
     await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
-    await expect(page.getByRole("button")).toHaveCount(0);
+    await expect(page.getByRole("main").getByRole("button")).toHaveCount(0);
     await expect(page.locator("details")).not.toHaveAttribute("open", "");
   } finally {
     kitchen.stop();

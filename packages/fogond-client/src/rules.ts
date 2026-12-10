@@ -257,7 +257,12 @@ export function cacheEffects(
     case "resync":
       return everything;
     case "kitchen.changed":
-      return [{ kind: "set", key: keys.kitchenState(), data: d }];
+      return [
+        { kind: "set", key: keys.kitchenState(), data: d },
+        inv(keys.projects()),
+        inv(keys.syncPlan()),
+        inv(["fogond", "chat"]),
+      ];
     case "station.changed":
       return [
         inv(["fogond", "service"]),

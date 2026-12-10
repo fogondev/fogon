@@ -110,6 +110,39 @@ describe("the client's requests (AC16)", () => {
     expect((error as FogondError).status).toBe(409);
   });
 
+  it("keeps the daemon's one-line message and details apart from the enumerable fields (never serialized)", async () => {
+    const { fn } = fakeFetch((_m, url) =>
+      url.endsWith("/v1/health")
+        ? health()
+        : Response.json(
+            { error: { code: "conflict", message: "the plan moved", details: { plan: { n: 1 } } } },
+            { status: 409 },
+          ),
+    );
+    const client = createClient({ provider: async () => OK, fetch: fn });
+    const error = (await client.get("/v1/things").catch((e: unknown) => e)) as FogondError;
+    expect(error.detail).toBe("the plan moved");
+    expect(error.details).toEqual({ plan: { n: 1 } });
+    expect(Object.keys(error).sort()).toEqual(["code", "status"]);
+    expect(JSON.stringify(error)).not.toContain("the plan moved");
+  });
+
+  it("sends a DELETE with the bearer token and no body", async () => {
+    const { fn, calls } = fakeFetch((_m, url) =>
+      url.endsWith("/v1/health") ? health() : Response.json({ name: "x", sync_needed: true }),
+    );
+    const client = createClient({ provider: async () => OK, fetch: fn });
+    await client.connect();
+    await expect(client.delete("/v1/projects/x")).resolves.toEqual({
+      name: "x",
+      sync_needed: true,
+    });
+    const call = calls.at(-1);
+    expect(call?.method).toBe("DELETE");
+    expect(call?.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(call?.body).toBeUndefined();
+  });
+
   it("gives an unknown error body a generic code", async () => {
     const { fn } = fakeFetch((_m, url) =>
       url.endsWith("/v1/health") ? health() : new Response("<html>", { status: 502 }),

@@ -28,12 +28,14 @@ function renderAt(path: string, gallery = false) {
 }
 
 describe("the shell", () => {
-  it("renders the sidebar with the five sections", () => {
+  it("renders the sidebar with the projects and the four sections", () => {
     renderAt("/service");
     const nav = screen.getByRole("navigation", { name: "Main" });
-    for (const label of ["Chat", "Service", "The line", "Activity", "Brigade"]) {
+    for (const label of ["Service", "The line", "Activity", "Brigade"]) {
       expect(within(nav).getByRole("link", { name: label })).toBeTruthy();
     }
+    const projects = screen.getByRole("navigation", { name: "Projects" });
+    expect(within(projects).getByRole("button", { name: /Open folder/ })).toBeTruthy();
   });
 
   it("opens on the welcome screen", () => {
