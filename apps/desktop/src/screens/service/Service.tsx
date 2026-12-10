@@ -10,40 +10,41 @@ import {
 import {
   Button,
   Card,
-  Chip,
-  type ChipTone,
   EmptyState,
+  IssueLink,
+  List,
+  ListRow,
+  ListSkeleton,
   Notice,
-  PageTitle,
-  SectionHeading,
+  Page,
+  PageHeader,
+  Section,
+  SegmentedControl,
+  Select,
   Skeleton,
+  StatCard,
+  StatusBadge,
+  stationName,
+  stationStatus,
+  Timestamp,
 } from "@fogon/ui";
+import { STATUSES } from "@fogon/ui-tokens/status";
 import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
-import { formatAge, formatSeconds } from "./format.ts";
+import { useNarrowWindow } from "../../app/sidebar-layout.ts";
 import { IssueDetail } from "./IssueDetail.tsx";
 
 type ServiceBoard = components["schemas"]["Service"];
 type IssueRef = components["schemas"]["IssueRef"];
+type Burner = ServiceBoard["burners"][number];
 type Kitchen = components["schemas"]["Kitchen"];
-type StationState = components["schemas"]["StationState"];
 
-const STATE_LABEL: Record<StationState, string> = {
-  cooking: "Cooking",
-  listening: "Listening",
-  waiting_on_you: "Waiting on you",
-  handed_off: "Handed off",
-  idle: "Idle",
-};
-
-const STATE_TONE: Record<StationState, ChipTone> = {
-  cooking: "running",
-  listening: "neutral",
-  waiting_on_you: "warning",
-  handed_off: "neutral",
-  idle: "neutral",
-};
+/** The project filter's value for "every project": never a project name (names start with a letter). */
+const ALL = "*";
+/** Up to this many projects the filter is a segmented control (with "All projects"); past it, a select. */
+const SEGMENTED_MAX = 3;
 
 function codeOf(error: unknown): string {
   return error instanceof FogondError ? error.code : "unknown";
@@ -61,9 +62,9 @@ function ErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => void }
         <Notice
           title="Fogón is not set up yet"
           action={
-            <Link to="/welcome" className="text-status-running underline">
-              Go to setup
-            </Link>
+            <Button asChild size="sm">
+              <Link to="/welcome">Go to setup</Link>
+            </Button>
           }
         >
           The service board fills in once the kitchen is set up.
@@ -90,37 +91,76 @@ function ErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => void }
   }
 }
 
-/** A button that selects an issue (untrusted text goes through React as text, never as markup). */
-function IssueButton({
-  issue,
-  selected,
-  onSelect,
-  children,
-}: {
-  issue: IssueRef;
-  selected: boolean;
-  onSelect: (key: string) => void;
-  children?: React.ReactNode;
-}) {
+/**
+ * An issue as a row's title: key and title on one line. The marker lets the screen give the focus back to the row
+ * an issue was opened from when its detail closes.
+ */
+function IssueTitle({ issue, source }: { issue: IssueRef; source: string }) {
   return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      onClick={() => onSelect(issue.key)}
-      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-    >
-      <span className="font-mono text-label">{issue.key}</span>
-      <span className="min-w-0 truncate text-body-sm">{issue.title ?? "Untitled issue"}</span>
-      {children}
-    </button>
+    <span data-issue-row={source} className="flex min-w-0">
+      <IssueLink issueKey={issue.key} title={issue.title ?? "Untitled issue"} />
+    </span>
   );
 }
 
-/** The service board (spec A9): the rail, one burner per station, the pass and today's counts. */
+/** A moment `seconds` before the board was collected: what the daemon's ages count from. */
+function secondsBefore(base: number, seconds: number | null): number | null {
+  return seconds === null ? null : base - seconds * 1000;
+}
+
+/** A section's list inside one flat surface: rows, never a stack of cards. */
+function Surface({ children }: { children: ReactNode }) {
+  return (
+    <Card padding="none" className="p-1">
+      {children}
+    </Card>
+  );
+}
+
+/** The project filter: a segmented control for a few projects, a select for many. */
+function ProjectFilter({
+  projects,
+  value,
+  onChange,
+}: {
+  projects: readonly string[];
+  value: string | null;
+  onChange: (project: string | null) => void;
+}) {
+  const pick = (next: string) => onChange(next === ALL ? null : next);
+  const options = [
+    { value: ALL, label: "All projects" },
+    ...projects.map((name) => ({ value: name, label: name })),
+  ];
+  if (projects.length <= SEGMENTED_MAX) {
+    return (
+      <SegmentedControl
+        label="Project"
+        size="sm"
+        value={value ?? ALL}
+        onValueChange={pick}
+        options={options}
+      />
+    );
+  }
+  return (
+    <Select
+      label="Project"
+      size="sm"
+      value={value ?? ALL}
+      onValueChange={pick}
+      options={options}
+      className="w-48"
+    />
+  );
+}
+
+/** The service board (spec A9): the burners, the pass, the rail and today's counts, with one issue's detail. */
 export function Service() {
   const client = useFogond();
   const connection = useConnectionState();
   const ready = connection.kind === "connected" && !connection.setupMode;
+  const narrow = useNarrowWindow();
   const [params, setParams] = useSearchParams();
   const projectParam = params.get("project");
   const project = projectParam !== null && isName(projectParam) ? projectParam : null;
@@ -152,15 +192,45 @@ export function Service() {
       },
       { replace: true },
     );
-  const select = (key: string) => setParam("issue", key);
+
+  // The row an issue was opened from (`<section>:<key>`), so closing its detail gives that row the focus back.
+  const source = useRef<string | null>(null);
+  const refocus = useRef<string | null>(null);
+  const select = (from: string, key: string) => {
+    source.current = `${from}:${key}`;
+    setParam("issue", key);
+  };
+  const close = () => {
+    // Opened from the URL, the detail has no row of its own: the first row of the issue takes the focus.
+    refocus.current = source.current?.endsWith(`:${selected}`) ? source.current : `any:${selected}`;
+    setParam("issue", null);
+  };
+  useEffect(() => {
+    if (selected !== null || refocus.current === null) {
+      return;
+    }
+    const target = refocus.current;
+    refocus.current = null;
+    const key = target.slice(target.indexOf(":") + 1);
+    // Keys and section names are plain (`FOGO-12`, `rail`): they need no escaping in a selector.
+    const row =
+      document.querySelector(`[data-issue-row="${target}"]`) ??
+      document.querySelector(`[data-issue-row$=":${key}"]`);
+    row?.closest<HTMLElement>("button")?.focus();
+  }, [selected]);
 
   const data = board.data;
-  const now = Date.now();
-  const railSorted = [...(data?.rail ?? [])].sort((a, b) => {
+  const collectedAt = Date.parse(data?.collected_at ?? "");
+  const base = Number.isNaN(collectedAt) ? Date.now() : collectedAt;
+
+  const rail = [...(data?.rail ?? [])].sort((a, b) => {
     const x = a.fired_at === null ? Number.POSITIVE_INFINITY : Date.parse(a.fired_at);
     const y = b.fired_at === null ? Number.POSITIVE_INFINITY : Date.parse(b.fired_at);
     return x === y ? a.key.localeCompare(b.key) : x - y;
   });
+  // What needs the human first, idle stations last; the daemon's order otherwise.
+  const rank = (burner: Burner) => STATUSES[stationStatus(burner.state)].rank;
+  const burners = [...(data?.burners ?? [])].sort((a, b) => rank(a) - rank(b));
 
   const known: IssueRef | null =
     selected === null || data === undefined
@@ -174,182 +244,203 @@ export function Service() {
       ? null
       : (data?.burners.find((b) => b.issue?.key === selected)?.agent ?? null);
 
-  const projects = kitchen.data?.projects ?? [];
+  const projects = (kitchen.data?.projects ?? []).map((p) => p.name);
 
-  let board_: React.ReactNode;
+  const header = (
+    <PageHeader
+      title="Service"
+      actions={
+        projects.length === 0 ? undefined : (
+          <ProjectFilter
+            projects={projects}
+            value={project}
+            onChange={(next) => setParam("project", next)}
+          />
+        )
+      }
+    />
+  );
+
+  let content: ReactNode;
   if (board.isError) {
-    board_ = <ErrorNotice error={board.error} onRetry={() => void board.refetch()} />;
-  } else if (data === undefined) {
-    board_ = (
-      <div className="flex flex-col gap-3" aria-busy>
-        <Skeleton className="h-16" />
-        <Skeleton className="h-24" />
-      </div>
-    );
+    content = <ErrorNotice error={board.error} onRetry={() => void board.refetch()} />;
   } else {
-    board_ = (
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-4">
-          <section aria-labelledby="rail-title" className="flex flex-col gap-2">
-            <SectionHeading id="rail-title">The rail</SectionHeading>
-            {railSorted.length === 0 ? (
-              <EmptyState
-                title="Nothing is waiting in the rail"
-                description="Todo issues show up here, oldest first."
-              />
-            ) : (
-              <ol aria-label="The rail" className="flex flex-col gap-2">
-                {railSorted.map((issue) => (
-                  <li key={issue.key}>
-                    <Card className="flex items-center gap-2 p-3">
-                      <IssueButton
-                        issue={issue}
-                        selected={issue.key === selected}
-                        onSelect={select}
-                      >
-                        <span className="ml-auto text-label text-ink-muted">
-                          {formatAge(issue.fired_at, now)}
-                        </span>
-                      </IssueButton>
-                    </Card>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-          <section aria-labelledby="pass-title" className="flex flex-col gap-2">
-            <SectionHeading id="pass-title">The pass</SectionHeading>
-            {data.pass.length === 0 ? (
-              <EmptyState
-                title="Nothing is waiting at the pass"
-                description="Issues ready for you show up here."
-              />
-            ) : (
-              <ul aria-label="The pass" className="flex flex-col gap-2">
-                {data.pass.map((issue) => (
-                  <li key={issue.key}>
-                    <Card className="flex items-center gap-2 p-3">
-                      <IssueButton
-                        issue={issue}
-                        selected={issue.key === selected}
-                        onSelect={select}
-                      />
-                      <Chip tone="warning">
-                        {issue.pr_count === 1 ? "1 PR" : `${issue.pr_count} PRs`}
-                      </Chip>
-                      <span className="text-label text-ink-muted">
-                        {issue.waiting_seconds === null
-                          ? "—"
-                          : formatSeconds(issue.waiting_seconds)}
-                      </span>
-                      <Link
-                        to={`/pass/${issue.key}`}
-                        aria-label={`Open the pass of ${issue.key}`}
-                        className="text-label text-status-running underline"
-                      >
-                        Pass
-                      </Link>
-                    </Card>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </div>
-        <section aria-labelledby="burners-title" className="flex flex-col gap-2">
-          <SectionHeading id="burners-title">Burners</SectionHeading>
-          {data.burners.length === 0 ? (
-            <EmptyState
-              title="No stations yet"
-              description="The brigade shows up here once the kitchen is set up."
+    const loading = data === undefined;
+    // One grid of three columns for the figures and the board, so every edge lines up: the burners take two
+    // columns and the pass and the rail the third once the board has 56rem (whatever the window and the detail
+    // panel leave); under that, the board is one column, burners first.
+    content = (
+      <div className="@container">
+        <div className="grid gap-x-4 gap-y-8 @min-[56rem]:grid-cols-3">
+          {/* Today's three figures as a labeled group once they are in (a fieldset would break the grid). */}
+          <div
+            {...(loading ? { "aria-busy": true } : { role: "group", "aria-label": "Today" })}
+            className="col-span-full grid grid-cols-3 gap-4"
+          >
+            <StatCard
+              label="Served"
+              value={loading ? <Skeleton className="my-1 h-5 w-8" /> : data.today.served}
+              hint="Done today"
             />
-          ) : (
-            <ul aria-label="Burners" className="flex flex-col gap-2">
-              {data.burners.map((burner) => (
-                <li key={burner.agent}>
-                  <Card className="flex items-center gap-3 p-3">
-                    <Ember
-                      state={stationEmberState(burner.state)}
-                      station={burner.role}
-                      size={40}
-                      label={`${burner.agent}: ${STATE_LABEL[burner.state]}`}
-                    />
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-body-sm font-semibold">{burner.agent}</span>
-                        <Chip tone={STATE_TONE[burner.state]}>{STATE_LABEL[burner.state]}</Chip>
-                        {burner.on_burner_seconds === null ? null : (
-                          <span className="text-label text-ink-muted">
-                            {formatSeconds(burner.on_burner_seconds)}
-                          </span>
-                        )}
-                      </div>
-                      {burner.issue === null ? (
-                        <span className="text-label text-ink-muted">Nothing on the burner</span>
-                      ) : (
-                        <div className="flex">
-                          <IssueButton
-                            issue={burner.issue}
-                            selected={burner.issue.key === selected}
-                            onSelect={select}
+            <StatCard
+              label="Sent back"
+              value={loading ? <Skeleton className="my-1 h-5 w-8" /> : data.today.sent_back}
+              hint="By a gate today"
+            />
+            <StatCard
+              label="Burned"
+              value={loading ? <Skeleton className="my-1 h-5 w-8" /> : data.today.burned}
+              hint="Blocked now"
+            />
+          </div>
+          <Section title="Burners" count={data?.burners.length} className="@min-[56rem]:col-span-2">
+            <Surface>
+              {loading ? (
+                <ListSkeleton label="Loading the burners" rows={3} twoLine leading />
+              ) : burners.length === 0 ? (
+                <EmptyState
+                  title="No stations yet"
+                  description="The brigade shows up here once the kitchen is set up."
+                />
+              ) : (
+                <List label="Burners">
+                  {burners.map((burner) => {
+                    const on = burner.issue;
+                    const since = secondsBefore(base, burner.on_burner_seconds);
+                    return (
+                      <ListRow
+                        key={burner.agent}
+                        leading={
+                          <Ember
+                            state={stationEmberState(burner.state)}
+                            station={burner.role}
+                            size={28}
+                            label={`${stationName(burner.agent)}: ${STATUSES[stationStatus(burner.state)].label}`}
                           />
-                        </div>
-                      )}
-                    </div>
-                  </Card>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                        }
+                        title={
+                          <span className="flex min-w-0 items-baseline gap-2">
+                            <span className="truncate">{stationName(burner.agent)}</span>
+                            {since === null ? null : (
+                              <Timestamp at={since} className="text-label text-ink-faint" />
+                            )}
+                          </span>
+                        }
+                        description={
+                          on === null ? (
+                            "Nothing on the burner"
+                          ) : (
+                            <IssueTitle issue={on} source={`burners:${on.key}`} />
+                          )
+                        }
+                        trailing={<StatusBadge status={stationStatus(burner.state)} size="sm" />}
+                        {...(on === null
+                          ? {}
+                          : {
+                              onSelect: () => select("burners", on.key),
+                              selected: on.key === selected,
+                            })}
+                      />
+                    );
+                  })}
+                </List>
+              )}
+            </Surface>
+          </Section>
+          <div className="flex min-w-0 flex-col gap-8">
+            <Section title="The pass" count={data?.pass.length}>
+              <Surface>
+                {loading ? (
+                  <ListSkeleton label="Loading the pass" rows={2} />
+                ) : data.pass.length === 0 ? (
+                  <EmptyState
+                    title="Nothing is waiting at the pass"
+                    description="Issues ready for you show up here."
+                  />
+                ) : (
+                  <List label="The pass">
+                    {data.pass.map((issue) => {
+                      const since = secondsBefore(base, issue.waiting_seconds);
+                      return (
+                        <ListRow
+                          key={issue.key}
+                          title={<IssueTitle issue={issue} source={`pass:${issue.key}`} />}
+                          trailing={
+                            <>
+                              {issue.pr_count > 0 && (
+                                <span>
+                                  {issue.pr_count === 1 ? "1 PR" : `${issue.pr_count} PRs`}
+                                </span>
+                              )}
+                              {since === null ? null : <Timestamp at={since} />}
+                            </>
+                          }
+                          actions={
+                            <Button asChild size="xs" variant="ghost">
+                              <Link
+                                to={`/pass/${issue.key}`}
+                                aria-label={`Open the pass of ${issue.key}`}
+                              >
+                                Open the pass
+                              </Link>
+                            </Button>
+                          }
+                          onSelect={() => select("pass", issue.key)}
+                          selected={issue.key === selected}
+                        />
+                      );
+                    })}
+                  </List>
+                )}
+              </Surface>
+            </Section>
+            <Section title="The rail" count={data?.rail.length}>
+              <Surface>
+                {loading ? (
+                  <ListSkeleton label="Loading the rail" rows={3} />
+                ) : rail.length === 0 ? (
+                  <EmptyState
+                    title="Nothing is waiting in the rail"
+                    description="Todo issues show up here, oldest first."
+                  />
+                ) : (
+                  <List label="The rail">
+                    {rail.map((issue) => (
+                      <ListRow
+                        key={issue.key}
+                        title={<IssueTitle issue={issue} source={`rail:${issue.key}`} />}
+                        trailing={
+                          issue.fired_at === null ? undefined : <Timestamp at={issue.fired_at} />
+                        }
+                        onSelect={() => select("rail", issue.key)}
+                        selected={issue.key === selected}
+                      />
+                    ))}
+                  </List>
+                )}
+              </Surface>
+            </Section>
+          </div>
+        </div>
       </div>
     );
   }
 
+  const detail =
+    selected === null ? null : (
+      <IssueDetail
+        issueKey={selected}
+        issue={known}
+        handler={handler}
+        presentation={narrow ? "sheet" : "panel"}
+        onClose={close}
+      />
+    );
+
   return (
-    <main className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4">
-      <header className="flex flex-wrap items-center gap-3">
-        <PageTitle>Service</PageTitle>
-        {projects.length > 0 ? (
-          <fieldset aria-label="Project" className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0">
-            <Button
-              size="sm"
-              aria-pressed={project === null}
-              onClick={() => setParam("project", null)}
-            >
-              All projects
-            </Button>
-            {projects.map((p) => (
-              <Button
-                key={p.name}
-                size="sm"
-                aria-pressed={project === p.name}
-                onClick={() => setParam("project", p.name)}
-              >
-                {p.name}
-              </Button>
-            ))}
-          </fieldset>
-        ) : null}
-      </header>
-      {data === undefined ? null : (
-        <fieldset aria-label="Today" className="m-0 flex min-w-0 gap-3 border-0 p-0">
-          <Chip>Served {data.today.served}</Chip>
-          <Chip>Sent back {data.today.sent_back}</Chip>
-          <Chip tone={data.today.burned > 0 ? "failed" : "neutral"}>
-            Burned {data.today.burned}
-          </Chip>
-        </fieldset>
-      )}
-      {board_}
-      {selected === null ? null : (
-        <IssueDetail
-          issueKey={selected}
-          issue={known}
-          handler={handler}
-          onClose={() => setParam("issue", null)}
-        />
-      )}
-    </main>
+    <div className="flex h-full min-h-0">
+      <Page header={header}>{content}</Page>
+      {detail}
+    </div>
   );
 }
