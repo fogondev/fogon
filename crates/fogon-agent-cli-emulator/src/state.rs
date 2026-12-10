@@ -24,9 +24,12 @@ pub struct State {
     /// Comments on every issue.
     #[serde(default)]
     pub comments: Vec<Comment>,
-    /// Pull requests recorded by the `gh` stand-in.
+    /// Pull requests: the ones the case seeded, then those recorded by the `gh` stand-in.
     #[serde(default)]
     pub prs: Vec<Pr>,
+    /// Finished CI checks, reported on every pull request whose head is their branch.
+    #[serde(default)]
+    pub checks: Vec<Check>,
     /// What `gh api --method GET <path>` answers (FOGO-143), by path.
     #[serde(default)]
     pub api: Vec<ApiEntry>,
@@ -91,6 +94,12 @@ pub struct Issue {
     /// True for issues the agent created during the run.
     #[serde(default)]
     pub created_by_agent: bool,
+    /// Who created the issue (a role id or `human`), when the case says.
+    #[serde(default)]
+    pub creator_id: Option<String>,
+    /// `agent` or `member`, with `creator_id`.
+    #[serde(default)]
+    pub creator_type: Option<String>,
 }
 
 /// A comment.
@@ -136,6 +145,21 @@ pub struct Pr {
     pub head: String,
     /// Draft flag.
     pub draft: bool,
+    /// True for a pull request the case had before the turn; false for one the agent opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
+}
+
+/// A finished CI check of the head of a branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    /// The head branch of the pull requests it is reported on.
+    pub branch: String,
+    /// The check's name.
+    pub name: String,
+    /// `success`, `failure`, `skipped`, `neutral` or `cancelled`.
+    pub conclusion: String,
 }
 
 /// One answer of `gh api`: a path of `github.yaml` and what it returns once visible. Several

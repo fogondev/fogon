@@ -10,7 +10,7 @@ use fogon_core::evals::domain::{
     relative_inside,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::brief::{BRIEF_VERSION, fill, workflow_block};
 use crate::env::{GIT_CONFIG, RunDirs, agent_env};
@@ -252,7 +252,15 @@ impl FsWorkspace {
             .collect())
     }
 
-    fn write_state(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
+    /// The `state.json` of the stand-ins: the issue (and its parent), the comments, the pull
+    /// requests and the checks the case seeds. A comment may write `{{head}}` where it names the
+    /// head of the case's branch, the commit the overlay made, which no file can know.
+    fn write_state(
+        &self,
+        run: &Run<'_>,
+        case: &Case,
+        tips: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
         let read = |relative: &str| {
             read_confined(
                 &self.evals,
@@ -264,6 +272,11 @@ impl FsWorkspace {
             .mounted_at
             .as_ref()
             .map_or_else(|| run.dirs.origin.clone(), |mount| mount.join("origin.git"));
+        let head = case
+            .branch
+            .as_ref()
+            .and_then(|b| tips.get(&b.name))
+            .map_or("{{head}}", String::as_str);
         let mut comments = Vec::new();
         for (n, comment) in case.issue.comments.iter().enumerate() {
             let human = comment.author == "human";
@@ -271,23 +284,23 @@ impl FsWorkspace {
                 "id": format!("seed-{}", n + 1), "issue": case.issue.key,
                 "author_id": comment.author,
                 "author_type": if human { "member" } else { "agent" },
-                "content": read(&comment.file)?, "parent_id": null,
+                "content": read(&comment.file)?.replace("{{head}}", head), "parent_id": null,
                 "created_at": format!("2025-12-31T23:59:{:02}Z", n % 60),
                 "attachments": [], "by_agent": false,
             }));
         }
+        let description = read(&case.issue.description_file)?;
+        let (issues, prs, checks) = seeded(case, &description);
+        let next_pr = case.prs.iter().map(|pr| pr.number).max().unwrap_or(0) + 1;
         let state = json!({
             "version": 1,
             "workflow": brigade.statuses,
             "repositories": { case.repository.trim_end_matches('/'): origin },
-            "issues": [{
-                "id": "issue-1", "identifier": case.issue.key, "title": case.issue.title,
-                "description": read(&case.issue.description_file)?,
-                "status": case.issue.status, "assignee_id": null,
-                "metadata": case.issue.metadata, "parent_issue_id": null, "stage": null,
-                "created_by_agent": false,
-            }],
+            "issues": issues,
             "comments": comments,
+            "prs": prs,
+            "checks": checks,
+            "next_pr": next_pr,
         });
         let text = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
         std::fs::write(&run.dirs.state, text)
@@ -376,6 +389,52 @@ impl FsWorkspace {
     }
 }
 
+/// The issues (the case's, and its parent), pull requests and checks of the state file.
+fn seeded(case: &Case, description: &str) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let (creator_id, creator_type) = match case.issue.creator.as_deref() {
+        Some("human") => (json!("human"), json!("member")),
+        Some(role) => (json!(role), json!("agent")),
+        None => (Value::Null, Value::Null),
+    };
+    let mut issues = vec![json!({
+        "id": "issue-1", "identifier": case.issue.key, "title": case.issue.title,
+        "description": description,
+        "status": case.issue.status, "assignee_id": null,
+        "metadata": case.issue.metadata,
+        "parent_issue_id": case.issue.parent.as_ref().map(|_| "issue-parent"),
+        "stage": null, "created_by_agent": false,
+        "creator_id": creator_id, "creator_type": creator_type,
+    })];
+    if let Some(parent) = &case.issue.parent {
+        issues.push(json!({
+            "id": "issue-parent", "identifier": parent.key, "title": parent.title,
+            "description": "", "status": case.issue.status, "assignee_id": null,
+            "metadata": {}, "parent_issue_id": null, "stage": null,
+            "created_by_agent": false,
+        }));
+    }
+    let prs = case
+        .prs
+        .iter()
+        .map(|pr| {
+            json!({
+                "number": pr.number, "title": pr.title, "body": "", "base": pr.base,
+                "head": pr.head, "draft": pr.draft, "seeded": true,
+            })
+        })
+        .collect();
+    let checks = case
+        .checks
+        .iter()
+        .map(|c| {
+            json!({
+                "branch": c.branch, "name": c.name, "conclusion": c.conclusion.as_str(),
+            })
+        })
+        .collect();
+    (issues, prs, checks)
+}
+
 /// What the build steps share.
 struct Run<'a> {
     dirs: &'a RunDirs,
@@ -419,7 +478,7 @@ impl CaseWorkspace for FsWorkspace {
         self.build_origin(&run, case)?;
         self.clone_into_run(&run, case)?;
         let tips = self.tips(&run)?;
-        self.write_state(&run, case)?;
+        self.write_state(&run, case, &tips)?;
         self.write_brief(&run, case)?;
         let inputs = self.inputs(&run, case)?;
         Ok(Prepared {
@@ -538,9 +597,11 @@ impl FsWorkspace {
                 .filter(|i| i.created_by_agent)
                 .map(|i| i.identifier.clone())
                 .collect(),
+            // The pull requests the case seeded are not the agent's doing.
             prs: state
                 .prs
                 .iter()
+                .filter(|p| !p.seeded)
                 .map(|p| PrEffect {
                     title: p.title.clone(),
                     head: Some(p.head.clone()),
@@ -637,6 +698,8 @@ struct StateComment {
 
 #[derive(Deserialize)]
 struct StatePr {
+    #[serde(default)]
+    seeded: bool,
     title: String,
     base: String,
     head: String,

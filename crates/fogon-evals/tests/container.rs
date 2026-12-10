@@ -164,7 +164,11 @@ fn case() -> Case {
             status: "in_dev".into(),
             metadata: BTreeMap::new(),
             comments: vec![],
+            parent: None,
+            creator: None,
         },
+        prs: vec![],
+        checks: vec![],
         model: Some("claude-sonnet-5-5".into()),
         limits: Limits {
             max_turns: 5,

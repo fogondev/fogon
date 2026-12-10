@@ -168,6 +168,7 @@ fn case_problems(name: &str, case: &Case, brigade: &BrigadeView) -> Vec<String> 
             ));
         }
     }
+    seeded_problems(case, brigade, &mut out);
     let expected = case
         .expect
         .status
@@ -179,6 +180,46 @@ fn case_problems(name: &str, case: &Case, brigade: &BrigadeView) -> Vec<String> 
         }
     }
     out
+}
+
+/// What a case seeds besides the issue: its parent and creator, pull requests and checks.
+fn seeded_problems(case: &Case, brigade: &BrigadeView, out: &mut Vec<String>) {
+    if let Some(creator) = &case.issue.creator
+        && creator != "human"
+        && !brigade.roles.contains(creator)
+    {
+        out.push(format!(
+            "issue creator {} is not a role or human",
+            clean(creator)
+        ));
+    }
+    if case
+        .issue
+        .parent
+        .as_ref()
+        .is_some_and(|parent| parent.key == case.issue.key)
+    {
+        out.push("issue parent is the issue itself".to_owned());
+    }
+    let branch = case.branch.as_ref().map(|b| b.name.as_str());
+    let mut numbers = BTreeSet::new();
+    for pr in &case.prs {
+        if pr.number == 0 || !numbers.insert(pr.number) {
+            out.push(format!("prs: number {} is zero or repeated", pr.number));
+        }
+        if Some(pr.head.as_str()) != branch {
+            out.push(format!(
+                "prs: #{} head {} is not the case's branch",
+                pr.number,
+                clean(&pr.head)
+            ));
+        }
+    }
+    for check in &case.checks {
+        if check.branch.is_empty() || check.name.trim().is_empty() {
+            out.push("checks: a check needs a branch and a name".to_owned());
+        }
+    }
 }
 
 /// Grades a record against its case, read from the suite.

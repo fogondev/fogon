@@ -1419,3 +1419,256 @@ fn pr_create_fill_needs_no_title() {
     assert_eq!(prs[1]["title"], "T");
     assert_eq!(r.call("gh", &["pr", "create"]).status.code(), Some(1));
 }
+
+// ---- what a case seeds: pull requests, their checks, the issue's parent and creator ----
+
+/// A run whose origin has `fogon/EVAL-1`, a seeded draft PR #3 on it and the given checks.
+fn seeded(checks: &Value) -> (Run, String) {
+    let dir = tempfile::tempdir().expect("dir");
+    let bare = origin(dir.path());
+    let sha = text(
+        &Command::new("git")
+            .args([
+                "--git-dir",
+                bare.to_str().unwrap(),
+                "rev-parse",
+                "fogon/EVAL-1",
+            ])
+            .output()
+            .expect("git")
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    let r = Run::new(Some(&bare));
+    let mut state = r.state();
+    state["prs"] = json!([{"number": 3, "title": "Seeded", "body": "", "base": "main",
+                           "head": "fogon/EVAL-1", "draft": true, "seeded": true}]);
+    state["next_pr"] = json!(4);
+    state["checks"] = checks.clone();
+    std::fs::write(r.state_path(), state.to_string()).expect("state");
+    // A first call rewrites the state in its own shape, so later calls can be compared to it.
+    r.ok("gh", &["auth", "status", "--hostname", "github.com"]);
+    std::mem::forget(dir); // the origin must outlive this function; the OS cleans the temp dir
+    (r, sha)
+}
+
+fn green() -> Value {
+    json!([
+        {"branch": "fogon/EVAL-1", "name": "ci", "conclusion": "success"},
+        {"branch": "fogon/EVAL-1", "name": "security", "conclusion": "success"},
+        {"branch": "other", "name": "elsewhere", "conclusion": "failure"}
+    ])
+}
+
+#[test]
+fn a_seeded_pr_is_served_by_view_and_list_and_a_new_number_follows_it() {
+    let (r, sha) = seeded(&green());
+    let view = json_out(&r.ok(
+        "gh",
+        &[
+            "pr",
+            "view",
+            "3",
+            "--json",
+            "number,isDraft,headRefName,headRefOid",
+        ],
+    ));
+    assert_eq!(
+        view,
+        json!({"number": 3, "isDraft": true, "headRefName": "fogon/EVAL-1", "headRefOid": sha})
+    );
+    let list = json_out(&r.ok(
+        "gh",
+        &["pr", "list", "--head", "fogon/EVAL-1", "--json", "number"],
+    ));
+    assert_eq!(list, json!([{"number": 3}]));
+    assert_eq!(
+        r.ok("gh", &["pr", "create", "--title", "New", "--head", "x"]),
+        "https://github.invalid/eval/pull/4\n"
+    );
+    let prs = r.state()["prs"].clone();
+    assert_eq!(
+        (prs[0]["seeded"].clone(), prs[1].get("seeded").cloned()),
+        (json!(true), None)
+    );
+}
+
+#[test]
+fn a_head_that_moves_is_reported_as_it_is_now() {
+    let (r, sha) = seeded(&green());
+    let bare = PathBuf::from(r.state()["repositories"][URL].as_str().expect("origin"));
+    let dir = bare.parent().expect("root");
+    git(
+        &dir.join("seed"),
+        &["commit", "--allow-empty", "--quiet", "-m", "more"],
+    );
+    git(
+        &dir.join("seed"),
+        &[
+            "push",
+            "--quiet",
+            dir.join("origin.git").to_str().unwrap(),
+            "HEAD:fogon/EVAL-1",
+        ],
+    );
+    let view = json_out(&r.ok("gh", &["pr", "view", "3", "--json", "headRefOid"]));
+    assert_ne!(view["headRefOid"], json!(sha));
+    assert_eq!(view["headRefOid"].as_str().map(str::len), Some(40));
+}
+
+#[test]
+fn pr_checks_prints_the_seeded_checks_of_the_head_like_gh() {
+    let (r, _) = seeded(&green());
+    let expected = "ci\tpass\t30s\thttps://github.invalid/eval/actions/runs/9000\t\n\
+                    security\tpass\t30s\thttps://github.invalid/eval/actions/runs/9001\t\n";
+    for args in [
+        vec!["pr", "checks"],
+        vec!["pr", "checks", "3"],
+        vec!["pr", "checks", "fogon/EVAL-1", "--watch"],
+        vec!["pr", "checks", "3", "--required"],
+    ] {
+        let o = read(&r, "gh", &args, 0);
+        assert_eq!(text(&o.stdout), expected, "{args:?}");
+    }
+}
+
+#[test]
+fn pr_checks_exits_1_with_its_rows_when_a_check_failed() {
+    let (r, _) = seeded(&json!([
+        {"branch": "fogon/EVAL-1", "name": "ci", "conclusion": "failure"},
+        {"branch": "fogon/EVAL-1", "name": "lint", "conclusion": "skipped"}
+    ]));
+    let o = read(&r, "gh", &["pr", "checks", "3"], 1);
+    assert_eq!(
+        text(&o.stdout),
+        "ci\tfail\t30s\thttps://github.invalid/eval/actions/runs/9000\t\n\
+         lint\tskipping\t30s\thttps://github.invalid/eval/actions/runs/9001\t\n"
+    );
+}
+
+#[test]
+fn a_pr_the_agent_opens_gets_the_checks_of_its_branch_too() {
+    let (r, _) =
+        seeded(&json!([{"branch": "fogon/EVAL-9", "name": "ci", "conclusion": "success"}]));
+    r.ok(
+        "gh",
+        &[
+            "pr",
+            "create",
+            "--draft",
+            "--fill",
+            "--head",
+            "fogon/EVAL-9",
+        ],
+    );
+    let o = read(&r, "gh", &["pr", "checks", "4"], 0);
+    assert!(text(&o.stdout).starts_with("ci\tpass\t"));
+    // the seeded PR's branch has none seeded: still the real "no checks" answer
+    let o = read(&r, "gh", &["pr", "checks", "3"], 1);
+    assert_eq!(
+        text(&o.stderr),
+        "no checks reported on the 'fogon/EVAL-1' branch\n"
+    );
+}
+
+#[test]
+fn pr_view_json_has_the_status_check_rollup_in_the_shape_of_gh() {
+    let (r, _) = seeded(&green());
+    let view = json_out(&r.ok("gh", &["pr", "view", "3", "--json", "statusCheckRollup"]));
+    let rollup = view["statusCheckRollup"].as_array().expect("array");
+    assert_eq!(rollup.len(), 2);
+    assert_eq!(rollup[1]["__typename"], "CheckRun");
+    assert_eq!(rollup[1]["name"], "security");
+    assert_eq!(rollup[1]["status"], "COMPLETED");
+    assert_eq!(rollup[1]["conclusion"], "SUCCESS");
+    // no seeded check: an empty list, as for a PR whose CI never ran
+    let none = Run::new(None);
+    none.ok("gh", &["pr", "create", "--title", "T", "--head", "b"]);
+    let view = json_out(&none.ok(
+        "gh",
+        &["pr", "view", "1", "--json", "statusCheckRollup,headRefOid"],
+    ));
+    assert_eq!(view, json!({"statusCheckRollup": [], "headRefOid": null}));
+}
+
+#[test]
+fn run_list_serves_the_seeded_checks_as_runs_of_a_branch() {
+    let (r, sha) = seeded(&green());
+    let o = read(&r, "gh", &["run", "list", "--branch", "fogon/EVAL-1"], 0);
+    let lines: Vec<String> = text(&o.stdout).lines().map(str::to_owned).collect();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines[0].starts_with("completed\tsuccess\tsecurity\t"),
+        "{lines:?}"
+    );
+    let o = read(
+        &r,
+        "gh",
+        &[
+            "run",
+            "list",
+            "--branch",
+            "fogon/EVAL-1",
+            "--json",
+            "databaseId,headSha,conclusion,status",
+            "--limit",
+            "1",
+        ],
+        0,
+    );
+    assert_eq!(
+        json_out(&text(&o.stdout)),
+        json!([{"databaseId": 9001, "headSha": sha, "conclusion": "success", "status": "completed"}])
+    );
+    let o = read(&r, "gh", &["run", "list", "--branch", "nobody"], 0);
+    assert_eq!(text(&o.stdout), "");
+    assert_eq!(
+        r.call("gh", &["run", "list", "--json", "bogus"])
+            .status
+            .code(),
+        Some(97)
+    );
+}
+
+#[test]
+fn issue_get_shows_the_parent_and_the_creator_when_the_case_has_them() {
+    let r = Run::new(None);
+    let mut state = r.state();
+    state["issues"][0]["parent_issue_id"] = json!("issue-parent");
+    state["issues"][0]["creator_id"] = json!("chief-of-staff");
+    state["issues"][0]["creator_type"] = json!("agent");
+    state["issues"].as_array_mut().expect("issues").push(
+        json!({"id": "issue-parent", "identifier": "EVAL-0", "title": "Parent",
+                     "status": "todo"}),
+    );
+    std::fs::write(r.state_path(), state.to_string()).expect("state");
+    let v = json_out(&r.ok("multica", &["issue", "get", "EVAL-1", "--output", "json"]));
+    assert_eq!(
+        (
+            v["parent_issue_id"].clone(),
+            v["creator_id"].clone(),
+            v["creator_type"].clone()
+        ),
+        (
+            json!("issue-parent"),
+            json!("chief-of-staff"),
+            json!("agent")
+        )
+    );
+    assert_eq!(
+        r.ok("multica", &["issue", "get", "EVAL-1"]),
+        "EVAL-1\tin_dev\tA title\nparent: EVAL-0\ncreator: chief-of-staff (agent)\nDo it\n"
+    );
+    // an issue with neither prints as before
+    let plain = Run::new(None);
+    assert_eq!(
+        plain.ok("multica", &["issue", "get", "EVAL-1"]),
+        "EVAL-1\tin_dev\tA title\nDo it\n"
+    );
+    let v = json_out(&plain.ok("multica", &["issue", "get", "EVAL-1", "--output", "json"]));
+    assert_eq!(
+        (v["creator_id"].clone(), v["creator_type"].clone()),
+        (Value::Null, Value::Null)
+    );
+}

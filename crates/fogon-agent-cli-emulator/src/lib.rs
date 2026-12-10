@@ -15,7 +15,7 @@ mod state;
 use std::io::Write;
 use std::path::Path;
 
-pub use state::{ApiEntry, Call, Comment, Issue, Pr, State, StatusChange};
+pub use state::{ApiEntry, Call, Check, Comment, Issue, Pr, State, StatusChange};
 
 /// Why a call did not succeed.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +29,9 @@ pub(crate) enum Fail {
     /// Supported, but it failed with a message the real CLI prints without its `multica: ` prefix: exit 1.
     #[error("{0}")]
     Bare(String),
+    /// Supported; it prints its answer and still exits 1, as `gh pr checks` does when a check failed.
+    #[error("{0}")]
+    Output(String),
 }
 
 pub(crate) fn failed(message: impl Into<String>) -> Fail {
@@ -111,6 +114,10 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
         }
         Err(Fail::Bare(m)) => {
             let _ = writeln!(err, "{m}");
+            (1, false)
+        }
+        Err(Fail::Output(text)) => {
+            let _ = out.write_all(text.as_bytes());
             (1, false)
         }
     };

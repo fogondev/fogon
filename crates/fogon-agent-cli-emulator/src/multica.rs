@@ -49,6 +49,7 @@ fn issue_json(i: &Issue) -> Value {
         "id": i.id, "identifier": i.identifier, "title": i.title, "description": i.description,
         "status": i.status, "assignee_id": i.assignee_id, "metadata": i.metadata,
         "parent_issue_id": i.parent_issue_id, "stage": i.stage,
+        "creator_id": i.creator_id, "creator_type": i.creator_type,
     })
 }
 
@@ -95,10 +96,20 @@ fn get(state: &State, rest: &[&str]) -> Result<String, Fail> {
     if p.json() {
         return Ok(pretty(&issue_json(i)));
     }
-    Ok(format!(
-        "{}\t{}\t{}\n{}\n",
-        i.identifier, i.status, i.title, i.description
-    ))
+    // The parent and the creator come as lines of their own, only when the issue has them.
+    let mut head = format!("{}\t{}\t{}\n", i.identifier, i.status, i.title);
+    if let Some(parent) = i
+        .parent_issue_id
+        .as_deref()
+        .and_then(|id| state.find_issue(id))
+    {
+        let _ = writeln!(head, "parent: {}", state.issues[parent].identifier);
+    }
+    if let Some(creator) = &i.creator_id {
+        let kind = i.creator_type.as_deref().unwrap_or("agent");
+        let _ = writeln!(head, "creator: {creator} ({kind})");
+    }
+    Ok(format!("{head}{}\n", i.description))
 }
 
 /// A table as the real CLI prints it (Go `tabwriter`, padding 2): a header row, every column but the last
@@ -644,6 +655,8 @@ fn create(state: &mut State, rest: &[&str], dirs: Dirs<'_>) -> Result<String, Fa
         parent_issue_id: parent,
         stage: order,
         created_by_agent: true,
+        creator_id: None,
+        creator_type: None,
     };
     let out = if p.json() {
         pretty(&issue_json(&issue))

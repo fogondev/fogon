@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use fogon_core::evals::application::{AgentRunner, CaseWorkspace};
 use fogon_core::evals::domain::{
-    BranchSpec, Budget, Case, Expectation, IssueSpec, Limits, ScriptStep, ScriptedAgent, WriteStep,
+    BranchSpec, Budget, Case, CheckConclusion, CheckSpec, Expectation, IssueSpec, Limits,
+    ParentSpec, PrSpec, ScriptStep, ScriptedAgent, WriteStep,
 };
 use fogon_evals::{AGENT_ENV_KEYS, FsWorkspace, RunDir, ScriptedAgentRunner};
 
@@ -85,7 +86,11 @@ fn case(timeout_seconds: u64) -> Case {
                 author: "human".into(),
                 file: "comment.md".into(),
             }],
+            parent: None,
+            creator: None,
         },
+        prs: vec![],
+        checks: vec![],
         model: None,
         limits: Limits {
             max_turns: 5,
@@ -638,4 +643,122 @@ fn the_sink_writes_one_file_per_case_and_runner_and_refuses_odd_names() {
             .unwrap_err()
             .contains("cannot write")
     );
+}
+
+/// A case with a branch, a seeded pull request and checks, a parent and a creator, and a comment
+/// that names the head of the branch.
+fn seeded_case() -> Case {
+    let mut seeded = case(30);
+    seeded.branch = Some(BranchSpec {
+        name: "fogon/EVAL-1".into(),
+        overlay: Some("overlay".into()),
+    });
+    seeded.issue.parent = Some(ParentSpec {
+        key: "EVAL-0".into(),
+        title: "The parent".into(),
+    });
+    seeded.issue.creator = Some("chief-of-staff".into());
+    seeded.issue.comments[0].file = "head.md".into();
+    seeded.prs = vec![PrSpec {
+        number: 7,
+        title: "Seeded".into(),
+        head: "fogon/EVAL-1".into(),
+        base: "main".into(),
+        draft: true,
+    }];
+    seeded.checks = vec![
+        CheckSpec {
+            branch: "fogon/EVAL-1".into(),
+            name: "ci".into(),
+            conclusion: CheckConclusion::Success,
+        },
+        CheckSpec {
+            branch: "fogon/EVAL-1".into(),
+            name: "lint".into(),
+            conclusion: CheckConclusion::Failure,
+        },
+    ];
+    seeded
+}
+
+fn read_state(dir: &RunDir) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(&dir.dirs().state).unwrap()).unwrap()
+}
+
+#[test]
+fn materialize_seeds_the_pull_requests_checks_parent_creator_and_head() {
+    let suite = Suite::new();
+    write(
+        &suite.path("evals/cases/c/head.md"),
+        "head: {{head}} again {{head}}",
+    );
+    let prepared = suite.workspace().materialize(&seeded_case()).unwrap();
+    let dir = &prepared.handle;
+    let tip = std::process::Command::new("git")
+        .args(["rev-parse", "fogon/EVAL-1"])
+        .current_dir(&dir.dirs().origin)
+        .output()
+        .unwrap();
+    let tip = String::from_utf8(tip.stdout).unwrap().trim().to_owned();
+    assert_eq!(tip.len(), 40);
+
+    let state = read_state(dir);
+    assert_eq!(
+        state["comments"][0]["content"],
+        format!("head: {tip} again {tip}")
+    );
+    assert_eq!(state["issues"][0]["parent_issue_id"], "issue-parent");
+    assert_eq!(state["issues"][0]["creator_id"], "chief-of-staff");
+    assert_eq!(state["issues"][0]["creator_type"], "agent");
+    assert_eq!(state["issues"][1]["id"], "issue-parent");
+    assert_eq!(state["issues"][1]["identifier"], "EVAL-0");
+    assert_eq!(
+        state["prs"],
+        serde_json::json!([{"number": 7, "title": "Seeded", "body": "", "base": "main",
+                            "head": "fogon/EVAL-1", "draft": true, "seeded": true}])
+    );
+    assert_eq!(state["next_pr"], 8);
+    assert_eq!(
+        state["checks"],
+        serde_json::json!([
+            {"branch": "fogon/EVAL-1", "name": "ci", "conclusion": "success"},
+            {"branch": "fogon/EVAL-1", "name": "lint", "conclusion": "failure"}
+        ])
+    );
+}
+
+#[test]
+fn a_case_with_nothing_seeded_leaves_the_state_as_before() {
+    let suite = Suite::new();
+    let prepared = suite.workspace().materialize(&case(30)).unwrap();
+    let state = read_state(&prepared.handle);
+    assert_eq!(state["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        state["issues"][0]["parent_issue_id"],
+        serde_json::Value::Null
+    );
+    assert_eq!(state["issues"][0]["creator_id"], serde_json::Value::Null);
+    assert_eq!(state["prs"], serde_json::json!([]));
+    assert_eq!(state["checks"], serde_json::json!([]));
+    assert_eq!(state["next_pr"], 1);
+}
+
+#[test]
+fn collect_counts_only_the_pull_requests_the_agent_opened() {
+    let suite = Suite::new();
+    write(&suite.path("evals/cases/c/head.md"), "{{head}}");
+    let seeded = seeded_case();
+    let prepared = suite.workspace().materialize(&seeded).unwrap();
+    let dir = &prepared.handle;
+    let effects = suite.workspace().collect(dir, &seeded).unwrap();
+    assert!(effects.prs.is_empty(), "{:?}", effects.prs);
+
+    let mut state = read_state(dir);
+    state["prs"].as_array_mut().unwrap().push(serde_json::json!(
+        {"number": 8, "title": "Mine", "body": "", "base": "main", "head": "x", "draft": false}
+    ));
+    std::fs::write(&dir.dirs().state, state.to_string()).unwrap();
+    let effects = suite.workspace().collect(dir, &seeded).unwrap();
+    assert_eq!(effects.prs.len(), 1);
+    assert_eq!(effects.prs[0].title, "Mine");
 }
