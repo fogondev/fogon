@@ -21,3 +21,45 @@ export const typeScale: { name: string; px: number }[] = Object.entries(source["
 export const controlHeights: { name: string; px: number }[] = Object.entries(
   source["control-height"],
 ).map(([name, px]) => ({ name, px }));
+
+/** A named token and its value, for the gallery's tokens page. */
+export interface TokenEntry {
+  name: string;
+  value: string;
+}
+
+/** The spacing steps, smallest first, with their px. */
+export const spaceScale: { name: string; px: number }[] = Object.entries(source.space)
+  .map(([name, px]) => ({ name: name.replace("-", "."), px }))
+  .sort((a, b) => a.px - b.px);
+
+/** Page, sidebar, header, row and window sizes, and the page gutter per breakpoint. */
+export const layoutSizes: TokenEntry[] = [
+  ...Object.entries(source.layout).map(([name, px]) => ({ name, value: `${px}px` })),
+  ...Object.entries(source["page-gutter"]).map(([name, px]) => ({
+    name: `page-gutter (${name})`,
+    value: `${px}px`,
+  })),
+  ...Object.entries(source.breakpoint).map(([name, px]) => ({
+    name: `breakpoint ${name}`,
+    value: `≥ ${px}px`,
+  })),
+];
+
+/** The elevation names (`shadow-<name>`), lowest first. */
+export const elevations: string[] = Object.keys(source.elevation);
+
+/** The z layers, lowest first. */
+export const zLayers: TokenEntry[] = Object.entries(source.z).map(([name, value]) => ({
+  name,
+  value: String(value),
+}));
+
+/** The UI transition durations and curves. */
+export const motionTokens: TokenEntry[] = [
+  ...Object.entries(source.duration).map(([name, ms]) => ({
+    name: `duration-${name}`,
+    value: `${ms}ms`,
+  })),
+  ...Object.entries(source.ease).map(([name, value]) => ({ name: `ease-${name}`, value })),
+];

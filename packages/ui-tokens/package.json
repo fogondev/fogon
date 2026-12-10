@@ -5,10 +5,11 @@
   "type": "module",
   "exports": {
     "./tokens.css": "./src/generated/tokens.css",
-    "./theme": "./src/theme.ts"
+    "./theme": "./src/theme.ts",
+    "./status": "./src/status.ts"
   },
   "scripts": {
-    "generate": "node scripts/generate.mjs",
+    "generate": "node src/generate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
