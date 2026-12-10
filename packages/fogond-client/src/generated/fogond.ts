@@ -571,7 +571,7 @@ export interface paths {
          */
         get: operations["listChatMessages"];
         put?: never;
-        /** Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`), or, when `in_reply_to` is a `source: issue` message, posts one human comment on that issue in the thread of the Chief of Staff's comment (part CH4). The content is a header fogond writes (`fogon: note`, `from: human`, `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing` without a session and without an `issue` reply; `steer` with an `issue` reply is `400 invalid_body`. */
+        /** Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`), or, when `in_reply_to` is a `source: issue` message, posts one human comment on that issue in the thread of the Chief of Staff's comment (part CH4). The content is a header fogond writes (`fogon: note`, `from: human`, `to: [chief-of-staff]`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing` without a session and without an `issue` reply; `steer` with an `issue` reply is `400 invalid_body`. `404 not_found` when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
         post: operations["sendChatMessage"];
         delete?: never;
         options?: never;
