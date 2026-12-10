@@ -14,6 +14,7 @@ mod folders;
 mod pack;
 mod qa;
 mod render;
+mod templates;
 
 pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
 pub use evals::YamlCaseParser;
@@ -21,6 +22,7 @@ pub use folders::{DiskFiles, DiskFolders, DiskProbe, parse_project, render_proje
 pub use pack::{EmbeddedBrigadePack, role_doc, role_model, role_toggles};
 pub use qa::YamlScenarioParser;
 pub use render::render_factory;
+pub use templates::PROJECT_TEMPLATES;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

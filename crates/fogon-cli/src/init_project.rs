@@ -5,17 +5,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fogon_core::factory::application::{
-    Files, InitProjectError, ProjectTemplates, apply_init_project, plan_init_project,
+    Files, InitProjectError, apply_init_project, plan_init_project,
 };
-use fogon_yaml::DiskFiles;
+use fogon_yaml::{DiskFiles, PROJECT_TEMPLATES};
 
 use crate::say;
-
-/// The templates, embedded at build time.
-pub(crate) const TEMPLATES: ProjectTemplates<'static> = ProjectTemplates {
-    security_workflow: include_str!("../../../templates/ci/security.yml"),
-    gitignore: include_str!("../../../templates/project/gitignore"),
-};
 
 /// The options of the command.
 #[derive(Debug, clap::Args)]
@@ -59,7 +53,7 @@ fn run_with(io: &mut Io<'_>, files: &dyn Files, args: &Args) -> ExitCode {
         interactive,
     } = io;
     let interactive = *interactive;
-    let plan = match plan_init_project(files, &args.path, &TEMPLATES) {
+    let plan = match plan_init_project(files, &args.path, &PROJECT_TEMPLATES) {
         Ok(plan) => plan,
         Err(error @ InitProjectError::NotGitRoot(_)) => {
             say(err, &format!("error: {error}"));
@@ -132,11 +126,5 @@ mod tests {
         assert!(confirm(&mut out, &mut "Y\n".as_bytes()));
         assert!(!confirm(&mut out, &mut "n\n".as_bytes()));
         assert!(!confirm(&mut out, &mut "".as_bytes()));
-    }
-
-    #[test]
-    fn the_templates_are_not_empty() {
-        assert!(TEMPLATES.security_workflow.contains("name:"));
-        assert!(TEMPLATES.gitignore.contains(".env"));
     }
 }
