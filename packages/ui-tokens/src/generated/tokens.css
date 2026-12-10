@@ -40,7 +40,7 @@
   --fogon-sidebar-rail: 56px;
   --fogon-header-height: 52px;
   --fogon-row-height: 32px;
-  --fogon-row-height-two-line: 40px;
+  --fogon-row-height-two-line: 48px;
   --fogon-window-min-width: 760px;
   --fogon-window-min-height: 560px;
   --fogon-page-gutter: 16px;
@@ -117,6 +117,8 @@
   --fogon-color-ui-scrollbar-thumb: #F5EDE626;
   --fogon-color-ui-scrollbar-thumb-hover: #F5EDE64D;
   --fogon-color-ui-caret: #FF9A3D;
+  --fogon-color-ui-hover: #F5EDE607;
+  --fogon-color-ui-skeleton: #F5EDE614;
   --fogon-color-shadow: #000000A6;
 }
 
@@ -154,6 +156,8 @@
     --fogon-color-ui-scrollbar-thumb: #1E171226;
     --fogon-color-ui-scrollbar-thumb-hover: #1E17124D;
     --fogon-color-ui-caret: #A64B00;
+    --fogon-color-ui-hover: #1E171208;
+    --fogon-color-ui-skeleton: #1E17120F;
     --fogon-color-shadow: #2A1D1426;
   }
 }
@@ -191,6 +195,8 @@
   --fogon-color-ui-scrollbar-thumb: #1E171226;
   --fogon-color-ui-scrollbar-thumb-hover: #1E17124D;
   --fogon-color-ui-caret: #A64B00;
+  --fogon-color-ui-hover: #1E171208;
+  --fogon-color-ui-skeleton: #1E17120F;
   --fogon-color-shadow: #2A1D1426;
 }
 
@@ -227,6 +233,8 @@
   --color-ui-scrollbar-thumb: var(--fogon-color-ui-scrollbar-thumb);
   --color-ui-scrollbar-thumb-hover: var(--fogon-color-ui-scrollbar-thumb-hover);
   --color-ui-caret: var(--fogon-color-ui-caret);
+  --color-ui-hover: var(--fogon-color-ui-hover);
+  --color-ui-skeleton: var(--fogon-color-ui-skeleton);
   --color-shadow: var(--fogon-color-shadow);
   --text-*: initial;
   --text-caption: var(--fogon-font-size-caption);

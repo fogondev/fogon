@@ -56,6 +56,8 @@ export {
   type EmptyStateProps,
   FieldError,
   type FieldErrorProps,
+  FieldHint,
+  type FieldHintProps,
   InlineCode,
   type InlineCodeProps,
   InlineWarning,
@@ -104,6 +106,7 @@ export {
 } from "./labels.ts";
 export {
   Page,
+  type PageAlign,
   PageHeader,
   type PageHeaderProps,
   type PageProps,

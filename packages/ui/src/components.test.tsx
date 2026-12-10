@@ -148,6 +148,61 @@ describe("AC9: accessibility", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("starts on the first field of a dialog that holds one, even a confirm dialog", async () => {
+    const user = userEvent.setup();
+    render(
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button>Send back</Button>
+        </DialogTrigger>
+        <DialogContent confirm title="Send this issue back?">
+          <Textarea aria-label="Comment" />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button>Cancel</Button>
+            </DialogClose>
+            <Button variant="destructive">Send it back</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>,
+    );
+    await user.click(screen.getByRole("button", { name: "Send back" }));
+    await screen.findByRole("dialog", { name: "Send this issue back?" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Comment" })),
+    );
+  });
+
+  it("starts on Cancel in a confirm dialog without fields, the safe answer first", async () => {
+    const user = userEvent.setup();
+    render(
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button>Merge</Button>
+        </DialogTrigger>
+        <DialogContent confirm title="Merge this issue?">
+          <p>Two pull requests.</p>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button>Cancel</Button>
+            </DialogClose>
+            <Button variant="destructive">Merge</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>,
+    );
+    await user.click(screen.getByRole("button", { name: "Merge" }));
+    await screen.findByRole("dialog", { name: "Merge this issue?" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" })),
+    );
+  });
+
+  it("draws a text area without the native resize grip", () => {
+    render(<Textarea aria-label="Comment" />);
+    expect(screen.getByRole("textbox", { name: "Comment" }).className).toContain("resize-none");
+  });
+
   it("moves between tabs with the arrow keys", async () => {
     const user = userEvent.setup();
     render(

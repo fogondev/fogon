@@ -28,12 +28,16 @@ export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
    * for the few labels that are not a state.
    */
   tone?: ChipTone;
-  /** `sm` (20 px) for counts and meta beside a title; `default` (24 px) for labels and filters. */
+  /**
+   * `sm` (20 px) for counts and meta beside a title; `default` (24 px) for labels and filters. No tabular figures:
+   * in Inter they widen the hyphen too (`claude-code` read `claude - code`); a count that changes in place adds
+   * `tabular-nums` itself.
+   */
   size?: "sm" | "default";
 }
 
 const CHIP_SIZE = {
-  sm: "h-5 px-1.5 text-caption tabular-nums",
+  sm: "h-5 px-1.5 text-caption",
   default: "h-6 px-2 text-label",
 } as const;
 
@@ -93,7 +97,7 @@ export function Skeleton({ className, ...props }: HTMLAttributes<HTMLDivElement>
     <div
       aria-hidden
       data-skeleton
-      className={cn("animate-pulse rounded-control bg-surface-raised", className)}
+      className={cn("animate-pulse rounded-control bg-ui-skeleton", className)}
       {...props}
     />
   );

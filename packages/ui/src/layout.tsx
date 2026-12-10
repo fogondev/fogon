@@ -5,16 +5,36 @@ import { cn } from "./lib/cn.ts";
 /** How wide a page's content runs: the content width, the reading measure, or the whole pane. */
 export type PageWidth = "content" | "reading" | "full";
 
-const MAX_WIDTH: Record<PageWidth, string> = {
+/** Where a reading page's column sits: on the content column's left edge (`start`), or centered in the pane. */
+export type PageAlign = "start" | "center";
+
+const MAX_WIDTH = {
   content: "max-w-(--fogon-page-max)",
   reading: "max-w-(--fogon-page-max-reading)",
   full: "max-w-none",
-};
+} as const;
+
+// The reading measure inside the content column: the same text width as a centered reading column (760 px with its
+// gutters), but starting on the content column's edge, so a detail keeps its list's left edge.
+const READING_MEASURE = "max-w-[calc(var(--fogon-page-max-reading)_-_2*var(--fogon-page-gutter))]";
+
+/** The column's and the measure's widths for a page's width and alignment. */
+function pageWidths(width: PageWidth, align: PageAlign): { column: string; measure?: string } {
+  if (width === "reading" && align === "start") {
+    return { column: MAX_WIDTH.content, measure: READING_MEASURE };
+  }
+  return { column: MAX_WIDTH[width] };
+}
 
 /** Props of {@link Page}. */
 export interface PageProps extends HTMLAttributes<HTMLElement> {
   /** The content's maximum width (default `content`, 1120 px; `reading` is 760 px for threads and details). */
   width?: PageWidth;
+  /**
+   * A `reading` page starts on the content column's edge by default, so every screen shares one left edge (a
+   * detail does not jump right of its list). `center` centers the reading column in the pane: a chat thread.
+   */
+  align?: PageAlign;
   /** The page's header, usually a {@link PageHeader}. It scrolls with the page unless it is `sticky`. */
   header?: ReactNode;
   /**
@@ -46,6 +66,7 @@ const FOOTER_EDGE = {
  */
 export function Page({
   width = "content",
+  align = "start",
   header,
   fill = false,
   footer,
@@ -58,11 +79,13 @@ export function Page({
 }: PageProps) {
   const [scrolled, setScrolled] = useState(false);
   const filled = fill || footer !== undefined;
+  const widths = pageWidths(width, align);
   return (
     <Root
       ref={ref as Ref<HTMLDivElement>}
       className={cn("group/page flex h-full min-h-0 min-w-0 flex-1 flex-col", className)}
       data-page-width={width}
+      data-page-align={align}
       data-scrolled={scrolled ? "true" : "false"}
       {...props}
     >
@@ -76,18 +99,23 @@ export function Page({
           className={cn(
             "mx-auto flex w-full min-w-0 flex-col px-(--fogon-page-gutter)",
             filled ? "min-h-full" : "pb-12",
-            MAX_WIDTH[width],
+            widths.column,
           )}
         >
-          {header}
           <div
-            className={cn(
-              "flex min-w-0 flex-col gap-8",
-              header === undefined && "pt-6",
-              filled && "flex-1",
-            )}
+            data-page-measure
+            className={cn("flex w-full min-w-0 flex-col", widths.measure, filled && "flex-1")}
           >
-            {children}
+            {header}
+            <div
+              className={cn(
+                "flex min-w-0 flex-col gap-8",
+                header === undefined && "pt-6",
+                filled && "flex-1",
+              )}
+            >
+              {children}
+            </div>
           </div>
         </div>
       </div>
@@ -100,13 +128,8 @@ export function Page({
             FOOTER_EDGE[footerEdge],
           )}
         >
-          <div
-            className={cn(
-              "mx-auto flex w-full min-w-0 flex-col gap-2 px-(--fogon-page-gutter)",
-              MAX_WIDTH[width],
-            )}
-          >
-            {footer}
+          <div className={cn("mx-auto w-full min-w-0 px-(--fogon-page-gutter)", widths.column)}>
+            <div className={cn("flex w-full min-w-0 flex-col gap-2", widths.measure)}>{footer}</div>
           </div>
         </div>
       )}
@@ -153,9 +176,11 @@ export function PageHeader({
         tabs !== undefined ? "mb-6" : sticky ? "mb-6 pb-4" : "pb-6",
         sticky &&
           "sticky top-0 z-(--fogon-z-sticky) -mx-(--fogon-page-gutter) bg-surface-background px-(--fogon-page-gutter)",
+        // Once something scrolls under it, a short fade of the background (not a line): the content slides out of
+        // view under the title the same way it slides under a composer's fade, at every width.
         sticky &&
           tabs === undefined &&
-          "border-b border-transparent transition-colors group-data-[scrolled=true]/page:border-surface-border",
+          "after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-surface-background after:to-transparent after:opacity-0 after:transition-opacity group-data-[scrolled=true]/page:after:opacity-100",
         className,
       )}
       {...props}

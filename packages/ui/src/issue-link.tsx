@@ -12,6 +12,11 @@ export interface IssueLinkProps {
   href?: string;
   /** Draws the link with the app's router; a plain `<a>` by default. */
   renderLink?: RenderLink;
+  /**
+   * Let the title wrap onto a second line (then clamp) instead of truncating on one: a heading with room below it,
+   * like a side panel's title.
+   */
+  wrap?: boolean;
   className?: string;
 }
 
@@ -24,13 +29,15 @@ export function IssueLink({
   title,
   href,
   renderLink = plainLink,
+  wrap = false,
   className,
 }: IssueLinkProps) {
   const body = (
     <>
       <span
         className={cn(
-          "shrink-0 font-medium text-ink-muted tabular-nums",
+          // Proportional figures: tabular ones widen the hyphen in Inter (`FOGO-1` read `FOGO - 1`).
+          "shrink-0 font-medium text-ink-muted",
           // Without a title, the key is what underlines: a link must show it is one on hover.
           href !== undefined &&
             title === undefined &&
@@ -44,7 +51,8 @@ export function IssueLink({
           {/* A flex container drops this space from the layout; the accessible name keeps it. */}{" "}
           <span
             className={cn(
-              "min-w-0 truncate text-ink-foreground underline-offset-4",
+              "min-w-0 text-ink-foreground underline-offset-4",
+              !wrap && "truncate",
               href !== undefined && "group-hover/issue:underline",
             )}
           >
@@ -55,7 +63,9 @@ export function IssueLink({
     </>
   );
   const classes = cn(
-    "group/issue inline-flex min-w-0 max-w-full items-baseline gap-1.5",
+    "group/issue min-w-0 max-w-full",
+    // Wrapped, the key and the title flow as one text of at most two lines; otherwise one line that truncates.
+    wrap ? "line-clamp-2" : "inline-flex items-baseline gap-1.5",
     className,
   );
   if (href === undefined) {

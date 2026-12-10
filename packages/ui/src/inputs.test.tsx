@@ -274,6 +274,15 @@ describe("DateRangePicker", () => {
     expect(onChange).toHaveBeenLastCalledWith({ since: "2026-11-11", until: "2026-12-10" });
   });
 
+  it('names "Any date" once when nothing is picked: the shortcut, not the footer too', async () => {
+    const user = userEvent.setup();
+    render(<Range />);
+    await user.click(screen.getByRole("button", { name: /Dates/ }));
+    const picker = await screen.findByRole("dialog", { name: "Dates" });
+    expect(within(picker).getAllByText("Any date")).toHaveLength(1);
+    expect(within(picker).getByText("Pick the first day")).toBeTruthy();
+  });
+
   it("clears the range", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

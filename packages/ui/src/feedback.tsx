@@ -97,6 +97,17 @@ export function FieldError({ className, ...props }: FieldErrorProps) {
   return <p className={cn("mt-1 text-label text-status-failed", className)} {...props} />;
 }
 
+/** Props of {@link FieldHint}. */
+export type FieldHintProps = HTMLAttributes<HTMLParagraphElement>;
+
+/**
+ * A quiet line under a field that says what it needs before the human gets it wrong ("A comment is required"); it
+ * is why a disabled submit is disabled. Link it with `aria-describedby`; an error replaces it with a `FieldError`.
+ */
+export function FieldHint({ className, ...props }: FieldHintProps) {
+  return <p className={cn("mt-1 text-label text-ink-faint", className)} {...props} />;
+}
+
 /** Props of {@link EmptyState}. */
 export interface EmptyStateProps extends Omit<HTMLAttributes<HTMLDivElement>, "title"> {
   /** What is missing. */

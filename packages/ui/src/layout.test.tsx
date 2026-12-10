@@ -35,12 +35,33 @@ describe("Page", () => {
       full: "max-w-none",
     } as const;
     for (const [width, maxClass] of Object.entries(widths)) {
-      const { container, unmount } = render(<Page width={width as keyof typeof widths}>body</Page>);
+      const { container, unmount } = render(
+        <Page width={width as keyof typeof widths} align="center">
+          body
+        </Page>,
+      );
       const column = container.querySelector("[data-page-column]");
       expect(column?.className).toContain("px-(--fogon-page-gutter)");
       expect(column?.className).toContain(maxClass);
       unmount();
     }
+  });
+
+  it("starts a reading page on the content column's edge, so a detail keeps its list's left edge", () => {
+    const { container } = render(
+      <Page width="reading" header={<PageHeader title="Developer" />}>
+        body
+      </Page>,
+    );
+    const column = container.querySelector("[data-page-column]") as HTMLElement;
+    const measure = container.querySelector("[data-page-measure]") as HTMLElement;
+    // The column is the content column (centered the same as a list page); the measure inside it starts on its edge.
+    expect(column.className).toContain("max-w-(--fogon-page-max)");
+    expect(column.className).not.toContain("max-w-(--fogon-page-max-reading)");
+    expect(measure.className).toContain("var(--fogon-page-max-reading)");
+    expect(measure.className).not.toContain("mx-auto");
+    expect(within(measure).getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
+    expect(screen.getByRole("main").dataset.pageAlign).toBe("start");
   });
 
   it("scrolls its body and marks when it has scrolled, so a sticky header can draw its edge", () => {
@@ -86,9 +107,13 @@ describe("Page fill and footer", () => {
     expect(within(footer).getByRole("button", { name: "Send" })).toBeTruthy();
     expect(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(footer.className).toContain("shrink-0");
+    // The footer lines up with the body: the content column, then the reading measure on its left edge.
     const column = footer.firstElementChild as HTMLElement;
-    expect(column.className).toContain("max-w-(--fogon-page-max-reading)");
+    expect(column.className).toContain("max-w-(--fogon-page-max)");
     expect(column.className).toContain("px-(--fogon-page-gutter)");
+    expect((column.firstElementChild as HTMLElement).className).toContain(
+      "var(--fogon-page-max-reading)",
+    );
     // A page with a footer fills the pane: its body ends at the footer, with no gap of its own.
     expect(container.querySelector("[data-page-column]")?.className).not.toContain("pb-12");
   });
@@ -137,6 +162,14 @@ describe("PageHeader", () => {
     rerender(<PageHeader title="Service" sticky />);
     expect(screen.getByRole("banner").className).toContain("sticky");
     expect(screen.getByRole("banner").className).toContain("z-(--fogon-z-sticky)");
+  });
+
+  it("edges a sticky header with a fade once the page scrolls, never a line", () => {
+    render(<PageHeader title="Chief of Staff" sticky />);
+    const header = screen.getByRole("banner").className;
+    expect(header).toContain("after:bg-linear-to-b");
+    expect(header).toContain("group-data-[scrolled=true]/page:after:opacity-100");
+    expect(header).not.toContain("border-b");
   });
 });
 

@@ -60,13 +60,21 @@ function PanelHeader({
   close: ReactNode;
 }) {
   return (
-    <header className="flex min-h-(--fogon-header-height) shrink-0 items-center gap-3 border-b border-surface-border px-4 py-2">
-      <div className="min-w-0 flex-1">
+    // The page header's top padding and title row height, so the panel's title sits on the page title's line.
+    <header
+      data-panel-header
+      className="flex shrink-0 items-start gap-3 border-b border-surface-border px-4 pt-6 pb-4"
+    >
+      <div className="flex min-h-(--fogon-control-height-lg) min-w-0 flex-1 flex-col justify-center">
         {title}
         {description}
       </div>
-      {actions !== undefined && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-      {close}
+      {(actions !== undefined || close !== undefined) && (
+        <div className="flex h-(--fogon-control-height-lg) shrink-0 items-center gap-2">
+          {actions}
+          {close}
+        </div>
+      )}
     </header>
   );
 }
@@ -131,7 +139,7 @@ export function Sheet({
         >
           <PanelHeader
             title={
-              <Primitive.Title className="truncate text-body-lg font-semibold">
+              <Primitive.Title className="line-clamp-2 text-body-lg leading-6 font-semibold">
                 {title}
               </Primitive.Title>
             }
@@ -222,7 +230,7 @@ export function SidePanel({
       )}
     >
       <PanelHeader
-        title={<SectionHeading className="truncate">{title}</SectionHeading>}
+        title={<SectionHeading className="line-clamp-2">{title}</SectionHeading>}
         description={
           description !== undefined && (
             <p id={descriptionId} className="truncate text-body-sm text-ink-muted">

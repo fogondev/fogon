@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Button, CodeBlock, SidePanel } from "./index.ts";
+import { Button, CodeBlock, IssueLink, SidePanel } from "./index.ts";
 
 describe("CodeBlock", () => {
   it("shows several lines of code as they are, in mono, scrolling sideways by default", () => {
@@ -63,6 +63,30 @@ describe("SidePanel", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("puts its title on the page title's line and lets a long title wrap to two lines", () => {
+    render(
+      <SidePanel
+        label="FOGO-1"
+        title={<IssueLink issueKey="FOGO-1" title="Landing page hero and pricing copy" wrap />}
+        onClose={() => {}}
+      >
+        detail
+      </SidePanel>,
+    );
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.className).toContain("line-clamp-2");
+    expect(heading.className).not.toContain("truncate");
+    // The page header's top padding and title row: the two titles share one line across the window.
+    const header = heading.closest("[data-panel-header]") as HTMLElement;
+    expect(header.className).toContain("pt-6");
+    expect((heading.parentElement as HTMLElement).className).toContain(
+      "min-h-(--fogon-control-height-lg)",
+    );
+    expect(screen.getByText("Landing page hero and pricing copy").className).not.toContain(
+      "truncate",
+    );
   });
 
   it("closes with Escape, unless a layer above it took the key", () => {

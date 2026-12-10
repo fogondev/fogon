@@ -358,6 +358,7 @@ export function Chat() {
     <Page
       ref={page}
       width="reading"
+      align="center"
       onScrollCapture={onScroll}
       fill
       footer={footer}

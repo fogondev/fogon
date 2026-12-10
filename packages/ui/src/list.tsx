@@ -164,7 +164,7 @@ export function ListGroup({ title, count, children, className }: ListGroupProps)
 export interface ListRowProps {
   /** The row's name: one line, truncated. */
   title: ReactNode;
-  /** A second, muted line; the row grows from 32 to 40 px. */
+  /** A second, muted line; the row grows from 32 to 48 px. */
   description?: ReactNode;
   /** A fixed-size avatar, icon or status dot before the title. */
   leading?: ReactNode;
@@ -207,7 +207,7 @@ const TRAILING_UNDER_ACTIONS =
 
 /**
  * One row of a {@link List}: leading, title and description, trailing, and actions on hover. 32 px with one line,
- * 40 px with two; hover and selection are quiet fills.
+ * 48 px with two; hover and selection are quiet fills.
  */
 export function ListRow({
   title,
@@ -364,7 +364,7 @@ export function ListRow({
                 ? "h-(--fogon-row-height)"
                 : "h-(--fogon-row-height-two-line)",
             ),
-        current ? "bg-surface-raised" : !disabled && "hover:bg-surface-raised/50",
+        current ? "bg-surface-raised" : !disabled && "hover:bg-ui-hover",
         className,
       )}
     >
@@ -393,7 +393,7 @@ export interface ListSkeletonProps {
   /** The accessible name of the list that is loading. */
   label: string;
   rows?: number;
-  /** Two-line rows (40 px). */
+  /** Two-line rows (48 px). */
   twoLine?: boolean;
   /** A round placeholder for the leading avatar. */
   leading?: boolean;

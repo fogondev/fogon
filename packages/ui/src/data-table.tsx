@@ -308,7 +308,7 @@ export function DataTable<Row>({
                   className={cn(
                     "h-(--fogon-row-height) border-b border-surface-border/60 text-ink-foreground transition-colors last:border-b-0",
                     href !== undefined && "relative",
-                    current ? "bg-surface-raised" : "hover:bg-surface-raised/50",
+                    current ? "bg-surface-raised" : "hover:bg-ui-hover",
                   )}
                 >
                   {columns.map((column) => {

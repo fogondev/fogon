@@ -12,6 +12,7 @@ import {
   EmptyState,
   HOVER_GROUP,
   HoverTime,
+  InlineCode,
   InlineWarning,
   KeyValue,
   List,
@@ -328,6 +329,16 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
       {["cooking", "waiting_on_you", "listening", "handed_off", "idle"].map((state) => (
         <StatusBadge key={state} status={stationStatus(state)} label={stationStateLabel(state)} />
       ))}
+    </div>
+  ),
+  "inline-code": () => (
+    <div className="flex max-w-md flex-col gap-2 text-body-sm text-ink-muted">
+      <p>
+        <InlineCode text="Run `gh auth login`, then try again." />
+      </p>
+      <p>
+        <InlineCode text="The stations are in `factory.yaml`; each project keeps its own `.fogon/`." />
+      </p>
     </div>
   ),
   "outside-link": () => (

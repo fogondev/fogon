@@ -16,6 +16,7 @@ import {
   DialogTrigger,
   EmptyState,
   FieldError,
+  FieldHint,
   githubProblem,
   IconButton,
   Input,
@@ -401,6 +402,10 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
           defaultValue="0"
         />
         <FieldError id="port-error">Use a number from 1 to 65535.</FieldError>
+      </div>
+      <div>
+        <Textarea aria-label="Comment" aria-describedby="comment-hint" rows={3} />
+        <FieldHint id="comment-hint">Required: say what to change.</FieldHint>
       </div>
     </div>
   ),

@@ -9,7 +9,7 @@ export function ChatHome() {
   const projects = useProjects();
   if (projects.isError) {
     return (
-      <Page width="reading">
+      <Page width="reading" align="center">
         <Notice title="Fogón could not list the projects">
           <ErrorText error={projects.error} />
         </Notice>
@@ -18,7 +18,7 @@ export function ChatHome() {
   }
   if (!projects.isSuccess) {
     return (
-      <Page width="reading" fill>
+      <Page width="reading" align="center" fill>
         <div aria-busy className="flex flex-1 flex-col items-center justify-center gap-3">
           <Skeleton className="size-16 rounded-full" />
           <Skeleton className="h-4 w-40" />
@@ -32,7 +32,7 @@ export function ChatHome() {
     return <Navigate to={`/chat/${first.name}`} replace />;
   }
   return (
-    <Page width="reading" fill>
+    <Page width="reading" align="center" fill>
       <EmptyState
         variant="page"
         media={<Ember state="idle" station="chief-of-staff" size={72} />}
