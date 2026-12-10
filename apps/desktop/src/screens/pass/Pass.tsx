@@ -99,21 +99,19 @@ export function Pass() {
     body = <Body pass={pass} issueKey={key} ready={ready} />;
   }
   const title = pass?.issue.title ? <SafeText text={pass.issue.title} /> : "The pass";
-  // The decision bar is outside the page's scrolling body: it stays at the bottom of the window.
+  // The decision bar is the page's pinned footer: it stays at the bottom of the window while the facts scroll.
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <Page
-        header={
-          <PageHeader
-            breadcrumb={<Back issueKey={key} />}
-            title={title}
-            description={pass === undefined ? undefined : <IssueMeta pass={pass} />}
-          />
-        }
-      >
-        {body}
-      </Page>
-      {pass === undefined ? null : <Decisions pass={pass} />}
-    </div>
+    <Page
+      header={
+        <PageHeader
+          breadcrumb={<Back issueKey={key} />}
+          title={title}
+          description={pass === undefined ? undefined : <IssueMeta pass={pass} />}
+        />
+      }
+      footer={pass === undefined ? undefined : <Decisions pass={pass} />}
+    >
+      {body}
+    </Page>
   );
 }

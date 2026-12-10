@@ -3,7 +3,6 @@ import { EmptyState, Notice, Page, Skeleton } from "@fogon/ui";
 import { Navigate } from "react-router";
 import { OpenFolderButton } from "../../app/OpenFolder.tsx";
 import { ErrorText, useProjects } from "../../app/projects.tsx";
-import { FILL } from "./layout.ts";
 
 /** `/chat`: the first project's chat, or the empty state that asks for a folder. */
 export function ChatHome() {
@@ -19,7 +18,7 @@ export function ChatHome() {
   }
   if (!projects.isSuccess) {
     return (
-      <Page width="reading" className={FILL}>
+      <Page width="reading" fill>
         <div aria-busy className="flex flex-1 flex-col items-center justify-center gap-3">
           <Skeleton className="size-16 rounded-full" />
           <Skeleton className="h-4 w-40" />
@@ -33,7 +32,7 @@ export function ChatHome() {
     return <Navigate to={`/chat/${first.name}`} replace />;
   }
   return (
-    <Page width="reading" className={FILL}>
+    <Page width="reading" fill>
       <EmptyState
         variant="page"
         media={<Ember state="idle" station="chief-of-staff" size={72} />}

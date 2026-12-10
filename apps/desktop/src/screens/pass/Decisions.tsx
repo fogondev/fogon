@@ -89,9 +89,8 @@ function MergeResults({ result }: { result: MergeResult }) {
 }
 
 /**
- * Merge and Send back: the human's decisions at the pass, each behind a confirmation. The decision bar sits at the
- * bottom of the window, aligned to the page, while the facts above it scroll; what a decision did shows in it,
- * right above the buttons.
+ * Merge and Send back: the human's decisions at the pass, each behind a confirmation. It is the page's pinned
+ * footer (the decision bar): the facts above it scroll; what a decision did shows in it, right above the buttons.
  */
 export function Decisions({ pass }: { pass: Pass }) {
   const client = useFogond();
@@ -179,67 +178,62 @@ export function Decisions({ pass }: { pass: Pass }) {
     merged !== null;
 
   return (
-    <section
-      aria-label="Decision"
-      className="shrink-0 border-t border-surface-border bg-surface-background"
-    >
-      <div className="mx-auto flex w-full max-w-(--fogon-page-max) flex-col gap-3 px-(--fogon-page-gutter) py-3">
-        {outcomes ? (
-          <div className="flex flex-col gap-3">
-            {merge.isError && !mergeMissing ? (
-              <ActionError error={merge.error} what="The merge" />
-            ) : null}
-            {back.isError && !backMissing ? (
-              <ActionError error={back.error} what="Sending back" />
-            ) : null}
-            {sentBack === null ? null : (
-              <Outcome>
-                {`Sent back to ${issueStatusLabel(sentBack.to)}. Your comment is on the issue.`}
-              </Outcome>
-            )}
-            {merged === null ? null : <MergeResults result={merged} />}
-          </div>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-          <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body-sm">
-            {mergeNote === null ? (
-              <p className="text-ink-foreground">
-                {`Merges ${pullRequests(count)} at the heads shown, with your GitHub identity.`}
-              </p>
-            ) : (
-              <p className="text-ink-muted">{mergeNote}</p>
-            )}
-            {mergeNote === null && changed > 0 ? (
-              <p className="flex items-center gap-1.5 text-label text-ink-muted">
-                <TriangleAlert
-                  aria-hidden
-                  size={14}
-                  strokeWidth={1.75}
-                  className="shrink-0 text-status-warning"
-                />
-                {count === 1
-                  ? "It changed after the checks"
-                  : `${changed} of ${count} changed after the checks`}
-              </p>
-            ) : null}
-            {backMissing ? (
-              <p className="text-label text-ink-muted">
-                This daemon does not serve sending back yet.
-              </p>
-            ) : null}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button disabled={backMissing || back.isPending} onClick={() => setSending(true)}>
-              Send back
-            </Button>
-            <Button
-              variant="primary"
-              disabled={mergeNote !== null || merge.isPending}
-              onClick={() => setMerging(true)}
-            >
-              Merge
-            </Button>
-          </div>
+    <section aria-label="Decision" className="flex flex-col gap-3">
+      {outcomes ? (
+        <div className="flex flex-col gap-3">
+          {merge.isError && !mergeMissing ? (
+            <ActionError error={merge.error} what="The merge" />
+          ) : null}
+          {back.isError && !backMissing ? (
+            <ActionError error={back.error} what="Sending back" />
+          ) : null}
+          {sentBack === null ? null : (
+            <Outcome>
+              {`Sent back to ${issueStatusLabel(sentBack.to)}. Your comment is on the issue.`}
+            </Outcome>
+          )}
+          {merged === null ? null : <MergeResults result={merged} />}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body-sm">
+          {mergeNote === null ? (
+            <p className="text-ink-foreground">
+              {`Merges ${pullRequests(count)} at the heads shown, with your GitHub identity.`}
+            </p>
+          ) : (
+            <p className="text-ink-muted">{mergeNote}</p>
+          )}
+          {mergeNote === null && changed > 0 ? (
+            <p className="flex items-center gap-1.5 text-label text-ink-muted">
+              <TriangleAlert
+                aria-hidden
+                size={14}
+                strokeWidth={1.75}
+                className="shrink-0 text-status-warning"
+              />
+              {count === 1
+                ? "It changed after the checks"
+                : `${changed} of ${count} changed after the checks`}
+            </p>
+          ) : null}
+          {backMissing ? (
+            <p className="text-label text-ink-muted">
+              This daemon does not serve sending back yet.
+            </p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button disabled={backMissing || back.isPending} onClick={() => setSending(true)}>
+            Send back
+          </Button>
+          <Button
+            variant="primary"
+            disabled={mergeNote !== null || merge.isPending}
+            onClick={() => setMerging(true)}
+          >
+            Merge
+          </Button>
         </div>
       </div>
 
