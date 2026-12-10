@@ -575,8 +575,10 @@ where
             outcome: outcome.to_owned(),
             exit_code,
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            num_turns: None,
+            num_turns: meter.num_turns(),
             usage: meter.usage(),
+            tool_calls: meter.tool_calls().to_vec(),
+            tool_calls_omitted: meter.tool_calls_omitted(),
             reason: None,
         };
         let mut meter = TurnMeter::new(self.provider.name());

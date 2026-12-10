@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use fogon_core::evals::application::{AgentProvider, InstallRenderer};
-use fogon_core::evals::domain::StreamEvent;
+use fogon_core::evals::domain::{StreamEvent, ToolCall, tool_label};
 use fogon_core::factory::application::RolePolicy;
 use fogon_core::metrics::domain::TokenCounts;
 use serde_json::Value;
@@ -64,14 +64,7 @@ impl AgentProvider for ClaudeCodeProvider {
     }
 
     fn parse_line(&self, line: &str) -> Option<StreamEvent> {
-        let value: Value = serde_json::from_str(line).ok()?;
-        match value.get("type")?.as_str()? {
-            "assistant" => assistant(&value),
-            "result" => Some(StreamEvent::Result {
-                total: counts(value.get("usage")?)?.total().unwrap_or(u64::MAX),
-            }),
-            _ => Some(StreamEvent::Other),
-        }
+        event_of(&serde_json::from_str(line).ok()?)
     }
 
     fn result_text(&self, line: &str) -> Option<String> {
@@ -98,6 +91,22 @@ impl ClaudeCodeProvider {
     }
 }
 
+/// One line of Claude Code's stream-json, or of a session transcript (the same message objects),
+/// as the core understands it.
+pub(crate) fn event_of(value: &Value) -> Option<StreamEvent> {
+    match value.get("type")?.as_str()? {
+        "assistant" => assistant(value),
+        "result" => Some(StreamEvent::Result {
+            total: counts(value.get("usage")?)?.total().unwrap_or(u64::MAX),
+            num_turns: value
+                .get("num_turns")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
+        }),
+        _ => Some(StreamEvent::Other),
+    }
+}
+
 /// An assistant message: its id (`msg_` and ASCII alphanumerics, `_` or `-`; anything else is not
 /// a line of this format), its model and its usage.
 fn assistant(value: &Value) -> Option<StreamEvent> {
@@ -120,7 +129,32 @@ fn assistant(value: &Value) -> Option<StreamEvent> {
             .unwrap_or("unknown")
             .to_owned(),
         tokens: counts(message.get("usage")?)?,
+        calls: tool_calls(message),
     })
+}
+
+/// The `tool_use` blocks of a message, labelled (see `tool_label`: never more than the tool and,
+/// for a shell command, its program and subcommand).
+fn tool_calls(message: &Value) -> Vec<ToolCall> {
+    let Some(blocks) = message.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|block| {
+            let id = block.get("id")?.as_str()?;
+            let name = block.get("name")?.as_str()?;
+            let command = block
+                .get("input")
+                .and_then(|input| input.get("command"))
+                .and_then(Value::as_str);
+            Some(ToolCall {
+                id: id.to_owned(),
+                label: tool_label(name, command),
+            })
+        })
+        .collect()
 }
 
 /// The four counters of a `usage` object; a cache counter that is absent is zero.

@@ -214,6 +214,8 @@ mod tests {
                 duration_ms: 3,
                 num_turns: None,
                 usage: vec![],
+                tool_calls: vec![],
+                tool_calls_omitted: 0,
                 reason: None,
             }
         }

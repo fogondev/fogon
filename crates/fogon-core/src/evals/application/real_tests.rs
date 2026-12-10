@@ -18,7 +18,7 @@ use super::{
 use crate::evals::domain::{
     Budget, Case, CommentEffect, ContainerSpec, DEFAULT_CASE_BUDGET, EVAL_TOKEN_CAP, Effects,
     Expectation, Inputs, IssueSpec, Limits, MAX_LINE_BYTES, MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS,
-    MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent,
+    MAX_RUN_ROOT_BYTES, RunRecord, StreamEvent, ToolCall,
 };
 use crate::metrics::domain::TokenCounts;
 use crate::shared::domain::Secret;
@@ -182,6 +182,21 @@ impl AgentProvider for Provider {
             ["o"] => Some(StreamEvent::Other),
             ["r", total] => Some(StreamEvent::Result {
                 total: total.parse().ok()?,
+                num_turns: None,
+            }),
+            ["r", total, turns] => Some(StreamEvent::Result {
+                total: total.parse().ok()?,
+                num_turns: Some(turns.parse().ok()?),
+            }),
+            // `c <call id> <label>`: one tool call (a label may hold spaces).
+            ["c", call, label @ ..] => Some(StreamEvent::Usage {
+                id: "calls".into(),
+                model: "m".into(),
+                tokens: TokenCounts::default(),
+                calls: vec![ToolCall {
+                    id: (*call).into(),
+                    label: label.join(" "),
+                }],
             }),
             ["u", id, model, input, output] => Some(StreamEvent::Usage {
                 id: (*id).into(),
@@ -192,6 +207,7 @@ impl AgentProvider for Provider {
                     cache_read: 0,
                     cache_write: 0,
                 },
+                calls: vec![],
             }),
             _ => None,
         }
@@ -1137,4 +1153,31 @@ fn a_baseline_record_made_on_another_model_is_not_reused() {
     let report = world.run(&cases, &[], &[other]).unwrap();
     assert_eq!(report.reused.len(), 0);
     assert_eq!(report.runs.len(), 2);
+}
+
+#[test]
+fn a_real_run_records_how_the_agent_worked() {
+    let mut world = ciso_changed(Engine::with(vec![script(
+        &[
+            "u a m 100 0",
+            "c t1 Read",
+            "c t2 Bash: fogon handoff",
+            "c t2 Bash: fogon handoff", // the same call again: kept once
+            "r 100 9",
+        ],
+        0,
+    )]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let turn = &report.runs[0].record.turns[0];
+    assert_eq!(turn.num_turns, Some(9));
+    assert_eq!(turn.tool_calls, ["Read", "Bash: fogon handoff"]);
+    assert_eq!(turn.tool_calls_omitted, 0);
+}
+
+#[test]
+fn a_run_without_a_result_line_has_no_turns_and_no_calls() {
+    let mut world = ciso_changed(Engine::with(vec![script(&["u a m 100 0"], 0)]));
+    let report = world.run(&[case("c1", "ciso", None)], &[], &[]).unwrap();
+    let turn = &report.runs[0].record.turns[0];
+    assert_eq!((turn.num_turns, turn.tool_calls.len()), (None, 0));
 }

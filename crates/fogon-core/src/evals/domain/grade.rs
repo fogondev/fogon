@@ -89,6 +89,12 @@ pub struct CaseGrade {
     pub cost: Option<CostGrade>,
     /// Agent turns reported by the provider.
     pub turns: u32,
+    /// What the agent did, in order (`Read`, `Bash: fogon handoff`); empty in older records.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<String>,
+    /// The calls after the ones listed in `tool_calls`.
+    #[serde(skip_serializing_if = "super::record::is_zero")]
+    pub tool_calls_omitted: u32,
     /// Wall time of the run.
     pub duration_ms: u64,
     /// Whether the tokens exceed the case's budget.
@@ -171,6 +177,12 @@ pub fn grade(case: &Case, record: &RunRecord, rules: &CostRules) -> Result<CaseG
             basis: basis.to_owned(),
         }),
         turns: record.turns.iter().filter_map(|t| t.num_turns).sum(),
+        tool_calls: record
+            .turns
+            .iter()
+            .flat_map(|t| t.tool_calls.iter().cloned())
+            .collect(),
+        tool_calls_omitted: record.turns.iter().map(|t| t.tool_calls_omitted).sum(),
         duration_ms: record.turns.iter().map(|t| t.duration_ms).sum(),
         over_budget,
         rubric: Vec::new(),

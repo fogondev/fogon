@@ -72,6 +72,14 @@ pub struct Turn {
     pub num_turns: Option<u32>,
     /// Token usage per provider and model; empty without a provider.
     pub usage: Vec<UsageEntry>,
+    /// What the agent did, in order: the tool of each call and, for a shell command, only its
+    /// program and subcommand (`Read`, `Bash: fogon handoff`), at most `MAX_TOOL_CALLS`. Absent in
+    /// older records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<String>,
+    /// The calls after the ones listed in `tool_calls`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tool_calls_omitted: u32,
     /// Why a turn that did not end well ended: the provider's `result` line (its error and text)
     /// or the container's last line, redacted and bounded. Absent in older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,4 +174,10 @@ pub struct Effects {
     pub unsupported_calls: Vec<String>,
     /// Why effects could not be collected, when they could not.
     pub collect_error: Option<String>,
+}
+
+/// For `skip_serializing_if`, which hands the field by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(super) fn is_zero(n: &u32) -> bool {
+    *n == 0
 }

@@ -57,6 +57,15 @@ uses the same code) never calls a single case a regression. It reports:
   drop from all passes to two in ten. Cases whose candidate passed fewer runs are listed under `cases with fewer
   passes (within noise unless marked)`, with their p-value; they never change the exit code.
 
+- **How the agent worked**: a real run's record keeps `num_turns` (from Claude Code's final `result` line) and
+  `tool_calls`, the tool of each call in order (`Read`, `Write`, `Bash: fogon handoff`, `Bash: multica issue comment
+  add`). For a shell command only the program is kept, plus up to three lowercase subcommand words for `multica`, `gh`, `git`,
+  `fogon`, `cargo`, `docker`, `make`, `npm` and `pnpm` (never a flag, an id or a message; any other program, such as
+  `echo` or `curl`, is its name alone, and a path or a variable is `<other>`), the list is redacted like every record and cut at 200 calls, and
+  `tool_calls_omitted` counts the rest. `fogon eval grade` lists the calls one per line under `turns:`; `fogon eval
+  compare` prints `median turns: <baseline> -> <candidate> (<delta>)` next to the tokens, over the runs that report
+  them. They say why a side costs more; they are not a verdict. Records made before this have neither, and stay valid.
+
 Read the interval, not the point: with few cases it is wide, and a tie means "cannot tell", not "equal". The number
 of cases is printed.
 

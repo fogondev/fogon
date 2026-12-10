@@ -230,6 +230,8 @@ fn with_usage(provider: &str, model: &str) -> RunRecord {
             cache_read: 1_000_000,
             cache_write: 1_000_000,
         }],
+        tool_calls: vec![],
+        tool_calls_omitted: 0,
         reason: None,
     });
     with
@@ -272,4 +274,19 @@ fn an_unpriced_model_is_partial_and_a_bad_name_is_an_error() {
         super::grade(&case(), &with_usage("claude", "bad model"), &rules),
         Err(GradeError::Usage)
     );
+}
+
+#[test]
+fn the_tool_calls_of_the_turns_are_listed_in_order() {
+    let mut with = with_usage("claude", "claude-sonnet-5-5");
+    with.turns[0].tool_calls = vec!["Read".into(), "Bash: fogon handoff".into()];
+    with.turns[0].tool_calls_omitted = 4;
+    let graded = grade(&case(), &with, &CostRules::default()).unwrap();
+    assert_eq!(graded.tool_calls, ["Read", "Bash: fogon handoff"]);
+    assert_eq!(graded.tool_calls_omitted, 4);
+    let json = serde_json::to_value(&graded).unwrap();
+    assert_eq!(json["tool_calls_omitted"], 4);
+    let plain = grade(&case(), &record(effects()), &CostRules::default()).unwrap();
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json.get("tool_calls").is_none() && json.get("tool_calls_omitted").is_none());
 }
