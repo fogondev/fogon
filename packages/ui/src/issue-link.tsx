@@ -32,7 +32,12 @@ export function IssueLink({
       {title !== undefined && (
         <>
           {/* A flex container drops this space from the layout; the accessible name keeps it. */}{" "}
-          <span className="min-w-0 truncate text-ink-foreground underline-offset-4 group-hover/issue:underline">
+          <span
+            className={cn(
+              "min-w-0 truncate text-ink-foreground underline-offset-4",
+              href !== undefined && "group-hover/issue:underline",
+            )}
+          >
             {title}
           </span>
         </>

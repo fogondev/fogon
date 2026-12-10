@@ -1,11 +1,16 @@
 import {
   AVATAR_SIZES,
+  Button,
   formatCost,
   formatDuration,
   formatTokens,
   IssueLink,
   issueStatusLabel,
   Kbd,
+  List,
+  ListGroup,
+  ListRow,
+  ListSkeleton,
   Monogram,
   StationAvatar,
   StatusBadge,
@@ -14,7 +19,7 @@ import {
   Timestamp,
 } from "@fogon/ui";
 import { STATUS_KEYS } from "@fogon/ui-tokens/status";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 /** Whether a fixture is shown alone (overlays open by themselves then, and stay closed in the full page). */
 export interface FixtureContext {
@@ -49,6 +54,53 @@ export const GALLERY_STATIONS = [
   "qa",
   "release-manager",
 ] as const;
+
+/** Issues on the service board, as the gallery's rows show them. */
+const RAIL = [
+  {
+    key: "FOGO-4",
+    title: "Waitlist confirmation email copy",
+    station: "chief-of-staff",
+    waited: 12,
+  },
+  { key: "FOGO-5", title: "Deploy preview for every pull request", station: "devops", waited: 95 },
+  {
+    key: "FOGO-6",
+    title: "Rate-limit the waitlist API per address so a burst of signups cannot flood it",
+    station: "architect",
+    waited: 1440 * 2,
+  },
+] as const;
+
+const BURNERS = [
+  {
+    station: "developer",
+    status: "cooking",
+    issue: "FOGO-2",
+    title: "Landing page hero",
+    since: 40,
+  },
+  { station: "ciso", status: "cooking", issue: "FOGO-3", title: "Security review", since: 7 },
+  { station: "chief-of-staff", status: "waiting", issue: "FOGO-1", title: "Pricing", since: 180 },
+  { station: "architect", status: "idle", issue: null, title: null, since: null },
+] as const;
+
+function StationPicker() {
+  const [value, setValue] = useState("developer");
+  return (
+    <List label="Stations" value={value} onValueChange={setValue} className="max-w-xs">
+      {GALLERY_STATIONS.slice(0, 5).map((station) => (
+        <ListRow
+          key={station}
+          value={station}
+          title={stationName(station)}
+          leading={<StationAvatar station={station} size="xs" />}
+          disabled={station === "devops"}
+        />
+      ))}
+    </List>
+  );
+}
 
 /** The data and display components of `packages/ui`, one fixture each. */
 export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
@@ -169,6 +221,73 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       <span className="inline-flex items-center gap-2">
         Collapse the sidebar <Kbd keys={["⌘", "\\"]} label="Command backslash" />
       </span>
+    </div>
+  ),
+  list: () => (
+    <div className="grid max-w-4xl grid-cols-1 gap-8 medium:grid-cols-2">
+      <List label="The rail">
+        <ListGroup title="The rail" count={RAIL.length}>
+          {RAIL.map((issue, index) => (
+            <ListRow
+              key={issue.key}
+              href={`#${issue.key}`}
+              selected={index === 1}
+              leading={<StationAvatar station={issue.station} size="xs" />}
+              title={<IssueLink issueKey={issue.key} title={issue.title} />}
+              trailing={<Timestamp at={minutesAgo(issue.waited)} now={NOW} timeZone={ZONE} />}
+              actions={
+                <Button size="xs" variant="ghost">
+                  Pass
+                </Button>
+              }
+            />
+          ))}
+        </ListGroup>
+        <ListGroup title="On the burners" count={BURNERS.length}>
+          {BURNERS.map((burner) => (
+            <ListRow
+              key={burner.station}
+              href={`#${burner.station}`}
+              leading={<StationAvatar station={burner.station} size="sm" />}
+              title={stationName(burner.station)}
+              description={
+                burner.issue === null
+                  ? "Nothing on the burner"
+                  : `${burner.issue} · ${burner.title}`
+              }
+              trailing={
+                <>
+                  {burner.since !== null && (
+                    <Timestamp at={minutesAgo(burner.since)} now={NOW} timeZone={ZONE} />
+                  )}
+                  <StatusBadge status={burner.status} size="sm" />
+                </>
+              }
+            />
+          ))}
+        </ListGroup>
+      </List>
+      <div className="flex flex-col gap-8">
+        <List label="The brigade">
+          {GALLERY_STATIONS.slice(0, 3).map((station) => (
+            <ListRow
+              key={station}
+              href={`#${station}`}
+              chevron
+              leading={<StationAvatar station={station} />}
+              title={stationName(station)}
+              description="claude-code · host"
+            />
+          ))}
+        </List>
+        <StationPicker />
+      </div>
+    </div>
+  ),
+  "list-skeleton": () => (
+    <div className="grid max-w-3xl grid-cols-2 gap-8">
+      <ListSkeleton label="The rail" rows={3} leading />
+      <ListSkeleton label="On the burners" rows={3} twoLine leading />
     </div>
   ),
   labels: () => (

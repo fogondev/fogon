@@ -49,6 +49,8 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "monogram",
       "issue-link",
       "kbd",
+      "list",
+      "list-skeleton",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

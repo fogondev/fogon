@@ -35,6 +35,14 @@ test("every base-component fixture renders in both themes", async ({ page }) => 
         path: `e2e/screenshots/gallery/${name}-${theme}.png`,
         animations: "disabled",
       });
+      // Row hover shows the actions over the trailing content: capture it, the parked pointer never does.
+      if (name === "list") {
+        await page.getByRole("link", { name: /FOGO-4/ }).hover();
+        await page.screenshot({
+          path: `e2e/screenshots/gallery/list-hover-${theme}.png`,
+          animations: "disabled",
+        });
+      }
     }
   }
 });
