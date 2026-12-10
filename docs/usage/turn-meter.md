@@ -49,3 +49,4 @@ The command reads the session transcript the event points to (`transcript_path`)
 It never fails a turn. When the event, the transcript (missing, not a regular file, over 256 MiB) or a timestamp cannot
 be read, it prints nothing and exits 0. It reads the whole transcript on every call, which is milliseconds for a
 normal run.
+
