@@ -1,5 +1,6 @@
 //! Values of the evals context: cases, run records, effect grading, globs.
 
+mod calls;
 mod case;
 mod compare;
 #[cfg(test)]
@@ -28,6 +29,7 @@ mod stats_tests;
 mod stream;
 mod text;
 
+pub use calls::{MAX_TOOL_CALLS, tool_label};
 pub use compare::{
     CaseComparison, Comparison, CriterionRate, Graded, JudgeRate, MIN_CASES, MIN_RUNS,
     MetricSummary, PassSummary, SIGNIFICANCE, Samples, Side, SideRate, compare, percent_delta,
@@ -46,7 +48,7 @@ pub use stats::{
 };
 pub use stream::{
     DEFAULT_CASE_BUDGET, EVAL_MAX_TIMEOUT_SECONDS, EVAL_TOKEN_CAP, MAX_LINE_BYTES,
-    MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS, MAX_RUN_ROOT_BYTES, StreamEvent, TurnMeter,
+    MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_IDS, MAX_RUN_ROOT_BYTES, StreamEvent, ToolCall, TurnMeter,
 };
 pub use text::{is_hidden, printable};
 

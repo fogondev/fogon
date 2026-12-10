@@ -2,9 +2,9 @@
 //! it up. The agent shares the container's user and can write lines into the stream, so the meter
 //! only ever goes up (CISO N20).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::UsageEntry;
+use super::{MAX_TOOL_CALLS, UsageEntry};
 use crate::metrics::domain::TokenCounts;
 
 /// The most tokens one invocation may spend, both sides and every repeat (all four counters, cache
@@ -37,14 +37,27 @@ pub enum StreamEvent {
         model: String,
         /// Its token counters.
         tokens: TokenCounts,
+        /// The tool calls this line makes, labelled (see `tool_label`).
+        calls: Vec<ToolCall>,
     },
     /// The final result with the turn's total, all four counters.
     Result {
         /// The total the provider reports.
         total: u64,
+        /// The agent turns the provider reports.
+        num_turns: Option<u32>,
     },
     /// A line that costs nothing.
     Other,
+}
+
+/// One tool call of the agent: the provider's id for it (the same call may come again) and its label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    /// The provider's id for the call.
+    pub id: String,
+    /// What the record keeps of it (`Read`, `Bash: fogon handoff`).
+    pub label: String,
 }
 
 /// Adds up one turn's stream.
@@ -55,8 +68,12 @@ pub struct TurnMeter {
     /// The sum of every message's total, kept up to date by `feed`.
     live: u64,
     result_total: u64,
+    num_turns: Option<u32>,
     unparsed: u32,
     too_many_ids: bool,
+    seen_calls: BTreeSet<String>,
+    calls: Vec<String>,
+    calls_omitted: u32,
 }
 
 impl TurnMeter {
@@ -68,8 +85,12 @@ impl TurnMeter {
             messages: BTreeMap::new(),
             live: 0,
             result_total: 0,
+            num_turns: None,
             unparsed: 0,
             too_many_ids: false,
+            seen_calls: BTreeSet::new(),
+            calls: Vec::new(),
+            calls_omitted: 0,
         }
     }
 
@@ -87,7 +108,12 @@ impl TurnMeter {
             StreamEvent::Usage { id, .. } if id.len() > MAX_MESSAGE_ID_BYTES => {
                 self.unparsed_line();
             }
-            StreamEvent::Usage { id, model, tokens } => {
+            StreamEvent::Usage {
+                id,
+                model,
+                tokens,
+                calls,
+            } => {
                 if self.messages.len() >= MAX_MESSAGE_IDS && !self.messages.contains_key(&id) {
                     self.too_many_ids = true;
                     return;
@@ -106,10 +132,50 @@ impl TurnMeter {
                 // have up to `MAX_MESSAGE_IDS` messages.
                 let after = seen.total().unwrap_or(u64::MAX);
                 self.live = self.live.saturating_add(after.saturating_sub(before));
+                for call in calls {
+                    self.call(call);
+                }
             }
-            StreamEvent::Result { total } => self.result_total = self.result_total.max(total),
+            StreamEvent::Result { total, num_turns } => {
+                self.result_total = self.result_total.max(total);
+                self.num_turns = self.num_turns.max(num_turns);
+            }
             StreamEvent::Other => {}
         }
+    }
+
+    /// Keeps a tool call once, in order, up to [`MAX_TOOL_CALLS`]; the rest are counted. A call id
+    /// repeated, or one past the bound of ids, adds nothing.
+    fn call(&mut self, call: ToolCall) {
+        if call.id.len() > MAX_MESSAGE_ID_BYTES
+            || self.seen_calls.len() >= MAX_MESSAGE_IDS
+            || !self.seen_calls.insert(call.id)
+        {
+            return;
+        }
+        if self.calls.len() < MAX_TOOL_CALLS {
+            self.calls.push(call.label);
+        } else {
+            self.calls_omitted = self.calls_omitted.saturating_add(1);
+        }
+    }
+
+    /// The agent turns of the final `result` line, when it had them.
+    #[must_use]
+    pub fn num_turns(&self) -> Option<u32> {
+        self.num_turns
+    }
+
+    /// The labels of the tool calls, in order, at most [`MAX_TOOL_CALLS`].
+    #[must_use]
+    pub fn tool_calls(&self) -> &[String] {
+        &self.calls
+    }
+
+    /// How many tool calls came after the ones [`Self::tool_calls`] lists.
+    #[must_use]
+    pub fn tool_calls_omitted(&self) -> u32 {
+        self.calls_omitted
     }
 
     /// Counts a line the provider could not parse.
@@ -190,7 +256,62 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
             },
+            calls: vec![],
         }
+    }
+
+    fn calling(id: &str, calls: &[(&str, &str)]) -> StreamEvent {
+        StreamEvent::Usage {
+            id: id.into(),
+            model: "m".into(),
+            tokens: TokenCounts::default(),
+            calls: calls
+                .iter()
+                .map(|(id, label)| ToolCall {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn tool_calls_are_kept_in_order_and_once() {
+        let mut meter = TurnMeter::new("claude");
+        meter.feed(calling("a", &[("t1", "Read")]));
+        meter.feed(calling("a", &[("t2", "Bash: fogon handoff")]));
+        meter.feed(calling("a", &[("t2", "Bash: fogon handoff")]));
+        assert_eq!(meter.tool_calls(), ["Read", "Bash: fogon handoff"]);
+        assert_eq!(meter.tool_calls_omitted(), 0);
+    }
+
+    #[test]
+    fn tool_calls_past_the_cap_are_only_counted() {
+        let mut meter = TurnMeter::new("claude");
+        for n in 0..MAX_TOOL_CALLS + 3 {
+            meter.feed(calling("a", &[(&format!("t{n}"), "Read")]));
+        }
+        assert_eq!(meter.tool_calls().len(), MAX_TOOL_CALLS);
+        assert_eq!(meter.tool_calls_omitted(), 3);
+    }
+
+    #[test]
+    fn the_turns_come_from_the_result_and_never_go_down() {
+        let mut meter = TurnMeter::new("claude");
+        assert_eq!(meter.num_turns(), None);
+        meter.feed(StreamEvent::Result {
+            total: 1,
+            num_turns: Some(7),
+        });
+        meter.feed(StreamEvent::Result {
+            total: 1,
+            num_turns: Some(2),
+        });
+        meter.feed(StreamEvent::Result {
+            total: 1,
+            num_turns: None,
+        });
+        assert_eq!(meter.num_turns(), Some(7));
     }
 
     #[test]
@@ -208,8 +329,14 @@ mod tests {
         meter.feed(usage("a", 100, 50));
         meter.feed(usage("a", 1, 1));
         assert_eq!(meter.total(), 150);
-        meter.feed(StreamEvent::Result { total: 200 });
-        meter.feed(StreamEvent::Result { total: 5 });
+        meter.feed(StreamEvent::Result {
+            total: 200,
+            num_turns: None,
+        });
+        meter.feed(StreamEvent::Result {
+            total: 5,
+            num_turns: None,
+        });
         assert_eq!(meter.total(), 200);
     }
 
@@ -217,7 +344,10 @@ mod tests {
     fn a_higher_result_total_is_kept_and_recorded_in_the_usage() {
         let mut meter = TurnMeter::new("claude");
         meter.feed(usage("a", 10, 10));
-        meter.feed(StreamEvent::Result { total: 50 });
+        meter.feed(StreamEvent::Result {
+            total: 50,
+            num_turns: None,
+        });
         let usage = meter.usage();
         assert_eq!(usage.len(), 1);
         assert_eq!((usage[0].input, usage[0].output), (10, 40));
@@ -227,7 +357,10 @@ mod tests {
     #[test]
     fn a_result_alone_is_recorded_under_an_unknown_model() {
         let mut meter = TurnMeter::new("claude");
-        meter.feed(StreamEvent::Result { total: 7 });
+        meter.feed(StreamEvent::Result {
+            total: 7,
+            num_turns: None,
+        });
         assert_eq!(meter.usage()[0].model, "unknown");
         assert_eq!(meter.total(), 7);
     }

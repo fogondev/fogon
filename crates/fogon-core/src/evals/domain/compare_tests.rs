@@ -30,6 +30,8 @@ fn record(case: &str) -> RunRecord {
             duration_ms: 0,
             num_turns: None,
             usage: vec![],
+            tool_calls: vec![],
+            tool_calls_omitted: 0,
             reason: None,
         }],
         effects: Effects {
@@ -69,6 +71,8 @@ fn graded(case: &str, passed: bool, usage: (u64, u64, u64), failed: &[&str]) -> 
                 basis: "estimated".into(),
             }),
             turns: 1,
+            tool_calls: vec![],
+            tool_calls_omitted: 0,
             duration_ms: ms,
             over_budget: false,
             judgments: vec![],
@@ -125,6 +129,7 @@ fn medians_and_rates_use_fixed_records() {
             total: 4,
             tokens: Some(250),
             cost: Some(25),
+            turns: None,
             duration_ms: 2500
         }
     );
@@ -430,4 +435,18 @@ fn eighteen_cases_of_three_runs_with_a_clearly_better_candidate_are_better() {
     assert_eq!(result.pass.samples, Samples { cases: 18, runs: 3 });
     assert_eq!(result.pass.verdict(), Direction::Above);
     assert_eq!((result.regressions, result.improvements), (0, 1));
+}
+
+#[test]
+fn the_median_turns_use_only_the_records_that_report_them() {
+    let with_turns = |n: Option<u32>| {
+        let mut g = graded("a", true, (1, 1, 1), &[]);
+        g.record.turns[0].num_turns = n;
+        g
+    };
+    let base = [with_turns(Some(10)), with_turns(Some(30)), with_turns(None)];
+    let cand = [with_turns(None)];
+    let result = compare(&base, &cand, &rubric()).unwrap();
+    assert_eq!(result.cases[0].baseline.turns, Some(20));
+    assert_eq!(result.cases[0].candidate.turns, None);
 }

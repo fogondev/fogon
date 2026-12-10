@@ -126,6 +126,7 @@ impl ProseGrader for Grd {
                     cache_read: 0,
                     cache_write: 0,
                 },
+                calls: vec![],
             }),
             _ => Some(StreamEvent::Other),
         }

@@ -25,6 +25,8 @@ pub struct Side {
     pub tokens: Option<u64>,
     /// Median cost in micro-USD, when any record has a price.
     pub cost: Option<u64>,
+    /// Median agent turns, over the records that report them.
+    pub turns: Option<u64>,
     /// Median wall time.
     pub duration_ms: u64,
 }
@@ -229,6 +231,19 @@ fn side(records: &[&Graded]) -> Side {
             records
                 .iter()
                 .filter_map(|g| g.grade.cost.as_ref()?.micro_usd)
+                .collect(),
+        ),
+        turns: median(
+            records
+                .iter()
+                .filter_map(|g| {
+                    g.record
+                        .turns
+                        .iter()
+                        .map(|t| t.num_turns)
+                        .sum::<Option<u32>>()
+                        .map(u64::from)
+                })
                 .collect(),
         ),
         duration_ms: median(records.iter().map(|g| g.grade.duration_ms).collect()).unwrap_or(0),

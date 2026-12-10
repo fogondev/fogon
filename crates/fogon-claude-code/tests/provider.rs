@@ -318,3 +318,54 @@ fn the_installed_policy_denies_claude_in_bash() {
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert_eq!(args[at + 1], "Bash(claude:*)");
 }
+
+#[test]
+fn the_result_line_gives_the_turns_and_the_assistant_lines_the_tool_calls() {
+    let usage = json!({"input_tokens": 5, "output_tokens": 5});
+    let tool = |id: &str, name: &str, input: Value| json!({"type": "tool_use", "id": id, "name": name, "input": input});
+    let first = json!({"type": "assistant", "message": {"id": "msg_a", "usage": usage, "content": [
+        {"type": "text", "text": "hi"},
+        tool("toolu_1", "Read", json!({"file_path": "/work/secret.txt"})),
+        tool("toolu_2", "Bash", json!({"command": "multica issue comment add FOO-1 --content-stdin"})),
+    ]}});
+    let second = json!({"type": "assistant", "message": {"id": "msg_a", "usage": usage, "content": [
+        tool("toolu_3", "Bash", json!({"command": "fogon handoff --status in_review"})),
+        {"type": "tool_use", "name": "Write"},
+    ]}});
+    let result = json!({
+        "type": "result", "num_turns": 12, "usage": {"input_tokens": 10, "output_tokens": 10}
+    });
+    let mut meter = TurnMeter::new("claude");
+    for line in [first, second, result] {
+        let event = ClaudeCodeProvider.parse_line(&line.to_string()).unwrap();
+        meter.feed(event);
+    }
+    assert_eq!(meter.num_turns(), Some(12));
+    assert_eq!(
+        meter.tool_calls(),
+        [
+            "Read",
+            "Bash: multica issue comment add",
+            "Bash: fogon handoff"
+        ]
+    );
+    let shown = format!("{:?}", meter.tool_calls());
+    assert!(!shown.contains("secret") && !shown.contains("FOO-1") && !shown.contains("in_review"));
+}
+
+#[test]
+fn a_result_without_turns_has_none_and_a_message_without_content_has_no_calls() {
+    let result = r#"{"type":"result","usage":{"input_tokens":1,"output_tokens":1}}"#;
+    assert_eq!(
+        ClaudeCodeProvider.parse_line(result),
+        Some(StreamEvent::Result {
+            total: 2,
+            num_turns: None
+        })
+    );
+    let bare = r#"{"type":"assistant","message":{"id":"msg_a","usage":{"input_tokens":1,"output_tokens":1}}}"#;
+    let Some(StreamEvent::Usage { calls, .. }) = ClaudeCodeProvider.parse_line(bare) else {
+        panic!("a usage line")
+    };
+    assert_eq!(calls.len(), 0);
+}

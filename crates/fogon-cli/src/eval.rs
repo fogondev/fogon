@@ -683,6 +683,7 @@ fn print_case(out: &mut dyn Write, case: &CaseComparison) {
     );
     for (name, before, after) in [
         ("tokens", b.tokens, c.tokens),
+        ("turns", b.turns, c.turns),
         ("cost (micro-USD)", b.cost, c.cost),
         ("time (ms)", Some(b.duration_ms), Some(c.duration_ms)),
     ] {
@@ -749,10 +750,29 @@ fn print_grade(out: &mut dyn Write, grade: &CaseGrade) {
         out,
         &format!("  turns: {}, time: {} ms", grade.turns, grade.duration_ms),
     );
+    print_tool_calls(out, grade);
     if grade.over_budget {
         say(out, "  over budget");
     }
     print_judgments(out, &grade.judgments);
+}
+
+/// What the agent did, in order, one call per line; nothing for a record that has no list.
+fn print_tool_calls(out: &mut dyn Write, grade: &CaseGrade) {
+    if grade.tool_calls.is_empty() {
+        return;
+    }
+    let total = grade.tool_calls.len() + grade.tool_calls_omitted as usize;
+    say(out, &format!("  tool calls ({total}):"));
+    for (n, call) in grade.tool_calls.iter().enumerate() {
+        say(out, &safe(&format!("    {}. {call}", n + 1)));
+    }
+    if grade.tool_calls_omitted > 0 {
+        say(
+            out,
+            &format!("    ... and {} more", grade.tool_calls_omitted),
+        );
+    }
 }
 
 /// The stored model judgments of a record, and their counts. Never part of PASS or FAIL (F7).

@@ -528,3 +528,61 @@ fn s2_check_output_drops_format_characters_too() {
     );
     assert_clean(&out);
 }
+
+fn record_with_calls(dir: &Path, name: &str, turns: u32, calls: &str) -> PathBuf {
+    let record = dir.join(name);
+    std::fs::copy(
+        root().join("evals/records/cos-new-request.pass.json"),
+        &record,
+    )
+    .unwrap();
+    edit(
+        &record,
+        "\"num_turns\": 4,",
+        &format!("\"num_turns\": {turns}, {calls}"),
+    );
+    record
+}
+
+#[test]
+fn grade_lists_the_tool_calls_the_record_keeps_and_nothing_for_an_older_record() {
+    let evals = root().join("evals");
+    let dir = tempfile::tempdir().unwrap();
+    let with = record_with_calls(
+        dir.path(),
+        "with.json",
+        4,
+        "\"tool_calls\": [\"Read\", \"Bash: fogon handoff\"], \"tool_calls_omitted\": 3,",
+    );
+    let stdout = text(&run(&["eval", "grade", "--evals", s(&evals), s(&with)]).stdout);
+    for line in [
+        "  turns: 4, time: 0 ms",
+        "  tool calls (5):",
+        "    1. Read",
+        "    2. Bash: fogon handoff",
+        "    ... and 3 more",
+    ] {
+        assert!(stdout.contains(line), "{line} in {stdout}");
+    }
+    let old = root().join("evals/records/cos-new-request.pass.json");
+    let stdout = text(&run(&["eval", "grade", "--evals", s(&evals), s(&old)]).stdout);
+    assert!(stdout.contains("  turns: 4, time: 0 ms"), "{stdout}");
+    assert!(!stdout.contains("tool calls"), "{stdout}");
+}
+
+#[test]
+fn compare_prints_the_median_turns_of_each_side_next_to_the_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, cand) = (dir.path().join("base"), dir.path().join("cand"));
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&cand).unwrap();
+    record_with_calls(&base, "r.json", 10, "");
+    record_with_calls(&cand, "r.json", 15, "");
+    let stdout = text(&compare(&base, &cand).stdout);
+    assert!(
+        stdout.contains("  median turns: 10 -> 15 (+50%)"),
+        "{stdout}"
+    );
+    let tokens = stdout.find("median tokens").unwrap();
+    assert!(stdout.find("median turns").unwrap() > tokens, "{stdout}");
+}
