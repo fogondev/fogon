@@ -48,7 +48,7 @@ records to `docs/experiments/E-NNN/runs/<run id>/baseline/` and `candidate/` wit
 the decision later, with no tokens: `fogon eval compare docs/experiments/E-NNN/runs/<run id>/baseline
 docs/experiments/E-NNN/runs/<run id>/candidate --card docs/experiments/E-NNN-<name>.md --evals <dir>/evals`, where
 `<dir>` holds the cases of the commit that ran the experiment (`git archive <commit> evals | tar -x -C <dir>`):
-`compare` grades the records again against the cases it is given, so a case repaired later changes the numbers.
+`compare` grades the records again against the cases it is given, so a case repaired later changes the numbers. When that happens `compare` says so in a `WARNING` line at the top of the report, naming the cases.
 The records hold the fixtures' synthetic issues, the effects and the
 token counts, redacted like every record (`evals/README.md`); nothing from real projects.
 
