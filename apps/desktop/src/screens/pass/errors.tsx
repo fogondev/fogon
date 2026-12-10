@@ -1,6 +1,6 @@
 import { FogondError } from "@fogon/fogond-client";
 import { Button, Notice } from "@fogon/ui";
-import { Link } from "react-router";
+import { useNavigate } from "react-router";
 
 /** The error `code` of a failed request. */
 export function codeOf(error: unknown): string {
@@ -9,6 +9,7 @@ export function codeOf(error: unknown): string {
 
 /** What went wrong reading the pass, in the words of the contract's errors for that route. */
 export function PassError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const navigate = useNavigate();
   const retry = (
     <Button size="sm" onClick={onRetry}>
       Try again
@@ -20,9 +21,9 @@ export function PassError({ error, onRetry }: { error: unknown; onRetry: () => v
         <Notice
           title="Fogón is not set up yet"
           action={
-            <Link to="/welcome" className="text-status-running underline">
+            <Button size="sm" onClick={() => void navigate("/welcome")}>
               Go to setup
-            </Link>
+            </Button>
           }
         >
           The pass opens once the kitchen is set up.
@@ -43,7 +44,8 @@ export function PassError({ error, onRetry }: { error: unknown; onRetry: () => v
     default:
       return (
         <Notice title="The pass failed to load" action={retry}>
-          Something went wrong talking to the daemon ({codeOf(error)}).
+          Something went wrong talking to the daemon. Try again; if it keeps failing, restart
+          fogond.
         </Notice>
       );
   }

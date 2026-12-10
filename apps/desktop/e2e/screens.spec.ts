@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { Daemon, Kitchen } from "./harness.ts";
+import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
 // realistic content from the real `fogond` and the Multica emulator, captured in both themes at three window widths
@@ -342,8 +342,10 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       });
     });
 
+    // This kitchen's `gh` is signed out: the pass says GitHub is not available (the pass with pull requests has its
+    // own kitchen below).
     await page.goto("/pass/FOGO-1");
-    await capture(page, "pass", async () => {
+    await capture(page, "pass-offline", async () => {
       await expect(page.getByText("FOGO-1").first()).toBeVisible({ timeout: 30_000 });
     });
 
@@ -363,6 +365,153 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     await page.goto("/brigade/developer");
     await capture(page, "brigade-developer", async () => {
       await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
+/** The commit the gates approved on FOGO-1: PR #41 is still at it; PR #42 moved after the checks. */
+const CHECKED = "9c41e0b7d2f86a35c1e4b09d7a62f38e15c0d4a2";
+const MOVED = "e73b5a90c18d42f6b3a07e5d91c26f84ab03d7e1";
+const EARLIER = "2b7d90e4c15a3f68d0b1e7c49a25f36d81e0c7b5";
+
+/** GitHub as the `gh` stand-in serves it: FOGO-1's two pull requests, one approved and green, one still running CI. */
+const FOGO1_GITHUB: GithubWorld = {
+  pulls: [
+    {
+      repo: "fogondev/fogon",
+      number: 41,
+      title: "Waitlist API: double opt-in endpoint",
+      head: CHECKED,
+      checks: [
+        { name: "test", status: "completed", conclusion: "success" },
+        { name: "lint", status: "completed", conclusion: "success" },
+      ],
+      reviews: ["APPROVED"],
+    },
+    {
+      repo: "fogondev/fogon",
+      number: 42,
+      title: "Confirmation email template and copy",
+      head: MOVED,
+      checks: [
+        { name: "test", status: "in_progress", conclusion: null },
+        { name: "lint", status: "completed", conclusion: "success" },
+      ],
+    },
+  ],
+  comparisons: [
+    {
+      repo: "fogondev/fogon",
+      base: CHECKED,
+      head: MOVED,
+      status: "ahead",
+      files: ["api/src/waitlist/confirm.ts", "api/templates/confirm-email.html"],
+    },
+  ],
+};
+
+/** A verdict of a gate station on FOGO-1, as the station posts it on the issue. */
+function verdict(
+  n: number,
+  author: string,
+  gate: string,
+  result: string,
+  head: string,
+  minutesAgo: number,
+) {
+  const body = [
+    "```yaml",
+    "fogon: verdict",
+    `task: FOGO-1`,
+    `gate: ${gate}`,
+    `result: ${result}`,
+    `head: ${head}`,
+    "```",
+    result === "approved" ? "Checked; it holds." : "Sent back with notes.",
+  ].join("\n");
+  return {
+    id: id(0xc100 + n),
+    issue_id: id(0x101),
+    author_type: "agent",
+    author_id: author,
+    content: body,
+    created_at: iso(Date.now() - minutesAgo * 60_000),
+  };
+}
+
+/**
+ * The kitchen in service, plus what the pass of FOGO-1 shows: the verdicts of CI and QA (QA's second pass), and the
+ * developer back on the issue after the checks, refused `pnpm add zod` by its guard (an approval card).
+ */
+function passSeed(seed: Record<string, unknown>): void {
+  serviceSeed(seed);
+  const now = Date.now();
+  const run = id(0x214);
+  const runs = seed.task_runs as Record<string, Array<Record<string, unknown>>>;
+  runs[id(0x101)] = [
+    ...(runs[id(0x101)] ?? []),
+    {
+      id: run,
+      issue_id: id(0x101),
+      agent_id: DEVELOPER,
+      status: "running",
+      created_at: iso(now - 15 * 60_000),
+      started_at: iso(now - 15 * 60_000),
+      completed_at: null,
+      work_dir: "/work/fogon/FOGO-1",
+    },
+  ];
+  const messages = seed.task_messages as Record<string, unknown[]>;
+  messages[run] = [
+    {
+      task_id: run,
+      seq: 1,
+      type: "tool_use",
+      call_id: "c1",
+      tool: "Bash",
+      input: { command: "pnpm add zod" },
+      content: "",
+    },
+    {
+      task_id: run,
+      seq: 2,
+      type: "tool_result",
+      call_id: "c1",
+      tool: "Bash",
+      output: guardRefusal("developer", "command not allowed for this role: pnpm"),
+    },
+  ];
+}
+
+test("captures the pass with pull requests, checks and an approval card", async ({ page }) => {
+  test.setTimeout(180_000);
+  const comments = {
+    [id(0x101)]: [
+      verdict(1, DEVOPS, "integration", "approved", CHECKED, 190),
+      verdict(2, QA, "qa_review", "rejected", EARLIER, 300),
+      verdict(3, QA, "qa_review", "approved", CHECKED, 120),
+    ],
+  };
+  const kitchen = new Kitchen([], comments, passSeed, {
+    github: FOGO1_GITHUB,
+    approvals: true,
+  });
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/pass/FOGO-1");
+    const prs = page.getByRole("list", { name: "Pull requests" });
+    await expect(prs.getByText("Waitlist API: double opt-in endpoint")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(prs.getByText("Confirmation email template and copy")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible({ timeout: 30_000 });
+    expect(kitchen.ghCalls()).toContain("auth status --hostname github.com");
+    await capture(page, "pass", async () => {
+      await expect(page.getByRole("region", { name: "Approvals" })).toBeVisible();
     });
   } finally {
     kitchen.stop();
