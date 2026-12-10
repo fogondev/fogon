@@ -15,6 +15,7 @@
     "notification:allow-request-permission",
     "notification:allow-notify",
     "allow-fogond-connection",
+    "allow-fogond-start",
     {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}]}
   ],
   "cargo_allow": ["MIT", "Apache-2.0", "Unicode-3.0", "ISC"],

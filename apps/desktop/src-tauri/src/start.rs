@@ -144,7 +144,8 @@ pub fn start(policy: &StartPolicy<'_>) -> Connection {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let current = check(&policy.check);
     match current {
-        Connection::Ok { .. } => {}
+        // A live fogond is never started twice.
+        Connection::Ok { .. } => return current,
         // Any other refusal (an unsafe or malformed file) is not ours to overwrite: the user looks at it.
         Connection::NotRunning { reason }
             if !matches!(reason, Reason::MissingFile | Reason::StaleConnectionFile) =>
@@ -222,11 +223,16 @@ fn open_log(home: &Path) -> Option<std::fs::File> {
     }
 }
 
-/// `O_NOFOLLOW` (no `libc` dependency): 0x100 on macOS and the BSDs, 0x20000 on Linux.
+/// `O_NOFOLLOW` (no `libc` dependency): 0x100 on macOS and the BSDs; on Linux it depends on the
+/// architecture (0o100000 on arm and aarch64, 0o400000 on x86 and most others).
 #[cfg(unix)]
 const fn libc_o_nofollow() -> i32 {
     if cfg!(any(target_os = "linux", target_os = "android")) {
-        0x2_0000
+        if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+            0o100_000
+        } else {
+            0o400_000
+        }
     } else {
         0x100
     }
@@ -342,8 +348,9 @@ mod tests {
 echo ran >> "$HOME/started"
 mkdir -p "$HOME/.fogon"
 umask 077
+T=$(printf '0123456789abcdef%.0s' 1 2 3 4)
 cat > "$HOME/.fogon/fogond.json" <<JSON
-{"schema":"fogon.daemon/v1","url":"http://127.0.0.1:4711","token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","pid":$$,"exe":"$0","started_at":"2020-01-01T00:00:00Z"}
+{"schema":"fogon.daemon/v1","url":"http://127.0.0.1:4711","token":"$T","pid":$$,"exe":"$0","started_at":"2020-01-01T00:00:00Z"}
 JSON
 exec sleep 30
 "#;
