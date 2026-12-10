@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -54,6 +55,27 @@ export class Daemon {
     for (let waited = 0; waited < 10_000 && !existsSync(this.connectionFile()); waited += 50) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+  }
+
+  /**
+   * A git clone inside this HOME with a GitHub `origin`, as the folder a human opens (the daemon reads `.git/config`).
+   * Returns its canonical path. `withFogon` adds a `.fogon/project.yaml` so the folder already is a Fogón project.
+   */
+  makeClone(name: string, options: { withFogon?: boolean } = {}): string {
+    const folder = join(realpathSync(this.home), name);
+    mkdirSync(folder, { recursive: true });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", folder, ...args], { stdio: "ignore" });
+    git("init", "-q");
+    git("remote", "add", "origin", `https://github.com/acme/${name}.git`);
+    if (options.withFogon) {
+      mkdirSync(join(folder, ".fogon"), { recursive: true });
+      writeFileSync(
+        join(folder, ".fogon", "project.yaml"),
+        `schema: 1\nname: ${name}\nrepos:\n  - url: https://github.com/acme/${name}\n    home: true\nbase_branch: develop\n`,
+      );
+    }
+    return realpathSync(folder);
   }
 
   /** Stops the daemon and removes the temporary HOME. */

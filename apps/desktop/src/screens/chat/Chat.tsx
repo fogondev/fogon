@@ -220,11 +220,7 @@ export function Chat() {
         <EmptyState
           title={`${project} is not synced to Multica yet`}
           description="Its chat opens once the sync has created the project and its Chief of Staff in Multica."
-          action={
-            <Button onClick={() => setSyncing(true)}>
-              Review the sync
-            </Button>
-          }
+          action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
         />
         <SyncDialog open={syncing} onOpenChange={setSyncing} />
       </div>

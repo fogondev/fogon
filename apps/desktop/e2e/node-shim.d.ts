@@ -7,6 +7,7 @@ declare module "node:fs" {
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function openSync(path: string, flags: string): number;
   export function closeSync(fd: number): void;
+  export function realpathSync(path: string): string;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
 }
 declare module "node:os" {
@@ -33,4 +34,5 @@ declare module "node:child_process" {
     args: string[],
     options: { env: Record<string, string>; encoding: "utf8" },
   ): string;
+  export function execFileSync(command: string, args: string[], options: { stdio: "ignore" }): void;
 }
