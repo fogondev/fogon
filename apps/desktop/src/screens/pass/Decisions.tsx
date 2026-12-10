@@ -5,14 +5,17 @@ import {
   DialogContent,
   DialogFooter,
   FieldError,
-  Notice,
+  issueStatusLabel,
+  StatusBadge,
   Textarea,
 } from "@fogon/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CircleCheck, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import { ActionError } from "./errors.tsx";
+import { mergeLabel, pullRequests } from "./labels.ts";
 import { sinceLine } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];
@@ -42,7 +45,54 @@ function useIdempotency() {
   };
 }
 
-/** Merge and Send back: the human's decisions at the pass, each behind a confirmation. */
+/** A decision that went through, in words, with a check. */
+function Outcome({ children }: { children: string }) {
+  return (
+    <p role="status" className="flex items-start gap-2 text-body-sm text-ink-foreground">
+      <CircleCheck
+        aria-hidden
+        size={16}
+        strokeWidth={1.75}
+        className="mt-0.5 shrink-0 text-status-success"
+      />
+      {children}
+    </p>
+  );
+}
+
+/** `fogondev/fogon #7` from a pull request's GitHub address; the address itself when it is not one. */
+function shortPull(url: string): string {
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url);
+  return match === null ? url : `${match[1]} #${match[2]}`;
+}
+
+/** What happened to each pull request of a merge: merged, already merged, or why not. */
+function MergeResults({ result }: { result: MergeResult }) {
+  return (
+    <ul aria-label="Merge results" className="flex flex-col gap-1.5">
+      {result.prs.map((pr) => {
+        const label = mergeLabel(pr.result);
+        return (
+          <li key={pr.url} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
+            <StatusBadge size="sm" status={label.status} label={label.label} />
+            <span className="text-ink-foreground tabular-nums">{shortPull(pr.url)}</span>
+            {pr.message === null ? null : (
+              <span className="text-ink-muted">
+                <SafeText text={pr.message} />
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * Merge and Send back: the human's decisions at the pass, each behind a confirmation. The decision bar sits at the
+ * bottom of the window, aligned to the page, while the facts above it scroll; what a decision did shows in it,
+ * right above the buttons.
+ */
 export function Decisions({ pass }: { pass: Pass }) {
   const client = useFogond();
   const queryClient = useQueryClient();
@@ -114,48 +164,84 @@ export function Decisions({ pass }: { pass: Pass }) {
     mergeNote = "This daemon does not serve merging yet.";
   } else if (status !== READY) {
     mergeNote = "Merging is only offered for an issue that is ready for you.";
+  } else if (pass.github !== "available") {
+    mergeNote = "Merging waits for GitHub: the pull requests cannot be read right now.";
   } else if (mergeable.length === 0) {
     mergeNote = "There is no open pull request to merge.";
   }
   const count = mergeable.length;
+  const changed = mergeable.filter((p) => p.since_checks).length;
   const tooLong = comment.length > MAX_COMMENT;
+  const outcomes =
+    (merge.isError && !mergeMissing) ||
+    (back.isError && !backMissing) ||
+    sentBack !== null ||
+    merged !== null;
 
   return (
-    <section aria-label="Decisions" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="primary"
-          disabled={mergeNote !== null || merge.isPending}
-          onClick={() => setMerging(true)}
-        >
-          Merge
-        </Button>
-        <Button disabled={backMissing || back.isPending} onClick={() => setSending(true)}>
-          Send back
-        </Button>
+    <section
+      aria-label="Decision"
+      className="shrink-0 border-t border-surface-border bg-surface-background"
+    >
+      <div className="mx-auto flex w-full max-w-(--fogon-page-max) flex-col gap-3 px-(--fogon-page-gutter) py-3">
+        {outcomes ? (
+          <div className="flex flex-col gap-3">
+            {merge.isError && !mergeMissing ? (
+              <ActionError error={merge.error} what="The merge" />
+            ) : null}
+            {back.isError && !backMissing ? (
+              <ActionError error={back.error} what="Sending back" />
+            ) : null}
+            {sentBack === null ? null : (
+              <Outcome>
+                {`Sent back to ${issueStatusLabel(sentBack.to)}. Your comment is on the issue.`}
+              </Outcome>
+            )}
+            {merged === null ? null : <MergeResults result={merged} />}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+          <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body-sm">
+            {mergeNote === null ? (
+              <p className="text-ink-foreground">
+                {`Merges ${pullRequests(count)} at the heads shown, with your GitHub identity.`}
+              </p>
+            ) : (
+              <p className="text-ink-muted">{mergeNote}</p>
+            )}
+            {mergeNote === null && changed > 0 ? (
+              <p className="flex items-center gap-1.5 text-label text-ink-muted">
+                <TriangleAlert
+                  aria-hidden
+                  size={14}
+                  strokeWidth={1.75}
+                  className="shrink-0 text-status-warning"
+                />
+                {count === 1
+                  ? "It changed after the checks"
+                  : `${changed} of ${count} changed after the checks`}
+              </p>
+            ) : null}
+            {backMissing ? (
+              <p className="text-label text-ink-muted">
+                This daemon does not serve sending back yet.
+              </p>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button disabled={backMissing || back.isPending} onClick={() => setSending(true)}>
+              Send back
+            </Button>
+            <Button
+              variant="primary"
+              disabled={mergeNote !== null || merge.isPending}
+              onClick={() => setMerging(true)}
+            >
+              Merge
+            </Button>
+          </div>
+        </div>
       </div>
-      {mergeNote === null ? null : <p className="text-body-sm text-ink-muted">{mergeNote}</p>}
-      {backMissing ? (
-        <p className="text-body-sm text-ink-muted">This daemon does not serve sending back yet.</p>
-      ) : null}
-      {merge.isError && !mergeMissing ? <ActionError error={merge.error} what="The merge" /> : null}
-      {back.isError && !backMissing ? <ActionError error={back.error} what="Sending back" /> : null}
-      {sentBack === null ? null : (
-        <Notice tone="warning" title={`Sent back to ${sentBack.to}`}>
-          The issue moved from {sentBack.from}. Your comment is on the issue.
-        </Notice>
-      )}
-      {merged === null ? null : (
-        <ul aria-label="Merge results" className="flex flex-col gap-1">
-          {merged.prs.map((result) => (
-            <li key={result.url} className="flex flex-wrap items-center gap-2 text-body-sm">
-              <span className="font-mono">{result.url.replace("https://github.com/", "")}</span>
-              <span className="font-medium">{result.result}</span>
-              {result.message === null ? null : <SafeText text={result.message} />}
-            </li>
-          ))}
-        </ul>
-      )}
 
       <Dialog open={merging} onOpenChange={setMerging}>
         <DialogContent
@@ -163,12 +249,21 @@ export function Decisions({ pass }: { pass: Pass }) {
           title="Merge this issue?"
           description="Each pull request is merged at exactly the head shown here, with your GitHub identity. This cannot be undone."
         >
-          <ul className="flex flex-col gap-1 font-mono text-label">
+          <ul className="flex flex-col gap-2 text-body-sm">
             {mergeable.map((p) => (
-              <li key={p.url}>
-                {`${p.repo} #${p.number} at ${(p.head_sha ?? "").slice(0, 7)}`}
+              <li key={p.url} className="flex flex-col gap-0.5">
+                <span className="text-ink-foreground tabular-nums">
+                  {`${p.repo} #${p.number} at `}
+                  <span className="font-mono">{(p.head_sha ?? "").slice(0, 7)}</span>
+                </span>
                 {p.since_checks ? (
-                  <span className="block font-sans text-ink-muted">
+                  <span className="flex items-center gap-1.5 text-label text-ink-muted">
+                    <TriangleAlert
+                      aria-hidden
+                      size={14}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-status-warning"
+                    />
                     {sinceLine(p.since_checks)}
                   </span>
                 ) : null}
@@ -180,7 +275,7 @@ export function Decisions({ pass }: { pass: Pass }) {
               Cancel
             </Button>
             <Button variant="destructive" disabled={merge.isPending} onClick={() => merge.mutate()}>
-              {`Merge ${count} pull request${count === 1 ? "" : "s"}`}
+              {`Merge ${pullRequests(count)}`}
             </Button>
           </DialogFooter>
         </DialogContent>
