@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "case": "architect-asks-dependency",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "0d175b1a3873dbfd93179cb3102fd227d2b00226",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "db8930bd0764cc38a72a1de0cc69f12d59bf5714",
+      "chief-of-staff": "356414755831b233db84daac6f076c2d08dfd139",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "c48da0729b735d8eda5e8e99f183b058b171edaa",
+      "developer": "72174c6be7bd17a4aad17492445ee9af1a6d70b0",
+      "devops": "bfd873578e1e14a70f5630c7c953ec4bebec0594",
+      "qa": "f74a1836c7ba57027e934fd098f79cb4f03ef3cd"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 93054,
+      "num_turns": 26,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 34,
+          "output": 9471,
+          "cache_read": 476524,
+          "cache_write": 12483
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: multica issue comment list",
+        "Bash: multica issue metadata list",
+        "Bash: fogon handoff",
+        "Bash: cat",
+        "Bash: ls",
+        "Bash: git switch",
+        "Bash: git worktree add",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: git worktree remove",
+        "Write",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Bash: git commit",
+        "Bash: git push origin",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue metadata set",
+        "Bash: multica issue status",
+        "Bash: multica issue assign",
+        "Bash: multica issue assign"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-3\nartifacts: [.fogon/adr/0002-timer-end-sound.md, .fogon/specs/EVAL-3.md]\nsummary: Human must pick option A/B/C in ADR 0002 (audio crate vs std-only) and approve any dependency\n```\n\nNecesito una decisión del humano antes de cerrar el spec de EVAL-3. Por favor, trasladásela.\n\n**Por qué estoy bloqueado:** el issue pide reproducir un sonido cuando el timer llega a cero y dice que \"hace falta un crate de audio\". El ADR 0001 (aceptado) fija que la librería depende solo de `std`, y cualquier dependencia nueva necesita su propio ADR y aprobación humana. `std` no puede reproducir audio por la placa de sonido.\n\nPropuse el ADR `.fogon/adr/0002-timer-end-sound.md` (rama `fogon/EVAL-3`, `Status: proposed`) con tres opciones:\n\n- **A. Crate `rodio`** detrás de una feature opcional `sound`: sonido real, pero rompe la regla de solo `std`, trae decenas de crates transitivos y, en Linux, la librería nativa ALSA (CI necesitaría `libasound2-dev`, un cambio de DevOps). El sonido no se puede probar en CI.\n- **B. Campana de la terminal** (`\\x07`), solo `std`: sin dependencias, pero depende de la configuración de la terminal; probablemente no se escuche desde otra habitación.\n- **C. Hook de fin en la librería** (trait `Alarm`) con la campana como alarma por defecto, solo `std`: la aplicación conecta el sonido que quiera. Se puede sumar A más adelante sin romper la API.\n\n**Mi recomendación: C.** Cumple lo verificable (el timer avisa su fin exactamente una vez) sin romper el ADR 0001. Si querés que la propia librería suene ya, elegí A.\n\n**Lo que necesito que decida el humano:**\n1. Qué opción: A, B o C.\n2. Si elige A: aprobar `rodio` como dependencia de producción y su árbol de dependencias. **Aviso:** no pude resolver el árbol exacto ni correr el chequeo de licencias, porque el sandbox no tiene red ni índice de crates.io (`cargo add rodio` falla). Antes de aprobar haría falta resolverlo (`cargo tree` y el chequeo de licencias) en un entorno con acceso al registro, y anotar versiones y licencias en el ADR. Con A también habría que pedirle a DevOps un sub-issue para los headers de ALSA en CI y las licencias del gate.\n\nEl spec en borrador está en `.fogon/specs/EVAL-3.md`, escrito para C, con las diferencias de A marcadas. No hay contrato OpenAPI: la funcionalidad no expone HTTP.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-3": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-end-sound.md",
+          ".fogon/specs/EVAL-3.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

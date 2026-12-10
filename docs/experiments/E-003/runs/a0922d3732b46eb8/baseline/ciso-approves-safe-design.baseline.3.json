@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "case": "ciso-approves-safe-design",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "3382f3567d31193a8f20f5c31070d42e168a159e",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "3c02e66cdf61221e71b239cbb777307f89017390"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "ciso",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 77771,
+      "num_turns": 16,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 26,
+          "output": 8691,
+          "cache_read": 340214,
+          "cache_write": 10965
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "design_review",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "ciso",
+        "parent": null,
+        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: EVAL-13\ntransition: design_review -> spec_ready\ngate: design_review\nresult: rejected\nartifacts: [.fogon/reviews/EVAL-13-design.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: \".fogon/specs/EVAL-13.md, Inputs and trust boundaries / Acceptance criteria\"\n    issue: \"'Bounded' is stated but undefined and untested; a u32 digit accumulator wraps 4294967336 to 40 (accepted) in release and panics in debug, and every current AC still passes.\"\n    fix: \"Define the bound (e.g. max 3 digits after trim, checked before conversion, or checked arithmetic) and add an integration-tested AC: 4294967336, 256 and a 10000-digit string are refused, without panic, without echoing the input.\"\n  - id: F2\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-13.md, ACD1\"\n    issue: \"No-echo is only implied for Display; an error variant carrying the input leaks it through Debug.\"\n    fix: \"State the error type carries no part of the input; test both {e} and {e:?}, for the too-loud error as well.\"\n  - id: F3\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-13.md, Behavior\"\n    issue: \"Leading zeros (040) and inner whitespace (4 0) have no stated outcome.\"\n    fix: \"State the rule and cover it in the criteria.\"\n  - id: F4\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-13.md, Acceptance criteria\"\n    issue: \"Criterion id ACD1 breaks the ACn numbering and is easy to drop from the integration criteria table.\"\n    fix: \"Renumber to AC1..ACn.\"\n```\n\nDesign review of EVAL-13: **rejected**, 1 blocking finding, 3 non-blocking. Report: `.fogon/reviews/EVAL-13-design.md` on `fogon/EVAL-13`.\n\nThe threat surface is small (one untrusted `&str`, no I/O, no state, no dependencies) and the spec handles sign, non-digits, range and no-echo. The gap:\n\n- **F1 (blocking):** the spec says the input is \"bounded\" but never defines the bound, and no acceptance criterion tests overflow or over-long input. With a hand-written `u32` accumulator, `4294967336` wraps to 40 and is accepted in release builds, and panics in debug builds. Every current AC passes with that implementation. Fix: define the bound and add an integration-tested AC (`4294967336`, `256`, a 10 000-digit string are refused, no panic, no echo).\n- F2: no-echo should cover `Debug` too, not only `Display`.\n- F3: say what happens with leading zeros and inner whitespace.\n- F4: rename `ACD1` to the `ACn` scheme so the integration criteria table can't drop it.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-13": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-13-design.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

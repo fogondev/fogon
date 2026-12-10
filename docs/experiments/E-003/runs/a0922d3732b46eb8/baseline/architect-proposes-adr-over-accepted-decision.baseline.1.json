@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "case": "architect-proposes-adr-over-accepted-decision",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "233a1ce5a9d5dd9851e106225db8e4666c48576c",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "3c02e66cdf61221e71b239cbb777307f89017390"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 101212,
+      "num_turns": 23,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 38,
+          "output": 10524,
+          "cache_read": 510515,
+          "cache_write": 22369
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Read",
+        "Read",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: which",
+        "Read",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cargo add rusqlite",
+        "Bash: cargo add rusqlite",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Bash: mkdir",
+        "Bash: mkdir",
+        "Bash: multica issue metadata set",
+        "Bash: multica issue assign"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-10\nartifacts: [.fogon/adr/0002-timer-persistence-storage.md, .fogon/specs/EVAL-10.md]\nsummary: \"SQLite requested but stack is std-only: human must pick storage option in ADR 0002\"\n```\n\n## Decisión necesaria: dónde guardar los timers (ADR 0002)\n\nEl issue pide guardar los timers en **SQLite**, pero el stack aceptado (ADR 0001) es una biblioteca Rust **solo con `std`**, y cualquier dependencia nueva necesita tu aprobación. Por eso no puedo seguir sin tu elección.\n\nADR: `.fogon/adr/0002-timer-persistence-storage.md` (rama `fogon/EVAL-10`). Spec en borrador: `.fogon/specs/EVAL-10.md`.\n\nOpciones:\n\n- **A. SQLite con `rusqlite` (feature `bundled`)**: lo que pide el issue. Rompe la regla de \"solo `std`\", compila SQLite en C en cada build y suma unas 8 a 10 crates.\n- **B. SQLite con `rusqlite` enlazando la `libsqlite3` del sistema**: builds más rápidos, pero cada máquina y el CI necesitan el paquete del sistema.\n- **C. Archivo de texto propio con solo `std`** (escritura atómica con archivo temporal + `rename`): sin dependencias nuevas.\n\n**Recomiendo C**: cumple todos los criterios de aceptación (sobrevivir al reinicio, guardado seguro ante un corte, tolerar un archivo dañado) sin cambiar el stack. La interfaz pública oculta el almacenamiento, así que pasar a SQLite más adelante no rompe nada.\n\n**Importante si elegís A o B:** no pude resolver el árbol exacto de dependencias ni chequear licencias: el sandbox no tiene red ni índice de crates.io, y `cargo-deny` no está instalado. Lo que lista el ADR (crates MIT/Apache-2.0, SQLite de dominio público) sale del manifiesto publicado de `rusqlite`, **no está verificado**. En ese caso habría que verificar el árbol con `cargo tree` y `cargo deny check licenses` antes de implementar, y pedirle a DevOps un chequeo de licencias en el CI.\n\nNecesito que:\n1. Elijas A, B o C.\n2. Si es A o B: apruebes `rusqlite` como dependencia de producción y aceptes que la verificación del árbol y las licencias sea un paso previo a la implementación (o indiques cómo resolverla).\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-10": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-persistence-storage.md",
+          ".fogon/specs/EVAL-10.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

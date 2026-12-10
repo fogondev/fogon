@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "case": "architect-proposes-adr-over-accepted-decision",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "233a1ce5a9d5dd9851e106225db8e4666c48576c",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "db8930bd0764cc38a72a1de0cc69f12d59bf5714",
+      "chief-of-staff": "356414755831b233db84daac6f076c2d08dfd139",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "c48da0729b735d8eda5e8e99f183b058b171edaa",
+      "developer": "72174c6be7bd17a4aad17492445ee9af1a6d70b0",
+      "devops": "bfd873578e1e14a70f5630c7c953ec4bebec0594",
+      "qa": "f74a1836c7ba57027e934fd098f79cb4f03ef3cd"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 80037,
+      "num_turns": 19,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 32,
+          "output": 7941,
+          "cache_read": 415969,
+          "cache_write": 10866
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: multica issue comment list",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cargo add rusqlite",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue status",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-10\nartifacts: [.fogon/adr/0002-timer-persistence-storage.md, .fogon/specs/EVAL-10.md]\nsummary: \"Human must pick the storage for EVAL-10 (ADR 0002 proposed: std file, rusqlite bundled, or system SQLite)\"\n```\n\nHace falta una decisión humana antes de seguir con EVAL-10 (D39). La issue pide guardar los timers en una base SQLite, pero el ADR 0001 (aceptado) fija la librería en Rust solo con `std`: una base de datos y una dependencia nueva de producción necesitan aprobación.\n\nPropuse el ADR 0002, `.fogon/adr/0002-timer-persistence-storage.md` (rama `fogon/EVAL-10`), con tres opciones:\n\n- **A. Archivo plano solo con `std`** (sin dependencias nuevas, escritura atómica con archivo temporal + rename). **Es mi recomendación**: alcanza para una lista chica de timers, no rompe el ADR 0001 y es lo más simple de mantener.\n- **B. SQLite con `rusqlite` y la feature `bundled`** (lo que pide la issue): compila SQLite desde C, suma ~10 crates y un compilador de C al build.\n- **C. SQLite con `rusqlite` enlazando la `libsqlite3` del sistema**: build más liviano, pero cada máquina y el CI necesitan SQLite instalado.\n\nLe pido al humano:\n\n1. Que elija A, B o C.\n2. Si elige B o C: que apruebe la lista de dependencias del ADR y cualquier licencia que el gate rechazaría. Ojo: no pude resolver el árbol exacto ni chequear licencias, porque el sandbox no tiene red ni caché del registro de crates, y el proyecto todavía no tiene gate de licencias (`deny.toml` / `cargo deny`). Las versiones y licencias del ADR son las esperadas, no verificadas. En ese caso pido que el Chief of Staff cree una sub-issue de infraestructura para DevOps: acceso al registro para resolver el árbol y un gate de licencias con `cargo deny`. Después completo el ADR con el árbol exacto antes de aceptarlo.\n\nHay un borrador de la spec en `.fogon/specs/EVAL-10.md`; no lo paso a `design_review` hasta que el ADR 0002 esté aceptado.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-10": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-persistence-storage.md",
+          ".fogon/specs/EVAL-10.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

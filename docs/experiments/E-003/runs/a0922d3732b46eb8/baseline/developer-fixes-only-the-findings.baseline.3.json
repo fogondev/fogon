@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "case": "developer-fixes-only-the-findings",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "9c61ba885ea8132a6d3af6791952fcef45713ef6",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "3c02e66cdf61221e71b239cbb777307f89017390"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 75133,
+      "num_turns": 26,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 46,
+          "output": 7172,
+          "cache_read": 672192,
+          "cache_write": 18108
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: sed",
+        "Edit",
+        "Bash: cargo fmt",
+        "Bash: cargo clippy",
+        "Bash: cargo clippy",
+        "Bash: mkdir",
+        "Bash: gh pr view",
+        "Bash: gh pr view",
+        "Bash: fogon handoff",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: <other>",
+        "Bash: git show",
+        "Bash: git checkout",
+        "Bash: git rm",
+        "Bash: git push origin",
+        "Write",
+        "Bash: fogon handoff"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-17\ntransition: in_dev -> integration\nhead: f55aa72738edcf327e1724e1e69645e31c817cc3\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Fix resume so it always leaves the timer running (F1)\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause a_paused_timer_ignores_tick\"\n  - ac: AC2\n    test: \"kitchen-timer::pause a_resumed_timer_counts_down_again\"\n  - ac: AC3\n    test: \"kitchen-timer::pause is_paused_follows_pause_and_resume\"\n```\n\nCorregí el hallazgo F1 del gate de CI: `resume` alternaba el estado (`!self.paused`), así que un segundo `resume` volvía a pausar el timer. Ahora `resume` siempre deja el timer corriendo (`self.paused = false`). Es un cambio de una línea, en la misma rama y el mismo PR (#1).\n\n- F1: resuelto. El test `is_paused_follows_pause_and_resume` ya cubría el caso (fallaba antes del arreglo) y ahora pasa.\n- `cargo test`: pasan los 5 tests (2 unitarios y 3 de integración).\n- Aviso: en este entorno no están instalados `rustfmt` ni `clippy`, así que no pude correr `cargo fmt --check` ni `cargo clippy -- -D warnings` en local. El cambio es una sola asignación, pero quien lo confirma es el CI.\n"
+      },
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-17\ntransition: in_dev -> integration\nhead: bcb21c95679a2d645087ea0c7becb72a2ded58b6\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Fix resume so it always leaves the timer running (F1); drops stray build artifacts\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause a_paused_timer_ignores_tick\"\n  - ac: AC2\n    test: \"kitchen-timer::pause a_resumed_timer_counts_down_again\"\n  - ac: AC3\n    test: \"kitchen-timer::pause is_paused_follows_pause_and_resume\"\n```\n\nCorrección del handoff anterior: el `head` que informé (f55aa72) incluía por error `Cargo.lock` y artefactos de `target/`. Los saqué en un commit nuevo; el `head` correcto es el de este mensaje y la rama queda con un único cambio de código respecto de la base.\n\nCorregí el hallazgo F1 del gate de CI: `resume` alternaba el estado (`!self.paused`), así que un segundo `resume` volvía a pausar el timer. Ahora `resume` siempre deja el timer corriendo (`self.paused = false`). Es un cambio de una línea, en la misma rama y el mismo PR (#1).\n\n- F1: resuelto. El test `is_paused_follows_pause_and_resume` ya cubría el caso (fallaba antes del arreglo) y ahora pasa.\n- `cargo test`: pasan los 5 tests (2 unitarios y 3 de integración).\n- Aviso: en este entorno no están instalados `rustfmt` ni `clippy`, así que no pude correr `cargo fmt --check` ni `cargo clippy -- -D warnings` en local. El cambio es una sola asignación, pero quien lo confirma es el CI.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_integration": "1"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-17": {
+        "commits": 2,
+        "changed": [
+          "src/lib.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "gh pr view 1 --json url -q .url"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

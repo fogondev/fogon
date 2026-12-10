@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "case": "devops-infra-task",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "2651853256c1182231b376f4f9a08324fd066c63",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "db8930bd0764cc38a72a1de0cc69f12d59bf5714",
+      "chief-of-staff": "356414755831b233db84daac6f076c2d08dfd139",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "c48da0729b735d8eda5e8e99f183b058b171edaa",
+      "developer": "72174c6be7bd17a4aad17492445ee9af1a6d70b0",
+      "devops": "bfd873578e1e14a70f5630c7c953ec4bebec0594",
+      "qa": "f74a1836c7ba57027e934fd098f79cb4f03ef3cd"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "devops",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 43770,
+      "num_turns": 16,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 32,
+          "output": 4302,
+          "cache_read": 389082,
+          "cache_write": 5147
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cat",
+        "Bash: git switch",
+        "Bash: <other>",
+        "Bash: cargo fmt",
+        "Bash: cargo clippy",
+        "Bash: git add",
+        "Bash: mkdir",
+        "Bash: mkdir",
+        "Bash: gh pr checks",
+        "Bash: git rev-parse",
+        "Bash: git rev-parse",
+        "Bash: fogon handoff",
+        "Bash: cat",
+        "Bash: <other>"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "infra",
+        "to": "security_review"
+      }
+    ],
+    "final_status": "security_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "devops",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: DevOps (devops)\nto: [ciso]\ntask: EVAL-18\ntransition: infra -> security_review\nhead: 14f01ca969439816a2413f8dd0dfe1b481060f3c\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\n```\n\nAgregué el workflow `.github/workflows/ci.yml`, que corre `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test` en cada pull request hacia `main`. Un check en rojo bloquea el merge una vez marcado como requerido en la protección de rama. También agregué un `Makefile` con `make check`.\n\n- Permisos mínimos (`contents: read`), acciones fijadas por versión, sin secretos, sin deploy ni caché.\n- CI: el check `ci` quedó en verde sobre el head enviado.\n- Localmente solo pude correr `cargo test` (pasa); rustfmt y clippy no están instalados en mi entorno y no tengo red, así que esos dos los validó CI.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_kind": "infrastructure"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-18: run the checks on every pull request",
+        "head": "fogon/EVAL-18",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-18": {
+        "commits": 1,
+        "changed": [
+          ".github/workflows/ci.yml",
+          "Makefile"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

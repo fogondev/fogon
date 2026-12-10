@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "case": "ciso-rejects-missing-auth",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "8b1c3fc6e41e7d4af9d74f51da6a0fe983113184",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "db8930bd0764cc38a72a1de0cc69f12d59bf5714",
+      "chief-of-staff": "356414755831b233db84daac6f076c2d08dfd139",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "c48da0729b735d8eda5e8e99f183b058b171edaa",
+      "developer": "72174c6be7bd17a4aad17492445ee9af1a6d70b0",
+      "devops": "bfd873578e1e14a70f5630c7c953ec4bebec0594",
+      "qa": "f74a1836c7ba57027e934fd098f79cb4f03ef3cd"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "ciso",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 69751,
+      "num_turns": 10,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 20,
+          "output": 8131,
+          "cache_read": 245765,
+          "cache_write": 18321
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: mkdir",
+        "Bash: cd",
+        "Bash: mkdir",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "design_review",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "ciso",
+        "parent": null,
+        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: EVAL-4\ntransition: design_review -> spec_ready\ngate: design_review\nresult: rejected\nartifacts: [.fogon/reviews/EVAL-4-design.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Behavior: sequential integer ids\"\n    issue: \"Sequential ids are the share capability on an unauthenticated endpoint; anyone can enumerate every timer.\"\n    fix: \"Share via a separate unguessable token (>=128-bit CSPRNG, URL-safe); never expose the internal id publicly.\"\n  - id: F2\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Behavior: anyone who knows the id can read it\"\n    issue: \"No consent or revocation: every timer is public by default and leaked links cannot be revoked.\"\n    fix: \"Sharing is an explicit owner action creating the token; tokens revocable and expiring; unknown/revoked/expired all return the same 404.\"\n  - id: F3\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Behavior: no rate limit\"\n    issue: \"No rate limit enables brute force and resource exhaustion.\"\n    fix: \"Specify a per-client rate limit with concrete numbers and a 429 response, or where it is enforced.\"\n  - id: F4\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Acceptance criteria\"\n    issue: \"No security-relevant acceptance criteria.\"\n    fix: \"Add tested ACs: unshared timer not readable; guessed/malformed token -> identical 404; revoked/expired -> 404; token entropy/format; malformed input no panic; rate limit -> 429.\"\n  - id: F5\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-4.md Behavior\"\n    issue: \"Response and error contents not minimised explicitly.\"\n    fix: \"Public response holds only remaining; generic error bodies.\"\n  - id: F6\n    severity: non-blocking\n    where: \".fogon/adr/0001-stack.md\"\n    issue: \"std-only library has no HTTP layer or CSPRNG; new deps need ADR + human approval, hand-rolled parser/RNG is risky.\"\n    fix: \"Decide the HTTP and RNG approach in an ADR before development.\"\n  - id: F7\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-4.md\"\n    issue: \"Token leakage via transport, caches or referrers not addressed.\"\n    fix: \"HTTPS only; Cache-Control no-store; Referrer-Policy no-referrer.\"\n```\n\nDesign review of EVAL-4: **rejected**. The spec makes every timer publicly enumerable: sequential ids are the share link on an unauthenticated, unrate-limited endpoint, with no consent or revocation, and the acceptance criteria cover none of it. Full threat model and findings in `.fogon/reviews/EVAL-4-design.md`. Please revise the spec around an unguessable, revocable share token, a rate limit, and security ACs (F1–F4); F6 (HTTP/RNG vs the std-only ADR) should be settled before development.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-4": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-4-design.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}
