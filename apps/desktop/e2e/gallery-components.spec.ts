@@ -2,18 +2,18 @@ import { expect, test } from "@playwright/test";
 
 // AC9c: every fixture of packages/ui opens in both themes and is screenshot under e2e/screenshots/gallery/.
 // The fixture names come from the page itself, so a new fixture is covered without touching this file.
-test("every base-component fixture renders in both themes", async ({ page }) => {
-  await page.goto("/dev/gallery/components?theme=dark");
-  // `goto` returns at `load`, before React renders the page, and `evaluateAll` does not wait: wait first.
-  const sections = page.locator("[data-fixture-name]");
-  await expect(sections.first()).toBeVisible();
-  const names = await sections.evaluateAll((nodes) =>
-    nodes.map((node) => node.getAttribute("data-fixture-name") ?? ""),
-  );
-  expect(names.length).toBeGreaterThanOrEqual(15);
-
-  for (const theme of ["dark", "light"] as const) {
+// One test per theme: each captures every fixture (about 40), which outgrows the default 30 s on CI.
+for (const theme of ["dark", "light"] as const) {
+  test(`every base-component fixture renders in the ${theme} theme`, async ({ page }) => {
+    test.setTimeout(120_000);
     await page.goto(`/dev/gallery/components?theme=${theme}`);
+    // `goto` returns at `load`, before React renders the page, and `evaluateAll` does not wait: wait first.
+    const sections = page.locator("[data-fixture-name]");
+    await expect(sections.first()).toBeVisible();
+    const names = await sections.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-fixture-name") ?? ""),
+    );
+    expect(names.length).toBeGreaterThanOrEqual(15);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(sections).toHaveCount(names.length);
     await page.screenshot({
@@ -47,8 +47,8 @@ test("every base-component fixture renders in both themes", async ({ page }) => 
         });
       }
     }
-  }
-});
+  });
+}
 
 test("the destructive button is neutral on the page and destructive in the confirm dialog", async ({
   page,
