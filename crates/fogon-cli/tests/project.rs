@@ -336,3 +336,29 @@ fn sync_creates_the_projects_of_the_opened_folders_and_a_removal_archives_them()
         archive.stderr
     );
 }
+
+#[test]
+fn a_symlinked_fogon_is_refused_and_nothing_is_written_through_it() {
+    let machine = Machine::new();
+    machine.write_factory();
+    let outside = tempfile::tempdir().unwrap();
+    let repo = machine.clone("b", Some("https://github.com/a/b"));
+    std::os::unix::fs::symlink(outside.path(), repo.join(".fogon")).unwrap();
+    let run = machine.fogon(&["project", "add", path_arg(&repo), "--name", "b"]);
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(!machine.list().exists(), "the folder was not registered");
+
+    // The project file itself a link to a file that does not exist yet.
+    let other = machine.clone("c", Some("https://github.com/a/c"));
+    std::fs::create_dir_all(other.join(".fogon")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("stolen.yaml"),
+        other.join(".fogon/project.yaml"),
+    )
+    .unwrap();
+    let run = machine.fogon(&["project", "add", path_arg(&other), "--name", "c"]);
+    assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(!machine.list().exists());
+}

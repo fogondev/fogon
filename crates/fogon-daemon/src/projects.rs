@@ -70,8 +70,9 @@ impl App {
     /// reader: the factory itself, the brigade, the chat roster, the pass's repositories and the
     /// routing's tables. Nothing changes when the load fails.
     ///
-    /// Call it with `projects_lock` held, after changing the list of opened folders (or, for the
-    /// sync, after it created or archived projects). It reads files: run it on a blocking thread.
+    /// Call it with `projects_lock` held, after changing the list of opened folders. The sync
+    /// (part SY1, not built yet) will call it too, after it created or archived projects. It reads
+    /// files: run it on a blocking thread.
     pub(crate) fn reload(&self) -> Result<(), ReloadError> {
         let folders = DiskFolders::new(&self.folders, now_millis());
         let loaded = load_factory_with_folders(
@@ -303,7 +304,7 @@ impl App {
     fn add_folder(&self, path: &str, name: Option<&str>) -> Result<AddedFolder, Refusal> {
         let folders = DiskFolders::new(&self.folders, now_millis());
         let before = folders
-            .opened()
+            .entries()
             .map_err(|_| Refusal::Internal("the list of opened folders cannot be read"))?;
         let names = listed_names(&self.loaded.get());
         let ctx = FolderContext {
@@ -316,15 +317,20 @@ impl App {
         let added = add_project_folder(&ctx, &names, path, name)?;
         if self.reload().is_err() {
             // The file the folder brought is what the factory refuses: do not keep the folder.
-            let _ = folders.save_opened(&before);
+            let _ = folders.save_entries(&before);
             let _ = self.reload();
             return Err(Refusal::NotLoadable);
         }
         Ok(added)
     }
 
+    /// Closes the folder of `name` and reloads; when the reload fails, the list is put back as it
+    /// was (names included) and the memory is reloaded from it, so both stay equal. Blocking.
     fn remove_folder(&self, name: &str) -> Result<RemovedFolder, Refusal> {
         let folders = DiskFolders::new(&self.folders, now_millis());
+        let before = folders
+            .entries()
+            .map_err(|_| Refusal::Internal("the list of opened folders cannot be read"))?;
         let names = listed_names(&self.loaded.get());
         let removed =
             remove_project_folder(&folders, &names, name).map_err(|error| match error {
@@ -336,9 +342,13 @@ impl App {
                     Refusal::Internal("the list of opened folders cannot be changed")
                 }
             })?;
-        self.reload().map_err(|_| {
-            Refusal::Internal("the factory could not be reloaded: restart the daemon")
-        })?;
+        if self.reload().is_err() {
+            let _ = folders.save_entries(&before);
+            let _ = self.reload();
+            return Err(Refusal::Internal(
+                "the factory could not be reloaded: the project was not removed",
+            ));
+        }
         Ok(removed)
     }
 }

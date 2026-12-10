@@ -7415,7 +7415,7 @@ fn machine_list(home: &Home) -> PathBuf {
 }
 
 #[test]
-fn pj1_the_list_has_the_factorys_projects_then_the_folders() {
+fn pj1_the_list_has_the_factory_projects_then_the_folders() {
     let (home, root) = inspect_home();
     let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
     let daemon = home.start(&[]);
@@ -7926,4 +7926,104 @@ fn the_routes_of_part_pj1_and_w6_are_the_contracts() {
     assert_eq!(daemon.get("/v1/projects", &[]).status, 200);
     assert_eq!(daemon.delete("/v1/projects/nope").status, 404);
     assert_eq!(daemon.post("/v1/setup/projects", "{}").status, 400);
+}
+
+#[test]
+fn pj1_a_symlinked_fogon_is_not_written_through() {
+    let (home, root) = inspect_home();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_path = outside.path().canonicalize().unwrap();
+    // `.fogon` itself is a link out of the folder.
+    let linked = bare_clone(&root, "b", "https://github.com/a/b");
+    std::os::unix::fs::symlink(&outside_path, linked.join(".fogon")).unwrap();
+    // `.fogon` is real but `project.yaml` is a link to a file that does not exist yet.
+    let file_link = bare_clone(&root, "c", "https://github.com/a/c");
+    fs::create_dir_all(file_link.join(".fogon")).unwrap();
+    std::os::unix::fs::symlink(
+        outside_path.join("stolen.yaml"),
+        file_link.join(".fogon/project.yaml"),
+    )
+    .unwrap();
+    // `.fogon/adr` is a link out of the folder.
+    let adr_link = bare_clone(&root, "d", "https://github.com/a/d");
+    fs::create_dir_all(adr_link.join(".fogon")).unwrap();
+    std::os::unix::fs::symlink(&outside_path, adr_link.join(".fogon/adr")).unwrap();
+    let daemon = home.start(&[]);
+
+    for (folder, name) in [(&linked, "b"), (&file_link, "c"), (&adr_link, "d")] {
+        let reply = daemon.open_folder(folder, Some(name));
+        if folder == &adr_link {
+            // The skeleton skips the link; the project file itself is written inside the folder.
+            assert_eq!(reply.status, 200, "{}", reply.body);
+        } else {
+            assert_eq!(
+                (reply.status, reply.code()),
+                (400, "invalid_path".to_owned()),
+                "{}",
+                reply.body
+            );
+        }
+        assert_eq!(
+            fs::read_dir(&outside_path).unwrap().count(),
+            0,
+            "nothing was written outside the folder ({name})"
+        );
+    }
+    let list = fs::read_to_string(machine_list(&home)).unwrap_or_default();
+    assert!(
+        !list.contains("/b\"")
+            && !list.contains("/c\"")
+            && !list.contains("/b\n")
+            && !list.contains("/c\n"),
+        "{list}"
+    );
+    assert_eq!(daemon.project_names(), ["demo", "d"]);
+}
+
+#[test]
+fn pj1_a_gone_folder_project_can_be_removed() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    fs::remove_dir_all(&shop).unwrap();
+    // Gone: a warning, and not in the list; the same after a restart.
+    drop(daemon);
+    let _ = fs::remove_file(home.connection_file());
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.projects()["warnings"].as_array().unwrap().len(), 1);
+    // The name was recorded when the folder was opened.
+    let removed = daemon.delete("/v1/projects/shop");
+    assert_eq!(removed.status, 200, "{}", removed.body);
+    assert_eq!(removed.json(), json!({"name": "shop", "sync_needed": true}));
+    let list = fs::read_to_string(machine_list(&home)).unwrap();
+    assert!(!list.contains("shop"), "{list}");
+    assert_eq!(daemon.projects()["warnings"], json!([]));
+    assert_eq!(daemon.delete("/v1/projects/shop").status, 404);
+}
+
+#[test]
+fn pj1_remove_reload_failure_keeps_list_and_memory_equal() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    let list_before = fs::read_to_string(machine_list(&home)).unwrap();
+    // The factory file breaks after the start: the reload cannot succeed.
+    fs::write(home.factory(), "not: [a factory").unwrap();
+
+    let reply = daemon.delete("/v1/projects/shop");
+    assert_eq!(reply.status, 500, "{}", reply.body);
+    assert_eq!(
+        fs::read_to_string(machine_list(&home)).unwrap(),
+        list_before
+    );
+    // Memory still has what the list has: the project is listed and has its chat.
+    assert_eq!(daemon.project_names(), ["demo", "shop"]);
+    // (The chat itself is refused here, the orchestrator is not reachable: not "unknown project".)
+    assert_ne!(daemon.get("/v1/chat/shop", &[]).status, 404);
+    assert_eq!(
+        daemon.get("/v1/kitchen", &[]).json()["projects"][1]["name"],
+        "shop"
+    );
 }

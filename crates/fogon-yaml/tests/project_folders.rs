@@ -247,3 +247,79 @@ fn the_list_sits_beside_a_factory_file_of_a_fogon_folder_only() {
         Path::new("/home/a/.fogon/folders.yaml")
     );
 }
+
+#[test]
+fn a_recorded_name_survives_other_changes_and_goes_with_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = DiskFolders::new(dir.path().join("folders.yaml"), 1);
+    let (a, b) = (PathBuf::from("/home/u/a"), PathBuf::from("/home/u/b"));
+    list.save_opened(&[a.clone(), b.clone()]).unwrap();
+    list.record_name(&a, "alpha").unwrap();
+    assert_eq!(list.recorded_name(&a).as_deref(), Some("alpha"));
+    assert_eq!(list.recorded_name(&b), None);
+    // Saving the list again keeps the name of a folder that stays and drops the one of a folder
+    // that leaves.
+    list.save_opened(std::slice::from_ref(&a)).unwrap();
+    assert_eq!(list.recorded_name(&a).as_deref(), Some("alpha"));
+    list.save_opened(std::slice::from_ref(&b)).unwrap();
+    list.save_opened(&[a.clone(), b]).unwrap();
+    assert_eq!(list.recorded_name(&a), None);
+    // A list of plain paths (schema 1 as it was) still reads.
+    std::fs::write(list.path(), "schema: 1\nfolders:\n  - /home/u/a\n").unwrap();
+    assert_eq!(list.opened().unwrap(), [a]);
+}
+
+#[test]
+fn a_project_file_behind_a_link_is_neither_read_nor_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let list = DiskFolders::new(dir.path().join("folders.yaml"), 1);
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::os::unix::fs::symlink(outside.path(), linked.join(".fogon")).unwrap();
+    assert!(matches!(
+        list.read_project(&linked),
+        FolderProject::Invalid(_)
+    ));
+    assert!(list.write_project(&linked, &minimal()).is_err());
+    let file = dir.path().join("file");
+    std::fs::create_dir_all(file.join(".fogon")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("p.yaml"),
+        file.join(".fogon/project.yaml"),
+    )
+    .unwrap();
+    assert!(matches!(
+        list.read_project(&file),
+        FolderProject::Invalid(_)
+    ));
+    assert!(list.write_project(&file, &minimal()).is_err());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn concurrent_replaces_of_one_file_never_share_a_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("folders.yaml");
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..16)
+            .map(|n| {
+                let target = &target;
+                scope.spawn(move || {
+                    for round in 0..20 {
+                        fogon_yaml::atomic::replace(target, &format!("write {n}.{round}\n"), None)
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for run in runs {
+            run.join().unwrap();
+        }
+    });
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["folders.yaml"], "no temporary file is left");
+}

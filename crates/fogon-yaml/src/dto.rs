@@ -209,7 +209,23 @@ impl ProjectFileDto {
 pub(crate) struct FoldersFileDto {
     pub(crate) schema: u32,
     #[serde(default)]
-    pub(crate) folders: Vec<String>,
+    pub(crate) folders: Vec<FolderEntryDto>,
+}
+
+/// One opened folder: its path, or its path and the project name recorded when it was opened.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum FolderEntryDto {
+    Path(String),
+    Named(NamedFolderDto),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedFolderDto {
+    pub(crate) path: String,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
 }
 
 impl FileDto {

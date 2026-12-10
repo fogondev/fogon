@@ -517,13 +517,33 @@ pub(crate) fn failure(status: StatusCode, code: &str, message: &str) -> Response
     (status, Json(body)).into_response()
 }
 
+/// Runs `work` in its own task, so it is not cut short when the connection closes: the server
+/// drops the handler of a request whose client left, which would stop a write half done and let the
+/// next one start while the first is still on its blocking thread.
+async fn to_the_end(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    tokio::spawn(work).await.unwrap_or_else(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the request could not be run",
+        )
+    })
+}
+
 /// The checks of "Request checks", in order, then the headers every response carries.
 async fn envelope(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let origin = request
         .headers()
         .get(ORIGIN)
         .map(|value| value.to_str().unwrap_or("\u{0}").to_owned());
-    let mut response = check(&app, request, origin.as_deref(), next).await;
+    // A write runs to its end even when the client leaves (see `to_the_end`).
+    let writes = matches!(*request.method(), Method::POST | Method::DELETE);
+    let mut response = if writes {
+        let (shared, origin) = (app.clone(), origin.clone());
+        to_the_end(async move { check(&shared, request, origin.as_deref(), next).await }).await
+    } else {
+        check(&app, request, origin.as_deref(), next).await
+    };
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -949,6 +969,25 @@ async fn approvals_installed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_write_whose_future_is_dropped_still_finishes() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let work = to_the_end(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            StatusCode::OK.into_response()
+        });
+        // The client leaves: the future is polled once and dropped.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), work)
+                .await
+                .is_err()
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn the_query_is_decoded_once_into_ordered_pairs() {
