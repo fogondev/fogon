@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "./lib/cn.ts";
+import { PathText } from "./path-text.tsx";
 import { Timestamp } from "./timestamp.tsx";
 
 /** Which way a {@link StatCard}'s change reads: `negative` for worse (cost up), `positive` for better. */
@@ -157,12 +158,11 @@ export function Timeline({ items, timeZone, className }: TimelineProps) {
             </div>
             {item.object !== undefined &&
               (item.objectKind === "path" ? (
-                // Right-to-left puts the ellipsis at the start; the inner span keeps the path's own order.
-                <span dir="rtl" className="truncate text-left font-mono text-label text-ink-muted">
-                  <span dir="ltr">{item.object}</span>
-                </span>
+                <PathText path={item.object} className="text-label text-ink-muted" />
               ) : (
-                <span className="truncate font-mono text-label text-ink-muted">{item.object}</span>
+                <code className="block truncate font-mono text-label text-ink-muted">
+                  {item.object}
+                </code>
               ))}
           </div>
         </li>

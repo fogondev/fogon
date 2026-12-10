@@ -1,3 +1,4 @@
+import { PathText } from "@fogon/ui";
 import { FilePen, FileText, Plug, Search, Terminal, Users } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -81,20 +82,6 @@ const ICONS: Partial<Record<ActionKind, typeof FileText>> = {
 export function ActionIcon({ kind, size = 12 }: { kind: ActionKind; size?: number }) {
   const Icon = ICONS[kind];
   return Icon === undefined ? null : <Icon aria-hidden size={size} strokeWidth={1.75} />;
-}
-
-/**
- * A path in mono, cut from the start when it does not fit, so its file name stays in view
- * (`…/components/Hero.astro`). Right-to-left puts the ellipsis first; the inner `code` keeps the path's order.
- */
-export function PathText({ path, className }: { path: string; className?: string }) {
-  return (
-    <span dir="rtl" className={`block min-w-0 truncate text-left ${className ?? ""}`}>
-      <code dir="ltr" className="font-mono">
-        {path}
-      </code>
-    </span>
-  );
 }
 
 /** The object of an action: a path cut from the start, or a command cut at the end. */

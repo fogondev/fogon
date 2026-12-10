@@ -28,7 +28,17 @@ export function IssueLink({
 }: IssueLinkProps) {
   const body = (
     <>
-      <span className="shrink-0 font-medium text-ink-muted tabular-nums">{issueKey}</span>
+      <span
+        className={cn(
+          "shrink-0 font-medium text-ink-muted tabular-nums",
+          // Without a title, the key is what underlines: a link must show it is one on hover.
+          href !== undefined &&
+            title === undefined &&
+            "decoration-ink-faint underline-offset-4 group-hover/issue:underline",
+        )}
+      >
+        {issueKey}
+      </span>
       {title !== undefined && (
         <>
           {/* A flex container drops this space from the layout; the accessible name keeps it. */}{" "}

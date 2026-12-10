@@ -25,6 +25,7 @@ import {
   StatCard,
   StatusBadge,
   stationName,
+  stationStateLabel,
   stationStatus,
   Timestamp,
 } from "@fogon/ui";
@@ -308,7 +309,7 @@ export function Service() {
                             state={stationEmberState(burner.state)}
                             station={burner.role}
                             size={28}
-                            label={`${stationName(burner.agent)}: ${STATUSES[stationStatus(burner.state)].label}`}
+                            label={`${stationName(burner.agent)}: ${stationStateLabel(burner.state)}`}
                           />
                         }
                         title={
@@ -322,7 +323,13 @@ export function Service() {
                         description={
                           on === null ? "Nothing on the burner" : <IssueTitle issue={on} />
                         }
-                        trailing={<StatusBadge status={stationStatus(burner.state)} size="sm" />}
+                        trailing={
+                          <StatusBadge
+                            status={stationStatus(burner.state)}
+                            label={stationStateLabel(burner.state)}
+                            size="sm"
+                          />
+                        }
                         {...(on === null
                           ? {}
                           : {

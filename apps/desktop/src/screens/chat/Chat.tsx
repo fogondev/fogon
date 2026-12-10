@@ -2,6 +2,7 @@ import { Ember } from "@fogon/brand";
 import { buildPath, cacheEffects, type components, FogondError, keys } from "@fogon/fogond-client";
 import {
   Button,
+  DaySeparator,
   EmptyState,
   Monogram,
   Notice,
@@ -18,7 +19,7 @@ import { applyEffect } from "../../app/events.tsx";
 import { SyncDialog } from "../../app/ProjectSync.tsx";
 import { useProjects } from "../../app/projects.tsx";
 import { Composer } from "./Composer.tsx";
-import { type ChatMessage, DaySeparator, MessageView } from "./MessageView.tsx";
+import { type ChatMessage, MessageView } from "./MessageView.tsx";
 import { threadRows } from "./thread.ts";
 
 type ChatSession = components["schemas"]["ChatSession"];
@@ -300,7 +301,7 @@ export function Chat() {
         <ol className="flex min-w-0 flex-col pb-6" aria-label="Conversation">
           {threadRows(messages).map((row) =>
             row.kind === "day" ? (
-              <DaySeparator key={row.key} label={row.label} />
+              <DaySeparator key={row.key} label={row.label} as="li" className="mt-8 first:mt-0" />
             ) : (
               <MessageView
                 key={row.message.id}

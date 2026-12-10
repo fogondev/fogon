@@ -67,6 +67,11 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "list-columns",
       "data-table-title",
       "inline-warning",
+      "day-separator",
+      "hover-time",
+      "path-text",
+      "steps",
+      "station-state",
       "page-footer",
       "page-fill",
     ]) {

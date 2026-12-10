@@ -5,7 +5,7 @@
  * The inputs are the daemon's raw strings and numbers; nothing here imports the daemon's types, so a value the
  * daemon adds later still gets a readable label (its words) instead of breaking the screen.
  */
-import type { StatusKey } from "@fogon/ui-tokens/status";
+import { STATUSES, type StatusKey } from "@fogon/ui-tokens/status";
 
 /** `release-manager` or `design_review` as words: "Release manager", "Design review". */
 function words(key: string): string {
@@ -77,6 +77,20 @@ const RUN_STATES: Readonly<Record<string, StatusKey>> = {
   failed: "failed",
   completed: "done",
 };
+
+/**
+ * The states that rest like Idle in the vocabulary but say more: the chat is open, or the station handed its work
+ * on. They keep Idle's color with their own word.
+ */
+const STATION_STATE_WORDS: Readonly<Record<string, string>> = {
+  listening: "Listening",
+  handed_off: "Handed off",
+};
+
+/** A station's state in words for its badge: "Listening" and "Handed off", else the vocabulary's label. */
+export function stationStateLabel(state: string): string {
+  return STATION_STATE_WORDS[state] ?? STATUSES[stationStatus(state)].label;
+}
 
 /** A run's state (`running`, `waiting_on_you`, `failed`, `completed`) in the vocabulary. */
 export function runStatus(state: string): StatusKey {
@@ -276,6 +290,36 @@ export function formatDay(at: Instant, options: TimeFormatOptions = {}): string 
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+/** The calendar day of a moment in a zone, as a key ("2026-12-10"). */
+function dayKey(ms: number, timeZone: string | undefined): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(ms);
+}
+
+/** A day as a thread says it: "Today", "Yesterday", or the date ("Dec 8", with the year when it is not this year's). */
+export function dayLabel(at: Instant, options: TimeFormatOptions = {}): string | null {
+  const ms = toEpoch(at);
+  const now = toEpoch(options.now ?? Date.now());
+  if (ms === null || now === null) {
+    return null;
+  }
+  const day = dayKey(ms, options.timeZone);
+  if (day === dayKey(now, options.timeZone)) {
+    return "Today";
+  }
+  // Noon of today, less a day: yesterday's date in this zone whatever the hour or a daylight-saving change.
+  const today = dayKey(now, options.timeZone);
+  const yesterday = dayKey(Date.parse(`${today}T12:00:00Z`) - 86_400_000, "UTC");
+  if (day === yesterday) {
+    return "Yesterday";
+  }
+  return formatDay(ms, options);
 }
 
 /** What a cell or a value shows when the daemon does not have one: a dash, so nothing never reads as a zero. */

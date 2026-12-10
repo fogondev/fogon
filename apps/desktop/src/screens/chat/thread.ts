@@ -1,4 +1,4 @@
-import { formatDay } from "@fogon/ui";
+import { dayLabel } from "@fogon/ui";
 import type { ChatMessage } from "./MessageView.tsx";
 
 /** How far apart (ms) two messages of one author can be and still read as one run. */
@@ -18,20 +18,6 @@ function epoch(at: string): number | null {
 function dayOf(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-}
-
-/** "Today", "Yesterday", or the date ("Dec 8", with the year when it is not this year's). */
-export function dayLabel(ms: number, now: number = Date.now()): string {
-  const day = dayOf(ms);
-  if (day === dayOf(now)) {
-    return "Today";
-  }
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  if (day === dayOf(yesterday.getTime())) {
-    return "Yesterday";
-  }
-  return formatDay(ms, { now }) ?? "";
 }
 
 /** Who a run belongs to: the author and, for a note on an issue, the issue (its header names it). */
@@ -56,7 +42,7 @@ export function threadRows(
     const day: string | null = at === null ? lastDay : dayOf(at);
     const newDay = day !== null && day !== lastDay;
     if (newDay && at !== null) {
-      rows.push({ kind: "day", key: `day:${message.id}`, label: dayLabel(at, now) });
+      rows.push({ kind: "day", key: `day:${message.id}`, label: dayLabel(at, { now }) ?? "" });
     }
     const who = speaker(message);
     const apart =

@@ -71,6 +71,7 @@ export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
   billingLabel,
   ciLabel,
+  dayLabel,
   formatAbsoluteTime,
   formatClockTime,
   formatCost,
@@ -95,6 +96,7 @@ export {
   reviewLabel,
   runStatus,
   stationName,
+  stationStateLabel,
   stationStatus,
   type TimeFormatOptions,
   tierLabel,
@@ -129,6 +131,7 @@ export {
 } from "./list.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
+export { PathText, type PathTextProps } from "./path-text.tsx";
 export {
   type DeltaTone,
   KeyValue,
@@ -161,6 +164,7 @@ export {
   StatusDot,
   type StatusDotProps,
 } from "./status.tsx";
+export { Step, type StepProps, Steps, type StepsProps } from "./steps.tsx";
 export {
   Card,
   type CardPadding,
@@ -179,6 +183,13 @@ export {
   TabsTrigger,
   type TabsVariant,
 } from "./tabs.tsx";
+export {
+  DaySeparator,
+  type DaySeparatorProps,
+  HOVER_GROUP,
+  HoverTime,
+  type HoverTimeProps,
+} from "./thread.tsx";
 export { Timestamp, type TimestampFormat, type TimestampProps } from "./timestamp.tsx";
 export {
   type ToastMessage,

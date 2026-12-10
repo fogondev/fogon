@@ -1,5 +1,5 @@
 import type { components } from "@fogon/fogond-client";
-import { IssueLink, StationAvatar, Timestamp } from "@fogon/ui";
+import { HOVER_GROUP, HoverTime, IssueLink, StationAvatar, Timestamp } from "@fogon/ui";
 import { CircleAlert } from "lucide-react";
 import { routerLink } from "../../app/links.tsx";
 import { AgentText } from "./AgentText.tsx";
@@ -27,17 +27,6 @@ const AVATARS: Record<Exclude<ChatMessage["author"], "human">, string> = {
 
 /** The room above a run: wide between runs, narrower right under a day's line. */
 const RUN_GAP = "mt-6 [[role=separator]+&]:mt-4";
-
-/** The time of a message that does not open its run: quiet, shown while the pointer is over the message. */
-function HoverTime({ at }: { at: string }) {
-  return (
-    <Timestamp
-      at={at}
-      format="time"
-      className="text-caption text-ink-faint opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100"
-    />
-  );
-}
 
 /** What a message says: its text, a failed turn, and its card. A message of `other` shows its text only (AC29). */
 function Body({
@@ -94,7 +83,7 @@ export function MessageView({
     return (
       <li
         data-author={author}
-        className={`group/message flex min-w-0 flex-col items-end ${first ? RUN_GAP : "mt-1"}`}
+        className={`${HOVER_GROUP} flex min-w-0 flex-col items-end ${first ? RUN_GAP : "mt-1"}`}
       >
         {first ? <span className="sr-only">{AUTHORS.human}</span> : null}
         <div className="flex max-w-[85%] min-w-0 items-end gap-2">
@@ -110,7 +99,7 @@ export function MessageView({
   return (
     <li
       data-author={author}
-      className={`group/message grid min-w-0 grid-cols-[2rem_minmax(0,1fr)_auto] gap-x-3 ${first ? RUN_GAP : "mt-1"}`}
+      className={`${HOVER_GROUP} grid min-w-0 grid-cols-[2rem_minmax(0,1fr)_auto] gap-x-3 ${first ? RUN_GAP : "mt-1"}`}
     >
       <div className="flex justify-center">
         {first ? <StationAvatar station={AVATARS[author]} size="lg" /> : null}
@@ -136,23 +125,6 @@ export function MessageView({
         <Body message={message} onAnswer={onAnswer} disabled={disabled} />
       </div>
       <div className="pt-0.5">{first ? null : <HoverTime at={message.at} />}</div>
-    </li>
-  );
-}
-
-/** A day's line across the thread: a static, labelled separator between two list items (an `<hr>` cannot sit in a list). */
-export function DaySeparator({ label }: { label: string }) {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: an <hr> is not allowed as a child of <ol>.
-    <li
-      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: a separator without a value is static, not a control.
-      role="separator"
-      aria-label={label}
-      className="mt-8 flex items-center gap-3 text-label text-ink-muted first:mt-0"
-    >
-      <span aria-hidden className="h-px flex-1 bg-surface-border" />
-      <span className="font-medium">{label}</span>
-      <span aria-hidden className="h-px flex-1 bg-surface-border" />
     </li>
   );
 }

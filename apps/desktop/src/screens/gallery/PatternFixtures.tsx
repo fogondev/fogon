@@ -7,7 +7,11 @@ import {
   CodeSnippet,
   DataTable,
   type DataTableColumn,
+  DaySeparator,
+  dayLabel,
   EmptyState,
+  HOVER_GROUP,
+  HoverTime,
   InlineWarning,
   KeyValue,
   List,
@@ -16,17 +20,22 @@ import {
   OutsideLink,
   Page,
   PageHeader,
+  PathText,
   SidePanel,
   Skeleton,
   StationAvatar,
   StatusBadge,
+  Step,
+  Steps,
   stationName,
+  stationStateLabel,
+  stationStatus,
   Textarea,
 } from "@fogon/ui";
 import { GitPullRequest } from "lucide-react";
 import type { ReactNode } from "react";
 import { openOutside } from "../../app/links.tsx";
-import type { FixtureContext } from "./DataFixtures.tsx";
+import { type FixtureContext, minutesAgo, NOW, ZONE } from "./DataFixtures.tsx";
 
 const CONFIG = JSON.stringify(
   {
@@ -266,6 +275,59 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         </p>
         <InlineWarning size="sm">1 of 2 changed after the checks</InlineWarning>
       </div>
+    </div>
+  ),
+  "day-separator": () => (
+    <ol className="flex max-w-xl flex-col gap-4">
+      <DaySeparator
+        as="li"
+        label={dayLabel(minutesAgo(26 * 60), { now: NOW, timeZone: ZONE }) ?? ""}
+      />
+      <li className="text-body-sm text-ink-muted">A message from yesterday.</li>
+      <DaySeparator as="li" label={dayLabel(minutesAgo(30), { now: NOW, timeZone: ZONE }) ?? ""} />
+      <li className="text-body-sm text-ink-muted">A message from today.</li>
+    </ol>
+  ),
+  "hover-time": () => (
+    <div className="flex max-w-xl flex-col gap-1">
+      {["Ready when you are.", "Hover this line to see its time."].map((text, index) => (
+        <div
+          key={text}
+          className={`${HOVER_GROUP} flex items-baseline justify-between gap-3 rounded-control px-2 py-1 hover:bg-surface-raised/50`}
+        >
+          <span className="text-body-sm text-ink-foreground">{text}</span>
+          {/* The second one is drawn as it shows on hover, for the capture. */}
+          <HoverTime
+            at={minutesAgo(10 - index)}
+            timeZone={ZONE}
+            className={index === 1 ? "opacity-100" : undefined}
+          />
+        </div>
+      ))}
+    </div>
+  ),
+  "path-text": () => (
+    <div className="flex max-w-xs flex-col gap-2">
+      <PathText path="site/src/components/Hero.astro" className="text-label text-ink-foreground" />
+      <PathText
+        path="crates/fogon-waitlist/src/infrastructure/postgres/waitlist_store_repository.rs"
+        className="text-label text-ink-muted"
+      />
+    </div>
+  ),
+  steps: () => (
+    <Steps className="max-w-sm">
+      <Step title="In a terminal, set up the kitchen:">
+        <CodeSnippet code="fogon init" copyLabel="Copy the command" />
+      </Step>
+      <Step title="Then restart fogond: it reads the kitchen when it starts." />
+    </Steps>
+  ),
+  "station-state": () => (
+    <div className="flex flex-wrap gap-2">
+      {["cooking", "waiting_on_you", "listening", "handed_off", "idle"].map((state) => (
+        <StatusBadge key={state} status={stationStatus(state)} label={stationStateLabel(state)} />
+      ))}
     </div>
   ),
   "outside-link": () => (
