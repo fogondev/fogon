@@ -18,6 +18,8 @@ const AGENT: &str = "22222222-2222-4222-8222-222222222222";
 const RUN: &str = "33333333-3333-4333-8333-333333333333";
 const ISSUE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const MEMBER: &str = "44444444-4444-4444-8444-444444444444";
+/// A chat turn: Multica lists it with an empty `issue_id`.
+const CHAT: &str = "66666666-6666-4666-8666-666666666666";
 
 fn adapter(url: &str) -> MulticaOrchestrator {
     MulticaOrchestrator::for_run(url, TOKEN, WS_ID, Timeouts::default()).expect("valid run")
@@ -43,6 +45,7 @@ fn multica(request: &support::Recorded) -> Reply {
             200,
             &format!(
                 "[{{\"id\":\"99999999-9999-4999-8999-999999999999\",\"issue_id\":null}},\
+                 {{\"id\":\"{CHAT}\",\"issue_id\":\"\",\"status\":\"running\"}},\
                  {{\"id\":\"{RUN}\",\"issue_id\":\"{ISSUE}\",\"status\":\"running\"}}]"
             ),
         );
@@ -99,6 +102,24 @@ async fn a_run_the_agent_does_not_have_is_not_found() {
     assert!(
         matches!(result, Err(OrchestratorError::NotFound)),
         "{result:?}"
+    );
+}
+
+/// A chat turn has no issue: Multica sends `issue_id: ""`, which is not a broken reply.
+#[tokio::test]
+async fn a_chat_run_has_no_issue() {
+    let server = Server::start(multica);
+    let result = adapter(&server.url).run_issue(&id(AGENT), &id(CHAT)).await;
+    assert!(
+        matches!(result, Err(OrchestratorError::NotFound)),
+        "{result:?}"
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|r| !r.path.starts_with("/api/issues/")),
+        "no issue is read for a chat run"
     );
 }
 

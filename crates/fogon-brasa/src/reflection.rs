@@ -36,6 +36,8 @@ pub enum Scheduled {
     AlreadyWaiting,
     /// The issue is at [`REFLECT_AT`] or later: a wakeup now would fire at once, or never.
     Finished,
+    /// The run works on no issue (a chat turn): there is nothing to reflect on.
+    NoIssue,
 }
 
 /// Where the run's reflection stands, at the end of a turn.
@@ -69,7 +71,9 @@ pub fn reflection_instruction(key: &str, profile: &str) -> String {
 /// # Errors
 /// A reason, naming no secret, when the run or the orchestrator cannot be read or written.
 pub async fn schedule_reflection(host: &FogonHost) -> Result<Scheduled, String> {
-    let (run, issue, ports) = host.runs.current().await?;
+    let Some((run, issue, ports)) = host.runs.current_if_any().await? else {
+        return Ok(Scheduled::NoIssue);
+    };
     if PAST_REFLECTION.contains(&issue.status.as_str()) {
         return Ok(Scheduled::Finished);
     }
@@ -96,7 +100,10 @@ pub async fn reflection_state<S: MemoryStore, E: EvidenceProvider, C: Clock>(
     memory: &Brasa<S, E, C>,
     host: &FogonHost,
 ) -> Result<Reflection, String> {
-    let (issue, _) = host.runs.issue().await?;
+    // A chat turn works on no issue: nothing is owed.
+    let Some((_, issue, _)) = host.runs.current_if_any().await? else {
+        return Ok(Reflection::NotDue);
+    };
     if !OWED.contains(&issue.status.as_str()) {
         return Ok(Reflection::NotDue);
     }

@@ -71,6 +71,6 @@ fn owed(args: &ServeArgs) -> Result<Option<String>, Failure> {
             return Ok(None);
         }
         let task = host.current_task().await.map_err(Failure::Runtime)?;
-        Ok(Some(task.to_string()))
+        Ok(task.map(|task| task.to_string()))
     })
 }

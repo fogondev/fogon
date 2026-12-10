@@ -75,6 +75,55 @@ impl RunSource for Run {
     }
 }
 
+/// A chat turn: the run has no issue.
+#[derive(Clone)]
+struct Chat;
+
+#[async_trait]
+impl IssueThreads for Chat {
+    async fn run_issue(&self, _: &RemoteId, _: &RemoteId) -> Result<IssueRef, OrchestratorError> {
+        Err(OrchestratorError::NotFound)
+    }
+
+    async fn thread(&self, _: &RemoteId) -> Result<IssueThread, OrchestratorError> {
+        Err(OrchestratorError::NotFound)
+    }
+
+    async fn agent_role(&self, _: &RemoteId) -> Result<Option<String>, OrchestratorError> {
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl IssueWakeups for Chat {
+    async fn waits_for_status(
+        &self,
+        _: &RemoteId,
+        _: &RemoteId,
+        _: &str,
+    ) -> Result<bool, OrchestratorError> {
+        Err(OrchestratorError::NotFound)
+    }
+
+    async fn wake_at_status(
+        &self,
+        _: &RemoteId,
+        _: &RemoteId,
+        _: &str,
+        _: &str,
+    ) -> Result<(), OrchestratorError> {
+        Err(OrchestratorError::NotFound)
+    }
+}
+
+fn chat_host(role: &str) -> FogonHost {
+    let connect: Connect = Arc::new(|_| Ok(Arc::new(Chat) as _));
+    FogonHost::new(
+        Identity::new("default", role, role).unwrap(),
+        Runs::new(Arc::new(Run(true)), connect),
+    )
+}
+
 fn host(role: &str, run: bool) -> FogonHost {
     let connect: Connect = Arc::new(|_| Ok(Arc::new(Issue) as _));
     FogonHost::new(
@@ -125,6 +174,23 @@ async fn the_pack_is_for_the_runs_issue_and_the_roles_own_memory() {
         "{text}"
     );
     assert!(!text.contains("Check every bound"), "{text}");
+}
+
+/// A chat turn of the Chief of Staff has no issue: it still gets its role's own memory.
+#[tokio::test]
+async fn a_turn_without_an_issue_gets_the_roles_own_memory() {
+    let memory = memory().await;
+    let text = turn_pack(&memory, &chat_host("developer"), 4_000)
+        .await
+        .unwrap();
+    assert!(text.contains("# Context pack"), "{text}");
+    assert!(
+        text.contains("Run make check before every handoff."),
+        "{text}"
+    );
+    assert!(!text.contains("Check every bound"), "{text}");
+    assert!(text.contains("not on an issue"), "{text}");
+    assert!(!text.contains("FOGO-"), "{text}");
 }
 
 #[tokio::test]

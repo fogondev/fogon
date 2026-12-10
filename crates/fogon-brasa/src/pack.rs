@@ -13,6 +13,7 @@ use crate::FogonHost;
 
 /// The context pack of the current run, as Markdown framed as data: the role's long-term rules,
 /// the task's notes and linked lessons, within `budget_tokens`; what does not fit is a pointer.
+/// A run on no issue (a chat turn) gets the role's own memory only.
 ///
 /// # Errors
 /// A reason, naming no secret, when there is no run or its issue or the memory cannot be read.
@@ -26,7 +27,7 @@ pub async fn turn_pack<S: MemoryStore, E: EvidenceProvider, C: Clock>(
     let request = ContextRequest {
         space: identity.space.clone(),
         profile: identity.profile.clone(),
-        task: Some(task.clone()),
+        task: task.clone(),
         query: String::new(),
         budget_tokens,
         since: None,
@@ -35,6 +36,16 @@ pub async fn turn_pack<S: MemoryStore, E: EvidenceProvider, C: Clock>(
         .context_pack(&request)
         .await
         .map_err(|e| e.to_string())?;
+    let Some(task) = task else {
+        return Ok(format!(
+            "Fogón put your memory as {} here before this turn (D64). This turn is not on an \
+             issue (a chat turn), so it holds your role's own rules and lessons. Call \
+             `context_pack` with a query to rank earlier lessons for what you are about to do, \
+             and `recall` for the pointers.\n\n{}",
+            identity.profile,
+            render_pack(&pack)
+        ));
+    };
     Ok(format!(
         "Fogón put your memory for {task} ({}) here before this turn (D64). Call \
          `context_pack` with a query to rank earlier lessons for what you are about to do, and \

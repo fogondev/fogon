@@ -5,6 +5,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
 use fogon_core::shared::domain::Secret;
 use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
@@ -130,6 +131,13 @@ pub fn access(
     })
 }
 
+/// Why a memory tool that needs the run's issue cannot run in this turn.
+pub(crate) const NO_ISSUE: &str =
+    "this run works on no issue (a chat turn): only the role's own memory is available";
+
+/// A run, its issue and its orchestrator access.
+pub(crate) type CurrentRun = (RunAccess, IssueRef, Arc<dyn RunPorts>);
+
 /// The current run and a way to read its issue.
 #[derive(Clone)]
 pub struct Runs {
@@ -151,13 +159,21 @@ impl Runs {
 
     /// The current run, its issue and its orchestrator access.
     pub(crate) async fn current(&self) -> Result<(RunAccess, IssueRef, Arc<dyn RunPorts>), String> {
+        self.current_if_any()
+            .await?
+            .ok_or_else(|| NO_ISSUE.to_owned())
+    }
+
+    /// The current run, its issue and its orchestrator access; `None` when the run works on no
+    /// issue, as a chat turn of the Chief of Staff does.
+    pub(crate) async fn current_if_any(&self) -> Result<Option<CurrentRun>, String> {
         let run = self.source.current()?;
         let ports = (self.connect)(&run)?;
-        let issue = ports
-            .run_issue(&run.agent_id, &run.task_id)
-            .await
-            .map_err(|e| format!("the run's issue cannot be read: {e}"))?;
-        Ok((run, issue, ports))
+        match ports.run_issue(&run.agent_id, &run.task_id).await {
+            Ok(issue) => Ok(Some((run, issue, ports))),
+            Err(OrchestratorError::NotFound) => Ok(None),
+            Err(e) => Err(format!("the run's issue cannot be read: {e}")),
+        }
     }
 }
 

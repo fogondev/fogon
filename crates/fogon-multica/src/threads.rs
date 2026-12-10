@@ -130,6 +130,8 @@ impl IssueThreads for MulticaOrchestrator {
             .into_iter()
             .find(|row| row.id.eq_ignore_ascii_case(run_id))
             .and_then(|row| row.issue_id)
+            // A chat turn has no issue: Multica lists it with `issue_id: ""`.
+            .filter(|issue| !issue.trim().is_empty())
         else {
             return Err(OrchestratorError::NotFound);
         };
