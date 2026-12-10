@@ -11,7 +11,8 @@
 #
 # The evidence is versioned (D88): when the run wrote records, they are copied to
 # docs/experiments/<E-NNN>/runs/<run id>/{baseline,candidate}/ with report.txt, the output of
-# `fogon eval compare` over them, so anyone can recompute the decision from git.
+# `fogon eval compare --card <the experiment's card>` over them (the verdict by the card's own rule, the
+# cases and the details), so anyone can recompute the decision from git. The same report ends the terminal.
 set -eu
 
 fail() {
@@ -58,7 +59,13 @@ if [ -n "$run" ]; then
       [ -e "$record" ] && cp "$record" "$out/$side/"
     done
   done
-  "$fogon" eval compare "$out/baseline" "$out/candidate" > "$out/report.txt" 2>&1 || true
+  card=$(ls "$root/docs/experiments/$id"-*.md 2>/dev/null | head -n 1 || true)
+  if [ -n "$card" ]; then
+    "$fogon" eval compare "$out/baseline" "$out/candidate" --card "${card#"$root"/}" > "$out/report.txt" 2>&1 || true
+  else
+    "$fogon" eval compare "$out/baseline" "$out/candidate" > "$out/report.txt" 2>&1 || true
+  fi
+  cat "$out/report.txt"
   echo "evidence of $id written to $out (commit it with the card's result)"
 fi
 exit "$status"

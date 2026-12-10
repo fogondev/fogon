@@ -10,8 +10,8 @@ use fogon_core::evals::application::{
     RunOptions, SuiteSource, check_suite, compare_records, grade_record, run_case,
 };
 use fogon_core::evals::domain::{
-    Case, CaseComparison, CaseGrade, Comparison, Direction, Judgment, ScriptedAgent, SideRate,
-    Verdict, percent_delta, printable,
+    Card, Case, CaseComparison, CaseGrade, Comparison, Direction, Judgment, ScriptedAgent,
+    SideRate, Verdict, case_summary, percent_delta, printable,
 };
 use fogon_core::metrics::domain::CostRules;
 use fogon_evals::{
@@ -80,8 +80,16 @@ pub(crate) enum EvalCommand {
     /// Judgments are compared only like with like: both sides judged by the same grader model,
     /// rubric version and prompt version, or the comparison is refused.
     ///
+    /// Prints, in this order: what was tested (with `--card`), the card's verdict, one line per
+    /// case saying who did better, and the details (every number of the comparison).
+    ///
+    /// With `--card <E-NNN-name.md>` the verdict is the card's own decision rule, read from the
+    /// `fogon: experiment-rule` block of its "Decision rule" section, checked line by line (see
+    /// docs/experiments/README.md). A card with no such block gets no verdict; a malformed block is
+    /// an error (exit code 2) naming the card and the field.
+    ///
     /// Refuses (exit code 2) when the sides differ in a suite input that is not under test. Exit
-    /// code 1 when a case's pass rate dropped.
+    /// code 1 when the aggregate pass rate is worse (the card does not change it).
     Compare {
         /// Directory of baseline records (`*.json`).
         #[arg(value_name = "BASELINE")]
@@ -92,6 +100,9 @@ pub(crate) enum EvalCommand {
         /// The evals directory.
         #[arg(long, value_name = "DIR", default_value = "evals")]
         evals: PathBuf,
+        /// The experiment card (`docs/experiments/E-NNN-name.md`) whose rule gives the verdict.
+        #[arg(long, value_name = "CARD")]
+        card: Option<PathBuf>,
     },
     /// Prepare real eval runs: store the Claude Code token in the system keychain and build the
     /// eval container image `fogon-eval:<tag>` from `evals/harness/Dockerfile`.
@@ -322,7 +333,8 @@ pub(crate) fn run(
             baseline,
             candidate,
             evals,
-        } => compare(out, err, &evals, &baseline, &candidate),
+            card,
+        } => compare(out, err, &evals, &[&baseline, &candidate], card.as_deref()),
         EvalCommand::Replay {
             cases,
             evals,
@@ -474,11 +486,18 @@ fn compare(
     out: &mut dyn Write,
     err: &mut dyn Write,
     evals: &Path,
-    baseline: &Path,
-    candidate: &Path,
+    sides: &[&Path; 2],
+    card: Option<&Path>,
 ) -> ExitCode {
-    let records = read_records(baseline).and_then(|b| Ok((b, read_records(candidate)?)));
-    let (base, cand) = match records {
+    let card = match card.map(read_card).transpose() {
+        Ok(card) => card,
+        Err(reason) => {
+            say(err, &safe(&format!("error: {reason}")));
+            return ExitCode::from(2);
+        }
+    };
+    let records = read_records(sides[0]).and_then(|b| Ok((b, read_records(sides[1])?)));
+    let (before, after) = match records {
         Ok(pair) => pair,
         Err(reason) => {
             say(err, &safe(&format!("error: {reason}")));
@@ -486,9 +505,9 @@ fn compare(
         }
     };
     let suite = FsSuite::new(evals, YamlCaseParser);
-    match compare_records(&suite, base, cand, &CostRules::default()) {
+    match compare_records(&suite, before, after, &CostRules::default()) {
         Ok(comparison) => {
-            print_comparison(out, &comparison);
+            print_report(out, &suite, &comparison, card.as_ref(), sides);
             ExitCode::from(u8::from(comparison.regressions > 0))
         }
         Err(reason) => {
@@ -496,6 +515,146 @@ fn compare(
             ExitCode::from(2)
         }
     }
+}
+
+/// Reads and parses a card; the error names the card.
+fn read_card(path: &Path) -> Result<Card, String> {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("card {shown}: {e}"))?;
+    Card::parse(&text).map_err(|reason| format!("card {shown}: {reason}"))
+}
+
+const WIDTH: usize = 100;
+
+/// `label` and `text` wrapped at [`WIDTH`], the continuation lines under the text.
+fn wrapped(label: &str, text: &str) -> Vec<String> {
+    let indent = " ".repeat(label.len());
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = label.to_owned();
+    for word in text.split_whitespace() {
+        if line.len() > indent.len() && line.len() + 1 + word.len() > WIDTH {
+            lines.push(std::mem::replace(&mut line, indent.clone()));
+        }
+        if line.len() > indent.len() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    lines.push(line);
+    lines
+}
+
+/// The first `max` characters of `text` cut at a word, with an ellipsis when it was longer.
+fn shortened(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        return text;
+    }
+    let cut: String = text.chars().take(max).collect();
+    let head = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}...", head.trim_end_matches([',', ';', ':', '.']))
+}
+
+/// What was tested, the card's verdict, who did better in each case, then the details.
+fn print_report(
+    out: &mut dyn Write,
+    suite: &dyn SuiteSource,
+    comparison: &Comparison,
+    card: Option<&Card>,
+    sides: &[&Path; 2],
+) {
+    if let Some(card) = card {
+        say(out, &safe(&card.title));
+        say(out, "Baseline:  roles/ as on develop (the production pack)");
+        for line in wrapped("Candidate: ", &card.change)
+            .into_iter()
+            .chain(wrapped("Question:  ", &card.hypothesis))
+        {
+            say(out, &safe(&line));
+        }
+        say(out, "");
+        print_verdict(out, comparison, card);
+    } else {
+        say(out, &safe(&format!("Baseline:  {}", sides[0].display())));
+        say(out, &safe(&format!("Candidate: {}", sides[1].display())));
+        say(out, "");
+    }
+    say(out, "Per case (what it tests -> who did better)");
+    for case in &comparison.cases {
+        say(
+            out,
+            &safe(&format!("  {}  {}", case.case, case_summary(case))),
+        );
+        if let Ok(known) = suite.case(&case.case) {
+            say(
+                out,
+                &safe(&format!("      {}", shortened(&known.description, 100))),
+            );
+        }
+    }
+    say(out, "");
+    say(out, "Details");
+    print_comparison(out, comparison);
+}
+
+fn print_verdict(out: &mut dyn Write, comparison: &Comparison, card: &Card) {
+    let Some(rule) = &card.rule else {
+        say(
+            out,
+            "VERDICT BY THE CARD'S RULE: no machine-readable rule in the card",
+        );
+        print_decision(out, card);
+        return;
+    };
+    let verdict = rule.evaluate(comparison);
+    say(
+        out,
+        &format!(
+            "VERDICT BY THE CARD'S RULE: keep the {}",
+            if verdict.keep_candidate {
+                "candidate"
+            } else {
+                "baseline"
+            }
+        ),
+    );
+    let who =
+        |l: &fogon_core::evals::domain::RuleLine| if l.main { "main metric" } else { "guard" };
+    let mark =
+        |l: &fogon_core::evals::domain::RuleLine| if l.passed { "\u{2713}" } else { "\u{2717}" };
+    let measured = |l: &fogon_core::evals::domain::RuleLine| format!("{} {}", l.label, l.observed);
+    let width = verdict
+        .lines
+        .iter()
+        .map(|l| measured(l).chars().count())
+        .max()
+        .unwrap_or(0);
+    for line in &verdict.lines {
+        let note = if line.note.is_empty() {
+            String::new()
+        } else {
+            format!("   {}", line.note)
+        };
+        say(
+            out,
+            &safe(&format!(
+                "  {} {:<11}  {:<width$}   needed: {}{note}",
+                mark(line),
+                who(line),
+                measured(line),
+                line.needed
+            )),
+        );
+    }
+    say(out, &format!("  -> {}", verdict.conclusion()));
+    print_decision(out, card);
+}
+
+fn print_decision(out: &mut dyn Write, card: &Card) {
+    if let Some(decision) = &card.decision {
+        say(out, &safe(&format!("Card decision: {decision}")));
+    }
+    say(out, "");
 }
 
 pub(crate) fn print_comparison(out: &mut dyn Write, comparison: &Comparison) {

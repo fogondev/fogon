@@ -44,9 +44,12 @@ away afterwards.
 
 The report goes into the card's "Result", and the evidence goes into git (D88): `make experiment` copies the run's
 records to `docs/experiments/E-NNN/runs/<run id>/baseline/` and `candidate/` with `report.txt`, the output of
-`fogon eval compare` over them. Commit that directory in the pull request that fills the result. Anyone can recompute
+`fogon eval compare --card` over them (see "Reading the report"). Commit that directory in the pull request that fills the result. Anyone can recompute
 the decision later, with no tokens: `fogon eval compare docs/experiments/E-NNN/runs/<run id>/baseline
-docs/experiments/E-NNN/runs/<run id>/candidate`. The records hold the fixtures' synthetic issues, the effects and the
+docs/experiments/E-NNN/runs/<run id>/candidate --card docs/experiments/E-NNN-<name>.md --evals <dir>/evals`, where
+`<dir>` holds the cases of the commit that ran the experiment (`git archive <commit> evals | tar -x -C <dir>`):
+`compare` grades the records again against the cases it is given, so a case repaired later changes the numbers.
+The records hold the fixtures' synthetic issues, the effects and the
 token counts, redacted like every record (`evals/README.md`); nothing from real projects.
 
 **5. Decide by the card's rule.** Use the aggregate verdicts of `fogon eval run` / `fogon eval compare` (pass rate
@@ -66,6 +69,51 @@ of the period, `fogon stats --rates --since <the switch date> --json > docs/expe
 a short reading in the card's "Real use" close the experiment in git; the rates live in the local state
 (`~/.fogon/state.db`) until then.
 
+## Reading the report
+
+`make experiment` ends with, and `report.txt` holds, the output of `fogon eval compare <baseline> <candidate> --card <card>`:
+
+1. **What was tested**: the card's title, the baseline, the candidate (the card's "Change") and the question (its
+   "Hypothesis").
+2. **`VERDICT BY THE CARD'S RULE`**: `keep the baseline` or `keep the candidate`, with one line per check of the rule:
+   `✓`/`✗`, what was observed and what the rule needed. Every check must hold to keep the candidate. The line
+   `Card decision:` is the card's own "Decision", so a human exception to the rule (E-005, D90) shows next to the
+   verdict the rule gave.
+3. **Per case**: what each case tests and who did better: `candidate better` or `baseline better` only when the
+   difference in that case's pass counts is significant (Fisher exact test, p < 0.05), otherwise `tie`; a token
+   change of 10% or more is added.
+4. **Details**: every number of the comparison, as `fogon eval compare` prints it without `--card`.
+
+The verdict is computed by the program from the rule block in the card, never by hand. Without `--card` the report has
+no verdict. A card with no block gets the header, the cases and `no machine-readable rule in the card`. A malformed or
+unknown block is an error (exit code 2) naming the card and the field. The exit code does not depend on the card: 1
+only when the aggregate pass rate is worse.
+
+### The rule block
+
+Inside the card's `## Decision rule` section, a fenced `yaml` block that starts with `fogon: experiment-rule`. It
+repeats the written rule in a form the program reads, so write both and keep them equal:
+
+```yaml
+fogon: experiment-rule
+main: {metric: failures, criterion: header-valid, fewer: true, p_below: 0.05, label: invalid headers}
+guards:
+  - {metric: passes, not: lower, scope: each_case}
+  - {metric: tokens, at_most: 10}
+```
+
+`main` is one check and `guards` a list of checks, each a one-line `{key: value, ...}` mapping (this small subset of
+YAML is all that is read). A check has a `metric`, exactly one test, and optionally `scope: each_case` and a `label`.
+
+| `metric` | Test | Holds when |
+| --- | --- | --- |
+| `pass_rate` | `not: worse` | the aggregate pass-rate verdict is not `worse` |
+| `passes` | `not: lower` | the passes are not fewer (`scope: each_case`: in no case) |
+| `tokens`, `cost`, `time` | `not: higher` / `not: lower` | the verdict of the 95% interval of the change in the median is not that |
+| `tokens`, `cost`, `time` | `interval_below: -10` | the whole 95% interval of the change in the median is below -10% |
+| `tokens`, `cost`, `time` | `at_most: 10` | the point change of the median is at most +10% (`scope: each_case`: in every case) |
+| `failures` | `criterion: <rubric id>`, `fewer: true`, optional `p_below: 0.05` | the candidate fails the criterion in fewer runs, pooled over all cases, and (with `p_below`) the two-sided Fisher exact test on the pooled 2x2 table has p below it |
+
 ## Why the same cases on both sides
 
 Two different issues differ more than two versions of the brigade do: if the second batch of features is cheaper,
@@ -80,5 +128,5 @@ quality or cost between different features.
 | --- | --- | --- |
 | 1-3 Classify, card, implement | does or proposes it | approves the card |
 | 4 Measure | guard lists and tests | `fogon eval run` |
-| 5 Decide | applies the rule and shows the number | confirms; decides when a `D<N>` is involved |
+| 5 Decide | reads the verdict the program prints and shows the number | confirms; decides when a `D<N>` is involved |
 | 6 Watch | the weekly report | reads it |

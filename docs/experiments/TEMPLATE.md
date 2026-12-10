@@ -27,6 +27,16 @@ Written before measuring, with numbers. Example: "Kept when the aggregate pass r
 95% interval of the change in median tokens is entirely below 0 and its upper end is -10% or lower. A tie keeps the
 baseline."
 
+The program reads this block (`fogon eval compare --card`) and prints the verdict of the rule above, check by check; write the rule in words and in the block, equal (the grammar is in `README.md`):
+
+```yaml
+fogon: experiment-rule
+main: {metric: tokens, interval_below: -10}
+guards:
+  - {metric: pass_rate, not: worse}
+  - {metric: passes, not: lower, scope: each_case}
+```
+
 ## How it is measured
 
 The exact command, the cases and the number of repeats. Example:

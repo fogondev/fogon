@@ -35,6 +35,16 @@ Rewritten before measuring (2026-12-09, Andrew): the first version judged each c
 case", "no case passes fewer runs"), which with 3 runs per case is noise; E-001 showed it. The aggregate verdicts
 exist since #180/#181.
 
+The program reads this block (`fogon eval compare --card`) and prints the verdict of the rule above, check by check:
+
+```yaml
+fogon: experiment-rule
+main: {metric: tokens, interval_below: -10}
+guards:
+  - {metric: pass_rate, not: worse}
+  - {metric: time, not: higher}
+```
+
 ## How it is measured
 
 ```sh

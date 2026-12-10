@@ -51,7 +51,7 @@ fn record(case: &str) -> RunRecord {
 }
 
 /// `usage` is `(tokens, micro-USD, milliseconds)`.
-fn graded(case: &str, passed: bool, usage: (u64, u64, u64), failed: &[&str]) -> Graded {
+pub(super) fn graded(case: &str, passed: bool, usage: (u64, u64, u64), failed: &[&str]) -> Graded {
     let (tokens, cost, ms) = usage;
     Graded {
         record: record(case),
@@ -88,7 +88,7 @@ fn graded(case: &str, passed: bool, usage: (u64, u64, u64), failed: &[&str]) -> 
     }
 }
 
-fn rubric() -> Rubric {
+pub(super) fn rubric() -> Rubric {
     let criterion = |id: &str| Criterion {
         id: id.into(),
         applies_to: AppliesTo::default(),

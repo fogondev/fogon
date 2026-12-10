@@ -8,6 +8,9 @@ mod compare_tests;
 mod container;
 #[cfg(test)]
 mod container_tests;
+mod experiment;
+#[cfg(test)]
+mod experiment_tests;
 mod glob;
 mod grade;
 #[cfg(test)]
@@ -34,6 +37,7 @@ pub use compare::{
     CaseComparison, Comparison, CriterionRate, Graded, JudgeRate, MIN_CASES, MIN_RUNS,
     MetricSummary, PassSummary, SIGNIFICANCE, Samples, Side, SideRate, compare, percent_delta,
 };
+pub use experiment::{Card, Rule, RuleLine, RuleVerdict, Winner, case_summary, winner};
 pub use redact::{REDACTED, redact};
 pub use rubric::{
     APPROVED_GRADER_MODELS, AppliesTo, Check, Criterion, CriterionKind, Grader, Language, Rubric,

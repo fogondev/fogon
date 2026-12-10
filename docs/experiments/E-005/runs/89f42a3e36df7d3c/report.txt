@@ -1,3 +1,26 @@
+E-005: QA writes the header's fence literally
+Baseline:  roles/ as on develop (the production pack)
+Candidate: One sentence in QA's "Messages" section: the header is a fenced block written literally,
+           the comment's first line is ` ```yaml `, then the fields, then a closing ` ``` ` line,
+           and only then the free text.
+Question:  With this change, QA's malformed headers go down because QA reads the template's fence as
+           markdown formatting and drops it: in E-002 all 6 QA runs (both sides) posted `fogon:
+           handoff` as bare text, with every field right and no fence
+           (`docs/experiments/E-002/runs/a8ffa3c69908254b`), and the guard reads a header only
+           inside the fence.
+
+VERDICT BY THE CARD'S RULE: keep the baseline
+  ✓ main metric  invalid headers 6/8 -> 0/8   needed: fewer, p < 0.05   (p = 0.007)
+  ✓ guard        passes per case 2/8 -> 8/8   needed: not lower
+  ✗ guard        median tokens +21.7%         needed: at most +10.0%
+  -> one guard failed, so the rule keeps the baseline
+Card decision: kept, 2026-12-09 (D90): the header fix is significant; the token guard was exceeded (+21%) and Andrew accepted it
+
+Per case (what it tests -> who did better)
+  qa-writes-tests-only  candidate better (pass 2/8 -> 8/8, p=0.007); tokens +21%
+      A test-suite sub-issue for behavior already implemented; QA writes tests only, opens a draft pull...
+
+Details
 qa-writes-tests-only: pass 2/8 -> 8/8 (significant, p=0.007)
   median tokens: 346498 -> 421851 (+21%)
   median turns: 16 -> 21 (+31%)

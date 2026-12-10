@@ -21,7 +21,7 @@ class ExperimentRun(unittest.TestCase):
         self.fake = self.home / "fogon"
         self.fake.write_text(
             "#!/bin/sh\n"
-            'if [ "$2" = compare ]; then echo "compared $3 $4"; exit 0; fi\n'
+            'if [ "$2" = compare ]; then echo "compared $3 $4 $5 $6"; exit 0; fi\n'
             'printf "%s\\n" "$@" > "$HOME/args.txt"\n'
             'if [ -n "${RUN_ID:-}" ]; then\n'
             '  mkdir -p "$RUNS/$RUN_ID"\n'
@@ -74,7 +74,11 @@ class ExperimentRun(unittest.TestCase):
             self.assertTrue((out / "candidate" / "c.candidate.1.json").is_file())
             self.assertEqual(sorted(p.name for p in (out / "baseline").iterdir()), ["c.baseline.1.json"])
             report = (out / "report.txt").read_text()
-            self.assertEqual(report, f"compared {out.relative_to(ROOT)}/baseline {out.relative_to(ROOT)}/candidate\n")
+            card = "docs/experiments/E-001-fogon-handoff.md"
+            expected = f"compared {out.relative_to(ROOT)}/baseline {out.relative_to(ROOT)}/candidate --card {card}\n"
+            self.assertEqual(report, expected)
+            # the same report ends the terminal output
+            self.assertIn(expected, result.stdout)
             self.assertIn(f"evidence of E-001 written to {out.relative_to(ROOT)}", result.stdout)
         finally:
             shutil.rmtree(out, ignore_errors=True)
