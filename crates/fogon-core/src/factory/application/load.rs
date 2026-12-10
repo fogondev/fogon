@@ -72,7 +72,10 @@ pub fn load_factory(
     validate(draft, env).map_err(LoadFactoryError::Invalid)
 }
 
-fn validate(draft: FactoryDraft, env: &dyn Environment) -> Result<Factory, Vec<ConfigIssue>> {
+pub(super) fn validate(
+    draft: FactoryDraft,
+    env: &dyn Environment,
+) -> Result<Factory, Vec<ConfigIssue>> {
     let mut v = Validator {
         env,
         issues: Vec::new(),

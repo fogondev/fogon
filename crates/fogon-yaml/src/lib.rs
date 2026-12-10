@@ -5,16 +5,19 @@
 //! tags turned into types. Error messages never contain a value from the file, only its location,
 //! the kind of problem and key names (escaped and truncated).
 
+pub mod atomic;
 mod chat;
 mod dto;
 mod errors;
 mod evals;
+mod folders;
 mod pack;
 mod qa;
 mod render;
 
 pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
 pub use evals::YamlCaseParser;
+pub use folders::{DiskFiles, DiskFolders, DiskProbe, parse_project, render_project};
 pub use pack::{EmbeddedBrigadePack, role_doc, role_model, role_toggles};
 pub use qa::YamlScenarioParser;
 pub use render::render_factory;

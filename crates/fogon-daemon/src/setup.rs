@@ -2,9 +2,7 @@
 //! /v1/setup/orchestrator`, `POST /v1/setup/projects/inspect`) and `GET /v1/doctor`
 //! (FOGO-95, ADR 0015). Every one of them only reads.
 
-use std::fs::{File, Metadata};
-use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -314,27 +312,10 @@ fn read_config(path: &Path) -> Option<String> {
     read_checked(path, &before)
 }
 
-/// Opens `path` and reads it only if the open descriptor is the file `before` described (same
-/// device and inode), a regular file, and at most 64 KiB. At most 64 KiB + 1 bytes are read, so
-/// a file that grows cannot overrun the read.
+/// The text of `path` when the open descriptor is the file `before` described and it is a small
+/// regular file (see [`fogon_yaml::atomic::read_checked`]).
 fn read_checked(path: &Path, before: &Metadata) -> Option<String> {
-    if !before.file_type().is_file() {
-        return None;
-    }
-    let file = File::open(path).ok()?;
-    let now = file.metadata().ok()?;
-    if !now.file_type().is_file()
-        || (now.dev(), now.ino()) != (before.dev(), before.ino())
-        || now.len() > MAX_CONFIG
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_CONFIG + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_CONFIG {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
+    fogon_yaml::atomic::read_checked(path, before, MAX_CONFIG)
 }
 
 #[cfg(test)]

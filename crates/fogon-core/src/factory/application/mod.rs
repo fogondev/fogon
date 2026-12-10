@@ -16,6 +16,7 @@ mod plan;
 mod plan_text;
 mod planner;
 mod ports;
+mod project_folders;
 mod role_policy;
 mod runtime_port;
 mod runtime_resolution;
@@ -30,6 +31,8 @@ mod apply_tests;
 mod load_tests;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod project_folders_tests;
 #[cfg(test)]
 mod state_store_tests;
 #[cfg(test)]
@@ -71,6 +74,11 @@ pub use plan::{
     SyncError, SyncPlan, WorkflowChange, plan_sync, sync_scope,
 };
 pub use ports::{Environment, FactorySource, FactorySourceError, Orchestrator, OrchestratorError};
+pub use project_folders::{
+    AddFolderError, AddedFolder, FolderContext, FolderProbe, FolderProject, LoadedFactory,
+    OpenedProject, PROJECT_FILE, ProjectFolders, RemoveFolderError, RemovedFolder,
+    add_project_folder, load_factory_with_folders, remove_project_folder,
+};
 pub use role_policy::{RolePolicy, role_policy};
 pub use runtime_port::{
     AuthMethod, ForeignOwner, LoginSource, LoginState, LoginStatus, ProviderState, ProviderStatus,
