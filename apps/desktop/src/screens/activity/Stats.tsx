@@ -13,6 +13,7 @@ import {
   formatDateRange,
   formatDuration,
   formatTokens,
+  InlineWarning,
   IssueLink,
   issueStatusLabel,
   MISSING,
@@ -25,7 +26,7 @@ import {
   stationName,
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { periodToRange, rangeToParams } from "./format.ts";
@@ -264,18 +265,6 @@ function plural(count: unknown, noun: string): string {
 /** A row's key: its name, or its place when the daemon sent none. */
 const keyOf = (name: string | null, r: Row, all: Row[]) => name ?? `#${all.indexOf(r)}`;
 
-function Note({ tone, children }: { tone: "warning" | "muted"; children: ReactNode }) {
-  return (
-    <p
-      className={
-        tone === "warning" ? "text-label text-status-warning" : "text-label text-ink-muted"
-      }
-    >
-      {children}
-    </p>
-  );
-}
-
 function Document({ doc }: { doc: Doc }) {
   const total = obj(doc.total);
   const byRole = rows(doc.by_role);
@@ -376,13 +365,13 @@ function Document({ doc }: { doc: Doc }) {
       {unpriced.length + subscription.length + incomplete.length === 0 ? null : (
         <div className="flex flex-col gap-1">
           {unpriced.length === 0 ? null : (
-            <Note tone="warning">{`No price for: ${unpriced.join(", ")}`}</Note>
+            <InlineWarning size="sm">{`No price for: ${unpriced.join(", ")}`}</InlineWarning>
           )}
           {subscription.length === 0 ? null : (
-            <Note tone="muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</Note>
+            <p className="text-label text-ink-muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</p>
           )}
           {incomplete.length === 0 ? null : (
-            <Note tone="warning">{`Timelines cut short for: ${incomplete.join(", ")}`}</Note>
+            <InlineWarning size="sm">{`Timelines cut short for: ${incomplete.join(", ")}`}</InlineWarning>
           )}
         </div>
       )}

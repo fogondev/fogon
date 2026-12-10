@@ -33,6 +33,11 @@ describe("Card", () => {
     expect(none?.className).toContain("p-0");
     expect(md?.className).not.toContain("shadow");
   });
+
+  it("insets a list by 4 px, so its rows' hover fill keeps an edge", () => {
+    const { container } = render(<Card padding="list">rows</Card>);
+    expect((container.firstElementChild as HTMLElement).className).toContain("p-1");
+  });
 });
 
 describe("EmptyState", () => {

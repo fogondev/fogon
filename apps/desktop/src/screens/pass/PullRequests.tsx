@@ -120,7 +120,7 @@ export function PullRequests({ pass }: { pass: Pass }) {
           />
         </Card>
       ) : (
-        <Card padding="none" className="p-1">
+        <Card padding="list">
           <List label="Pull requests">
             {pass.prs.map((pr) => (
               <PullRequestRow key={pr.url} pr={pr} />

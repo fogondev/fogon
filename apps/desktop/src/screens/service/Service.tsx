@@ -104,11 +104,7 @@ function secondsBefore(base: number, seconds: number | null): number | null {
 
 /** A section's list inside one flat surface: rows, never a stack of cards. */
 function Surface({ children }: { children: ReactNode }) {
-  return (
-    <Card padding="none" className="p-1">
-      {children}
-    </Card>
-  );
+  return <Card padding="list">{children}</Card>;
 }
 
 /** The project filter: a segmented control for a few projects, a select for many. */

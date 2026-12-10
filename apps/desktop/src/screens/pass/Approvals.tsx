@@ -267,7 +267,7 @@ export function Approvals({ issue, ready }: { issue: string; ready: boolean }) {
       count={shown.size}
       description="Commands a station's guard refused on this issue."
     >
-      <Card padding="none" className="p-1">
+      <Card padding="list">
         <List label="Approval cards">
           {[...shown.values()].map((card) => (
             <CardRow key={card.id} card={card} decision={decisions[card.id]} onDecide={decide} />

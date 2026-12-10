@@ -52,10 +52,18 @@ export function Chip({ tone = "neutral", size = "default", className, ...props }
   );
 }
 
-/** How much room a card leaves around its content: `none` for a list or table that runs edge to edge. */
-export type CardPadding = "none" | "sm" | "md";
+/**
+ * How much room a card leaves around its content: `none` for a table that runs edge to edge, `list` (4 px) for a
+ * `List` whose rows' hover fill keeps an edge, `sm` and `md` for other content.
+ */
+export type CardPadding = "none" | "list" | "sm" | "md";
 
-const CARD_PADDING: Record<CardPadding, string> = { none: "p-0", sm: "p-3", md: "p-4" };
+const CARD_PADDING: Record<CardPadding, string> = {
+  none: "p-0",
+  list: "p-1",
+  sm: "p-3",
+  md: "p-4",
+};
 
 /** Props of {@link Card}. */
 export interface CardProps extends HTMLAttributes<HTMLDivElement> {

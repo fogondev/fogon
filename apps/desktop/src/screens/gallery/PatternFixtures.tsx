@@ -163,7 +163,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
     </div>
   ),
   "list-row-body": () => (
-    <Card padding="none" className="max-w-3xl p-1">
+    <Card padding="list" className="max-w-3xl">
       <List label="Pull requests">
         <ListRow
           leading={
