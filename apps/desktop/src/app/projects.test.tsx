@@ -49,10 +49,17 @@ function plan(over: Json = {}): Json {
   };
 }
 
-const inspection = (present: boolean): Json => ({
+const inspection = (present: boolean, projectName: string | null = present ? "alpha" : null): Json => ({
   path: "/Users/me/alpha",
   git_root: true,
-  fogon: { present, adr: present, contracts: present, specs: present, scope: present },
+  fogon: {
+    present,
+    adr: present,
+    contracts: present,
+    specs: present,
+    scope: present,
+    project_name: projectName,
+  },
   home_repo: "https://github.com/acme/alpha",
   linked_repos: [],
   project: null,
@@ -255,7 +262,9 @@ describe("opening a folder (S2)", () => {
     await openFolder(user, "/Users/me/alpha");
     expect(pick).toHaveBeenCalledWith("pick_folder");
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText(/Found .fogon\/ here/)).toBeTruthy();
+    const found = await within(dialog).findByText(/Found .fogon\/ here/);
+    expect(found.textContent).toBe("Found .fogon/ here: Fogón loads the project alpha from it.");
+    expect(within(dialog).queryByRole("textbox", { name: "Project name" })).toBeNull();
     expect(calls.find((c) => c.path === "/v1/setup/projects/inspect")?.body).toEqual({
       path: "/Users/me/alpha",
     });
@@ -306,6 +315,19 @@ describe("opening a folder (S2)", () => {
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toContain("the folder has no GitHub origin");
     expect(alert.textContent).toContain("invalid_path");
+  });
+
+  it("asks for the name up front when the .fogon/ has no project file", async () => {
+    const user = userEvent.setup();
+    const { calls } = mount({ inspect: () => Response.json(inspection(true, null)) });
+    await openFolder(user, "/Users/me/alpha");
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/no project file: name the project/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Open project" }));
+    await within(dialog).findByText("alpha is open");
+    const posts = calls.filter((c) => c.path === "/v1/setup/projects");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.body).toEqual({ path: "/Users/me/alpha", name: "alpha" });
   });
 
   it("asks for the name when the .fogon/ has no project file (invalid_name)", async () => {

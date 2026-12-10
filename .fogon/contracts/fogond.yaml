@@ -1423,13 +1423,18 @@ components:
         git_root: { type: boolean }
         fogon:
           type: object
-          required: [present, adr, contracts, specs, scope]
+          required: [present, adr, contracts, specs, scope, project_name]
           properties:
             present: { type: boolean }
             adr: { type: boolean }
             contracts: { type: boolean }
             specs: { type: boolean }
             scope: { type: boolean }
+            project_name:
+              type: [string, "null"]
+              description: >-
+                The `name` of `.fogon/project.yaml` when it is a valid project file (D94), read like
+                `bringProject` reads it; null without one or when it is invalid (opening the folder says why).
         home_repo:
           type: [string, "null"]
           description: >-

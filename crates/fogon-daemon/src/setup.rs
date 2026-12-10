@@ -11,15 +11,15 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use fogon_core::factory::application::FolderProbe;
 use fogon_core::factory::application::{
     CheckStatus, CliLogin, CredentialKey, DoctorReport, ProviderProbe,
 };
+use fogon_core::factory::application::{FolderProbe, FolderProject, ProjectFolders};
 use fogon_core::factory::domain::{Factory, Provider};
 use fogon_core::shared::domain::{is_cf, origin_url, same_repository, strip_remote_url};
 use fogon_host_runtime::{CliProbe, GH_DEADLINE};
 use fogon_multica::normalize_base_url;
-use fogon_yaml::DiskProbe;
+use fogon_yaml::{DiskFolders, DiskProbe};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -178,7 +178,8 @@ pub(crate) async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Respons
         _ => return invalid_body(),
     };
     let home = app.home.clone();
-    let read = tokio::task::spawn_blocking(move || read_folder(&path, home.as_deref()));
+    let folders = app.folders.clone();
+    let read = tokio::task::spawn_blocking(move || read_folder(&path, home.as_deref(), &folders));
     let folder = match tokio::time::timeout(INSPECT_DEADLINE, read).await {
         Ok(Ok(Ok(folder))) => folder,
         Ok(Ok(Err(why))) => return failure(StatusCode::BAD_REQUEST, "invalid_path", why),
@@ -251,9 +252,9 @@ struct Folder {
 }
 
 /// Checks `raw` against the path rules and reads the folder with the core's probe (the same one
-/// "open a folder" uses). Runs on a blocking thread. The error is a few words that never repeat
-/// the path.
-fn read_folder(raw: &str, home: Option<&Path>) -> Result<Folder, &'static str> {
+/// "open a folder" uses) and its project file with the same reader (D94). Runs on a blocking
+/// thread. The error is a few words that never repeat the path.
+fn read_folder(raw: &str, home: Option<&Path>, folders: &Path) -> Result<Folder, &'static str> {
     let path = checked_path(raw, home)?;
     let is_dir =
         |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir());
@@ -272,6 +273,12 @@ fn read_folder(raw: &str, home: Option<&Path>) -> Result<Folder, &'static str> {
     };
     let fogon = path.join(".fogon");
     let present = is_dir(&fogon);
+    // Only a valid project file names the project; why an invalid one is refused is said when
+    // the folder is opened.
+    let project_name = match DiskFolders::new(folders, 0).read_project(&path) {
+        FolderProject::Found(project) if present => Some(project.name),
+        _ => None,
+    };
     Ok(Folder {
         path: raw.to_owned(),
         git_root,
@@ -281,6 +288,7 @@ fn read_folder(raw: &str, home: Option<&Path>) -> Result<Folder, &'static str> {
             "contracts": present && is_dir(&fogon.join("contracts")),
             "specs": present && is_dir(&fogon.join("specs")),
             "scope": present && is_file(&fogon.join("scope.md")),
+            "project_name": project_name,
         }),
         home_repo,
     })
@@ -311,6 +319,9 @@ mod tests {
     use fogon_core::factory::application::Check;
 
     use super::*;
+
+    /// The list of opened folders: the inspect never reads it.
+    const NO_LIST: &str = "/nonexistent/folders.yaml";
 
     #[tokio::test]
     async fn runs_are_one_at_a_time() {
@@ -368,17 +379,24 @@ mod tests {
         let folder = path.join("shop");
         std::fs::create_dir(&folder).unwrap();
         let raw = folder.to_str().unwrap();
-        assert!(read_folder(raw, Some(&path)).is_ok());
+        assert!(read_folder(raw, Some(&path), Path::new(NO_LIST)).is_ok());
         assert_eq!(
-            read_folder(raw, None).unwrap_err(),
+            read_folder(raw, None, Path::new(NO_LIST)).unwrap_err(),
             "must be inside your home folder"
         );
-        assert!(read_folder(path.to_str().unwrap(), Some(&path)).is_err());
+        assert!(read_folder(path.to_str().unwrap(), Some(&path), Path::new(NO_LIST)).is_err());
         // Component-wise: `/x/ab` is not below `/x/a`.
         let sibling = path.join("a");
         std::fs::create_dir(&sibling).unwrap();
         std::fs::create_dir(path.join("ab")).unwrap();
-        assert!(read_folder(path.join("ab").to_str().unwrap(), Some(&sibling)).is_err());
+        assert!(
+            read_folder(
+                path.join("ab").to_str().unwrap(),
+                Some(&sibling),
+                Path::new(NO_LIST),
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -394,9 +412,13 @@ mod tests {
             )
         };
         let read = || {
-            read_folder(folder.to_str().unwrap(), Some(folder.parent().unwrap()))
-                .unwrap()
-                .home_repo
+            read_folder(
+                folder.to_str().unwrap(),
+                Some(folder.parent().unwrap()),
+                Path::new(NO_LIST),
+            )
+            .unwrap()
+            .home_repo
         };
         std::fs::write(&config, origin(0)).unwrap();
         assert_eq!(read().as_deref(), Some("https://h/o/r"));
