@@ -68,10 +68,10 @@ async function pickDays(
   first: string,
   second: string,
 ) {
-  await user.click(screen.getByRole("button", { name: new RegExp(`^${label}:`) }));
+  await user.click(screen.getByRole("button", { name: (name) => name.startsWith(`${label}:`) }));
   const grid = await screen.findByRole("grid");
-  await user.click(within(grid).getByRole("button", { name: new RegExp(first) }));
-  await user.click(within(grid).getByRole("button", { name: new RegExp(second) }));
+  await user.click(within(grid).getByRole("button", { name: (name) => name.includes(first) }));
+  await user.click(within(grid).getByRole("button", { name: (name) => name.includes(second) }));
   await waitFor(() => expect(screen.queryByRole("grid")).toBeNull());
 }
 
