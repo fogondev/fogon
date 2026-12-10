@@ -1,5 +1,5 @@
-import { Ember } from "@fogon/brand";
-import { Button, Notice, PageTitle } from "@fogon/ui";
+import { Ember, Wordmark } from "@fogon/brand";
+import { Button, CodeSnippet, PageTitle } from "@fogon/ui";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router";
 import { useConnectionState, useFogond, useFogondStarter } from "../../app/connection.tsx";
@@ -46,12 +46,78 @@ export function reasonText(reason: string): string {
   }
 }
 
-function Frame({ children }: { children: ReactNode }) {
+/** The command that sets up the kitchen: Multica, the sign-in and factory.yaml. */
+export const INIT_COMMAND = "fogon init";
+
+interface FrameProps {
+  /** Ember, in the face of the moment. */
+  media: ReactNode;
+  title: string;
+  /** What it means, in one or two short lines. */
+  description?: ReactNode;
+  children?: ReactNode;
+}
+
+/**
+ * The first screen a person sees: one centered column (480 px) with Ember, what is going on and the one way
+ * forward, and the wordmark quietly at the foot. Centered in the pane, it scrolls when the window is short.
+ */
+function Frame({ media, title, description, children }: FrameProps) {
   return (
-    <main className="mx-auto flex max-w-lg flex-col items-center gap-4 p-12 text-center">
-      <PageTitle>Welcome to Fogón</PageTitle>
-      {children}
+    <main className="flex min-h-full flex-col items-center px-(--fogon-page-gutter)">
+      <div className="flex w-full max-w-120 flex-1 flex-col items-center justify-center gap-6 py-12 text-center">
+        <div className="flex shrink-0">{media}</div>
+        <div className="flex flex-col items-center gap-2">
+          <PageTitle className="text-balance">{title}</PageTitle>
+          {description === undefined ? null : (
+            <div className="text-body text-pretty text-ink-muted">{description}</div>
+          )}
+        </div>
+        {children === undefined ? null : (
+          <div className="flex w-full flex-col items-center gap-4">{children}</div>
+        )}
+      </div>
+      <footer className="flex shrink-0 justify-center pb-8 text-ink-faint">
+        <Wordmark size={64} />
+      </footer>
     </main>
+  );
+}
+
+/** A command to run, with what it is for above it. */
+function Command({ lead, code, copyLabel }: { lead: string; code: string; copyLabel: string }) {
+  return (
+    <div className="flex w-full max-w-sm flex-col gap-2 text-left">
+      <p className="text-body-sm text-ink-muted">{lead}</p>
+      <CodeSnippet code={code} copyLabel={copyLabel} />
+    </div>
+  );
+}
+
+/** One step of a short setup: its number, what to do, and the command for it. */
+function Step({ number, lead, children }: { number: number; lead: string; children?: ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <span
+        aria-hidden
+        className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-raised text-caption font-medium text-ink-muted tabular-nums"
+      >
+        {number}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <p className="text-body-sm text-ink-muted">{lead}</p>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+/** A line that says the screen keeps looking on its own, so nobody reloads it. */
+function Watching() {
+  return (
+    <p className="text-label text-ink-faint">
+      This screen connects on its own as soon as fogond answers.
+    </p>
   );
 }
 
@@ -60,7 +126,6 @@ export function Welcome() {
   const client = useFogond();
   const state = useConnectionState();
   const starter = useFogondStarter();
-  const [copied, setCopied] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startReason, setStartReason] = useState<string | null>(null);
   const autoTried = useRef(false);
@@ -113,64 +178,67 @@ export function Welcome() {
   }
   if (state.kind === "connected") {
     return (
-      <Frame>
-        <p className="text-ink-muted">Fogón has no kitchen set up yet. The checks come next.</p>
+      <Frame
+        media={<Ember station="chief-of-staff" face="sleepy" size={88} />}
+        title="Fogón has no kitchen set up yet"
+        description="One command connects Multica, signs you in and writes factory.yaml."
+      >
+        <ol className="flex w-full max-w-sm flex-col gap-4 text-left">
+          <Step number={1} lead="In a terminal, set up the kitchen:">
+            <CodeSnippet code={INIT_COMMAND} copyLabel="Copy the command" />
+          </Step>
+          <Step number={2} lead="Then restart fogond: it reads the kitchen when it starts." />
+        </ol>
       </Frame>
     );
   }
   if (state.kind === "incompatible") {
     return (
-      <Frame>
-        <Notice title={`This fogond speaks API ${state.contractVersion}; this app needs 1.x`}>
-          Update Fogón and its daemon to matching versions.
-        </Notice>
-      </Frame>
+      <Frame
+        media={<Ember station="chief-of-staff" face="worried" size={88} />}
+        title={`This fogond speaks API ${state.contractVersion}; this app needs 1.x`}
+        description="Update Fogón and its daemon to matching versions."
+      />
     );
   }
   if (state.kind === "not_running" && starting) {
     return (
-      <Frame>
-        <Ember face="sleepy" size={72} />
-        <p className="text-ink-muted">Starting fogond…</p>
-      </Frame>
+      <Frame
+        media={<Ember state="working" size={88} />}
+        title="Starting fogond…"
+        description="The kitchen opens as soon as it is ready."
+      />
     );
   }
   if (state.kind === "not_running") {
     return (
-      <Frame>
-        <Ember station="chief-of-staff" face="worried" size={72} />
-        <p>{reasonText(startReason ?? state.reason)}</p>
-        {startReason !== null && (
-          <p className="text-ink-muted">
-            Its output is in <code className="font-mono">{FOGOND_LOG}</code>.
-          </p>
-        )}
+      <Frame
+        media={<Ember station="chief-of-staff" face="worried" size={88} />}
+        title="Fogón needs its daemon"
+        description={<p>{reasonText(startReason ?? state.reason)}</p>}
+      >
         {starter !== null && (
-          <Button size="sm" onClick={() => void startDaemon()}>
+          <Button variant="primary" onClick={() => void startDaemon()}>
             Start fogond
           </Button>
         )}
-        <p className="text-ink-muted">Or start it in a terminal:</p>
-        <div className="flex items-center gap-2">
-          <code className="rounded-control bg-surface-raised px-3 py-1 font-mono">
-            {FOGOND_COMMAND}
-          </code>
-          <Button
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard.writeText(FOGOND_COMMAND).then(() => setCopied(true));
-            }}
-          >
-            {copied ? "Copied" : "Copy"}
-          </Button>
-        </div>
+        {startReason !== null && (
+          <Command lead="Its output is in" code={FOGOND_LOG} copyLabel="Copy the log path" />
+        )}
+        <Command
+          lead={starter === null ? "Start it in a terminal:" : "Or start it in a terminal:"}
+          code={FOGOND_COMMAND}
+          copyLabel="Copy"
+        />
+        <Watching />
       </Frame>
     );
   }
   return (
-    <Frame>
-      <Ember face="sleepy" size={72} />
-      <p className="text-ink-muted">Lighting the stove…</p>
-    </Frame>
+    <Frame
+      media={<Ember face="sleepy" size={88} />}
+      title="Welcome to Fogón"
+      description="Lighting the stove…"
+    />
   );
 }
