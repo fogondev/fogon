@@ -15,6 +15,14 @@ export {
   type IconButtonProps,
 } from "./button.tsx";
 export {
+  type DateRange,
+  DateRangePicker,
+  type DateRangePickerProps,
+  type DateRangePreset,
+  DEFAULT_DATE_PRESETS,
+  formatDateRange,
+} from "./date-range-picker.tsx";
+export {
   Dialog,
   DialogClose,
   DialogContent,
@@ -46,6 +54,13 @@ export {
 } from "./layout.tsx";
 export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
 export { ScrollArea } from "./scroll-area.tsx";
+export { SearchInput, type SearchInputProps } from "./search-input.tsx";
+export {
+  SegmentedControl,
+  type SegmentedControlProps,
+  type SegmentedOption,
+} from "./segmented-control.tsx";
+export { Select, type SelectOption, type SelectProps } from "./select.tsx";
 export { Card, CHIP_TONES, Chip, type ChipProps, type ChipTone, Skeleton } from "./surface.tsx";
 export {
   Tabs,
