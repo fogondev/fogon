@@ -33,6 +33,8 @@
 
 ## Phase 2: Fogón MVP
 
+> **Refocus (2026-12-10, D91, D92):** until v1, Fogón is built by Claude Code in a loop against `odd/tasks/desktop-v1.md`, not by the brigade. The v1 brigade is Chief of Staff, Developer and QA; the Architect comes back in v2. Evals and experiments are frozen.
+
 > **Brasa first (D62–D65, `docs/adr/ADR-001-context-layer.md`), pause lifted on 2026-12-07:** steps 0–3 work and the brigade gets its context pack every turn, so Fogón work resumes: #65 (FOGO-89) and #66 (FOGO-85) first, then the `fogond` server (FOGO-88) and the desktop app. Brasa steps 4–6 continue alongside.
 >
 > **Host rollout (2026-12-07):** until `fogond` does it, `scripts/host/rollout.sh` builds and installs `fogon`/`fogon-mcp` and refreshes the agents' settings in one step (root-owned helper `/usr/local/sbin/fogon-rollout`, one-time sudoers setup). Requirement for `fogond`: after an upgrade it installs its binaries and refreshes every role's hooks and MCP config itself, with no manual step.
@@ -71,7 +73,7 @@
 - [x] Memory MCP server (D54: `rmcp`, SQLite FTS5, local git repo): FOGO-58, PRs #39, #44, #45, #47, #48, #49. Live since 2026-12-06: delivered through Multica's `mcp_config` (ADR 0010 amended), guard allow-list for `multica` (FOGO-79, PR #51); first 9 proposals approved. Next: FOGO-78 (memory in the prompt, expiry, size cap)
 - [x] `fogon init` and `fogon login`: keychain `login`/`logout` (PR #27), `init` with machine choice (PR #40), agent CLI detection and projects (PR #46). All checked in a real pty
 - [~] `fogond` local API (D47, D57-D59): design merged (PR #61: spec, ADR 0015, OpenAPI contract with 35 paths, CoS chat with cards, SSE with replay); 21 sub-issues FOGO-88..FOGO-107, starting with FOGO-88 (the server): what the desktop app needs (factory state, issues and runs, gates, stats, memory proposals); today `fogon-daemon` is a stub
-- [ ] Basic Tauri 2 + React desktop app on top of `fogond`
+- [ ] Basic Tauri 2 + React desktop app on top of `fogond`, with the three-role brigade: plan and status in `odd/tasks/desktop-v1.md` (D91, D92)
 - [ ] Distribution without Apple notarization (D56): GitHub releases for macOS (arm64, x64) and Linux, Homebrew tap `fogondev/tap` for the CLI, ad hoc signed `.dmg` for the app with the "Open Anyway" step documented, Tauri updater key
 - [ ] Onboarding documentation, written last against the real install and app, and checked by someone following it from scratch
 - [ ] Before opening to people Andrew does not know: Apple Developer account (99 USD/year), signed and notarized app (D56)
@@ -79,7 +81,7 @@
 
 ## Phase 3: measure
 
-- [~] Self-measurement (D85, 2026-12-09): every brigade change is an experiment measured against what we have. Stage 0 in progress: the flow and card template (`docs/experiments/`), the guard lists, the CI check, more eval cases, and real-use monitoring by recipe. The brigade is paused (no new issue promoted) until stage 0 is done.
+- [ ] Frozen until v1 (D92). Self-measurement (D85, 2026-12-09): every brigade change is an experiment measured against what we have. Stage 0 in progress: the flow and card template (`docs/experiments/`), the guard lists, the CI check, more eval cases, and real-use monitoring by recipe. The brigade is paused (no new issue promoted) until stage 0 is done.
 
 ## After the MVP
 
