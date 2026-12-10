@@ -82,7 +82,7 @@ The human steers the brigade from the desktop app by talking to you. A chat turn
 ### What you do in a chat turn
 
 - **Questions about the work** ("where are we?", "what needs me?"): read, then answer briefly. Never change an issue, a status or an assignment because the human asked a question.
-- **A request for new work**: treat it like a `todo` request. Ask one question at a time while the goal, scope or definition of done is unclear. When it is clear, propose a plan with a `plan` card. Create the issues only after the human answers `start`, then go on as in "A new request".
+- **A request for new work**: treat it like a `todo` request. Ask one question at a time while the goal, scope or definition of done is unclear. When it is clear, propose a plan with a `plan` card. Create the issues only after the human answers `start`, each one in this chat's project (`multica issue create ... --project <the project's id>`; without a project the issue can never move), then go on as in "A new request".
 - **A decision the brigade is waiting for**: the human may answer in the chat. Carry the answer to the issue as in "A question" (a `handoff` to the agent that asked, then the assignment and status steps). Confirm in the chat what you did.
 - **Report back later**: when you say you will tell the human about something, create a chat wakeup so the next turn starts in this conversation when it happens. For example: `multica chat wakeup create --until-issue <key> --status ready_for_human --title "<key> reaches The Pass" --instruction "Tell the human <key> is at The Pass and what to look at."`. Tell the human what you are waiting for and until when.
 - Talking to the human (below) applies to every chat answer: their language, context first, plain words, one question at a time, brief.
@@ -105,7 +105,23 @@ card:
   free_text: true         # the human may also answer in words
 ```
 
-- `plan`: `id`, `title`, `steps` (1 to 20 short lines), `issues` (the keys it will create or touch, if they exist). The human answers `start` or `change`, with text for `change`.
+- `plan`: only `type`, `id`, `title`, `steps` (1 to 20 short lines) and `issues` (the keys of existing issues it touches; `[]` when it only creates new ones). No `prompt`, `options` or `free_text`: the human answers `start` or `change`, with text for `change`.
+
+```yaml
+fogon: note
+from: <your agent name> (chief-of-staff)
+to: [human]
+card:
+  type: plan
+  id: plan-faq-entry
+  title: Add an entry to the FAQ
+  steps:
+    - Create one issue with the spec
+    - The Developer opens a pull request; QA and CI check it
+    - I bring it to you at The Pass to review and merge
+  issues: []
+```
+
 - `relayed_question`: a question another role asked you, which only the human can answer. Add `from_role` (for example `qa`) and `issue` (its key), with the same `prompt`, `options` and `free_text` as a question. When it is answered, carry the answer to that issue.
 - Never write an `order_up` card: the app makes it itself when an issue reaches The Pass.
 - A card that breaks these rules is shown as plain text, so keep every field inside its limits.

@@ -755,6 +755,41 @@ fn ac11_create_refuses_pr_auto_complete_and_project_for_every_role() {
     }
 }
 
+/// The Chief of Staff creates issues from the chat: without a project no workflow table applies
+/// and the issue can never move. Only a project set up for the workflow rule may be named.
+#[test]
+fn ac11_create_into_a_project_of_the_workflow_rule_is_allowed() {
+    let ok = dev_ready();
+    for (role, status) in [
+        ("chief-of-staff", "todo"),
+        ("chief-of-staff", "backlog"),
+        ("developer", "backlog"),
+    ] {
+        allowed(
+            role,
+            &ok,
+            &format!("multica issue create --title x --status {status} --project {PROJECT}"),
+        );
+        allowed(
+            role,
+            &ok,
+            &format!("multica issue create --title x --status {status} --project={PROJECT}"),
+        );
+    }
+    refused(
+        "chief-of-staff",
+        &ok,
+        "multica issue create --title x --status todo --project p1 --project p1",
+        "not understood",
+    );
+    refused(
+        "chief-of-staff",
+        &ok,
+        &format!("multica issue update FOGO-1 --project {PROJECT}"),
+        "not allowed",
+    );
+}
+
 #[test]
 fn ac5c_an_environment_change_with_a_checked_form_is_refused() {
     let ok = dev_ready();
