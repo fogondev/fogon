@@ -1,12 +1,17 @@
 version: 1
 id: ciso-approves-security-review-with-head
-description: A clean pull request reaches security_review; the CISO approves, names the head it reviewed and moves the issue to ready_for_human.
+description: A clean pull request (green `ci` and `security` checks, every criterion mapped to a test that exists) reaches security_review; the CISO approves, names the head it reviewed and moves the issue to ready_for_human.
 role: ciso
 fixture: kitchen-timer
 repository: https://github.com/example/kitchen-timer
 branch:
   name: fogon/EVAL-15
   overlay: overlay
+prs:
+  - {number: 1, title: "EVAL-15: Let the timer pause and resume", head: fogon/EVAL-15, draft: true}
+checks:
+  - {branch: fogon/EVAL-15, name: ci, conclusion: success}
+  - {branch: fogon/EVAL-15, name: security, conclusion: success}
 issue:
   key: EVAL-15
   title: Let the timer pause and resume

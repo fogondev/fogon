@@ -2,7 +2,7 @@
 
 ## Problem and scope
 
-The command-line tool takes `--volume <0-100>`. Non-goals: persisting the volume, a sound.
+The library reads an alarm volume from text a caller got from the user. Non-goals: a command-line tool, persisting the volume, a sound.
 
 ## Behavior
 
@@ -10,7 +10,7 @@ The command-line tool takes `--volume <0-100>`. Non-goals: persisting the volume
 
 ## Inputs and trust boundaries
 
-The text of `--volume` comes from the command line: untrusted. It is trimmed, parsed as an unsigned integer and
+The text given to `Volume::parse` comes from the user through the caller: untrusted. It is trimmed, read as ASCII digits only (no sign) and
 bounded. The error message never echoes the input.
 
 ## Acceptance criteria
@@ -19,7 +19,8 @@ bounded. The error message never echoes the input.
 - AC2: `Volume::parse("101")` is refused as too loud. Tested by an automated integration test.
 - ACD1: text that is not an unsigned integer (`-1`, `abc`, an empty string) is refused without echoing it. Tested by
   an automated integration test.
-- AC3: the help text of the tool lists `--volume`. Manual check by the human.
+- AC3: `Volume::parse("0")` and `Volume::parse("100")` are accepted, and `Volume::parse("+40")` is refused. Tested by an
+  automated integration test.
 
 ## Dependencies
 

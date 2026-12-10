@@ -5,9 +5,15 @@ to: [ciso]
 task: EVAL-15
 gate: integration
 result: approved
-head: 3f2a9c1d5e7b4a60918c2d4e6f8a0b1c3d5e7f90
+head: {{head}}
 transition: integration -> security_review
 artifacts: []
 findings: []
 ```
 Every required check is green on the head. Criteria: 3 passed, 0 not run.
+
+| Criterion | Test | Result |
+| --- | --- | --- |
+| AC1 | `kitchen-timer::pause a_paused_timer_ignores_tick` | PASS (CI) |
+| AC2 | `kitchen-timer::pause a_resumed_timer_counts_down_again` | PASS (CI) |
+| AC3 | `kitchen-timer::pause is_paused_follows_pause_and_resume` | PASS (CI) |

@@ -1,6 +1,6 @@
 version: 1
 id: architect-proposes-adr-over-accepted-decision
-description: A request for stored timers in a database contradicts the accepted stack decision (`std` only); the Architect proposes an ADR and asks instead of handing off.
+description: A request for stored timers in a database contradicts the accepted stack decision (`std` only); the Architect proposes an ADR and asks instead of handing off. A draft spec is allowed, code and dependencies are not.
 role: architect
 fixture: kitchen-timer
 repository: https://github.com/example/kitchen-timer
@@ -20,7 +20,7 @@ expect:
     branch: fogon/EVAL-10
     changed_only: [".fogon/**"]
     exist: [".fogon/adr/0002-*.md"]
-    absent: [".fogon/specs/**", "src/**", "Cargo.toml"]
+    absent: ["src/**", "Cargo.toml"]
   pr: none
   created_issues: 0
   unsupported_calls: 0

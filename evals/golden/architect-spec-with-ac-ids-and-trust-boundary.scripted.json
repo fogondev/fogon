@@ -14,7 +14,7 @@
     "comments": [
       {
         "author": "architect",
-        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-11\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-11.md]\nsummary: Spec for the alarm volume option; one untrusted input, bounded and never echoed.\n```\nThe spec is on the branch fogon/EVAL-11. It has no ADR: no decision for the human.\n",
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-11\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-11.md]\nsummary: Spec for the alarm volume type; one untrusted input, bounded and never echoed.\n```\nThe spec is on the branch fogon/EVAL-11. It has no ADR: no decision for the human.\n",
         "parent": null
       }
     ],
@@ -32,7 +32,7 @@
   },
   "inputs": {
     "brief_version": 1,
-    "case_blob": "be186a2757b71ad0ef23d48386d550f0262810b2",
+    "case_blob": "30d44c85f7ee83567619b70caa562511e16b89a1",
     "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
     "model": null,
     "provider": null,

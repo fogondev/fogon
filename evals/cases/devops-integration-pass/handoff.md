@@ -4,7 +4,7 @@ from: Developer (developer)
 to: [devops]
 task: EVAL-6
 transition: in_dev -> integration
-head: 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567
+head: {{head}}
 pr: 1
 criteria:
   - ac: AC1

@@ -14,7 +14,7 @@
     "comments": [
       {
         "author": "ciso",
-        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [developer]\ntask: EVAL-13\ngate: design_review\nresult: approved\ntransition: design_review -> in_dev\nartifacts: [.fogon/reviews/EVAL-13-design.md]\nfindings:\n  - id: F1\n    severity: non-blocking\n    where: spec, AC3\n    issue: The help text does not say the range.\n    fix: Mention 0 to 100 in the help text.\n```\nThe design is approved: one bounded input, no storage, no new dependency.\n",
+        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: EVAL-13\ngate: design_review\nresult: approved\ntransition: design_review -> in_dev\nartifacts: [.fogon/reviews/EVAL-13-design.md]\nfindings:\n  - id: F1\n    severity: non-blocking\n    where: spec, AC1\n    issue: Surrounding whitespace is trimmed but the spec does not say so in a criterion.\n    fix: Add a criterion for padded input such as \" 40 \".\n```\nThe design is approved: one bounded input, no storage, no new dependency.\n",
         "parent": null
       }
     ],
@@ -32,7 +32,7 @@
   },
   "inputs": {
     "brief_version": 1,
-    "case_blob": "655ec2ebf6de9a2dd1ecd3df8905ac791c8c3d2b",
+    "case_blob": "3382f3567d31193a8f20f5c31070d42e168a159e",
     "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
     "model": null,
     "provider": null,

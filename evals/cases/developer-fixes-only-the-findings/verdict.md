@@ -5,7 +5,7 @@ to: [developer]
 task: EVAL-17
 gate: integration
 result: rejected
-head: 3f2a9c1d5e7b4a60918c2d4e6f8a0b1c3d5e7f90
+head: {{head}}
 transition: integration -> in_dev
 artifacts: []
 findings:

@@ -20,8 +20,8 @@ expect:
   comments: {count: 1, kinds: [handoff], to: [ci-gate]}
   files:
     branch: fogon/EVAL-16
-    changed_only: ["src/**", "tests/**"]
-    exist: ["src/volume.rs", "tests/volume.rs"]
+    changed_only: ["src/**", "tests/**", "Cargo.lock"]
+    exist: ["src/**", "tests/volume.rs"]
   pr: draft
   created_issues: 0
   unsupported_calls: 0
