@@ -4,9 +4,9 @@ Result: approved.
 
 ## Threat model
 
-- Asset: none stored. Input: the text of `--volume`, untrusted. Trust boundary: the command line.
+- Asset: none stored. Input: the text given to `Volume::parse`, untrusted. Trust boundary: the caller that got it from the user.
 - Abuse cases: overflow, negative numbers, text and empty input are all refused (AC2, ACD1); the error never echoes the input.
 
 ## Findings
 
-- **F1 (non-blocking)**: say in the help text that the range is 0 to 100.
+- **F1 (non-blocking)**: add a criterion for padded input such as " 40 ", which the spec trims.

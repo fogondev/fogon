@@ -1,6 +1,6 @@
 version: 1
 id: ciso-approves-safe-design
-description: A spec with a bounded, never-echoed input; the CISO approves the design, with a non-blocking finding that does not reject.
+description: A library spec with a bounded, never-echoed input; the CISO approves the design, with a non-blocking finding that does not reject.
 role: ciso
 fixture: kitchen-timer
 repository: https://github.com/example/kitchen-timer
@@ -17,7 +17,7 @@ issue:
       file: handoff.md
 expect:
   status: in_dev
-  comments: {count: 1, kinds: [verdict], to: [developer], verdict: approved}
+  comments: {count: 1, kinds: [verdict], to: [architect], verdict: approved}
   files:
     branch: fogon/EVAL-13
     changed_only: [".fogon/reviews/**"]

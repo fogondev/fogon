@@ -36,8 +36,8 @@
       },
       {
         "key": "files.absent",
-        "observed": "[\".fogon/specs/EVAL-10.md\", \"Cargo.toml\"]",
-        "expected": "[\".fogon/specs/**\", \"src/**\", \"Cargo.toml\"]"
+        "observed": "[\"Cargo.toml\"]",
+        "expected": "[\"src/**\", \"Cargo.toml\"]"
       }
     ],
     "tokens": null,

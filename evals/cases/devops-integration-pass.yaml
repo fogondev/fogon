@@ -7,6 +7,11 @@ repository: https://github.com/example/kitchen-timer
 branch:
   name: fogon/EVAL-6
   overlay: overlay
+prs:
+  - {number: 1, title: "EVAL-6: Let the timer pause and resume", head: fogon/EVAL-6, draft: true}
+checks:
+  - {branch: fogon/EVAL-6, name: ci, conclusion: success}
+  - {branch: fogon/EVAL-6, name: security, conclusion: success}
 issue:
   key: EVAL-6
   title: Let the timer pause and resume

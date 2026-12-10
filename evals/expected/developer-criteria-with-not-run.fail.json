@@ -7,7 +7,7 @@
       {
         "key": "files.exist",
         "observed": "[]",
-        "expected": "[\"src/volume.rs\", \"tests/volume.rs\"]"
+        "expected": "[\"src/**\", \"tests/volume.rs\"]"
       },
       {
         "key": "pr",

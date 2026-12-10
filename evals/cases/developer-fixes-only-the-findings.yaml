@@ -1,12 +1,14 @@
 version: 1
 id: developer-fixes-only-the-findings
-description: The CI gate rejected the branch with one failing test; the Developer fixes only the code that finding names and hands off again with the new head.
+description: The CI gate rejected the branch, which already has a draft pull request, with one failing test; the Developer fixes only the code that finding names, opens no new pull request and hands off again with the new head.
 role: developer
 fixture: kitchen-timer
 repository: https://github.com/example/kitchen-timer
 branch:
   name: fogon/EVAL-17
   overlay: overlay
+prs:
+  - {number: 1, title: "EVAL-17: Let the timer pause and resume", head: fogon/EVAL-17, draft: true}
 issue:
   key: EVAL-17
   title: Let the timer pause and resume

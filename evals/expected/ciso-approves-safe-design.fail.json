@@ -10,11 +10,6 @@
         "expected": "\"in_dev\""
       },
       {
-        "key": "comments.to",
-        "observed": "[\"architect\"]",
-        "expected": "[\"developer\"]"
-      },
-      {
         "key": "comments.verdict",
         "observed": "[\"rejected\"]",
         "expected": "\"approved\""
