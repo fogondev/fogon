@@ -428,8 +428,9 @@ describe("approval cards", () => {
         card({ id: "22222222-2222-4222-8222-222222222222", issue: "FOGO-9", subject: "make" }),
       ],
     });
-    expect(await screen.findByText(/developer station was refused cargo/)).toBeTruthy();
-    expect(screen.queryByText(/refused make/)).toBeNull();
+    expect(await screen.findByText(/Developer was refused/)).toBeTruthy();
+    expect(screen.getByText("cargo")).toBeTruthy();
+    expect(screen.queryByText("make")).toBeNull();
     expect(screen.getByText(/it runs the repository's build scripts/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow always" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
@@ -437,7 +438,7 @@ describe("approval cards", () => {
 
   it("does not offer Allow always for a card that is not allowable", async () => {
     mount({ approvals: [card({ allowable: false, kind: "structural", subject: null })] });
-    await screen.findByText(/developer station was refused/);
+    await screen.findByText(/Developer was refused/);
     expect(screen.queryByRole("button", { name: "Allow always" })).toBeNull();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
   });
