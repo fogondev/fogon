@@ -177,3 +177,45 @@ fn every_overlay_of_e002_is_the_current_role_with_the_turn_meter_on() {
     }
     assert_eq!(seen, 6, "every role that has an LLM has an overlay");
 }
+
+/// The candidate pack of E-003 (`docs/experiments/E-003/roles`) keeps each role's front matter exactly (permissions,
+/// transitions, model) and only shortens the instructions, for every role that has an LLM.
+#[test]
+fn every_overlay_of_e003_keeps_the_front_matter_and_shortens_the_body() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let split = |text: &str| -> (String, String) {
+        let end = text[3..]
+            .find("\n---\n")
+            .map(|i| i + 3 + 5)
+            .expect("front matter");
+        (text[..end].to_owned(), text[end..].to_owned())
+    };
+    let mut seen = 0;
+    for role in Role::ALL {
+        let path = root
+            .join("docs/experiments/E-003/roles")
+            .join(role.id())
+            .join("ROLE.md");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        role_doc(role, &text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        let current =
+            std::fs::read_to_string(root.join("roles").join(role.id()).join("ROLE.md")).unwrap();
+        let (front, body) = split(&text);
+        let (current_front, current_body) = split(&current);
+        assert_eq!(
+            front,
+            current_front,
+            "{}: the front matter must not change",
+            role.id()
+        );
+        assert!(
+            body.split_whitespace().count() < current_body.split_whitespace().count(),
+            "{}: the instructions must be shorter",
+            role.id()
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 6, "every role that has an LLM has an overlay");
+}
