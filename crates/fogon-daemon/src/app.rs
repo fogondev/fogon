@@ -40,6 +40,7 @@ use crate::query::{self, Pairs};
 use crate::setup;
 use crate::sse::{Stream, pump};
 use crate::swap::Swap;
+use crate::sync;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
 pub(crate) const CONTRACT_VERSION: &str = "1.5.0";
@@ -122,6 +123,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/setup/projects", post(projects::bring))
         .route("/v1/projects", get(projects::list))
         .route("/v1/projects/{project}", delete(projects::remove))
+        .route("/v1/sync/plan", get(sync::plan))
+        .route("/v1/sync", post(sync::apply))
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))

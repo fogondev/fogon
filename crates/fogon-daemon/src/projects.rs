@@ -71,8 +71,8 @@ impl App {
     /// routing's tables. Nothing changes when the load fails.
     ///
     /// Call it with `projects_lock` held, after changing the list of opened folders. The sync
-    /// (part SY1, not built yet) will call it too, after it created or archived projects. It reads
-    /// files: run it on a blocking thread.
+    /// (part SY1) calls it too, after it created or archived projects. It reads files: run it on a
+    /// blocking thread.
     pub(crate) fn reload(&self) -> Result<(), ReloadError> {
         let folders = DiskFolders::new(&self.folders, now_millis());
         let loaded = load_factory_with_folders(

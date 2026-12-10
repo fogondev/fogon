@@ -19,6 +19,7 @@ mod setup;
 mod sse;
 mod store;
 mod swap;
+mod sync;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
