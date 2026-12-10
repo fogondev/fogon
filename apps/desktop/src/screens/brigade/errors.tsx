@@ -19,9 +19,9 @@ export function BrigadeError({ error, onRetry }: { error: unknown; onRetry: () =
         <Notice
           title="Fogón is not set up yet"
           action={
-            <Link to="/welcome" className="text-status-running underline">
-              Go to setup
-            </Link>
+            <Button size="sm" asChild>
+              <Link to="/welcome">Go to setup</Link>
+            </Button>
           }
         >
           The brigade shows up once the kitchen is set up.

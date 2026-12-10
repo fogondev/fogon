@@ -142,13 +142,24 @@ describe("Brigade list", () => {
     expect(rows).toHaveLength(2);
     const dev = rows[0] as HTMLElement;
     expect(within(dev).getByText("Dev")).toBeTruthy();
-    expect(within(dev).getByText("developer")).toBeTruthy();
+    // The role reads as words, and only when the station's name does not already say it.
+    expect(within(dev).getByText("Developer")).toBeTruthy();
     expect(within(dev).getByText("claude")).toBeTruthy();
     expect(within(dev).getByText("host")).toBeTruthy();
     expect(within(dev).getByText("Writes the code")).toBeTruthy();
     expect(within(dev).getByRole("link").getAttribute("href")).toBe("/brigade/developer");
-    // A station without display name or tagline falls back to its name.
-    expect(within(rows[1] as HTMLElement).getByText("qa", { selector: "span" })).toBeTruthy();
+    // A station without display name or tagline falls back to its name, in words, without repeating its role.
+    const qa = rows[1] as HTMLElement;
+    expect(within(qa).getByText("QA")).toBeTruthy();
+    expect(within(qa).queryByText("qa")).toBeNull();
+  });
+
+  it("names the provider and the runtime of each row for a screen reader", async () => {
+    mount("/brigade");
+    const list = await screen.findByRole("list", { name: "Stations" });
+    const link = within(list).getAllByRole("link")[0] as HTMLElement;
+    expect(link.textContent).toContain("Provider claude");
+    expect(link.textContent).toContain("Runtime host");
   });
 
   it("has no edit controls", async () => {
@@ -192,29 +203,63 @@ describe("Brigade list", () => {
 });
 
 describe("Brigade detail", () => {
-  it("shows personality (strictness not set), memory, and a collapsed Advanced section", async () => {
+  it("shows the setup, the personality (strictness by default) and the memory, in words", async () => {
     mount("/brigade/developer");
     expect(await screen.findByText("Writes the code")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Dev" })).toBeTruthy();
+    const setup = screen.getByRole("region", { name: "Setup" });
+    expect(within(setup).getByText("Developer")).toBeTruthy();
+    expect(within(setup).getByText("claude")).toBeTruthy();
+    expect(within(setup).getByText("host")).toBeTruthy();
     const personality = screen.getByRole("region", { name: "Personality" });
-    expect(within(personality).getByText("high")).toBeTruthy();
-    expect(within(personality).getByText("low")).toBeTruthy();
-    expect(within(personality).getByText("not set")).toBeTruthy();
+    expect(within(personality).getByText("High")).toBeTruthy();
+    expect(within(personality).getByText("Low")).toBeTruthy();
+    expect(within(personality).getByText("Default")).toBeTruthy();
+    // Each knob says what it does.
+    expect(within(personality).getByText(/before asking the Chief of Staff/)).toBeTruthy();
     const memory = screen.getByRole("region", { name: "Memory" });
-    expect(within(memory).getByText("semantic")).toBeTruthy();
-    const advanced = screen.getByText("Advanced").closest("details") as HTMLDetailsElement;
-    expect(advanced.open).toBe(false);
-    expect(within(advanced).getByText("Do the work.", { exact: false })).toBeTruthy();
-    expect(within(advanced).getByText("write: src/**")).toBeTruthy();
-    expect(within(advanced).getByText("stack_commands")).toBeTruthy();
-    expect(within(advanced).getByText(/"allow"/)).toBeTruthy();
-    expect(within(advanced).getAllByText("None").length).toBe(2);
+    expect(within(memory).getByText("Semantic")).toBeTruthy();
   });
 
-  it("is read-only: no buttons, fields or switches, and only GET requests", async () => {
+  it("goes back to the brigade from its breadcrumb", async () => {
     const m = mount("/brigade/developer");
     await screen.findByText("Writes the code");
-    for (const role of ["button", "textbox", "switch", "checkbox", "combobox"]) {
-      expect(within(screen.getByRole("main")).queryAllByRole(role), role).toHaveLength(0);
+    const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
+    await userEvent.click(within(trail).getByRole("link", { name: "Brigade" }));
+    await waitFor(() => expect(m.router.state.location.pathname).toBe("/brigade"));
+  });
+
+  it("keeps Advanced closed until it is opened, and closes it again", async () => {
+    const user = userEvent.setup();
+    mount("/brigade/developer");
+    await screen.findByText("Writes the code");
+    const advanced = screen.getByRole("button", { name: /^Advanced/ });
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Do the work.", { exact: false })).toBeNull();
+
+    await user.click(advanced);
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    const main = within(screen.getByRole("main"));
+    expect(main.getByText("Do the work.", { exact: false })).toBeTruthy();
+    expect(main.getByText("write: src/**")).toBeTruthy();
+    expect(main.getByText("Stack commands")).toBeTruthy();
+    expect(main.getByText(/"allow"/)).toBeTruthy();
+    expect(main.getAllByText("None").length).toBe(2);
+
+    await user.click(advanced);
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(screen.queryByText("Do the work.", { exact: false })).toBeNull());
+  });
+
+  it("is read-only: no buttons but Advanced, no fields or switches, and only GET requests", async () => {
+    const m = mount("/brigade/developer");
+    await screen.findByText("Writes the code");
+    const main = within(screen.getByRole("main"));
+    expect(main.getAllByRole("button").map((b) => b.getAttribute("aria-expanded"))).toEqual([
+      "false",
+    ]);
+    for (const role of ["textbox", "switch", "checkbox", "combobox"]) {
+      expect(main.queryAllByRole(role), role).toHaveLength(0);
     }
     expect(m.calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
   });
@@ -236,9 +281,9 @@ describe("Brigade detail", () => {
           provider_config: { big: "b".repeat(70_000) },
         }),
     });
-    const advanced = (await screen.findByText("Advanced")).closest("details") as HTMLElement;
-    expect(within(advanced).getAllByText("Truncated at 64 KiB")).toHaveLength(2);
-    const recipe = within(advanced).getByLabelText("Recipe") as HTMLElement;
+    await userEvent.click(await screen.findByRole("button", { name: /^Advanced/ }));
+    expect(screen.getAllByText("Truncated at 64 KiB")).toHaveLength(2);
+    const recipe = within(screen.getByRole("region", { name: "Recipe" })).getByText(/^a+$/);
     expect(recipe.textContent?.length).toBe(65_536);
   });
 

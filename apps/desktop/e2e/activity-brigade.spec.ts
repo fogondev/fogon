@@ -21,8 +21,21 @@ test("the brigade lists the v1 stations and opens a read-only detail (AC46)", as
     }
     await page.goto("/brigade/developer");
     await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
-    await expect(page.getByRole("main").getByRole("button")).toHaveCount(0);
-    await expect(page.locator("details")).not.toHaveAttribute("open", "");
+    // Read-only: the one button is the Advanced disclosure, closed until it is opened.
+    const advanced = page.getByRole("main").getByRole("button");
+    await expect(advanced).toHaveCount(1);
+    await expect(advanced).toHaveAccessibleName(/^Advanced/);
+    await expect(advanced).toHaveAttribute("aria-expanded", "false");
+    await advanced.click();
+    await expect(page.getByRole("region", { name: "Recipe" })).toBeVisible();
+    // The page scrolls inside the shell, so a tall window shows the whole open section.
+    await page.setViewportSize({ width: 1100, height: 2200 });
+    for (const theme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      // Let the theme's color transitions settle before the capture.
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `e2e/screenshots/brigade-advanced-${theme}.png` });
+    }
   } finally {
     kitchen.stop();
   }
