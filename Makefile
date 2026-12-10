@@ -47,8 +47,9 @@ artifacts:
 mutants:
 	cargo mutants --workspace
 
-# D85: measure an experiment in one command (spends tokens; type it yourself): make experiment E=E-001 [REPEAT=3]
+# D85: measure an experiment in one command (spends tokens; type it yourself): make experiment E=E-001 [REPEAT=3] [JOBS=4]
 REPEAT ?= 3
+JOBS ?= 4
 experiment:
 	@test -n "$(E)" || { echo "error: name the experiment: make experiment E=E-001" >&2; exit 2; }
-	sh scripts/experiment_run.sh "$(E)" "$(REPEAT)"
+	sh scripts/experiment_run.sh "$(E)" "$(REPEAT)" "$(JOBS)"

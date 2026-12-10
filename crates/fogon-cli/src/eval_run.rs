@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fogon_claude_code::{ClaudeCodeProvider, ClaudeInstallRenderer};
 use fogon_core::evals::application::{
-    ContainerEngine, EngineStatus, RealPorts, RealReport, RealRequest, RunOptions, RunSide,
-    StopTiming, SuiteSource, Terminal, compare_records, eval_credential_key, run_real,
+    ContainerEngine, EngineStatus, MAX_JOBS, RealPorts, RealReport, RealRequest, RunOptions,
+    RunSide, StopTiming, SuiteSource, Terminal, compare_records, eval_credential_key, run_real,
 };
 use fogon_core::evals::domain::{
     Case, EVAL_IMAGE, MIN_EVAL_CLI_VERSION, RunRecord, cli_version_is_enough, printable,
@@ -59,6 +59,13 @@ pub(crate) struct RunArgs {
     /// Runs per case and side.
     #[arg(long, value_name = "K", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     repeat: u32,
+    /// Runs in flight at once (1 to 8). Runs start in plan order and are reported in plan order;
+    /// the 50,000,000-token cap holds for all of them together: a run starts only when what was
+    /// spent plus the budgets of the runs in flight plus its own fit under it, and every container
+    /// is killed when their live total reaches it. The tokens are the same as one by one, and a run
+    /// takes a little longer under load.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_JOBS)))]
+    jobs: u32,
     /// A directory of baseline records to reuse when their inputs match.
     #[arg(long, value_name = "DIR")]
     reuse: Option<PathBuf>,
@@ -437,6 +444,7 @@ fn run_inner(
         run_id: &run_id,
         price_micro_usd_per_mtok: rules.highest_micro_usd_per_mtok(),
         timing: StopTiming::default(),
+        jobs: args.jobs,
         interrupt: &interrupt,
     };
     let result = run_real(

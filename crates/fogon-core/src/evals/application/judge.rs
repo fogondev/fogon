@@ -3,7 +3,7 @@
 //! container through the same stream as an agent turn, and stores strict answers or `ungraded`.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::real::{StopTiming, StreamJob, Streamed, stream_container};
@@ -440,7 +440,7 @@ where
             limit: request.call_limit,
             timing: request.timing,
             interrupt: request.interrupt,
-            spent_before,
+            counted: &AtomicU64::new(spent_before),
             root_bytes: &root_bytes,
             parse_line: &|line| grader.parse_line(line),
             result_text: &|line| grader.result_text(line),
