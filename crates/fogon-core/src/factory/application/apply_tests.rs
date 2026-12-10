@@ -413,6 +413,14 @@ async fn an_agent_archived_in_multica_but_still_in_the_state_is_removed_from_it(
             .unwrap()
             .is_none()
     );
+    // Multica answers 409 to archiving an archived agent: nothing is sent for it.
+    assert!(
+        !writes(&world)
+            .iter()
+            .any(|w| w.contains(old.remote_id.as_str()) && w.starts_with("archive_agent")),
+        "{:?}",
+        writes(&world)
+    );
     assert!(world.plan().await.changes.is_empty());
 }
 
