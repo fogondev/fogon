@@ -100,7 +100,7 @@ struct Request<'a> {
     positionals: Vec<&'a str>,
     status: Option<&'a str>,
     duplicate: bool,
-    project: bool,
+    project: Option<&'a str>,
     auto_complete: bool,
     key: Option<&'a str>,
     value: Option<&'a str>,
@@ -116,7 +116,7 @@ fn parse<'a>(args: &'a [String], table: &FlagTable) -> Result<Request<'a>, Block
         positionals: Vec::new(),
         status: None,
         duplicate: false,
-        project: false,
+        project: None,
         auto_complete: false,
         key: None,
         value: None,
@@ -141,7 +141,7 @@ fn parse<'a>(args: &'a [String], table: &FlagTable) -> Result<Request<'a>, Block
             match name {
                 "--duplicate-of" => request.duplicate = !value.is_empty(),
                 "--status" => request.status = Some(value),
-                "--project" => request.project = true,
+                "--project" => request.project = Some(value),
                 "--pr-auto-complete" => request.auto_complete = true,
                 "--key" => request.key = Some(value),
                 "--value" => request.value = Some(value),
@@ -223,12 +223,19 @@ pub(super) fn check_update(args: &[String], policy: &Policy, ctx: &Context, post
     check_target(word, target, request.duplicate, (policy, ctx, posts))
 }
 
-/// Checks a `multica issue create` call: the status it creates into (FOGO-181).
+/// Checks a `multica issue create` call: the status it creates into and its project (FOGO-181).
 pub(super) fn check_create(args: &[String], policy: &Policy) -> Check {
     if policy.workflow.is_none() {
         return Ok(());
     }
-    let request = parse(&args[2..], &CREATE_TABLE)?;
+    let mut request = parse(&args[2..], &CREATE_TABLE)?;
+    // A new issue may go into a project set up for the workflow rule: without one no table applies
+    // and the issue can never move. Any other project is refused like on update.
+    if let (Some(project), Some(workflow)) = (request.project, &policy.workflow)
+        && workflow.table(project).is_some()
+    {
+        request.project = None;
+    }
     refuse_unmovable(&request)?;
     let chief = policy.role == "chief-of-staff";
     // Without `--status` the server picks a default the guard cannot confirm (x-fogon-verify,
@@ -241,12 +248,13 @@ pub(super) fn check_create(args: &[String], policy: &Policy) -> Check {
     }
 }
 
-/// `--pr-auto-complete` and `--project` change what moves an issue: refused for every role.
+/// `--pr-auto-complete` and `--project` change what moves an issue: refused for every role (a
+/// create into a project of the workflow rule is cleared before this check).
 fn refuse_unmovable(request: &Request<'_>) -> Check {
     if request.auto_complete {
         return Err(Blocked::new("--pr-auto-complete is not allowed"));
     }
-    if request.project {
+    if request.project.is_some() {
         return Err(Blocked::new("--project is not allowed"));
     }
     Ok(())
