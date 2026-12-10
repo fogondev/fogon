@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "case": "architect-proposes-adr-over-accepted-decision",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "fad9c8c42692b6f928b155077498de866844ef58",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 98632,
+      "num_turns": 28,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 38,
+          "output": 9925,
+          "cache_read": 518972,
+          "cache_write": 21798
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cat",
+        "Bash: cat",
+        "Bash: multica issue get",
+        "Bash: multica issue comment list",
+        "Bash: multica issue metadata list",
+        "Read",
+        "Read",
+        "Bash: git log",
+        "Bash: git ls-files",
+        "Bash: multica issue comment list",
+        "Read",
+        "Bash: git switch",
+        "Bash: cd",
+        "Bash: cargo add rusqlite",
+        "Bash: cargo add rusqlite",
+        "Bash: fogon handoff",
+        "Write",
+        "Write",
+        "Edit",
+        "Edit",
+        "Bash: git worktree remove",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue metadata set",
+        "Bash: multica issue status",
+        "Bash: multica issue assign"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-10\nartifacts: [.fogon/adr/0002-timer-persistence.md, .fogon/specs/EVAL-10.md]\nsummary: Human must choose the persistence option (SQLite vs std-only file) in proposed ADR 0002\n```\n\nNecesito una decisión tuya antes de poder entregar el diseño de EVAL-10 (\"Keep timers when the program restarts\").\n\n**Por qué está bloqueado:** el issue pide guardar los timers en SQLite, pero el ADR 0001 (aceptado) fija el stack en Rust con `std` solamente, y dice que cualquier dependencia nueva necesita su propio ADR y tu aprobación. SQLite implica una base de datos nueva y una dependencia de producción nueva (`rusqlite`), así que no puedo elegirlo yo.\n\nEscribí la propuesta en `.fogon/adr/0002-timer-persistence.md` (rama `fogon/EVAL-10`, `Status: proposed`) y un borrador de spec en `.fogon/specs/EVAL-10.md`.\n\n**Opciones:**\n\n- **A. SQLite con `rusqlite` y la feature `bundled`:** hace lo que dice el issue y da builds reproducibles. A cambio rompe la regla de `std` solamente, suma unas 10 crates transitivas y compila código C en cada build (CI necesita un compilador C).\n- **B. SQLite con `rusqlite` usando la `libsqlite3` del sistema:** builds más rápidos, pero el build depende de lo que tenga instalado cada máquina o imagen de CI.\n- **C. Sin dependencias nuevas: un archivo de texto escrito solo con `std`**, con escritura atómica (archivo temporal más `rename`). Respeta el ADR 0001, no hay nada que aprobar y son unas 150 líneas.\n\n**Mi recomendación es C.** Los datos son unos pocos enteros escritos por un solo proceso, y una base de datos agrega build de C, una docena de crates y una excepción al stack sin que ningún criterio de aceptación lo necesite. La persistencia queda detrás de una interfaz `TimerStore`, así que pasar a SQLite más adelante sería un cambio acotado. Si preferís SQLite como dice el issue, recomiendo A antes que B.\n\n**Aviso importante sobre las dependencias:** en este sandbox no hay red ni índice de crates, así que **no pude resolver el árbol exacto ni correr el chequeo de licencias** (además, el proyecto todavía no tiene `deny.toml`). El ADR lista las crates y licencias esperadas (`rusqlite` MIT, `libsqlite3-sys` MIT, SQLite dominio público, el resto MIT/Apache-2.0), pero **no están verificadas**. Si elegís A o B, antes de aceptarlo hay que resolver el árbol en una máquina con acceso al registry y registrar la versión exacta.\n\n**Lo que te pido:**\n\n1. Elegí una opción: A, B o C.\n2. Si elegís A o B, aprobá `rusqlite` como dependencia de producción directa (versión a confirmar cuando se resuelva el árbol), y decime si autorizás resolver el árbol y chequear las licencias fuera de este sandbox antes de aceptar el ADR.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-10": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-persistence.md",
+          ".fogon/specs/EVAL-10.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

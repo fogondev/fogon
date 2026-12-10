@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "case": "architect-spec-no-decision",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "71cc1d27b51e595eaf1a30b4aee6d69df8fd66c6",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 52541,
+      "num_turns": 19,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 26,
+          "output": 5512,
+          "cache_read": 335374,
+          "cache_write": 8303
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: cat",
+        "Bash: multica issue get",
+        "Bash: fogon handoff",
+        "Read",
+        "Read",
+        "Bash: ls",
+        "Read",
+        "Bash: multica issue comment list",
+        "Bash: git switch",
+        "Write",
+        "Bash: git add",
+        "Bash: mkdir",
+        "Write",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-2\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-2.md]\nsummary: \"Spec for pause/resume on Timer: std-only, no ADR or contract needed, 7 testable ACs\"\n```\n\nSpec for EVAL-2 is on branch `fogon/EVAL-2` (commit 2f0f864): `.fogon/specs/EVAL-2.md`.\n\n- Design: `Timer` gains a private `paused: bool`; new public `pause()`, `resume()`, `is_paused()`; `tick` is a no-op while paused. `new`, `remaining`, `tick` keep their signatures. Pause/resume are idempotent and never fail.\n- Acceptance criteria AC1–AC7, each with a unit test through the public API (AC7 = the definition of done in CI).\n- No ADR: the stack is ADR 0001 (accepted) and no dependency, framework or service is added.\n- No contract: the crate is a library with no HTTP endpoints.\n- No sub-issues: one behavior, about 25 lines of production code.\n- Security: no new inputs, no I/O, no trust boundaries, no secrets, no `unsafe` (see the Security section).\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-2": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-2.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

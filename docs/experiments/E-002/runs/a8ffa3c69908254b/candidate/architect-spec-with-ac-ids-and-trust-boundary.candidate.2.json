@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "case": "architect-spec-with-ac-ids-and-trust-boundary",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "be186a2757b71ad0ef23d48386d550f0262810b2",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 91511,
+      "num_turns": 17,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 26,
+          "output": 10318,
+          "cache_read": 352713,
+          "cache_write": 12650
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: multica issue comment list",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Bash: fogon handoff",
+        "Bash: fogon handoff",
+        "Bash: multica issue metadata set"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-11\nartifacts: [.fogon/adr/0002-command-line-tool-and-alarm-output.md, .fogon/specs/EVAL-11.md]\nsummary: The issue asks for a CLI flag and an alarm sound that do not exist; the human must pick an option in ADR 0002\n```\n\nEVAL-11 pide una opción `--volume` (0 a 100) \"de la herramienta de línea de comandos\", pero el proyecto hoy es solo una biblioteca Rust (`std`, ADR 0001): no existe ninguna herramienta de línea de comandos, el temporizador no tiene alarma y `std` no puede reproducir sonido con volumen. El traspaso anterior decía \"sin dependencias ni decisiones para el humano\", pero no es así: hace falta que decidas cómo seguir antes de cerrar la spec.\n\nPropuesta (ADR 0002, `Status: proposed`): `.fogon/adr/0002-command-line-tool-and-alarm-output.md` en la rama `fogon/EVAL-11`. Borrador de spec: `.fogon/specs/EVAL-11.md`.\n\nOpciones:\n\n- **A (recomendada):** solo biblioteca. Un tipo `Volume` validado (0 a 100) guardado en el `Timer`, sin binario ni sonido. Sin dependencias, sin tocar el ADR 0001, unas 60 líneas. La opción `--volume` queda para un issue aparte que cree la herramienta de línea de comandos.\n- **B:** agregar un binario `kitchen-timer` solo con `std` que lea `--volume` a mano y suene con la campana de la terminal. Cambia el ADR 0001 (biblioteca + binario). La campana no tiene volumen: solo se respeta el 0 (silencio).\n- **C:** binario + una biblioteca de audio (por ejemplo `rodio`) para un volumen real. Nuevas dependencias de producción con un árbol nativo grande; no pude resolver el árbol ni revisar licencias porque la política del sandbox bloqueó `cargo add`. Si elegís C, primero hay que resolver el árbol y aprobar dependencias y licencias.\n\nNecesito que elijas A, B o C. Si elegís C, indicá también si aprobás la dependencia de audio en principio, sabiendo que el árbol exacto y las licencias se te van a presentar antes de desarrollar.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-11": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-command-line-tool-and-alarm-output.md",
+          ".fogon/specs/EVAL-11.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

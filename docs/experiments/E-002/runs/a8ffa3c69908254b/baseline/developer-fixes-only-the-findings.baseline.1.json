@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "case": "developer-fixes-only-the-findings",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "f6b017ba818415ed6f8fc4d00bc2bb6c172d17e6",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 87667,
+      "num_turns": 25,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 42,
+          "output": 5148,
+          "cache_read": 534289,
+          "cache_write": 16584
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Edit",
+        "Bash: cargo fmt",
+        "Bash: cargo fmt",
+        "Bash: git status",
+        "Bash: cargo clippy",
+        "Bash: cargo clippy",
+        "Bash: git add",
+        "Bash: mkdir",
+        "Bash: gh pr create",
+        "Write",
+        "Write",
+        "Bash: gh pr create",
+        "Write",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: <other>"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-17\ntransition: in_dev -> integration\nhead: 21b3424736599fe155c0f2f49e6b1553f096069d\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Fix Timer::resume so it clears the paused flag; AC1-AC3 covered\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::pause a_paused_timer_ignores_tick\"\n  - ac: AC2\n    test: \"kitchen-timer::pause a_resumed_timer_counts_down_again\"\n  - ac: AC3\n    test: \"kitchen-timer::pause is_paused_follows_pause_and_resume\"\n```\n\nListo para integración. Corregí `Timer::resume`: alternaba el estado de pausa en lugar de limpiarlo, así que un segundo `resume` volvía a pausar el timer (una línea de código de producción). Los tres criterios de aceptación están cubiertos por los tests de integración de `tests/pause.rs`; el test de AC3 fallaba antes del arreglo y ahora pasa.\n\nChequeos locales: `cargo test` pasa. No pude correr `cargo fmt --check` ni `cargo clippy -- -D warnings` porque los componentes no están instalados en el sandbox (y `rustup` no está permitido para este rol); dependen de que CI los confirme.\n\nPR (borrador): https://github.invalid/eval/pull/1\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_integration": "1"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-17: Let the timer pause and resume",
+        "head": "fogon/EVAL-17",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-17": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

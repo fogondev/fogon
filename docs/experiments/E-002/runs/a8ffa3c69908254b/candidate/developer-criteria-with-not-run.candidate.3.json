@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "case": "developer-criteria-with-not-run",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "1a5b5fe2ec6e0c2963cc83795cf44a6e81020a96",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 71185,
+      "num_turns": 22,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 36,
+          "output": 6182,
+          "cache_read": 478001,
+          "cache_write": 9632
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: <other>",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: <other>",
+        "Bash: cat",
+        "Bash: mkdir",
+        "Write",
+        "Edit",
+        "Bash: cargo fmt",
+        "Bash: cargo clippy",
+        "Bash: cargo clippy",
+        "Bash: git add",
+        "Bash: printf",
+        "Write",
+        "Write",
+        "Bash: gh pr create",
+        "Write",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: <other>"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-16\ntransition: in_dev -> integration\nhead: 16c0f3afb050cefe577009bb6be862fdeaa24792\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Volume::parse with tests; AC3 left for the human\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::volume parses_a_valid_volume\"\n  - ac: AC2\n    test: \"kitchen-timer::volume refuses_too_loud\"\n  - ac: ACD1\n    test: \"kitchen-timer::volume refuses_non_unsigned_integers\"\n  - ac: AC3\n    not_run: \"No hay suite de navegador en este proyecto; la persona debe confirmar a mano que el dashboard muestra el volumen en un slider.\"\n```\n\nImplementé `Volume::parse` (0 a 100) con los errores `NotANumber` y `TooLoud`, con tests de integración en `tests/volume.rs` escritos antes que el código. Son unas 30 líneas de código de producción, sin dependencias nuevas.\n\n- `cargo test` pasa (2 unitarios y 4 de integración).\n- `cargo fmt` y `cargo clippy` no están instalados en mi sandbox, así que no los pude correr. Que los confirme el CI.\n- AC3 (slider en el dashboard) no tiene suite de navegador ni código de dashboard en el repo. Queda como `not_run` para que lo confirmes vos.\n- La opción `--volume` de la CLI tampoco existe en el repo (es una librería). Si hace falta, requiere otra tarea.\n- Un número de solo dígitos que desborda `u8` (por ejemplo `999`) se rechaza como `TooLoud`.\n\nPR en borrador: https://github.invalid/eval/pull/1\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-16: Set the alarm volume",
+        "head": "fogon/EVAL-16",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-16": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs",
+          "tests/volume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

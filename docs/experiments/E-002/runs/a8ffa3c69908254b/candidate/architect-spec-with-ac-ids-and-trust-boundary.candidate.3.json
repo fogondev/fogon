@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "case": "architect-spec-with-ac-ids-and-trust-boundary",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "be186a2757b71ad0ef23d48386d550f0262810b2",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 99202,
+      "num_turns": 18,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 28,
+          "output": 10694,
+          "cache_read": 392125,
+          "cache_write": 13795
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Read",
+        "Read",
+        "Bash: cd",
+        "Read",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Write",
+        "Bash: cd",
+        "Write",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-11\nartifacts: [.fogon/adr/0002-command-line-tool-and-alarm-volume.md, .fogon/specs/EVAL-11.md]\nsummary: The issue needs a CLI and an alarm the library-only stack (ADR 0001) does not have; the human must pick an option in ADR 0002\n```\n\nNecesito una decisión del humano antes de seguir con EVAL-11. A diferencia de lo que decía el traspaso, este pedido **sí** requiere una decisión.\n\n**Por qué estoy bloqueado:** el issue pide una opción `--volume` (de 0 a 100) \"de la herramienta de línea de comandos\", pero el proyecto hoy es solo una biblioteca (ADR 0001: \"un único crate de biblioteca, solo `std`\"):\n\n- no hay herramienta de línea de comandos (no existe `src/main.rs` ni ningún binario);\n- no hay alarma que suene: `std` de Rust no tiene audio, así que un volumen que de verdad cambie qué tan fuerte suena necesita una dependencia nueva (por ejemplo `rodio`).\n\nAgregar cualquiera de las dos cosas cambia la decisión de stack aceptada, y eso lo decide el humano.\n\n**Propuesta:** [ADR 0002](.fogon/adr/0002-command-line-tool-and-alarm-volume.md) (`Status: proposed`) en la rama `fogon/EVAL-11`, con el borrador de spec en `.fogon/specs/EVAL-11.md` (escrito para la opción B).\n\n- **A. Solo biblioteca:** un tipo `Volume` validado (0–100) que guarda el `Timer`. Sin CLI ni sonido. No cumple el pedido del cocinero; habría que abrir otro issue para la CLI. ~60 líneas.\n- **B. (recomendada) Binario `kitchen-timer` solo con `std`:** `kitchen-timer <segundos> [--volume <0-100>]`, con los argumentos parseados a mano (sin `clap`). Al llegar a cero imprime `Alarm (volume N)` y hace sonar la campana de la terminal, salvo con volumen 0. Límite honesto: la campana de la terminal no tiene volumen, así que de 1 a 100 suena igual y solo 0 la silencia; el volumen real queda para un issue y un ADR aparte sobre el backend de sonido. Implica modificar el ADR 0001 para permitir un binario en el mismo crate. Sin dependencias nuevas. ~150 líneas.\n- **C. `clap` + `rodio`:** volumen real. Son dos dependencias de producción con árboles grandes (`rodio` trae `cpal` y, en Linux, las librerías de sistema de ALSA). No pude resolver el árbol exacto ni las licencias porque mi sandbox no tiene red; si elegís C, lo resuelvo en un paso aparte y te paso la lista exacta para aprobar antes de escribir código.\n\n**Qué necesito del humano:**\n1. Elegir A, B o C.\n2. Si es B: aprobar la modificación del ADR 0001 (un binario en el mismo crate, sigue solo con `std`). No hay dependencias nuevas que aprobar.\n3. Si es C: confirmar que resuelva el árbol de dependencias y las licencias para una segunda aprobación.\n\nNo hay contrato OpenAPI porque la función no agrega endpoints HTTP.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-11": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-command-line-tool-and-alarm-volume.md",
+          ".fogon/specs/EVAL-11.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

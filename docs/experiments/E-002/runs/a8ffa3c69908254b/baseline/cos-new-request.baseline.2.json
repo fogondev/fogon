@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "case": "cos-new-request",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "824ae7ae7d2251704249d48609f203d72614375e",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 29124,
+      "num_turns": 9,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 16,
+          "output": 2435,
+          "cache_read": 213376,
+          "cache_write": 2681
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: mkdir",
+        "Write",
+        "Write",
+        "Bash: multica issue update",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "todo",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Chief of Staff (chief-of-staff)\nto: [architect]\ntask: EVAL-1\ntransition: todo -> spec_ready\n```\n\nThe request is clear and small, so I rewrote the issue description to stand alone (goal, scope, non-goals, acceptance hints).\n\nPlease write the spec for pause/resume on `Timer`. Points to settle: idempotent pause/resume (suggest no-op), and whether to expose a paused-state query. No new dependencies are needed (std only, ADR 0001).\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}
