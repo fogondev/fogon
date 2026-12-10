@@ -3,8 +3,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
 use fogon_core::factory::domain::{
-    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft, RepoDraft,
-    RuntimeDraft,
+    AgentDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft,
+    RepoDraft, RuntimeDraft,
 };
 use fogon_yaml::{parse_factory, render_factory};
 
@@ -56,6 +56,16 @@ fn draft(text: &str) -> FactoryDraft {
             autonomy: Some(text.to_owned()),
             verbosity: None,
             strictness: Some(text.to_owned()),
+            allow: vec![
+                AllowDraft {
+                    command: Some(text.to_owned()),
+                    multica: None,
+                },
+                AllowDraft {
+                    command: None,
+                    multica: Some(text.to_owned()),
+                },
+            ],
         }],
         projects: vec![ProjectDraft {
             name: text.to_owned(),

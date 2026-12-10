@@ -2,6 +2,7 @@
 //! with `sea-query` and `sqlx`, applying versioned, dialect-neutral migrations when it opens.
 
 mod activity;
+mod approvals;
 mod chat;
 mod db;
 mod inspect;

@@ -5,6 +5,7 @@
 //! `fogon-sqlite`, ...) implement them. The binaries wire both together.
 //!
 //! Contexts:
+//! - [`approval`]: the cards after a guard refusal, and what "Always allow" may add (D59).
 //! - [`chat`]: the chat with the Chief of Staff (D57): cards, authors, answers and the thread.
 //! - [`evals`]: brigade evals, cases graded by the effects of a role's turn (D48).
 //! - [`factory`]: configuration as code (agents, roles, runtimes, projects), `sync` and `doctor`.
@@ -15,6 +16,7 @@
 //! - [`workflow`]: gates, tasks and the structured messages between agents (D16).
 //! - [`shared`]: value objects used by more than one context.
 
+pub mod approval;
 pub mod chat;
 pub mod evals;
 pub mod factory;

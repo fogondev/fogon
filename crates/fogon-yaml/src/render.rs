@@ -48,6 +48,7 @@ fn list_header(out: &mut String, name: &str, len: usize) {
 ///
 /// Providers are written in their short form (billing `api`) unless a billing is set.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one flat writer, section by section
 pub fn render_factory(draft: &FactoryDraft) -> String {
     let mut out = String::from(HEADER);
     let orchestrator = &draft.orchestrator;
@@ -84,6 +85,23 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
             ("strictness", agent.strictness.as_deref()),
         ];
         put(&mut out, "    ", &fields);
+        if !agent.allow.is_empty() {
+            out.push_str("    allow:\n");
+            for entry in &agent.allow {
+                let fields = [
+                    ("command", entry.command.as_deref()),
+                    ("multica", entry.multica.as_deref()),
+                ];
+                let mut first = true;
+                for (key, value) in fields {
+                    if let Some(value) = value {
+                        let lead = if first { "      - " } else { "        " };
+                        first = false;
+                        let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
+                    }
+                }
+            }
+        }
     }
     list_header(&mut out, "projects", draft.projects.len());
     for project in &draft.projects {

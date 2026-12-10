@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::factory::domain::{
-    AgentState, Factory, IntegrationGate, ProjectState, Role, StackCommands,
+    Agent, AgentState, AllowRule, Factory, IntegrationGate, ProjectState, Role, StackCommands,
 };
 
 use crate::workflow::domain::ci_gate::REJECT_LIMIT;
@@ -14,7 +14,7 @@ use crate::workflow::domain::transitions::{ProjectSteps, Step, WorkflowPolicy};
 use super::pack::{BrigadePack, WorkflowTemplate};
 use super::permissions::{
     CiGateProject, CiGateSettings, InstallOptions, McpSettings, PermissionsError,
-    PermissionsInstaller, policies, role_agents,
+    PermissionsInstaller, check_allow, policies, role_agents,
 };
 use super::role_policy::RolePolicy;
 
@@ -59,6 +59,7 @@ pub fn install_inputs(
     machine: MachinePaths,
     stack_override: Option<StackCommands>,
 ) -> Result<InstallOptions, PermissionsError> {
+    check_allow(factory.agents())?;
     Ok(InstallOptions {
         os_sandbox: true,
         open_commands: false,
@@ -81,7 +82,20 @@ pub fn install_inputs(
             .collect(),
         ci_gate: None,
         workflow: None,
+        allow: allow_by_role(factory.agents()),
     })
+}
+
+/// What each role's agent was allowed, by role id (one agent per role is checked by `role_agents`).
+fn allow_by_role(agents: &[Agent]) -> BTreeMap<String, Vec<AllowRule>> {
+    let mut by_role: BTreeMap<String, Vec<AllowRule>> = BTreeMap::new();
+    for agent in agents.iter().filter(|agent| !agent.allow.is_empty()) {
+        by_role
+            .entry(agent.role.id().to_owned())
+            .or_default()
+            .extend(agent.allow.iter().cloned());
+    }
+    by_role
 }
 
 /// The `workflow` block of every role's policy (ADR 0019), from what `fogon sync` recorded: the
@@ -225,6 +239,8 @@ pub enum RuleSource {
     Role,
     /// The project's stack commands (`stack_commands` of the factory).
     StackCommands,
+    /// What the human allowed from an approval card (`agents[].allow` of the factory).
+    Factory,
 }
 
 impl RuleSource {
@@ -234,6 +250,7 @@ impl RuleSource {
         match self {
             Self::Role => "role",
             Self::StackCommands => "stack_commands",
+            Self::Factory => "factory",
         }
     }
 }
@@ -254,12 +271,18 @@ pub struct StationConfig {
     pub rules: Vec<PermissionRule>,
     /// The role's rendered `settings.json`.
     pub settings: String,
+    /// The role's rendered `policy.json`: what the guard enforces for it.
+    pub policy: String,
 }
 
 /// The rules of a policy, in `policy.json` field and list order. The commands after the first
 /// `role_commands` came from the stack list.
 #[must_use]
-pub fn permission_rules(policy: &RolePolicy, role_commands: usize) -> Vec<PermissionRule> {
+pub fn permission_rules(
+    policy: &RolePolicy,
+    (role_commands, role_multica): (usize, usize),
+    allowed: &[AllowRule],
+) -> Vec<PermissionRule> {
     let role = |rule: String| PermissionRule {
         rule,
         source: RuleSource::Role,
@@ -286,6 +309,8 @@ pub fn permission_rules(policy: &RolePolicy, role_commands: usize) -> Vec<Permis
                 rule: format!("command: {program}"),
                 source: if index < role_commands {
                     RuleSource::Role
+                } else if allowed.contains(&AllowRule::Command(program.clone())) {
+                    RuleSource::Factory
                 } else {
                     RuleSource::StackCommands
                 },
@@ -295,7 +320,17 @@ pub fn permission_rules(policy: &RolePolicy, role_commands: usize) -> Vec<Permis
         policy
             .multica
             .iter()
-            .map(|words| role(format!("multica: {words}"))),
+            .enumerate()
+            .map(|(index, words)| PermissionRule {
+                rule: format!("multica: {words}"),
+                source: if index >= role_multica
+                    && allowed.contains(&AllowRule::Multica(words.clone()))
+                {
+                    RuleSource::Factory
+                } else {
+                    RuleSource::Role
+                },
+            }),
     );
     rules.push(role(format!("network: {}", policy.network)));
     if let Some(scope) = policy.git_scope {
@@ -322,21 +357,31 @@ pub fn station_config(
     options: &InstallOptions,
     role: Role,
 ) -> Result<StationConfig, PermissionsError> {
-    let all = policies(pack, &options.stack_commands)?;
+    let all = policies(pack, options)?;
     let own = pack.role(role)?.permissions;
     let policy = all
         .iter()
         .find(|policy| policy.role == role.id())
         .ok_or_else(|| PermissionsError::Refused(format!("no policy for role {}", role.id())))?;
-    let settings = installer
-        .render(&all, options)
-        .into_iter()
-        .find(|file| file.role == role.id() && file.name == "settings.json")
-        .map(|file| file.content)
+    let rendered = installer.render(&all, options);
+    let file = |name: &str| {
+        rendered
+            .iter()
+            .find(|file| file.role == role.id() && file.name == name)
+            .map(|file| file.content.clone())
+    };
+    let settings = file("settings.json")
         .ok_or_else(|| PermissionsError::Refused("no settings for the role".to_owned()))?;
+    let policy_file = file("policy.json")
+        .ok_or_else(|| PermissionsError::Refused("no policy for the role".to_owned()))?;
     Ok(StationConfig {
-        rules: permission_rules(policy, own.commands.len()),
+        rules: permission_rules(
+            policy,
+            (own.commands.len(), own.multica.names().len()),
+            options.allow.get(role.id()).map_or(&[], Vec::as_slice),
+        ),
         settings,
+        policy: policy_file,
     })
 }
 
@@ -366,7 +411,7 @@ mod tests {
     }
 
     fn rules(policy: &RolePolicy) -> Vec<(String, &'static str)> {
-        permission_rules(policy, 2)
+        permission_rules(policy, (2, 0), &[])
             .into_iter()
             .map(|rule| (rule.rule, rule.source.id()))
             .collect()
@@ -450,10 +495,12 @@ mod tests {
             fn render(&self, policies: &[RolePolicy], _: &InstallOptions) -> Vec<RenderedFile> {
                 policies
                     .iter()
-                    .map(|policy| RenderedFile {
-                        role: policy.role.clone(),
-                        name: "settings.json".to_owned(),
-                        content: format!("settings of {}", policy.role),
+                    .flat_map(|policy| {
+                        ["settings.json", "policy.json"].map(|name| RenderedFile {
+                            role: policy.role.clone(),
+                            name: name.to_owned(),
+                            content: format!("{name} of {}", policy.role),
+                        })
                     })
                     .collect()
             }
@@ -471,8 +518,9 @@ mod tests {
             repos: Vec::new(),
             ci_gate: None,
             workflow: None,
+            allow: std::collections::BTreeMap::new(),
         };
         let config = station_config(&FakePack, &Renders, &options, Role::Qa);
-        assert_eq!(config.unwrap().settings, "settings of qa");
+        assert_eq!(config.unwrap().settings, "settings.json of qa");
     }
 }

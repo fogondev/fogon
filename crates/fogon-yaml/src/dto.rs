@@ -1,8 +1,8 @@
 //! The shape of `factory.yaml`, as private serde types that map 1:1 into the core's draft.
 
 use fogon_core::factory::domain::{
-    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft, RepoDraft,
-    RuntimeDraft,
+    AgentDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft,
+    RepoDraft, RuntimeDraft,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -109,6 +109,17 @@ struct AgentDto {
     autonomy: Option<String>,
     verbosity: Option<String>,
     strictness: Option<String>,
+    #[serde(default)]
+    allow: Vec<AllowDto>,
+}
+
+/// One entry of an agent's `allow`: `{command: <program>}` or `{multica: <words>}`. The core says
+/// whether it has exactly one of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowDto {
+    command: Option<String>,
+    multica: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +159,7 @@ impl PriceDto {
 }
 
 impl FileDto {
+    #[allow(clippy::too_many_lines)] // one flat mapping of the file
     pub(crate) fn into_draft(self) -> FactoryDraft {
         FactoryDraft {
             orchestrator: OrchestratorDraft {
@@ -199,6 +211,14 @@ impl FileDto {
                     autonomy: agent.autonomy,
                     verbosity: agent.verbosity,
                     strictness: agent.strictness,
+                    allow: agent
+                        .allow
+                        .into_iter()
+                        .map(|entry| AllowDraft {
+                            command: entry.command,
+                            multica: entry.multica,
+                        })
+                        .collect(),
                 })
                 .collect(),
             projects: self

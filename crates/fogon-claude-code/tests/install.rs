@@ -72,6 +72,7 @@ impl Setup {
             repos: Vec::new(),
             ci_gate: None,
             workflow: None,
+            allow: std::collections::BTreeMap::new(),
         }
     }
 
