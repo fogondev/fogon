@@ -23,7 +23,7 @@ describe("no-bare-z-index", () => {
     }
   });
 
-  it("accepts the layer tokens and look-alikes", () => {
+  it("accepts the layer tokens and names that only look like a z-index", () => {
     expect(
       noBareZIndex.check([
         {
