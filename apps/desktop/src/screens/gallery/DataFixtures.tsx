@@ -1,6 +1,7 @@
 import {
   AVATAR_SIZES,
   Button,
+  CodeSnippet,
   DataTable,
   type DataTableColumn,
   EmptyState,
@@ -10,19 +11,23 @@ import {
   IssueLink,
   issueStatusLabel,
   Kbd,
+  KeyValue,
   List,
   ListGroup,
   ListRow,
   ListSkeleton,
   Monogram,
   runStatus,
+  StatCard,
   StationAvatar,
   StatusBadge,
   StatusDot,
   stationName,
+  Timeline,
   Timestamp,
 } from "@fogon/ui";
 import { STATUS_KEYS } from "@fogon/ui-tokens/status";
+import { FilePen, GitBranch, MessageSquare, Terminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 /** Whether a fixture is shown alone (overlays open by themselves then, and stay closed in the full page). */
@@ -459,6 +464,95 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         }
       />
     </div>
+  ),
+  "stat-card": () => (
+    <div className="grid max-w-3xl grid-cols-2 gap-3 medium:grid-cols-4">
+      <StatCard label="Runs" value="9" hint="Dec 3 – Dec 10" />
+      <StatCard label="Tokens" value={formatTokens(1_361_400)} hint="in and out" />
+      <StatCard
+        label="Cost"
+        value={formatCost(11_440_100)}
+        delta={{ label: "+12%", tone: "negative" }}
+      />
+      <StatCard label="Waited for you" value={formatDuration(744)} hint="median" />
+    </div>
+  ),
+  "key-value": () => (
+    <div className="flex max-w-2xl flex-col gap-8">
+      <KeyValue
+        items={[
+          { label: "Provider", value: "claude-code" },
+          { label: "Runtime", value: "Host" },
+          {
+            label: "Autonomy",
+            hint: "How far it goes without asking",
+            value: "Default",
+          },
+          {
+            label: "Verbosity",
+            hint: "How much it writes in its comments",
+            value: "Low",
+          },
+          { label: "Branch", value: <span className="font-mono text-label">fogon/FOGO-2</span> },
+        ]}
+      />
+      <KeyValue
+        layout="grid"
+        items={[
+          { label: "Status", value: <StatusBadge status="cooking" size="sm" /> },
+          { label: "Station", value: stationName("developer") },
+          { label: "Fired", value: <Timestamp at={minutesAgo(40)} now={NOW} timeZone={ZONE} /> },
+          { label: "Cost", value: formatCost(1_355_100) },
+        ]}
+      />
+    </div>
+  ),
+  "code-snippet": () => (
+    <div className="flex max-w-sm flex-col gap-3">
+      <CodeSnippet code="gh auth login" />
+      <CodeSnippet code="fogond" copyLabel="Copy the command" />
+      <CodeSnippet code="fogon init --project fogon.dev --template brigade --runtime host" />
+    </div>
+  ),
+  timeline: () => (
+    <Timeline
+      className="max-w-lg"
+      timeZone={ZONE}
+      items={[
+        {
+          id: "1",
+          at: minutesAgo(42),
+          icon: <MessageSquare size={12} strokeWidth={1.75} />,
+          actor: stationName("chief-of-staff"),
+          text: "handed FOGO-2 to the Developer",
+        },
+        {
+          id: "2",
+          at: minutesAgo(38),
+          icon: <GitBranch size={12} strokeWidth={1.75} />,
+          actor: stationName("developer"),
+          text: "Created the branch",
+          object: "fogon/FOGO-2",
+        },
+        {
+          id: "3",
+          at: minutesAgo(31),
+          icon: <FilePen size={12} strokeWidth={1.75} />,
+          actor: stationName("developer"),
+          text: "Edited",
+          object: "apps/site/src/components/landing/pricing/Hero.astro",
+          objectKind: "path",
+        },
+        {
+          id: "4",
+          at: minutesAgo(29),
+          icon: <Terminal size={12} strokeWidth={1.75} />,
+          actor: stationName("developer"),
+          text: "Ran",
+          object: "pnpm --filter site test",
+        },
+      ]}
+    />
   ),
   labels: () => (
     <dl className="grid max-w-md grid-cols-[10rem_1fr] gap-x-4 gap-y-2">

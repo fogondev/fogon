@@ -22,6 +22,7 @@ export {
   IconButton,
   type IconButtonProps,
 } from "./button.tsx";
+export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {
   type ColumnPriority,
   DataTable,
@@ -103,6 +104,17 @@ export {
   ListSkeleton,
   type ListSkeletonProps,
 } from "./list.tsx";
+export {
+  type DeltaTone,
+  KeyValue,
+  type KeyValueItem,
+  type KeyValueProps,
+  StatCard,
+  type StatCardProps,
+  Timeline,
+  type TimelineItem,
+  type TimelineProps,
+} from "./records.tsx";
 export { ScrollArea } from "./scroll-area.tsx";
 export { SearchInput, type SearchInputProps } from "./search-input.tsx";
 export {
