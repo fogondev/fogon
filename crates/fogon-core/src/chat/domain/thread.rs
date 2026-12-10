@@ -147,10 +147,10 @@ pub struct Context<'a> {
 }
 
 /// A message plus what answers need from its header.
-struct Entry {
-    message: ChatMessage,
-    reply_to: Option<String>,
-    choice: Option<String>,
+pub(super) struct Entry {
+    pub(super) message: ChatMessage,
+    pub(super) reply_to: Option<String>,
+    pub(super) choice: Option<String>,
 }
 
 /// Splits `content` into its header block and the rest, when it starts with a block that has a
@@ -208,15 +208,52 @@ fn entry(
         RemoteRole::Assistant if context.agent_is_cos => Author::ChiefOfStaff,
         _ => Author::Other,
     };
-    let (block, rest) = split_header(&remote.content);
-    let text = multi_line(rest, MAX_TEXT);
+    let mut entry = make_entry(
+        Parts {
+            id: format!("chat:{}", remote.id),
+            at: remote.created_at,
+            source: Source::Chat,
+            issue: None,
+            author,
+            content: &remote.content,
+        },
+        read,
+    );
+    if author == Author::ChiefOfStaff {
+        if context.newest_cos == Some(remote.id.as_str()) {
+            entry.message.quick_actions = chips(&remote.quick_actions);
+        }
+        entry.message.failure = remote
+            .failure_reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| one_line(&scrub(reason), MAX_FAILURE));
+    }
+    entry
+}
+
+/// What a message or a comment is made of, before its header is read.
+pub(super) struct Parts<'a> {
+    pub(super) id: String,
+    pub(super) at: i64,
+    pub(super) source: Source,
+    pub(super) issue: Option<IssueNote>,
+    pub(super) author: Author,
+    pub(super) content: &'a str,
+}
+
+/// The message of `parts`: its text without the header, the card of a Chief of Staff header, and
+/// the `reply_to` and `choice` of a human one.
+pub(super) fn make_entry(parts: Parts<'_>, read: &dyn Fn(&str) -> Result<Raw, ()>) -> Entry {
+    let (block, rest) = split_header(parts.content);
+    let author = parts.author;
     let mut message = ChatMessage {
-        id: format!("chat:{}", remote.id),
-        at: remote.created_at,
-        source: Source::Chat,
-        issue: None,
+        id: parts.id,
+        at: parts.at,
+        source: parts.source,
+        issue: parts.issue,
         author,
-        text,
+        text: multi_line(rest, MAX_TEXT),
         card: None,
         card_error: None,
         quick_actions: Vec::new(),
@@ -251,16 +288,6 @@ fn entry(
         }
         _ => {}
     }
-    if author == Author::ChiefOfStaff {
-        if context.newest_cos == Some(remote.id.as_str()) {
-            message.quick_actions = chips(&remote.quick_actions);
-        }
-        message.failure = remote
-            .failure_reason
-            .as_deref()
-            .filter(|reason| !reason.is_empty())
-            .map(|reason| one_line(&scrub(reason), MAX_FAILURE));
-    }
     Entry {
         message,
         reply_to,
@@ -287,7 +314,7 @@ fn is_id(s: &str) -> bool {
 
 /// A card is answered by the first later human message whose `reply_to` is its id, when no other
 /// card with that id lies between them.
-fn resolve_answers(entries: &mut [Entry]) {
+pub(super) fn resolve_answers(entries: &mut [Entry]) {
     for human in 0..entries.len() {
         if entries[human].message.author != Author::Human {
             continue;

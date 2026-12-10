@@ -6,17 +6,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fogon_core::chat::application::{
-    ChatError, ChatPort, ChatSessionStore, CosState, Page, PageToken, SessionInfo, StoredSession,
+    ChatError, ChatPort, ChatSessionStore, CosState, IssueNotes, Page, PageToken, SessionInfo,
+    StoredSession,
 };
 use fogon_core::chat::domain::{
-    Author, ChatMessage, Context, Key, MAX_SEND_TEXT, Raw, RemoteMessage, RemoteRole, Source,
-    UNCHECKED, Verdict, build, judge, merge, message_content, random_submission_id, refusal,
-    submission_id,
+    Answer, Author, ChatMessage, Context, IssueNote, Key, MAX_SEND_TEXT, NoteBy, NoteInput, Raw,
+    RemoteMessage, RemoteRole, Source, UNCHECKED, Verdict, build, human_reply, issue_notes, judge,
+    merge, message_content, random_submission_id, refusal, submission_id,
 };
-use fogon_core::factory::application::StateStore;
+use fogon_core::factory::application::{OrchestratorError, StateStore};
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
-use fogon_core::metrics::domain::IssueRef;
+use fogon_core::metrics::application::MetricsStore;
+use fogon_core::metrics::domain::{IssueRef, Snapshot};
 use fogon_core::shared::domain::format_rfc3339;
+use fogon_core::workflow::domain::AuthorKind;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
@@ -36,6 +39,9 @@ const FAST_EVERY: Duration = Duration::from_secs(2);
 const SEEN_MAX: usize = 500;
 const NOTICES_MAX: usize = 200;
 const NOTIFIED_MAX: usize = 1_000;
+/// Issues whose comments one collector cycle reads for notes, and the notes kept per issue.
+const SCAN_READS: usize = 20;
+const NOTES_PER_ISSUE: usize = 50;
 const CURSORS_MAX: usize = 1_024;
 /// How long a send's `Idempotency-Key` keeps its stored answer, and how many are kept.
 const IDEMPOTENT_FOR: Duration = Duration::from_hours(24);
@@ -57,6 +63,10 @@ pub(crate) enum ChatFailure {
     SessionMissing,
     /// `409 conflict`, with the fixed text to show.
     Conflict(String),
+    /// `404 not_found`: the message a reply answers is not in the thread.
+    NotFound(&'static str),
+    /// `400 invalid_body`: the body is well formed but cannot be sent as it is.
+    Invalid(&'static str),
 }
 
 /// Why a send's body or key is not valid.
@@ -71,8 +81,10 @@ pub(crate) enum SendInvalid {
 pub(crate) struct SendRequest {
     text: String,
     steer: bool,
-    /// `in_reply_to` or `choice` came: answering a card, not supported yet.
-    answers_card: bool,
+    /// The message whose card this answers (`chat:<id>` or `issue:<id>`).
+    in_reply_to: Option<String>,
+    /// The option chosen on that card.
+    choice: Option<String>,
 }
 
 /// `^[a-z0-9-]{1,40}$`: an option id.
@@ -136,12 +148,74 @@ impl SendRequest {
         if !has_text && choice.is_none() {
             return Err(bad);
         }
+        // A choice is an option of some card, and `steer` redirects a session turn: neither
+        // means anything to a comment on an issue.
+        if choice.is_some() && in_reply_to.is_none() {
+            return Err(SendInvalid::Body(
+                "a choice answers a card: send in_reply_to too",
+            ));
+        }
+        if steer
+            && in_reply_to
+                .as_deref()
+                .is_some_and(|id| id.starts_with("issue:"))
+        {
+            return Err(SendInvalid::Body("steer is for messages to the session"));
+        }
         Ok(Self {
             text: text.unwrap_or_default(),
             steer,
-            answers_card: in_reply_to.is_some() || choice.is_some(),
+            in_reply_to,
+            choice,
         })
     }
+
+    /// What a repeated `Idempotency-Key` must match: every field that makes the message.
+    fn payload(&self) -> String {
+        format!(
+            "{}\u{0}{}\u{0}{}\u{0}{}",
+            self.text,
+            self.steer,
+            self.in_reply_to.as_deref().unwrap_or_default(),
+            self.choice.as_deref().unwrap_or_default()
+        )
+    }
+
+    /// The `issue:` message this answers, when it answers one.
+    fn issue_target(&self) -> Option<&str> {
+        self.in_reply_to
+            .as_deref()
+            .filter(|id| id.starts_with("issue:"))
+    }
+}
+
+/// The card of a message and the options it takes, for an answer.
+struct CardRef {
+    id: String,
+    choices: Vec<String>,
+}
+
+impl CardRef {
+    fn of(message: &ChatMessage) -> Option<Self> {
+        message.card.as_ref().map(|card| Self {
+            id: card.id().to_owned(),
+            choices: card.choices().into_iter().map(str::to_owned).collect(),
+        })
+    }
+
+    /// The `choice` is one of the card's options, or there is none.
+    fn accepts(&self, choice: Option<&str>) -> bool {
+        choice.is_none_or(|choice| self.choices.iter().any(|c| c == choice))
+    }
+}
+
+/// The notes of one issue as the last read left them (part CH4).
+struct Scanned {
+    /// The issue's markers at that read: a change means its comments are read again.
+    mark: (i64, i64),
+    issue: RemoteId,
+    note: IssueNote,
+    notes: Vec<ChatMessage>,
 }
 
 /// Whether `key` is a valid `Idempotency-Key`: `^[A-Za-z0-9-]{1,64}$`.
@@ -175,6 +249,8 @@ struct Project {
     last_poll: Option<Instant>,
     /// The notices, with the card of each (`order_up`).
     notices: VecDeque<(ChatMessage, Value)>,
+    /// The Chief of Staff's notes on the project's issues, by the issue's orchestrator id.
+    scanned: HashMap<String, Scanned>,
 }
 
 struct Cursor {
@@ -199,6 +275,9 @@ struct Shared {
     cursor_next: u64,
     notice_next: u64,
     notified: VecDeque<String>,
+    /// The issues present when the notes were first read: their notes are the baseline and are
+    /// not emitted. `None` before that first read.
+    scan_pending: Option<HashSet<String>>,
     /// The stored answers of sends, by (project, `Idempotency-Key`), oldest first.
     sent: VecDeque<((String, String), Stored)>,
 }
@@ -447,9 +526,10 @@ impl Chat {
         }
     }
 
-    /// `POST /v1/chat/{project}/messages`: one human message to the project's session. The
-    /// `Idempotency-Key` becomes the `submission_id` (a UUID that is a function of it); a repeated
-    /// key with the same message answers what the first send answered.
+    /// `POST /v1/chat/{project}/messages`: one human message to the project's session, or, for an
+    /// answer to a note on an issue, one comment under the Chief of Staff's. The `Idempotency-Key`
+    /// becomes the `submission_id` (a UUID that is a function of it); a repeated key with the same
+    /// message answers what the first send answered.
     pub(crate) async fn send(
         &self,
         project: &str,
@@ -457,24 +537,82 @@ impl Chat {
         key: Option<&str>,
     ) -> Result<Value, ChatFailure> {
         self.guard(project)?;
-        if request.answers_card {
-            return Err(ChatFailure::NotAllowed(
-                "answering a card from the app is not supported yet; send the answer as text"
-                    .to_owned(),
-            ));
-        }
         let _one_at_a_time = self.sending.lock().await;
-        let payload = format!("{}\u{0}{}", request.text, request.steer);
+        let payload = request.payload();
         if let Some(key) = key
             && let Some(body) = self.repeated(project, key, &payload)?
         {
             return Ok(body);
         }
+        let body = if request.issue_target().is_some() {
+            self.reply_to_note(project, &request).await?
+        } else {
+            self.send_to_session(project, &request, key).await?
+        };
+        if let Some(key) = key {
+            self.remember_send(project, key, payload, &body);
+        }
+        Ok(body)
+    }
+
+    /// The message of the session that `wanted` names, when the newest pages hold it: the card it
+    /// carries and the options that card takes.
+    async fn chat_card(
+        &self,
+        project: &str,
+        session: &StoredSession,
+        wanted: &str,
+    ) -> Result<CardRef, ChatFailure> {
+        let agent_is_cos = self.agent_is_cos(project, session).await?;
+        let mut token: Option<PageToken> = None;
+        for number in 0..=CATCH_UP_PAGES {
+            let page = self
+                .port
+                .messages_page(&session.session, token.as_ref(), 100)
+                .await
+                .map_err(|error| match error {
+                    ChatError::SessionGone => {
+                        self.mark_gone(session);
+                        ChatFailure::SessionMissing
+                    }
+                    _ => ChatFailure::Unavailable,
+                })?;
+            let thread = self.thread(project, &page, agent_is_cos, number == 0);
+            if let Some(message) = thread.iter().find(|m| m.id == wanted) {
+                return CardRef::of(message)
+                    .ok_or(ChatFailure::Invalid("that message has no card to answer"));
+            }
+            match page.older {
+                Some(older) => token = Some(older),
+                None => break,
+            }
+        }
+        Err(ChatFailure::NotFound("no such message in the chat"))
+    }
+
+    /// A human message (or the answer to a card of the session) to the project's session.
+    async fn send_to_session(
+        &self,
+        project: &str,
+        request: &SendRequest,
+        key: Option<&str>,
+    ) -> Result<Value, ChatFailure> {
         let session = self
             .stored(project)
             .await?
             .filter(|s| !self.is_gone(project, s))
             .ok_or(ChatFailure::SessionMissing)?;
+        let card = match request.in_reply_to.as_deref() {
+            Some(wanted) => Some(self.chat_card(project, &session, wanted).await?),
+            None => None,
+        };
+        if let Some(card) = &card
+            && !card.accepts(request.choice.as_deref())
+        {
+            return Err(ChatFailure::Invalid(
+                "the choice is not an option of the card",
+            ));
+        }
         let submission = if let Some(key) = key {
             submission_id(project, key)
         } else {
@@ -482,7 +620,11 @@ impl Chat {
             getrandom::fill(&mut bytes).map_err(|_| ChatFailure::State)?;
             random_submission_id(bytes)
         };
-        let content = message_content(&request.text);
+        let content = message_content(
+            &request.text,
+            card.as_ref().map(|c| c.id.as_str()),
+            request.choice.as_deref(),
+        );
         let accepted = self
             .port
             .send(&session.session, &content, request.steer, &submission)
@@ -520,13 +662,102 @@ impl Chat {
             newest_cos: None,
         };
         let built = build(&[remote], &own, &read_header);
-        let message = built.first().ok_or(ChatFailure::State)?;
-        let body = render(message, &HashMap::new());
-        if let Some(key) = key {
-            self.remember_send(project, key, payload, &body);
-        }
-        self.sent(&session, message, &body);
+        let mut message = built.into_iter().next().ok_or(ChatFailure::State)?;
+        // The card was read just now: the answer points at it even before the poller resolves it.
+        message.in_reply_to.clone_from(&request.in_reply_to);
+        let body = render(&message, &HashMap::new());
+        self.sent(&session, &message, &body);
         Ok(body)
+    }
+
+    /// The note of the thread that `wanted` (`issue:<comment id>`) names in `project`: its issue,
+    /// the issue's key and title, and the message.
+    fn find_note(&self, project: &str, wanted: &str) -> Option<(RemoteId, IssueNote, ChatMessage)> {
+        let shared = self.lock();
+        let scanned = shared.projects.get(project)?.scanned.values();
+        scanned.into_iter().find_map(|s| {
+            s.notes
+                .iter()
+                .find(|m| m.id == wanted)
+                .map(|m| (s.issue.clone(), s.note.clone(), m.clone()))
+        })
+    }
+
+    /// An answer to a note on an issue: one human comment under the Chief of Staff's, with
+    /// fogond's header. It is not a message to the session: the Chief of Staff does not start
+    /// thinking, and no session is needed.
+    async fn reply_to_note(
+        &self,
+        project: &str,
+        request: &SendRequest,
+    ) -> Result<Value, ChatFailure> {
+        let wanted = request.issue_target().unwrap_or_default();
+        let (issue, note, message) = self
+            .find_note(project, wanted)
+            .ok_or(ChatFailure::NotFound("no such note in the chat"))?;
+        let card = CardRef::of(&message);
+        if request.choice.is_some()
+            && !card
+                .as_ref()
+                .is_some_and(|c| c.accepts(request.choice.as_deref()))
+        {
+            return Err(ChatFailure::Invalid(
+                "the choice is not an option of the card",
+            ));
+        }
+        let parent = wanted
+            .strip_prefix("issue:")
+            .and_then(|id| RemoteId::new(id).ok())
+            .ok_or(ChatFailure::Invalid("the note has no comment to answer"))?;
+        let content = message_content(
+            &request.text,
+            card.as_ref().map(|c| c.id.as_str()),
+            request.choice.as_deref(),
+        );
+        let posted =
+            self.port
+                .reply(&issue, &parent, &content)
+                .await
+                .map_err(|error| match error {
+                    OrchestratorError::NotFound => {
+                        ChatFailure::NotFound("the issue or its comment is gone")
+                    }
+                    OrchestratorError::Rejected { .. }
+                    | OrchestratorError::UnexpectedResponse(_) => {
+                        ChatFailure::NotAllowed("the orchestrator refused the comment".to_owned())
+                    }
+                    _ => ChatFailure::Unavailable,
+                })?;
+        let reply = human_reply(posted.id.as_str(), posted.at, &note, &request.text, wanted);
+        let body = render(&reply, &HashMap::new());
+        self.answered(project, wanted, request);
+        self.events.append(
+            "chat.message",
+            &json!({"project": project, "message": body}),
+        );
+        Ok(body)
+    }
+
+    /// Shows the answer on the card of the note until the next read of the issue brings it.
+    fn answered(&self, project: &str, note: &str, request: &SendRequest) {
+        let mut shared = self.lock();
+        let Some(project) = shared.projects.get_mut(project) else {
+            return;
+        };
+        let found = project
+            .scanned
+            .values_mut()
+            .flat_map(|s| s.notes.iter_mut())
+            .find(|m| m.id == note);
+        if let Some(message) = found
+            && message.card.is_some()
+            && message.answer.is_none()
+        {
+            message.answer = Some(Answer {
+                choice: request.choice.clone(),
+                text: Some(request.text.clone()).filter(|t| !t.is_empty()),
+            });
+        }
     }
 
     /// After a send: the human's message and `thinking` go out at once (the poller finds the same
@@ -624,11 +855,15 @@ impl Chat {
             Some(id) => self.open_cursor(project, id)?,
             None => (None, None),
         };
-        let notices: Vec<(ChatMessage, Value)> = self
-            .lock()
-            .projects
-            .get(project)
-            .map_or_default(|p| p.notices.iter().cloned().collect());
+        let (notices, notes): (Vec<(ChatMessage, Value)>, Vec<ChatMessage>) = {
+            let shared = self.lock();
+            shared.projects.get(project).map_or_default(|p| {
+                (
+                    p.notices.iter().cloned().collect(),
+                    p.scanned.values().flat_map(|s| s.notes.clone()).collect(),
+                )
+            })
+        };
         let session = self
             .stored(project)
             .await?
@@ -656,7 +891,11 @@ impl Chat {
                 Err(_) => return Err(ChatFailure::Unavailable),
             }
         }
-        let skeletons: Vec<ChatMessage> = notices.iter().map(|(m, _)| m.clone()).collect();
+        let skeletons: Vec<ChatMessage> = notices
+            .iter()
+            .map(|(m, _)| m.clone())
+            .chain(notes)
+            .collect();
         let window = merge(chat, &skeletons, upper.as_ref(), older.is_some());
         let cards: HashMap<&str, &Value> = notices
             .iter()
@@ -765,6 +1004,135 @@ impl Chat {
             notices.pop_front();
         }
         self.events.append("chat.message", &data);
+    }
+
+    /// After a collector cycle: reads the comments of the issues whose markers changed and keeps
+    /// the Chief of Staff's `to: [human]` notes. The issues present at the first read are the
+    /// baseline (their notes are not emitted); a note that appears later is one `chat.message`.
+    pub(crate) async fn scan_notes(&self, snapshot: &Snapshot) {
+        if self.refused().is_some() {
+            return;
+        }
+        let Ok(cursors) = self.store.issue_cursors(&self.scope).await else {
+            return;
+        };
+        let marks: HashMap<&RemoteId, (i64, i64)> = cursors
+            .iter()
+            .map(|c| (&c.issue, (c.updated_at.0, c.last_activity_at.0)))
+            .collect();
+        let mut due = self.changed_issues(snapshot, &marks);
+        due.truncate(SCAN_READS);
+        let mut chiefs: HashMap<String, Option<RemoteId>> = HashMap::new();
+        for (issue, id, mark) in due {
+            if !chiefs.contains_key(&issue.project) {
+                let agent = self
+                    .remote_ids(&issue.project)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(agent, _)| agent);
+                chiefs.insert(issue.project.clone(), agent);
+            }
+            let Some(Some(chief)) = chiefs.get(&issue.project) else {
+                continue;
+            };
+            let Ok(comments) = self.port.thread_comments(&id).await else {
+                continue;
+            };
+            let inputs: Vec<NoteInput> = comments
+                .iter()
+                .map(|c| NoteInput {
+                    id: c.id.as_str().to_owned(),
+                    at: c.at,
+                    by: match c.author.kind {
+                        AuthorKind::Agent
+                            if c.author.id.as_str().eq_ignore_ascii_case(chief.as_str()) =>
+                        {
+                            NoteBy::ChiefOfStaff
+                        }
+                        AuthorKind::Member => NoteBy::Member,
+                        _ => NoteBy::Other,
+                    },
+                    content: c.content.clone(),
+                })
+                .collect();
+            let note = IssueNote {
+                key: issue.key.clone(),
+                title: issue.title.clone(),
+            };
+            let mut notes = issue_notes(&note, &inputs, &read_header);
+            let excess = notes.len().saturating_sub(NOTES_PER_ISSUE);
+            notes.drain(..excess);
+            self.keep_notes(
+                &issue.project,
+                Scanned {
+                    mark,
+                    issue: id,
+                    note,
+                    notes,
+                },
+            );
+        }
+    }
+
+    /// The issues of the factory's projects whose markers differ from the last read, and the
+    /// first time, the baseline set.
+    fn changed_issues(
+        &self,
+        snapshot: &Snapshot,
+        marks: &HashMap<&RemoteId, (i64, i64)>,
+    ) -> Vec<(IssueRef, RemoteId, (i64, i64))> {
+        let mut shared = self.lock();
+        let ours: Vec<_> = snapshot
+            .issues()
+            .filter(|(issue, _)| self.roster.iter().any(|(name, _)| *name == issue.project))
+            .collect();
+        if shared.scan_pending.is_none() {
+            shared.scan_pending = Some(ours.iter().map(|(_, id)| id.as_str().to_owned()).collect());
+        }
+        let mut due = Vec::new();
+        for (issue, id) in ours {
+            let mark = marks.get(id).copied().unwrap_or_default();
+            let known = shared
+                .projects
+                .get(&issue.project)
+                .and_then(|p| p.scanned.get(id.as_str()))
+                .map(|s| s.mark);
+            if known != Some(mark) {
+                due.push((issue.clone(), id.clone(), mark));
+            }
+        }
+        due
+    }
+
+    /// Keeps the notes of one read; the ones not seen before go out, unless the issue was read for
+    /// the baseline.
+    fn keep_notes(&self, project: &str, read: Scanned) {
+        let mut shared = self.lock();
+        let silent = shared
+            .scan_pending
+            .as_mut()
+            .is_some_and(|pending| pending.remove(read.issue.as_str()));
+        let entry = shared.projects.entry(project.to_owned()).or_default();
+        let known: HashSet<String> = entry
+            .scanned
+            .get(read.issue.as_str())
+            .map_or_default(|s| s.notes.iter().map(|m| m.id.clone()).collect());
+        let fresh: Vec<Value> = read
+            .notes
+            .iter()
+            .filter(|m| !known.contains(&m.id))
+            .map(|m| render(m, &HashMap::new()))
+            .collect();
+        entry.scanned.insert(read.issue.as_str().to_owned(), read);
+        if !silent {
+            for message in fresh {
+                self.events.append(
+                    "chat.message",
+                    &json!({"project": project, "message": message}),
+                );
+            }
+        }
     }
 
     /// Polls now and then, until the task is dropped.

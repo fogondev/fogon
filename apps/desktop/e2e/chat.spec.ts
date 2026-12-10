@@ -51,3 +51,58 @@ test("a message sent in the chat gets the scripted Chief of Staff reply without 
     kitchen.stop();
   }
 });
+
+test("a note the Chief of Staff left on an issue is in the thread and answering its card comments there (CH4)", async ({
+  page,
+}) => {
+  const issue = "00000000-0000-4000-8000-000000000102";
+  const chief = "00000000-0000-4000-8000-00000000000a";
+  const note = [
+    "```yaml",
+    "fogon: note",
+    "from: chief-of-staff",
+    "to: [human]",
+    "card:",
+    "  type: question",
+    "  id: ship",
+    "  prompt: Ship the waitlist?",
+    "  options:",
+    "    - { id: go, label: Go ahead }",
+    "    - { id: hold, label: Hold }",
+    "  free_text: true",
+    "```",
+    "The waitlist is ready for you.",
+  ].join("\n");
+  const kitchen = new Kitchen([], {
+    [issue]: [
+      {
+        id: "00000000-0000-4000-8000-00000000c001",
+        issue_id: issue,
+        author_type: "agent",
+        author_id: chief,
+        content: note,
+        created_at: "2026-12-09T10:00:00Z",
+      },
+    ],
+  });
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await kitchen.waitForNote();
+    await page.goto("/chat/fogon");
+    await page.getByRole("button", { name: "Start the conversation" }).click();
+    const thread = page.getByRole("list", { name: "Conversation" });
+    await expect(thread.getByText("The waitlist is ready for you.")).toBeVisible();
+    await expect(thread.getByText("FOGO-2").first()).toBeVisible();
+
+    await thread.getByRole("button", { name: "Go ahead" }).click();
+    await expect(thread.getByText("Answered: Go ahead")).toBeVisible();
+    const posted = await kitchen.postedComments();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.path).toBe(`/api/issues/${issue}/comments`);
+    expect(posted[0]?.body.parent_id).toBe("00000000-0000-4000-8000-00000000c001");
+    expect(String(posted[0]?.body.content)).toContain("reply_to: ship\nchoice: go\n");
+  } finally {
+    kitchen.stop();
+  }
+});

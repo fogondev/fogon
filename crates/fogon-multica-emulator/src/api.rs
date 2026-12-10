@@ -368,10 +368,13 @@ static ISSUE_STATUS: ObjectSchema = ObjectSchema {
     min_props: 0,
 };
 
-/// `CommentWrite` (1.5.0).
+/// `CommentWrite` (1.5.0; `parent_id` since 1.13.0).
 static COMMENT_WRITE: ObjectSchema = ObjectSchema {
     required: &["content"],
-    fields: &[("content", Schema::Str(1, 65_536))],
+    fields: &[
+        ("content", Schema::Str(1, 65_536)),
+        ("parent_id", Schema::Uuid),
+    ],
     closed: true,
     min_props: 0,
 };
@@ -868,12 +871,23 @@ impl State {
         ok!(serde_json::json!({ "issues": children }))
     }
 
-    /// `addIssueComment`: a top-level comment. Its author is the agent of the issue's latest run
+    /// `addIssueComment`: a comment, top-level or a reply under `parent_id` (a comment of the same
+    /// issue, else 422). Its author is the agent of the issue's latest run
     /// (the run whose token wrote it), and its time moves on from the clock by one second per write.
     fn add_comment(&mut self, issue: &str, body: &Map<String, Value>) -> Outcome {
         if !self.has("issues", issue) {
             return Err(refuse(404, "issue not found"));
         }
+        let parent = body.get("parent_id").and_then(Value::as_str);
+        if let Some(parent) = parent
+            && !self
+                .issue_rows("comments", issue)
+                .iter()
+                .any(|c| c["id"] == parent)
+        {
+            return Err(refuse(422, "parent comment not found"));
+        }
+        let parent = parent.map_or(Value::Null, |id| json!(id));
         self.writes += 1;
         let author = self
             .issue_rows("task_runs", issue)
@@ -884,7 +898,7 @@ impl State {
         let at = later(self.doc["clock"].as_str().unwrap_or_default(), self.writes);
         let comment = json!({"id": self.ids.next_id(), "issue_id": issue, "author_type": "agent",
             "author_id": author, "content": text(body, "content"), "created_at": at,
-            "attachments": []});
+            "parent_id": parent, "attachments": []});
         self.issue_rows("comments", issue).push(comment.clone());
         Ok((201, comment))
     }

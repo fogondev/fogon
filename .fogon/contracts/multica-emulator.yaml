@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: fogon-multica-emulator (inspection endpoints and seed format)
-  version: 1.6.0
+  version: 1.7.0
   description: |
     `fogon-multica-emulator` is a dev/test tool (FOGO-31, spec `.fogon/specs/FOGO-31.md`): a stateful, in-memory
     Multica bound to 127.0.0.1. It serves every endpoint of `.fogon/contracts/multica.yaml` 1.8.0 with the behavior
@@ -51,6 +51,10 @@ info:
     1.6.0 (FOGO-94, part C7 of FOGO-85): serves `listIssuePullRequests` of `multica.yaml` 1.8.0 from the seed's new
     `pull_requests`. Additive: every 1.5.0 seed is a valid 1.6.0 seed with the same behavior. If `develop` holds a
     newer version when C7 merges, C7 takes the next free minor.
+
+    1.7.0 (D60, part CH4 of FOGO-85): `addIssueComment` of `multica.yaml` 1.13.0 takes the optional `parent_id` (a
+    comment of the same issue, else 422), stores it and returns it as `parent_id` (null for a top-level comment).
+    Additive: every 1.6.0 request is valid with the same behavior.
 
     Every response of 400 or above carries `{"error": "<reason>"}` and is also written to the emulator's stderr as one
     line, with the client's method and path escaped (see `LoggedRequest.path`). The token never appears in a

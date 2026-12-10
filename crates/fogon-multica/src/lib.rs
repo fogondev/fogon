@@ -14,6 +14,7 @@ mod config;
 mod gate;
 mod line;
 mod moves;
+mod notes;
 mod pulls;
 mod refusals;
 mod routing;

@@ -346,6 +346,7 @@ impl Engine {
         };
         if let Some((next, baseline, done, moved)) = tracked {
             self.track(&next, baseline).await;
+            self.chat.scan_notes(&next).await;
             if !baseline {
                 self.check_moves(&next, &moved).await;
                 self.track_pass(&next, done).await;

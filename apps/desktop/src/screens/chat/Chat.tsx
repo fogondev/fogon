@@ -192,10 +192,15 @@ export function Chat() {
     }
   };
 
-  // fogond does not take card answers yet (CH4: `in_reply_to` and `choice` are refused), so an
-  // answer goes to the Chief of Staff as the option's text.
-  const answerOf = (_message: ChatMessage) => (_choice: string, text: string) => {
-    void sendMessage({ text });
+  // An answer names the message of its card and the option: fogond writes the header the Chief of
+  // Staff reads (`reply_to`, `choice`) and, for a note on an issue, comments in that issue. It is
+  // never a `steer`. The card's own `answer` comes with the thread, so it is read again.
+  const answerOf = (message: ChatMessage) => (choice: string, text: string) => {
+    void sendMessage({ text, in_reply_to: message.id, choice }).then((sent) => {
+      if (sent) {
+        void queryClient.invalidateQueries({ queryKey: keys.chatMessages(project) });
+      }
+    });
   };
 
   const thinking = session.data?.cos_state === "thinking" || send.isPending;

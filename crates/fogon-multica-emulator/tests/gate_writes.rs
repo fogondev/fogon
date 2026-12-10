@@ -42,6 +42,35 @@ fn a_comment_is_posted_by_the_agent_of_the_issues_latest_run_and_read_back_in_or
 }
 
 #[test]
+fn a_reply_keeps_its_parent_and_a_parent_of_nowhere_is_refused() {
+    let (emulator, addr) = start();
+    let path = format!("/api/issues/{ISSUE}/comments");
+    let top = call(addr, "POST", &path, &json!({"content": "note"}).to_string());
+    assert_eq!(top.body["parent_id"], Value::Null);
+    let parent = top.body["id"].as_str().unwrap().to_owned();
+    let reply = call(
+        addr,
+        "POST",
+        &path,
+        &json!({"content": "answer", "parent_id": parent}).to_string(),
+    );
+    assert_eq!(
+        (reply.status, reply.body["parent_id"].as_str()),
+        (201, Some(parent.as_str()))
+    );
+    let listed = get(addr, &format!("{path}?fold=false")).body;
+    assert_eq!(listed[1]["parent_id"], parent);
+    let lost = call(
+        addr,
+        "POST",
+        &path,
+        &json!({"content": "answer", "parent_id": UNKNOWN}).to_string(),
+    );
+    assert_eq!(lost.status, 422);
+    assert_eq!(emulator.log()["unexpected"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn the_status_and_the_assignee_change_and_bad_bodies_are_refused() {
     let (emulator, addr) = start();
     let path = format!("/api/issues/{ISSUE}");

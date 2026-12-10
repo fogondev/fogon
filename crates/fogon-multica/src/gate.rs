@@ -58,6 +58,12 @@ fn status_word(value: &str) -> bool {
 /// Most characters of a comment (`CommentWrite`).
 const MAX_COMMENT_BYTES: usize = 64 * 1024;
 
+/// Whether `text` may be posted as a comment: not empty, at most 64 KiB. Shared by every comment
+/// write (the gate's verdict, a reply to a note of the chat thread).
+pub(crate) fn comment_text_ok(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_COMMENT_BYTES
+}
+
 /// `listIssueChildren`: Multica answers `{"issues": [...]}` (contract 1.10.2); a bare array, as 1.5.0
 /// assumed, is still read.
 #[derive(Deserialize)]
@@ -165,7 +171,7 @@ impl GateIssues for MulticaOrchestrator {
     }
 
     async fn post_comment(&self, id: &RemoteId, text: &str) -> Result<()> {
-        if text.is_empty() || text.len() > MAX_COMMENT_BYTES {
+        if !comment_text_ok(text) {
             return Err(unexpected(
                 "a comment is empty or over 64 KiB; nothing was sent",
             ));

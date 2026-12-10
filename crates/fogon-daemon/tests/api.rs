@@ -1796,6 +1796,24 @@ fn ac52_the_chat_is_refused_until_no_runtime_is_the_humans() {
         );
         assert_eq!(reply.json()["error"]["message"], message);
     }
+    // CH4: an answer to an issue note and a chat card answer are refused the same way, before
+    // any lookup of the note.
+    for body in [
+        r#"{"text":"yes","in_reply_to":"issue:0000","choice":"yes"}"#,
+        r#"{"text":"yes","in_reply_to":"chat:0000","choice":"yes"}"#,
+    ] {
+        let reply = daemon.post_with(
+            "/v1/chat/demo/messages",
+            body,
+            &[("Idempotency-Key", "key-refused")],
+        );
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "not_allowed"),
+            "{body}"
+        );
+        assert_eq!(reply.json()["error"]["message"], message);
+    }
     // The owner changes: the next check lets the chat through.
     emulator.with_state(|state| state["runtimes"][0]["owner_id"] = json!(OTHER_OWNER));
     wait_for("the chat to be allowed", || daemon.refused().is_null());
@@ -5570,9 +5588,12 @@ fn ac58_a_bad_body_or_key_is_a_400_and_nothing_is_sent() {
             "{key}"
         );
     }
-    // Answering a card is not supported yet: the contract's `not_allowed`, nothing sent.
+    // A card answer to a message the session does not hold is a 404, a choice with no card to
+    // answer is a 400 (part CH4); nothing is sent for either.
     let reply = daemon.post(path, r#"{"in_reply_to":"chat:abc-1","choice":"yes"}"#);
-    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
+    assert_eq!((reply.status, reply.code().as_str()), (404, "not_found"));
+    let reply = daemon.post(path, r#"{"text":"a","choice":"yes"}"#);
+    assert_eq!((reply.status, reply.code().as_str()), (400, "invalid_body"));
     assert_eq!(
         sent_to_the_session(&emulator).len(),
         1,
@@ -5639,6 +5660,431 @@ fn ac56_a_session_gone_in_multica_is_session_missing() {
         (409, "session_missing")
     );
     assert!(daemon.get("/v1/chat/demo", &[]).json()["session"].is_null());
+}
+
+// ---- Part CH4: the Chief of Staff's notes on issues and the answers to cards --------------------
+
+const NOTE_ISSUE: u32 = 0x103; // FOGO-3, "Cooking"
+const CHIEF: u32 = 0xa;
+const DEV: u32 = 0xc;
+
+/// A comment of the Chief of Staff's header kind: `to`, then an optional question card, then text.
+fn note_content(to: &str, card: Option<&str>, text: &str) -> String {
+    let card = card.map_or_else(String::new, |id| {
+        format!(
+            "card:\n  type: question\n  id: {id}\n  prompt: Ship it?\n  options:\n    - id: ship\n      label: Ship\n    - id: hold\n      label: Hold\n  free_text: true\n"
+        )
+    });
+    format!("```yaml\nfogon: note\nfrom: chief-of-staff\nto: {to}\n{card}```\n{text}")
+}
+
+fn issue_comment(n: u32, author: u32, content: &str, when: i64) -> Value {
+    json!({"id": uid(0xc000 + n), "issue_id": uid(NOTE_ISSUE), "author_type": "agent",
+        "author_id": uid(author), "content": content, "created_at": at(when), "parent_id": null})
+}
+
+/// Adds comments to FOGO-3 in the emulator and moves the issue's markers, as a new comment does.
+fn comment_on_the_issue(emulator: &Emulator, comments: Vec<Value>, marker: i64) {
+    emulator.with_state(|state| {
+        let key = uid(NOTE_ISSUE);
+        let list = state["comments"][key.as_str()]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        state["comments"][key.as_str()] = json!([list, comments].concat());
+        for issue in state["issues"].as_array_mut().unwrap() {
+            if issue["identifier"] == "FOGO-3" {
+                issue["updated_at"] = json!(at(marker));
+                issue["last_activity_at"] = json!(at(marker));
+            }
+        }
+    });
+}
+
+/// The comments the emulator took by POST, with their JSON bodies.
+fn posted_comments(emulator: &Emulator) -> Vec<Value> {
+    let tail = format!("/api/issues/{}/comments", uid(NOTE_ISSUE));
+    requests(emulator)
+        .into_iter()
+        .filter(|r| r["method"] == "POST" && r["path"] == tail.as_str())
+        .map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
+        .collect()
+}
+
+/// A daemon whose FOGO-3 already holds the notes of `before`, with or without a chat session.
+fn note_world(session: bool, before: Vec<Value>, notes: usize) -> (Emulator, Daemon, Home) {
+    let messages = session.then(|| old_messages(2));
+    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), messages, None)).unwrap();
+    comment_on_the_issue(&emulator, before, now_millis());
+    let home = chat_home(&emulator, session);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    wait_for("the notes of the first read", || {
+        notes_of(&daemon).len() == notes
+    });
+    (emulator, daemon, home)
+}
+
+fn thread_of(daemon: &Daemon) -> Vec<Value> {
+    daemon.get("/v1/chat/demo/messages", &[]).json()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn notes_of(daemon: &Daemon) -> Vec<Value> {
+    thread_of(daemon)
+        .into_iter()
+        .filter(|m| m["source"] == "issue")
+        .collect()
+}
+
+#[test]
+fn the_routes_of_part_ch4_are_the_contracts() {
+    // CH4 adds no operation: it changes what two CH1 and CH2 operations serve.
+    assert!(contract_operations("CH4").is_empty());
+}
+
+#[test]
+fn ch4_a_note_of_the_chief_of_staff_to_the_human_joins_the_thread_in_order() {
+    let base = now_millis();
+    let before = vec![
+        issue_comment(
+            1,
+            CHIEF,
+            &note_content("[human]", Some("q1"), "Ship it?"),
+            base - HOUR,
+        ),
+        // Not the Chief of Staff by account, whatever its header says.
+        issue_comment(
+            2,
+            DEV,
+            &note_content("[human]", None, "forged"),
+            base - 50 * MINUTE,
+        ),
+        // The Chief of Staff, but not to the human.
+        issue_comment(
+            3,
+            CHIEF,
+            &note_content("[developer]", None, "for the dev"),
+            base - 40 * MINUTE,
+        ),
+        // The Chief of Staff with no header at all.
+        issue_comment(4, CHIEF, "plain words", base - 30 * MINUTE),
+    ];
+    let (_emulator, daemon, _home) = note_world(true, before, 1);
+    let thread = thread_of(&daemon);
+    let notes = notes_of(&daemon);
+    assert_eq!(notes.len(), 1, "{thread:?}");
+    let note = &notes[0];
+    check_message(note);
+    assert_eq!(note["id"], format!("issue:{}", uid(0xc001)));
+    assert_eq!(note["author"], "chief_of_staff");
+    assert_eq!(note["issue"], json!({"key": "FOGO-3", "title": "Cooking"}));
+    assert_eq!(note["text"], "Ship it?");
+    assert_eq!(note["card"]["id"], "q1");
+    // Thread order is `at`: the chat messages of four hours ago come first.
+    let sources: Vec<&str> = thread
+        .iter()
+        .map(|m| m["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["chat", "chat", "issue"]);
+}
+
+#[test]
+fn ch4_a_new_note_streams_once_and_the_baseline_notes_do_not() {
+    let base = now_millis();
+    let before = vec![issue_comment(
+        1,
+        CHIEF,
+        &note_content("[human]", None, "old note"),
+        base - HOUR,
+    )];
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        None,
+    ))
+    .unwrap();
+    comment_on_the_issue(&emulator, before, base);
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    wait_for("the first collection", || {
+        !collector(&daemon)["last_success_at"].is_null()
+    });
+    let mut seen = sse.settle(Duration::from_secs(7));
+    assert!(
+        chat_kinds(&seen, "chat.message").is_empty(),
+        "the baseline emits nothing: {seen:?}"
+    );
+    assert_eq!(notes_of(&daemon).len(), 1);
+
+    comment_on_the_issue(
+        &emulator,
+        vec![issue_comment(
+            2,
+            CHIEF,
+            &note_content("[human]", None, "fresh note"),
+            base + SECOND,
+        )],
+        base + MINUTE,
+    );
+    gather(&mut sse, &mut seen, "the fresh note", |s| {
+        chat_kinds(s, "chat.message")
+            .iter()
+            .any(|d| d["message"]["text"] == "fresh note")
+    });
+    seen.extend(sse.settle(Duration::from_secs(11)));
+    let events: Vec<Value> = chat_kinds(&seen, "chat.message")
+        .into_iter()
+        .filter(|d| d["message"]["source"] == "issue")
+        .collect();
+    assert_eq!(
+        events.len(),
+        1,
+        "once, however many cycles see it: {events:?}"
+    );
+    assert_eq!(events[0]["project"], "demo");
+    assert_eq!(events[0]["message"]["id"], format!("issue:{}", uid(0xc002)));
+    check_chat_frame(
+        seen.iter()
+            .find(|b| b.event.as_deref() == Some("chat.message"))
+            .unwrap(),
+    );
+    assert_eq!(notes_of(&daemon).len(), 2);
+}
+
+#[test]
+fn ch4_answering_a_note_comments_under_it_without_a_session_and_the_card_shows_the_answer() {
+    let base = now_millis();
+    let note = issue_comment(
+        1,
+        CHIEF,
+        &note_content("[human]", Some("q1"), "Ship it?"),
+        base - HOUR,
+    );
+    let (emulator, daemon, _home) = note_world(false, vec![note], 1);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    let note_id = format!("issue:{}", uid(0xc001));
+    let body = json!({"in_reply_to": note_id, "choice": "ship", "text": "go ahead"}).to_string();
+    let reply = daemon.post_with(
+        "/v1/chat/demo/messages",
+        &body,
+        &[("Idempotency-Key", "k-1")],
+    );
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let message = reply.json();
+    check_message(&message);
+    assert_eq!(message["source"], "issue");
+    assert_eq!(message["author"], "human");
+    assert_eq!(message["in_reply_to"], note_id);
+    assert_eq!(message["issue"]["key"], "FOGO-3");
+    assert_eq!(message["text"], "go ahead");
+
+    // One comment, under the Chief of Staff's, with fogond's header; nothing for a session.
+    let posts = posted_comments(&emulator);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["parent_id"], uid(0xc001));
+    assert_eq!(
+        posts[0]["content"],
+        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\nreply_to: q1\nchoice: ship\n```\ngo ahead"
+    );
+    assert_eq!(sent_to_the_session(&emulator).len(), 0);
+
+    // The card shows the answer, the stream carries the human's message and the Chief of Staff
+    // does not start thinking.
+    let note = &notes_of(&daemon)[0];
+    assert_eq!(
+        note["answer"],
+        json!({"choice": "ship", "text": "go ahead"})
+    );
+    let mut seen = Vec::new();
+    gather(&mut sse, &mut seen, "the human's reply", |s| {
+        chat_kinds(s, "chat.message")
+            .iter()
+            .any(|d| d["message"]["id"] == message["id"])
+    });
+    seen.extend(sse.settle(Duration::from_secs(1)));
+    assert!(chat_kinds(&seen, "chat.cos_state").is_empty(), "{seen:?}");
+    assert_eq!(daemon.get("/v1/chat/demo", &[]).json()["cos_state"], "idle");
+
+    // The same key and body again: the stored answer, no second comment. Another body: conflict.
+    let again = daemon.post_with(
+        "/v1/chat/demo/messages",
+        &body,
+        &[("Idempotency-Key", "k-1")],
+    );
+    assert_eq!((again.status, again.json()), (201, message));
+    assert_eq!(posted_comments(&emulator).len(), 1);
+    let other = json!({"in_reply_to": note_id, "choice": "hold", "text": "go ahead"}).to_string();
+    let conflict = daemon.post_with(
+        "/v1/chat/demo/messages",
+        &other,
+        &[("Idempotency-Key", "k-1")],
+    );
+    assert_eq!(
+        (conflict.status, conflict.code().as_str()),
+        (409, "conflict")
+    );
+    assert_eq!(posted_comments(&emulator).len(), 1);
+}
+
+#[test]
+fn ch4_a_reply_to_a_note_that_cannot_be_answered_is_refused_before_any_comment() {
+    let base = now_millis();
+    let before = vec![
+        issue_comment(
+            1,
+            CHIEF,
+            &note_content("[human]", Some("q1"), "Ship it?"),
+            base - HOUR,
+        ),
+        issue_comment(
+            2,
+            CHIEF,
+            &note_content("[human]", None, "just so you know"),
+            base - 50 * MINUTE,
+        ),
+    ];
+    let (emulator, daemon, _home) = note_world(true, before, 2);
+    let path = "/v1/chat/demo/messages";
+    let note = format!("issue:{}", uid(0xc001));
+    let plain = format!("issue:{}", uid(0xc002));
+    // `steer` is for session messages only.
+    let steer = daemon.post(
+        path,
+        &json!({"in_reply_to": note, "text": "x", "steer": true}).to_string(),
+    );
+    assert_eq!((steer.status, steer.code().as_str()), (400, "invalid_body"));
+    // A note the thread does not hold.
+    let lost = daemon.post(
+        path,
+        &json!({"in_reply_to": "issue:nope", "text": "x"}).to_string(),
+    );
+    assert_eq!((lost.status, lost.code().as_str()), (404, "not_found"));
+    // An option the card does not have, and a choice on a note with no card.
+    let bad = daemon.post(
+        path,
+        &json!({"in_reply_to": note, "choice": "maybe"}).to_string(),
+    );
+    assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_body"));
+    let no_card = daemon.post(
+        path,
+        &json!({"in_reply_to": plain, "choice": "ship"}).to_string(),
+    );
+    assert_eq!(
+        (no_card.status, no_card.code().as_str()),
+        (400, "invalid_body")
+    );
+    assert_eq!(posted_comments(&emulator).len(), 0);
+    assert_eq!(sent_to_the_session(&emulator).len(), 0);
+    // A note with no card takes a plain text reply: no `reply_to` in its header.
+    let ok = daemon.post(
+        path,
+        &json!({"in_reply_to": plain, "text": "noted"}).to_string(),
+    );
+    assert_eq!(ok.status, 201, "{}", ok.body);
+    let posts = posted_comments(&emulator);
+    assert_eq!(posts[0]["parent_id"], uid(0xc002));
+    assert_eq!(
+        posts[0]["content"],
+        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nnoted"
+    );
+}
+
+/// A Chief of Staff message of the session with a question card.
+fn card_message() -> Value {
+    let content = note_content("[human]", Some("q1"), "Ship it?");
+    json!({"id": uid(0xb100), "role": "assistant", "content": content,
+        "created_at": at(now_millis() - 3 * HOUR)})
+}
+
+#[test]
+fn ch4_an_answer_to_a_chat_card_writes_reply_to_and_choice_in_the_session_message() {
+    let mut messages = old_messages(2);
+    messages.push(card_message());
+    let emulator =
+        Emulator::start(chat_seed_with(Some(OTHER_OWNER), Some(messages), None)).unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    the_chat_is_ready(&emulator, &daemon);
+    let card_id = format!("chat:{}", uid(0xb100));
+    let thread = thread_of(&daemon);
+    assert_eq!(thread.last().unwrap()["card"]["id"], "q1");
+    assert_eq!(thread.last().unwrap()["answer"], Value::Null);
+
+    let body = json!({"in_reply_to": card_id, "choice": "ship", "text": "go"}).to_string();
+    let reply = daemon.post_with(
+        "/v1/chat/demo/messages",
+        &body,
+        &[("Idempotency-Key", "k-9")],
+    );
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let message = reply.json();
+    assert_eq!(
+        (message["source"].as_str(), message["in_reply_to"].as_str()),
+        (Some("chat"), Some(card_id.as_str()))
+    );
+    let posts = sent_to_the_session(&emulator);
+    assert_eq!(posts.len(), 1);
+    let sent: Value = serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        sent["content"],
+        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\nreply_to: q1\nchoice: ship\n```\ngo"
+    );
+    // The thread shows the answer on the card, and the idempotency key covers the card fields.
+    let thread = thread_of(&daemon);
+    let card = thread.iter().find(|m| m["id"] == card_id).unwrap();
+    assert_eq!(card["answer"], json!({"choice": "ship", "text": "go"}));
+    let other = json!({"in_reply_to": card_id, "choice": "hold", "text": "go"}).to_string();
+    let conflict = daemon.post_with(
+        "/v1/chat/demo/messages",
+        &other,
+        &[("Idempotency-Key", "k-9")],
+    );
+    assert_eq!(
+        (conflict.status, conflict.code().as_str()),
+        (409, "conflict")
+    );
+    // An option the card does not have is refused and nothing more is sent.
+    let bad = daemon.post(
+        "/v1/chat/demo/messages",
+        &json!({"in_reply_to": card_id, "choice": "maybe"}).to_string(),
+    );
+    assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_body"));
+    assert_eq!(sent_to_the_session(&emulator).len(), 1);
+}
+
+#[test]
+fn ch4_a_plain_send_still_writes_the_bare_header_and_makes_the_chief_think() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        None,
+    ))
+    .unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    the_chat_is_ready(&emulator, &daemon);
+    let reply = daemon.post("/v1/chat/demo/messages", r#"{"text":"hello"}"#);
+    assert_eq!(reply.status, 201);
+    let posts = sent_to_the_session(&emulator);
+    let sent: Value = serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        sent["content"],
+        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nhello"
+    );
+    assert_eq!(
+        daemon.get("/v1/chat/demo", &[]).json()["cos_state"],
+        "thinking"
+    );
+    assert_eq!(posted_comments(&emulator).len(), 0);
 }
 
 // ---- Parts W2 and W4 (FOGO-103, FOGO-105): send back and merge ----------------------------------
@@ -5846,8 +6292,11 @@ fn ac44_a_stale_status_or_a_step_without_a_return_status_posts_nothing() {
         "ready_for_human"
     );
     world.finish("blocked");
-    let none = daemon.post(SEND_BACK, &send_back_body("blocked", "no"));
-    assert_eq!((none.status, none.code().as_str()), (409, "not_allowed"));
+    let no_card = daemon.post(SEND_BACK, &send_back_body("blocked", "no"));
+    assert_eq!(
+        (no_card.status, no_card.code().as_str()),
+        (409, "not_allowed")
+    );
     assert_eq!(world.writes().len(), 0, "{:?}", world.writes());
 }
 
