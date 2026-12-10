@@ -892,6 +892,8 @@ export interface components {
                 contracts: boolean;
                 specs: boolean;
                 scope: boolean;
+                /** @description The `name` of `.fogon/project.yaml` when it is a valid project file (D94), read like `bringProject` reads it; null without one or when it is invalid (opening the folder says why). */
+                project_name: string | null;
             };
             /** @description The `origin` remote URL read from `.git/config` (the only file read; no `git` process runs) with any userinfo, query and fragment removed (never a credential; the userinfo goes up to the last `@` of the URL); an scp-like `git@host:owner/repo.git` is returned as is, and any user other than `git` is removed. Null without a main work tree (`.git` a directory), an `origin`, or a `.git/config` that is a regular file of at most 64 KiB, and null when the URL holds a control, whitespace or Unicode format character. */
             home_repo: string | null;

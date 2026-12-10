@@ -4221,7 +4221,7 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
         json!({
             "path": hosted.to_str().unwrap(),
             "git_root": true,
-            "fogon": {"present": true, "adr": true, "contracts": false, "specs": true, "scope": true},
+            "fogon": {"present": true, "adr": true, "contracts": false, "specs": true, "scope": true, "project_name": null},
             "home_repo": "https://github.com/example/demo.git",
             "linked_repos": ["https://github.com/example/demo-web"],
             "project": "demo",
@@ -4259,6 +4259,36 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
             &setup["station_count"]
         ),
         (&Value::Null, &json!([]), &json!(0))
+    );
+}
+
+#[test]
+fn pj7_the_inspect_reads_the_name_of_the_project_file() {
+    let (home, root) = inspect_home();
+    let site = repo(&root, "site", "https://github.com/example/site.dev");
+    let daemon = home.start(&[]);
+    let file = site.join(".fogon/project.yaml");
+
+    // No project file: no name to load.
+    assert_eq!(
+        daemon.inspect(site.to_str().unwrap()).json()["fogon"]["project_name"],
+        Value::Null
+    );
+
+    fs::write(
+        &file,
+        "schema: 1\nname: site-dev\nrepos:\n  - url: https://github.com/example/site.dev\n    home: true\n",
+    )
+    .unwrap();
+    let reply = daemon.inspect(site.to_str().unwrap());
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["fogon"]["project_name"], "site-dev");
+
+    // An invalid project file names nothing: opening the folder says why.
+    fs::write(&file, "schema: 1\nname: Not A Name\n").unwrap();
+    assert_eq!(
+        daemon.inspect(site.to_str().unwrap()).json()["fogon"]["project_name"],
+        Value::Null
     );
 }
 

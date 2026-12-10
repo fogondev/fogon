@@ -51,7 +51,9 @@ function OpenFolderDialog({ path, onClose }: { path: string; onClose: () => void
   });
 
   const found = inspection.data?.fogon.present === true;
-  const askName = inspection.isSuccess && (!found || needName);
+  const projectName = inspection.data?.fogon.project_name ?? null;
+  // A `.fogon/` without a valid project file has no name to load: ask for one up front.
+  const askName = inspection.isSuccess && (!found || projectName === null || needName);
   const nameValid = isName(name);
   const openChat = (project: string) => {
     onClose();
@@ -114,8 +116,12 @@ function OpenFolderDialog({ path, onClose }: { path: string; onClose: () => void
         }}
       >
         <p className="text-body-sm">
-          {found ? (
-            <>Found .fogon/ here: Fogón loads the project from it.</>
+          {found && projectName !== null ? (
+            <>
+              Found .fogon/ here: Fogón loads the project <SafeText text={projectName} /> from it.
+            </>
+          ) : found ? (
+            <>Found .fogon/ here, with no project file: name the project.</>
           ) : (
             <>There is no .fogon/ here: Fogón will create it.</>
           )}
