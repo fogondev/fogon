@@ -441,23 +441,33 @@ describe("Activity: stats", () => {
     const stats = await screen.findByRole("region", { name: "Stats" });
     expect(m.statsCalls()).toEqual(["/v1/stats"]);
     await within(stats).findByText("686");
-    expect(within(stats).getByText("2026-12-01 to 2026-12-07")).toBeTruthy();
+    // `until` is excluded: the period ends on Dec 6.
+    expect(within(stats).getByText("Dec 1 – Dec 6")).toBeTruthy();
     const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    expect(within(gates).getByText("in_dev")).toBeTruthy();
+    expect(within(gates).getByText("In development")).toBeTruthy();
     expect(within(gates).getByText("23h 0m")).toBeTruthy();
     expect(within(stats).getByRole("table", { name: "Tokens and cost per role" })).toBeTruthy();
     expect(within(stats).getByRole("table", { name: "Tokens and cost per model" })).toBeTruthy();
-    expect(within(stats).getByText("$0.0009")).toBeTruthy();
+    const card = (label: string) =>
+      within(stats)
+        .getAllByText(label)
+        .find((el) => el.tagName === "DT")
+        ?.closest("dl") as HTMLElement;
+    const cost = card("Cost");
+    expect(within(cost).getByText("<$0.01")).toBeTruthy();
+    expect(within(cost).getByText("Some runs have no price")).toBeTruthy();
+    const waited = card("Waited on you");
+    expect(within(waited).getByText("4h 0m")).toBeTruthy();
   });
 
   it("shows missing values as a dash and flags what is incomplete", async () => {
     mount();
     const stats = await screen.findByRole("region", { name: "Stats" });
     const roles = await within(stats).findByRole("table", { name: "Tokens and cost per role" });
-    const architect = within(roles).getByText("architect").closest("tr") as HTMLElement;
+    const architect = within(roles).getByText("Architect").closest("tr") as HTMLElement;
     expect(within(architect).getAllByText("—").length).toBeGreaterThan(0);
     const gates = within(stats).getByRole("table", { name: "Time per gate" });
-    const inDev = within(gates).getByText("in_dev").closest("tr") as HTMLElement;
+    const inDev = within(gates).getByText("In development").closest("tr") as HTMLElement;
     expect(within(inDev).getByText("—")).toBeTruthy();
     expect(within(stats).getByText(/No price for: mystery-model/)).toBeTruthy();
     expect(within(stats).getByText(/Timelines cut short for: FOGO-2/)).toBeTruthy();
@@ -471,25 +481,23 @@ describe("Activity: stats", () => {
     expect(await within(stats).findByText("No data for this period")).toBeTruthy();
   });
 
-  it("sends a selected range and does not send an invalid one", async () => {
+  it("sends a selected range, through the day it ends on", async () => {
+    today("2026-12-10");
     const m = mount();
     const user = userEvent.setup();
     await screen.findByRole("region", { name: "Stats" });
-    const period = screen.getByRole("group", { name: "Period" });
-    await user.click(within(period).getByRole("button", { name: "30 days" }));
+    const period = screen.getByRole("radiogroup", { name: "Period" });
+    await user.click(within(period).getByRole("radio", { name: "30 days" }));
     await waitFor(() => expect(m.statsCalls().at(-1)).toMatch(/^\/v1\/stats\?since=/));
-    await user.click(within(period).getByRole("button", { name: "Custom" }));
-    await user.type(screen.getByLabelText("Stats since"), "2026-12-05");
-    await user.type(screen.getByLabelText("Stats until"), "2026-12-01");
-    expect(await screen.findByText("Until must be after Since.")).toBeTruthy();
-    expect(m.statsCalls().some((c) => c.includes("until=2026-12-01"))).toBe(false);
-    await user.clear(screen.getByLabelText("Stats until"));
-    await user.type(screen.getByLabelText("Stats until"), "2026-12-07");
+    await user.click(within(period).getByRole("radio", { name: "Custom" }));
+    await pickDays(user, "Stats period", "December 5, 2026", "December 6, 2026");
     await waitFor(() =>
       expect(m.statsCalls().at(-1)).toBe(
         "/v1/stats?since=2026-12-05T00%3A00%3A00Z&until=2026-12-07T00%3A00%3A00Z",
       ),
     );
+    await user.click(within(period).getByRole("radio", { name: "7 days" }));
+    expect(screen.queryByRole("button", { name: /^Stats period/ })).toBeNull();
   });
 
   it("explains a stats failure without hiding the runs", async () => {

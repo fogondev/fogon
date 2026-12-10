@@ -53,33 +53,3 @@ export function periodToRange(since: unknown, until: unknown): DateRange | null 
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   return { since: day(from), until: day(to - 1) };
 }
-
-/** A duration as "5m 30s", "23h 0m" or "2d 3h"; "—" when the daemon has no value. */
-export function formatDuration(seconds: unknown): string {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
-    return "—";
-  }
-  const s = Math.floor(seconds);
-  if (s < 60) {
-    return `${s}s`;
-  }
-  if (s < 3600) {
-    return `${Math.floor(s / 60)}m ${s % 60}s`;
-  }
-  if (s < 86400) {
-    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-  }
-  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
-}
-
-/** A count with thousands separators; "—" when missing. */
-export function formatCount(n: unknown): string {
-  return typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("en-US") : "—";
-}
-
-/** Millionths of a US dollar as "$0.0009"; "—" when the cost is unknown. */
-export function formatCost(micros: unknown): string {
-  return typeof micros === "number" && Number.isFinite(micros)
-    ? `$${(micros / 1_000_000).toFixed(4)}`
-    : "—";
-}

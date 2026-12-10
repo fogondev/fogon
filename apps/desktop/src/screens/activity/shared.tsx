@@ -1,6 +1,6 @@
 import { FogondError } from "@fogon/fogond-client";
-import { Button, FieldError, type LinkRenderProps, Notice } from "@fogon/ui";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { Button, type LinkRenderProps, Notice } from "@fogon/ui";
+import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { MISSING } from "./format.ts";
 
@@ -49,60 +49,6 @@ export function TableBlock({
         {title}
       </p>
       {children}
-    </div>
-  );
-}
-
-/** A row of exclusive choices, shown as pressed buttons (the app has no native select). */
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (value: T) => void;
-}) {
-  return (
-    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
-      <legend className="mb-1 p-0 text-label text-ink-muted">{label}</legend>
-      <div className="flex gap-1">
-        {options.map((option) => (
-          <Button
-            key={option.value}
-            size="sm"
-            variant={option.value === value ? "secondary" : "ghost"}
-            aria-pressed={option.value === value}
-            onClick={() => onChange(option.value)}
-          >
-            {option.label}
-          </Button>
-        ))}
-      </div>
-    </fieldset>
-  );
-}
-
-/** A labelled field: `children` receives the id to put on its control. */
-export function Field({
-  label,
-  error,
-  children,
-}: {
-  label: string;
-  error?: string | null;
-  children: (props: { id: string; "aria-invalid": boolean }) => ReactNode;
-}) {
-  const id = useId();
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-label text-ink-muted">
-        {label}
-      </label>
-      {children({ id, "aria-invalid": error !== null && error !== undefined })}
-      {error === null || error === undefined ? null : <FieldError>{error}</FieldError>}
     </div>
   );
 }
