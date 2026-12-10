@@ -3551,9 +3551,15 @@ impl SlowProxy {
                         let _ = server.write_all(&request);
                         let mut answer = Vec::new();
                         let _ = server.read_to_end(&mut answer);
+                        // The slot is released BEFORE the answer reaches the daemon: the test reads
+                        // `open` right after the responses, and releasing after the write raced with
+                        // it (flaky under load). The pause pins that order: a late release fails.
+                        if held {
+                            now.fetch_sub(1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(300));
+                        }
                         let _ = client.write_all(&answer);
-                    }
-                    if held {
+                    } else if held {
                         now.fetch_sub(1, Ordering::SeqCst);
                     }
                 });
