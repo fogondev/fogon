@@ -53,7 +53,7 @@ describe("routes", () => {
     ["/line/developer", "The line"],
     ["/activity", "Activity"],
     ["/brigade", "Brigade"],
-    ["/brigade/architect", "Brigade"],
+    ["/brigade/architect", "Architect"],
     ["/pass/FOGO-152", "The pass"],
   ];
 
