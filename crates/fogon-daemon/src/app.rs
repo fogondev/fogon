@@ -31,7 +31,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::brigade::{Brigade, StationError};
-use crate::chat::{Chat, ChatFailure};
+use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
 use crate::pass::PassFailure;
@@ -114,7 +114,10 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
         .route("/v1/chat/{project}/session", post(chat_create))
-        .route("/v1/chat/{project}/messages", get(chat_messages))
+        .route(
+            "/v1/chat/{project}/messages",
+            get(chat_messages).post(chat_send),
+        )
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -557,6 +560,12 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
             "invalid_query",
             "the cursor or the limit is not valid",
         ),
+        Err(ChatFailure::SessionMissing) => failure(
+            StatusCode::CONFLICT,
+            "session_missing",
+            "the project has no chat session: create one first",
+        ),
+        Err(ChatFailure::Conflict(text)) => failure(StatusCode::CONFLICT, "conflict", &text),
     }
 }
 
@@ -616,6 +625,47 @@ async fn chat_messages(
         chat.messages(&project, query.get("cursor").map(String::as_str), limit)
             .await,
     )
+}
+
+/// `POST /v1/chat/{project}/messages`: one human message to the Chief of Staff.
+async fn chat_send(
+    State(app): State<Arc<App>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let chat = match chat_of(&app) {
+        Ok(chat) => chat,
+        Err(response) => return response,
+    };
+    let key = match headers.get("idempotency-key").map(HeaderValue::to_str) {
+        None => None,
+        Some(Ok(key)) if idempotency_key(key) => Some(key),
+        Some(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the Idempotency-Key must be 1 to 64 letters, digits or hyphens",
+            );
+        }
+    };
+    let request = match SendRequest::parse(&body) {
+        Ok(request) => request,
+        Err(SendInvalid::Body(why)) => {
+            return failure(StatusCode::BAD_REQUEST, "invalid_body", why);
+        }
+        Err(SendInvalid::Comment) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_comment",
+                "the text is longer than 8,000 characters",
+            );
+        }
+    };
+    match chat.send(&project, request, key).await {
+        Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
+        Err(error) => chat_answer(Err(error)),
+    }
 }
 
 #[cfg(test)]

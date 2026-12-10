@@ -5275,3 +5275,332 @@ fn ac23_a_third_rejection_blocks_the_issue_once_and_hands_it_to_the_chief_of_sta
     assert!(writes[3]["body"].to_string().contains("blocked"));
     assert!(writes[4]["body"].to_string().contains(&uid(0xa)));
 }
+
+// ---- Part CH2: sending to the Chief of Staff ----
+
+impl Daemon {
+    /// `POST` with extra headers (an `Idempotency-Key`).
+    fn post_with(&self, path: &str, body: &str, extra: &[(&str, &str)]) -> Reply {
+        let bearer = format!("Bearer {}", self.token);
+        let host = self.host();
+        let mut headers = vec![
+            ("Host", host.as_str()),
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        headers.extend_from_slice(extra);
+        self.send("POST", path, &headers, body.as_bytes())
+    }
+}
+
+/// The send requests the emulator saw, with their JSON bodies.
+fn sent_to_the_session(emulator: &Emulator) -> Vec<Value> {
+    let tail = format!("/api/chat/sessions/{}/messages", uid(CHAT_SESSION));
+    requests(emulator)
+        .into_iter()
+        .filter(|r| r["method"] == "POST" && r["path"] == tail.as_str())
+        .collect()
+}
+
+fn the_chat_is_ready(emulator: &Emulator, daemon: &Daemon) {
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    wait_for("the first poll", || {
+        requests(emulator)
+            .iter()
+            .any(|r| path_has(r, "/messages/page"))
+    });
+}
+
+#[test]
+fn the_routes_of_part_ch2_are_the_contracts() {
+    let expected: BTreeSet<(String, String)> = [("POST", "/v1/chat/{project}/messages")]
+        .map(|(m, p)| (m.to_owned(), p.to_owned()))
+        .into_iter()
+        .collect();
+    assert_eq!(contract_operations("CH2"), expected);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() {
+    let scripts = json!([{"content": "reply one"}]);
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        Some(scripts),
+    ))
+    .unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    the_chat_is_ready(&emulator, &daemon);
+    let mut seen = sse.settle(Duration::from_millis(800));
+
+    let path = "/v1/chat/demo/messages";
+    let sent = daemon.post_with(
+        path,
+        r#"{"text":"hola Chief"}"#,
+        &[("Idempotency-Key", "key-1")],
+    );
+    assert_eq!(sent.status, 201, "{}", sent.body);
+    let message = sent.json();
+    check_message(&message);
+    assert!(message["id"].as_str().unwrap().starts_with("chat:"));
+    assert_eq!(message["author"], "human");
+    assert_eq!(message["source"], "chat");
+    assert_eq!(message["text"], "hola Chief");
+    assert_eq!(message["card"], Value::Null);
+
+    // Multica got one send: fogond's header then the text, a UUID that is a function of the key.
+    let posts = sent_to_the_session(&emulator);
+    assert_eq!(posts.len(), 1);
+    let body: Value = serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body["content"],
+        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nhola Chief"
+    );
+    assert_eq!(body["steer"], false);
+    assert_eq!(
+        body["submission_id"],
+        fogon_core::chat::domain::submission_id("demo", "key-1")
+    );
+
+    // The same key and payload again: the stored answer, nothing new in Multica.
+    let again = daemon.post_with(
+        path,
+        r#"{ "text": "hola Chief" }"#,
+        &[("Idempotency-Key", "key-1")],
+    );
+    assert_eq!((again.status, again.json()), (201, message.clone()));
+    assert_eq!(sent_to_the_session(&emulator).len(), 1);
+    // The same key with another payload is a conflict, and nothing is sent.
+    let other = daemon.post_with(
+        path,
+        r#"{"text":"otra cosa"}"#,
+        &[("Idempotency-Key", "key-1")],
+    );
+    assert_eq!((other.status, other.code().as_str()), (409, "conflict"));
+    assert_eq!(sent_to_the_session(&emulator).len(), 1);
+
+    // The human's message and the thinking state go out on the stream; the thread has it too.
+    gather(&mut sse, &mut seen, "the human message and thinking", |s| {
+        chat_kinds(s, "chat.message")
+            .iter()
+            .any(|d| d["message"]["id"] == message["id"])
+            && chat_kinds(s, "chat.cos_state")
+                .iter()
+                .any(|d| d["cos_state"] == "thinking")
+    });
+    let human_events = chat_kinds(&seen, "chat.message")
+        .iter()
+        .filter(|d| d["message"]["id"] == message["id"])
+        .count();
+    assert_eq!(human_events, 1, "once, however many polls see it");
+    assert_eq!(
+        daemon.get("/v1/chat/demo", &[]).json()["cos_state"],
+        "thinking"
+    );
+
+    // AC56: the scripted Chief of Staff answers; the fast poll shows the reply within 4 s.
+    let finish = format!("/_emulator/chat/sessions/{}/finish", uid(CHAT_SESSION));
+    assert_eq!(emu(&emulator, "POST", &finish, &json!({})).0, 200);
+    let finished = Instant::now();
+    gather(&mut sse, &mut seen, "the reply", |s| {
+        chat_kinds(s, "chat.message")
+            .iter()
+            .any(|d| d["message"]["text"] == "reply one")
+    });
+    assert!(
+        finished.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        finished.elapsed()
+    );
+    let thread = daemon.get(&format!("{path}?limit=3"), &[]).json();
+    let texts: Vec<&str> = thread["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["message 2", "hola Chief", "reply one"]);
+    for frame in seen
+        .iter()
+        .filter(|b| b.event.as_deref().is_some_and(|e| e.starts_with("chat.")))
+    {
+        check_chat_frame(frame);
+    }
+}
+
+#[test]
+fn ac58_a_key_gives_one_submission_and_multica_refuses_another_payload_for_it() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        None,
+    ))
+    .unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    the_chat_is_ready(&emulator, &daemon);
+    let path = "/v1/chat/demo/messages";
+    // Another payload already took the submission id this key maps to (a restart lost fogond's
+    // own memory): Multica answers 409, and so does fogond, without a second message.
+    let taken = fogon_core::chat::domain::submission_id("demo", "key-9");
+    let session = uid(CHAT_SESSION);
+    let (status, _) = emu(
+        &emulator,
+        "POST",
+        &format!("/api/chat/sessions/{session}/messages"),
+        &json!({"content": "first", "submission_id": taken, "steer": false}),
+    );
+    assert_eq!(status, 201);
+    let reply = daemon.post_with(
+        path,
+        r#"{"text":"second"}"#,
+        &[("Idempotency-Key", "key-9")],
+    );
+    assert_eq!((reply.status, reply.code().as_str()), (409, "conflict"));
+    // Without a key every send is its own submission, with a UUID.
+    for _ in 0..2 {
+        assert_eq!(daemon.post(path, r#"{"text":"same"}"#).status, 201);
+    }
+    let ids: BTreeSet<String> = sent_to_the_session(&emulator)
+        .iter()
+        .skip(2) // the direct send and the refused retry
+        .map(|r| {
+            let body: Value = serde_json::from_str(r["body"].as_str().unwrap()).unwrap();
+            body["submission_id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    // `steer` is passed through.
+    assert_eq!(
+        daemon.post(path, r#"{"text":"now","steer":true}"#).status,
+        201
+    );
+    let last = sent_to_the_session(&emulator).pop().unwrap();
+    assert!(last["body"].as_str().unwrap().contains("\"steer\":true"));
+}
+
+#[test]
+fn ac58_a_bad_body_or_key_is_a_400_and_nothing_is_sent() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        None,
+    ))
+    .unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    the_chat_is_ready(&emulator, &daemon);
+    let path = "/v1/chat/demo/messages";
+    let long = format!("{{\"text\":\"{}\"}}", "a".repeat(8_001));
+    for body in [
+        "",
+        "not json",
+        "[]",
+        "\"text\"",
+        "{}",
+        r#"{"text":1}"#,
+        r#"{"text":"a","extra":1}"#,
+        r#"{"steer":true}"#,
+        r#"{"text":""}"#,
+        r#"{"text":"   "}"#,
+        r#"{"text":"a","steer":"yes"}"#,
+        r#"{"text":"a","in_reply_to":"bad id"}"#,
+        r#"{"text":"a","choice":"Not Valid"}"#,
+    ] {
+        let reply = daemon.post(path, body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    let reply = daemon.post(path, &long);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (400, "invalid_comment")
+    );
+    // 8,000 characters are fine; the limit counts characters, not bytes.
+    let edge = format!("{{\"text\":\"{}\"}}", "ñ".repeat(8_000));
+    assert_eq!(daemon.post(path, &edge).status, 201);
+    for key in ["", "has space", "ñ", &"k".repeat(65)] {
+        let reply = daemon.post_with(path, r#"{"text":"a"}"#, &[("Idempotency-Key", key)]);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{key}"
+        );
+    }
+    // Answering a card is not supported yet: the contract's `not_allowed`, nothing sent.
+    let reply = daemon.post(path, r#"{"in_reply_to":"chat:abc-1","choice":"yes"}"#);
+    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
+    assert_eq!(
+        sent_to_the_session(&emulator).len(),
+        1,
+        "only the edge text"
+    );
+}
+
+#[test]
+fn ac56_a_send_gets_the_errors_of_the_other_chat_routes() {
+    // No session yet: `session_missing`.
+    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, None)).unwrap();
+    let home = chat_home(&emulator, false);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    let reply = daemon.post("/v1/chat/demo/messages", r#"{"text":"hi"}"#);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "session_missing")
+    );
+    let reply = daemon.post("/v1/chat/nope/messages", r#"{"text":"hi"}"#);
+    assert_eq!((reply.status, reply.code().as_str()), (404, "not_found"));
+    drop(daemon);
+
+    // Refused by the N3 guard: the same fixed message as the reads.
+    let emulator = Emulator::start(chat_seed(HUMAN)).unwrap();
+    let home = board_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the guard's verdict", || {
+        daemon.refused().is_string()
+            && daemon.refused() != json!(fogon_core::chat::domain::UNCHECKED)
+    });
+    let reply = daemon.post("/v1/chat/demo/messages", r#"{"text":"hi"}"#);
+    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
+    assert_eq!(reply.json()["error"]["message"], daemon.refused());
+    assert_eq!(sent_to_the_session(&emulator).len(), 0);
+    drop(daemon);
+
+    // Setup mode.
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let reply = daemon.post("/v1/chat/demo/messages", r#"{"text":"hi"}"#);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn ac56_a_session_gone_in_multica_is_session_missing() {
+    let emulator = Emulator::start(chat_seed_with(
+        Some(OTHER_OWNER),
+        Some(old_messages(2)),
+        None,
+    ))
+    .unwrap();
+    let home = chat_home(&emulator, true);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    the_chat_is_ready(&emulator, &daemon);
+    emulator.with_state(|state| state["chat_sessions"] = json!([]));
+    let reply = daemon.post("/v1/chat/demo/messages", r#"{"text":"hi"}"#);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "session_missing")
+    );
+    assert!(daemon.get("/v1/chat/demo", &[]).json()["session"].is_null());
+}

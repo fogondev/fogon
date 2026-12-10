@@ -48,12 +48,16 @@ pub enum ChatError {
     /// The session is missing or not the caller's (404 or 403 on its path).
     #[error("the chat session is gone")]
     SessionGone,
-    /// The orchestrator refused to create the session (400, 403 or 404).
+    /// The orchestrator refused to create the session (400, 403 or 404), or a send (400).
     #[error("the orchestrator refused the chat session")]
     Rejected,
     /// The token was refused.
     #[error("the orchestrator rejected the credentials")]
     Unauthorized,
+    /// The orchestrator refused a send for a reason that is not the request's shape (409: an archived
+    /// session or agent, no runtime, or the same `submission_id` with another payload).
+    #[error("the orchestrator did not accept the message")]
+    Conflict,
 }
 
 /// A chat session as the orchestrator lists it.
@@ -104,7 +108,7 @@ pub struct WorkspaceRuntimes {
     pub agents: Vec<AgentRuntime>,
 }
 
-/// The chat calls of the orchestrator. Sending is part CH2.
+/// The chat calls of the orchestrator.
 #[async_trait]
 pub trait ChatPort: Send + Sync {
     /// Creates a session with `agent`, titled `title`, in `project`.
@@ -140,6 +144,20 @@ pub trait ChatPort: Send + Sync {
     /// # Errors
     /// [`ChatError`].
     async fn pending_task(&self, session: &RemoteId) -> Result<CosState, ChatError>;
+
+    /// Sends one human message to the session and returns the id of the message the orchestrator
+    /// stored. `submission_id` must be a UUID: the same id with the same payload sends once, with
+    /// another payload it is [`ChatError::Conflict`].
+    ///
+    /// # Errors
+    /// [`ChatError`]: `SessionGone` (403, 404), `Rejected` (400), `Conflict` (409).
+    async fn send(
+        &self,
+        session: &RemoteId,
+        content: &str,
+        steer: bool,
+        submission_id: &str,
+    ) -> Result<RemoteId, ChatError>;
 
     /// What the N3 guard needs: the token's user, every runtime's owner and the agents.
     ///

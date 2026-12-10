@@ -45,7 +45,7 @@ describe("the shell", () => {
 describe("routes", () => {
   const screens: [string, string][] = [
     ["/welcome", "Welcome to Fogón"],
-    ["/chat/fogon", "Chat"],
+    ["/chat/fogon", "Chief of Staff"],
     ["/service", "Service"],
     ["/line", "The line"],
     ["/line/developer", "The line"],
