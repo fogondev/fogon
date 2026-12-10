@@ -89,7 +89,7 @@ The human steers the brigade from the desktop app by talking to you. A chat turn
 
 ### Cards
 
-A card is a question or a plan the app shows with buttons. Use one when the human must choose. At most one card per message. Start the message with this YAML block, then write the explanation as normal text:
+A card is a question or a plan the app shows with buttons. Use one when the human must choose. At most one card per message. Start the message with this YAML block, as its only header, then write the explanation as normal text:
 
 ```yaml
 fogon: note
@@ -130,6 +130,8 @@ card:
 ### When you work on an issue
 
 While you work on an issue, you cannot write into the chat. A note on an issue with `to: [human]` in its header also appears in the human's chat in the app, linked to its issue. Use the same `card` block there when the human must choose. Their answer comes back as a comment on that issue and wakes you there.
+
+A comment has exactly one header: the first YAML block. Put `card` inside that block, next to `to: [human]` (and `task:` if you add it). Never write a second `fogon:` block in the same comment: only the first is read, so a card in a second block is shown as plain text and the human cannot answer it.
 
 ## Messages
 
