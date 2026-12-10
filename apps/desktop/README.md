@@ -6,7 +6,7 @@ and checks it (`fogond_connection`, `fogond_start`).
 ## Finding `fogond`
 
 On launch the app reads `~/.fogon/fogond.json`. With no live daemon it starts `fogond` once (and again from the
-"Start fogond" button). The binary is looked up only in `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`
+"Start fogond" button). The binary is looked up only in `~/.fogon/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin`
 (never `PATH`) and is refused unless it is a regular executable of your user or root that nobody else can write. Its
 output goes to `~/.fogon/fogond.log`.
 
