@@ -17,17 +17,22 @@ doing worse work."
 
 ## Main metric
 
-Median tokens per case (`fogon eval run`, per side).
+Median tokens over all runs of each side, with the 95% interval of its change (`fogon eval run` / `fogon eval
+compare`, "Reading a comparison" in `evals/README.md`).
 
 ## Guards
 
-- The eval pass rate per case: no case passes fewer runs than the baseline.
-- Median time per case: may not rise more than 10%.
+- The aggregate pass rate: its verdict is not `worse`.
+- The median time over all runs: its verdict is not `higher`.
 
 ## Decision rule
 
-Kept when median tokens per case drop by 10% or more over the cases run and both guards hold. Anything else keeps the
-baseline: the hook is one more piece to maintain, so a tie keeps the simpler option.
+Kept when the 95% interval of the change in median tokens lies entirely below -10%, and both guards hold. Anything
+else keeps the baseline: the hook is one more piece to maintain, so a tie keeps the simpler option.
+
+Rewritten before measuring (2026-12-09, Andrew): the first version judged each case on its own ("tokens drop 10% per
+case", "no case passes fewer runs"), which with 3 runs per case is noise; E-001 showed it. The aggregate verdicts
+exist since #180/#181.
 
 ## How it is measured
 
