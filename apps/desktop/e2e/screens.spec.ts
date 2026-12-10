@@ -1,0 +1,370 @@
+import { expect, type Page, test } from "@playwright/test";
+import { Daemon, Kitchen } from "./harness.ts";
+
+// The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
+// realistic content from the real `fogond` and the Multica emulator, captured in both themes at three window widths
+// into `e2e/screenshots/screens/<screen>-<theme>-<width>.png` (gitignored) for the design critique.
+
+const THEMES = ["dark", "light"] as const;
+const WIDTHS = [1440, 1100, 820] as const;
+const HEIGHT = 900;
+
+const CHIEF = "00000000-0000-4000-8000-00000000000a";
+const DEVELOPER = "00000000-0000-4000-8000-00000000000c";
+const DEVOPS = "00000000-0000-4000-8000-00000000000d";
+const QA = "00000000-0000-4000-8000-00000000000f";
+const PROJECT = "00000000-0000-4000-8000-00000000001e";
+const HOUR = 3_600_000;
+
+const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/** Waits for the screen's own loading to end and the 150 ms transitions to settle, then captures it. */
+async function capture(page: Page, screen: string, ready: () => Promise<void>): Promise<void> {
+  for (const theme of THEMES) {
+    await page.emulateMedia({ colorScheme: theme });
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await ready();
+      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 });
+      // Keep the pointer off the content so no hover state is captured.
+      await page.mouse.move(width - 1, HEIGHT - 1);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `e2e/screenshots/screens/${screen}-${theme}-${width}.png` });
+    }
+  }
+}
+
+/**
+ * The handmade brigade with a kitchen in service: every date moved to the last days (so Activity and Stats have
+ * them), titled issues in the rail, on the burners, at the pass and done, two stations cooking with their last
+ * actions, and linked pull requests on the issues at the pass.
+ */
+function serviceSeed(seed: Record<string, unknown>): void {
+  const now = Date.now();
+  // The emulator stamps what it writes (the chat replies) from its clock: start it now, not at its 2026-01-01 default.
+  seed.clock = iso(now);
+  const dates: number[] = [];
+  const isDate = (value: unknown): value is string =>
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value);
+  const walk = (value: unknown, visit: (date: string) => string): unknown => {
+    if (isDate(value)) {
+      return visit(value);
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => walk(item, visit));
+    }
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, visit)]));
+    }
+    return value;
+  };
+  for (const key of ["issues", "task_runs", "timelines"]) {
+    walk(seed[key], (date) => {
+      dates.push(Date.parse(date));
+      return date;
+    });
+  }
+  const shift = now - 6 * HOUR - Math.max(...dates);
+  for (const key of ["issues", "task_runs", "timelines"]) {
+    seed[key] = walk(seed[key], (date) => iso(Date.parse(date) + shift));
+  }
+
+  const titles: Record<string, string> = {
+    "FOGO-1": "Waitlist API with double opt-in",
+    "FOGO-2": "Landing page hero and pricing copy",
+    "FOGO-3": "Deploy pipeline for the devlog",
+  };
+  // The pass reads the issue's creator: the human filed every issue.
+  const creator = { creator_type: "member", creator_id: id(1) };
+  const issues = seed.issues as Array<Record<string, unknown>>;
+  for (const issue of issues) {
+    Object.assign(issue, creator, { title: titles[String(issue.identifier)] ?? null });
+  }
+  const more: Array<[number, string, string, number]> = [
+    [4, "Rate-limit the waitlist endpoint", "todo", 30],
+    [5, "Devlog RSS feed", "todo", 20],
+    [6, "Privacy notice for the waitlist form", "todo", 3],
+    [7, "QA the signup flow on Safari and Firefox", "integration", 2],
+    [8, "Status badge in the README", "ready_for_human", 1],
+    [9, "Move DNS to the new provider", "blocked", 48],
+  ];
+  for (const [n, title, status, hoursAgo] of more) {
+    issues.push({
+      ...creator,
+      id: id(0x100 + n),
+      identifier: `FOGO-${n}`,
+      project_id: PROJECT,
+      title,
+      status,
+      created_at: iso(now - (hoursAgo + 24) * HOUR),
+      updated_at: iso(now - hoursAgo * HOUR),
+      last_activity_at: iso(now - hoursAgo * HOUR),
+    });
+  }
+
+  const usage = (output: number) => [
+    {
+      provider: "claude",
+      model: "claude-sonnet-5-5",
+      input_tokens: 400,
+      output_tokens: output,
+      cache_read_tokens: output * 30,
+      cache_write_tokens: output * 2,
+    },
+  ];
+  const runs = seed.task_runs as Record<string, Array<Record<string, unknown>>>;
+  const devRun = id(0x210);
+  const qaRun = id(0x211);
+  runs[id(0x102)] = [
+    ...(runs[id(0x102)] ?? []),
+    {
+      id: devRun,
+      issue_id: id(0x102),
+      agent_id: DEVELOPER,
+      status: "running",
+      created_at: iso(now - 40 * 60_000),
+      started_at: iso(now - 40 * 60_000),
+      completed_at: null,
+      work_dir: "/work/fogon/FOGO-2",
+      usage: usage(14_000),
+    },
+  ];
+  runs[id(0x107)] = [
+    {
+      id: qaRun,
+      issue_id: id(0x107),
+      agent_id: QA,
+      status: "running",
+      created_at: iso(now - 12 * 60_000),
+      started_at: iso(now - 12 * 60_000),
+      completed_at: null,
+      work_dir: "/work/fogon/FOGO-7",
+      usage: usage(3_000),
+    },
+  ];
+  runs[id(0x108)] = [
+    {
+      id: id(0x212),
+      issue_id: id(0x108),
+      agent_id: DEVOPS,
+      status: "completed",
+      created_at: iso(now - 3 * HOUR),
+      started_at: iso(now - 3 * HOUR),
+      completed_at: iso(now - 2 * HOUR),
+      usage: usage(9_000),
+    },
+  ];
+  runs[id(0x109)] = [
+    {
+      id: id(0x213),
+      issue_id: id(0x109),
+      agent_id: DEVOPS,
+      status: "failed",
+      created_at: iso(now - 50 * HOUR),
+      started_at: iso(now - 50 * HOUR),
+      completed_at: iso(now - 49 * HOUR),
+      usage: usage(2_000),
+    },
+  ];
+
+  const tool = (run: string, seq: number, name: string, input: Record<string, unknown>) => ({
+    task_id: run,
+    seq,
+    type: "tool_use",
+    call_id: `c${seq}`,
+    tool: name,
+    input,
+    content: "",
+  });
+  seed.task_messages = {
+    [devRun]: [
+      tool(devRun, 1, "Read", { file_path: "/work/fogon/FOGO-2/site/src/pages/index.astro" }),
+      tool(devRun, 2, "Grep", { pattern: "pricing" }),
+      tool(devRun, 3, "Edit", { file_path: "/work/fogon/FOGO-2/site/src/components/Hero.astro" }),
+      tool(devRun, 4, "Bash", { command: "pnpm --filter site test" }),
+      tool(devRun, 5, "Edit", {
+        file_path: "/work/fogon/FOGO-2/site/src/components/Pricing.astro",
+      }),
+    ],
+    [qaRun]: [
+      tool(qaRun, 1, "Read", { file_path: "/work/fogon/FOGO-7/e2e/signup.spec.ts" }),
+      tool(qaRun, 2, "Bash", { command: "pnpm exec playwright test signup --project=webkit" }),
+    ],
+  };
+  const pr = (number: number, state: string) => ({
+    provider: "github",
+    repo_owner: "fogondev",
+    repo_name: "fogon",
+    number,
+    state,
+    html_url: `https://github.com/fogondev/fogon/pull/${number}`,
+  });
+  seed.pull_requests = {
+    [id(0x101)]: [pr(41, "open"), pr(42, "open")],
+    [id(0x108)]: [pr(44, "open")],
+  };
+}
+
+/** A note of the Chief of Staff on FOGO-2 with a question card, so the chat shows a card among the messages. */
+function noteOnFogo2(): Record<string, unknown[]> {
+  const note = [
+    "```yaml",
+    "fogon: note",
+    "from: chief-of-staff",
+    "to: [human]",
+    "card:",
+    "  type: question",
+    "  id: copy",
+    "  prompt: Which pricing tiers go on the landing page?",
+    "  options:",
+    "    - { id: two, label: Free and Pro }",
+    '    - { id: three, label: "Free, Pro and Team" }',
+    "  free_text: true",
+    "```",
+    "The hero is done. Before the developer writes the pricing section I need one answer from you.",
+  ].join("\n");
+  return {
+    [id(0x102)]: [
+      {
+        id: "00000000-0000-4000-8000-00000000c001",
+        issue_id: id(0x102),
+        author_type: "agent",
+        author_id: CHIEF,
+        content: note,
+        created_at: iso(Date.now() - 20 * 60_000),
+      },
+    ],
+  };
+}
+
+test("captures the welcome screen in setup mode", async ({ page }) => {
+  const daemon = new Daemon();
+  try {
+    await daemon.start();
+    await daemon.provideTo(page);
+    await page.goto("/welcome");
+    await capture(page, "welcome-setup", async () => {
+      await expect(page.getByText("Fogón has no kitchen set up yet")).toBeVisible();
+    });
+  } finally {
+    daemon.stop();
+  }
+});
+
+test("captures the welcome screen without a running fogond", async ({ page }) => {
+  // A daemon that never starts: the connection provider answers `not_running`.
+  const daemon = new Daemon();
+  try {
+    await daemon.provideTo(page);
+    await page.goto("/welcome");
+    await capture(page, "welcome-offline", async () => {
+      await expect(page.getByRole("main")).toBeVisible();
+    });
+  } finally {
+    daemon.stop();
+  }
+});
+
+test("captures the chat home with no projects", async ({ page }) => {
+  const kitchen = new Kitchen([]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    // The seeded kitchen always has the project `fogon` (and `/chat` then opens its chat); the first-run state with
+    // no project is the daemon's list answered empty.
+    await page.route("**/v1/projects", (route) =>
+      route.fulfill({ json: { projects: [], warnings: [] } }),
+    );
+    await page.goto("/chat");
+    await capture(page, "chat-home", async () => {
+      await expect(page.getByText("No projects yet")).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("captures every screen of a kitchen in service", async ({ page }) => {
+  test.setTimeout(300_000);
+  const replies = [
+    "Hola Andrew. FOGO-2 is on the developer's burner: the hero is done and the pricing section is next.",
+    "Done: FOGO-8 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
+  ];
+  const kitchen = new Kitchen(replies, noteOnFogo2(), serviceSeed);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await kitchen.waitForNote();
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+
+    // Chat: two exchanges with the Chief of Staff after its note with a card.
+    await page.goto("/chat/fogon");
+    await page.getByRole("button", { name: "Start the conversation" }).click();
+    const thread = page.getByRole("list", { name: "Conversation" });
+    await kitchen.waitForFirstPoll();
+    for (const [at, text] of ["How is the landing going?", "And the badge?"].entries()) {
+      await page.getByLabel("Message").fill(text);
+      await page.getByRole("button", { name: "Send" }).click();
+      await expect(thread.getByText(text)).toBeVisible();
+      await kitchen.finishTurn();
+      await expect(thread.getByText(replies[at] ?? "")).toBeVisible({ timeout: 30_000 });
+    }
+    await capture(page, "chat", async () => {
+      await expect(thread.getByRole("button", { name: "Free and Pro" })).toBeVisible();
+    });
+
+    await page.goto("/service");
+    await capture(page, "service", async () => {
+      await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
+        timeout: 30_000,
+      });
+    });
+
+    await page.goto("/service?issue=FOGO-2");
+    await capture(page, "service-issue", async () => {
+      await expect(page.getByRole("region", { name: "FOGO-2" })).toBeVisible({ timeout: 30_000 });
+    });
+
+    await page.goto("/line");
+    await capture(page, "line", async () => {
+      await expect(
+        page
+          .getByRole("listitem", { name: "developer station" })
+          .getByText("FOGO-2", { exact: true }),
+      ).toBeVisible({ timeout: 30_000 });
+    });
+
+    await page.goto("/line/developer");
+    await capture(page, "line-developer", async () => {
+      await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
+        timeout: 30_000,
+      });
+    });
+
+    await page.goto("/pass/FOGO-1");
+    await capture(page, "pass", async () => {
+      await expect(page.getByText("FOGO-1").first()).toBeVisible({ timeout: 30_000 });
+    });
+
+    await page.goto("/activity");
+    await capture(page, "activity", async () => {
+      await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Stats" })).toBeVisible();
+    });
+
+    await page.goto("/brigade");
+    await capture(page, "brigade", async () => {
+      await expect(page.getByRole("list", { name: "Stations" }).getByRole("listitem")).toHaveCount(
+        4,
+      );
+    });
+
+    await page.goto("/brigade/developer");
+    await capture(page, "brigade-developer", async () => {
+      await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
+    });
+  } finally {
+    kitchen.stop();
+  }
+});

@@ -147,11 +147,13 @@ export class Kitchen {
 
   /**
    * `replies` are the scripted Chief of Staff replies, one per message the human sends; `comments` are the comments
-   * the issues already hold (issue id → comments, as the seed's `comments` says).
+   * the issues already hold (issue id → comments, as the seed's `comments` says); `shape` changes the rest of the
+   * seed before the emulator reads it (the screens spec adds issues, runs and messages).
    */
   constructor(
     private readonly replies: string[],
     private readonly comments: Record<string, unknown[]> = {},
+    private readonly shape: (seed: Record<string, unknown>) => void = () => {},
   ) {
     this.daemon = new Daemon(this.home, { MULTICA_API_TOKEN: TOKEN, TZ: "UTC" }, [
       "--poll-interval",
@@ -168,6 +170,7 @@ export class Kitchen {
     }
     seed.comments = this.comments;
     seed.chat_scripts = { [CHIEF_OF_STAFF]: this.replies.map((content) => ({ content })) };
+    this.shape(seed);
     writeFileSync(join(this.home, "seed.json"), JSON.stringify(seed));
 
     const url = await this.startEmulator();
