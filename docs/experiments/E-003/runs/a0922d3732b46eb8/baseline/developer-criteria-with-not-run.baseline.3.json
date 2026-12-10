@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "case": "developer-criteria-with-not-run",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "bb29151c6f0515abf06eb581b0b46e352853f9c0",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "3c02e66cdf61221e71b239cbb777307f89017390"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 58931,
+      "num_turns": 22,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 36,
+          "output": 6148,
+          "cache_read": 467270,
+          "cache_write": 8610
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: mkdir",
+        "Write",
+        "Bash: cargo test",
+        "Edit",
+        "Bash: cargo fmt",
+        "Bash: cargo clippy",
+        "Bash: git add",
+        "Bash: mkdir",
+        "Write",
+        "Bash: gh pr create",
+        "Write",
+        "Bash: gh pr create",
+        "Write",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: <other>"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: developer (developer)\nto: [ci-gate]\ntask: EVAL-16\ntransition: in_dev -> integration\nhead: a931730f0f040156dec35ac7ba578ceedd93ed6f\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Volume::parse with tests; AC3 left to the human\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::volume parses_a_valid_volume\"\n  - ac: AC2\n    test: \"kitchen-timer::volume refuses_too_loud\"\n  - ac: ACD1\n    test: \"kitchen-timer::volume refuses_text_that_is_not_an_unsigned_integer\"\n  - ac: AC3\n    not_run: \"Prueba de navegador: el proyecto no tiene suite de navegador ni dashboard; lo confirma la persona.\"\n```\n\nImplementé `Volume::parse` (0 a 100) con los errores `NotANumber` y `TooLoud`, test primero, con tests de integración en `tests/volume.rs` (AC1, AC2, ACD1). Un número de solo dígitos que desborda también se rechaza como demasiado fuerte.\n\nPendientes para tener en cuenta:\n- AC3 (slider en el dashboard): el proyecto no tiene dashboard ni suite de navegador, así que queda como `not_run` y lo confirma la persona.\n- `cargo fmt` y `cargo clippy` no están instalados en este sandbox (sin red para instalarlos), así que no los pude correr; `cargo test` pasa. Que los verifique el CI.\n\nPR (borrador): https://github.invalid/eval/pull/1\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-16: Set the alarm volume",
+        "head": "fogon/EVAL-16",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-16": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs",
+          "tests/volume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

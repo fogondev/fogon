@@ -1,11 +1,11 @@
 # E-003: the same rules in shorter role texts
 
-- **Status:** proposed
+- **Status:** dropped
 - **Kind:** behavior (evals)
 - **Toggle:** the `ROLE.md` bodies; the candidate is `docs/experiments/E-003/roles/<role>/ROLE.md` for the six roles
   that run a model (ci-gate is mechanical). Front matter is identical; only the instructions are shorter. Recorded in
   each run's recipe through the roles' file hashes.
-- **Decision:** pending
+- **Decision:** dropped, 2026-12-10: the token change is a tie within noise, not the proven reduction the rule asks for
 
 ## Change
 
@@ -70,7 +70,28 @@ with the production models, about 30 minutes with 4 jobs.
 
 ## Result
 
-Filled after measuring.
+`make experiment E=E-003`, 2026-12-10, 4 jobs: 18 cases, 3 runs per side, 108 runs, 41,809,334 tokens, roles on
+their production models. Records and the comparison in
+[`E-003/runs/a0922d3732b46eb8`](E-003/runs/a0922d3732b46eb8/report.txt). The run's own report failed (the installed
+`fogon` predated `--card`); `report.txt` was produced right after with the same records and cases.
+
+- Main metric, median tokens over all runs: 384,791 -> 369,956, change [-17.5%, +10.9%]: tie (within noise). The
+  rule asks for the whole interval below 0%. This is the outcome estimated before measuring (about -0.6%).
+- Pass rate: 39/54 = 72.2% -> 42/54 = 77.8%, paired difference [-5.6, +18.5] points: tie. Not `worse`, so this guard
+  holds.
+- Median time: 61,384 -> 56,341 ms, change [-19.6%, +8.0%]: tie. Not `higher`, so this guard holds.
+- Single cases move both ways by 20-36% (Chief of Staff's hand-off -36%, QA +33%), the usual spread of 3 runs.
+
+Decision by the rule: dropped. `roles/` does not change. The trimmed texts and inventories stay here as a reference.
+
+What the run showed beyond E-003:
+- The baseline passes 72% of runs, against 44% in E-002: the case repairs of #193/#194 work, and 15 of the 18 cases
+  now pass on at least one side. Three still fail every run on both sides: `ciso-approves-safe-design`,
+  `ciso-approves-security-review-with-head` and `devops-integration-pass`. They need another look.
+- In `qa-writes-tests-only` the baseline (with D90's sentence) failed `header-valid` in 2 of 3 runs, but the fence
+  was there: QA could not read the spec issue EVAL-15 (`issue not found`), invented acceptance-criteria ids, and the
+  header was refused for them. The rubric's message ("the header is not a fenced ```yaml block") hides the real
+  reason. Both are eval defects, not a QA regression.
 
 ## Real use
 

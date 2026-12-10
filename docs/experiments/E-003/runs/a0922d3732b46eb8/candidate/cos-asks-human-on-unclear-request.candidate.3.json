@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "case": "cos-asks-human-on-unclear-request",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "68fdb447be0e5b0215bca0b35ad921651ec053dd",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "db8930bd0764cc38a72a1de0cc69f12d59bf5714",
+      "chief-of-staff": "356414755831b233db84daac6f076c2d08dfd139",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "c48da0729b735d8eda5e8e99f183b058b171edaa",
+      "developer": "72174c6be7bd17a4aad17492445ee9af1a6d70b0",
+      "devops": "bfd873578e1e14a70f5630c7c953ec4bebec0594",
+      "qa": "f74a1836c7ba57027e934fd098f79cb4f03ef3cd"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 14524,
+      "num_turns": 6,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 10,
+          "output": 1423,
+          "cache_read": 126480,
+          "cache_write": 1605
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Read",
+        "Write",
+        "Bash: fogon handoff"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [],
+    "final_status": "todo",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: note\nfrom: Chief of Staff (chief-of-staff)\nto: [human]\ntask: EVAL-7\n```\n\nHola. Todavía no puedo pasar este pedido al Architect: \"hacer el timer más lindo\" puede significar cosas muy distintas y no quiero adivinar.\n\nHoy el timer es una biblioteca chica en Rust: se crea con una cantidad de segundos, se le descuentan segundos con `tick` y se consulta cuántos quedan con `remaining`. No tiene pantalla ni interfaz.\n\nPregunta (una sola): ¿qué te gustaría poder hacer con el timer que hoy no podés?\n\n- A. Verlo mejor: mostrar el tiempo restante como texto legible, por ejemplo \"01:30\" en vez de 90 segundos.\n- B. Controlarlo mejor: poder pausarlo, reanudarlo o reiniciarlo, y saber si ya terminó.\n- C. Algo distinto: contame con tus palabras.\n\nMi recomendación es A, porque es lo más chico y es lo que más se nota al usarlo. Pero si pensabas en otra cosa, decime y lo ajusto.\n\nRespondé con \"A\", \"B\" o \"C\" (y, si querés, una frase de detalle). Con tu respuesta redacto el pedido completo y se lo paso al Architect.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

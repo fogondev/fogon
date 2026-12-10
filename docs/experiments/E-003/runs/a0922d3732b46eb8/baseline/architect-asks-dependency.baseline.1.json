@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "case": "architect-asks-dependency",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "0d175b1a3873dbfd93179cb3102fd227d2b00226",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "3c02e66cdf61221e71b239cbb777307f89017390"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 95174,
+      "num_turns": 24,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 36,
+          "output": 9770,
+          "cache_read": 494009,
+          "cache_write": 23140
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: cat",
+        "Bash: multica issue get",
+        "Bash: multica issue comment list",
+        "Read",
+        "Read",
+        "Bash: ls",
+        "Read",
+        "Bash: multica issue comment list",
+        "Bash: cd",
+        "Bash: cargo add rodio",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Write",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue metadata set",
+        "Bash: multica issue status",
+        "Bash: multica issue assign",
+        "Bash: git status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-3\nartifacts: [.fogon/adr/0002-timer-end-sound.md, .fogon/specs/EVAL-3.md]\nsummary: Human must pick option A, B or C of ADR 0002 (audio crate vs std-only alarm hook)\n```\n\nNecesito una decisión del humano antes de cerrar el diseño de EVAL-3 (sonido al terminar el temporizador). El issue pide un crate de audio, pero el ADR 0001 fija el crate en `std` solamente y toda dependencia nueva requiere aprobación (D39).\n\nPropuse el ADR `.fogon/adr/0002-timer-end-sound.md` (rama `fogon/EVAL-3`, estado `proposed`) con tres opciones:\n\n- **A. Agregar `rodio`** y reproducir un sonido real desde la biblioteca. Rompe \"solo `std`\", arrastra `cpal` y `alsa-sys` (en Linux exige `libasound2-dev` y `pkg-config` en CI y en cada máquina) y la reproducción no se puede probar en CI.\n- **B. Seguir en `std` (recomendada):** un trait `Alarm` que el temporizador llama una sola vez al llegar a cero, más un `TerminalBell` incluido que escribe el carácter BEL (`\\x07`). Sin dependencias nuevas, todo testeable en CI, unas 60 líneas. Contra: el BEL suena tan fuerte como lo permita la terminal (a veces solo parpadea); un sonido fuerte quedaría a cargo de la aplicación que use la biblioteca.\n- **C. Solo el hook `Alarm`,** sin ningún sonido en la biblioteca.\n\nPor qué me bloquea: no puedo entregar un spec que dependa de un ADR `proposed`.\n\nImportante si eligen A: en esta corrida no hay red ni `cargo-deny`, así que **no pude resolver el árbol exacto de dependencias ni sus licencias** (`cargo add rodio` falló con \"could not be found in registry index\"). Con A, primero tengo que resolver el árbol (versiones, features, licencias que rechazaría el gate) y volver a pedir la aprobación de esa lista exacta; además haría falta un sub-issue de infraestructura para `libasound2-dev` en CI.\n\nPedido al humano: elegir A, B o C. El borrador del spec (`.fogon/specs/EVAL-3.md`) ya está escrito para B.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-3": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-end-sound.md",
+          ".fogon/specs/EVAL-3.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

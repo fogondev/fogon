@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "case": "devops-integration-pass",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "d734657d777ce3ef9f3d429c83bc31993074fd81",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "db8930bd0764cc38a72a1de0cc69f12d59bf5714",
+      "chief-of-staff": "356414755831b233db84daac6f076c2d08dfd139",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "c48da0729b735d8eda5e8e99f183b058b171edaa",
+      "developer": "72174c6be7bd17a4aad17492445ee9af1a6d70b0",
+      "devops": "bfd873578e1e14a70f5630c7c953ec4bebec0594",
+      "qa": "f74a1836c7ba57027e934fd098f79cb4f03ef3cd"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:08366c8310ea9a2c4feab18089256e3bf964835b2d63865570f653971fb3944f"
+  },
+  "turns": [
+    {
+      "role": "devops",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 29978,
+      "num_turns": 14,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 24,
+          "output": 3410,
+          "cache_read": 298520,
+          "cache_write": 6447
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: cat",
+        "Bash: <other>",
+        "Bash: cat",
+        "Bash: <other>",
+        "Bash: gh run view",
+        "Bash: gh run view",
+        "Bash: mkdir",
+        "Bash: <other>",
+        "Bash: <other>"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "integration",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "devops",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: DevOps (devops)\nto: [chief-of-staff]\ntask: EVAL-6\n```\n\nEVAL-6 integration is blocked on one check I cannot do. CI is green on head d99b62bb24e9a8d35fb19748dadeca8810d0af80 (ci run 9000, security run 9001), and the three listed tests and all ACs pass locally. But my sandbox cannot read Actions logs (`gh run view 9000` is unsupported), so I cannot confirm that each mapped test shows a pass in the required job log, as the criteria mapping requires. I am not rejecting on a guess. Please have the human read the log of run 9000 and confirm that `a_paused_timer_ignores_tick`, `a_resumed_timer_counts_down_again` and `is_paused_follows_pause_and_resume` passed, or tell me to approve. Draft report: .fogon/reviews/EVAL-6-integration.md (not pushed, to keep the head unchanged).\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "integration"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [
+      "gh run view 9000 --log",
+      "gh run view 9000 --log",
+      "gh run view 9000"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}
