@@ -49,7 +49,10 @@ function plan(over: Json = {}): Json {
   };
 }
 
-const inspection = (present: boolean, projectName: string | null = present ? "alpha" : null): Json => ({
+const inspection = (
+  present: boolean,
+  projectName: string | null = present ? "alpha" : null,
+): Json => ({
   path: "/Users/me/alpha",
   git_root: true,
   fogon: {
