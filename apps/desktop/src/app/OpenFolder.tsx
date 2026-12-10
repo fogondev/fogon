@@ -6,6 +6,7 @@ import {
   DialogContent,
   DialogFooter,
   FieldError,
+  IconButton,
   Input,
   Notice,
   Skeleton,
@@ -185,7 +186,12 @@ export function OpenFolderButton({
   children = "Open folder…",
   variant,
   size,
-}: Pick<ButtonProps, "variant" | "size"> & { children?: React.ReactNode }) {
+  icon,
+}: Pick<ButtonProps, "variant" | "size"> & {
+  children?: React.ReactNode;
+  /** Show only this icon, with `label` as the accessible name and the tooltip. */
+  icon?: { node: React.ReactNode; label: string };
+}) {
   const [path, setPath] = useState<string | null>(null);
   const [failed, setFailed] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -203,9 +209,15 @@ export function OpenFolderButton({
   };
   return (
     <>
-      <Button variant={variant} size={size} onClick={() => void choose()}>
-        {children}
-      </Button>
+      {icon === undefined ? (
+        <Button variant={variant} size={size} onClick={() => void choose()}>
+          {children}
+        </Button>
+      ) : (
+        <IconButton label={icon.label} variant={variant} size={size} onClick={() => void choose()}>
+          {icon.node}
+        </IconButton>
+      )}
       {failed === null ? null : (
         <p role="alert" className="text-label text-status-failed">
           The folder picker failed ({errorCode(failed)}).

@@ -38,6 +38,16 @@ test("opening a folder without .fogon/ creates the project, syncs it and opens i
     );
     await expect(page.getByRole("heading", { name: "Chief of Staff" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Start the conversation" })).toBeVisible();
+
+    // The declutter pass screenshots: two projects, the open one lit, the pointer on it (its remove action shows).
+    for (const theme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await projects.getByRole("link", { name: /alpha/ }).hover();
+      await expect(projects.getByRole("button", { name: "Remove project alpha" })).toBeVisible();
+      // Let the 150 ms color transitions of the theme switch and the hover settle before the capture.
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `e2e/screenshots/chat-${theme}.png` });
+    }
   } finally {
     kitchen.stop();
   }

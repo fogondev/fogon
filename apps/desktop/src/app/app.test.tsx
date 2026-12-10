@@ -30,7 +30,7 @@ function renderAt(path: string, gallery = false) {
 describe("the shell", () => {
   it("renders the sidebar with the projects and the four sections", () => {
     renderAt("/service");
-    const nav = screen.getByRole("navigation", { name: "Main" });
+    const nav = screen.getByRole("navigation", { name: "Kitchen" });
     for (const label of ["Service", "The line", "Activity", "Brigade"]) {
       expect(within(nav).getByRole("link", { name: label })).toBeTruthy();
     }
