@@ -7,6 +7,7 @@ import { SafeText } from "../chat/SafeText.tsx";
 import { Approvals } from "./Approvals.tsx";
 import { Decisions } from "./Decisions.tsx";
 import { PassError } from "./errors.tsx";
+import { SinceNotice } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];
 type PullRequest = components["schemas"]["PullRequest"];
@@ -50,6 +51,7 @@ function PullRequestRow({ pr }: { pr: PullRequest }) {
           )}
           <SafeText text={`[Open on GitHub](${pr.url})`} />
         </div>
+        {pr.since_checks ? <SinceNotice since={pr.since_checks} /> : null}
       </Card>
     </li>
   );

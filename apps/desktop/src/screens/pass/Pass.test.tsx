@@ -486,3 +486,78 @@ describe("approval cards", () => {
     await waitFor(() => expect(count("GET", "/v1/approvals?status=open")).toBe(2));
   });
 });
+
+describe("changed after the checks", () => {
+  const since = (over: Obj) => ({
+    head: "44acd3e",
+    status: "ahead",
+    files: [".fogon/reviews/FOGO-193-qa.md", "src/a.rs"],
+    files_truncated: false,
+    ...over,
+  });
+
+  it("lists the files that changed since the checked commit", async () => {
+    mount({ pass: Response.json(pass({ prs: [pr({ since_checks: since({}) })] })) });
+    expect(
+      await screen.findByText("Changed after the checks: the gates approved 44acd3e; since then:"),
+    ).toBeTruthy();
+    expect(screen.getByText(".fogon/reviews/FOGO-193-qa.md")).toBeTruthy();
+    expect(screen.getByText("src/a.rs")).toBeTruthy();
+    expect(screen.queryByText("and more")).toBeNull();
+  });
+
+  it("says there is more when the list was cut", async () => {
+    mount({
+      pass: Response.json(pass({ prs: [pr({ since_checks: since({ files_truncated: true }) })] })),
+    });
+    expect(await screen.findByText("and more")).toBeTruthy();
+  });
+
+  it("says the history changed when it diverged", async () => {
+    mount({
+      pass: Response.json(
+        pass({ prs: [pr({ since_checks: since({ status: "diverged", files: [] }) })] }),
+      ),
+    });
+    expect(
+      await screen.findByText("The history changed after the checks (the gates approved 44acd3e)"),
+    ).toBeTruthy();
+  });
+
+  it("says the checked commit is not the head when it is unknown", async () => {
+    mount({
+      pass: Response.json(
+        pass({ prs: [pr({ since_checks: since({ status: "unknown", files: [] }) })] }),
+      ),
+    });
+    expect(
+      await screen.findByText("The gates approved 44acd3e, which is not this pull request's head"),
+    ).toBeTruthy();
+  });
+
+  it("shows nothing when the pull request is at the checked commit", async () => {
+    mount({ pass: Response.json(pass({ prs: [pr({ since_checks: null })] })) });
+    await screen.findByText("Add the waitlist");
+    expect(screen.queryByText(/Changed after the checks/)).toBeNull();
+  });
+
+  it("repeats the warning, one line per affected PR, in the merge confirmation", async () => {
+    const user = userEvent.setup();
+    mount({
+      pass: Response.json(
+        pass({
+          prs: [
+            pr({ since_checks: since({ status: "diverged", files: [] }) }),
+            pr({ number: 8, url: "https://github.com/fogondev/web/pull/8", head_sha: SHA2 }),
+          ],
+        }),
+      ),
+    });
+    await user.click(await screen.findByRole("button", { name: "Merge" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByText("The history changed after the checks (the gates approved 44acd3e)"),
+    ).toBeTruthy();
+    expect(dialog.getAllByText(/after the checks/)).toHaveLength(1);
+  });
+});

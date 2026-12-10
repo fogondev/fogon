@@ -13,6 +13,7 @@ import { useRef, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import { ActionError } from "./errors.tsx";
+import { sinceLine } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];
 type MergeResult = components["schemas"]["MergeResult"];
@@ -164,7 +165,14 @@ export function Decisions({ pass }: { pass: Pass }) {
         >
           <ul className="flex flex-col gap-1 font-mono text-label">
             {mergeable.map((p) => (
-              <li key={p.url}>{`${p.repo} #${p.number} at ${(p.head_sha ?? "").slice(0, 7)}`}</li>
+              <li key={p.url}>
+                {`${p.repo} #${p.number} at ${(p.head_sha ?? "").slice(0, 7)}`}
+                {p.since_checks ? (
+                  <span className="block font-sans text-ink-muted">
+                    {sinceLine(p.since_checks)}
+                  </span>
+                ) : null}
+              </li>
             ))}
           </ul>
           <DialogFooter>
