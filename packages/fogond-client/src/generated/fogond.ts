@@ -368,7 +368,7 @@ export interface paths {
         put?: never;
         /**
          * Applies the plan whose fingerprint the human confirmed (D95).
-         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created.
+         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created. One change of projects or sync runs at a time: a second apply waits for the first and, its fingerprint then no longer being the plan's, gets `409 conflict` with the new plan. The orchestrator is the daemon's own connection (`orchestrator.token` of the factory). `502 orchestrator_unavailable` when it cannot be reached; `409 setup_required` in setup mode.
          */
         post: operations["applySync"];
         delete?: never;

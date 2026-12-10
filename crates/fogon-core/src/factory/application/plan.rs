@@ -76,6 +76,18 @@ pub enum PlanAction {
     Delete,
 }
 
+impl PlanAction {
+    /// Stable text id: `create`, `update` or `delete`.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
+}
+
 /// One owned field that differs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldChange {

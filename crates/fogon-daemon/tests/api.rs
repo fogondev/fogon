@@ -8027,3 +8027,474 @@ fn pj1_remove_reload_failure_keeps_list_and_memory_equal() {
         "shop"
     );
 }
+
+// ---- Part SY1: sync plan and apply (D95) ---------------------------------------------------------
+//
+// The daemon runs the sync use case `fogon sync` runs, against the Multica emulator, which keeps its
+// own state: what a test asserts about Multica is what the emulator holds.
+
+const SYNC_ROLES: [&str; 6] = [
+    "chief-of-staff",
+    "architect",
+    "developer",
+    "devops",
+    "ciso",
+    "qa",
+];
+
+/// A Multica with one workspace, the fixed statuses and one online runtime, nothing else.
+fn empty_workspace() -> Emulator {
+    let seed = json!({
+        "token": SECRET,
+        "workspace": {"id": uid(1), "name": "Fogón dev", "slug": "fogondev", "role": "owner", "repos": []},
+        "statuses": [
+            {"key": "backlog", "name": "Backlog", "category": "backlog"},
+            {"key": "todo", "name": "Todo", "category": "unstarted"},
+            {"key": "blocked", "name": "Blocked", "category": "started"},
+            {"key": "done", "name": "Done", "category": "done"},
+            {"key": "cancelled", "name": "Cancelled", "category": "closed"}
+        ],
+        "runtimes": [{
+            "id": uid(0xa1), "daemon_id": uid(0xd1), "name": "Claude (m1)", "custom_name": null,
+            "provider": "claude", "runtime_mode": "local", "status": "online",
+            "owner_id": OTHER_OWNER
+        }]
+    });
+    Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap()
+}
+
+/// The factory of the sync tests: the six roles and one project, `fogon`.
+fn sync_factory(url: &str) -> String {
+    let mut text = format!(
+        "orchestrator:\n  type: multica\n  url: {url}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: fogondev\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagents:\n"
+    );
+    for role in SYNC_ROLES {
+        let _ = write!(
+            text,
+            "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
+        );
+    }
+    text.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
+    for role in SYNC_ROLES {
+        let _ = writeln!(text, "      - {role}");
+    }
+    text.push_str("human:\n  language: es\n");
+    text
+}
+
+/// A home whose factory is `sync_factory` for `emulator`, and its canonical root.
+fn sync_home(emulator: &Emulator) -> (Home, PathBuf) {
+    let home = Home::new();
+    fs::write(home.factory(), sync_factory(emulator.url())).unwrap();
+    let root = home.dir.path().canonicalize().unwrap();
+    (home, root)
+}
+
+/// A clone with a project file for `shop` whose integration gate is the factory's `devops`.
+fn shop_clone(root: &Path) -> PathBuf {
+    let shop = project_clone(root, "shop", "https://github.com/acme/shop");
+    fs::write(
+        shop.join(".fogon/project.yaml"),
+        "schema: 1\nname: shop\nrepos: [{url: 'https://github.com/acme/shop', home: true}]\nintegration_gate: devops\n",
+    )
+    .unwrap();
+    shop
+}
+
+impl Daemon {
+    fn sync_plan(&self) -> Reply {
+        self.get("/v1/sync/plan", &[])
+    }
+
+    fn sync_apply(&self, fingerprint: &str, confirm_deletes: bool) -> Reply {
+        let body = json!({"fingerprint": fingerprint, "confirm_deletes": confirm_deletes});
+        self.post("/v1/sync", &body.to_string())
+    }
+
+    /// The fingerprint of the plan now, which must have changes.
+    fn fingerprint(&self) -> String {
+        let plan = self.sync_plan();
+        assert_eq!(plan.status, 200, "{}", plan.body);
+        plan.json()["fingerprint"].as_str().unwrap().to_owned()
+    }
+}
+
+/// The requests the emulator saw that change something.
+fn emulator_writes(emulator: &Emulator) -> Vec<String> {
+    emulator.log()["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] != "GET")
+        .map(|r| format!("{} {}", r["method"], r["path"]))
+        .collect()
+}
+
+fn state_list(emulator: &Emulator, key: &str) -> Vec<Value> {
+    emulator.state()[key].as_array().unwrap().clone()
+}
+
+fn has_change(plan: &Value, action: &str, kind: &str, target: &str) -> bool {
+    plan["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["action"] == action && c["kind"] == kind && c["target"] == target)
+}
+
+/// What the core use case `fogon sync` runs plans for the home's factory and an empty state.
+fn core_plan(home: &Home, emulator: &Emulator) -> fogon_core::factory::application::SyncPlan {
+    use fogon_core::factory::application::{
+        Environment, SyncContext, load_factory_with_folders, plan_sync,
+    };
+    struct Env;
+    impl Environment for Env {
+        fn var(&self, name: &str) -> Option<String> {
+            (name == "MULTICA_API_TOKEN").then(|| SECRET.to_owned())
+        }
+    }
+    let folders = fogon_yaml::DiskFolders::of_home(home.dir.path(), 0);
+    let loaded = load_factory_with_folders(
+        &fogon_yaml::YamlFactoryFile::new(home.factory()),
+        &folders,
+        &Env,
+    )
+    .unwrap();
+    let orchestrator =
+        fogon_multica::MulticaOrchestrator::new(emulator.url(), SECRET, "fogondev").unwrap();
+    let destination = orchestrator.destination();
+    let scope = sync_scope(&destination, "fogondev").unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = SqliteStateStore::open(&scratch.path().join("state.db"))
+            .await
+            .unwrap();
+        let ctx = SyncContext {
+            factory: &loaded.factory,
+            pack: &fogon_yaml::EmbeddedBrigadePack,
+            state: &store,
+            orchestrator: &orchestrator,
+            destination: &destination,
+            scope: &scope,
+        };
+        plan_sync(&ctx).await.unwrap()
+    })
+}
+
+#[test]
+fn sy1_the_plan_lists_the_creates_and_has_the_fingerprint_fogon_sync_has() {
+    let emulator = empty_workspace();
+    let (home, _) = sync_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let reply = daemon.sync_plan();
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let plan = reply.json();
+    assert_eq!(plan["empty"], false);
+    assert_eq!(plan["blockers"], json!([]));
+    assert!(has_change(&plan, "create", "agent", "architect"), "{plan}");
+    assert!(has_change(&plan, "create", "project", "fogon"), "{plan}");
+    assert!(
+        plan["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["detail"].is_string()),
+        "{plan}"
+    );
+    let core = core_plan(&home, &emulator);
+    assert_eq!(plan["fingerprint"], core.fingerprint.as_str());
+    assert_eq!(
+        plan["changes"].as_array().unwrap().len(),
+        core.changes.len()
+    );
+    assert_eq!(
+        emulator_writes(&emulator),
+        Vec::<String>::new(),
+        "a plan changes nothing"
+    );
+}
+
+#[test]
+fn sy1_applying_the_plan_creates_what_it_said_and_the_next_plan_is_empty() {
+    let emulator = empty_workspace();
+    let (home, _) = sync_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let planned = daemon.sync_plan().json();
+    let reply = daemon.sync_apply(planned["fingerprint"].as_str().unwrap(), false);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let done = reply.json();
+    assert_eq!(done["failed"], json!([]), "{done}");
+    for change in planned["changes"].as_array().unwrap() {
+        let applied = done["applied"].as_array().unwrap().iter().any(|a| {
+            a["kind"] == change["kind"]
+                && a["action"] == change["action"]
+                && a["target"] == change["target"]
+        });
+        assert!(applied, "{change} is not in {done}");
+    }
+    assert_eq!(state_list(&emulator, "agents").len(), 6);
+    assert_eq!(state_list(&emulator, "projects").len(), 1);
+    assert_eq!(state_list(&emulator, "workflows").len(), 1);
+    let again = daemon.sync_plan().json();
+    assert_eq!(again["empty"], true, "{again}");
+    assert_eq!(again["changes"], json!([]));
+    // Nothing to apply: the same fingerprint now writes nothing more.
+    let before = emulator_writes(&emulator).len();
+    let nothing = daemon.sync_apply(again["fingerprint"].as_str().unwrap(), false);
+    assert_eq!(nothing.status, 200, "{}", nothing.body);
+    assert_eq!(nothing.json(), json!({"applied": [], "failed": []}));
+    assert_eq!(emulator_writes(&emulator).len(), before);
+}
+
+#[test]
+fn sy1_a_stale_fingerprint_is_a_conflict_with_the_current_plan_and_applies_nothing() {
+    let emulator = empty_workspace();
+    let (home, root) = sync_home(&emulator);
+    let shop = shop_clone(&root);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let reviewed = daemon.fingerprint();
+    // The human reviewed a plan; the projects changed before they confirmed.
+    let opened = daemon.open_folder(&shop, None);
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    let stale = daemon.sync_apply(&reviewed, false);
+    assert_eq!(
+        (stale.status, stale.code().as_str()),
+        (409, "conflict"),
+        "{}",
+        stale.body
+    );
+    let current = daemon.sync_plan().json();
+    assert_eq!(stale.json()["error"]["details"]["plan"], current);
+    assert_ne!(current["fingerprint"], reviewed.as_str());
+    assert!(
+        has_change(&current, "create", "project", "shop"),
+        "{current}"
+    );
+    assert_eq!(emulator_writes(&emulator), Vec::<String>::new());
+    // A fingerprint that is not 16 hex digits is not a fingerprint at all.
+    for body in [
+        r#"{"fingerprint":"nope"}"#,
+        r"{}",
+        r#"{"fingerprint":"0123456789abcdef","extra":1}"#,
+        r#"{"fingerprint":"0123456789abcdef","confirm_deletes":"yes"}"#,
+    ] {
+        let bad = daemon.post("/v1/sync", body);
+        assert_eq!(
+            (bad.status, bad.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    assert_eq!(emulator_writes(&emulator), Vec::<String>::new());
+}
+
+#[test]
+fn sy1_s7_a_project_added_from_a_folder_is_synced_and_chats_without_a_restart() {
+    let emulator = empty_workspace();
+    let (home, root) = sync_home(&emulator);
+    let shop = shop_clone(&root);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let first = daemon.fingerprint();
+    assert_eq!(daemon.sync_apply(&first, false).status, 200);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    let plan = daemon.sync_plan().json();
+    assert!(has_change(&plan, "create", "project", "shop"), "{plan}");
+    let listed = daemon.projects();
+    let shop_entry = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "shop")
+        .unwrap();
+    assert_eq!(shop_entry["synced"], false);
+    assert_eq!(shop_entry["chat"], false);
+
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    assert_eq!(sse.status, 200);
+    hello(&mut sse);
+    let applied = daemon.sync_apply(plan["fingerprint"].as_str().unwrap(), false);
+    assert_eq!(applied.status, 200, "{}", applied.body);
+    assert_eq!(applied.json()["failed"], json!([]));
+
+    let listed = daemon.projects();
+    let shop_entry = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "shop")
+        .unwrap();
+    assert_eq!(shop_entry["synced"], true, "{listed}");
+    assert_eq!(shop_entry["chat"], true, "{listed}");
+    let chat = daemon.get("/v1/chat/shop", &[]);
+    assert_eq!(chat.status, 200, "{}", chat.body);
+    let session = daemon.post("/v1/chat/shop/session", "{}");
+    assert_eq!(session.status, 200, "{}", session.body);
+    assert_eq!(daemon.sync_plan().json()["empty"], true);
+    let events = sse.settle(QUIET);
+    let changed = events
+        .iter()
+        .filter(|b| b.event.as_deref() == Some("kitchen.changed"))
+        .count();
+    assert_eq!(changed, 1, "one kitchen.changed for the sync");
+}
+
+#[test]
+fn sy1_s6_a_removed_folder_project_is_archived_only_with_confirm_deletes() {
+    let emulator = empty_workspace();
+    let (home, root) = sync_home(&emulator);
+    let shop = shop_clone(&root);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    assert_eq!(daemon.sync_apply(&daemon.fingerprint(), false).status, 200);
+    assert_eq!(state_list(&emulator, "projects").len(), 2);
+
+    assert_eq!(daemon.delete("/v1/projects/shop").status, 200);
+    let plan = daemon.sync_plan().json();
+    assert!(has_change(&plan, "delete", "project", "shop"), "{plan}");
+    let fingerprint = plan["fingerprint"].as_str().unwrap();
+    let before = emulator_writes(&emulator).len();
+    let refused = daemon.sync_apply(fingerprint, false);
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (409, "not_allowed"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(emulator_writes(&emulator).len(), before, "nothing written");
+    assert!(
+        state_list(&emulator, "projects")
+            .iter()
+            .all(|p| p["archived_at"].is_null())
+    );
+
+    let applied = daemon.sync_apply(fingerprint, true);
+    assert_eq!(applied.status, 200, "{}", applied.body);
+    assert_eq!(applied.json()["failed"], json!([]));
+    let projects = state_list(&emulator, "projects");
+    let archived: Vec<&Value> = projects
+        .iter()
+        .filter(|p| p["archived_at"].is_string())
+        .collect();
+    assert_eq!(archived.len(), 1, "{projects:?}");
+    assert_eq!(archived[0]["title"], "shop");
+    assert!(
+        !emulator_writes(&emulator)
+            .iter()
+            .any(|w| w.starts_with("\"DELETE\" \"/api/projects/") && !w.contains("/resources/")),
+        "archive never deletes"
+    );
+    // The folder and its `.fogon/` are untouched.
+    assert!(shop.join(".fogon/project.yaml").is_file());
+    assert_eq!(daemon.sync_plan().json()["empty"], true);
+}
+
+#[test]
+fn sy1_a_plan_with_blockers_is_refused() {
+    let emulator = empty_workspace();
+    let (home, root) = sync_home(&emulator);
+    let shop = shop_clone(&root);
+    // A team without a qa: the workflow needs one.
+    fs::write(
+        shop.join(".fogon/project.yaml"),
+        "schema: 1\nname: shop\nrepos: [{url: 'https://github.com/acme/shop', home: true}]\nintegration_gate: devops\nteam: [chief-of-staff, architect, developer, devops, ciso]\n",
+    )
+    .unwrap();
+    let daemon = home.start(&["--poll-interval", "5"]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    let plan = daemon.sync_plan();
+    assert_eq!(plan.status, 200, "{}", plan.body);
+    let blockers = plan.json()["blockers"].clone();
+    assert!(
+        blockers.as_array().is_some_and(|b| !b.is_empty()),
+        "{blockers}"
+    );
+    let refused = daemon.sync_apply(plan.json()["fingerprint"].as_str().unwrap(), false);
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (409, "refused"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(emulator_writes(&emulator), Vec::<String>::new());
+}
+
+#[test]
+fn sy1_two_applies_at_once_run_one_and_the_other_gets_the_new_plan() {
+    let emulator = empty_workspace();
+    let (home, _) = sync_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let fingerprint = daemon.fingerprint();
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..3)
+            .map(|_| scope.spawn(|| daemon.sync_apply(&fingerprint, false).status))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 200).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 409).count(),
+        2,
+        "{statuses:?}"
+    );
+    assert_eq!(state_list(&emulator, "agents").len(), 6, "no duplicates");
+    assert_eq!(state_list(&emulator, "projects").len(), 1);
+}
+
+#[test]
+fn sy1_an_unreachable_orchestrator_is_a_502_and_in_setup_mode_both_ask_for_the_setup() {
+    let emulator = empty_workspace();
+    let (home, _) = sync_home(&emulator);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    let fingerprint = daemon.fingerprint();
+    drop(emulator);
+    let plan = daemon.sync_plan();
+    assert_eq!(
+        (plan.status, plan.code().as_str()),
+        (502, "orchestrator_unavailable"),
+        "{}",
+        plan.body
+    );
+    let apply = daemon.sync_apply(&fingerprint, false);
+    assert_eq!(
+        (apply.status, apply.code().as_str()),
+        (502, "orchestrator_unavailable"),
+        "{}",
+        apply.body
+    );
+    assert!(!plan.body.contains(SECRET) && !apply.body.contains(SECRET));
+
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    assert_eq!(
+        (
+            daemon.sync_plan().status,
+            daemon.sync_plan().code().as_str()
+        ),
+        (409, "setup_required")
+    );
+    let apply = daemon.sync_apply("0123456789abcdef", false);
+    assert_eq!(
+        (apply.status, apply.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn the_routes_of_part_sy1_are_the_contracts() {
+    let sy1: BTreeSet<(String, String)> = [("GET", "/v1/sync/plan"), ("POST", "/v1/sync")]
+        .map(|(m, p)| (m.to_owned(), p.to_owned()))
+        .into_iter()
+        .collect();
+    assert_eq!(contract_operations("SY1"), sy1);
+}

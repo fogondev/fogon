@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
-    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, WorkflowTemplate, run_doctor,
-    workflow_policy,
+    ApplyReport, Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, SyncContext,
+    SyncError, SyncPlan, WorkflowTemplate, apply_sync, plan_sync, run_doctor, workflow_policy,
 };
 use fogon_core::factory::domain::{Factory, RemoteId, Role, StateScope, Timestamp};
 use fogon_core::line::application::{LineError, RunMessageSource};
@@ -28,6 +28,7 @@ use fogon_core::workflow::application::{
 use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
+use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -256,6 +257,40 @@ impl Engine {
             .iter()
             .map(|project| project.name.as_str().to_owned())
             .collect())
+    }
+
+    /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
+    pub(crate) async fn sync_plan(&self, factory: &Factory) -> Result<SyncPlan, SyncError> {
+        let destination = self.orchestrator.destination();
+        plan_sync(&self.sync_context(factory, &destination)).await
+    }
+
+    /// Applies the plan whose fingerprint is `expected`, the way `fogon sync --apply` does.
+    pub(crate) async fn sync_apply(
+        &self,
+        factory: &Factory,
+        expected: &str,
+        confirm_deletes: bool,
+    ) -> Result<ApplyReport, SyncError> {
+        let destination = self.orchestrator.destination();
+        apply_sync(
+            &self.sync_context(factory, &destination),
+            expected,
+            confirm_deletes,
+            &SystemClock,
+        )
+        .await
+    }
+
+    fn sync_context<'a>(&'a self, factory: &'a Factory, destination: &'a str) -> SyncContext<'a> {
+        SyncContext {
+            factory,
+            pack: &EmbeddedBrigadePack,
+            state: &self.store,
+            orchestrator: self.orchestrator.as_ref(),
+            destination,
+            scope: &self.scope,
+        }
     }
 
     /// The approval cards.
