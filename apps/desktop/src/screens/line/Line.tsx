@@ -1,23 +1,19 @@
+import { Ember } from "@fogon/brand";
 import { buildPath, type components, keys } from "@fogon/fogond-client";
-import { EmptyState, PageTitle, Skeleton } from "@fogon/ui";
+import { Card, EmptyState, ListSkeleton, Page, PageHeader } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { Station } from "./Station.tsx";
 import { StationDetail } from "./StationDetail.tsx";
-import { ErrorNotice } from "./shared.tsx";
+import { ErrorNotice, lineSummary } from "./shared.tsx";
 
 type Board = { stations: components["schemas"]["LineCard"][] };
 
 /** The line: every station, or one agent's station when the route names it. */
 export function Line() {
   const { agent } = useParams();
-  return (
-    <main className="flex flex-col gap-4 p-8">
-      <PageTitle>The line</PageTitle>
-      {agent === undefined ? <Board /> : <StationDetail agent={agent} />}
-    </main>
-  );
+  return agent === undefined ? <Board /> : <StationDetail agent={agent} />;
 }
 
 function Board() {
@@ -29,25 +25,36 @@ function Board() {
     queryFn: () => client.get<Board>(buildPath(["line"])),
     enabled: ready,
   });
-  if (query.isError) {
-    return <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />;
-  }
-  if (query.data === undefined) {
-    return <Skeleton className="h-32 w-full" />;
-  }
-  if (query.data.stations.length === 0) {
-    return (
-      <EmptyState
-        title="No stations yet"
-        description="The factory has no agents; add them in factory.yaml."
-      />
-    );
-  }
+  const stations = query.data?.stations;
+  const summary =
+    stations === undefined || stations.length === 0
+      ? undefined
+      : lineSummary(stations.map((card) => card.state));
+
   return (
-    <ul aria-label="Stations" className="grid grid-cols-1 gap-4 md:grid-cols-2">
-      {query.data.stations.map((card) => (
-        <Station key={card.agent} card={card} />
-      ))}
-    </ul>
+    <Page header={<PageHeader title="The line" description={summary} />}>
+      {query.isError ? (
+        <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
+      ) : stations === undefined ? (
+        <Card padding="none" className="py-2">
+          <ListSkeleton label="Stations" rows={4} twoLine leading className="px-2" />
+        </Card>
+      ) : stations.length === 0 ? (
+        <EmptyState
+          variant="page"
+          media={<Ember size={56} label="An empty kitchen" />}
+          title="No stations yet"
+          description="The factory has no agents; add them in factory.yaml."
+        />
+      ) : (
+        <Card padding="none" className="@container overflow-hidden">
+          <ul aria-label="Stations" className="flex flex-col divide-y divide-surface-border">
+            {stations.map((card) => (
+              <Station key={card.agent} card={card} />
+            ))}
+          </ul>
+        </Card>
+      )}
+    </Page>
   );
 }
