@@ -2,11 +2,13 @@
 
 mod card;
 mod guard;
+mod send;
 mod thread;
 mod window;
 
 pub use card::{Card, CardOption, Raw};
 pub use guard::{AgentRuntime, UNCHECKED, Verdict, judge, refusal};
+pub use send::{MAX_SEND_TEXT, message_content, random_submission_id, submission_id};
 pub use thread::{
     Answer, Author, ChatMessage, Context, IssueNote, Key, RemoteMessage, RemoteRole, Source, build,
     chips, split_header,

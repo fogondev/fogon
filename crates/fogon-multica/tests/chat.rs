@@ -314,3 +314,71 @@ async fn a_failed_or_capped_guard_read_is_an_error_never_a_short_list() {
         Err(ChatError::Unavailable)
     );
 }
+
+const SUBMISSION: &str = "0190f2a4-1b2c-8d3e-8f40-0123456789ee";
+
+#[tokio::test]
+async fn send_posts_the_content_steer_and_submission_id_and_reads_only_the_message_id() {
+    let server = Server::start(|_| {
+        Reply::json(
+            201,
+            &format!("{{\"message_id\":\"{M1}\",\"task_id\":\"t\",\"queued\":true,\"extra\":[1]}}"),
+        )
+    });
+    let message_id = adapter(&server.url)
+        .send(
+            &id(SESSION),
+            "```yaml\nfogon: note\n```\nhola",
+            true,
+            SUBMISSION,
+        )
+        .await
+        .expect("sent");
+    assert_eq!(message_id.as_str(), M1);
+    let sent = &server.requests()[0];
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        (
+            "POST",
+            format!("/api/chat/sessions/{SESSION}/messages").as_str()
+        )
+    );
+    assert_eq!(sent.header("x-workspace-slug"), Some("fogondev"));
+    let body: serde_json::Value = serde_json::from_str(&sent.body).expect("json");
+    assert_eq!(body["content"], "```yaml\nfogon: note\n```\nhola");
+    assert_eq!(body["steer"], true);
+    assert_eq!(body["submission_id"], SUBMISSION);
+    assert_eq!(body.as_object().unwrap().len(), 3, "no attachment_ids");
+}
+
+#[tokio::test]
+async fn send_maps_statuses_without_copying_the_body() {
+    for (status, expected) in [
+        (400, ChatError::Rejected),
+        (403, ChatError::SessionGone),
+        (404, ChatError::SessionGone),
+        (409, ChatError::Conflict),
+        (401, ChatError::Unauthorized),
+        (500, ChatError::Unavailable),
+    ] {
+        let server = Server::start(move |_| Reply::json(status, "{\"error\":\"PRIVATE-MARKER\"}"));
+        let error = adapter(&server.url)
+            .send(&id(SESSION), "x", false, SUBMISSION)
+            .await
+            .expect_err("refused");
+        assert_eq!(error, expected, "status {status}");
+        assert!(!format!("{error:?} {error}").contains("PRIVATE-MARKER"));
+    }
+    // An acceptance without a usable message id cannot be used.
+    let odd = Server::start(|_| Reply::json(201, "{\"message_id\":\"../x\"}"));
+    assert_eq!(
+        adapter(&odd.url)
+            .send(&id(SESSION), "x", false, SUBMISSION)
+            .await,
+        Err(ChatError::Unavailable)
+    );
+    let down = adapter("http://127.0.0.1:1")
+        .send(&id(SESSION), "x", false, SUBMISSION)
+        .await;
+    assert_eq!(down, Err(ChatError::Unavailable));
+}

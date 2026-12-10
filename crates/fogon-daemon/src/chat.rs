@@ -3,14 +3,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fogon_core::chat::application::{
     ChatError, ChatPort, ChatSessionStore, CosState, Page, PageToken, SessionInfo, StoredSession,
 };
 use fogon_core::chat::domain::{
-    Author, ChatMessage, Context, Key, Raw, RemoteRole, Source, UNCHECKED, Verdict, build, judge,
-    merge, refusal,
+    Author, ChatMessage, Context, Key, MAX_SEND_TEXT, Raw, RemoteMessage, RemoteRole, Source,
+    UNCHECKED, Verdict, build, judge, merge, message_content, random_submission_id, refusal,
+    submission_id,
 };
 use fogon_core::factory::application::StateStore;
 use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
@@ -36,6 +37,9 @@ const SEEN_MAX: usize = 500;
 const NOTICES_MAX: usize = 200;
 const NOTIFIED_MAX: usize = 1_000;
 const CURSORS_MAX: usize = 1_024;
+/// How long a send's `Idempotency-Key` keeps its stored answer, and how many are kept.
+const IDEMPOTENT_FOR: Duration = Duration::from_hours(24);
+const IDEMPOTENT_MAX: usize = 1_000;
 
 /// What a chat route can answer besides a body.
 pub(crate) enum ChatFailure {
@@ -49,6 +53,107 @@ pub(crate) enum ChatFailure {
     State,
     /// `400 invalid_query`.
     InvalidQuery,
+    /// `409 session_missing`: the project has no live chat session.
+    SessionMissing,
+    /// `409 conflict`, with the fixed text to show.
+    Conflict(String),
+}
+
+/// Why a send's body or key is not valid.
+pub(crate) enum SendInvalid {
+    /// `400 invalid_body`.
+    Body(&'static str),
+    /// `400 invalid_comment`: the text is over its limit.
+    Comment,
+}
+
+/// A valid `POST .../messages` body (`sendChatMessage`).
+pub(crate) struct SendRequest {
+    text: String,
+    steer: bool,
+    /// `in_reply_to` or `choice` came: answering a card, not supported yet.
+    answers_card: bool,
+}
+
+/// `^[a-z0-9-]{1,40}$`: an option id.
+fn option_id(value: &str) -> bool {
+    (1..=40).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `^(chat|issue):[A-Za-z0-9-]{1,64}$`.
+fn reply_target(value: &str) -> bool {
+    value
+        .strip_prefix("chat:")
+        .or_else(|| value.strip_prefix("issue:"))
+        .is_some_and(idempotency_key)
+}
+
+impl SendRequest {
+    /// Reads the body as the contract's schema says: only `text`, `in_reply_to`, `choice` and
+    /// `steer`, at least one of them, and something to send (`text` or `choice`).
+    pub(crate) fn parse(body: &[u8]) -> Result<Self, SendInvalid> {
+        let bad = SendInvalid::Body("the body is not a valid message");
+        let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) else {
+            return Err(bad);
+        };
+        if map.is_empty()
+            || map
+                .keys()
+                .any(|k| !["text", "in_reply_to", "choice", "steer"].contains(&k.as_str()))
+        {
+            return Err(bad);
+        }
+        let text = match map.get("text") {
+            None => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(_) => return Err(bad),
+        };
+        let steer = match map.get("steer") {
+            None => false,
+            Some(Value::Bool(steer)) => *steer,
+            Some(_) => return Err(bad),
+        };
+        let in_reply_to = match map.get("in_reply_to") {
+            None => None,
+            Some(Value::String(id)) if reply_target(id) => Some(id.clone()),
+            Some(_) => return Err(bad),
+        };
+        let choice = match map.get("choice") {
+            None => None,
+            Some(Value::String(id)) if option_id(id) => Some(id.clone()),
+            Some(_) => return Err(bad),
+        };
+        if text
+            .as_deref()
+            .is_some_and(|t| t.chars().count() > MAX_SEND_TEXT)
+        {
+            return Err(SendInvalid::Comment);
+        }
+        let has_text = text.as_deref().is_some_and(|t| !t.trim().is_empty());
+        if !has_text && choice.is_none() {
+            return Err(bad);
+        }
+        Ok(Self {
+            text: text.unwrap_or_default(),
+            steer,
+            answers_card: in_reply_to.is_some() || choice.is_some(),
+        })
+    }
+}
+
+/// Whether `key` is a valid `Idempotency-Key`: `^[A-Za-z0-9-]{1,64}$`.
+pub(crate) fn idempotency_key(key: &str) -> bool {
+    (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// What a repeated `Idempotency-Key` answers: the payload it was first used with, and the body.
+struct Stored {
+    payload: String,
+    body: Value,
+    at: Instant,
 }
 
 /// The project's chat state, in memory.
@@ -91,6 +196,8 @@ struct Shared {
     cursor_next: u64,
     notice_next: u64,
     notified: VecDeque<String>,
+    /// The stored answers of sends, by (project, `Idempotency-Key`), oldest first.
+    sent: VecDeque<((String, String), Stored)>,
 }
 
 /// The chat service of the daemon.
@@ -103,6 +210,8 @@ pub(crate) struct Chat {
     roster: Vec<(String, Option<String>)>,
     shared: Mutex<Shared>,
     create: AsyncMutex<()>,
+    /// One send at a time: a retried key never races its first send.
+    sending: AsyncMutex<()>,
 }
 
 fn due(last: Option<Instant>, every: Duration) -> bool {
@@ -152,6 +261,7 @@ impl Chat {
             roster,
             shared: Mutex::new(Shared::default()),
             create: AsyncMutex::new(()),
+            sending: AsyncMutex::new(()),
         }
     }
 
@@ -291,6 +401,159 @@ impl Chat {
             .map_err(|_| ChatFailure::State)?;
         self.nudge(project);
         self.get(project).await
+    }
+
+    /// The answer stored for `key`, `Ok(None)` when it is new, or a conflict when the key was
+    /// used with another payload.
+    fn repeated(
+        &self,
+        project: &str,
+        key: &str,
+        payload: &str,
+    ) -> Result<Option<Value>, ChatFailure> {
+        let mut shared = self.lock();
+        shared
+            .sent
+            .retain(|(_, stored)| stored.at.elapsed() < IDEMPOTENT_FOR);
+        let found = shared
+            .sent
+            .iter()
+            .find(|((p, k), _)| p == project && k == key)
+            .map(|(_, stored)| stored);
+        match found {
+            None => Ok(None),
+            Some(stored) if stored.payload == payload => Ok(Some(stored.body.clone())),
+            Some(_) => Err(ChatFailure::Conflict(
+                "this Idempotency-Key was already used for another message".to_owned(),
+            )),
+        }
+    }
+
+    fn remember_send(&self, project: &str, key: &str, payload: String, body: &Value) {
+        let mut shared = self.lock();
+        shared.sent.push_back((
+            (project.to_owned(), key.to_owned()),
+            Stored {
+                payload,
+                body: body.clone(),
+                at: Instant::now(),
+            },
+        ));
+        while shared.sent.len() > IDEMPOTENT_MAX {
+            shared.sent.pop_front();
+        }
+    }
+
+    /// `POST /v1/chat/{project}/messages`: one human message to the project's session. The
+    /// `Idempotency-Key` becomes the `submission_id` (a UUID that is a function of it); a repeated
+    /// key with the same message answers what the first send answered.
+    pub(crate) async fn send(
+        &self,
+        project: &str,
+        request: SendRequest,
+        key: Option<&str>,
+    ) -> Result<Value, ChatFailure> {
+        self.guard(project)?;
+        if request.answers_card {
+            return Err(ChatFailure::NotAllowed(
+                "answering a card from the app is not supported yet; send the answer as text"
+                    .to_owned(),
+            ));
+        }
+        let _one_at_a_time = self.sending.lock().await;
+        let payload = format!("{}\u{0}{}", request.text, request.steer);
+        if let Some(key) = key
+            && let Some(body) = self.repeated(project, key, &payload)?
+        {
+            return Ok(body);
+        }
+        let session = self
+            .stored(project)
+            .await?
+            .filter(|s| !self.is_gone(project, s))
+            .ok_or(ChatFailure::SessionMissing)?;
+        let submission = if let Some(key) = key {
+            submission_id(project, key)
+        } else {
+            let mut bytes = [0_u8; 16];
+            getrandom::fill(&mut bytes).map_err(|_| ChatFailure::State)?;
+            random_submission_id(bytes)
+        };
+        let content = message_content(&request.text);
+        let accepted = self
+            .port
+            .send(&session.session, &content, request.steer, &submission)
+            .await
+            .map_err(|error| match error {
+                ChatError::SessionGone => {
+                    self.mark_gone(&session);
+                    ChatFailure::SessionMissing
+                }
+                ChatError::Conflict => ChatFailure::Conflict(
+                    "the orchestrator did not accept the message (the chat is archived or has \
+                     no runtime, or this Idempotency-Key was used for another message)"
+                        .to_owned(),
+                ),
+                ChatError::Rejected => {
+                    ChatFailure::NotAllowed("the orchestrator refused the message".to_owned())
+                }
+                _ => ChatFailure::Unavailable,
+            })?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or_default();
+        let remote = RemoteMessage {
+            id: accepted.as_str().to_owned(),
+            role: RemoteRole::User,
+            content,
+            quick_actions: Vec::new(),
+            failure_reason: None,
+            created_at: now,
+        };
+        let own = Context {
+            agent_is_cos: false,
+            newest_cos: None,
+        };
+        let built = build(&[remote], &own, &read_header);
+        let message = built.first().ok_or(ChatFailure::State)?;
+        let body = render(message, &HashMap::new());
+        if let Some(key) = key {
+            self.remember_send(project, key, payload, &body);
+        }
+        self.sent(&session, message, &body);
+        Ok(body)
+    }
+
+    /// After a send: the human's message and `thinking` go out at once (the poller finds the same
+    /// message later and does not repeat it) and the poller turns fast.
+    fn sent(&self, session: &StoredSession, message: &ChatMessage, body: &Value) {
+        let mut shared = self.lock();
+        let name = session.project.clone();
+        let project = shared.projects.entry(name.clone()).or_default();
+        project.fast_until = Some(Instant::now() + FAST_FOR);
+        let known = project.baselined_for.as_deref() == Some(session.session.as_str());
+        let mut events = Vec::new();
+        if known && project.seen_set.insert(message.id.clone()) {
+            project.seen.push_back(message.id.clone());
+            while project.seen.len() > SEEN_MAX {
+                if let Some(old) = project.seen.pop_front() {
+                    project.seen_set.remove(&old);
+                }
+            }
+            events.push(("chat.message", json!({"project": name, "message": body})));
+        }
+        if known && project.cos_state != Some(CosState::Thinking) {
+            events.push((
+                "chat.cos_state",
+                json!({"project": name, "cos_state": cos_label(CosState::Thinking)}),
+            ));
+        }
+        project.cos_state = Some(CosState::Thinking);
+        for (kind, data) in events {
+            self.events.append(kind, &data);
+        }
     }
 
     /// Keeps the poller fast for the next minute.
