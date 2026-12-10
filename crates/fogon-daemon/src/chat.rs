@@ -163,6 +163,9 @@ struct Project {
     gone: Option<String>,
     /// The session the baseline was taken for.
     baselined_for: Option<String>,
+    /// A send on a session without a baseline yet: the session and the human's message id. The
+    /// baseline that follows emits what came after that message (the reply), not swallow it.
+    sent_before_baseline: Option<(String, String)>,
     seen: VecDeque<String>,
     seen_set: HashSet<String>,
     cos_state: Option<CosState>,
@@ -534,7 +537,14 @@ impl Chat {
         let project = shared.projects.entry(name.clone()).or_default();
         project.fast_until = Some(Instant::now() + FAST_FOR);
         let known = project.baselined_for.as_deref() == Some(session.session.as_str());
+        if !known {
+            project.sent_before_baseline =
+                Some((session.session.as_str().to_owned(), message.id.clone()));
+        }
         let mut events = Vec::new();
+        if !known {
+            events.push(("chat.message", json!({"project": name, "message": body})));
+        }
         if known && project.seen_set.insert(message.id.clone()) {
             project.seen.push_back(message.id.clone());
             while project.seen.len() > SEEN_MAX {
@@ -544,7 +554,7 @@ impl Chat {
             }
             events.push(("chat.message", json!({"project": name, "message": body})));
         }
-        if known && project.cos_state != Some(CosState::Thinking) {
+        if project.cos_state != Some(CosState::Thinking) || !known {
             events.push((
                 "chat.cos_state",
                 json!({"project": name, "cos_state": cos_label(CosState::Thinking)}),
@@ -945,18 +955,29 @@ impl Chat {
             .as_ref()
             .and_then(|id| thread.iter().find(|m| &m.id == id))
             .map_or_default(|m| m.quick_actions.clone());
+        // A send that came before this baseline: what follows the human's message is new.
+        let after = match project.sent_before_baseline.take() {
+            Some((sent_sid, id)) if baseline && sent_sid == sid => {
+                thread.iter().position(|m| m.id == id)
+            }
+            Some(other) if !baseline => {
+                project.sent_before_baseline = Some(other);
+                None
+            }
+            _ => None,
+        };
         if baseline {
             project.baselined_for = Some(sid);
             project.seen.clear();
             project.seen_set.clear();
         }
-        for message in thread {
+        for (index, message) in thread.iter().enumerate() {
             if project.seen_set.contains(&message.id) {
                 continue;
             }
             project.seen_set.insert(message.id.clone());
             project.seen.push_back(message.id.clone());
-            if !baseline {
+            if !baseline || after.is_some_and(|at| index > at) {
                 sent.push((
                     "chat.message",
                     json!({"project": name,
@@ -969,7 +990,7 @@ impl Chat {
                 project.seen_set.remove(&old);
             }
         }
-        if !baseline && project.cos_state != Some(state) {
+        if (!baseline || after.is_some()) && project.cos_state != Some(state) {
             sent.push((
                 "chat.cos_state",
                 json!({"project": name, "cos_state": cos_label(state)}),
