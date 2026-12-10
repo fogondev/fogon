@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Multica REST API (subset consumed by fogon-multica)
-  version: 1.12.0
+  version: 1.13.0
   description: |
     The part of the Multica REST API that the `fogon-multica` adapter calls. Fogón does not serve these endpoints:
     Multica does. This contract is what the adapter is coded against and what the simulated HTTP server in its
@@ -151,6 +151,15 @@ info:
     the brigade's workspace; when missing the adapter derives one from time and position). The collector also reads
     the optional `actor_type` and `actor_id` of `getIssueTimeline` status changes, already in the contract since
     1.9.0.
+
+    1.13.0 (D60, part CH4 of FOGO-85): additive. The chat thread shows the Chief of Staff's `to: [human]` comments on
+    project issues and lets the human answer one. `Comment` gains the optional `parent_id` (the comment it replies to;
+    `id` is read now for the note's id), and `CommentWrite` gains the optional `parent_id`: `addIssueComment` is also
+    sent by `fogond` with the human's token as a reply under a note. `x-fogon-verify`: that the body field is
+    `parent_id` (the CLI's `multica issue comment add --parent <id>` and the read rows, which carry `id` and
+    `parent_id`, were observed live on 2026-12-10, but no captured request body). The Developer of CH4's first live run
+    confirms it against the server source (`server/internal/handler/comment*.go`) or `multica --debug`, and corrects
+    this file in a patch if it differs.
 
     1.10.2 (patch, the D82 runtime's first CI gate runs, FOGO-155 and FOGO-173): `listIssueChildren` answers
     `{"issues": [...]}`, not a bare array. 1.5.0 coded it from the CLI without a captured request
@@ -934,8 +943,9 @@ paths:
       summary: Posts a top-level comment on an issue (FOGO-143, D76).
       x-fogon-verify: path and body of `multica issue comment add --content-file`.
       description: |
-        Sent by the CI gate with the run's task token and `X-Workspace-ID`: its verdict. Never a reply, never an
-        attachment. The response body is not read.
+        Sent by the CI gate with the run's task token and `X-Workspace-ID`: its verdict, always top-level. Since 1.13.0
+        `fogond` also sends it with the human's token as a reply (`parent_id`) under a Chief of Staff note (part CH4);
+        the response is read then, for the `id` and `created_at` of the stored comment. Never an attachment.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: '#/components/parameters/Id'
@@ -1872,6 +1882,11 @@ components:
           minLength: 1
           maxLength: 65536
           description: Markdown body; the CI gate's verdict (YAML header, then text). Never more than 64 KiB.
+        parent_id:
+          type: string
+          format: uuid
+          x-fogon-verify: true
+          description: Since 1.13.0. The comment this one replies to, of the same issue; absent for a top-level comment.
       additionalProperties: false
     MetadataWrite:
       type: object
@@ -1887,7 +1902,11 @@ components:
       properties:
         id:
           type: string
-          description: Since 1.11.0, read by the metrics collector. Optional.
+          description: Since 1.11.0, read by the metrics collector. Optional. Since 1.13.0 also the id of a note.
+        parent_id:
+          type: [string, 'null']
+          x-fogon-verify: true
+          description: Since 1.13.0. The comment this one replies to; null or missing for a top-level comment.
         author_type:
           type: string
           description: '`member` or `agent`; anything else is untrusted.'
