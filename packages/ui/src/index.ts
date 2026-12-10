@@ -1,5 +1,11 @@
 /** The shared components of the app: shadcn/ui copied as source and restyled with the tokens. */
 export {
+  Breadcrumb,
+  type BreadcrumbItem,
+  type BreadcrumbLinkProps,
+  type BreadcrumbProps,
+} from "./breadcrumb.tsx";
+export {
   BUTTON_VARIANTS,
   Button,
   type ButtonProps,
@@ -27,10 +33,28 @@ export {
 } from "./feedback.tsx";
 export { PageTitle, SectionHeading } from "./headings.tsx";
 export { Input, type InputProps, Textarea, type TextareaProps } from "./input.tsx";
+export {
+  Page,
+  PageHeader,
+  type PageHeaderProps,
+  type PageProps,
+  type PageWidth,
+  Section,
+  type SectionProps,
+  Toolbar,
+  type ToolbarProps,
+} from "./layout.tsx";
 export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
 export { ScrollArea } from "./scroll-area.tsx";
 export { Card, CHIP_TONES, Chip, type ChipProps, type ChipTone, Skeleton } from "./surface.tsx";
-export { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs.tsx";
+export {
+  Tabs,
+  TabsContent,
+  TabsList,
+  type TabsListProps,
+  TabsTrigger,
+  type TabsVariant,
+} from "./tabs.tsx";
 export {
   type ToastMessage,
   ToastProvider,

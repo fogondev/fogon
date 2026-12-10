@@ -1,0 +1,184 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import {
+  Breadcrumb,
+  Button,
+  Page,
+  PageHeader,
+  Section,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Toolbar,
+} from "./index.ts";
+
+describe("Page", () => {
+  it("is the screen's main landmark, with the header before the content", () => {
+    render(
+      <Page header={<PageHeader title="Activity" />}>
+        <p>runs</p>
+      </Page>,
+    );
+    const main = screen.getByRole("main");
+    const heading = within(main).getByRole("heading", { level: 1, name: "Activity" });
+    const content = within(main).getByText("runs");
+    expect(
+      heading.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("takes its gutter and maximum width from the tokens, per width", () => {
+    const widths = {
+      content: "max-w-(--fogon-page-max)",
+      reading: "max-w-(--fogon-page-max-reading)",
+      full: "max-w-none",
+    } as const;
+    for (const [width, maxClass] of Object.entries(widths)) {
+      const { container, unmount } = render(<Page width={width as keyof typeof widths}>body</Page>);
+      const column = container.querySelector("[data-page-column]");
+      expect(column?.className).toContain("px-(--fogon-page-gutter)");
+      expect(column?.className).toContain(maxClass);
+      unmount();
+    }
+  });
+
+  it("scrolls its body and marks when it has scrolled, so a sticky header can draw its edge", () => {
+    const { container } = render(<Page>body</Page>);
+    const body = container.querySelector("[data-page-body]") as HTMLElement;
+    const main = screen.getByRole("main");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(main.dataset.scrolled).toBe("false");
+    body.scrollTop = 40;
+    fireEvent.scroll(body);
+    expect(main.dataset.scrolled).toBe("true");
+    body.scrollTop = 0;
+    fireEvent.scroll(body);
+    expect(main.dataset.scrolled).toBe("false");
+  });
+});
+
+describe("PageHeader", () => {
+  it("has the title, description, breadcrumb, actions and tabs in their places", () => {
+    render(
+      <PageHeader
+        breadcrumb={
+          <Breadcrumb items={[{ label: "The line", href: "/line" }, { label: "Developer" }]} />
+        }
+        title="Developer"
+        description="Cooking FOGO-2"
+        actions={<Button>Ask in the chat</Button>}
+        tabs={<span>tabs here</span>}
+      />,
+    );
+    const header = screen.getByRole("banner");
+    expect(within(header).getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
+    expect(within(header).getByText("Cooking FOGO-2")).toBeTruthy();
+    expect(within(header).getByRole("navigation", { name: "Breadcrumb" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Ask in the chat" })).toBeTruthy();
+    expect(within(header).getByText("tabs here")).toBeTruthy();
+  });
+
+  it("sticks to the top of the page body only when asked", () => {
+    const { rerender } = render(<PageHeader title="Service" />);
+    expect(screen.getByRole("banner").className).not.toContain("sticky");
+    rerender(<PageHeader title="Service" sticky />);
+    expect(screen.getByRole("banner").className).toContain("sticky");
+    expect(screen.getByRole("banner").className).toContain("z-(--fogon-z-sticky)");
+  });
+});
+
+describe("Breadcrumb", () => {
+  it("is a named navigation with an ordered list; the last item is the current page", () => {
+    render(
+      <Breadcrumb
+        items={[
+          { label: "Service", href: "/service" },
+          { label: "FOGO-1", href: "/pass/FOGO-1" },
+        ]}
+      />,
+    );
+    const nav = screen.getByRole("navigation", { name: "Breadcrumb" });
+    const items = within(nav).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(within(nav).getByRole("link", { name: "Service" }).getAttribute("href")).toBe(
+      "/service",
+    );
+    // The current page is text, not a link to itself.
+    expect(within(nav).queryByRole("link", { name: "FOGO-1" })).toBeNull();
+    expect(within(nav).getByText("FOGO-1").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("draws links with the app's router through renderLink", () => {
+    render(
+      <Breadcrumb
+        items={[{ label: "The brigade", href: "/brigade" }, { label: "Developer" }]}
+        renderLink={({ href, className, children }) => (
+          <a href={`#${href}`} className={className} data-router-link>
+            {children}
+          </a>
+        )}
+      />,
+    );
+    const link = screen.getByRole("link", { name: "The brigade" });
+    expect(link.getAttribute("href")).toBe("#/brigade");
+    expect(link.hasAttribute("data-router-link")).toBe(true);
+  });
+});
+
+describe("Section", () => {
+  it("is a region named by its heading, with a count and actions", () => {
+    render(
+      <Section title="The rail" count={3} actions={<Button size="sm">Fire one</Button>}>
+        <p>orders</p>
+      </Section>,
+    );
+    const region = screen.getByRole("region", { name: /The rail/ });
+    const heading = within(region).getByRole("heading", { level: 2 });
+    expect(heading.textContent).toBe("The rail3");
+    expect(within(region).getByText("3").className).toContain("tabular-nums");
+    expect(within(region).getByRole("button", { name: "Fire one" })).toBeTruthy();
+    expect(within(region).getByText("orders")).toBeTruthy();
+  });
+
+  it("has no count when none is given", () => {
+    render(<Section title="Stats">body</Section>);
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Stats");
+  });
+});
+
+describe("Toolbar", () => {
+  it("is a named group of filters, with the actions apart and wrapping cleanly", () => {
+    render(
+      <Toolbar label="Filters" actions={<Button>Export</Button>}>
+        <Button>One</Button>
+        <Button>Two</Button>
+      </Toolbar>,
+    );
+    const group = screen.getByRole("group", { name: "Filters" });
+    expect(group.className).toContain("flex-wrap");
+    expect(within(group).getAllByRole("button")).toHaveLength(3);
+    const actions = within(group).getByRole("button", { name: "Export" }).parentElement;
+    expect(actions?.hasAttribute("data-toolbar-actions")).toBe(true);
+  });
+});
+
+describe("Tabs, header variant", () => {
+  it("aligns the first tab with the page edge and keeps arrow-key navigation", async () => {
+    const user = userEvent.setup();
+    render(
+      <Tabs defaultValue="runs">
+        <TabsList variant="header" aria-label="Views">
+          <TabsTrigger value="runs">Runs</TabsTrigger>
+          <TabsTrigger value="stats">Stats</TabsTrigger>
+        </TabsList>
+      </Tabs>,
+    );
+    const list = screen.getByRole("tablist", { name: "Views" });
+    expect(list.dataset.variant).toBe("header");
+    const runs = screen.getByRole("tab", { name: "Runs" });
+    await user.click(runs);
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Stats" }).getAttribute("aria-selected")).toBe("true");
+  });
+});
