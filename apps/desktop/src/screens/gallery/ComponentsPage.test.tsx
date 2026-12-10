@@ -41,6 +41,8 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "select",
       "search-input",
       "date-range-picker",
+      "timestamp",
+      "labels",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

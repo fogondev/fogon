@@ -1,0 +1,279 @@
+/**
+ * Human labels for machine values: what a screen shows instead of `in_dev`, `unmapped`, `gh_signed_out`,
+ * `1355100` micros or an ISO instant. Every screen formats through here, so one value reads the same everywhere.
+ *
+ * The inputs are the daemon's raw strings and numbers; nothing here imports the daemon's types, so a value the
+ * daemon adds later still gets a readable label (its words) instead of breaking the screen.
+ */
+import type { StatusKey } from "@fogon/ui-tokens/status";
+
+/** `release-manager` or `design_review` as words: "Release manager", "Design review". */
+function words(key: string): string {
+  const spaced = key.replace(/[-_]+/g, " ").trim();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+const STATION_NAMES: Readonly<Record<string, string>> = {
+  "chief-of-staff": "Chief of Staff",
+  architect: "Architect",
+  developer: "Developer",
+  devops: "DevOps",
+  ciso: "CISO",
+  qa: "QA",
+  "ci-gate": "CI gate",
+};
+
+/** A station's display name from its slug. A run the daemon could not map to a station has "No station". */
+export function stationName(slug: string | null | undefined): string {
+  if (slug === null || slug === undefined || slug === "" || slug === "unmapped") {
+    return "No station";
+  }
+  return STATION_NAMES[slug] ?? words(slug);
+}
+
+const ISSUE_STATUSES: Readonly<Record<string, { label: string; status: StatusKey }>> = {
+  backlog: { label: "Backlog", status: "idle" },
+  todo: { label: "To do", status: "idle" },
+  in_dev: { label: "In development", status: "cooking" },
+  integration: { label: "Integration", status: "cooking" },
+  qa_review: { label: "QA review", status: "cooking" },
+  security_review: { label: "Security review", status: "cooking" },
+  ready_for_human: { label: "At the pass", status: "waiting" },
+  blocked: { label: "Blocked", status: "blocked" },
+  done: { label: "Done", status: "done" },
+  cancelled: { label: "Cancelled", status: "idle" },
+};
+
+/** The label of an issue's workflow status (also a gate's name: a gate is the status it guards). */
+export function issueStatusLabel(key: string): string {
+  if (key === "") {
+    return "No status";
+  }
+  return ISSUE_STATUSES[key]?.label ?? words(key);
+}
+
+/** An issue's workflow status in the status vocabulary; an unknown key is `idle`. */
+export function issueStatus(key: string): StatusKey {
+  return ISSUE_STATUSES[key]?.status ?? "idle";
+}
+
+const STATION_STATES: Readonly<Record<string, StatusKey>> = {
+  cooking: "cooking",
+  waiting_on_you: "waiting",
+  // Listening (the chat is open) and handed off rest like idle: the brand's Ember does the same.
+  listening: "idle",
+  handed_off: "idle",
+  idle: "idle",
+};
+
+/** A station's state (`cooking`, `listening`, `waiting_on_you`, `handed_off`, `idle`) in the vocabulary. */
+export function stationStatus(state: string): StatusKey {
+  return STATION_STATES[state] ?? "idle";
+}
+
+const RUN_STATES: Readonly<Record<string, StatusKey>> = {
+  running: "cooking",
+  waiting_on_you: "waiting",
+  failed: "failed",
+  completed: "done",
+};
+
+/** A run's state (`running`, `waiting_on_you`, `failed`, `completed`) in the vocabulary. */
+export function runStatus(state: string): StatusKey {
+  return RUN_STATES[state] ?? "idle";
+}
+
+/** What is wrong with GitHub, and how to fix it: the `fix` may hold inline code in backticks. */
+export interface GithubProblem {
+  title: string;
+  fix: string;
+  /** A command that fixes it, for a `CodeSnippet`. */
+  command: string | null;
+}
+
+const GITHUB_PROBLEMS: Readonly<Record<string, GithubProblem>> = {
+  gh_signed_out: {
+    title: "Signed out of GitHub",
+    fix: "Sign in with the GitHub CLI, then try again.",
+    command: "gh auth login",
+  },
+  gh_missing: {
+    title: "The GitHub CLI is not installed",
+    fix: "Install `gh`, then sign in with `gh auth login`.",
+    command: null,
+  },
+  github_failed: {
+    title: "GitHub did not answer",
+    fix: "Try again in a minute.",
+    command: null,
+  },
+};
+
+/** The daemon's `github_reason` in words; null when GitHub is fine. */
+export function githubProblem(reason: string | null | undefined): GithubProblem | null {
+  if (reason === null || reason === undefined) {
+    return null;
+  }
+  return GITHUB_PROBLEMS[reason] ?? GITHUB_PROBLEMS.github_failed ?? null;
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+const DOLLARS = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** A cost in millionths of a dollar (the daemon's unit) as "$1.36"; under a cent, "<$0.01". */
+export function formatCost(micros: unknown): string | null {
+  if (!finite(micros)) {
+    return null;
+  }
+  if (micros > 0 && micros < 5_000) {
+    return "<$0.01";
+  }
+  return DOLLARS.format(micros / 1_000_000);
+}
+
+/** A duration in seconds with its two largest units: "45s", "12m 24s", "2h 5m", "3d 4h". */
+export function formatDuration(seconds: unknown): string | null {
+  if (!finite(seconds) || seconds < 0) {
+    return null;
+  }
+  const s = Math.floor(seconds);
+  if (s < 60) {
+    return `${s}s`;
+  }
+  if (s < 3_600) {
+    return `${Math.floor(s / 60)}m ${s % 60}s`;
+  }
+  if (s < 86_400) {
+    return `${Math.floor(s / 3_600)}h ${Math.floor((s % 3_600) / 60)}m`;
+  }
+  return `${Math.floor(s / 86_400)}d ${Math.floor((s % 86_400) / 3_600)}h`;
+}
+
+/** One decimal, without a trailing ".0". */
+function oneDecimal(value: number): string {
+  return (Math.round(value * 10) / 10).toString();
+}
+
+/** A token count, compact: "999", "12k", "99.4k", "1.3M". */
+export function formatTokens(count: unknown): string | null {
+  if (!finite(count)) {
+    return null;
+  }
+  if (Math.abs(count) < 1_000) {
+    return String(Math.round(count));
+  }
+  if (Math.abs(count) < 1_000_000) {
+    return `${oneDecimal(count / 1_000)}k`;
+  }
+  return `${oneDecimal(count / 1_000_000)}M`;
+}
+
+const COUNT = new Intl.NumberFormat("en-US");
+
+/** A count with thousands separators: "1,234". */
+export function formatCount(count: unknown): string | null {
+  return finite(count) ? COUNT.format(count) : null;
+}
+
+/** A moment the formatters read: a `Date`, epoch milliseconds or an RFC 3339 string. */
+export type Instant = Date | number | string;
+
+/** Options of the time formats: a fixed clock and zone (tests and the gallery); now and local by default. */
+export interface TimeFormatOptions {
+  now?: Instant;
+  timeZone?: string;
+}
+
+/** Epoch milliseconds of an instant, or null when it cannot be read. */
+export function toEpoch(at: Instant | null | undefined): number | null {
+  if (at === null || at === undefined || at === "") {
+    return null;
+  }
+  const ms = at instanceof Date ? at.getTime() : typeof at === "number" ? at : Date.parse(at);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function format(ms: number, timeZone: string | undefined, options: Intl.DateTimeFormatOptions) {
+  return new Intl.DateTimeFormat("en-US", { ...options, timeZone }).format(ms);
+}
+
+function yearIn(ms: number, timeZone: string | undefined): string {
+  return format(ms, timeZone, { year: "numeric" });
+}
+
+/**
+ * How long ago (or ahead) a moment is: "just now", "5m ago", "3h ago", "2d ago", "in 5m"; past a week, the date
+ * ("Dec 1", with the year when it is not this year's). Null when the moment cannot be read.
+ */
+export function formatRelativeTime(at: Instant, options: TimeFormatOptions = {}): string | null {
+  const ms = toEpoch(at);
+  const now = toEpoch(options.now ?? Date.now());
+  if (ms === null || now === null) {
+    return null;
+  }
+  const seconds = Math.round((now - ms) / 1000);
+  const ahead = seconds < 0;
+  const s = Math.abs(seconds);
+  const say = (amount: string) => (ahead ? `in ${amount}` : `${amount} ago`);
+  if (s < 45) {
+    return "just now";
+  }
+  if (s < 3_600) {
+    return say(`${Math.max(1, Math.round(s / 60))}m`);
+  }
+  if (s < 86_400) {
+    return say(`${Math.floor(s / 3_600)}h`);
+  }
+  if (s < 7 * 86_400) {
+    return say(`${Math.floor(s / 86_400)}d`);
+  }
+  const sameYear = yearIn(ms, options.timeZone) === yearIn(now, options.timeZone);
+  return format(ms, options.timeZone, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+/** The full date and time: "Dec 10, 2026, 5:15 PM". */
+export function formatAbsoluteTime(at: Instant, options: TimeFormatOptions = {}): string | null {
+  const ms = toEpoch(at);
+  return ms === null
+    ? null
+    : format(ms, options.timeZone, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+}
+
+/** The time of day: "5:15 PM". */
+export function formatClockTime(at: Instant, options: TimeFormatOptions = {}): string | null {
+  const ms = toEpoch(at);
+  return ms === null ? null : format(ms, options.timeZone, { hour: "numeric", minute: "2-digit" });
+}
+
+/** The date alone: "Dec 10", with the year when it is not this year's. */
+export function formatDay(at: Instant, options: TimeFormatOptions = {}): string | null {
+  const ms = toEpoch(at);
+  const now = toEpoch(options.now ?? Date.now());
+  if (ms === null || now === null) {
+    return null;
+  }
+  const sameYear = yearIn(ms, options.timeZone) === yearIn(now, options.timeZone);
+  return format(ms, options.timeZone, {
+    month: "short",
+    day: "numeric",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}

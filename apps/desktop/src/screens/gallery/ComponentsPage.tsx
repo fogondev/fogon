@@ -41,6 +41,7 @@ import {
 } from "@fogon/ui";
 import { Download, Plus, Search, Settings, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { DATA_FIXTURES, type FixtureContext } from "./DataFixtures.tsx";
 
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-end gap-3">{children}</div>;
@@ -167,13 +168,8 @@ function RunFilters() {
 
 const TRAIL = [{ label: "The line", href: "#line" }, { label: "Developer" }];
 
-/** Whether a fixture is shown alone (the dialogs open by themselves then, and stay closed in the full page). */
-interface Context {
-  alone: boolean;
-}
-
 /** Every fixture of `packages/ui`: one entry per component, each showing all of its variants and sizes. */
-const FIXTURES: Record<string, (context: Context) => ReactNode> = {
+const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   buttons: () => (
     <div className="flex flex-col gap-3">
       {BUTTON_VARIANTS.map((variant) => (
@@ -517,6 +513,7 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
       <Dates size="sm" initial={{ since: "2025-12-29", until: "2026-01-04" }} />
     </div>
   ),
+  ...DATA_FIXTURES,
 };
 
 /** The fixture names, in the order the page shows them: the E2E suite opens each of them. */
