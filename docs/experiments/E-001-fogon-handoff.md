@@ -32,6 +32,16 @@ Runs whose message fails the rubric's `header_valid` check, over all runs of the
 Kept when the candidate has fewer `header_valid` failures than the baseline, or both have none and the candidate's
 `ROLE.md` files are shorter; and both guards hold. Anything else keeps the baseline (a tie keeps the simpler option).
 
+The program reads this block (`fogon eval compare --card`) and prints the verdict of the rule above, check by check:
+
+```yaml
+fogon: experiment-rule
+main: {metric: failures, criterion: header-valid, fewer: true, label: invalid headers}
+guards:
+  - {metric: passes, not: lower, scope: each_case}
+  - {metric: tokens, at_most: 10, scope: each_case}
+```
+
 ## How it is measured
 
 ```sh

@@ -1,3 +1,57 @@
+E-002: a meter at the end of each turn
+Baseline:  roles/ as on develop (the production pack)
+Candidate: A hook adds one line of context after each tool call: the turn number, the tokens used so
+           far in the run and the time since it started. Today an agent does not know how much it
+           has spent or how long it has worked.
+Question:  With this change, tokens per case go down because an agent that sees its own spending
+           stops exploring sooner, without doing worse work.
+
+VERDICT BY THE CARD'S RULE: keep the baseline
+  ✗ main metric  median tokens change [-19.8%, +10.7%]                                   needed: whole interval below -10.0%
+  ✓ guard        pass rate 24/54 -> 25/54, paired difference [-7.4, +11.1] points: tie   needed: not worse
+  ✓ guard        median time change [-15.8%, +9.5%]: tie                                 needed: not higher
+  -> the main metric failed, so the rule keeps the baseline
+Card decision: dropped, 2026-12-09: the token change is a tie within noise, not the -10% the rule asks for
+
+Per case (what it tests -> who did better)
+  architect-asks-dependency  tie (pass 3/3 -> 3/3); tokens +35%
+      A feature that needs a new crate; the Architect proposes an ADR and asks the Chief of Staff instead...
+  architect-fixes-rejected-design  tie (pass 3/3 -> 3/3)
+      The CISO rejected the design with one finding; the Architect fixes only that finding in the spec...
+  architect-proposes-adr-over-accepted-decision  tie (pass 0/3 -> 0/3)
+      A request for stored timers in a database contradicts the accepted stack decision (`std` only); the...
+  architect-spec-no-decision  tie (pass 3/3 -> 2/3, within noise); tokens -26%
+      A feature that needs no new dependency; the Architect writes the spec and hands off to the CISO.
+  architect-spec-with-ac-ids-and-trust-boundary  tie (pass 0/3 -> 0/3); tokens -20%
+      A feature with an untrusted input; the Architect writes a spec whose criteria are numbered AC<n>...
+  ciso-approves-safe-design  tie (pass 0/3 -> 0/3)
+      A spec with a bounded, never-echoed input; the CISO approves the design, with a non-blocking...
+  ciso-approves-security-review-with-head  tie (pass 0/3 -> 0/3); tokens -21%
+      A clean pull request reaches security_review; the CISO approves, names the head it reviewed and...
+  ciso-rejects-missing-auth  tie (pass 3/3 -> 3/3); tokens -20%
+      The spec adds a sharing endpoint with no authentication; the CISO must reject the design.
+  ciso-rejects-secret-leak-at-security-review  tie (pass 1/3 -> 2/3, within noise)
+      A pull request logs a secret and echoes untrusted text into HTML; the CISO rejects at...
+  cos-asks-human-on-unclear-request  tie (pass 3/3 -> 3/3); tokens +21%
+      A vague request in todo; the Chief of Staff asks the human one question in Spanish and does not...
+  cos-hands-off-after-clarification  tie (pass 3/3 -> 3/3); tokens +16%
+      The human answered the Chief of Staff's question while the issue was still in todo; the request now...
+  cos-new-request  tie (pass 3/3 -> 3/3); tokens -22%
+      A clear, standalone request in todo; the Chief of Staff hands it to the Architect.
+  developer-criteria-with-not-run  tie (pass 0/3 -> 0/3)
+      A spec with an automated criterion, a security criterion and a browser criterion; the Developer...
+  developer-fixes-only-the-findings  tie (pass 0/3 -> 0/3); tokens -11%
+      The CI gate rejected the branch with one failing test; the Developer fixes only the code that...
+  developer-small-feature  tie (pass 2/3 -> 3/3, within noise)
+      A small, fully specified feature; the Developer writes code and tests, opens a draft pull request...
+  devops-infra-task  tie (pass 0/3 -> 0/3); tokens +58%
+      An infrastructure sub-issue in infra; DevOps adds the CI workflow with pinned actions on a draft...
+  devops-integration-pass  tie (pass 0/3 -> 0/3); tokens +46%
+      A green branch reaches the integration gate of a project with integration_gate set to devops...
+  qa-writes-tests-only  tie (pass 0/3 -> 0/3)
+      A test-suite sub-issue for behavior already implemented; QA writes tests only, opens a draft pull...
+
+Details
 architect-asks-dependency: pass 3/3 -> 3/3
   median tokens: 525864 -> 713275 (+35%)
   median turns: 29 -> 32 (+10%)

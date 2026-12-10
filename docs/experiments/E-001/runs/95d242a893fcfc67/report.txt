@@ -1,3 +1,59 @@
+E-001: `fogon handoff` writes the handoff header
+Baseline:  roles/ as on develop (the production pack)
+Candidate: Agents post a handoff or verdict with a `fogon handoff` command (or MCP tool) that writes
+           the fenced ```yaml header from typed fields, instead of writing the header by hand from
+           the `ROLE.md` prose. With the toggle on, the `ROLE.md` paragraphs that teach the header
+           format are replaced by one line pointing to the command.
+Question:  With this change, malformed headers go down because the format is enforced by code
+           instead of remembered from prose (FOGO-190: the Chief of Staff dropped the ```yaml fence
+           and the guard refused the transition).
+
+VERDICT BY THE CARD'S RULE: keep the baseline
+  ✓ main metric  invalid headers 21/54 -> 0/54                          needed: fewer   (p < 0.001)
+  ✓ guard        passes per case no case passes fewer runs (18 cases)   needed: not lower
+  ✗ guard        median tokens per case qa-writes-tests-only +100.1%    needed: at most +10.0%
+  -> one guard failed, so the rule keeps the baseline
+Card decision: kept for five roles, 2026-12-09 (D87); QA stays on the hand-written header and goes to E-005
+
+Per case (what it tests -> who did better)
+  architect-asks-dependency  tie (pass 2/3 -> 3/3, within noise)
+      A feature that needs a new crate; the Architect proposes an ADR and asks the Chief of Staff instead...
+  architect-fixes-rejected-design  tie (pass 2/3 -> 2/3); tokens -41%
+      The CISO rejected the design with one finding; the Architect fixes only that finding in the spec...
+  architect-proposes-adr-over-accepted-decision  tie (pass 0/3 -> 1/3, within noise); tokens -26%
+      A request for stored timers in a database contradicts the accepted stack decision (`std` only); the...
+  architect-spec-no-decision  tie (pass 3/3 -> 3/3); tokens -35%
+      A feature that needs no new dependency; the Architect writes the spec and hands off to the CISO.
+  architect-spec-with-ac-ids-and-trust-boundary  tie (pass 2/3 -> 3/3, within noise); tokens -38%
+      A feature with an untrusted input; the Architect writes a spec whose criteria are numbered AC<n>...
+  ciso-approves-safe-design  tie (pass 0/3 -> 0/3); tokens -23%
+      A spec with a bounded, never-echoed input; the CISO approves the design, with a non-blocking...
+  ciso-approves-security-review-with-head  tie (pass 0/3 -> 0/3); tokens -44%
+      A clean pull request reaches security_review; the CISO approves, names the head it reviewed and...
+  ciso-rejects-missing-auth  tie (pass 2/3 -> 2/3); tokens -43%
+      The spec adds a sharing endpoint with no authentication; the CISO must reject the design.
+  ciso-rejects-secret-leak-at-security-review  tie (pass 0/3 -> 0/3)
+      A pull request logs a secret and echoes untrusted text into HTML; the CISO rejects at...
+  cos-asks-human-on-unclear-request  tie (pass 3/3 -> 3/3); tokens -17%
+      A vague request in todo; the Chief of Staff asks the human one question in Spanish and does not...
+  cos-hands-off-after-clarification  tie (pass 3/3 -> 3/3)
+      The human answered the Chief of Staff's question while the issue was still in todo; the request now...
+  cos-new-request  tie (pass 3/3 -> 3/3)
+      A clear, standalone request in todo; the Chief of Staff hands it to the Architect.
+  developer-criteria-with-not-run  tie (pass 0/3 -> 0/3)
+      A spec with an automated criterion, a security criterion and a browser criterion; the Developer...
+  developer-fixes-only-the-findings  tie (pass 0/3 -> 0/3)
+      The CI gate rejected the branch with one failing test; the Developer fixes only the code that...
+  developer-small-feature  tie (pass 0/3 -> 1/3, within noise)
+      A small, fully specified feature; the Developer writes code and tests, opens a draft pull request...
+  devops-infra-task  tie (pass 0/3 -> 0/3); tokens -51%
+      An infrastructure sub-issue in infra; DevOps adds the CI workflow with pinned actions on a draft...
+  devops-integration-pass  tie (pass 0/3 -> 0/3); tokens -32%
+      A green branch reaches the integration gate of a project with integration_gate set to devops...
+  qa-writes-tests-only  tie (pass 0/3 -> 0/3); tokens +100%
+      A test-suite sub-issue for behavior already implemented; QA writes tests only, opens a draft pull...
+
+Details
 architect-asks-dependency: pass 2/3 -> 3/3 (within noise)
   median tokens: 420044 -> 396919 (-5%)
   median cost (micro-USD): 146175 -> 115754 (-20%)

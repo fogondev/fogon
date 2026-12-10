@@ -37,6 +37,16 @@ p < 0.05 on the 2x2 table (failing and passing runs per side), and both guards h
 baseline failing 8 of 8, the candidate needs 3 or fewer failing runs (p = 0.026; 4 of 8 gives p = 0.077). Anything
 else keeps the baseline.
 
+The program reads this block (`fogon eval compare --card`) and prints the verdict of the rule above, check by check:
+
+```yaml
+fogon: experiment-rule
+main: {metric: failures, criterion: header-valid, fewer: true, p_below: 0.05, label: invalid headers}
+guards:
+  - {metric: passes, not: lower, scope: each_case}
+  - {metric: tokens, at_most: 10}
+```
+
 ## How it is measured
 
 ```sh
