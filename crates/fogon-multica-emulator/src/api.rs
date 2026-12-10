@@ -394,10 +394,11 @@ static METADATA_WRITE: ObjectSchema = ObjectSchema {
     min_props: 0,
 };
 /// The metadata keys `fogon` may write (1.10.0): the CI gate's two, and the routing's counters.
-const WRITABLE_METADATA: [&str; 4] = [
+const WRITABLE_METADATA: [&str; 5] = [
     "fogon_rejects_integration",
     "fogon_rejects_design_review",
     "fogon_rejects_security_review",
+    "fogon_rejects_qa_review",
     "fogon_resume_status",
 ];
 

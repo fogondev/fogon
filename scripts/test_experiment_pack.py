@@ -13,6 +13,10 @@ def pack(*args):
     return subprocess.run(["sh", str(SCRIPT), *args], capture_output=True, text=True)
 
 
+# The roles D91 rewrote for the v1 brigade: the E-002 overlays are frozen (D92) and were written
+# against their earlier text, so they are no longer compared with it.
+REWRITTEN_FOR_V1 = {"chief-of-staff", "developer", "qa", "devops"}
+
 class ExperimentPack(unittest.TestCase):
     def test_copies_roles_then_the_overlay(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -37,6 +41,8 @@ class ExperimentPack(unittest.TestCase):
                 current = (role / "ROLE.md").read_text()
                 if role.name == "ci-gate":
                     self.assertEqual(made, current)
+                    continue
+                if role.name in REWRITTEN_FOR_V1:
                     continue
                 self.assertNotIn("turn_meter", current, role.name)
                 expected = current.replace("\ndefaults:", "\ntoggles:\n  turn_meter: true\ndefaults:", 1)

@@ -140,7 +140,7 @@ impl Sim {
                 refused(
                     7,
                     "developer",
-                    "developer has not posted a handoff for spec_ready -> design_review in this visit of spec_ready"
+                    "developer has not posted a handoff for in_dev -> qa_review in this visit of in_dev"
                 ),
             ])
         } else if path.contains("-000000000002/") {
@@ -173,13 +173,13 @@ impl Sim {
                 "agent",
                 DEV_AGENT,
                 "2026-12-02T12:00:00Z",
-                fenced("fogon: handoff\ntask: FOGO-1\ntransition: spec_ready -> design_review")
+                fenced("fogon: handoff\ntask: FOGO-1\ntransition: in_dev -> qa_review")
             ),
             by(
                 "agent",
                 DEV_AGENT,
                 "2026-12-02T14:00:00Z",
-                fenced("fogon: verdict\ntask: FOGO-1\ngate: design_review\nresult: rejected")
+                fenced("fogon: verdict\ntask: FOGO-1\ngate: qa_review\nresult: rejected")
             ),
             by(
                 "agent",
@@ -202,25 +202,25 @@ impl Sim {
         ])
     }
 
-    /// The activity log of each issue: issue 1 was rejected once at `design_review`; issue 2
+    /// The activity log of each issue: issue 1 was rejected once at `qa_review`; issue 2
     /// waited for the human and is done.
     fn timeline(&self, path: &str) -> Reply {
         let (log, cut) = if path.contains(ISSUE_1) {
             let at = |t: &str| format!("2026-12-0{t}:00Z");
             (
                 json!([
-                    change("a0000001", &at("2T08:00"), "todo", "spec_ready"),
-                    change("a0000002", &at("2T12:00"), "spec_ready", "design_review"),
-                    change("a0000003", &at("2T14:00"), "design_review", "spec_ready"),
-                    change("a0000004", &at("3T09:00"), "spec_ready", "design_review"),
+                    change("a0000001", &at("2T08:00"), "todo", "in_dev"),
+                    change("a0000002", &at("2T12:00"), "in_dev", "qa_review"),
+                    change("a0000003", &at("2T14:00"), "qa_review", "in_dev"),
+                    change("a0000004", &at("3T09:00"), "in_dev", "qa_review"),
                     {"id": "c0000001", "type": "comment", "content": MARKER,
                      "created_at": "2026-12-03T09:30:00Z"},
-                    change_by(("member", MEMBER), "a0000005", &at("3T11:00"), "design_review", "in_dev"),
+                    change_by(("member", MEMBER), "a0000005", &at("3T11:00"), "qa_review", "done"),
                 ]),
                 false,
             )
         } else {
-            let (from, to) = ("security_review", "ready_for_human");
+            let (from, to) = ("qa_review", "ready_for_human");
             (
                 json!([
                     change("b0000001", "2026-12-04T08:00:00Z", from, to),
@@ -840,9 +840,9 @@ fn ac23_to_ac27_the_stage_table_rejections_and_human_wait_in_text_and_json() {
     };
     // stage, time, issues, median, open, rejected, runs, tokens
     assert_eq!(
-        row("design_review"),
+        row("qa_review"),
         [
-            "design_review",
+            "qa_review",
             "4h",
             "0m",
             "1",
@@ -854,7 +854,7 @@ fn ac23_to_ac27_the_stage_table_rejections_and_human_wait_in_text_and_json() {
             "209"
         ]
     );
-    assert_eq!(row("spec_ready")[1..3], ["23h", "0m"]);
+    assert_eq!(row("in_dev")[1..3], ["23h", "0m"]);
     assert!(run.stdout.contains(
         "Human wait (ready_for_human): 1 issues, 4h 0m in total, median 4h 0m, 0 still waiting"
     ));
@@ -870,7 +870,7 @@ fn ac23_to_ac27_the_stage_table_rejections_and_human_wait_in_text_and_json() {
         "--json",
     ]);
     let value: Value = serde_json::from_str(&json.stdout).expect("JSON");
-    let review = stage_of(&value, "design_review");
+    let review = stage_of(&value, "qa_review");
     assert_eq!(
         (
             review["seconds"].clone(),
@@ -879,7 +879,7 @@ fn ac23_to_ac27_the_stage_table_rejections_and_human_wait_in_text_and_json() {
         ),
         (json!(14_400), json!(1), json!(1))
     );
-    assert_eq!(stage_of(&value, "spec_ready")["rejections"], Value::Null);
+    assert_eq!(stage_of(&value, "in_dev")["rejections"], Value::Null);
     assert_eq!(stage_of(&value, "ready_for_human")["input_tokens"], 300);
     assert_eq!(
         value["human_wait"],
@@ -976,7 +976,7 @@ fn the_issue_sheet_counts_what_people_and_agents_did_on_one_issue() {
         sheet["human_interventions"],
         json!({"status_moves_by_members": 1, "comments_by_members": 1, "total": 2})
     );
-    assert_eq!(sheet["gate_rejections"]["design_review"], 1);
+    assert_eq!(sheet["gate_rejections"]["qa_review"], 1);
     assert_eq!(
         sheet["messages_by_kind"],
         json!({"handoff": 1, "note": 0, "question": 0, "verdict": 1})
@@ -994,7 +994,7 @@ fn the_issue_sheet_counts_what_people_and_agents_did_on_one_issue() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|s| s["state"] == "design_review")
+            .any(|s| s["state"] == "qa_review")
     );
     // What is not collected yet has a place with no value, so the schema does not move later.
     for field in ["ciso_findings_by_severity", "pr_outcome"] {
@@ -1048,7 +1048,7 @@ fn the_issue_sheet_as_text_names_each_figure() {
     for line in [
         "Issue FOGO-1  (first status change 2026-12-02T08:00:00Z, last 2026-12-03T11:00:00Z)",
         "Runs: 2 (0 failed)",
-        "Gate rejections: design_review 1",
+        "Gate rejections: integration 0, qa_review 1",
         "Human interventions: 2 (1 status moves by members, 1 comments by members)",
         "Agent messages by kind: handoff 1, note 0, question 0, verdict 1",
         "Agent comments with an unreadable header: 2 (1 missing, 1 invalid)",
@@ -1156,7 +1156,7 @@ fn the_rates_of_the_period_show_numerator_and_denominator() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|g| g["gate"] == "design_review")
+        .find(|g| g["gate"] == "qa_review")
         .expect("the gate");
     assert_eq!(
         (gate["numerator"].as_u64(), gate["denominator"].as_u64()),
@@ -1174,7 +1174,7 @@ fn the_rates_as_text_say_what_they_are() {
         "Recipe: unknown",
         "malformed headers per 100 agent messages: 50.00  (2 of 4)",
         "human interventions per issue: 1.00  (2 of 2)",
-        "gate rejections per 100 visits, design_review: 50.00  (1 of 2)",
+        "gate rejections per 100 visits, qa_review: 50.00  (1 of 2)",
         "failed runs per 100 runs: 0.00  (0 of 3)",
         "guard refusals per 100 tool calls: 33.33  (3 of 9)",
         "guard refusals per 100 runs: 100.00  (3 of 3)",

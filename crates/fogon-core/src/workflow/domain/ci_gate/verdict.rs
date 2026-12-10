@@ -110,6 +110,11 @@ pub fn yaml_quote(text: &str) -> String {
     out
 }
 
+/// The status an approved integration moves the issue to (the `next` of the template's step).
+pub const APPROVED_STATUS: &str = "qa_review";
+/// The role that handles [`APPROVED_STATUS`] and receives an approved verdict.
+pub const APPROVED_TO: &str = "qa";
+
 /// What a verdict says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome<'a> {
@@ -158,8 +163,8 @@ pub fn verdict_comment(facts: &VerdictFacts<'_>) -> String {
     let (result, to, transition) = match facts.outcome {
         Outcome::Approved => (
             "approved",
-            "ciso",
-            "integration -> security_review".to_owned(),
+            APPROVED_TO,
+            format!("integration -> {APPROVED_STATUS}"),
         ),
         Outcome::Rejected { back, blocked, .. } => {
             let to = if facts.from_test_suite {

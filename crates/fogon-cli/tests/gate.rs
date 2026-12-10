@@ -104,6 +104,11 @@ impl World {
             ));
         }
         multica.with_state(|state| {
+            // The seed is the hand-made brigade of Phase 1: it has no `qa_review` yet.
+            state["statuses"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"key": "qa_review", "name": "QA review", "category": "started"}));
             state["issues"][1]["status"] = json!("integration");
             state["issues"][1]["creator_type"] = json!("member");
             state["issues"][1]["creator_id"] = json!(CHIEF);
@@ -203,7 +208,7 @@ fn gate_comments(world: &World) -> Vec<Value> {
 }
 
 #[test]
-fn green_approves_and_moves_to_security_review() {
+fn green_approves_and_moves_to_qa_review() {
     let world = World::new(
         &pull(HEAD, json!(true), "clean"),
         &[check_run("test", "completed", Some("success"))],
@@ -211,7 +216,7 @@ fn green_approves_and_moves_to_security_review() {
     );
     let output = world.hook(&[]);
     blocked(&output);
-    assert_eq!(world.issue()["status"], "security_review");
+    assert_eq!(world.issue()["status"], "qa_review");
     let last = world.comments().last().unwrap().clone();
     assert_eq!(last["author_id"], GATE);
     assert!(
@@ -365,7 +370,7 @@ fn later_head(files: &[&str]) -> World {
 fn a_reviews_only_commit_after_the_handoff_is_approved() {
     let world = later_head(&[".fogon/reviews/FOGO-2-security.md"]);
     blocked(&world.hook(&[]));
-    assert_eq!(world.issue()["status"], "security_review");
+    assert_eq!(world.issue()["status"], "qa_review");
     let text = world.comments().last().unwrap()["content"]
         .as_str()
         .unwrap()

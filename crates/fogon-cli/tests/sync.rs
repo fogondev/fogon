@@ -277,10 +277,10 @@ fn ac17_a_team_without_qa_blocks_with_a_hint_and_a_team_with_qa_plans_it() {
     world.write_config(&World::config(true, true));
     let (plan, fingerprint) = world.plan();
     assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
-    // D77: the `qa` status is gone; the `test_suite` status is the one created for the QA step.
+    // D77: the `qa` status is gone; the `qa_review` status is the one created for the QA step.
     let status_line = format!(
         "+ create {:<31}missing from the workspace catalog",
-        "test_suite"
+        "qa_review"
     );
     assert!(plan.stdout.contains(&status_line), "{}", plan.stdout);
     assert!(
@@ -325,7 +325,7 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     let state = world.multica_state();
     assert_eq!(list(&state, "agents").len(), 6);
     assert_eq!(list(&state, "workflows").len(), 1);
-    // D77: the `qa` status is gone; `test_suite` is created with its template name.
+    // D77: the `qa` status is gone; `qa_review` is created with its template name.
     let statuses = list(&state, "statuses");
     assert!(
         statuses.iter().all(|status| status["key"] != "qa"),
@@ -333,9 +333,9 @@ fn ac14_apply_creates_everything_and_the_next_sync_is_empty() {
     );
     let suite = statuses
         .iter()
-        .find(|status| status["key"] == "test_suite")
-        .expect("sync created the test_suite status");
-    assert_eq!(suite["name"], "Test suite");
+        .find(|status| status["key"] == "qa_review")
+        .expect("sync created the qa_review status");
+    assert_eq!(suite["name"], "QA review");
     assert_eq!(list(&state, "projects").len(), 1);
     assert_eq!(state["workspace"]["repos"].as_array().unwrap().len(), 3);
     assert_eq!(state["agents"][0]["visibility"], "workspace");
@@ -548,7 +548,14 @@ fn ac18_adopting_the_handmade_brigade_writes_nothing_and_keeps_unowned_fields() 
 
     let (plan, fingerprint) = world.plan();
     assert_eq!(plan.code, Some(0), "{}{}", plan.stdout, plan.stderr);
-    assert!(!plan.stdout.contains("+ create"), "{}", plan.stdout);
+    // The hand-made catalog lacks only the status the v1 brigade added (D91).
+    let creates: Vec<&str> = plan
+        .stdout
+        .lines()
+        .filter(|l| l.contains("+ create"))
+        .collect();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert!(creates[0].contains("qa_review"), "{creates:?}");
     assert!(!plan.stdout.contains("DELETES"), "{}", plan.stdout);
     assert!(
         plan.stdout.contains("~ update chief-of-staff"),

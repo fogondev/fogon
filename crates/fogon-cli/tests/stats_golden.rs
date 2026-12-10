@@ -128,10 +128,10 @@ async fn seed(path: &Path) {
         ),
     ];
     let first_changes = vec![
-        change("a1", 2, 8, "todo", "spec_ready"),
-        change("a2", 2, 12, "spec_ready", "design_review"),
-        change("a3", 2, 14, "design_review", "spec_ready"),
-        change("a4", 3, 9, "spec_ready", "in_dev"),
+        change("a1", 2, 8, "todo", "in_dev"),
+        change("a2", 2, 12, "in_dev", "qa_review"),
+        change("a3", 2, 14, "qa_review", "in_dev"),
+        change("a4", 3, 9, "in_dev", "integration"),
     ];
     let second = vec![run(
         "r4",
@@ -142,11 +142,11 @@ async fn seed(path: &Path) {
         "claude-sonnet-5-5",
     )];
     let second_changes = vec![
-        change("b1", 4, 8, "security_review", "ready_for_human"),
+        change("b1", 4, 8, "qa_review", "ready_for_human"),
         change("b2", 4, 12, "ready_for_human", "done"),
     ];
     for batch in [
-        batch("FOGO-1", "in_dev", first, first_changes),
+        batch("FOGO-1", "integration", first, first_changes),
         batch("FOGO-2", "done", second, second_changes),
     ] {
         store.store_issue(&scope, batch).await.unwrap();

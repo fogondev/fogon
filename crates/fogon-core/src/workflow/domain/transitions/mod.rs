@@ -16,3 +16,5 @@ pub use move_check::{MoveVerdict, check_activity};
 pub use table::{
     CHIEF_OF_STAFF, MAX_PROJECTS, MAX_STEPS, ProjectSteps, Step, Table, WorkflowPolicy,
 };
+#[cfg(test)]
+mod qa_tests;

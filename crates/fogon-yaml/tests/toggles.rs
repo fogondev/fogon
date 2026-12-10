@@ -149,13 +149,21 @@ fn the_embedded_pack_has_the_turn_meter_off_for_every_role() {
     }
 }
 
+/// The roles D91 rewrote for the v1 brigade: the overlays of E-002 and E-003 are frozen (D92) and
+/// were written against the earlier text of these roles (DevOps's integration approval now goes to
+/// `qa_review`), so they are no longer compared with it.
+const REWRITTEN_FOR_V1: [Role; 4] = [Role::ChiefOfStaff, Role::Developer, Role::Qa, Role::DevOps];
+
 /// The candidate pack of E-002 (`docs/experiments/E-002/roles`) is the current role with the
 /// toggle on and nothing else changed, for every role that has an LLM.
 #[test]
 fn every_overlay_of_e002_is_the_current_role_with_the_turn_meter_on() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut seen = 0;
-    for role in Role::ALL {
+    for role in Role::ALL
+        .into_iter()
+        .filter(|r| !REWRITTEN_FOR_V1.contains(r))
+    {
         let path = root
             .join("docs/experiments/E-002/roles")
             .join(role.id())
@@ -175,7 +183,7 @@ fn every_overlay_of_e002_is_the_current_role_with_the_turn_meter_on() {
         assert_eq!(text, expected, "{}: only the toggle may differ", role.id());
         seen += 1;
     }
-    assert_eq!(seen, 6, "every role that has an LLM has an overlay");
+    assert_eq!(seen, 2, "every role outside the v1 rewrite has an overlay");
 }
 
 /// The candidate pack of E-003 (`docs/experiments/E-003/roles`) keeps each role's front matter exactly (permissions,
@@ -191,7 +199,10 @@ fn every_overlay_of_e003_keeps_the_front_matter_and_shortens_the_body() {
         (text[..end].to_owned(), text[end..].to_owned())
     };
     let mut seen = 0;
-    for role in Role::ALL {
+    for role in Role::ALL
+        .into_iter()
+        .filter(|r| !REWRITTEN_FOR_V1.contains(r))
+    {
         let path = root
             .join("docs/experiments/E-003/roles")
             .join(role.id())
@@ -217,5 +228,5 @@ fn every_overlay_of_e003_keeps_the_front_matter_and_shortens_the_body() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 6, "every role that has an LLM has an overlay");
+    assert_eq!(seen, 2, "every role outside the v1 rewrite has an overlay");
 }

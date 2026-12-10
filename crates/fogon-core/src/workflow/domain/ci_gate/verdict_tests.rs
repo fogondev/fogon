@@ -122,7 +122,7 @@ fn a_rejected_verdict_has_a_header_the_next_evaluation_can_read() {
 }
 
 #[test]
-fn an_approved_verdict_goes_to_the_ciso_and_has_no_counter() {
+fn an_approved_verdict_goes_to_qa_and_has_no_counter() {
     let none = Rejection::default();
     let text = verdict_comment(&VerdictFacts {
         key: "FOGO-1",
@@ -136,7 +136,7 @@ fn an_approved_verdict_goes_to_the_ciso_and_has_no_counter() {
         criteria: None,
         accepted_from: None,
     });
-    assert!(text.contains("to: [ciso]") && text.contains("integration -> security_review"));
+    assert!(text.contains("to: [qa]") && text.contains("integration -> qa_review"));
     assert!(!text.contains("rejections:"));
     assert!(text.contains("was ignored"));
 }

@@ -148,15 +148,20 @@ impl MoveSource for MulticaOrchestrator {
                 .and_then(|m| m.get("fogon_kind"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            rejects: ["design_review", "integration", "security_review"]
-                .into_iter()
-                .map(|gate| {
-                    (
-                        gate.to_owned(),
-                        rejects_of(row.metadata.as_ref(), &format!("fogon_rejects_{gate}")),
-                    )
-                })
-                .collect(),
+            rejects: [
+                "design_review",
+                "integration",
+                "security_review",
+                "qa_review",
+            ]
+            .into_iter()
+            .map(|gate| {
+                (
+                    gate.to_owned(),
+                    rejects_of(row.metadata.as_ref(), &format!("fogon_rejects_{gate}")),
+                )
+            })
+            .collect(),
         })
     }
 

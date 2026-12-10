@@ -9,7 +9,12 @@ pub const MAX_PROJECTS: usize = 50;
 /// Most steps a project's table may have.
 pub const MAX_STEPS: usize = 30;
 /// The steps that decide with a verdict.
-const GATES: [&str; 3] = ["design_review", "integration", "security_review"];
+const GATES: [&str; 4] = [
+    "design_review",
+    "integration",
+    "security_review",
+    "qa_review",
+];
 /// The role that creates the infrastructure and test-suite sub-issues.
 pub const CHIEF_OF_STAFF: &str = "chief-of-staff";
 
@@ -139,6 +144,15 @@ impl Table {
     #[must_use]
     pub fn is_gate(&self, status: &str) -> bool {
         GATES.contains(&status) && self.step(status).is_some_and(|s| s.back.is_some())
+    }
+
+    /// The gate step that leads to `target`: the one whose approval the move to `target` needs.
+    #[must_use]
+    pub fn gate_before(&self, target: &str) -> Option<&str> {
+        self.steps
+            .iter()
+            .find(|s| s.next.as_deref() == Some(target) && self.is_gate(&s.status))
+            .map(|s| s.status.as_str())
     }
 
     /// Where step `status` goes back to for the issue's `kind`.

@@ -47,13 +47,20 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
         role: role.to_owned(),
         provider: answers.provider.clone(),
         runtime: answers.runtime.clone(),
-        strictness: matches!(role, "architect" | "ciso").then(|| "high".to_owned()),
+        strictness: (role == "qa").then(|| "high".to_owned()),
         ..AgentDraft::default()
     };
     let ci_gate = answers.provider == "claude-code";
+    // The v1 brigade (D91): the Architect and the CISO are out of the default factory, and DevOps
+    // stays only where the CI gate's hook cannot run.
     let roles: Vec<Role> = Role::ALL
         .into_iter()
-        .filter(|role| *role != Role::CiGate || ci_gate)
+        .filter(|role| match role {
+            Role::ChiefOfStaff | Role::Developer | Role::Qa => true,
+            Role::CiGate => ci_gate,
+            Role::DevOps => !ci_gate,
+            _ => false,
+        })
         .collect();
     FactoryDraft {
         orchestrator: OrchestratorDraft {
@@ -266,10 +273,45 @@ mod tests {
         let draft = default_draft(&answers());
         assert_eq!(draft.orchestrator.token, None);
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
-        assert_eq!(factory.agents().len(), 7);
-        assert_eq!(factory.agents()[6].role, Role::CiGate);
+        assert_eq!(factory.agents().len(), 4);
+        assert_eq!(factory.agents()[3].role, Role::CiGate);
         assert_eq!(factory.projects().len(), 1);
         assert_eq!(factory.telemetry(), Some(false));
+    }
+
+    #[test]
+    fn the_default_brigade_is_the_three_roles_of_v1_and_the_ci_gate() {
+        let names = |draft: &FactoryDraft| -> Vec<String> {
+            draft.agents.iter().map(|a| a.role.clone()).collect()
+        };
+        let draft = default_draft(&answers());
+        assert_eq!(
+            names(&draft),
+            ["chief-of-staff", "developer", "qa", "ci-gate"]
+        );
+        assert_eq!(draft.projects[0].team, names(&draft));
+        assert_eq!(draft.projects[0].integration_gate, None);
+        let qa = draft.agents.iter().find(|a| a.role == "qa").unwrap();
+        assert_eq!(qa.strictness.as_deref(), Some("high"));
+        assert!(
+            draft
+                .agents
+                .iter()
+                .all(|a| a.role == "qa" || a.strictness.is_none())
+        );
+    }
+
+    #[test]
+    fn another_provider_keeps_devops_as_the_integration_gate() {
+        let mut other = answers();
+        other.provider = "codex".to_owned();
+        let draft = default_draft(&other);
+        let roles: Vec<&str> = draft.agents.iter().map(|a| a.role.as_str()).collect();
+        assert_eq!(roles, ["chief-of-staff", "developer", "devops", "qa"]);
+        assert_eq!(
+            draft.projects[0].integration_gate.as_deref(),
+            Some("devops")
+        );
     }
 
     #[test]

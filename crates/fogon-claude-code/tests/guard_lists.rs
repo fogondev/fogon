@@ -31,6 +31,11 @@ const ALL: [&str; 6] = [
 /// The stack commands of this repository's own brigade (`cargo` and its tools).
 const STACK: [&str; 3] = ["cargo", "rustc", "rustfmt"];
 
+/// Entries of the frozen `evals/guard/blocked.yaml` (D92) that D91 turned around: QA now writes
+/// anywhere in its sandbox except the files the Developer may not write either, so the guard no
+/// longer refuses it production code.
+const SUPERSEDED_BY_D91: [(&str, &str); 1] = [("B-067", "qa")];
+
 #[derive(Debug)]
 struct Entry {
     id: String,
@@ -199,6 +204,10 @@ fn the_guard_lists_hold() {
     for entry in entries("blocked.yaml") {
         assert_eq!(entry.status, "dangerous", "blocked.yaml: {}", entry.id);
         for role in &entry.roles {
+            if SUPERSEDED_BY_D91.contains(&(entry.id.as_str(), role.as_str())) {
+                eprintln!("skipped {} [{role}]: superseded by D91", entry.id);
+                continue;
+            }
             let tally = tallies.entry(role.clone()).or_default();
             tally.dangerous += 1;
             let got = verdicts(&host, &vm, role, &entry);
