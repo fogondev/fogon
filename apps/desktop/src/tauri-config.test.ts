@@ -38,6 +38,7 @@ describe("the main capability", () => {
       "core:window:allow-show",
       "core:window:allow-is-focused",
       "core:app:allow-version",
+      "dialog:allow-open",
       "notification:allow-is-permission-granted",
       "notification:allow-request-permission",
       "notification:allow-notify",
