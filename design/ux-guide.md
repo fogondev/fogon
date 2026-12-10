@@ -112,23 +112,10 @@ Plantillas de roles: cada plantilla muestra **un ejemplo de lo que entrega** y *
 
 ## 8. Sistema visual
 
-Adoptado de la disciplina de Rakazo, con la identidad de Fogón:
-
-- **Tema oscuro por defecto**; claro como alternativa.
-- **Superficies opacas** en orden: `background` = `sidebar` → `dialog` → `card`. Texto, bordes, hover y selección son tinta con opacidad, para que se lean igual sobre cualquier superficie.
-- **El color es identidad y estado, nada más:**
-  - Colores de rol: Chief of Staff `#5CE1E6`, Architect `#7FA6FF`, Developer `#FF9A3D`, DevOps `#A9B4CC`, CISO `#6EE7B7`.
-  - Fuego (estado de la cocina): Ember `#FF6B2C`, Flame `#FF9A3D`, Core `#FFD166`.
-  - Estados: success, warning, destructive.
-- **Una sola acción primaria por vista.** En Fogón la acción primaria usa Flame (`#FF9A3D`) sobre texto Char (`#14110F`).
-- **Destructivo neutral hasta que se usa:** el rojo aparece solo en el paso de confirmación.
-- **Escala tipográfica fija:** 11, 12, 13, 14 (texto base), 15, 17, 22, 26, 32. Inter para interfaz, JetBrains Mono para IDs, rutas, comandos y la CLI.
-- **Radios derivados de una sola variable** (`--radius: 12px`): controles `radius`, tarjetas `radius + 4`, diálogos grandes `radius + 8`, avatares y chips `full`.
-- **Alturas de control:** 24, 28, 32 (por defecto), 36, 48. Botones uno al lado del otro tienen la misma altura.
-- **Un borde de página:** títulos, encabezados de sección y etiquetas arrancan alineados con el título de la página.
-- **Movimiento:** funcional y corto en la interfaz (100–200 ms). La personalidad animada vive solo en Ember, las hornallas y los momentos del pase. Todo respeta `prefers-reduced-motion`.
-- **Íconos:** Lucide, 16 px, trazo 1.75. Los botones de solo ícono llevan nombre accesible y tooltip.
-- **Accesibilidad:** contraste 4.5:1 en texto, foco visible, áreas de clic de al menos 32 px en escritorio y 44 px en táctil.
+El sistema visual (temas, superficies, color, tipografía, espaciado, alturas, radios, movimiento, íconos y
+accesibilidad), el catálogo de componentes y la receta para construir una pantalla nueva viven en
+[`ui-design.md`](ui-design.md); los valores, en `tokens.json`. Esta guía cubre los flujos; aquella, cómo se dibujan.
+Donde las dos difieran, mandan `ui-design.md` y `tokens.json`.
 
 ---
 
