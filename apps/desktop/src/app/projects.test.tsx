@@ -79,6 +79,7 @@ interface Setup {
   plan?: () => Response;
   apply?: (body: Json) => Response;
   remove?: (name: string) => Response;
+  kitchen?: Json;
 }
 
 function mount(setup: Setup = {}, path = "/chat") {
@@ -105,6 +106,16 @@ function mount(setup: Setup = {}, path = "/chat") {
           },
         }),
         { status: 200 },
+      );
+    }
+    if (url.pathname === "/v1/kitchen/state") {
+      return Response.json(
+        setup.kitchen ?? {
+          agents_active: 0,
+          waiting_at_pass: false,
+          task_blocked: false,
+          stations: [],
+        },
       );
     }
     if (url.pathname === "/v1/projects" && method === "GET") {
@@ -507,5 +518,33 @@ describe("removing a project (S6)", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toContain(
       "remove it from factory.yaml",
     );
+  });
+});
+
+describe("the sidebar footer: the kitchen's Ember", () => {
+  const kitchen = (over: Json): Json => ({
+    agents_active: 0,
+    waiting_at_pass: false,
+    task_blocked: false,
+    stations: [],
+    ...over,
+  });
+
+  it.each([
+    [kitchen({}), "Kitchen is quiet"],
+    [kitchen({ agents_active: 2 }), "2 cooking"],
+    [kitchen({ agents_active: 1, waiting_at_pass: true }), "Waiting on you at the pass"],
+    [kitchen({ agents_active: 1, waiting_at_pass: true, task_blocked: true }), "A task is blocked"],
+  ])("says the kitchen's state and links to the line (%#)", async (state, text) => {
+    mount({ projects: [project("alpha")], kitchen: state }, "/chat/alpha");
+    const line = await screen.findByText(text);
+    expect(line.closest("a")?.getAttribute("href")).toBe("/line");
+  });
+
+  it("follows kitchen.changed without asking again", async () => {
+    const { push } = mount({ projects: [project("alpha")] }, "/chat/alpha");
+    await screen.findByText("Kitchen is quiet");
+    await push("kitchen.changed", kitchen({ agents_active: 3 }));
+    expect(await screen.findByText("3 cooking")).toBeTruthy();
   });
 });

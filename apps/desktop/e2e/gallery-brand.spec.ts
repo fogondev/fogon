@@ -53,7 +53,7 @@ test("the working state flickers and the idle state breathes, with the kit's key
   await expect(working.locator(".fe-h").first()).toHaveCSS("animation-name", "fe-hv");
 
   await page.goto("/dev/gallery/brand?theme=dark&fixture=state-idle");
-  const idle = page.locator('svg[data-state="idle"]');
+  const idle = page.locator('main svg[data-state="idle"]');
   await expect(idle).toBeVisible();
   await expect(idle.locator(".fe-bd")).toHaveCSS("animation-name", "fe-bd");
   await expect(idle.locator(".fe-t").first()).toHaveCSS("animation-name", "none");
