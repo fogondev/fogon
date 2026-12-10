@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
-    Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, WorkflowTemplate, run_doctor,
-    workflow_policy,
+    ApplyReport, Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, SyncContext,
+    SyncError, SyncPlan, WorkflowTemplate, apply_sync, plan_sync, run_doctor, workflow_policy,
 };
 use fogon_core::factory::domain::{Factory, RemoteId, Role, StateScope, Timestamp};
 use fogon_core::line::application::{LineError, RunMessageSource};
@@ -28,6 +28,7 @@ use fogon_core::workflow::application::{
 use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
+use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -41,6 +42,8 @@ use crate::line::{Live, Tracker, fetch};
 use crate::pass::{
     ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, SendBackRequest, Tuning,
 };
+use crate::projects::{pass_setup, roster};
+use crate::swap::Swap;
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// Actions-endpoint reads that run at once, and how long a request waits for one.
@@ -152,7 +155,8 @@ pub(crate) struct Engine {
 
 /// The factory and the workflow template: with the synced state, the tables of the routing.
 pub(crate) struct Routing {
-    pub(crate) factory: Factory,
+    /// Replaced when a project is added or removed.
+    pub(crate) factory: Swap<Factory>,
     pub(crate) template: WorkflowTemplate,
     /// Where `factory.yaml` is (the approval cards change it) and the agents' machine.
     pub(crate) file: Option<(std::path::PathBuf, AgentsSetup)>,
@@ -195,7 +199,7 @@ impl Engine {
                     scope.clone(),
                     events.clone(),
                 ),
-                routing.factory.clone(),
+                (*routing.factory.get()).clone(),
                 path.clone(),
                 agents,
             )
@@ -230,6 +234,63 @@ impl Engine {
     /// The chat of the Chief of Staff.
     pub(crate) fn chat(&self) -> &Arc<Chat> {
         &self.chat
+    }
+
+    /// Puts a reloaded factory in front of everything the engine read from it: the routing's
+    /// tables, the chat roster and the pass's repositories. The orchestrator, the state and the
+    /// workflow do not change with a project.
+    pub(crate) fn reload(&self, factory: &Arc<Factory>) {
+        self.routing.factory.set(factory.clone());
+        self.chat.reload(roster(factory));
+        self.pass
+            .reload_repos(pass_setup(factory, &self.routing.template).repos.get());
+    }
+
+    /// The names of the projects the state holds a Multica id for.
+    pub(crate) async fn synced(&self) -> Result<HashSet<String>, ServiceError> {
+        let projects = self
+            .store
+            .projects(&self.scope)
+            .await
+            .map_err(|_| ServiceError::State)?;
+        Ok(projects
+            .iter()
+            .map(|project| project.name.as_str().to_owned())
+            .collect())
+    }
+
+    /// What `fogon sync` would change in the orchestrator for `factory` (D95). Reads only.
+    pub(crate) async fn sync_plan(&self, factory: &Factory) -> Result<SyncPlan, SyncError> {
+        let destination = self.orchestrator.destination();
+        plan_sync(&self.sync_context(factory, &destination)).await
+    }
+
+    /// Applies the plan whose fingerprint is `expected`, the way `fogon sync --apply` does.
+    pub(crate) async fn sync_apply(
+        &self,
+        factory: &Factory,
+        expected: &str,
+        confirm_deletes: bool,
+    ) -> Result<ApplyReport, SyncError> {
+        let destination = self.orchestrator.destination();
+        apply_sync(
+            &self.sync_context(factory, &destination),
+            expected,
+            confirm_deletes,
+            &SystemClock,
+        )
+        .await
+    }
+
+    fn sync_context<'a>(&'a self, factory: &'a Factory, destination: &'a str) -> SyncContext<'a> {
+        SyncContext {
+            factory,
+            pack: &EmbeddedBrigadePack,
+            state: &self.store,
+            orchestrator: self.orchestrator.as_ref(),
+            destination,
+            scope: &self.scope,
+        }
     }
 
     /// The approval cards.
@@ -360,7 +421,8 @@ impl Engine {
     /// in the collector's `last_error`, never a `collector.failed` event.
     async fn check_moves(&self, snapshot: &Snapshot, moved: &[String]) {
         // `routing: off` (factory.yaml) records nothing and writes nothing.
-        if !self.routing.factory.routing() {
+        let factory = self.routing.factory.get();
+        if !factory.routing() {
             return;
         }
         let (Ok(agents), Ok(projects)) = (
@@ -370,12 +432,9 @@ impl Engine {
             return self.routing_failed("the routing state could not be read".to_owned());
         };
         // Without a synced state there are no tables: nothing to check yet.
-        let Ok(Some(policy)) = workflow_policy(
-            &self.routing.factory,
-            &self.routing.template,
-            &agents,
-            &projects,
-        ) else {
+        let Ok(Some(policy)) =
+            workflow_policy(&factory, &self.routing.template, &agents, &projects)
+        else {
             return;
         };
         let finished: Vec<_> = snapshot

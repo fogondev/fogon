@@ -124,7 +124,7 @@ struct AllowDto {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProjectDto {
+pub(crate) struct ProjectDto {
     name: String,
     repos: Vec<RepoDto>,
     #[serde(default)]
@@ -135,7 +135,7 @@ struct ProjectDto {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RepoDto {
+pub(crate) struct RepoDto {
     url: String,
     home: Option<bool>,
 }
@@ -156,6 +156,76 @@ impl PriceDto {
             cache_write: self.cache_write,
         }
     }
+}
+
+impl ProjectDto {
+    pub(crate) fn into_draft(self) -> ProjectDraft {
+        ProjectDraft {
+            name: self.name,
+            repos: self
+                .repos
+                .into_iter()
+                .map(|repo| RepoDraft {
+                    url: repo.url,
+                    home: repo.home,
+                })
+                .collect(),
+            team: self.team,
+            integration_gate: self.integration_gate,
+            base_branch: self.base_branch,
+        }
+    }
+}
+
+/// `.fogon/project.yaml`: the fields of one `projects[]` entry of `factory.yaml` and the schema.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectFileDto {
+    pub(crate) schema: u32,
+    name: String,
+    repos: Vec<RepoDto>,
+    #[serde(default)]
+    team: Vec<String>,
+    integration_gate: Option<String>,
+    base_branch: Option<String>,
+}
+
+impl ProjectFileDto {
+    pub(crate) fn into_draft(self) -> ProjectDraft {
+        ProjectDto {
+            name: self.name,
+            repos: self.repos,
+            team: self.team,
+            integration_gate: self.integration_gate,
+            base_branch: self.base_branch,
+        }
+        .into_draft()
+    }
+}
+
+/// `~/.fogon/folders.yaml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FoldersFileDto {
+    pub(crate) schema: u32,
+    #[serde(default)]
+    pub(crate) folders: Vec<FolderEntryDto>,
+}
+
+/// One opened folder: its path, or its path and the project name recorded when it was opened.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum FolderEntryDto {
+    Path(String),
+    Named(NamedFolderDto),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedFolderDto {
+    pub(crate) path: String,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
 }
 
 impl FileDto {
@@ -224,20 +294,7 @@ impl FileDto {
             projects: self
                 .projects
                 .into_iter()
-                .map(|project| ProjectDraft {
-                    name: project.name,
-                    repos: project
-                        .repos
-                        .into_iter()
-                        .map(|repo| RepoDraft {
-                            url: repo.url,
-                            home: repo.home,
-                        })
-                        .collect(),
-                    team: project.team,
-                    integration_gate: project.integration_gate,
-                    base_branch: project.base_branch,
-                })
+                .map(ProjectDto::into_draft)
                 .collect(),
             human: self.human.map(|human| HumanDraft {
                 language: human.language,

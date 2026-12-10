@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
     CredentialKey, CredentialStore, Environment, FactorySourceError, LoadFactoryError, TokenError,
-    TokenOrigin, load_factory, resolve_token,
+    TokenOrigin, load_factory, load_factory_with_folders, resolve_token,
 };
 use fogon_core::factory::domain::{Factory, TokenSource};
 use fogon_core::shared::domain::Secret;
 use fogon_multica::{ConfigError, MulticaOrchestrator, destination_of, normalize_base_url};
-use fogon_yaml::YamlFactoryFile;
+use fogon_yaml::{DiskFolders, YamlFactoryFile};
 
 use crate::say;
 
@@ -114,7 +114,22 @@ pub(crate) enum Failure {
 
 /// Loads and validates the file, saying nothing.
 pub(crate) fn try_load(config: &Path, env: &dyn Environment) -> Result<Factory, Failure> {
-    load_factory(&YamlFactoryFile::new(config), env).map_err(|error| match error {
+    try_load_with_warnings(config, env).map(|(factory, _)| factory)
+}
+
+/// Like [`try_load`], with the projects of the folders opened on this machine (D94) and the lines
+/// that tell which of them were skipped.
+pub(crate) fn try_load_with_warnings(
+    config: &Path,
+    env: &dyn Environment,
+) -> Result<(Factory, Vec<String>), Failure> {
+    let source = YamlFactoryFile::new(config);
+    let loaded = match DiskFolders::beside(config, 0) {
+        Some(folders) => load_factory_with_folders(&source, &folders, env)
+            .map(|loaded| (loaded.factory, loaded.warnings)),
+        None => load_factory(&source, env).map(|factory| (factory, Vec::new())),
+    };
+    loaded.map_err(|error| match error {
         LoadFactoryError::Source(error) => Failure::Source(describe_source(config, &error)),
         LoadFactoryError::Invalid(issues) => {
             Failure::Issues(issues.iter().map(ToString::to_string).collect())
@@ -140,8 +155,13 @@ fn print_failure(err: &mut dyn Write, config: &Path, failure: &Failure) {
 /// instead.
 pub(crate) fn load(err: &mut dyn Write, config: &Path, env: &dyn Environment) -> Option<Factory> {
     let recording = Recording::new(env);
-    match try_load(config, &recording) {
-        Ok(factory) => Some(factory),
+    match try_load_with_warnings(config, &recording) {
+        Ok((factory, warnings)) => {
+            for warning in warnings {
+                say(err, &format!("warning: {warning}"));
+            }
+            Some(factory)
+        }
         Err(failure) => {
             print_failure(err, config, &failure);
             if !recording.unset().is_empty() {

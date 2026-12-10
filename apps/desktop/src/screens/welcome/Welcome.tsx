@@ -3,7 +3,6 @@ import { Button, Notice, PageTitle } from "@fogon/ui";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router";
 import { useConnectionState, useFogond, useFogondStarter } from "../../app/connection.tsx";
-import { DEFAULT_PROJECT } from "../../app/params.ts";
 
 /** How often the welcome screen asks again while there is no daemon. */
 export const RETRY_MS = 2000;
@@ -110,7 +109,7 @@ export function Welcome() {
   }, [startable, starter, startDaemon]);
 
   if (state.kind === "connected" && !state.setupMode) {
-    return <Navigate to={`/chat/${DEFAULT_PROJECT}`} replace />;
+    return <Navigate to="/chat" replace />;
   }
   if (state.kind === "connected") {
     return (

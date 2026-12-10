@@ -89,7 +89,9 @@ agents:
     provider: claude-code
     runtime: local
 
-# Projects the brigade works on.
+# Projects the brigade works on. Projects can also live in their own repository: `fogon project add <folder>`
+# opens a folder with a `.fogon/project.yaml` (the fields of one entry below plus `schema: 1`; D93, D94).
+# The opened folders are listed in `~/.fogon/folders.yaml`, beside this file when it lives in `~/.fogon/`.
 projects:
   - name: my-project
     # At least one repo, exactly one with `home: true` (the repo that holds the factory memory).

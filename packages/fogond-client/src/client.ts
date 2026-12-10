@@ -21,14 +21,26 @@ export const CONTRACT_MAJOR = 1;
 /** See `CONTRACT_MAJOR`. */
 export const CONTRACT_MIN_MINOR = 2;
 
-/** An error of a request. It carries the error `code` and the HTTP status only (0 when there was no response). */
+/**
+ * An error of a request. Its enumerable fields are the error `code` and the HTTP status only (0 when there was no
+ * response), so serializing it never leaks. `detail` (the daemon's one-line message, cut to 300 characters) and
+ * `details` (code-specific, such as the current plan of a sync `conflict`) are not enumerable: untrusted text, read
+ * on purpose by the screens that show it.
+ */
 export class FogondError extends Error {
   readonly code: string;
   readonly status: number;
-  constructor(code: string, status: number) {
+  declare readonly detail: string | undefined;
+  declare readonly details: unknown;
+  constructor(code: string, status: number, body?: unknown) {
     super(code);
     this.code = code;
     this.status = status;
+    const error = (body as { error?: { message?: unknown; details?: unknown } } | null | undefined)
+      ?.error;
+    const detail = typeof error?.message === "string" ? error.message.slice(0, 300) : undefined;
+    Object.defineProperty(this, "detail", { value: detail, enumerable: false });
+    Object.defineProperty(this, "details", { value: error?.details, enumerable: false });
   }
 }
 
@@ -56,6 +68,8 @@ export interface FogondClient {
   get<T>(path: string, init?: { signal?: AbortSignal }): Promise<T>;
   /** `POST` with a JSON body. */
   post<T>(path: string, body: unknown, options?: PostOptions): Promise<T>;
+  /** `DELETE` of a path made by `buildPath`. */
+  delete<T>(path: string): Promise<T>;
   /** The health of the last successful connect. */
   health(): components["schemas"]["Health"] | undefined;
   /**
@@ -263,7 +277,7 @@ export function createClient({
       const text = await response.text();
       const body: unknown = text === "" ? undefined : safeJson(text);
       if (!response.ok) {
-        throw new FogondError(errorCode(body, response.status), response.status);
+        throw new FogondError(errorCode(body, response.status), response.status, body);
       }
       return body as T;
     }
@@ -280,6 +294,7 @@ export function createClient({
       return () => listeners.delete(listener);
     },
     get: (path, init) => request("GET", path, { signal: init?.signal }),
+    delete: (path) => request("DELETE", path, {}),
     post: (path, body, options) =>
       request("POST", path, {
         headers: {

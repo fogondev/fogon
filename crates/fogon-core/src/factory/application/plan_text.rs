@@ -101,6 +101,30 @@ impl SyncPlan {
     }
 }
 
+impl PlannedChange {
+    /// Why the change is planned, as the text plan prints it.
+    #[must_use]
+    pub fn reason_text(&self) -> String {
+        match &self.data {
+            ChangeData::RegistryRemove { added_at, .. } => {
+                format!("(added by fogon sync on {})", date_of(*added_at))
+            }
+            _ => self.reason.clone(),
+        }
+    }
+
+    /// The reason and, for an update, the fields that differ (`name: old → new`), on one line.
+    /// The text may hold what the orchestrator sent: it is untrusted.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        let mut text = self.reason_text();
+        for field in &self.fields {
+            let _ = write!(text, "; {}: {}", field.name, field.detail);
+        }
+        text
+    }
+}
+
 fn line(out: &mut String, change: &PlannedChange) {
     let (symbol, text) = match (&change.data, change.action) {
         (ChangeData::RegistryAdd { url }, _) => ('+', format!("add {}", safe(url))),
@@ -117,12 +141,7 @@ fn line(out: &mut String, change: &PlannedChange) {
         (_, PlanAction::Update) => ('~', format!("update {}", safe(&change.subject))),
         (_, PlanAction::Delete) => ('-', format!("delete {}", safe(&change.subject))),
     };
-    let reason = match &change.data {
-        ChangeData::RegistryRemove { added_at, .. } => {
-            format!("(added by fogon sync on {})", date_of(*added_at))
-        }
-        _ => change.reason.clone(),
-    };
+    let reason = change.reason_text();
     let _ = writeln!(out, "  {:<COLUMN$}  {reason}", format!("{symbol} {text}"));
     for field in &change.fields {
         let _ = writeln!(out, "      {}: {}", field.name, field.detail);

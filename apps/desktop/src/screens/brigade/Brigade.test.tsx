@@ -154,8 +154,10 @@ describe("Brigade list", () => {
   it("has no edit controls", async () => {
     mount("/brigade");
     await screen.findByRole("list", { name: "Stations" });
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
-    expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+    // The screen itself (the sidebar has the project actions).
+    const screenMain = within(screen.getByRole("main"));
+    expect(screenMain.queryAllByRole("button")).toHaveLength(0);
+    expect(screenMain.queryAllByRole("textbox")).toHaveLength(0);
   });
 
   it("refetches when a station changes", async () => {
@@ -212,7 +214,7 @@ describe("Brigade detail", () => {
     const m = mount("/brigade/developer");
     await screen.findByText("Writes the code");
     for (const role of ["button", "textbox", "switch", "checkbox", "combobox"]) {
-      expect(screen.queryAllByRole(role), role).toHaveLength(0);
+      expect(within(screen.getByRole("main")).queryAllByRole(role), role).toHaveLength(0);
     }
     expect(m.calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
   });

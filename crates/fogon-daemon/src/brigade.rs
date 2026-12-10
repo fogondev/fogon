@@ -5,6 +5,7 @@
 //! request; its text was written by agents and is escaped and cut here.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use brasa_core::domain::{ProfileId, SpaceId, Tier, is_hidden};
@@ -15,6 +16,8 @@ use fogon_core::factory::domain::{Agent, Factory, Level};
 use fogon_core::shared::domain::format_rfc3339;
 use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Value, json};
+
+use crate::swap::Swap;
 
 /// Most memory entries listed for a station.
 const MAX_ENTRIES: usize = 200;
@@ -28,7 +31,7 @@ const MEMORY_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The brigade of the factory loaded at start, and where Brasa's database is.
 pub(crate) struct Brigade {
-    factory: Factory,
+    factory: Swap<Factory>,
     memory: PathBuf,
 }
 
@@ -44,14 +47,22 @@ pub(crate) enum StationError {
 }
 
 impl Brigade {
-    pub(crate) fn new(factory: Factory, memory: PathBuf) -> Self {
-        Self { factory, memory }
+    pub(crate) fn new(factory: Arc<Factory>, memory: PathBuf) -> Self {
+        Self {
+            factory: Swap::new(factory),
+            memory,
+        }
+    }
+
+    /// The brigade of the factory after it was reloaded.
+    pub(crate) fn reload(&self, factory: Arc<Factory>) {
+        self.factory.set(factory);
     }
 
     /// `GET /v1/brigade`.
     pub(crate) fn stations(&self) -> Result<Value, StationError> {
-        let stations = self
-            .factory
+        let factory = self.factory.get();
+        let stations = factory
             .agents()
             .iter()
             .map(station)
@@ -61,13 +72,13 @@ impl Brigade {
 
     /// `GET /v1/brigade/{agent}`.
     pub(crate) async fn detail(&self, name: &str) -> Result<Value, StationError> {
-        let agent = self
-            .factory
+        let factory = self.factory.get();
+        let agent = factory
             .agents()
             .iter()
             .find(|agent| agent.name.as_str() == name)
             .ok_or(StationError::NotFound)?;
-        let options = install_inputs(&self.factory, MachinePaths::placeholders(), None)
+        let options = install_inputs(&factory, MachinePaths::placeholders(), None)
             .map_err(|error| StationError::Refused(error.to_string()))?;
         let config = station_config(
             &EmbeddedBrigadePack,
@@ -267,7 +278,7 @@ projects:
         let file = dir.join("factory.yaml");
         std::fs::write(&file, factory).unwrap();
         let factory = load_factory(&YamlFactoryFile::new(&file), &Env).unwrap();
-        Brigade::new(factory, memory.to_path_buf())
+        Brigade::new(Arc::new(factory), memory.to_path_buf())
     }
 
     fn entry(profile: &str, tier: Tier, text: &str, at: i64) -> NewEntry {

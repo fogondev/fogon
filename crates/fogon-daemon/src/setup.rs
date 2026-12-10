@@ -2,9 +2,6 @@
 //! /v1/setup/orchestrator`, `POST /v1/setup/projects/inspect`) and `GET /v1/doctor`
 //! (FOGO-95, ADR 0015). Every one of them only reads.
 
-use std::fs::{File, Metadata};
-use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,18 +14,18 @@ use axum::response::{IntoResponse, Response};
 use fogon_core::factory::application::{
     CheckStatus, CliLogin, CredentialKey, DoctorReport, ProviderProbe,
 };
+use fogon_core::factory::application::{FolderProbe, FolderProject, ProjectFolders};
 use fogon_core::factory::domain::{Factory, Provider};
 use fogon_core::shared::domain::{is_cf, origin_url, same_repository, strip_remote_url};
 use fogon_host_runtime::{CliProbe, GH_DEADLINE};
 use fogon_multica::normalize_base_url;
+use fogon_yaml::{DiskFolders, DiskProbe};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::app::{App, failure, setup_required};
 use crate::store;
 
-/// The longest `.git/config` that is read.
-const MAX_CONFIG: u64 = 64 * 1024;
 /// How long an inspect may take before it is answered as a failure.
 const INSPECT_DEADLINE: Duration = Duration::from_secs(5);
 /// Longest `name` of a doctor check, and longest `detail` or note, in characters.
@@ -90,7 +87,7 @@ fn check_body(probe: &CliProbe, deadline: Duration) -> Value {
 
 /// `GET /v1/setup/orchestrator`.
 pub(crate) async fn setup_orchestrator(State(app): State<Arc<App>>) -> Response {
-    let Some(factory) = &app.factory else {
+    let Some(factory) = app.factory() else {
         return Json(json!({"url": null, "workspace": null, "token_stored": false}))
             .into_response();
     };
@@ -122,10 +119,10 @@ pub(crate) async fn setup_orchestrator(State(app): State<Arc<App>>) -> Response 
 
 /// `GET /v1/doctor`.
 pub(crate) async fn doctor(State(app): State<Arc<App>>) -> Response {
-    let (Some(engine), Some(factory)) = (&app.engine, &app.factory) else {
+    let (Some(engine), Some(factory)) = (&app.engine, app.factory()) else {
         return setup_required();
     };
-    let report = serialized(&app.doctor_lock, engine.doctor(factory)).await;
+    let report = serialized(&app.doctor_lock, engine.doctor(&factory)).await;
     Json(report_body(&report)).into_response()
 }
 
@@ -181,7 +178,8 @@ pub(crate) async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Respons
         _ => return invalid_body(),
     };
     let home = app.home.clone();
-    let read = tokio::task::spawn_blocking(move || read_folder(&path, home.as_deref()));
+    let folders = app.folders.clone();
+    let read = tokio::task::spawn_blocking(move || read_folder(&path, home.as_deref(), &folders));
     let folder = match tokio::time::timeout(INSPECT_DEADLINE, read).await {
         Ok(Ok(Ok(folder))) => folder,
         Ok(Ok(Err(why))) => return failure(StatusCode::BAD_REQUEST, "invalid_path", why),
@@ -194,7 +192,7 @@ pub(crate) async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Respons
         }
     };
     let (project, linked_repos, station_count) =
-        match_project(app.factory.as_deref(), folder.home_repo.as_deref());
+        match_project(app.factory().as_deref(), folder.home_repo.as_deref());
     Json(json!({
         "path": folder.path,
         "git_root": folder.git_root,
@@ -253,18 +251,19 @@ struct Folder {
     home_repo: Option<String>,
 }
 
-/// Checks `raw` against the path rules and reads the folder. Runs on a blocking thread.
-/// The error is a few words that never repeat the path.
-fn read_folder(raw: &str, home: Option<&Path>) -> Result<Folder, &'static str> {
+/// Checks `raw` against the path rules and reads the folder with the core's probe (the same one
+/// "open a folder" uses) and its project file with the same reader (D94). Runs on a blocking
+/// thread. The error is a few words that never repeat the path.
+fn read_folder(raw: &str, home: Option<&Path>, folders: &Path) -> Result<Folder, &'static str> {
     let path = checked_path(raw, home)?;
     let is_dir =
         |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir());
     let is_file =
         |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
-    let git = path.join(".git");
-    let git_root = is_dir(&git);
+    let git_root = DiskProbe.is_git_root(&path);
     let home_repo = if git_root {
-        read_config(&git.join("config"))
+        DiskProbe
+            .git_config(&path)
             .as_deref()
             .and_then(origin_url)
             .as_deref()
@@ -274,6 +273,12 @@ fn read_folder(raw: &str, home: Option<&Path>) -> Result<Folder, &'static str> {
     };
     let fogon = path.join(".fogon");
     let present = is_dir(&fogon);
+    // Only a valid project file names the project; why an invalid one is refused is said when
+    // the folder is opened.
+    let project_name = match DiskFolders::new(folders, 0).read_project(&path) {
+        FolderProject::Found(project) if present => Some(project.name),
+        _ => None,
+    };
     Ok(Folder {
         path: raw.to_owned(),
         git_root,
@@ -283,6 +288,7 @@ fn read_folder(raw: &str, home: Option<&Path>) -> Result<Folder, &'static str> {
             "contracts": present && is_dir(&fogon.join("contracts")),
             "specs": present && is_dir(&fogon.join("specs")),
             "scope": present && is_file(&fogon.join("scope.md")),
+            "project_name": project_name,
         }),
         home_repo,
     })
@@ -295,46 +301,13 @@ fn checked_path(raw: &str, home: Option<&Path>) -> Result<PathBuf, &'static str>
     if raw.is_empty() || raw.chars().count() > 1024 || raw.contains('\0') {
         return Err("must have 1 to 1024 characters");
     }
-    let canonical = std::fs::canonicalize(raw)
-        .ok()
-        .filter(|canonical| canonical.as_os_str() == std::ffi::OsStr::new(raw))
-        .ok_or("must be absolute and canonical")?;
+    let canonical = DiskProbe
+        .canonical_dir(raw)
+        .ok_or("must be an existing folder, absolute and canonical")?;
     if !home.is_some_and(|home| canonical != home && canonical.starts_with(home)) {
         return Err("must be inside your home folder");
     }
-    if !std::fs::symlink_metadata(&canonical).is_ok_and(|meta| meta.file_type().is_dir()) {
-        return Err("must be an existing folder");
-    }
     Ok(canonical)
-}
-
-/// The `.git/config` at `path`, when it is a regular file of at most 64 KiB and UTF-8.
-fn read_config(path: &Path) -> Option<String> {
-    let before = std::fs::symlink_metadata(path).ok()?;
-    read_checked(path, &before)
-}
-
-/// Opens `path` and reads it only if the open descriptor is the file `before` described (same
-/// device and inode), a regular file, and at most 64 KiB. At most 64 KiB + 1 bytes are read, so
-/// a file that grows cannot overrun the read.
-fn read_checked(path: &Path, before: &Metadata) -> Option<String> {
-    if !before.file_type().is_file() {
-        return None;
-    }
-    let file = File::open(path).ok()?;
-    let now = file.metadata().ok()?;
-    if !now.file_type().is_file()
-        || (now.dev(), now.ino()) != (before.dev(), before.ino())
-        || now.len() > MAX_CONFIG
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_CONFIG + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_CONFIG {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -346,6 +319,9 @@ mod tests {
     use fogon_core::factory::application::Check;
 
     use super::*;
+
+    /// The list of opened folders: the inspect never reads it.
+    const NO_LIST: &str = "/nonexistent/folders.yaml";
 
     #[tokio::test]
     async fn runs_are_one_at_a_time() {
@@ -403,45 +379,57 @@ mod tests {
         let folder = path.join("shop");
         std::fs::create_dir(&folder).unwrap();
         let raw = folder.to_str().unwrap();
-        assert!(read_folder(raw, Some(&path)).is_ok());
+        assert!(read_folder(raw, Some(&path), Path::new(NO_LIST)).is_ok());
         assert_eq!(
-            read_folder(raw, None).unwrap_err(),
+            read_folder(raw, None, Path::new(NO_LIST)).unwrap_err(),
             "must be inside your home folder"
         );
-        assert!(read_folder(path.to_str().unwrap(), Some(&path)).is_err());
+        assert!(read_folder(path.to_str().unwrap(), Some(&path), Path::new(NO_LIST)).is_err());
         // Component-wise: `/x/ab` is not below `/x/a`.
         let sibling = path.join("a");
         std::fs::create_dir(&sibling).unwrap();
         std::fs::create_dir(path.join("ab")).unwrap();
-        assert!(read_folder(path.join("ab").to_str().unwrap(), Some(&sibling)).is_err());
+        assert!(
+            read_folder(
+                path.join("ab").to_str().unwrap(),
+                Some(&sibling),
+                Path::new(NO_LIST),
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn the_config_reader_checks_the_descriptor_and_the_size() {
+    fn the_config_is_read_only_when_it_is_a_small_regular_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (one, other) = (dir.path().join("one"), dir.path().join("other"));
-        std::fs::write(&one, "[remote \"origin\"]").unwrap();
-        std::fs::write(&other, "[remote \"origin\"]").unwrap();
-        let before = std::fs::symlink_metadata(&one).unwrap();
-        assert!(read_checked(&one, &before).is_some());
-        // The path now names another file (another inode).
-        assert!(read_checked(&other, &before).is_none());
-
-        for (size, readable) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
-            let file = dir.path().join(format!("size{size}"));
-            std::fs::write(&file, "a".repeat(size)).unwrap();
-            let meta = std::fs::symlink_metadata(&file).unwrap();
-            assert_eq!(read_checked(&file, &meta).is_some(), readable, "{size}");
-        }
-        // A file that was small when looked at and grew before the read.
-        let grown = dir.path().join("grown");
-        std::fs::write(&grown, "a").unwrap();
-        let meta = std::fs::symlink_metadata(&grown).unwrap();
-        std::fs::write(&grown, "a".repeat(100_000)).unwrap();
-        assert!(read_checked(&grown, &meta).is_none());
+        let folder = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(folder.join(".git")).unwrap();
+        let config = folder.join(".git/config");
+        let origin = |extra: usize| {
+            format!(
+                "[remote \"origin\"]\n\turl = https://h/o/r\n#{}\n",
+                "x".repeat(extra)
+            )
+        };
+        let read = || {
+            read_folder(
+                folder.to_str().unwrap(),
+                Some(folder.parent().unwrap()),
+                Path::new(NO_LIST),
+            )
+            .unwrap()
+            .home_repo
+        };
+        std::fs::write(&config, origin(0)).unwrap();
+        assert_eq!(read().as_deref(), Some("https://h/o/r"));
+        // Over 64 KiB it is not read.
+        std::fs::write(&config, origin(70_000)).unwrap();
+        assert_eq!(read(), None);
         // A link is not a regular file.
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&one, &link).unwrap();
-        assert!(read_config(&link).is_none());
+        let target = folder.join("elsewhere");
+        std::fs::write(&target, origin(0)).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink(&target, &config).unwrap();
+        assert_eq!(read(), None);
     }
 }

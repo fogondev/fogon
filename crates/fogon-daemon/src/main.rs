@@ -13,12 +13,14 @@ mod events;
 mod factory_file;
 mod line;
 mod pass;
+mod projects;
 mod query;
 mod setup;
 mod sse;
 mod store;
+mod swap;
+mod sync;
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,20 +29,19 @@ use std::time::Duration;
 
 use clap::Parser;
 use fogon_core::factory::application::{
-    BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError,
-    WorkflowTemplate, load_factory, resolve_token, sync_scope,
+    BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError, LoadedFactory,
+    load_factory_with_folders, resolve_token, sync_scope,
 };
-use fogon_core::factory::domain::{Factory, Role, Timestamp};
+use fogon_core::factory::domain::{Factory, Timestamp};
 use fogon_core::metrics::domain::{CostRules, StageRules};
-use fogon_core::pass::domain::{Gate, github_repo};
-use fogon_core::shared::domain::{Name, Secret};
+use fogon_core::shared::domain::Secret;
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
-use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
+use fogon_yaml::{DiskFolders, EmbeddedBrigadePack, YamlFactoryFile};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Mutex, Notify, watch};
 
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::approvals::AgentsSetup;
@@ -48,7 +49,8 @@ use crate::brigade::Brigade;
 use crate::connection::{Connection, remove};
 use crate::engine::{Engine, Routing};
 use crate::events::EventLog;
-use crate::pass::PassSetup;
+use crate::projects::{Loaded, pass_setup, roster};
+use crate::swap::Swap;
 
 /// How long the daemon waits for the server to drain after the stop signal.
 const STOP_BACKSTOP: Duration = Duration::from_secs(5);
@@ -139,7 +141,7 @@ fn parse_user(value: &str) -> Result<String, String> {
 }
 
 /// The process environment, as the `Environment` port.
-struct ProcessEnvironment;
+pub(crate) struct ProcessEnvironment;
 
 impl Environment for ProcessEnvironment {
     fn var(&self, name: &str) -> Option<String> {
@@ -181,10 +183,15 @@ fn locate(explicit: Option<PathBuf>, home: &Path) -> PathBuf {
     }
 }
 
-/// Loads the factory and reads its Multica token; `None` when there is no file (setup mode).
-fn load(config: &Path) -> Result<Option<(Factory, Secret)>, String> {
-    let factory = match load_factory(&YamlFactoryFile::new(config), &ProcessEnvironment) {
-        Ok(factory) => factory,
+/// Loads the factory with the projects of the opened folders and reads its Multica token; `None`
+/// when there is no file (setup mode).
+fn load(config: &Path, folders: &DiskFolders) -> Result<Option<(LoadedFactory, Secret)>, String> {
+    let loaded = match load_factory_with_folders(
+        &YamlFactoryFile::new(config),
+        folders,
+        &ProcessEnvironment,
+    ) {
+        Ok(loaded) => loaded,
         Err(LoadFactoryError::Source(FactorySourceError::NotFound { .. })) => return Ok(None),
         Err(LoadFactoryError::Source(error)) => return Err(error.to_string()),
         Err(LoadFactoryError::Invalid(issues)) => {
@@ -192,7 +199,7 @@ fn load(config: &Path) -> Result<Option<(Factory, Secret)>, String> {
             return Err(format!("{}: {}", config.display(), lines.join("; ")));
         }
     };
-    let settings = factory.orchestrator();
+    let settings = loaded.factory.orchestrator();
     let base_url = normalize_base_url(settings.url())
         .map_err(|problem| format!("orchestrator.url is invalid: {problem}"))?;
     let key = CredentialKey::orchestrator(&base_url);
@@ -203,12 +210,12 @@ fn load(config: &Path) -> Result<Option<(Factory, Secret)>, String> {
         store::open().as_ref(),
     )
     .map_err(|error| error.to_string())?;
-    Ok(Some((factory, token.secret)))
+    Ok(Some((loaded, token.secret)))
 }
 
 /// The collector's engine: the adapter for the file's orchestrator, on the state.
 fn engine(
-    factory: &Factory,
+    factory: &Arc<Factory>,
     token: &Secret,
     state: SqliteStateStore,
     events: Arc<EventLog>,
@@ -228,7 +235,7 @@ fn engine(
     let costing = CostRules::from_factory(factory);
     let setup = pass_setup(factory, &template);
     let routing = Routing {
-        factory: factory.clone(),
+        factory: Swap::new(factory.clone()),
         template,
         file: Some((file.to_path_buf(), agents)),
     };
@@ -239,100 +246,6 @@ fn engine(
         (stages, costing, roster(factory), setup, routing),
         events,
     ))
-}
-
-/// What the pass needs of the factory: the gate steps of the workflow (a step with a return
-/// status and a handler) and each project's repositories on GitHub as `owner/name`.
-fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
-    let gates = template
-        .steps
-        .iter()
-        .filter(|step| step.back_status_key.is_some() && step.status_key != "ready_for_human")
-        .filter_map(|step| {
-            Some(Gate {
-                status_key: step.status_key.clone(),
-                role: step.handler?,
-            })
-        })
-        .collect();
-    let repos = factory
-        .projects()
-        .iter()
-        .map(|project| {
-            let repos = project
-                .repos
-                .iter()
-                .filter_map(|repo| github_repo(&repo.url))
-                .collect();
-            (project.name.as_str().to_owned(), repos)
-        })
-        .collect();
-    let mut backs = HashMap::new();
-    for step in &template.steps {
-        if let Some(back) = &step.back_status_key {
-            backs
-                .entry(step.status_key.clone())
-                .or_insert_with(|| back.clone());
-        }
-    }
-    PassSetup {
-        gates,
-        repos,
-        backs,
-    }
-}
-
-/// Each project with the name of its Chief of Staff agent: the first of its team with that role.
-fn roster(factory: &Factory) -> Vec<(String, Option<String>)> {
-    factory
-        .projects()
-        .iter()
-        .map(|project| {
-            let cos = project
-                .team
-                .iter()
-                .find(|member| {
-                    factory
-                        .agents()
-                        .iter()
-                        .any(|agent| agent.name == **member && agent.role == Role::ChiefOfStaff)
-                })
-                .map(|member| member.as_str().to_owned());
-            (project.name.as_str().to_owned(), cos)
-        })
-        .collect()
-}
-
-/// The body of `GET /v1/kitchen`, in file order.
-fn kitchen(factory: &Factory) -> Value {
-    let orchestrator = factory.orchestrator();
-    json!({
-        "orchestrator": {
-            "kind": "multica",
-            "url": orchestrator.url(),
-            "workspace": orchestrator.workspace(),
-        },
-        "projects": factory.projects().iter().map(|project| json!({
-            "name": project.name.as_str(),
-            "repos": project.repos.iter()
-                .map(|repo| json!({"url": repo.url, "home": repo.home}))
-                .collect::<Vec<_>>(),
-            "team": project.team.iter().map(Name::as_str).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-        "agents": factory.agents().iter().map(|agent| json!({
-            "name": agent.name.as_str(),
-            "display_name": agent.display_name,
-            "role": agent.role.id(),
-            "provider": agent.provider.id(),
-            "runtime": agent.runtime.as_str(),
-            "tagline": Value::Null,
-        })).collect::<Vec<_>>(),
-        "runtimes": factory.runtimes().iter().map(|runtime| json!({
-            "name": runtime.name.as_str(),
-            "kind": runtime.kind.id(),
-            "machine": runtime.machine,
-        })).collect::<Vec<_>>(),
-    })
 }
 
 /// Waits for `SIGINT` or `SIGTERM`. The handlers are installed when this is called, not when the
@@ -383,7 +296,8 @@ async fn run(cli: Cli) -> Result<(), String> {
         allow_origins,
     } = cli;
     let config = locate(config, &home);
-    let loaded = load(&config)?;
+    let folders = DiskFolders::beside(&config, 0).unwrap_or_else(|| DiskFolders::of_home(&home, 0));
+    let loaded = load(&config, &folders)?;
     let defaults = AgentsSetup::default();
     let agents = AgentsSetup {
         dir: agents_dir.unwrap_or(defaults.dir),
@@ -401,12 +315,18 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let events = Arc::new(EventLog::new()?);
     let (stop_tx, stop_rx) = watch::channel(false);
+    let (loaded, token) = match loaded {
+        Some((loaded, token)) => (Some(loaded), Some(token)),
+        None => (None, None),
+    };
+    let loaded = Loaded::new(loaded);
     let engine = loaded
+        .factory
         .as_ref()
+        .zip(token.as_ref())
         .map(|(factory, token)| engine(factory, token, state, events.clone(), (&config, agents)))
         .transpose()?
         .map(Arc::new);
-    let factory = loaded.map(|(factory, _)| factory);
     let memory = memory_path(memory, &home);
 
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -426,19 +346,24 @@ async fn run(cli: Cli) -> Result<(), String> {
             "contract_version": CONTRACT_VERSION,
             "started_at": connection.started_at,
             "pid": std::process::id(),
-            "setup_mode": factory.is_none(),
+            "setup_mode": loaded.factory.is_none(),
             "collector": {
                 "poll_interval_seconds": poll_interval,
                 "last_success_at": Value::Null,
                 "last_error": Value::Null,
             },
         }),
-        kitchen: factory.as_ref().map(kitchen),
-        brigade: factory.clone().map(|factory| Brigade::new(factory, memory)),
+        brigade: loaded
+            .factory
+            .clone()
+            .map(|factory| Brigade::new(factory, memory)),
         engine: engine.clone(),
         events,
         stop: stop_rx,
-        factory: factory.map(Arc::new),
+        loaded: Swap::new(Arc::new(loaded)),
+        config: config.clone(),
+        folders: folders.path().to_owned(),
+        projects_lock: Mutex::new(()),
         home: std::fs::canonicalize(&home).ok(),
         doctor_lock: tokio::sync::Mutex::new(()),
         check_lock: tokio::sync::Mutex::new(()),

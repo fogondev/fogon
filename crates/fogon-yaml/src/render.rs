@@ -9,7 +9,7 @@ const HEADER: &str =
     "# Written by fogon init. Secrets never live here: the token is in the system keychain.\n";
 
 /// A double-quoted YAML scalar: backslash, quote and every control or line-break character escaped.
-fn quoted(value: &str) -> String {
+pub(crate) fn quoted(value: &str) -> String {
     let mut text = String::with_capacity(value.len() + 2);
     text.push('"');
     for c in value.chars() {

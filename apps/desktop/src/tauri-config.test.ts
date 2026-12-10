@@ -43,6 +43,7 @@ describe("the main capability", () => {
       "notification:allow-notify",
       "allow-fogond-connection",
       "allow-fogond-start",
+      "allow-pick-folder",
       { identifier: "opener:allow-open-url", allow: [{ url: "https://*" }] },
     ]);
     expect(JSON.stringify(capability.permissions)).not.toContain("core:default");
