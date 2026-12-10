@@ -4,6 +4,7 @@ import {
   Chip,
   EmptyState,
   List,
+  ListColumns,
   ListRow,
   ListSkeleton,
   Page,
@@ -49,7 +50,7 @@ function Stations() {
         <BrigadeError error={query.error} onRetry={() => void query.refetch()} />
       ) : (
         <Card padding="none">
-          <Columns />
+          <ListColumns leading="w-7" title="Station" columns={COLUMNS} chevron />
           {query.data === undefined ? (
             <ListSkeleton label="Loading the stations" rows={4} twoLine leading className="p-1" />
           ) : query.data.stations.length === 0 ? (
@@ -74,23 +75,11 @@ function Stations() {
 const PROVIDER = "w-28";
 const RUNTIME = "w-20";
 
-/** The column names over the rows. The rows say the same to a screen reader, so this is for the eyes only. */
-function Columns() {
-  return (
-    <div
-      aria-hidden
-      className="flex h-8 items-center gap-3 border-b border-surface-border px-3 text-label font-medium text-ink-faint"
-    >
-      <span className="w-7 shrink-0" />
-      <span className="min-w-0 flex-1">Station</span>
-      <span className="flex shrink-0 items-center gap-2">
-        <span className={PROVIDER}>Provider</span>
-        <span className={RUNTIME}>Runtime</span>
-      </span>
-      <span className="w-4 shrink-0" />
-    </div>
-  );
-}
+/** The column names over the rows; the rows say the same to a screen reader. */
+const COLUMNS = [
+  { label: "Provider", width: PROVIDER },
+  { label: "Runtime", width: RUNTIME },
+];
 
 function Meta({ label, value, width }: { label: string; value: string; width: string }) {
   return (

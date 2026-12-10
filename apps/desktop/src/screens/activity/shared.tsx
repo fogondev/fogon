@@ -1,8 +1,7 @@
 import { FogondError } from "@fogon/fogond-client";
 import { Button, Notice } from "@fogon/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { MISSING } from "./format.ts";
 
 /** `value`, but only after it has stopped changing for `ms`; the same object while its JSON is unchanged. */
 export function useDebounced<T>(value: T, ms: number): T {
@@ -14,34 +13,6 @@ export function useDebounced<T>(value: T, ms: number): T {
     return () => clearTimeout(timer);
   }, [json, ms]);
   return settled;
-}
-
-/** A table cell's value, or a faint dash when there is none (so "nothing" never reads as a zero). */
-export function Value({ text }: { text: string | null }) {
-  return text === null ? <span className="text-ink-faint">{MISSING}</span> : text;
-}
-
-/**
- * A table with its visible title above it. The title is the table's caption for assistive technology already
- * (`DataTable`'s `label`), so the visible one is hidden from it.
- */
-export function TableBlock({
-  title,
-  className,
-  children,
-}: {
-  title: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className={className}>
-      <p aria-hidden className="mb-1 text-label font-medium text-ink-muted">
-        {title}
-      </p>
-      {children}
-    </div>
-  );
 }
 
 function codeOf(error: unknown): string {

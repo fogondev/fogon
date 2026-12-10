@@ -1,5 +1,5 @@
 import type { components } from "@fogon/fogond-client";
-import { TriangleAlert } from "lucide-react";
+import { InlineWarning } from "@fogon/ui";
 
 type PullRequest = components["schemas"]["PullRequest"];
 export type SinceChecks = NonNullable<PullRequest["since_checks"]>;
@@ -25,30 +25,22 @@ export function sinceLine(since: SinceChecks): string {
 export function SinceWarning({ since }: { since: SinceChecks }) {
   const ahead = since.status === "ahead";
   return (
-    <div className="flex min-w-0 items-start gap-2 text-body-sm">
-      <TriangleAlert
-        aria-hidden
-        size={16}
-        strokeWidth={1.75}
-        className="mt-0.5 shrink-0 text-status-warning"
-      />
-      <div className="min-w-0 flex-1">
-        <p className="text-ink-foreground">
-          {ahead
-            ? `Changed after the checks: the gates approved ${shortHead(since)}; since then:`
-            : sinceLine(since)}
-        </p>
-        {ahead ? (
-          <ul aria-label="Files changed after the checks" className="mt-1 flex flex-col gap-0.5">
-            {since.files.map((file) => (
-              <li key={file} title={file} className="truncate font-mono text-label text-ink-muted">
-                {file}
-              </li>
-            ))}
-            {since.files_truncated ? <li className="text-label text-ink-faint">and more</li> : null}
-          </ul>
-        ) : null}
-      </div>
-    </div>
+    <InlineWarning className="text-ink-foreground">
+      <p>
+        {ahead
+          ? `Changed after the checks: the gates approved ${shortHead(since)}; since then:`
+          : sinceLine(since)}
+      </p>
+      {ahead ? (
+        <ul aria-label="Files changed after the checks" className="mt-1 flex flex-col gap-0.5">
+          {since.files.map((file) => (
+            <li key={file} title={file} className="truncate font-mono text-label text-ink-muted">
+              {file}
+            </li>
+          ))}
+          {since.files_truncated ? <li className="text-label text-ink-faint">and more</li> : null}
+        </ul>
+      ) : null}
+    </InlineWarning>
   );
 }

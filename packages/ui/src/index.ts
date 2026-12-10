@@ -25,12 +25,14 @@ export {
 export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {
+  CellValue,
   type ColumnPriority,
   DataTable,
   type DataTableColumn,
   type DataTableProps,
   type DataTableSort,
   type SortDirection,
+  type TableBreakpoint,
 } from "./data-table.tsx";
 export {
   type DateRange,
@@ -56,6 +58,8 @@ export {
   type FieldErrorProps,
   InlineCode,
   type InlineCodeProps,
+  InlineWarning,
+  type InlineWarningProps,
   Notice,
   type NoticeProps,
   type NoticeTone,
@@ -78,6 +82,7 @@ export {
   type Instant,
   issueStatus,
   issueStatusLabel,
+  MISSING,
   runStatus,
   stationName,
   stationStatus,
@@ -99,6 +104,9 @@ export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
 export { safeHttpsUrl } from "./lib/url.ts";
 export {
   List,
+  type ListColumn,
+  ListColumns,
+  type ListColumnsProps,
   ListGroup,
   type ListGroupProps,
   type ListProps,

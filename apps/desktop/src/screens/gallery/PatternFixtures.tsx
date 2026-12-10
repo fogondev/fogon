@@ -1,16 +1,29 @@
 import {
   Button,
+  Card,
+  CellValue,
+  Chip,
   CodeBlock,
+  CodeSnippet,
+  DataTable,
+  type DataTableColumn,
   EmptyState,
+  InlineWarning,
   KeyValue,
+  List,
+  ListColumns,
+  ListRow,
   OutsideLink,
   Page,
   PageHeader,
   SidePanel,
   Skeleton,
+  StationAvatar,
   StatusBadge,
+  stationName,
   Textarea,
 } from "@fogon/ui";
+import { GitPullRequest } from "lucide-react";
 import type { ReactNode } from "react";
 import { openOutside } from "../../app/links.tsx";
 import type { FixtureContext } from "./DataFixtures.tsx";
@@ -24,6 +37,30 @@ const CONFIG = JSON.stringify(
   null,
   2,
 );
+
+interface Gate {
+  gate: string;
+  median: string | null;
+  rejections: number | null;
+}
+
+const GATES: Gate[] = [
+  { gate: "Integration", median: "12m 4s", rejections: 1 },
+  { gate: "QA review", median: null, rejections: 0 },
+  { gate: "Security review", median: "3m 40s", rejections: null },
+];
+
+const GATE_COLUMNS: DataTableColumn<Gate>[] = [
+  { key: "gate", header: "Gate", cell: (g) => g.gate, grow: true },
+  { key: "median", header: "Median", cell: (g) => <CellValue value={g.median} />, align: "end" },
+  {
+    key: "rejections",
+    header: "Rejections",
+    cell: (g) => <CellValue value={g.rejections === null ? null : String(g.rejections)} />,
+    align: "end",
+    priority: "low",
+  },
+];
 
 /**
  * The pieces the screens built first and the system took in: links, page slots, code, panels and the smaller
@@ -114,6 +151,121 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           ]}
         />
       </SidePanel>
+    </div>
+  ),
+  "list-row-body": () => (
+    <Card padding="none" className="max-w-3xl p-1">
+      <List label="Pull requests">
+        <ListRow
+          leading={
+            <GitPullRequest aria-hidden size={16} strokeWidth={1.75} className="text-ink-muted" />
+          }
+          title={<span className="font-medium">Waitlist API: double opt-in endpoint</span>}
+          description="fogondev/fogon #41 · 9c41e0b"
+          trailing={
+            <>
+              <StatusBadge size="sm" status="done" label="CI passing" />
+              <OutsideLink href="https://github.com/fogondev/fogon/pull/41" onOpen={openOutside}>
+                Open on GitHub
+              </OutsideLink>
+            </>
+          }
+          body={null}
+        />
+        <ListRow
+          leading={
+            <GitPullRequest aria-hidden size={16} strokeWidth={1.75} className="text-ink-muted" />
+          }
+          title={<span className="font-medium">Confirmation email template and copy</span>}
+          description="fogondev/fogon #42 · e73b5a9"
+          trailing={<StatusBadge size="sm" status="cooking" label="CI running" />}
+          body={<InlineWarning>Changed after the checks: the gates approved 9c41e0b</InlineWarning>}
+        />
+        <ListRow
+          title="A row without a leading item"
+          description="Its body lines up with the title"
+          trailing={
+            <>
+              <Button size="sm">Deny</Button>
+              <Button size="sm">Allow always</Button>
+            </>
+          }
+          body={<CodeSnippet code="fogon permissions install developer" className="max-w-sm" />}
+        />
+      </List>
+    </Card>
+  ),
+  "list-columns": () => (
+    <Card padding="none" className="max-w-2xl">
+      <ListColumns
+        leading="w-7"
+        title="Station"
+        columns={[
+          { label: "Provider", width: "w-28" },
+          { label: "Runtime", width: "w-20" },
+        ]}
+        chevron
+      />
+      <List label="Stations" className="p-1">
+        {(["developer", "ciso"] as const).map((station) => (
+          <ListRow
+            key={station}
+            href={`#${station}`}
+            leading={<StationAvatar station={station} />}
+            title={stationName(station)}
+            description={station === "developer" ? "Writes the code" : "Guards the kitchen"}
+            trailing={
+              <>
+                <span className="flex w-28">
+                  <Chip size="sm">claude-code</Chip>
+                </span>
+                <span className="flex w-20">
+                  <Chip size="sm">host</Chip>
+                </span>
+              </>
+            }
+            chevron
+          />
+        ))}
+      </List>
+    </Card>
+  ),
+  "data-table-title": () => (
+    <div className="grid max-w-4xl gap-x-8 gap-y-6 md:grid-cols-2">
+      <DataTable
+        label="Time per gate"
+        title="Time per gate"
+        columns={GATE_COLUMNS}
+        rows={GATES}
+        rowKey={(gate) => gate.gate}
+      />
+      <div className="w-80">
+        <DataTable
+          label="Time per gate, in a side panel"
+          title="In a side panel: rejections from 24rem"
+          columns={GATE_COLUMNS}
+          rows={GATES}
+          rowKey={(gate) => gate.gate}
+          hideBelow={{ low: "24rem" }}
+        />
+      </div>
+    </div>
+  ),
+  "inline-warning": () => (
+    <div className="flex max-w-xl flex-col gap-3">
+      <InlineWarning>
+        <span className="font-medium text-ink-foreground">This can run code.</span> It runs the
+        repository's build scripts.
+      </InlineWarning>
+      <InlineWarning className="text-ink-foreground">
+        Changed after the checks: the gates approved 9c41e0b
+      </InlineWarning>
+      <div className="flex flex-col gap-0.5">
+        <p className="text-body-sm text-ink-foreground">
+          Merges 2 pull requests at the heads shown.
+        </p>
+        <InlineWarning size="sm">1 of 2 changed after the checks</InlineWarning>
+      </div>
     </div>
   ),
   "outside-link": () => (

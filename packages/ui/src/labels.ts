@@ -277,3 +277,6 @@ export function formatDay(at: Instant, options: TimeFormatOptions = {}): string 
     ...(sameYear ? {} : { year: "numeric" }),
   });
 }
+
+/** What a cell or a value shows when the daemon does not have one: a dash, so nothing never reads as a zero. */
+export const MISSING = "—";

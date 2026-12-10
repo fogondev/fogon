@@ -91,16 +91,9 @@ function ErrorNotice({ error, onRetry }: { error: unknown; onRetry: () => void }
   }
 }
 
-/**
- * An issue as a row's title: key and title on one line. The marker lets the screen give the focus back to the row
- * an issue was opened from when its detail closes.
- */
-function IssueTitle({ issue, source }: { issue: IssueRef; source: string }) {
-  return (
-    <span data-issue-row={source} className="flex min-w-0">
-      <IssueLink issueKey={issue.key} title={issue.title ?? "Untitled issue"} />
-    </span>
-  );
+/** An issue as a row's title: key and title on one line. */
+function IssueTitle({ issue }: { issue: IssueRef }) {
+  return <IssueLink issueKey={issue.key} title={issue.title ?? "Untitled issue"} />;
 }
 
 /** A moment `seconds` before the board was collected: what the daemon's ages count from. */
@@ -327,11 +320,7 @@ export function Service() {
                           </span>
                         }
                         description={
-                          on === null ? (
-                            "Nothing on the burner"
-                          ) : (
-                            <IssueTitle issue={on} source={`burners:${on.key}`} />
-                          )
+                          on === null ? "Nothing on the burner" : <IssueTitle issue={on} />
                         }
                         trailing={<StatusBadge status={stationStatus(burner.state)} size="sm" />}
                         {...(on === null
@@ -339,6 +328,8 @@ export function Service() {
                           : {
                               onSelect: () => select("burners", on.key),
                               selected: on.key === selected,
+                              // Gives the focus back to this row when the issue's detail closes.
+                              "data-issue-row": `burners:${on.key}`,
                             })}
                       />
                     );
@@ -364,7 +355,8 @@ export function Service() {
                       return (
                         <ListRow
                           key={issue.key}
-                          title={<IssueTitle issue={issue} source={`pass:${issue.key}`} />}
+                          title={<IssueTitle issue={issue} />}
+                          data-issue-row={`pass:${issue.key}`}
                           trailing={
                             <>
                               {issue.pr_count > 0 && (
@@ -408,7 +400,8 @@ export function Service() {
                     {rail.map((issue) => (
                       <ListRow
                         key={issue.key}
-                        title={<IssueTitle issue={issue} source={`rail:${issue.key}`} />}
+                        title={<IssueTitle issue={issue} />}
+                        data-issue-row={`rail:${issue.key}`}
                         trailing={
                           issue.fired_at === null ? undefined : <Timestamp at={issue.fired_at} />
                         }

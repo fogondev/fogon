@@ -5,6 +5,8 @@ import {
   EmptyState,
   githubProblem,
   InlineCode,
+  List,
+  ListRow,
   Notice,
   OutsideLink,
   Section,
@@ -23,9 +25,7 @@ type PullRequest = components["schemas"]["PullRequest"];
 function PullIcon({ state }: { state: string }) {
   const Icon =
     state === "merged" ? GitMerge : state === "closed" ? GitPullRequestClosed : GitPullRequest;
-  return (
-    <Icon aria-hidden size={16} strokeWidth={1.75} className="mt-0.5 shrink-0 text-ink-muted" />
-  );
+  return <Icon aria-hidden size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" />;
 }
 
 /**
@@ -37,44 +37,44 @@ function PullRequestRow({ pr }: { pr: PullRequest }) {
   const review = reviewLabel(pr.review_decision);
   const state = prStateLabel(pr.state);
   return (
-    <li className="flex min-w-0 gap-3 px-4 py-3">
-      <PullIcon state={pr.state} />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
-          <div className="flex min-w-[min(100%,12rem)] flex-1 flex-col gap-0.5">
-            <p className="text-body-sm font-medium text-ink-foreground">
-              <SafeText text={pr.title ?? "Untitled pull request"} />
-            </p>
-            <p className="flex min-w-0 items-center gap-1.5 text-label text-ink-muted">
-              <span className="truncate tabular-nums">{`${pr.repo} #${pr.number}`}</span>
-              {pr.head_sha === null ? null : (
-                <>
-                  <span aria-hidden className="text-ink-faint">
-                    ·
-                  </span>
-                  <span className="font-mono text-ink-muted" title={pr.head_sha}>
-                    {pr.head_sha.slice(0, 7)}
-                  </span>
-                </>
-              )}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {state === null ? null : (
-              <StatusBadge size="sm" status={state.status} label={state.label} />
-            )}
-            <StatusBadge size="sm" status={ci.status} label={ci.label} />
-            {review === null ? null : (
-              <StatusBadge size="sm" status={review.status} label={review.label} />
-            )}
-            <OutsideLink href={pr.url} onOpen={openOutside}>
-              Open on GitHub
-            </OutsideLink>
-          </div>
-        </div>
-        {pr.since_checks ? <SinceWarning since={pr.since_checks} /> : null}
-      </div>
-    </li>
+    <ListRow
+      leading={<PullIcon state={pr.state} />}
+      title={
+        <span className="font-medium">
+          <SafeText text={pr.title ?? "Untitled pull request"} />
+        </span>
+      }
+      description={
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate tabular-nums">{`${pr.repo} #${pr.number}`}</span>
+          {pr.head_sha === null ? null : (
+            <>
+              <span aria-hidden className="text-ink-faint">
+                ·
+              </span>
+              <span className="font-mono" title={pr.head_sha}>
+                {pr.head_sha.slice(0, 7)}
+              </span>
+            </>
+          )}
+        </span>
+      }
+      trailing={
+        <>
+          {state === null ? null : (
+            <StatusBadge size="sm" status={state.status} label={state.label} />
+          )}
+          <StatusBadge size="sm" status={ci.status} label={ci.label} />
+          {review === null ? null : (
+            <StatusBadge size="sm" status={review.status} label={review.label} />
+          )}
+          <OutsideLink href={pr.url} onOpen={openOutside}>
+            Open on GitHub
+          </OutsideLink>
+        </>
+      }
+      body={pr.since_checks ? <SinceWarning since={pr.since_checks} /> : null}
+    />
   );
 }
 
@@ -117,12 +117,12 @@ export function PullRequests({ pass }: { pass: Pass }) {
           />
         </Card>
       ) : (
-        <Card padding="none">
-          <ul aria-label="Pull requests" className="flex flex-col divide-y divide-surface-border">
+        <Card padding="none" className="p-1">
+          <List label="Pull requests">
             {pass.prs.map((pr) => (
               <PullRequestRow key={pr.url} pr={pr} />
             ))}
-          </ul>
+          </List>
         </Card>
       )}
       {pass.prs_ignored > 0 ? (

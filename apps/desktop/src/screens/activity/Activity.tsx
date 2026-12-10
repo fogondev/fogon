@@ -1,6 +1,7 @@
 import { buildPath, type components, isIssueKey, isName, keys } from "@fogon/fogond-client";
 import {
   Button,
+  CellValue,
   DataTable,
   type DataTableColumn,
   type DateRange,
@@ -28,7 +29,7 @@ import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { rangeToParams } from "./format.ts";
 import { Stats } from "./Stats.tsx";
-import { ActivityError, useDebounced, Value } from "./shared.tsx";
+import { ActivityError, useDebounced } from "./shared.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
 type RunsPage = { runs: ActivityRun[]; next_cursor: string | null };
@@ -89,14 +90,14 @@ const COLUMNS: DataTableColumn<ActivityRun>[] = [
   {
     key: "duration",
     header: "Duration",
-    cell: (run) => <Value text={formatDuration(run.duration_seconds)} />,
+    cell: (run) => <CellValue value={formatDuration(run.duration_seconds)} />,
     align: "end",
     priority: "low",
   },
   {
     key: "tokens",
     header: "Tokens",
-    cell: (run) => <Value text={formatTokens(run.tokens.total)} />,
+    cell: (run) => <CellValue value={formatTokens(run.tokens.total)} />,
     align: "end",
     priority: "low",
   },

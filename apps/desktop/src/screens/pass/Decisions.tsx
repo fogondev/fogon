@@ -5,12 +5,13 @@ import {
   DialogContent,
   DialogFooter,
   FieldError,
+  InlineWarning,
   issueStatusLabel,
   StatusBadge,
   Textarea,
 } from "@fogon/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, TriangleAlert } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import { useRef, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
@@ -205,17 +206,11 @@ export function Decisions({ pass }: { pass: Pass }) {
             <p className="text-ink-muted">{mergeNote}</p>
           )}
           {mergeNote === null && changed > 0 ? (
-            <p className="flex items-center gap-1.5 text-label text-ink-muted">
-              <TriangleAlert
-                aria-hidden
-                size={14}
-                strokeWidth={1.75}
-                className="shrink-0 text-status-warning"
-              />
+            <InlineWarning size="sm">
               {count === 1
                 ? "It changed after the checks"
                 : `${changed} of ${count} changed after the checks`}
-            </p>
+            </InlineWarning>
           ) : null}
           {backMissing ? (
             <p className="text-label text-ink-muted">
@@ -251,15 +246,7 @@ export function Decisions({ pass }: { pass: Pass }) {
                   <span className="font-mono">{(p.head_sha ?? "").slice(0, 7)}</span>
                 </span>
                 {p.since_checks ? (
-                  <span className="flex items-center gap-1.5 text-label text-ink-muted">
-                    <TriangleAlert
-                      aria-hidden
-                      size={14}
-                      strokeWidth={1.75}
-                      className="shrink-0 text-status-warning"
-                    />
-                    {sinceLine(p.since_checks)}
-                  </span>
+                  <InlineWarning size="sm">{sinceLine(p.since_checks)}</InlineWarning>
                 ) : null}
               </li>
             ))}

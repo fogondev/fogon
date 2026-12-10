@@ -1,13 +1,5 @@
 import type { DateRange } from "@fogon/ui";
 
-/** What a table cell shows for a value the daemon does not have. */
-export const MISSING = "—";
-
-/** A formatted value, or the dash when the formatter had nothing to show. */
-export function orDash(text: string | null): string {
-  return text ?? MISSING;
-}
-
 /** `YYYY-MM-DD` as the RFC 3339 instant at its midnight UTC; null when it is not a calendar date. */
 export function dayToInstant(day: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
