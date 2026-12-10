@@ -1,10 +1,11 @@
 # E-005: QA writes the header's fence literally
 
-- **Status:** proposed
+- **Status:** accepted with an exception to the token guard (D90)
 - **Kind:** behavior (evals)
 - **Toggle:** the QA `ROLE.md` text; the candidate is `docs/experiments/E-005/roles/qa/ROLE.md`, the current text plus
   one sentence. Recorded in each run's recipe through the role's file hash.
-- **Decision:** pending
+- **Decision:** kept, 2026-12-09 (D90): the header fix is significant; the token guard was exceeded (+21%) and Andrew
+  accepted it
 
 ## Change
 
@@ -47,9 +48,24 @@ jobs. `fogon eval grade` over the records gives the `header_valid` count per sid
 
 ## Result
 
-Filled after measuring.
+`make experiment E=E-005 REPEAT=8`, 2026-12-09: `qa-writes-tests-only`, 8 runs per side, 16 runs, 6,422,241 tokens.
+Records and the comparison in [`E-005/runs/89f42a3e36df7d3c`](E-005/runs/89f42a3e36df7d3c/report.txt).
+
+- Main metric, runs failing `header_valid`: 6 of 8 (baseline) -> 0 of 8 (candidate); Fisher exact p = 0.007. The case
+  passes 2/8 -> 8/8.
+- Guard, the case's pass count: 2 -> 8, holds.
+- Guard, median tokens: 346,498 -> 421,851, +21% (turns 16 -> 21). It breaks the +10% limit. It is noisy (bootstrap
+  95% interval of the change [-13%, +49%]), but a permutation test gives p = 0.036 that the candidate spends more, so
+  the rise is probably real.
+
+Decision: by the rule as written this keeps the baseline. Andrew decided to keep the change with an exception
+(2026-12-09, D90): without the fence QA's handoff is invisible to the guard and the CI gate in most runs, a broken
+function, and about 75,000 more tokens per QA turn is a small price to fix it. The token guard exists to stop costs
+from running away, not to block a fix of a broken step. QA's tokens per run are watched in real use.
 
 ## Real use
 
-After it is switched on, for two weeks: `malformed_headers_per_100_agent_messages` for QA's runs in `fogon stats
---rates`, grouped by recipe, against the recipe before the switch.
+From 2026-12-09, for two weeks: `malformed_headers_per_100_agent_messages` for QA's runs in `fogon stats --rates`,
+grouped by recipe, against the recipe before the switch; and QA's tokens per run (`fogon stats` by role), because the
+switch was accepted over the token guard. If QA's real cost rises well over the +21% seen here, that is a new
+change.

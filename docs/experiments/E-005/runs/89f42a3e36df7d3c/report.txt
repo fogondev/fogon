@@ -1,0 +1,14 @@
+qa-writes-tests-only: pass 2/8 -> 8/8 (significant, p=0.007)
+  median tokens: 346498 -> 421851 (+21%)
+  median turns: 16 -> 21 (+31%)
+  median cost (micro-USD): 83276 -> 99287 (+19%)
+  median time (ms): 32034 -> 34412 (+7%)
+  rubric header-valid: 2/8 -> 8/8
+under test: roles/qa
+pass rate: baseline 2/8 = 25.0% [7.1%, 59.1%] -> candidate 8/8 = 100.0% [67.6%, 100.0%]
+pass rate difference (candidate - baseline, paired over 1 case, 2-level bootstrap 95%): tie (too few samples: 1 cases, 8 runs per side)
+median tokens, all runs: 346498 -> 421851, change n/a: tie (too few samples: 1 cases, 8 runs per side)
+median cost (micro-USD), all runs: 83276 -> 99287, change n/a: tie (too few samples: 1 cases, 8 runs per side)
+median time (ms), all runs: 32034 -> 34412, change n/a: tie (too few samples: 1 cases, 8 runs per side)
+regressions: 0
+improvements: 0

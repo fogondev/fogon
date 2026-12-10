@@ -58,7 +58,7 @@ The runner writes one bundle per run, `<out>/<name>.evidence.md`, where `<name>`
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`.
+Every comment you post starts with a YAML header (D16), then free text. Write the comment to a file under `.fogon/tmp/` and post it with `multica issue comment add <issue> --content-file <file>`. The header is a fenced block written literally: the comment's first line is ```` ```yaml ````, then the header fields, then a line ```` ``` ```` that closes it, and only then the free text. Without the fence the guard and the CI gate do not see a header and your handoff counts as missing.
 
 ```yaml
 fogon: handoff
