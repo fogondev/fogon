@@ -461,6 +461,8 @@ fogon/
 
 `factory.yaml` es la fuente de configuración de la máquina; desde D94 los proyectos vienen de `.fogon/project.yaml` en cada carpeta abierta. El estado en SQLite guarda los IDs que el orquestador asignó a cada cosa.
 
+**Proyectos desde una carpeta (D93, D94).** `~/.fogon/folders.yaml` (`schema: 1`, `folders: [<ruta absoluta>]`) lista las carpetas abiertas en la máquina; `fogon project add <ruta> [--name <n>]` agrega una y `fogon project remove <nombre>` la quita (nunca toca la carpeta; el próximo `fogon sync` archiva el proyecto en Multica). Cada carpeta trae su proyecto en `.fogon/project.yaml`: `schema: 1` más los campos de una entrada de `projects[]` (`name`, `repos`, `team`, `integration_gate`, `base_branch`), con las mismas validaciones y claves desconocidas rechazadas. Un `team` ausente significa todos los agentes de `factory.yaml` (la brigada es de la máquina, el repo no la conoce). Al cargar, los proyectos son los de `factory.yaml` y después uno por carpeta, en el orden de la lista; un nombre repetido es un error que nombra las dos fuentes, un `project.yaml` inválido es un error de carga que nombra el archivo, y una carpeta que ya no existe se saltea con un aviso. La lista de carpetas se busca junto al `factory.yaml` en uso cuando este vive en una carpeta `.fogon/` (`~/.fogon/factory.yaml`); con un `factory.yaml` en otro lugar no hay carpetas abiertas.
+
 **Ejemplo de factory.yaml (borrador):**
 
 ```yaml

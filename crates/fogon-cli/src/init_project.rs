@@ -1,60 +1,21 @@
 //! `fogon init project`: turns a git work tree into a new Fogón home repository.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use fogon_core::factory::application::{
     Files, InitProjectError, ProjectTemplates, apply_init_project, plan_init_project,
 };
+use fogon_yaml::DiskFiles;
 
 use crate::say;
 
 /// The templates, embedded at build time.
-const TEMPLATES: ProjectTemplates<'static> = ProjectTemplates {
+pub(crate) const TEMPLATES: ProjectTemplates<'static> = ProjectTemplates {
     security_workflow: include_str!("../../../templates/ci/security.yml"),
     gitignore: include_str!("../../../templates/project/gitignore"),
 };
-
-/// The real file system as the `Files` port.
-struct DiskFiles;
-
-impl Files for DiskFiles {
-    fn exists(&self, path: &Path) -> bool {
-        path.exists()
-    }
-
-    fn is_symlink(&self, path: &Path) -> bool {
-        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-    }
-
-    fn read(&self, path: &Path) -> Option<String> {
-        std::fs::read_to_string(path).ok()
-    }
-
-    fn create_dir_all(&self, path: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(path).map_err(|e| e.kind().to_string())
-    }
-
-    fn write_new(&self, path: &Path, content: &str) -> Result<(), String> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| e.kind().to_string())?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| e.kind().to_string())
-    }
-
-    fn append(&self, path: &Path, content: &str) -> Result<(), String> {
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(path)
-            .map_err(|e| e.kind().to_string())?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| e.kind().to_string())
-    }
-}
 
 /// The options of the command.
 #[derive(Debug, clap::Args)]

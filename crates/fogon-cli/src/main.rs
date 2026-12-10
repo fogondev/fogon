@@ -19,6 +19,7 @@ mod login;
 mod memory;
 mod permissions;
 mod prepare_run;
+mod project;
 mod qa;
 mod sandbox;
 mod stats;
@@ -157,6 +158,12 @@ enum Command {
     /// Uses `$HOME/.fogon/brasa/memory.db` unless `--db` or `$FOGON_MEMORY_PATH` names another
     /// database. Exit code 0 when done, 1 when the command failed, 2 on a usage error.
     Memory(memory::MemoryArgs),
+    /// Open a folder as a project, or close it (D93, D94).
+    ///
+    /// The projects of the opened folders come from their `.fogon/project.yaml`; the folders are
+    /// listed in `~/.fogon/folders.yaml`. Run `fogon sync` afterwards.
+    #[command(subcommand)]
+    Project(project::ProjectCommand),
     /// Run the brigade in Docker Sandboxes: one microVM per role (D82).
     ///
     /// `build` makes the template, `up` creates the sandboxes and installs the roles' settings,
@@ -492,6 +499,9 @@ fn main() -> ExitCode {
         }
         Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
         Some(Command::PrepareRun { repos }) => return prepare_run_command(&repos),
+        Some(Command::Project(command)) => {
+            return project::run(&mut out, &mut err, command, &config, home_dir.as_deref());
+        }
         Some(Command::Memory(args)) => {
             return memory::run(&mut out, &mut err, args, home_dir.as_deref());
         }
