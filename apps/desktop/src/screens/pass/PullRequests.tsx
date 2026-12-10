@@ -2,6 +2,7 @@ import type { components } from "@fogon/fogond-client";
 import {
   Card,
   CodeSnippet,
+  ciLabel,
   EmptyState,
   githubProblem,
   InlineCode,
@@ -9,13 +10,15 @@ import {
   ListRow,
   Notice,
   OutsideLink,
+  prStateLabel,
+  pullRequests,
+  reviewLabel,
   Section,
   StatusBadge,
 } from "@fogon/ui";
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide-react";
 import { openOutside } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
-import { ciLabel, prStateLabel, pullRequests, reviewLabel } from "./labels.ts";
 import { SinceWarning } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];

@@ -69,6 +69,8 @@ export { Input, type InputProps, Textarea, type TextareaProps } from "./input.ts
 export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
 export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
+  billingLabel,
+  ciLabel,
   formatAbsoluteTime,
   formatClockTime,
   formatCost,
@@ -82,11 +84,21 @@ export {
   type Instant,
   issueStatus,
   issueStatusLabel,
+  type Labeled,
+  levelLabel,
   MISSING,
+  mergeLabel,
+  permissionSourceLabel,
+  prStateLabel,
+  pullRequests,
+  refusalReasonLabel,
+  reviewLabel,
   runStatus,
   stationName,
   stationStatus,
   type TimeFormatOptions,
+  tierLabel,
+  verdictLabel,
 } from "./labels.ts";
 export {
   Page,

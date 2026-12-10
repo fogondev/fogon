@@ -1,6 +1,7 @@
 import { buildPath, type components, isIssueKey, keys } from "@fogon/fogond-client";
 import {
   Button,
+  billingLabel,
   CellValue,
   DataTable,
   type DataTableColumn,
@@ -52,8 +53,6 @@ const strings = (v: unknown): string[] =>
 
 /** Today as `YYYY-MM-DD` (UTC, as the period's days are read). */
 const todayIso = () => new Date().toISOString().slice(0, 10);
-
-const BILLING: Readonly<Record<string, string>> = { api: "API", subscription: "Subscription" };
 
 /** The stats panel: the `fogon.stats/v1` document of the selected period (default: the last 7 days). */
 export function Stats() {
@@ -230,7 +229,7 @@ const MODEL_COLUMNS: DataTableColumn<Row>[] = [
     header: "Billing",
     cell: (r) => {
       const billing = text(r.billing);
-      return <CellValue value={billing === null ? null : (BILLING[billing] ?? billing)} />;
+      return <CellValue value={billing === null ? null : billingLabel(billing)} />;
     },
     priority: "low",
   },

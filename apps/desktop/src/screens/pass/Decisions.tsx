@@ -7,6 +7,8 @@ import {
   FieldError,
   InlineWarning,
   issueStatusLabel,
+  mergeLabel,
+  pullRequests,
   StatusBadge,
   Textarea,
 } from "@fogon/ui";
@@ -16,7 +18,6 @@ import { useRef, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import { ActionError } from "./errors.tsx";
-import { mergeLabel, pullRequests } from "./labels.ts";
 import { sinceLine } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];

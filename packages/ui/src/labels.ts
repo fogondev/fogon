@@ -280,3 +280,122 @@ export function formatDay(at: Instant, options: TimeFormatOptions = {}): string 
 
 /** What a cell or a value shows when the daemon does not have one: a dash, so nothing never reads as a zero. */
 export const MISSING = "—";
+
+// The pass: a pull request's CI, review and state, a gate's verdict and a merge result.
+
+/** A label and the state it shows as (a badge's words and color). */
+export interface Labeled {
+  label: string;
+  status: StatusKey;
+}
+
+const unknown = (label: string): Labeled => ({ label, status: "idle" });
+
+const CI: Readonly<Record<string, Labeled>> = {
+  passing: { label: "CI passing", status: "done" },
+  failing: { label: "CI failing", status: "failed" },
+  pending: { label: "CI running", status: "cooking" },
+  none: { label: "No CI", status: "idle" },
+};
+
+/** A pull request's CI rollup. */
+export function ciLabel(ci: string): Labeled {
+  return CI[ci] ?? unknown("CI unknown");
+}
+
+const REVIEWS: Readonly<Record<string, Labeled>> = {
+  approved: { label: "Review approved", status: "done" },
+  changes_requested: { label: "Changes requested", status: "blocked" },
+  review_required: { label: "Review required", status: "waiting" },
+};
+
+/** A pull request's review decision; null when nobody reviewed it. */
+export function reviewLabel(decision: string | null): Labeled | null {
+  return decision === null ? null : (REVIEWS[decision] ?? unknown("Reviewed"));
+}
+
+const STATES: Readonly<Record<string, Labeled>> = {
+  merged: { label: "Merged", status: "done" },
+  closed: { label: "Closed", status: "idle" },
+};
+
+/** A pull request's state, shown only when it is not open (open is what the pass expects). */
+export function prStateLabel(state: string): Labeled | null {
+  return state === "open" ? null : (STATES[state] ?? unknown("Not open"));
+}
+
+const VERDICTS: Readonly<Record<string, Labeled>> = {
+  approved: { label: "Approved", status: "done" },
+  rejected: { label: "Rejected", status: "failed" },
+  unknown: { label: "Unclear", status: "waiting" },
+};
+
+/** A gate's newest verdict. `unknown` is a result Fogón cannot read, or a thread that may miss a newer one. */
+export function verdictLabel(verdict: string): Labeled {
+  return VERDICTS[verdict] ?? VERDICTS.unknown ?? unknown("Unclear");
+}
+
+const MERGES: Readonly<Record<string, Labeled>> = {
+  merged: { label: "Merged", status: "done" },
+  already_merged: { label: "Already merged", status: "done" },
+  failed: { label: "Not merged", status: "failed" },
+  not_tried: { label: "Not tried", status: "idle" },
+};
+
+/** What happened to one pull request of a merge. */
+export function mergeLabel(result: string): Labeled {
+  return MERGES[result] ?? unknown("Unknown");
+}
+
+/** `2 pull requests`, `1 pull request`. */
+export function pullRequests(count: number): string {
+  return `${count} pull request${count === 1 ? "" : "s"}`;
+}
+
+// The brigade: a station's personality, its memory and its permissions.
+
+/** A personality knob (`low`, `medium`, `high`); a knob the factory leaves unset is "Default". */
+export function levelLabel(level: string | null): string {
+  return level === null ? "Default" : words(level);
+}
+
+/** A memory entry's tier: "Semantic" (what it knows) or "Episodic" (what happened). */
+export function tierLabel(tier: string): string {
+  return words(tier);
+}
+
+const PERMISSION_SOURCES: Readonly<Record<string, string>> = {
+  role: "Role",
+  stack_commands: "Stack commands",
+  factory: "factory.yaml",
+};
+
+/** Where a permission rule comes from: the role's pack, the stack's commands, or factory.yaml. */
+export function permissionSourceLabel(source: string): string {
+  return PERMISSION_SOURCES[source] ?? words(source);
+}
+
+// Approvals: why a station's guard refused a command.
+
+const REFUSAL_REASONS: Readonly<Record<string, string>> = {
+  command_not_allowed: "Not on the station's list of commands",
+  multica_subcommand_not_allowed: "A Multica command not on the station's list",
+  structural: "The command's shape is not allowed",
+};
+
+/** Why the guard refused a command, as the start of a sentence; an unknown reason reads as its words. */
+export function refusalReasonLabel(reason: string): string {
+  return REFUSAL_REASONS[reason] ?? words(reason);
+}
+
+// Stats: how a model is billed.
+
+const BILLINGS: Readonly<Record<string, string>> = {
+  api: "API",
+  subscription: "Subscription",
+};
+
+/** How a model's use is billed: "API" (per token) or "Subscription". */
+export function billingLabel(billing: string): string {
+  return BILLINGS[billing] ?? words(billing);
+}

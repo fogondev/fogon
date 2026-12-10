@@ -11,6 +11,7 @@ import {
   List,
   ListRow,
   Notice,
+  refusalReasonLabel,
   Section,
   StationAvatar,
   StatusBadge,
@@ -31,13 +32,6 @@ type Allowed = {
 type Decision =
   | { kind: "allowed"; result: Allowed; installed: boolean }
   | { kind: "denied"; card: ApprovalCard };
-
-/** Why the guard refused, as a sentence; a reason Fogón does not know yet reads as the guard's refusal. */
-const REASONS: Record<string, string> = {
-  command_not_allowed: "Not on the station's list of commands",
-  multica_subcommand_not_allowed: "A Multica command not on the station's list",
-  structural: "The command's shape is not allowed",
-};
 
 /** The warnings the contract asks for before "Allow always", one line each inside the card's row. */
 function WarningLines({ card }: { card: ApprovalCard }) {
@@ -151,7 +145,7 @@ function CardRow({
           {card.subject === null ? "a command" : <InlineCode text={`\`${card.subject}\``} />}
         </span>
       }
-      description={`${REASONS[card.reason] ?? "Refused by the station's guard"} · ${refusals}`}
+      description={`${refusalReasonLabel(card.reason)} · ${refusals}`}
       trailing={
         decision?.kind === "denied" ? (
           <StatusBadge size="sm" status="idle" label="Denied" />
