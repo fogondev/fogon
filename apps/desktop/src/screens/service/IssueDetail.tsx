@@ -1,5 +1,14 @@
 import { buildPath, type components, FogondError, keys } from "@fogon/fogond-client";
-import { Button, Card, Chip, type ChipTone, EmptyState, Notice, Skeleton } from "@fogon/ui";
+import {
+  Button,
+  Card,
+  Chip,
+  type ChipTone,
+  EmptyState,
+  Notice,
+  SectionHeading,
+  Skeleton,
+} from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useFogond } from "../../app/connection.tsx";
@@ -103,7 +112,7 @@ export function IssueDetail({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="font-mono text-label text-ink-muted">{issueKey}</p>
-            <h2 className="text-body-lg font-semibold">{issue?.title ?? "Untitled issue"}</h2>
+            <SectionHeading>{issue?.title ?? "Untitled issue"}</SectionHeading>
           </div>
           <Button size="sm" onClick={onClose}>
             Close
