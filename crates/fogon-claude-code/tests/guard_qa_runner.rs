@@ -97,6 +97,7 @@ fn a_stack_command_list_with_fogon_is_refused() {
         network: false,
         git_scope: None,
         gh: None,
+        turn_meter: false,
     };
     let policy = role_policy(Role::Developer, &permissions, &stack);
     let tmp = tempfile::tempdir().unwrap();

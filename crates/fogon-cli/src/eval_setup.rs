@@ -493,6 +493,7 @@ mod turn_tests {
             network: false,
             git_scope: None,
             gh: None,
+            turn_meter: false,
         };
         let renderer =
             fogon_claude_code::ClaudeInstallRenderer::new(vec![policy], GUARD, attribution);

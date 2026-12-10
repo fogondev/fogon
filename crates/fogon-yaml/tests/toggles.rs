@@ -6,6 +6,19 @@ use fogon_core::factory::application::BrigadePack;
 use fogon_core::factory::domain::Role;
 use fogon_yaml::{EmbeddedBrigadePack, role_doc, role_toggles};
 
+/// The document of `role` with `block` added to its front matter, right before `defaults:`.
+fn with_front_matter(
+    role: Role,
+    block: &str,
+) -> Result<fogon_core::factory::application::RoleDoc, fogon_core::factory::application::PackError>
+{
+    let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
+    role_doc(
+        role,
+        &text.replacen("\ndefaults:", &format!("\n{block}\ndefaults:"), 1),
+    )
+}
+
 fn with_commands(role: Role, commands: &str) -> fogon_core::factory::application::RoleDoc {
     let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
     let edited = text
@@ -93,4 +106,74 @@ fn every_overlay_of_e001_parses_and_lists_fogon_handoff() {
         seen += 1;
     }
     assert_eq!(seen, 6, "every role that teaches a header has an overlay");
+}
+
+/// E-002: the toggle is read from `toggles:` in the front matter, and only `true` turns it on.
+#[test]
+fn the_turn_meter_is_on_only_when_the_front_matter_says_so() {
+    let on = with_front_matter(Role::Developer, "toggles:\n  turn_meter: true").unwrap();
+    assert!(on.permissions.turn_meter);
+    assert_eq!(
+        role_toggles(&on).into_iter().collect::<Vec<_>>(),
+        [("handoff_tool", true), ("turn_meter", true)]
+    );
+    let off = with_front_matter(Role::Developer, "toggles:\n  turn_meter: false").unwrap();
+    assert!(!off.permissions.turn_meter);
+    assert_eq!(
+        role_toggles(&off).into_iter().collect::<Vec<_>>(),
+        [("handoff_tool", true)]
+    );
+    let bare = with_front_matter(Role::Qa, "toggles: {}").unwrap();
+    assert!(role_toggles(&bare).is_empty());
+}
+
+#[test]
+fn an_unknown_toggle_is_refused_not_ignored() {
+    assert!(with_front_matter(Role::Qa, "toggles:\n  turn_meters: true").is_err());
+    assert!(with_front_matter(Role::Qa, "toggles:\n  turn_meter: yes please").is_err());
+}
+
+/// E-002 is merged off: no role of the embedded pack carries the toggle.
+#[test]
+fn the_embedded_pack_has_the_turn_meter_off_for_every_role() {
+    for role in Role::ALL {
+        let doc = EmbeddedBrigadePack.role(role).unwrap();
+        assert!(!doc.permissions.turn_meter, "{}", role.id());
+        assert!(
+            role_toggles(&doc)
+                .iter()
+                .all(|(name, _)| *name != "turn_meter"),
+            "{}",
+            role.id()
+        );
+    }
+}
+
+/// The candidate pack of E-002 (`docs/experiments/E-002/roles`) is the current role with the
+/// toggle on and nothing else changed, for every role that has an LLM.
+#[test]
+fn every_overlay_of_e002_is_the_current_role_with_the_turn_meter_on() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut seen = 0;
+    for role in Role::ALL {
+        let path = root
+            .join("docs/experiments/E-002/roles")
+            .join(role.id())
+            .join("ROLE.md");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let doc = role_doc(role, &text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        assert!(doc.permissions.turn_meter, "{}", role.id());
+        let current =
+            std::fs::read_to_string(root.join("roles").join(role.id()).join("ROLE.md")).unwrap();
+        let expected = current.replacen(
+            "\ndefaults:",
+            "\ntoggles:\n  turn_meter: true\ndefaults:",
+            1,
+        );
+        assert_eq!(text, expected, "{}: only the toggle may differ", role.id());
+        seen += 1;
+    }
+    assert_eq!(seen, 6, "every role that has an LLM has an overlay");
 }

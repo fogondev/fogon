@@ -369,3 +369,47 @@ fn a_result_without_turns_has_none_and_a_message_without_content_has_no_calls() 
     };
     assert_eq!(calls.len(), 0);
 }
+
+/// E-002: each side of an eval is rendered from its own pack, so only the side whose pack turns the
+/// toggle on gets the hook, in the files the host expects and in the ones the container writes.
+#[test]
+fn the_turn_meter_is_rendered_only_for_a_policy_with_the_toggle_on() {
+    let stack = StackCommands::new(vec!["cargo".to_owned()]);
+    let doc = EmbeddedBrigadePack
+        .role(fogon_core::factory::domain::Role::Developer)
+        .unwrap();
+    let policy = |on: bool| {
+        let mut policy = role_policy(
+            fogon_core::factory::domain::Role::Developer,
+            &doc.permissions,
+            &stack,
+        );
+        policy.turn_meter = on;
+        policy
+    };
+    let settings = |renderer: &ClaudeInstallRenderer| {
+        let files = renderer.expected("developer").unwrap();
+        files
+            .into_iter()
+            .find(|(path, _)| path.ends_with("settings.json"))
+            .unwrap()
+            .1
+    };
+    let off = ClaudeInstallRenderer::new(vec![policy(false)], "/opt/fogon/bin/fogon", true);
+    let on = ClaudeInstallRenderer::new(vec![policy(true)], "/opt/fogon/bin/fogon", true);
+    assert!(!settings(&off).contains("PostToolUse"));
+    assert!(settings(&on).contains("/opt/fogon/bin/fogon turn-meter"));
+    // The source the host stages is unchanged when off, and the container writes what is expected.
+    assert!(!off.source("developer").unwrap().contains("turn_meter"));
+    let source = on.source("developer").unwrap();
+    assert!(source.contains("\"turn_meter\": true"));
+    let tmp = tempfile::tempdir().unwrap();
+    install_from_source("developer", &source, "/opt/fogon/bin/fogon", tmp.path()).unwrap();
+    for (relative, content) in on.expected("developer").unwrap() {
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(&relative)).unwrap(),
+            content,
+            "{relative}"
+        );
+    }
+}

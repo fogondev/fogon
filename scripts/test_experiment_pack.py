@@ -27,6 +27,21 @@ class ExperimentPack(unittest.TestCase):
                 expected = source if source.is_file() else role / "ROLE.md"
                 self.assertEqual(made.read_text(), expected.read_text(), role.name)
 
+    def test_e002_turns_the_turn_meter_on_in_every_llm_role_and_touches_nothing_else(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "pack"
+            result = pack("E-002", str(out))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for role in (ROOT / "roles").iterdir():
+                made = (out / role.name / "ROLE.md").read_text()
+                current = (role / "ROLE.md").read_text()
+                if role.name == "ci-gate":
+                    self.assertEqual(made, current)
+                    continue
+                self.assertNotIn("turn_meter", current, role.name)
+                expected = current.replace("\ndefaults:", "\ntoggles:\n  turn_meter: true\ndefaults:", 1)
+                self.assertEqual(made, expected, role.name)
+
     def test_the_roles_directory_is_left_unchanged(self):
         before = (ROOT / "roles/qa/ROLE.md").read_text()
         with tempfile.TemporaryDirectory() as tmp:

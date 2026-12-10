@@ -32,6 +32,17 @@ struct FrontMatter {
     permissions: Option<PermissionsDto>,
     #[serde(default)]
     defaults: Option<DefaultsDto>,
+    #[serde(default)]
+    toggles: Option<TogglesDto>,
+}
+
+/// The `toggles` header (E-002): the experiments a document carries. A key this build does not know
+/// is an error, so a typo never leaves a toggle silently off.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TogglesDto {
+    #[serde(default)]
+    turn_meter: bool,
 }
 
 /// The `defaults` header: the provider is read by the install, the model here.
@@ -110,7 +121,8 @@ fn text_of(role: Role) -> &'static str {
 }
 
 /// The toggles a role's document turns on, as the recipe records them (D85). A toggle is carried by
-/// the pack: `handoff_tool` (E-001) is on when `permissions.commands` lists `fogon handoff`.
+/// the pack: `handoff_tool` (E-001) is on when `permissions.commands` lists `fogon handoff`, and
+/// `turn_meter` (E-002) when the front matter says `toggles: {turn_meter: true}`.
 #[must_use]
 pub fn role_toggles(doc: &RoleDoc) -> std::collections::BTreeMap<&'static str, bool> {
     let mut toggles = std::collections::BTreeMap::new();
@@ -121,6 +133,9 @@ pub fn role_toggles(doc: &RoleDoc) -> std::collections::BTreeMap<&'static str, b
         .any(|command| command == fogon_core::workflow::domain::ci_gate::HANDOFF_ENTRY)
     {
         toggles.insert("handoff_tool", true);
+    }
+    if doc.permissions.turn_meter {
+        toggles.insert("turn_meter", true);
     }
     toggles
 }
@@ -170,6 +185,7 @@ pub fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             "roles/{id}/ROLE.md: defaults.model must be an alias or a model id without whitespace"
         )));
     }
+    let turn_meter = front.toggles.is_some_and(|toggles| toggles.turn_meter);
     let permissions = front.permissions.ok_or_else(|| {
         invalid(&format!(
             "invalid permissions in roles/{id}/ROLE.md: missing"
@@ -223,6 +239,7 @@ pub fn role_doc(role: Role, text: &str) -> Result<RoleDoc, PackError> {
             network: permissions.network,
             git_scope,
             gh,
+            turn_meter,
         },
     })
 }

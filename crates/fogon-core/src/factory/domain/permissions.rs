@@ -21,6 +21,10 @@ pub struct RolePermissions {
     pub git_scope: Option<GitScope>,
     /// The `gh` subcommands the role may run; `None` leaves `gh` as it is.
     pub gh: Option<GhCommands>,
+    /// The `turn_meter` toggle (E-002): the install adds the `PostToolUse` hook that tells the
+    /// agent its turn number, tokens and time. Not a permission; it rides here because this is
+    /// what an install is built from. Off unless the document's `toggles` turns it on.
+    pub turn_meter: bool,
 }
 
 /// Where a role's `git` may reach.

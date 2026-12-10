@@ -19,6 +19,8 @@ pub struct RolePolicy {
     pub git_scope: Option<GitScope>,
     /// The `gh` subcommands the role may run; `None` leaves `gh` unrestricted.
     pub gh: Option<Vec<String>>,
+    /// Whether the install adds the turn meter hook (E-002); off in every role of today.
+    pub turn_meter: bool,
 }
 
 /// Builds the policy of a role from its permissions and the project's stack commands.
@@ -37,6 +39,7 @@ pub fn role_policy(role: Role, permissions: &RolePermissions, stack: &StackComma
         network: permissions.network,
         git_scope: permissions.git_scope,
         gh: permissions.gh.as_ref().map(|gh| gh.names().to_vec()),
+        turn_meter: permissions.turn_meter,
     }
 }
 
