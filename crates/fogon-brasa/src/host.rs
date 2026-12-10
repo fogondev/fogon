@@ -41,13 +41,16 @@ impl FogonHost {
         self
     }
 
-    /// The task of the current run: its issue, read with the run's own credential.
+    /// The task of the current run: its issue, read with the run's own credential; `None` when
+    /// the run works on no issue (a chat turn).
     ///
     /// # Errors
     /// When there is no run or its issue cannot be read.
-    pub async fn current_task(&self) -> Result<TaskId, String> {
-        let (issue, _) = self.runs.issue().await?;
-        TaskId::new(issue.key).map_err(|e| e.to_string())
+    pub async fn current_task(&self) -> Result<Option<TaskId>, String> {
+        match self.runs.current_if_any().await? {
+            Some((_, issue, _)) => TaskId::new(issue.key).map(Some).map_err(|e| e.to_string()),
+            None => Ok(None),
+        }
     }
 
     async fn is_tainted(&self) -> Result<bool, String> {

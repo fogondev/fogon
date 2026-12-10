@@ -59,6 +59,10 @@ impl Issue {
 #[async_trait]
 impl IssueThreads for Issue {
     async fn run_issue(&self, _: &RemoteId, _: &RemoteId) -> Result<IssueRef, OrchestratorError> {
+        // `chat`: a chat turn, whose run has no issue.
+        if self.status == "chat" {
+            return Err(OrchestratorError::NotFound);
+        }
         Ok(self.reference())
     }
 
@@ -232,5 +236,20 @@ async fn a_reflection_is_due_once_the_issue_is_ready_for_the_human_and_until_the
     assert_eq!(
         reflection_state(&memory, &host(&done)).await.unwrap(),
         Reflection::Closed
+    );
+}
+
+/// A chat turn has no issue: nothing to reflect on, no wakeup, and no error for the hooks.
+#[tokio::test]
+async fn a_turn_without_an_issue_owes_no_reflection() {
+    let chat = Issue::new("chat");
+    assert_eq!(
+        schedule_reflection(&host(&chat)).await.unwrap(),
+        Scheduled::NoIssue
+    );
+    assert_eq!(chat.wakeups(), Vec::<Wakeup>::new());
+    assert_eq!(
+        reflection_state(&memory(), &host(&chat)).await.unwrap(),
+        Reflection::NotDue
     );
 }
