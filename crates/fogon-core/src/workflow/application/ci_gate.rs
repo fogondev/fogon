@@ -8,11 +8,11 @@ use async_trait::async_trait;
 use crate::factory::application::OrchestratorError;
 use crate::factory::domain::RemoteId;
 use crate::workflow::domain::ci_gate::{
-    Annotation, Case, CheckRun, Child, Comparison, Covers, CriteriaReport, Criterion, Decision,
-    Handoff, JobLog, Limits, LogRead, MappingError, Observation, Outcome, Pull, REJECT_LIMIT,
-    Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts, check_mapping, decide,
-    error_note, excerpt, newest_handoff, next_count, no_handoff, no_mapping, rejection_of,
-    rejections_in, reviews_only, verdict_comment,
+    APPROVED_STATUS, Annotation, Case, CheckRun, Child, Comparison, Covers, CriteriaReport,
+    Criterion, Decision, Handoff, JobLog, Limits, LogRead, MappingError, Observation, Outcome,
+    Pull, REJECT_LIMIT, Rejection, RejectsMetadata, RequiredCheck, Review, VerdictFacts,
+    check_mapping, decide, error_note, excerpt, newest_handoff, next_count, no_handoff, no_mapping,
+    rejection_of, rejections_in, reviews_only, verdict_comment,
 };
 use crate::workflow::domain::{IssueRef, IssueThread};
 
@@ -160,7 +160,7 @@ pub enum GateOutcome {
     Busy,
     /// The issue moved during the evaluation: nothing was written.
     Moved,
-    /// Approved and moved to `security_review`.
+    /// Approved and moved to `qa_review`.
     Approved,
     /// Rejected and moved back; `blocked` at the D19 limit.
     Rejected {
@@ -183,7 +183,7 @@ impl GateOutcome {
             Self::NotInIntegration => "issue is not in integration".to_owned(),
             Self::Busy => "another evaluation of this issue is running".to_owned(),
             Self::Moved => "issue moved during the evaluation".to_owned(),
-            Self::Approved => "approved, moved to security_review".to_owned(),
+            Self::Approved => format!("approved, moved to {APPROVED_STATUS}"),
             Self::Rejected {
                 rejections,
                 blocked: false,
@@ -527,7 +527,7 @@ async fn finish(
             if let Err(e) = ports.issues.post_comment(&issue.id, &text).await {
                 return write_failed(ports, &e.to_string());
             }
-            if twice(|| ports.issues.set_status(&issue.id, "security_review"))
+            if twice(|| ports.issues.set_status(&issue.id, APPROVED_STATUS))
                 .await
                 .is_err()
             {

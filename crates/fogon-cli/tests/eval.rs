@@ -32,7 +32,7 @@ fn text(bytes: &[u8]) -> String {
 
 fn check(evals: &Path) -> (Option<i32>, String, String) {
     let roles = root().join("roles");
-    let workflow = root().join("templates/workflow/brigade.json");
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-brigade.json");
     let out = fogon(&[
         "eval",
         "check",

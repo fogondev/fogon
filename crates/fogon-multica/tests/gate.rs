@@ -239,6 +239,7 @@ async fn routing_writes_are_checked_again_by_the_adapter() {
     for key in [
         "fogon_rejects_design_review",
         "fogon_rejects_security_review",
+        "fogon_rejects_qa_review",
     ] {
         multica
             .route_metadata(&id(ISSUE), key, "1000")
@@ -247,7 +248,7 @@ async fn routing_writes_are_checked_again_by_the_adapter() {
     }
     multica.route_status(&id(ISSUE), "in_dev").await.unwrap();
     let sent = server.requests().len();
-    assert_eq!(sent, 3);
+    assert_eq!(sent, 4);
     for status in ["done", "cancelled", "backlog", "todo", "In Dev", ""] {
         assert!(
             multica.route_status(&id(ISSUE), status).await.is_err(),

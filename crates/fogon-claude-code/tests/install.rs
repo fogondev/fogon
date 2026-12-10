@@ -379,24 +379,20 @@ fn install_tightens_a_token_and_keeps_other_files() {
     assert_eq!(mode(&s.dir), 0o700);
 }
 
-/// AC15: the `qa` policy writes only reports and temporary files, runs `fogon qa run` and no stack
-/// command, and has the network off; `check` finds no drift right after.
+/// AC15 and D91: the `qa` policy writes anywhere in the run directory (the sandbox is the
+/// boundary), runs `fogon qa run` and no extra command, and has the network off; `check` finds no
+/// drift right after.
 #[test]
 fn the_qa_policy_is_the_one_of_the_spec() {
     let Some(s) = setup() else { return };
     install(&s.options()).unwrap();
     let policy = json(&s.file("roles/qa/policy.json"));
     assert_eq!(policy["role"], "qa");
-    assert_eq!(
-        policy["write"],
-        serde_json::json!([
-            "tests/**",
-            "**/*_tests.rs",
-            "qa/**",
-            ".fogon/reviews/**",
-            ".fogon/tmp/**"
-        ])
-    );
+    assert_eq!(policy["write"], serde_json::json!(["**"]));
+    let denied = policy["deny_write"].as_array().unwrap();
+    for control in [".github/**", "Makefile", ".cargo/**", ".fogon/scope.md"] {
+        assert!(denied.contains(&Value::from(control)), "{control}");
+    }
     assert_eq!(
         policy["commands"],
         serde_json::json!(["multica", "git", "gh", "fogon qa run", "node", "npm"])

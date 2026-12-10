@@ -88,6 +88,14 @@ class Verdict(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("reason", message)
 
+    def test_a_frozen_change_under_d92_passes_only_with_a_reason(self):
+        ok, message = self.check(["roles/qa/ROLE.md"], "Experiment: frozen: v1 brigade (D91)")
+        self.assertTrue(ok)
+        self.assertIn("D92", message)
+        ok, message = self.check(["roles/qa/ROLE.md"], "Experiment: frozen")
+        self.assertFalse(ok)
+        self.assertIn("reason", message)
+
     def test_a_word_that_only_starts_with_fix_is_not_a_fix(self):
         for value in ("fixate", "fixture: x", "fixes: y"):
             ok, _ = self.check(["crates/fogon-sandbox/src/shim.rs"], f"Experiment: {value}")

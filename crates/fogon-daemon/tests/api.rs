@@ -4402,6 +4402,7 @@ const PASS_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const PASS_ISSUE: u32 = 0x104;
 const DEVOPS: u32 = 0xd0;
 const CISO: u32 = 0xc1;
+const QA: u32 = 0xc2;
 
 fn gh_stand_in() -> PathBuf {
     let beside = Path::new(env!("CARGO_BIN_EXE_fogond"))
@@ -5201,27 +5202,27 @@ fn ac23_a_third_rejection_blocks_the_issue_once_and_hands_it_to_the_chief_of_sta
     world["statuses"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"key": "security_review", "name": "security_review", "category": "started"}));
+        .push(json!({"key": "qa_review", "name": "qa_review", "category": "started"}));
     world["agents"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id": uid(CISO), "name": "CISO", "runtime_id": uid(0xa1)}));
+        .push(json!({"id": uid(QA), "name": "QA", "runtime_id": uid(0xa1)}));
     world["issues"].as_array_mut().unwrap().push(issue(
         8,
-        "security_review",
+        "qa_review",
         now - 2 * HOUR,
         "Rejected",
         now,
     ));
     world["task_runs"][uid(0x108)] = json!([{"id": uid(0x208), "issue_id": uid(0x108),
-        "agent_id": uid(CISO), "status": "completed", "created_at": at(now - MINUTE),
+        "agent_id": uid(QA), "status": "completed", "created_at": at(now - MINUTE),
         "started_at": at(now - MINUTE), "completed_at": at(later)}]);
     world["timelines"][uid(0x108)] = json!({"entries": []});
     let verdict = |n: u32, when: i64| {
         json!({"id": uid(0x900 + n), "issue_id": uid(0x108), "author_type": "agent",
-        "author_id": uid(CISO), "created_at": at(when), "attachments": [],
+        "author_id": uid(QA), "created_at": at(when), "attachments": [],
         "updated_at": at(when), "revision": 1,
-        "content": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\ntask: FOGO-8\ngate: security_review\nresult: rejected\ntransition: security_review -> in_dev\n```\nText"})
+        "content": "```yaml\nfogon: verdict\nfrom: QA (qa)\ntask: FOGO-8\ngate: qa_review\nresult: rejected\ntransition: qa_review -> in_dev\n```\nText"})
     };
     world["comments"] = json!({uid(0x108): [
         verdict(1, later - 30 * MINUTE),
@@ -5236,14 +5237,14 @@ fn ac23_a_third_rejection_blocks_the_issue_once_and_hands_it_to_the_chief_of_sta
             .replace("https://multica.example.invalid", emulator.url())
             .replace(
                 "projects:",
-                "  - name: ciso\n    role: ciso\n    provider: claude-code\n    runtime: local\nprojects:",
+                "  - name: qa\n    role: qa\n    provider: claude-code\n    runtime: local\nprojects:",
             ),
     )
     .unwrap();
     sync_state_with(
         &home,
         emulator.url(),
-        &[("ci-gate", Role::CiGate, 0xe), ("ciso", Role::Ciso, CISO)],
+        &[("ci-gate", Role::CiGate, 0xe), ("qa", Role::Qa, QA)],
     );
     let daemon = home.start(&["--poll-interval", "5"]);
     wait_for("the run row", || {
@@ -5268,7 +5269,7 @@ fn ac23_a_third_rejection_blocks_the_issue_once_and_hands_it_to_the_chief_of_sta
     assert_eq!(writes.len(), 5, "{seen:?}");
     assert!(path_has(&writes[0], "/comments"), "{seen:?}");
     assert!(writes[0]["body"].to_string().contains("run: "));
-    assert!(path_has(&writes[1], "fogon_rejects_security_review"));
+    assert!(path_has(&writes[1], "fogon_rejects_qa_review"));
     assert!(path_has(&writes[2], "fogon_resume_status"));
     assert!(writes[2]["body"].to_string().contains("in_dev"));
     assert!(writes[3]["body"].to_string().contains("blocked"));

@@ -153,6 +153,11 @@ esac"#),
             .args(["eval", "run", "--baseline", "roles", "--candidate"])
             .arg(&self.candidate)
             .args(["--case", "developer-small-feature"])
+            // The eval cases are frozen (D92) against the pre-D91 workflow.
+            .arg("--baseline-workflow")
+            .arg(root().join("crates/fogon-cli/tests/fixtures/eval-brigade.json"))
+            .arg("--candidate-workflow")
+            .arg(root().join("crates/fogon-cli/tests/fixtures/eval-brigade.json"))
             .args(args)
             .stdin(Stdio::null());
         command

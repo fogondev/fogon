@@ -216,20 +216,24 @@ pub fn rejections(table: &Table, facts: &Facts, gate: &str) -> u32 {
     u32::try_from(verdicts).unwrap_or(u32::MAX).max(metadata)
 }
 
-/// M7: the CISO's approval of `security_review` in the visit `(from, until)` carries the head that
-/// was integrated (or, on an infrastructure sub-issue, the head DevOps handed to the review).
+/// M7: the approval of the gate before `ready_for_human` (`qa_review`, or `security_review` in an
+/// older template) in the visit `(from, until)` carries the head that was integrated (or, on an
+/// infrastructure sub-issue, the head DevOps handed to the review).
 fn check_head(
     table: &Table,
     facts: &Facts,
     from: Timestamp,
     until: Option<Timestamp>,
 ) -> Result<(), Refusal> {
-    let ciso = table.handler("security_review").unwrap_or("");
+    let gate = table
+        .gate_before("ready_for_human")
+        .unwrap_or("security_review");
+    let reviewer = table.handler(gate).unwrap_or("");
     let approval = facts
-        .newest_between(table, ciso, from, until)
+        .newest_between(table, reviewer, from, until)
         .filter(|m| {
             m.kind == MessageKind::Verdict
-                && m.gate.as_deref() == Some("security_review")
+                && m.gate.as_deref() == Some(gate)
                 && m.result.as_deref() == Some("approved")
         })
         .and_then(|m| m.head.as_deref());
@@ -249,7 +253,9 @@ fn check_head(
     };
     match (approval, integrated) {
         (Some(a), Some(h)) if a == h => Ok(()),
-        (None, _) => refuse("no approved security_review verdict with a head in this visit"),
+        (None, _) => refuse(format!(
+            "no approved {gate} verdict with a head in this visit"
+        )),
         (_, None) => refuse("the integrated head is unknown"),
         _ => refuse("the approved head is not the integrated head"),
     }

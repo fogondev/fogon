@@ -39,6 +39,6 @@ pub use handoff::{
 pub use header_writer::{HANDOFF_ENTRY, HeaderFields, check_header, compose_message};
 pub use reviews_only::{ChangedFile, Comparison, REVIEWS_PREFIX, reviews_only};
 pub use verdict::{
-    MAX_COMMENT_BYTES, Outcome, REJECT_LIMIT, RejectsMetadata, VerdictFacts, error_note,
-    next_count, rejections_in, verdict_comment, yaml_quote,
+    APPROVED_STATUS, APPROVED_TO, MAX_COMMENT_BYTES, Outcome, REJECT_LIMIT, RejectsMetadata,
+    VerdictFacts, error_note, next_count, rejections_in, verdict_comment, yaml_quote,
 };

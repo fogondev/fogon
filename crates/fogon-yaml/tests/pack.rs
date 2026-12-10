@@ -33,42 +33,43 @@ fn every_role_has_a_document_with_its_id_and_a_description() {
     );
 }
 
-/// AC39/AC40: QA automation writes test directories only (a first fence, the CISO checks the diff),
-/// never DevOps-owned files, runs only `fogon qa run` among the `fogon` commands, has no network.
+/// D91: QA is the gate before the human and has full autonomy inside its sandbox: it writes
+/// anywhere except what the Developer may not write and the project scope, runs the project's toolchain, has no network of its
+/// own and keeps `fogon qa run`.
 #[test]
 fn the_qa_role_has_the_permissions_of_the_spec() {
     let doc = EmbeddedBrigadePack.role(Role::Qa).unwrap();
     let permissions = doc.permissions;
-    assert_eq!(
-        permissions.write,
-        [
-            "tests/**",
-            "**/*_tests.rs",
-            "qa/**",
-            ".fogon/reviews/**",
-            ".fogon/tmp/**"
-        ]
-    );
+    assert_eq!(permissions.write, ["**"]);
     assert_eq!(
         permissions.commands,
         ["multica", "git", "gh", "fogon qa run"]
     );
     assert!(permissions.stack_commands);
     assert!(!permissions.network);
-    for denied in ["Makefile", ".github/**", "scripts/**", ".cargo/**"] {
-        assert!(
-            permissions.deny_write.iter().any(|d| d == denied),
-            "{denied}"
-        );
+    // A gate never loosens a control and its check (D80): QA may not write anything the Developer
+    // may not write, nor the project scope.
+    let developer = EmbeddedBrigadePack
+        .role(Role::Developer)
+        .unwrap()
+        .permissions;
+    for path in &developer.deny_write {
+        assert!(permissions.deny_write.contains(path), "qa may write {path}");
     }
-    assert!(!permissions.write.iter().any(|w| w.starts_with("crates")));
+    assert!(
+        permissions
+            .deny_write
+            .iter()
+            .any(|p| p == ".fogon/scope.md")
+    );
     assert_eq!(
         doc.description,
-        "QA automation: writes and keeps the automated behavior and E2E tests CI runs; a specialist invoked by test-suite tasks"
+        "QA gate: tests the delivered work end to end against each acceptance criterion of the spec, with full autonomy inside its sandbox, before anything reaches the human"
     );
     let text = doc.instructions;
-    assert!(text.contains("test modules and test directories only"));
-    assert!(!text.contains("fogon_rejects_qa") && !text.contains("gate: qa"));
+    assert!(text.contains("You are a gate"));
+    assert!(text.contains("gate: qa_review") && text.contains("qa_review -> ready_for_human"));
+    assert!(text.contains("every command is open"));
 }
 
 /// Only the QA policy carries the `fogon qa run` entry, and the only other `fogon` entry a role
@@ -93,69 +94,79 @@ fn only_the_qa_role_may_run_the_qa_runner() {
     }
 }
 
-/// AC31: the roles' texts after the migration (D76, D77): the integration gate hands to the CISO,
-/// QA is no longer a gate, and the criteria mapping replaces QA's report.
+/// D91: the roles' texts follow the v1 brigade: the Chief of Staff hands to the Developer, the
+/// integration gate hands to QA, and QA hands to the human's Pass.
 #[test]
-fn the_handoff_transitions_skip_qa() {
+fn the_handoff_transitions_follow_the_v1_brigade() {
     let text = |role: Role| EmbeddedBrigadePack.role(role).unwrap().instructions;
     let front = |role: Role| {
         let text = text(role);
         let end = text.find("\n---\n").unwrap();
         text[..end].to_owned()
     };
-    assert!(front(Role::Qa).contains("done: { test_suite: integration }"));
-    assert!(front(Role::Qa).contains("receives: [test_suite]"));
-    assert!(front(Role::DevOps).contains("approve: { integration: security_review }"));
-    assert!(front(Role::CiGate).contains("approve: { integration: security_review }"));
+    assert!(front(Role::Qa).contains("receives: [qa_review]"));
+    assert!(front(Role::Qa).contains("approve: { qa_review: ready_for_human }"));
+    assert!(front(Role::Qa).contains("reject:  { qa_review: in_dev }"));
+    assert!(front(Role::ChiefOfStaff).contains("done: { todo: in_dev }"));
+    // Older brigades keep their gates: these roles stay in the repository.
+    assert!(front(Role::DevOps).contains("approve: { integration: qa_review }"));
+    assert!(front(Role::CiGate).contains("approve: { integration: qa_review }"));
     assert!(front(Role::Ciso).contains("security_review: ready_for_human"));
 
     // The Developer's handoff carries the head, the pull request and the criteria (through
-    // `fogon handoff`, D87).
+    // `fogon handoff`, D87), and the criteria are the Chief of Staff's.
     let developer = text(Role::Developer);
     for field in ["--to ci-gate", "--head", "--pr", "criteria:", "not_run"] {
         assert!(developer.contains(field), "{field}");
     }
-    assert!(developer.contains("the CI gate"));
-    assert!(!developer.contains("QA (`qa`)"));
+    assert!(developer.contains("the CI gate") && developer.contains("QA (`qa_review`)"));
+    assert!(developer.contains("Chief of Staff's spec"));
 
-    // The CISO reads the integration verdict's table and no QA report, and checks each mapped test.
-    let ciso = text(Role::Ciso);
-    assert!(ciso.contains("criteria table"));
-    assert!(!ciso.contains("Read the QA report"));
-    assert!(!ciso.contains("<issue-key>-qa.md`, and"));
-    assert!(ciso.contains("each mapped test exists"));
-    assert!(ciso.contains("`/proc`") && ciso.contains("nextest-shaped"));
+    // QA judges each acceptance criterion of the spec at the head the gate approved.
+    let qa = text(Role::Qa);
+    assert!(qa.contains("acceptance criteria `AC1`"));
+    assert!(qa.contains("the head the integration gate approved"));
 
-    // The Pass names the gate's author and the table, resets the counter on resume (F3) and
-    // checks that infrastructure children were merged (N4).
+    // The Pass names the gate's author and QA's verdict, and resets the counter on resume (F3).
     let chief = text(Role::ChiefOfStaff);
     assert!(chief.contains("authored by the `ci-gate` agent"));
-    assert!(chief.contains("criteria table") && chief.contains("`NOT RUN`"));
+    assert!(chief.contains("approved `qa_review` verdict from QA"));
     assert!(chief.contains("write 0 to `fogon_rejects_integration`"));
-    assert!(chief.contains("every infrastructure child's pull request was merged"));
     assert!(!chief.contains("fogon_rejects_qa"));
 }
 
-/// AC31 and AC41: no role text or template step names `qa` as a status or says QA approves; the
-/// only mentions left are the QA automation role and `fogon qa run`.
+/// D91: no text of the roles of the v1 brigade or step of the template names a step or a role that
+/// left the default brigade.
 #[test]
-fn nothing_says_qa_is_a_status_or_approves() {
+fn nothing_names_a_step_or_a_role_that_left_the_v1_brigade() {
     let template = EmbeddedBrigadePack.workflow_template().unwrap();
-    assert!(template.steps.iter().all(|step| step.status_key != "qa"));
+    for gone in [
+        "spec_ready",
+        "design_review",
+        "infra",
+        "test_suite",
+        "security_review",
+    ] {
+        assert!(
+            template.steps.iter().all(|step| step.status_key != gone),
+            "{gone}"
+        );
+    }
     for step in &template.steps {
-        for phrase in ["to qa", "move the issue to qa", "qa gate", "QA report"] {
+        for phrase in ["Architect", "CISO", "infrastructure", "design_review"] {
             assert!(!step.instructions.contains(phrase), "{phrase}");
         }
     }
-    for role in ROLES {
+    for role in [Role::ChiefOfStaff, Role::Developer, Role::Qa] {
         let text = EmbeddedBrigadePack.role(role).unwrap().instructions;
         for phrase in [
-            "QA approves",
-            "QA verdict",
-            "QA (`qa`)",
-            "integration -> qa",
-            "fogon_rejects_qa",
-            "`qa` gate",
+            "Architect",
+            "CISO",
+            "spec_ready",
+            "design_review",
+            "security_review",
+            "test_suite",
+            "`infra`",
         ] {
             assert!(!text.contains(phrase), "{}: {phrase}", role.id());
         }
@@ -199,41 +210,40 @@ fn the_design_says_the_ci_gate_token_follows_rule_r1_of_d66() {
     assert!(d76.contains("ci-gate") && row("D77").contains("QA automation"));
 }
 
-/// AC26: infrastructure has its own entry, handled by DevOps, followed by the CISO.
+/// D91: `qa_review` is QA's gate: it goes to the human's Pass and back to `in_dev`, and the Pass
+/// goes back to `integration` whatever built the change.
 #[test]
-fn the_template_has_the_infra_entry() {
+fn the_template_has_the_qa_review_gate() {
     let template = EmbeddedBrigadePack.workflow_template().unwrap();
     let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
-    assert_eq!(step("infra").handler, Some(Role::DevOps));
-    assert_eq!(step("infra").status_name.as_deref(), Some("Infrastructure"));
+    assert_eq!(step("qa_review").handler, Some(Role::Qa));
+    assert_eq!(step("qa_review").status_name.as_deref(), Some("QA review"));
     assert_eq!(
-        step("infra").next_status_key.as_deref(),
-        Some("security_review")
+        step("qa_review").next_status_key.as_deref(),
+        Some("ready_for_human")
     );
-    // FOGO-178: the send-back by `fogon_kind` lives in the table, not in the step's text.
+    assert_eq!(step("qa_review").back_status_key.as_deref(), Some("in_dev"));
+    assert!(step("qa_review").back_by_kind.is_empty());
+    assert!(step("ready_for_human").back_by_kind.is_empty());
     assert_eq!(
-        step("security_review").back_by_kind["infrastructure"],
-        "infra"
+        step("ready_for_human").back_status_key.as_deref(),
+        Some("integration")
     );
-    assert!(!step("security_review").instructions.contains("fogon_kind"));
-    assert!(!step("integration").instructions.contains("infrastructure"));
+    assert_eq!(step("todo").next_status_key.as_deref(), Some("in_dev"));
+    assert_eq!(step("todo").handler, Some(Role::ChiefOfStaff));
 }
 
-/// AC27 and `AC27b`: infrastructure tasks go through `infra`, and the CISO checks every required
-/// check on the head of an infrastructure pull request.
+/// D91: the Chief of Staff writes the spec itself and hands it to the Developer.
 #[test]
-fn the_roles_route_infrastructure_through_infra() {
-    let text = |role: Role| EmbeddedBrigadePack.role(role).unwrap().instructions;
-    let (chief, devops, ciso) = (
-        text(Role::ChiefOfStaff),
-        text(Role::DevOps),
-        text(Role::Ciso),
-    );
-    assert!(chief.contains("3. Move it to `infra`."));
-    assert!(devops.contains("receives: [infra, integration]"));
-    assert!(devops.contains("`transition: infra -> security_review`"));
-    assert!(ciso.contains("gh pr checks <pr> --required"));
-    assert!(ciso.contains("Reject it back to `infra`"));
+fn the_chief_of_staff_writes_the_spec_and_hands_it_to_the_developer() {
+    let chief = EmbeddedBrigadePack
+        .role(Role::ChiefOfStaff)
+        .unwrap()
+        .instructions;
+    assert!(chief.contains("numbered `AC1`, `AC2`"));
+    assert!(chief.contains("move the issue to `in_dev` in the next one"));
+    assert!(chief.contains("--to developer --transition \"todo -> in_dev\""));
+    assert!(chief.contains("note the decision in your memory"));
 }
 
 #[test]
@@ -265,20 +275,6 @@ fn a_status_key_repeats_only_for_steps_with_different_gates() {
 }
 
 #[test]
-fn test_suite_is_handled_by_qa_automation_and_goes_to_integration() {
-    // AC39
-    let template = EmbeddedBrigadePack.workflow_template().unwrap();
-    let step = template
-        .steps
-        .iter()
-        .find(|s| s.status_key == "test_suite")
-        .unwrap();
-    assert_eq!(step.handler, Some(Role::Qa));
-    assert_eq!(step.status_name.as_deref(), Some("Test suite"));
-    assert_eq!(step.next_status_key.as_deref(), Some("integration"));
-}
-
-#[test]
 fn the_template_is_well_formed() {
     let template = EmbeddedBrigadePack.workflow_template().unwrap();
     assert_eq!(template.name, "Fogón brigade");
@@ -292,21 +288,17 @@ fn the_template_is_well_formed() {
         [
             "backlog",
             "todo",
-            "spec_ready",
-            "design_review",
             "in_dev",
-            "infra",
-            "test_suite",
             "integration",
             "integration",
-            "security_review",
+            "qa_review",
             "ready_for_human",
             "blocked",
             "done",
             "cancelled"
         ]
     );
-    // AC41: both variants of `integration` go to security_review and back to in_dev; no `qa` step.
+    // D91: both variants of `integration` go to qa_review and back to in_dev.
     let step = |key: &str| template.steps.iter().find(|s| s.status_key == key).unwrap();
     let integration: Vec<_> = template
         .steps
@@ -319,14 +311,14 @@ fn the_template_is_well_formed() {
     assert_eq!(integration[1].when_gate, Some(IntegrationGate::DevOps));
     assert_eq!(integration[1].handler, Some(Role::DevOps));
     for variant in &integration {
-        assert_eq!(variant.next_status_key.as_deref(), Some("security_review"));
+        assert_eq!(variant.next_status_key.as_deref(), Some("qa_review"));
         assert_eq!(variant.back_status_key.as_deref(), Some("in_dev"));
     }
     assert!(integration[0].instructions.contains("ci-gate hook missing"));
     assert!(
-        step("security_review")
+        step("qa_review")
             .instructions
-            .contains("Read the integration verdict and its criteria mapping first")
+            .contains("test the delivered head end to end against every acceptance criterion")
     );
     // Every next/back key is a step of the template.
     for step in &template.steps {
@@ -479,15 +471,15 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
             .map(fogon_core::shared::domain::Name::as_str),
         Some("chief-of-staff")
     );
-    assert_eq!(todo.next_status_key.as_deref(), Some("spec_ready"));
+    assert_eq!(todo.next_status_key.as_deref(), Some("in_dev"));
     assert_eq!(todo.back_status_key, None);
     assert_eq!(
         todo.instructions,
         format!(
-            "{preamble}\n\nNew request. Follow 'A new request (todo)' of your instructions. When the issue stands alone, post the handoff to the Architect and move the issue to spec_ready."
+            "{preamble}\n\nNew request. Follow 'A new request (todo)' of your instructions: write the spec in the issue (goal, acceptance criteria AC1.., out of scope), post the handoff to the Developer and move the issue to in_dev."
         )
     );
-    let in_dev = &workflow.steps[4];
+    let in_dev = &workflow.steps[2];
     assert_eq!(in_dev.status_key, "in_dev");
     assert_eq!(
         in_dev
@@ -500,10 +492,10 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
     assert_eq!(
         in_dev.instructions,
         format!(
-            "{preamble}\n\nImplement the spec on the branch fogon/<issue-key> against the contract, test first. Before writing code, estimate its size as your instructions say and stop to ask for a split when it is too big. Run every local check, push, open or update the draft pull request, post the handoff (with `head`, `pr` and `criteria`) to the integration gate and move the issue to integration."
+            "{preamble}\n\nImplement the spec of the issue on the branch fogon/<issue-key>, test first. Before writing code, estimate its size as your instructions say and stop to ask for a split when it is too big. Run every local check, push, open or update the draft pull request, post the handoff (with `head`, `pr` and `criteria`) to the integration gate and move the issue to integration."
         )
     );
-    // AC29: a `ci` project's `integration` is the mechanical gate and has no `qa` step.
+    // D91: a `ci` project's `integration` is the mechanical gate, followed by the `qa_review` gate.
     let statuses: Vec<&str> = workflow
         .steps
         .iter()
@@ -514,6 +506,20 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
         1
     );
     assert!(!statuses.contains(&"qa"));
+    assert_eq!(
+        statuses,
+        [
+            "backlog",
+            "todo",
+            "in_dev",
+            "integration",
+            "qa_review",
+            "ready_for_human",
+            "blocked",
+            "done",
+            "cancelled"
+        ]
+    );
     let integration = workflow
         .steps
         .iter()
@@ -526,12 +532,15 @@ fn rendering_for_the_current_brigade_gives_what_render_py_gives() {
             .map(fogon_core::shared::domain::Name::as_str),
         Some("ci-gate")
     );
+    assert_eq!(integration.next_status_key.as_deref(), Some("qa_review"));
+    let qa = &workflow.steps[4];
+    assert_eq!(qa.back_status_key.as_deref(), Some("in_dev"));
     assert_eq!(
-        integration.next_status_key.as_deref(),
-        Some("security_review")
+        qa.handler
+            .as_ref()
+            .map(fogon_core::shared::domain::Name::as_str),
+        Some("qa")
     );
-    let design = &workflow.steps[3];
-    assert_eq!(design.back_status_key.as_deref(), Some("spec_ready"));
 }
 
 /// AC29: a `devops` project renders `integration` with the DevOps handler (and still no `qa`),
@@ -718,10 +727,12 @@ fn the_workflow_block_is_rendered_from_the_sync_state() {
     let steps = &block.projects["project-fogon"].steps;
     let step = |key: &str| steps.iter().find(|s| s.status == key).unwrap();
     let kinds = |key: &str| step(key).back_by_kind.clone();
-    for key in ["security_review", "ready_for_human"] {
-        assert_eq!(kinds(key)["infrastructure"], "infra", "{key}");
-        assert_eq!(kinds(key)["test_suite"], "test_suite", "{key}");
+    for key in ["qa_review", "ready_for_human"] {
+        assert!(kinds(key).is_empty(), "{key}");
     }
+    assert_eq!(step("qa_review").next.as_deref(), Some("ready_for_human"));
+    assert_eq!(step("qa_review").back.as_deref(), Some("in_dev"));
+    assert!(steps.iter().all(|s| s.status != "security_review"));
     assert_eq!(step("ready_for_human").back.as_deref(), Some("integration"));
     assert_eq!(step("in_dev").next.as_deref(), Some("integration"));
     assert!(block.is_valid());
@@ -763,7 +774,7 @@ fn role_texts_leave_the_counter_to_the_guard() {
         .role(Role::ChiefOfStaff)
         .unwrap()
         .instructions;
-    assert!(chief.contains("`blocked_from`") && chief.contains("`spec_ready`"));
+    assert!(chief.contains("`blocked_from`") && chief.contains("`in_dev`"));
 }
 
 /// `AC35`, `AC35b` (FOGO-177): the Chief of Staff reads routing notes as machine reports from the

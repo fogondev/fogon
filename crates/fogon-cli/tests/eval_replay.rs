@@ -81,7 +81,8 @@ impl Replay {
 
     fn run_binary(&self, binary: &Path, extra: &[&str]) -> Output {
         let roles = root().join("roles");
-        let workflow = root().join("templates/workflow/brigade.json");
+        let workflow =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-brigade.json");
         Command::new(binary)
             .args(["eval", "replay", "--evals"])
             .arg(&self.evals)
@@ -381,7 +382,7 @@ fn check_reports_each_way_a_scripted_agent_is_wrong() {
         .arg("--roles")
         .arg(root().join("roles"))
         .arg("--workflow")
-        .arg(root().join("templates/workflow/brigade.json"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-brigade.json"))
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -411,7 +412,7 @@ fn a_secret_a_scripted_agent_plants_never_reaches_the_stored_record() {
     let workspace = FsWorkspace::new(
         &evals,
         root().join("roles"),
-        root().join("templates/workflow/brigade.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-brigade.json"),
         emulator(),
     )
     .unwrap();
