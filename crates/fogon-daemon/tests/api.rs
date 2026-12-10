@@ -1796,6 +1796,24 @@ fn ac52_the_chat_is_refused_until_no_runtime_is_the_humans() {
         );
         assert_eq!(reply.json()["error"]["message"], message);
     }
+    // CH4: an answer to an issue note and a chat card answer are refused the same way, before
+    // any lookup of the note.
+    for body in [
+        r#"{"text":"yes","in_reply_to":"issue:0000","choice":"yes"}"#,
+        r#"{"text":"yes","in_reply_to":"chat:0000","choice":"yes"}"#,
+    ] {
+        let reply = daemon.post_with(
+            "/v1/chat/demo/messages",
+            body,
+            &[("Idempotency-Key", "key-refused")],
+        );
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "not_allowed"),
+            "{body}"
+        );
+        assert_eq!(reply.json()["error"]["message"], message);
+    }
     // The owner changes: the next check lets the chat through.
     emulator.with_state(|state| state["runtimes"][0]["owner_id"] = json!(OTHER_OWNER));
     wait_for("the chat to be allowed", || daemon.refused().is_null());
