@@ -50,7 +50,7 @@ describe("routes", () => {
     ["/chat/fogon", "Chief of Staff"],
     ["/service", "Service"],
     ["/line", "The line"],
-    ["/line/developer", "The line"],
+    ["/line/developer", "Developer"],
     ["/activity", "Activity"],
     ["/brigade", "Brigade"],
     ["/brigade/architect", "Brigade"],

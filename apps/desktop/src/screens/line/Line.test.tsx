@@ -151,7 +151,7 @@ describe("the line board", () => {
     expect(stations).toHaveLength(4);
     const dev = screen.getByRole("listitem", { name: "developer station" });
     expect(within(dev).getByText("Developer")).toBeTruthy();
-    expect(within(dev).getByText("Working")).toBeTruthy();
+    expect(within(dev).getByText("Cooking")).toBeTruthy();
     expect(within(dev).getByText("FOGO-7")).toBeTruthy();
     expect(within(dev).getByText("Add the waitlist")).toBeTruthy();
     expect(within(dev).getByText("fogon/FOGO-7")).toBeTruthy();
@@ -184,9 +184,9 @@ describe("the line board", () => {
         });
       },
     });
-    await screen.findByText("Working");
+    await screen.findByText("Cooking");
     await push("station.changed", { agent: "developer", from: "cooking", to: "idle" });
-    await waitFor(() => expect(screen.queryByText("Working")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Cooking")).toBeNull());
     expect(fetched).toBe(2);
   });
 
@@ -196,6 +196,48 @@ describe("the line board", () => {
     await user.click(await screen.findByRole("link", { name: "Open developer" }));
     expect(router.state.location.pathname).toBe("/line/developer");
     await screen.findByText("step 4");
+  });
+
+  it("names a station, with its role only when the name does not say it", async () => {
+    mount("/line");
+    const gate = await screen.findByRole("listitem", { name: "ci-gate station" });
+    expect(within(gate).getByText("CI gate")).toBeTruthy();
+    expect(within(gate).getByText("DevOps")).toBeTruthy();
+    const dev = screen.getByRole("listitem", { name: "developer station" });
+    expect(within(dev).getAllByText(/^developer$/i)).toHaveLength(1);
+  });
+
+  it("shows the state of a listening station in its own word", async () => {
+    mount("/line");
+    const chief = await screen.findByRole("listitem", { name: "chief-of-staff station" });
+    expect(within(chief).getByText("Listening")).toBeTruthy();
+  });
+
+  it("shows what an action acted on in mono, apart from its verb", async () => {
+    mount("/line", {
+      line: Response.json({
+        stations: [
+          card("developer", "developer", {
+            state: "cooking",
+            last_actions: [action(1, "Edited apps/site/Hero.astro"), action(2, "Ran pnpm")],
+          }),
+        ],
+      }),
+    });
+    const path = await screen.findByText("apps/site/Hero.astro");
+    expect(path.tagName).toBe("CODE");
+    expect(screen.getByText("Edited")).toBeTruthy();
+    expect(screen.getByText("pnpm").tagName).toBe("CODE");
+  });
+
+  it("sums up what is cooking and what waits on you in the header", async () => {
+    mount("/line");
+    expect(await screen.findByText("1 cooking · 1 waiting on you")).toBeTruthy();
+  });
+
+  it("says when nothing is cooking", async () => {
+    mount("/line", { line: Response.json({ stations: [card("developer", "developer")] }) });
+    expect(await screen.findByText("Nothing cooking")).toBeTruthy();
   });
 
   it("says so when the daemon returns no stations", async () => {
@@ -241,6 +283,53 @@ describe("a station's detail", () => {
     expect(file.tagName).toBe("CODE");
     expect(screen.getByText("src/main.rs")).toBeTruthy();
     expect(screen.getByText("FOGO-7 Add the waitlist")).toBeTruthy();
+  });
+
+  it("titles the page with the station and leads back to the line", async () => {
+    const user = userEvent.setup();
+    const { router } = mount("/line/developer");
+    expect(screen.getByRole("heading", { level: 1, name: "Developer" })).toBeTruthy();
+    const trail = screen.getByRole("navigation", { name: "Breadcrumb" });
+    await user.click(within(trail).getByRole("link", { name: "The line" }));
+    expect(router.state.location.pathname).toBe("/line");
+  });
+
+  it("links the run's issue to the service", async () => {
+    mount("/line/developer", {
+      actions: Response.json({
+        agent: "developer",
+        run: "run-1",
+        issue: "FOGO-7",
+        actions: [action(1)],
+        files_touched: [],
+      }),
+    });
+    const link = await screen.findByRole("link", { name: "FOGO-7" });
+    expect(link.getAttribute("href")).toBe("/service?issue=FOGO-7");
+  });
+
+  it("shows each action's object in mono and counts the edits of each file touched", async () => {
+    mount("/line/developer", {
+      actions: Response.json({
+        agent: "developer",
+        run: "run-1",
+        issue: null,
+        actions: [
+          action(1, "Read src/main.rs"),
+          action(2, "Edited src/main.rs"),
+          action(3, "Edited src/main.rs"),
+          action(4, "Wrote docs/a.md"),
+        ],
+        files_touched: ["src/main.rs", "docs/a.md"],
+      }),
+    });
+    const log = await screen.findByRole("region", { name: /^Actions/ });
+    expect(within(log).getAllByText("Edited")).toHaveLength(2);
+    expect(within(log).getAllByText("src/main.rs")).toHaveLength(3);
+    expect(within(log).getByText("docs/a.md")).toBeTruthy();
+    const files = screen.getByRole("list", { name: "Files touched" });
+    const rows = within(files).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual(["src/main.rs2 edits", "docs/a.md1 edit"]);
   });
 
   it("appends a station.action of the open run, once per seq", async () => {

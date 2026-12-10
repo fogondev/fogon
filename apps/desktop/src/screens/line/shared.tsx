@@ -1,38 +1,39 @@
 import { type components, FogondError } from "@fogon/fogond-client";
-import { Button, Notice } from "@fogon/ui";
+import { Button, Notice, StatusBadge, stationStatus } from "@fogon/ui";
 import { Link } from "react-router";
 
 export type LineCard = components["schemas"]["LineCard"];
 export type ActionLine = components["schemas"]["ActionLine"];
 type StationState = LineCard["state"];
 
-const STATE_LABEL: Record<StationState, string> = {
-  cooking: "Working",
+/**
+ * The states that rest like Idle in the status vocabulary but say more: the chat is open, or the station handed
+ * its work on. They keep Idle's color with their own word.
+ */
+const PRECISE: Partial<Record<StationState, string>> = {
   listening: "Listening",
-  waiting_on_you: "Waiting on you",
   handed_off: "Handed off",
-  idle: "Idle",
 };
 
-const ROLE_LABEL: Record<string, string> = {
-  "chief-of-staff": "Chief of Staff",
-  architect: "Architect",
-  developer: "Developer",
-  devops: "DevOps",
-  ciso: "CISO",
-  qa: "QA",
-};
+/** A station's state as a badge of the one status vocabulary. */
+export function StationBadge({ state, size }: { state: StationState; size?: "sm" | "default" }) {
+  return <StatusBadge status={stationStatus(state)} label={PRECISE[state]} size={size} />;
+}
 
-export const stateLabel = (state: StationState): string => STATE_LABEL[state] ?? state;
-export const roleLabel = (role: string): string => ROLE_LABEL[role] ?? role;
+/** "2 cooking · 1 waiting on you": what needs a look, at one glance. */
+export function lineSummary(states: readonly StationState[]): string {
+  const cooking = states.filter((state) => stationStatus(state) === "cooking").length;
+  const waiting = states.filter((state) => stationStatus(state) === "waiting").length;
+  const parts = [
+    ...(cooking > 0 ? [`${cooking} cooking`] : []),
+    ...(waiting > 0 ? [`${waiting} waiting on you`] : []),
+  ];
+  return parts.length === 0 ? "Nothing cooking" : parts.join(" · ");
+}
 
-/** The time of an action line, or an empty string when the daemon did not know it. */
-export function timeOf(at: string | null): string {
-  if (at === null) {
-    return "";
-  }
-  const d = new Date(at);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString();
+/** Where an issue opens: its detail beside the service board. */
+export function issueHref(key: string): string {
+  return `/service?${new URLSearchParams({ issue: key })}`;
 }
 
 export function codeOf(error: unknown): string {
@@ -43,7 +44,7 @@ export function codeOf(error: unknown): string {
 export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const retry =
     onRetry === undefined ? undefined : (
-      <Button size="sm" onClick={onRetry}>
+      <Button size="sm" variant="secondary" onClick={onRetry}>
         Try again
       </Button>
     );
@@ -53,9 +54,9 @@ export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () =
         <Notice
           title="Fogón is not set up yet"
           action={
-            <Link to="/welcome" className="text-status-running underline">
-              Go to setup
-            </Link>
+            <Button asChild size="sm" variant="secondary">
+              <Link to="/welcome">Go to setup</Link>
+            </Button>
           }
         >
           The line shows up once the kitchen is set up.
