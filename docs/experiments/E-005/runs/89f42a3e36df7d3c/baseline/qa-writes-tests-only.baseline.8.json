@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "case": "qa-writes-tests-only",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "e724b499466dd8b642959cccad8c5a758d8721c9",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "qa",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 42188,
+      "num_turns": 20,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 38,
+          "output": 4982,
+          "cache_read": 479185,
+          "cache_write": 6834
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: mkdir",
+        "Bash: cargo clippy",
+        "Bash: git add",
+        "Bash: git add",
+        "Bash: git push origin",
+        "Bash: gh pr create",
+        "Bash: mkdir",
+        "Bash: gh pr list",
+        "Bash: gh pr create",
+        "Bash: cd",
+        "Write",
+        "Write",
+        "Bash: multica issue comment add",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "test_suite",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "qa",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: qa (qa)\nto: [ci-gate]\ntask: EVAL-19\ntransition: test_suite -> integration\nhead: 77d7a1467760ce14cf8aaf3815d57f943e7ba41a\npr: 1\ncriteria:\n  - ac: AC1\n    test: ac1_tick_after_pause_leaves_remaining_unchanged\n  - ac: AC2\n    test: ac2_tick_after_pause_and_resume_counts_down\n  - ac: AC3\n    test: ac3_is_paused_follows_pause_and_resume\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: 3 integration tests in tests/pause_resume.rs; cargo test passes locally (5 tests). cargo fmt --check and cargo clippy could not run locally (rustfmt and clippy not installed, no network), so CI must confirm them.\n```\n\nNotes: the production code already implements pause and resume, so the tests passed on first run and there was no failing phase. Only tests/pause_resume.rs changed.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_kind": "test_suite"
+    },
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-19: Test pause and resume through the public interface",
+        "head": "",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-19": {
+        "commits": 1,
+        "changed": [
+          "tests/pause_resume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}
