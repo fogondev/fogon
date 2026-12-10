@@ -28,12 +28,13 @@ function mount(
   provider: () => Promise<ConnectionResult>,
   health: { contract_version: string; setup_mode: boolean },
   path = "/welcome",
+  start?: () => Promise<ConnectionResult>,
 ) {
   const fetchFn = vi.fn(async () => Response.json(health)) as unknown as typeof fetch;
   const client = createClient({ provider, fetch: fetchFn });
   const router = createMemoryRouter(appRoutes({ gallery: false }), { initialEntries: [path] });
   render(
-    <FogondProvider client={client}>
+    <FogondProvider client={client} start={start ?? null}>
       <QueryClientProvider client={new QueryClient()}>
         <EventStreamProvider>
           <RouterProvider router={router} />
@@ -114,5 +115,52 @@ describe("the welcome screen", () => {
       setup_mode: false,
     });
     expect(await screen.findByText(/connection file looks wrong/)).toBeTruthy();
+  });
+
+  describe("starting the daemon", () => {
+    const health = { contract_version: "1.3.0", setup_mode: false };
+    const NONE: ConnectionResult = { status: "not_running", reason: "missing_file" };
+
+    it("starts it once on its own and connects when it is up", async () => {
+      let answer: ConnectionResult = NONE;
+      const start = vi.fn(async () => {
+        answer = OK;
+        return OK;
+      });
+      const { router } = mount(async () => answer, health, "/welcome", start);
+      await waitFor(() => expect(router.state.location.pathname).toBe("/chat/fogon"));
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows why it could not start, with the log path, and offers to try again", async () => {
+      const user = userEvent.setup();
+      const start = vi.fn(
+        async (): Promise<ConnectionResult> => ({ status: "not_running", reason: "start_timeout" }),
+      );
+      mount(async () => NONE, health, "/welcome", start);
+      expect(await screen.findByText(/did not get ready in time/)).toBeTruthy();
+      expect(screen.getByText("~/.fogon/fogond.log")).toBeTruthy();
+      expect(start).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole("button", { name: "Start fogond" }));
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    });
+
+    it("does not start over a connection file it refused", async () => {
+      const start = vi.fn(async () => OK);
+      mount(
+        async () => ({ status: "not_running", reason: "unsafe_file" }),
+        health,
+        "/welcome",
+        start,
+      );
+      await screen.findByText(/connection file looks wrong/);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("shows no start button where the app cannot start anything", async () => {
+      mount(async () => NONE, health);
+      await screen.findByText("Fogón's daemon is not running.");
+      expect(screen.queryByRole("button", { name: "Start fogond" })).toBeNull();
+    });
   });
 });
