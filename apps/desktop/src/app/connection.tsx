@@ -1,6 +1,7 @@
 import {
   type ClientState,
   type ConnectionProvider,
+  type ConnectionResult,
   createClient,
   type FogondClient,
 } from "@fogon/fogond-client";
@@ -14,6 +15,20 @@ const tauriProvider: ConnectionProvider = async () => {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke("fogond_connection");
 };
+
+/** Asks the shell to find or start `fogond`; it answers like `fogond_connection`. */
+export type FogondStarter = () => Promise<ConnectionResult>;
+
+/** The Tauri command that starts the daemon. Only the shell can: a browser has no starter. */
+const tauriStarter: FogondStarter = async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke("fogond_start");
+};
+
+/** The starter of this build: the command in the Tauri shell, none in a browser. */
+export function pickStarter(): FogondStarter | null {
+  return "__TAURI_INTERNALS__" in window ? tauriStarter : null;
+}
 
 /**
  * Picks the connection provider. In the Tauri shell it is the command; in a browser, the test provider exists only
@@ -37,20 +52,29 @@ export function createAppClient(): FogondClient {
 }
 
 const FogondContext = createContext<FogondClient | null>(null);
+const StarterContext = createContext<FogondStarter | null>(null);
 
 /** Gives the screens the client of `fogond` and connects it. */
 export function FogondProvider({
   client,
+  start,
   children,
 }: {
   client: FogondClient;
+  /** Starts the daemon when none is live; defaults to the shell's command, and is none outside the shell. */
+  start?: FogondStarter | null;
   children: ReactNode;
 }) {
   // The app connects at start (N1: the first call of the provider), whatever screen it opens on.
   useEffect(() => {
     void client.connect();
   }, [client]);
-  return <FogondContext.Provider value={client}>{children}</FogondContext.Provider>;
+  const starter = start === undefined ? pickStarter() : start;
+  return (
+    <FogondContext.Provider value={client}>
+      <StarterContext.Provider value={starter}>{children}</StarterContext.Provider>
+    </FogondContext.Provider>
+  );
 }
 
 /** The client of `fogond`. */
@@ -60,6 +84,11 @@ export function useFogond(): FogondClient {
     throw new Error("useFogond needs a FogondProvider");
   }
   return client;
+}
+
+/** Starts the daemon, or null where the app cannot (a browser). */
+export function useFogondStarter(): FogondStarter | null {
+  return useContext(StarterContext);
 }
 
 /** The connection state, re-rendering on change. It never carries the token. */

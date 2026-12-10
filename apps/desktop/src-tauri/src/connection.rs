@@ -72,6 +72,14 @@ pub enum Reason {
     BadToken,
     /// The process the file names is not a live `fogond` of this user that started before the file.
     StaleConnectionFile,
+    /// Starting the daemon: no `fogond` in the fixed directories.
+    BinaryNotFound,
+    /// Starting the daemon: a `fogond` was found but is not a plain executable of this user or root that others cannot write.
+    UntrustedBinary,
+    /// Starting the daemon: it could not be launched, or it exited before it was ready (see `~/.fogon/fogond.log`).
+    StartFailed,
+    /// Starting the daemon: it did not write its connection file in time (see `~/.fogon/fogond.log`).
+    StartTimeout,
 }
 
 /// What the process check needs to know about one process.
@@ -280,6 +288,14 @@ fn parse_rfc3339(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
 }
 
+pub(crate) fn exe_name() -> &'static str {
+    if cfg!(windows) {
+        "fogond.exe"
+    } else {
+        "fogond"
+    }
+}
+
 /// Tauri command wrapper.
 #[tauri::command]
 pub fn fogond_connection(app: tauri::AppHandle) -> Connection {
@@ -293,11 +309,7 @@ pub fn fogond_connection(app: tauri::AppHandle) -> Connection {
     check(&Policy {
         home: &home,
         processes: &processes,
-        exe_name: if cfg!(windows) {
-            "fogond.exe"
-        } else {
-            "fogond"
-        },
+        exe_name: exe_name(),
         owner,
     })
 }
