@@ -48,6 +48,6 @@ describe("Timestamp", () => {
 
   it("renders nothing for a time it cannot read", () => {
     const { container } = render(<Timestamp at="soon" />);
-    expect(container.innerHTML).toBe("");
+    expect(container.childNodes).toHaveLength(0);
   });
 });
