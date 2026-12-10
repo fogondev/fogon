@@ -2,10 +2,12 @@ import { Ember } from "@fogon/brand";
 import { buildPath, cacheEffects, type components, FogondError, keys } from "@fogon/fogond-client";
 import { Button, EmptyState, Notice, PageTitle, Skeleton } from "@fogon/ui";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { applyEffect } from "../../app/events.tsx";
+import { SyncDialog } from "../../app/ProjectSync.tsx";
+import { useProjects } from "../../app/projects.tsx";
 import { Composer } from "./Composer.tsx";
 import { type ChatMessage, MessageView } from "./MessageView.tsx";
 
@@ -90,11 +92,16 @@ export function Chat() {
   // Nothing is asked before the health check passes, and never in setup mode (the shell sends the human to setup).
   const ready = connection.kind === "connected" && !connection.setupMode;
   const refused = client.health()?.chat?.refused;
+  // A project the daemon lists without a chat (not synced yet) says so, instead of asking for a chat it has not.
+  const projects = useProjects();
+  const entry = projects.data?.projects.find((candidate) => candidate.name === project);
+  const notSynced = entry !== undefined && !entry.chat;
+  const [syncing, setSyncing] = useState(false);
 
   const session = useQuery({
     queryKey: keys.chat(project),
     queryFn: () => client.get<ChatSession>(buildPath(["chat", project])),
-    enabled: ready,
+    enabled: ready && !projects.isPending && !notSynced,
   });
 
   const history = useInfiniteQuery({
@@ -207,7 +214,22 @@ export function Chat() {
   const noSession = session.isSuccess && session.data.session === null;
 
   let body: React.ReactNode;
-  if (session.isError) {
+  if (notSynced) {
+    body = (
+      <div className="p-8">
+        <EmptyState
+          title={`${project} is not synced to Multica yet`}
+          description="Its chat opens once the sync has created the project and its Chief of Staff in Multica."
+          action={
+            <Button variant="primary" onClick={() => setSyncing(true)}>
+              Review the sync
+            </Button>
+          }
+        />
+        <SyncDialog open={syncing} onOpenChange={setSyncing} />
+      </div>
+    );
+  } else if (session.isError) {
     body = (
       <div className="p-4">
         <ErrorNotice

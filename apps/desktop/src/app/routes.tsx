@@ -3,6 +3,7 @@ import { Navigate, type RouteObject, useParams } from "react-router";
 import { Activity } from "../screens/activity/Activity.tsx";
 import { Brigade } from "../screens/brigade/Brigade.tsx";
 import { Chat } from "../screens/chat/Chat.tsx";
+import { ChatHome } from "../screens/chat/ChatHome.tsx";
 import { Line } from "../screens/line/Line.tsx";
 import { Pass } from "../screens/pass/Pass.tsx";
 import { Service } from "../screens/service/Service.tsx";
@@ -50,6 +51,7 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
       children: [
         { index: true, element: <Navigate to="/welcome" replace /> },
         { path: "welcome", element: <Welcome /> },
+        { path: "chat", element: <ChatHome /> },
         {
           path: "chat/:project",
           element: (
