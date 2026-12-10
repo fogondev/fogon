@@ -123,8 +123,14 @@ export class Kitchen {
   private emulator: ChildProcess | undefined;
   private emulatorUrl = "";
 
-  /** `replies` are the scripted Chief of Staff replies, one per message the human sends. */
-  constructor(private readonly replies: string[]) {
+  /**
+   * `replies` are the scripted Chief of Staff replies, one per message the human sends; `comments` are the comments
+   * the issues already hold (issue id → comments, as the seed's `comments` says).
+   */
+  constructor(
+    private readonly replies: string[],
+    private readonly comments: Record<string, unknown[]> = {},
+  ) {
     this.daemon = new Daemon(this.home, { MULTICA_API_TOKEN: TOKEN, TZ: "UTC" }, [
       "--poll-interval",
       "5",
@@ -138,6 +144,7 @@ export class Kitchen {
     if (runtime) {
       runtime.owner_id = BRIGADE_USER;
     }
+    seed.comments = this.comments;
     seed.chat_scripts = { [CHIEF_OF_STAFF]: this.replies.map((content) => ({ content })) };
     writeFileSync(join(this.home, "seed.json"), JSON.stringify(seed));
 
@@ -179,6 +186,38 @@ export class Kitchen {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error("the daemon never polled the chat session");
+  }
+
+  /** Waits until the daemon's thread of `project` holds a note of an issue (its first read of the comments is done). */
+  async waitForNote(project = "fogon"): Promise<void> {
+    const connection = JSON.parse(
+      readFileSync(join(this.home, ".fogon", "fogond.json"), "utf8"),
+    ) as { url: string; token: string };
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const response = await fetch(`${connection.url}/v1/chat/${project}/messages`, {
+        headers: { Authorization: `Bearer ${connection.token}` },
+      });
+      if (response.status === 200) {
+        const thread = (await response.json()) as { messages: Array<{ source: string }> };
+        if (thread.messages.some((m) => m.source === "issue")) {
+          return;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("the daemon never read the note of the issue");
+  }
+
+  /** The bodies of the comments the daemon posted to Multica, with the issue they went to. */
+  async postedComments(): Promise<Array<{ path: string; body: Record<string, unknown> }>> {
+    const log = (await (
+      await fetch(`${this.emulatorUrl}/_emulator/log`, {
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      })
+    ).json()) as { requests: Array<{ method?: string; path?: string; body?: string }> };
+    return log.requests
+      .filter((r) => r.method === "POST" && r.path?.endsWith("/comments"))
+      .map((r) => ({ path: r.path ?? "", body: JSON.parse(r.body ?? "{}") }));
   }
 
   /**

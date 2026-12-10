@@ -475,10 +475,61 @@ describe("the chat screen", () => {
     expect(within(answered).queryAllByRole("button")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: /^Go\b/ }));
     await waitFor(() =>
-      // Until fogond takes card answers (CH4), an answer goes as the option's text.
+      // The answer names the card's message and the option, and is never a `steer`.
       expect(calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"))?.body).toEqual({
         text: "Go",
+        in_reply_to: "chat:1",
+        choice: "go",
       }),
+    );
+  });
+  it("answers a note on an issue with its message id and the option, and shows the answer after", async () => {
+    const user = userEvent.setup();
+    const note = (answer: unknown) =>
+      msg("issue:c1", T(1), {
+        source: "issue",
+        issue: { key: "FOGO-7", title: "Waitlist" },
+        card: {
+          type: "question",
+          id: "ship",
+          prompt: "Ship it?",
+          options: [
+            { id: "go", label: "Go" },
+            { id: "hold", label: "Hold" },
+          ],
+          free_text: false,
+        },
+        answer,
+      });
+    let answered = false;
+    const { calls } = mount({
+      newest: [note(null)],
+      send: () => {
+        answered = true;
+        return Response.json(
+          msg("issue:c2", T(2), {
+            source: "issue",
+            author: "human",
+            in_reply_to: "issue:c1",
+            text: "Go",
+          }),
+          { status: 201 },
+        );
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: /^Go\b/ }));
+    await waitFor(() => {
+      const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/messages"));
+      expect(post?.body).toEqual({ text: "Go", in_reply_to: "issue:c1", choice: "go" });
+      expect(post?.body).not.toHaveProperty("steer");
+    });
+    expect(answered).toBe(true);
+    // The thread is read again, so the card's own `answer` shows.
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "GET" && c.path.startsWith("/v1/chat/fogon/messages"))
+          .length,
+      ).toBeGreaterThan(1),
     );
   });
 });
