@@ -9,6 +9,7 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 };
 Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.scrollIntoView ??= () => {};
 
 afterEach(cleanup);
 
@@ -30,6 +31,16 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "empty-state",
       "feedback",
       "headings",
+      "header-tabs",
+      "page",
+      "page-header",
+      "breadcrumb",
+      "section",
+      "toolbar",
+      "segmented-control",
+      "select",
+      "search-input",
+      "date-range-picker",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

@@ -38,12 +38,12 @@ export function DialogContent({
 }: DialogContentProps) {
   return (
     <Primitive.Portal>
-      <Primitive.Overlay className="fogon-overlay fixed inset-0 bg-surface-background/80" />
+      <Primitive.Overlay className="fogon-overlay fixed inset-0 z-(--fogon-z-dialog) bg-surface-background/80" />
       <Primitive.Content
         // Without a description, say so: Radix would otherwise warn about a missing one.
         {...(description === undefined ? { "aria-describedby": undefined } : {})}
         className={cn(
-          "fogon-dialog fixed top-1/2 left-1/2 w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-dialog border border-surface-border bg-surface-raised p-5 text-ink-foreground",
+          "fogon-dialog fixed top-1/2 left-1/2 z-(--fogon-z-dialog) w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-dialog border border-surface-border bg-surface-raised p-5 text-ink-foreground shadow-dialog",
           className,
         )}
         {...props}

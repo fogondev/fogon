@@ -17,6 +17,8 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
   width?: PageWidth;
   /** The page's header, usually a {@link PageHeader}. It scrolls with the page unless it is `sticky`. */
   header?: ReactNode;
+  /** `main` (default) for a screen; `div` only to preview a page inside another one (the gallery). */
+  as?: "main" | "div";
   ref?: Ref<HTMLElement>;
 }
 
@@ -24,10 +26,19 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
  * A screen's one page edge: the `main` landmark, a scrolling body, the gutter (16/24/32 px by window width) and
  * the maximum width. Every screen is a `Page`; none sets its own padding or width.
  */
-export function Page({ width = "content", header, className, children, ...props }: PageProps) {
+export function Page({
+  width = "content",
+  header,
+  as: Root = "main",
+  className,
+  children,
+  ref,
+  ...props
+}: PageProps) {
   const [scrolled, setScrolled] = useState(false);
   return (
-    <main
+    <Root
+      ref={ref as Ref<HTMLDivElement>}
       className={cn("group/page flex h-full min-h-0 min-w-0 flex-1 flex-col", className)}
       data-page-width={width}
       data-scrolled={scrolled ? "true" : "false"}
@@ -51,7 +62,7 @@ export function Page({ width = "content", header, className, children, ...props 
           </div>
         </div>
       </div>
-    </main>
+    </Root>
   );
 }
 
@@ -192,7 +203,7 @@ export function Toolbar({ label, actions, className, children, ...props }: Toolb
     <div
       role="group"
       aria-label={label}
-      className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2", className)}
+      className={cn("flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2", className)}
       {...props}
     >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{children}</div>

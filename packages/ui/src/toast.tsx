@@ -73,7 +73,7 @@ export function ToastProvider({ children, duration = 5000 }: ToastProviderProps)
               }
             }}
             className={cn(
-              "fogon-fade flex items-start gap-3 rounded-card border bg-surface-raised p-3 text-body-sm",
+              "fogon-fade flex items-start gap-3 rounded-card border bg-surface-raised p-3 text-body-sm shadow-overlay",
               entry.tone === "failure" ? "border-status-failed" : "border-surface-border",
             )}
           >
@@ -94,7 +94,7 @@ export function ToastProvider({ children, duration = 5000 }: ToastProviderProps)
             </Primitive.Close>
           </Primitive.Root>
         ))}
-        <Primitive.Viewport className="fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 outline-none" />
+        <Primitive.Viewport className="fixed right-4 bottom-4 z-(--fogon-z-toast) flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 outline-none" />
       </Primitive.Provider>
     </ToastContext.Provider>
   );

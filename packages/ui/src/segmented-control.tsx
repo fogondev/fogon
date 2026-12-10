@@ -65,7 +65,7 @@ export function SegmentedControl<Value extends string>({
           value={option.value}
           disabled={option.disabled}
           className={cn(
-            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[calc(var(--fogon-radius-control)-3px)] font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground focus-visible:outline-offset-0 disabled:pointer-events-none disabled:text-ink-quiet data-[state=on]:bg-surface-raised data-[state=on]:text-ink-foreground data-[state=on]:shadow-raised",
+            "inline-flex min-w-0 items-center justify-center gap-1.5 rounded-[calc(var(--fogon-radius-control)-3px)] font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground focus-visible:outline-offset-0 disabled:pointer-events-none disabled:text-ink-quiet data-[state=on]:bg-surface-card data-[state=on]:text-ink-foreground data-[state=on]:shadow-raised data-[state=on]:ring-1 data-[state=on]:ring-surface-border",
             SIZE[size].item,
           )}
         >
