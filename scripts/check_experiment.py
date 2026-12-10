@@ -4,6 +4,7 @@ The brigade's inputs are the globs in docs/experiments/brigade-inputs.txt. The p
 
     Experiment: E-NNN          the card docs/experiments/E-NNN-<name>.md, a regular file in the pull request's tree
     Experiment: fix: <reason>  a bug or security fix, proven by tests
+    Experiment: frozen: <reason>  a change made while experiments are frozen until v1 (D92)
 
 Usage (CI): PR_BODY="<body>" python3 scripts/check_experiment.py --base <base sha>
 Exit 0 when the rule holds, 1 when it does not, 2 on a usage or git error.
@@ -23,7 +24,8 @@ CARD_ID = re.compile(r"E-[0-9]{3}")
 HELP = (
     "Add one line to the pull request body:\n"
     "  Experiment: E-NNN          (the card docs/experiments/E-NNN-<name>.md, see docs/experiments/README.md)\n"
-    "  Experiment: fix: <reason>  (a bug or security fix, proven by its tests)"
+    "  Experiment: fix: <reason>  (a bug or security fix, proven by its tests)\n"
+    "  Experiment: frozen: <reason>  (experiments are frozen until v1, D92)"
 )
 
 
@@ -74,6 +76,11 @@ def check(changed: list, body: str, patterns: list, root: Path):
         if reason:
             return True, f"declared as a fix: {reason}"
         return False, f"`Experiment: fix` needs a reason: `Experiment: fix: <reason>`\n{listing}"
+    if head.strip().lower() == "frozen":
+        reason = rest.strip()
+        if reason:
+            return True, f"experiments are frozen until v1 (D92): {reason}"
+        return False, f"`Experiment: frozen` needs a reason: `Experiment: frozen: <reason>`\n{listing}"
     if CARD_ID.fullmatch(value):
         cards = sorted(
             p for p in (root / CARDS).glob(f"{value}-*.md") if p.is_file() and not p.is_symlink()

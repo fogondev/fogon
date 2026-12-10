@@ -1,0 +1,48 @@
+import { expect, test } from "@playwright/test";
+import { Kitchen } from "./harness.ts";
+
+// A11 and A12 against a real `fogond` on the seeded kitchen: the brigade the daemon reads from Multica and the
+// activity of its (still empty) history, in both themes (the declutter pass screenshots).
+
+test("the brigade lists the v1 stations and opens a read-only detail (AC46)", async ({ page }) => {
+  const kitchen = new Kitchen([]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    for (const theme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.goto("/brigade");
+      const list = page.getByRole("list", { name: "Stations" });
+      await expect(list.getByRole("listitem")).toHaveCount(4);
+      for (const name of ["chief-of-staff", "developer", "qa", "ci-gate"]) {
+        await expect(list.locator(`a[href="/brigade/${name}"]`)).toBeVisible();
+      }
+      await page.screenshot({ path: `e2e/screenshots/brigade-${theme}.png` });
+    }
+    await page.goto("/brigade/developer");
+    await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
+    await expect(page.getByRole("button")).toHaveCount(0);
+    await expect(page.locator("details")).not.toHaveAttribute("open", "");
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("activity shows the runs and the stats of the last 7 days (AC44, AC45)", async ({ page }) => {
+  const kitchen = new Kitchen([]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    for (const theme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.goto("/activity");
+      await expect(page.getByRole("heading", { name: "Activity" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Stats" })).toBeVisible();
+      await expect(page.getByText("The stats failed")).toBeHidden();
+      await expect(page.getByText("Activity failed")).toBeHidden();
+      await page.screenshot({ path: `e2e/screenshots/activity-${theme}.png` });
+    }
+  } finally {
+    kitchen.stop();
+  }
+});

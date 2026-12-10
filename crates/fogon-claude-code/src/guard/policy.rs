@@ -56,11 +56,16 @@ pub(super) fn load(path: Option<&Path>) -> Result<Policy, Blocked> {
     file.take(MAX_POLICY_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| Blocked::new("unreadable policy"))?;
+    parse(&bytes)
+}
+
+/// Reads a policy from its bytes, with the same limits as a file.
+pub(super) fn parse(bytes: &[u8]) -> Result<Policy, Blocked> {
     if bytes.len() as u64 > MAX_POLICY_BYTES {
         return Err(Blocked::new("invalid policy"));
     }
     let policy: Policy =
-        serde_json::from_slice(&bytes).map_err(|_| Blocked::new("invalid policy"))?;
+        serde_json::from_slice(bytes).map_err(|_| Blocked::new("invalid policy"))?;
     if policy.workflow.as_ref().is_some_and(|w| !w.is_valid()) {
         return Err(Blocked::new("invalid policy"));
     }

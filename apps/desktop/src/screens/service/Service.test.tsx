@@ -1,0 +1,359 @@
+// @vitest-environment jsdom
+
+import { createClient } from "@fogon/fogond-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FogondProvider } from "../../app/connection.tsx";
+import { EventStreamProvider } from "../../app/events.tsx";
+import { appRoutes } from "../../app/routes.tsx";
+
+const NOW = "2026-12-09T12:00:00Z";
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(NOW) });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const enc = new TextEncoder();
+type Obj = Record<string, unknown>;
+
+const issue = (key: string, title: string, over: Obj = {}): Obj => ({
+  key,
+  title,
+  project: "fogon",
+  status: "todo",
+  ...over,
+});
+
+const rail = (key: string, title: string, firedAt: string | null): Obj => ({
+  ...issue(key, title),
+  fired_at: firedAt,
+  repo: "fogondev/fogon",
+});
+
+const tokens = { input: 10, output: 20, cache_read: 0, cache_write: 0, total: 1234 };
+
+const run = (id: string, over: Obj = {}): Obj => ({
+  id,
+  agent: "developer",
+  role: "developer",
+  status: "completed",
+  in_flight: false,
+  created_at: "2026-12-09T10:00:00Z",
+  started_at: "2026-12-09T10:00:00Z",
+  completed_at: "2026-12-09T10:05:00Z",
+  tokens,
+  issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
+  description: "developer on FOGO-12",
+  activity_status: "completed",
+  duration_seconds: 300,
+  ...over,
+});
+
+function service(over: Obj = {}): Obj {
+  return {
+    collected_at: NOW,
+    rail: [
+      rail("FOGO-20", "Newer", "2026-12-09T11:00:00Z"),
+      rail("FOGO-10", "Older", "2026-12-09T09:00:00Z"),
+    ],
+    burners: [
+      {
+        agent: "developer",
+        role: "developer",
+        state: "cooking",
+        issue: issue("FOGO-12", "Waitlist", { status: "in_dev" }),
+        on_burner_seconds: 600,
+      },
+      {
+        agent: "architect",
+        role: "architect",
+        state: "idle",
+        issue: null,
+        on_burner_seconds: null,
+      },
+    ],
+    pass: [
+      {
+        ...issue("FOGO-30", "Ship it", { status: "ready_for_human" }),
+        pr_count: 2,
+        waiting_seconds: 7200,
+      },
+    ],
+    today: { served: 3, sent_back: 1, burned: 0 },
+    ...over,
+  };
+}
+
+const error = (status: number, code: string) =>
+  Response.json({ error: { code, message: "x" } }, { status });
+
+interface Setup {
+  service?: (project: string | null) => Response;
+  activity?: (issue: string | null) => Response;
+  kitchen?: Response;
+  path?: string;
+}
+
+function mount(setup: Setup = {}) {
+  const calls: string[] = [];
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname + url.search);
+    switch (url.pathname) {
+      case "/v1/health":
+        return Response.json({
+          contract_version: "1.4.0",
+          setup_mode: false,
+          chat: { refused: null },
+        });
+      case "/v1/events":
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streams.push(controller);
+            },
+          }),
+          { status: 200 },
+        );
+      case "/v1/service":
+        return setup.service?.(url.searchParams.get("project")) ?? Response.json(service());
+      case "/v1/kitchen":
+        return (
+          setup.kitchen ??
+          Response.json({
+            orchestrator: { kind: "multica", url: "x", workspace: "w" },
+            projects: [
+              { name: "fogon", repos: [], team: [] },
+              { name: "other", repos: [], team: [] },
+            ],
+            agents: [],
+            runtimes: [],
+          })
+        );
+      case "/v1/activity":
+        return (
+          setup.activity?.(url.searchParams.get("issue")) ??
+          Response.json({
+            runs: [
+              run("r1"),
+              run("r2", {
+                status: "failed",
+                activity_status: "failed",
+                agent: null,
+                role: null,
+                tokens: { ...tokens, total: null },
+              }),
+            ],
+            next_cursor: null,
+          })
+        );
+      default:
+        return error(404, "not_found");
+    }
+  });
+  const client = createClient({
+    provider: async () => ({
+      status: "ok",
+      url: "http://127.0.0.1:4711",
+      token: "t".repeat(64),
+      pid: 1,
+      started_at: "x",
+    }),
+    fetch: fetchFn as unknown as typeof fetch,
+  });
+  const router = createMemoryRouter(appRoutes({ gallery: false }), {
+    initialEntries: [setup.path ?? "/service"],
+  });
+  render(
+    <FogondProvider client={client}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+        }
+      >
+        <EventStreamProvider>
+          <RouterProvider router={router} />
+        </EventStreamProvider>
+      </QueryClientProvider>
+    </FogondProvider>,
+  );
+  let n = 0;
+  const push = async (type: string, data: unknown) => {
+    await waitFor(() => expect(streams.length).toBeGreaterThan(0));
+    n += 1;
+    await act(async () => {
+      streams
+        .at(-1)
+        ?.enqueue(
+          enc.encode(`id: a1b2c3d4-${n}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`),
+        );
+      await new Promise((r) => setTimeout(r, 5));
+    });
+  };
+  return { calls, push, router };
+}
+
+describe("the service screen", () => {
+  it("shows the rail oldest first with key, title and age", async () => {
+    mount();
+    const list = await screen.findByRole("list", { name: "The rail" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      expect.stringContaining("FOGO-10"),
+      expect.stringContaining("FOGO-20"),
+    ]);
+    expect(items[0]?.textContent).toContain("Older");
+    expect(items[0]?.textContent).toContain("3h");
+    expect(items[1]?.textContent).toContain("1h");
+  });
+
+  it("shows one burner per station with its state, issue and time on the burner", async () => {
+    mount();
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const [dev, arch] = within(burners).getAllByRole("listitem");
+    expect(dev?.textContent).toContain("developer");
+    expect(dev?.textContent).toContain("Cooking");
+    expect(dev?.textContent).toContain("FOGO-12");
+    expect(dev?.textContent).toContain("10m");
+    expect(arch?.textContent).toContain("Idle");
+    expect(arch?.textContent).toContain("Nothing on the burner");
+  });
+
+  it("shows the pass with the PR count and the waiting time, linking to the pass", async () => {
+    mount();
+    const pass = await screen.findByRole("list", { name: "The pass" });
+    expect(pass.textContent).toContain("FOGO-30");
+    expect(pass.textContent).toContain("2 PRs");
+    expect(pass.textContent).toContain("2h");
+    expect(
+      within(pass)
+        .getByRole("link", { name: /FOGO-30/ })
+        .getAttribute("href"),
+    ).toBe("/pass/FOGO-30");
+  });
+
+  it("shows today's counts", async () => {
+    mount();
+    const today = await screen.findByRole("group", { name: "Today" });
+    expect(today.textContent).toContain("3");
+    expect(today.textContent).toContain("Served");
+    expect(today.textContent).toContain("Sent back");
+    expect(today.textContent).toContain("Burned");
+  });
+
+  it("shows empty states when the board has nothing", async () => {
+    mount({
+      service: () =>
+        Response.json(
+          service({
+            rail: [],
+            burners: [],
+            pass: [],
+            today: { served: 0, sent_back: 0, burned: 0 },
+          }),
+        ),
+    });
+    expect(await screen.findByText("Nothing is waiting in the rail")).toBeTruthy();
+    expect(screen.getByText("Nothing is waiting at the pass")).toBeTruthy();
+  });
+
+  it("filters by project with /v1/service?project=", async () => {
+    const user = userEvent.setup();
+    const { calls } = mount();
+    await screen.findByRole("list", { name: "The rail" });
+    expect(calls).toContain("/v1/service");
+    await user.click(await screen.findByRole("button", { name: "other" }));
+    await waitFor(() => expect(calls).toContain("/v1/service?project=other"));
+  });
+
+  it("shows the issue detail with its runs when an issue is selected", async () => {
+    const user = userEvent.setup();
+    const { calls } = mount();
+    const rail = await screen.findByRole("list", { name: "The rail" });
+    await user.click(within(rail).getByRole("button", { name: /FOGO-10/ }));
+    const detail = await screen.findByRole("region", { name: "FOGO-10" });
+    await waitFor(() => expect(calls).toContain("/v1/activity?issue=FOGO-10&limit=50"));
+    const runs = await within(detail).findByRole("list", { name: "Runs" });
+    const [first, second] = within(runs).getAllByRole("listitem");
+    expect(first?.textContent).toContain("developer");
+    expect(first?.textContent).toContain("Completed");
+    expect(first?.textContent).toContain("5m");
+    expect(first?.textContent).toContain("1,234 tokens");
+    expect(second?.textContent).toContain("Failed");
+    expect(second?.textContent).toContain("unmapped");
+    expect(within(detail).getByRole("link", { name: "Open the pass" }).getAttribute("href")).toBe(
+      "/pass/FOGO-10",
+    );
+    expect(within(detail).getByRole("link", { name: "Ask in the chat" }).getAttribute("href")).toBe(
+      "/chat/fogon",
+    );
+  });
+
+  it("opens the detail of the issue in the URL", async () => {
+    mount({ path: "/service?issue=FOGO-12" });
+    expect(await screen.findByRole("region", { name: "FOGO-12" })).toBeTruthy();
+  });
+
+  it("says when an issue has no runs", async () => {
+    mount({
+      path: "/service?issue=FOGO-12",
+      activity: () => Response.json({ runs: [], next_cursor: null }),
+    });
+    expect(await screen.findByText("No runs yet")).toBeTruthy();
+  });
+
+  it("updates from a station event without a poll", async () => {
+    let n = 0;
+    const { calls, push } = mount({
+      service: () =>
+        Response.json(
+          n++ === 0
+            ? service()
+            : service({ rail: [rail("FOGO-99", "Brand new", "2026-12-09T11:30:00Z")] }),
+        ),
+    });
+    await screen.findByText("Older");
+    const before = calls.filter((c) => c.startsWith("/v1/service")).length;
+    await push("issue.status_changed", { issue: issue("FOGO-99", "Brand new") });
+    expect(await screen.findByText("Brand new")).toBeTruthy();
+    expect(calls.filter((c) => c.startsWith("/v1/service")).length).toBe(before + 1);
+  });
+
+  it("renders agent text as text, not markup", async () => {
+    mount({
+      service: () =>
+        Response.json(service({ rail: [rail("FOGO-1", "<img src=x onerror=alert(1)>", NOW)] })),
+    });
+    expect(await screen.findByText("<img src=x onerror=alert(1)>")).toBeTruthy();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("explains setup_required, not_allowed and a daemon failure", async () => {
+    mount({ service: () => error(409, "setup_required") });
+    expect(await screen.findByText("Fogón is not set up yet")).toBeTruthy();
+    cleanup();
+    mount({ service: () => error(403, "not_allowed") });
+    expect(await screen.findByText("The service board is not available")).toBeTruthy();
+    cleanup();
+    mount({ service: () => error(502, "orchestrator_unavailable") });
+    expect(await screen.findByText("Multica did not answer")).toBeTruthy();
+    cleanup();
+    mount({ service: () => error(500, "internal") });
+    expect(await screen.findByText("The service board failed")).toBeTruthy();
+  });
+
+  it("explains a failure loading the runs of an issue", async () => {
+    mount({ path: "/service?issue=FOGO-12", activity: () => error(500, "internal") });
+    expect(await screen.findByText("The runs failed to load")).toBeTruthy();
+  });
+});

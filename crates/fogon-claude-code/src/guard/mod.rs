@@ -122,16 +122,51 @@ pub fn run_guard_with(
     home: Option<&str>,
     reader: Option<Arc<dyn MoveReader>>,
 ) -> Verdict {
+    let policy_path = policy_path.map(Path::to_path_buf);
+    decide_with(
+        move || policy::load(policy_path.as_deref()),
+        stdin,
+        home,
+        reader,
+    )
+}
+
+/// Decides one `Bash` command against a policy given as the bytes of its `policy.json`, exactly
+/// as the hook would, without a file or a process: `fogond` uses it to check that a refusal an
+/// agent reported is one the station's policy really gives (D59, approval cards). The decision
+/// is the guard's own: same parser, same rules, same time limit.
+#[must_use]
+pub fn evaluate_bash(policy_json: &[u8], command: &str, cwd: &Path, home: Option<&str>) -> Verdict {
+    let event = serde_json::json!({
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": cwd,
+    })
+    .to_string();
+    let policy_json = policy_json.to_vec();
+    decide_with(
+        move || policy::parse(&policy_json),
+        &mut event.as_bytes(),
+        home,
+        None,
+    )
+}
+
+fn decide_with(
+    load: impl FnOnce() -> Result<Policy, Blocked> + Send + 'static,
+    stdin: &mut dyn Read,
+    home: Option<&str>,
+    reader: Option<Arc<dyn MoveReader>>,
+) -> Verdict {
     let mut bytes = Vec::new();
     let read = stdin
         .take(MAX_EVENT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map(|_| bytes);
-    let policy_path = policy_path.map(Path::to_path_buf);
     let home = home.map(str::to_owned);
     within(DECISION_LIMIT, move || {
         let run = AssertUnwindSafe(|| {
-            let policy = match policy::load(policy_path.as_deref()) {
+            let policy = match load() {
                 Ok(policy) => policy,
                 Err(blocked) => return Verdict::block("?", blocked),
             };

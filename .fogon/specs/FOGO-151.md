@@ -48,7 +48,7 @@ brigade personality (`design/README.md`), with the chat with the Chief of Staff 
   (`fogon login`, `fogon init project`). When built, connecting the orchestrator must repeat the N5 process check
   right before it sends the Multica token.
 - Fire a ticket from the app (W3): the human asks the Chief of Staff in the chat instead (D15, conversation first).
-- Starting `fogond` from the app, packaging, code signing, notarization, auto-update (ADR 0018, Decision 6).
+- Notarization and auto-update (ADR 0018, Decision 6). Starting `fogond` from the app, packaging and ad hoc code signing are brought in by the desktop v1 plan (D92, D56): the app looks for `fogond` only in `~/.fogon/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and `/usr/local/bin` (never `PATH`), and refuses a binary that is not a regular executable of the user or root, or whose file is group- or world-writable or whose canonical parent directory is world-writable or group-writable by a group other than `admin`; it starts it with no shell and a cleared environment, logs to `~/.fogon/fogond.log`, and verifies the resulting connection file with the N5 checks.
 - Rive state machine for Ember (SVG + CSS keyframes in v1, the kit's fallback), `@`-mentions and `/`
   commands in the composer, interactive terminals (`xterm.js`), mobile, server mode, a remote `fogond`.
 

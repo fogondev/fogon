@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::{Billing, Price, StackCommands};
+use super::{AllowRule, Billing, Price, StackCommands};
 use crate::shared::domain::{Name, Secret};
 
 /// The validated configuration of a factory. It can only be built by `load_factory`.
@@ -353,6 +353,10 @@ pub struct Agent {
     pub verbosity: Level,
     /// Strictness.
     pub strictness: Level,
+    /// What the human allowed for this agent from an approval card (D59), in file order. The
+    /// shape is checked on load; `fogon permissions install` re-checks every entry against the
+    /// lists of `shared::domain::commands`.
+    pub allow: Vec<AllowRule>,
 }
 
 /// A repository of a project.

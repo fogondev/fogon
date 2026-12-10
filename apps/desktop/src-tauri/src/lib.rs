@@ -1,8 +1,9 @@
-//! Fogón desktop app, the Tauri side. Desktop concerns only (D47): one window, one custom command, the navigation
+//! Fogón desktop app, the Tauri side. Desktop concerns only (D47): one window, two custom commands, the navigation
 //! guard and the plugins the capability list names. The webview talks to `fogond` itself.
 
 mod connection;
 mod navigation;
+mod start;
 
 use tauri::{WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
 
@@ -14,7 +15,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![connection::fogond_connection])
+        .invoke_handler(tauri::generate_handler![
+            connection::fogond_connection,
+            start::fogond_start
+        ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Fogón")

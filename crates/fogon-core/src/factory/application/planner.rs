@@ -454,16 +454,20 @@ impl<'a> Planner<'a> {
                 .agents
                 .iter()
                 .any(|agent| agent.id == row.remote_id);
-            if listed || !live {
+            // An agent already archived in Multica is still planned: its state row is an orphan
+            // and apply removes it without a remote call (Multica answers 409 to archiving an
+            // archived agent).
+            if listed {
                 continue;
             }
-            let used = self.live.workflows.iter().any(|workflow| {
-                !self.known.tracked_workflows.contains(workflow.id.as_str())
-                    && workflow
-                        .steps
-                        .iter()
-                        .any(|step| step.handler.as_ref() == Some(&row.remote_id))
-            });
+            let used = live
+                && self.live.workflows.iter().any(|workflow| {
+                    !self.known.tracked_workflows.contains(workflow.id.as_str())
+                        && workflow
+                            .steps
+                            .iter()
+                            .any(|step| step.handler.as_ref() == Some(&row.remote_id))
+                });
             if used {
                 self.blocker(format!(
                     "agent {} cannot be archived: a workflow that Fogón does not manage still uses it as a handler",
@@ -476,7 +480,7 @@ impl<'a> Planner<'a> {
                 subject: row.name.to_string(),
                 reason: "no longer in factory.yaml".to_owned(),
                 fields: Vec::new(),
-                remote_id: Some(row.remote_id.clone()),
+                remote_id: live.then(|| row.remote_id.clone()),
                 data: ChangeData::AgentArchive {
                     name: row.name,
                     state_id: row.id,
@@ -841,7 +845,10 @@ impl<'a> Planner<'a> {
             .live_workflow
             .is_some_and(|workflow| live.workflow_id.as_ref() == Some(&workflow.id));
         let rebind = (!bound).then_some(desired.name.as_str());
-        let fields = self.project_fields(project, live, rebind, &to_add);
+        let mut fields = self.project_fields(project, live, rebind, &to_add);
+        if let Some(detail) = self.team_difference(project) {
+            fields.push(field("team", detail));
+        }
         if !fields.is_empty() {
             let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
             let reason = format!("{} differ", names.join(", "));
@@ -889,6 +896,47 @@ impl<'a> Planner<'a> {
             remote_id: None,
             data,
         });
+    }
+
+    /// How the team the state holds for `project` differs from `factory.yaml`'s (`+ added`,
+    /// `- removed`, or `reordered`); `None` when they match. Multica keeps no team, so this is
+    /// state only; apply writes it before any agent is archived.
+    fn team_difference(&self, project: &Project) -> Option<String> {
+        let row = self
+            .known
+            .projects
+            .iter()
+            .find(|row| row.name == project.name)?;
+        let tracked: Vec<String> = row
+            .team
+            .iter()
+            .map(|id| {
+                self.known
+                    .agents
+                    .iter()
+                    .find(|agent| &agent.id == id)
+                    .map_or_else(|| id.to_string(), |agent| agent.name.to_string())
+            })
+            .collect();
+        let wanted: Vec<String> = project.team.iter().map(ToString::to_string).collect();
+        if tracked == wanted {
+            return None;
+        }
+        let mut parts: Vec<String> = wanted
+            .iter()
+            .filter(|name| !tracked.contains(name))
+            .map(|name| format!("+ {name}"))
+            .collect();
+        parts.extend(
+            tracked
+                .iter()
+                .filter(|name| !wanted.contains(name))
+                .map(|name| format!("- {name}")),
+        );
+        if parts.is_empty() {
+            parts.push("reordered".to_owned());
+        }
+        Some(parts.join(", "))
     }
 
     /// The owned fields of `live` that differ. `rebind` is the name of the workflow the project

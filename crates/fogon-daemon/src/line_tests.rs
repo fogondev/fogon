@@ -83,6 +83,7 @@ fn live(run: &str, created: i64, in_flight: bool) -> Live {
     Live {
         run: run.to_owned(),
         issue: RemoteId::new("issue").unwrap(),
+        issue_key: "FOGO-1".to_owned(),
         agent: "developer".to_owned(),
         created_at: Timestamp(created),
         in_flight,

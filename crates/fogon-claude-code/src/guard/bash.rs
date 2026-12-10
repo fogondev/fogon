@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use fogon_core::shared::domain::{FORBIDDEN_COMMANDS, INTERPRETERS};
 use regex::Regex;
 
 use super::arguments::check_arguments;
@@ -45,40 +46,6 @@ const ASSIGNABLE: [&str; 15] = [
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
     "GIT_COMMITTER_DATE",
-];
-
-/// Never allowed as the command of a segment.
-const FORBIDDEN_COMMANDS: [(&str, &str); 29] = [
-    // L1 (FOGO-79): launchers run another command the guard cannot read.
-    ("xargs", "running another command"),
-    ("nohup", "running another command"),
-    ("nice", "running another command"),
-    ("timeout", "running another command"),
-    ("gtimeout", "running another command"),
-    ("time", "running another command"),
-    ("command", "running another command"),
-    ("builtin", "running another command"),
-    ("stdbuf", "running another command"),
-    ("watch", "running another command"),
-    ("parallel", "running another command"),
-    ("script", "running another command"),
-    ("unbuffer", "running another command"),
-    ("setsid", "running another command"),
-    ("caffeinate", "running another command"),
-    ("chroot", "running another command"),
-    ("flock", "running another command"),
-    ("sudo", "privilege escalation"),
-    ("su", "privilege escalation"),
-    ("eval", "dynamic execution"),
-    ("exec", "dynamic execution"),
-    ("source", "dynamic execution"),
-    (".", "dynamic execution"),
-    ("env", "reading the environment"),
-    ("printenv", "reading the environment"),
-    ("export", "reading the environment"),
-    ("declare", "reading the environment"),
-    ("set", "reading the environment"),
-    ("typeset", "reading the environment"),
 ];
 
 const INLINE_INTERPRETER: &str = "inline interpreter";
@@ -381,11 +348,6 @@ fn check_redirect(
     }
     Ok(())
 }
-
-/// The interpreters of the `inline interpreter` pattern.
-const INTERPRETERS: [&str; 8] = [
-    "bash", "sh", "zsh", "python", "python3", "node", "ruby", "perl",
-];
 
 /// The text of a segment without its redirections (operator and target, read from the original
 /// text) and here-document operators. Nothing inside quotes is removed: it is masked.

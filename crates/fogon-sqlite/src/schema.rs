@@ -102,6 +102,25 @@ pub(crate) enum SyncChanges {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum ApprovalCards {
+    Table,
+    Id,
+    Scope,
+    Station,
+    Role,
+    Issue,
+    Run,
+    Kind,
+    Subject,
+    Allowable,
+    Count,
+    RefusedAt,
+    Status,
+    DecidedAt,
+    InstalledAt,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum ChatSessions {
     Table,
     Scope,

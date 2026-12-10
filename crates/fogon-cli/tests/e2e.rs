@@ -140,7 +140,14 @@ fn ac17_the_plan_after_adopting_has_updates_and_changes_nothing() {
         "{}",
         run.stdout
     );
-    assert!(!run.stdout.contains("+ create"), "{}", run.stdout);
+    // The hand-made catalog lacks only the status the v1 brigade added (D91).
+    let creates: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|l| l.contains("+ create"))
+        .collect();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert!(creates[0].contains("qa_review"), "{creates:?}");
     assert!(!run.stdout.contains("DELETES"), "{}", run.stdout);
     assert!(run.stdout.contains("Plan fingerprint: "), "{}", run.stdout);
     let log = world.log();
@@ -371,6 +378,16 @@ fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
         world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
         Some(0)
     );
+    // The seed's history is the hand-made brigade's; stats reads the stages of the shipped v1
+    // workflow, so the history is told in its statuses: `qa_review` is the gate, `in_dev` its back.
+    world.emulator.with_state(|state| {
+        let renamed = state["timelines"]
+            .to_string()
+            .replace("spec_ready", "in_dev")
+            .replace("design_review", "qa_review")
+            .replace("security_review", "qa_review");
+        state["timelines"] = serde_json::from_str(&renamed).unwrap();
+    });
     let run = world.fogon(&[
         "stats",
         "--since",
@@ -390,7 +407,8 @@ fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
             .find(|s| s["stage"] == name)
             .map(|s| s["rejections"].clone())
     };
-    assert_eq!(rejected("design_review"), Some(serde_json::json!(1)));
+    // FOGO-1 went back twice and FOGO-2 once from `qa_review` to `in_dev`.
+    assert_eq!(rejected("qa_review"), Some(serde_json::json!(3)));
     assert_eq!(report["human_wait"]["stage"], "ready_for_human");
     assert!(report["human_wait"]["issues"].as_u64().unwrap() >= 1);
     assert_eq!(

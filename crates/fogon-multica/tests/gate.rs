@@ -239,6 +239,7 @@ async fn routing_writes_are_checked_again_by_the_adapter() {
     for key in [
         "fogon_rejects_design_review",
         "fogon_rejects_security_review",
+        "fogon_rejects_qa_review",
     ] {
         multica
             .route_metadata(&id(ISSUE), key, "1000")
@@ -247,7 +248,7 @@ async fn routing_writes_are_checked_again_by_the_adapter() {
     }
     multica.route_status(&id(ISSUE), "in_dev").await.unwrap();
     let sent = server.requests().len();
-    assert_eq!(sent, 3);
+    assert_eq!(sent, 4);
     for status in ["done", "cancelled", "backlog", "todo", "In Dev", ""] {
         assert!(
             multica.route_status(&id(ISSUE), status).await.is_err(),
@@ -319,4 +320,21 @@ async fn the_human_is_read_from_the_token_user() {
     let me = adapter(&server.url).current_user().await.unwrap();
     assert_eq!(me.as_str(), "user-1");
     assert_eq!(server.requests()[0].path, "/api/me");
+}
+
+#[tokio::test]
+async fn the_humans_merge_moves_an_issue_to_done_with_one_put_and_a_gate_never_can() {
+    use fogon_core::pass::application::IssueDone;
+    let server = Server::start(|_| Reply::json(200, "{}"));
+    let multica = adapter(&server.url);
+    assert!(multica.set_status(&id(ISSUE), "done").await.is_err());
+    assert!(server.requests().is_empty());
+    multica.mark_done(&id(ISSUE)).await.unwrap();
+    let seen = server.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "PUT");
+    assert_eq!(seen[0].path, format!("/api/issues/{ISSUE}"));
+    assert_eq!(seen[0].body, r#"{"status":"done"}"#);
+    assert!(multica.mark_done(&id("not-a-uuid")).await.is_err());
+    assert_eq!(server.requests().len(), 1);
 }

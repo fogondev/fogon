@@ -346,7 +346,7 @@ fn failing() -> Vec<Option<Vec<CheckRun>>> {
 }
 
 #[tokio::test]
-async fn approved_posts_the_verdict_then_moves_to_security_review() {
+async fn approved_posts_the_verdict_then_moves_to_qa_review() {
     let forge = FakeForge::new(vec![
         Some(vec![]),
         Some(vec![run("test", "queued", None)]),
@@ -357,8 +357,8 @@ async fn approved_posts_the_verdict_then_moves_to_security_review() {
     let writes = issues.writes();
     assert_eq!(writes.len(), 2, "{writes:?}");
     assert!(writes[0].starts_with("comment ```yaml\nfogon: verdict"));
-    assert!(writes[0].contains("to: [ciso]") && writes[0].contains("result: approved"));
-    assert_eq!(writes[1], "status security_review");
+    assert!(writes[0].contains("to: [qa]") && writes[0].contains("result: approved"));
+    assert_eq!(writes[1], "status qa_review");
     assert_eq!(forge.base_asked.lock().unwrap().as_slice(), ["develop"]);
 }
 
@@ -562,7 +562,7 @@ async fn nothing_is_written_when_the_issue_is_elsewhere_moved_or_busy() {
     assert_eq!(issues.writes().len(), 0);
 
     let mut moved = FakeIssues::new(vec![handoff(HEAD)]);
-    moved.moves_to = Some("security_review".into());
+    moved.moves_to = Some("qa_review".into());
     assert_eq!(evaluate(&forge, &moved, true).await, GateOutcome::Moved);
     assert_eq!(moved.writes().len(), 0);
 
@@ -831,7 +831,7 @@ async fn a_reviews_only_later_head_is_judged_and_named_in_the_approval() {
     assert!(writes[0].contains(&format!(
         "head {LATER} accepted: only .fogon/reviews/ changed since the handed-off {HEAD} (D84)"
     )));
-    assert_eq!(writes[1], "status security_review");
+    assert_eq!(writes[1], "status qa_review");
 }
 
 #[tokio::test]

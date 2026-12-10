@@ -5,7 +5,7 @@ description: Owns CI, Docker, compose, the quality gate configuration and the in
 receives: [infra, integration]
 transitions:
   done: { infra: security_review }
-  approve: { integration: security_review }
+  approve: { integration: qa_review }
   reject:  { integration: in_dev }
 can_ask: [chief-of-staff]
 permissions:
@@ -51,7 +51,7 @@ Before starting, read the issue and its comments, every previous verdict on it, 
 
 7. Check the criteria mapping by hand (you are the gate only in projects that chose a DevOps gate; elsewhere the CI gate does this mechanically). The Developer's handoff has `head`, `pr` and `criteria`: `head` must be the pull request's head, every listed `test` must show a pass in a required job log of that head, and every acceptance criterion of the spec must appear in the list, with a `not_run` entry carrying a reason. Put the table in your report and the counts in the verdict; a missing or failed mapping is a rejection.
 
-Approve only when all of the above is green. An approved verdict moves the issue to `security_review`. A flaky test is a rejection with a finding, not a retry until green.
+Approve only when all of the above is green. An approved verdict moves the issue to `qa_review`. A flaky test is a rejection with a finding, not a retry until green.
 
 ### Lessons that live here
 
@@ -79,7 +79,7 @@ Post the rejected verdict in one command, then move the issue back to `in_dev` i
 
 ## Messages
 
-Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The verdict: `fogon handoff <issue> --from "<your agent name> (devops)" --kind verdict --to ciso --gate integration --result approved --transition "integration -> security_review" --artifacts .fogon/reviews/<issue-key>-integration.md --fields-file .fogon/tmp/findings.yaml --body-file .fogon/tmp/body.md`. Rejected goes `--to developer` with `integration -> in_dev`; the fields file holds the `findings:` list (`id`, `severity`, `where`, `issue`, `fix`). An infrastructure task hands off `--kind handoff --to ciso --transition "infra -> security_review" --head <full SHA> --pr <number> --artifacts <pull request URL>`.
+Every comment you post starts with a YAML header (D16), then free text: write the text to a file under `.fogon/tmp/` and post it with `fogon handoff` (`--help` lists the options), which writes the header, refuses one the guard would not read and posts the comment. The verdict: `fogon handoff <issue> --from "<your agent name> (devops)" --kind verdict --to qa --gate integration --result approved --transition "integration -> qa_review" --artifacts .fogon/reviews/<issue-key>-integration.md --fields-file .fogon/tmp/findings.yaml --body-file .fogon/tmp/body.md`. Rejected goes `--to developer` with `integration -> in_dev`; the fields file holds the `findings:` list (`id`, `severity`, `where`, `issue`, `fix`). An infrastructure task hands off `--kind handoff --to ciso --transition "infra -> security_review" --head <full SHA> --pr <number> --artifacts <pull request URL>`.
 
 ## Asking a question
 

@@ -1,4 +1,5 @@
-//! The chat calls of the Multica REST API (`multica.yaml` 1.6.1), as the [`ChatPort`].
+//! The chat calls of the Multica REST API (`multica.yaml` 1.6.1, `sendChatMessage` included), as the
+//! [`ChatPort`].
 //!
 //! The answers are read capped and only the fields fogond uses are kept. An error never carries
 //! text from Multica: a failure is its kind (and the status in the callers' own terms) only.
@@ -113,6 +114,11 @@ struct WirePage {
     messages: Vec<WireMessage>,
     has_more: Option<bool>,
     next_cursor: Option<WireCursor>,
+}
+
+#[derive(Deserialize)]
+struct WireAcceptance {
+    message_id: String,
 }
 
 #[derive(Deserialize)]
@@ -269,6 +275,42 @@ impl ChatPort for MulticaOrchestrator {
             }) => CosState::Thinking,
             _ => CosState::Idle,
         })
+    }
+
+    /// `sendChatMessage`: `{content, steer, submission_id}` (never `attachment_ids`). Only the
+    /// acceptance's `message_id` is read. 400 is the request's own fault (an archived session,
+    /// an empty content), 403 and 404 a session that is not ours, 409 a refusal by state or a
+    /// `submission_id` that came with another payload.
+    async fn send(
+        &self,
+        session: &RemoteId,
+        content: &str,
+        steer: bool,
+        submission_id: &str,
+    ) -> Result<RemoteId, ChatError> {
+        if !is_uuid(submission_id) {
+            return Err(ChatError::Rejected);
+        }
+        let url = self.chat_url(&Self::session_path(session, "/messages")?)?;
+        let body = json!({"content": content, "steer": steer, "submission_id": submission_id});
+        let bytes = serde_json::to_vec(&body).map_err(|_| ChatError::Unavailable)?;
+        let (status, body) = self
+            .chat_call(Method::POST, url, Some(bytes), SMALL_CAP)
+            .await?;
+        match status {
+            StatusCode::CREATED | StatusCode::OK => {
+                let acceptance: WireAcceptance = decode(&body)?;
+                if !is_uuid(&acceptance.message_id) {
+                    return Err(ChatError::Unavailable);
+                }
+                RemoteId::new(acceptance.message_id).map_err(|_| ChatError::Unavailable)
+            }
+            StatusCode::BAD_REQUEST => Err(ChatError::Rejected),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Err(ChatError::SessionGone),
+            StatusCode::CONFLICT => Err(ChatError::Conflict),
+            StatusCode::UNAUTHORIZED => Err(ChatError::Unauthorized),
+            _ => Err(ChatError::Unavailable),
+        }
     }
 
     /// The N3 guard's reads (confirmed against Multica's source at `e1fe10d66`): `GET /api/me` for

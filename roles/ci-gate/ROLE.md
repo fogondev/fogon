@@ -4,7 +4,7 @@ name: CI gate
 description: "Mechanical integration gate (D76): a hook decides from GitHub's required checks before any model runs"
 receives: [integration]
 transitions:
-  approve: { integration: security_review }
+  approve: { integration: qa_review }
   reject: { integration: in_dev }
 can_ask: []
 permissions:

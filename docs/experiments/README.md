@@ -12,7 +12,11 @@ them names its card, or states that it is a fix, in one line of its body:
 ```text
 Experiment: E-001
 Experiment: fix: the guard dropped verdicts with a flow map
+Experiment: frozen: the three-role v1 brigade (D91)
 ```
+
+While experiments are frozen until v1 (D92), a change to a brigade input declares `frozen` with its reason instead
+of a card.
 
 The `experiments` workflow (`scripts/check_experiment.py`) checks that line and that the card exists. It runs again
 when the body is edited.

@@ -42,6 +42,7 @@ describe("the main capability", () => {
       "notification:allow-request-permission",
       "notification:allow-notify",
       "allow-fogond-connection",
+      "allow-fogond-start",
       { identifier: "opener:allow-open-url", allow: [{ url: "https://*" }] },
     ]);
     expect(JSON.stringify(capability.permissions)).not.toContain("core:default");

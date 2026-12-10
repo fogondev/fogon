@@ -4,11 +4,13 @@
 //! and `kitchen` (ADR 0015).
 
 mod app;
+mod approvals;
 mod brigade;
 mod chat;
 mod connection;
 mod engine;
 mod events;
+mod factory_file;
 mod line;
 mod pass;
 mod query;
@@ -16,6 +18,7 @@ mod setup;
 mod sse;
 mod store;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -40,6 +43,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, watch};
 
 use crate::app::{App, CONTRACT_VERSION, router};
+use crate::approvals::AgentsSetup;
 use crate::brigade::Brigade;
 use crate::connection::{Connection, remove};
 use crate::engine::{Engine, Routing};
@@ -69,6 +73,16 @@ struct Cli {
     /// Seconds between collector cycles, 5 to 600.
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(5..=600))]
     poll_interval: u32,
+    /// The agents' install directory (`<agents-home>/.fogon`): where their `policy.json` files are.
+    /// The approval cards match the guard's error text, which names it.
+    #[arg(long, value_parser = parse_absolute)]
+    agents_dir: Option<String>,
+    /// The guard executable the agents' hooks run, as their `settings.json` names it.
+    #[arg(long, value_parser = parse_absolute)]
+    agents_guard: Option<String>,
+    /// The agents' user: "Always allow" shows `sudo -u <user> -H fogon permissions install`.
+    #[arg(long, default_value = "fogon", value_parser = parse_user)]
+    agents_user: String,
     /// An origin besides the desktop app's that may call the API (`scheme://host[:port]`).
     #[arg(long = "allow-origin", value_parser = parse_origin)]
     allow_origins: Vec<String>,
@@ -91,6 +105,36 @@ fn parse_origin(value: &str) -> Result<String, String> {
         Ok(value.to_owned())
     } else {
         Err(bad())
+    }
+}
+
+/// An absolute path made of the characters the hook's command line carries unquoted.
+fn parse_absolute(value: &str) -> Result<String, String> {
+    let plain = value.len() > 1
+        && value.starts_with('/')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b));
+    if plain {
+        Ok(value.to_owned())
+    } else {
+        Err(format!(
+            "'{value}' is not an absolute path of letters, digits and / . _ -"
+        ))
+    }
+}
+
+/// A user name as the system accepts it, so the command shown can be pasted as it is.
+fn parse_user(value: &str) -> Result<String, String> {
+    let valid = (1..=32).contains(&value.len())
+        && value.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b));
+    if valid {
+        Ok(value.to_owned())
+    } else {
+        Err(format!("'{value}' is not a user name"))
     }
 }
 
@@ -168,6 +212,7 @@ fn engine(
     token: &Secret,
     state: SqliteStateStore,
     events: Arc<EventLog>,
+    (file, agents): (&Path, AgentsSetup),
 ) -> Result<Engine, String> {
     let settings = factory.orchestrator();
     let base_url = normalize_base_url(settings.url())
@@ -185,6 +230,7 @@ fn engine(
     let routing = Routing {
         factory: factory.clone(),
         template,
+        file: Some((file.to_path_buf(), agents)),
     };
     Ok(Engine::new(
         state,
@@ -221,7 +267,19 @@ fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
             (project.name.as_str().to_owned(), repos)
         })
         .collect();
-    PassSetup { gates, repos }
+    let mut backs = HashMap::new();
+    for step in &template.steps {
+        if let Some(back) = &step.back_status_key {
+            backs
+                .entry(step.status_key.clone())
+                .or_insert_with(|| back.clone());
+        }
+    }
+    PassSetup {
+        gates,
+        repos,
+        backs,
+    }
 }
 
 /// Each project with the name of its Chief of Staff agent: the first of its team with that role.
@@ -308,6 +366,7 @@ fn memory_path(chosen: Option<PathBuf>, home: &Path) -> PathBuf {
 }
 
 /// Starts in the order of the spec: options, factory, token, state, bind, connection file, serve.
+#[allow(clippy::too_many_lines)] // the startup, in order
 async fn run(cli: Cli) -> Result<(), String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -318,9 +377,19 @@ async fn run(cli: Cli) -> Result<(), String> {
         memory,
         port,
         poll_interval,
+        agents_dir,
+        agents_guard,
+        agents_user,
         allow_origins,
     } = cli;
-    let loaded = load(&locate(config, &home))?;
+    let config = locate(config, &home);
+    let loaded = load(&config)?;
+    let defaults = AgentsSetup::default();
+    let agents = AgentsSetup {
+        dir: agents_dir.unwrap_or(defaults.dir),
+        guard: agents_guard.unwrap_or(defaults.guard),
+        user: agents_user,
+    };
     let state_path = resolve_state_path(
         state,
         std::env::var_os("FOGON_STATE_PATH"),
@@ -334,7 +403,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     let (stop_tx, stop_rx) = watch::channel(false);
     let engine = loaded
         .as_ref()
-        .map(|(factory, token)| engine(factory, token, state, events.clone()))
+        .map(|(factory, token)| engine(factory, token, state, events.clone(), (&config, agents)))
         .transpose()?
         .map(Arc::new);
     let factory = loaded.map(|(factory, _)| factory);

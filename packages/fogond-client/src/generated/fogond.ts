@@ -1958,7 +1958,10 @@ export interface operations {
     sendBack: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A repeated key within 24 hours returns the stored answer instead of acting again. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
                 /** @description An issue key, such as `FOGO-85`. */
                 key: components["parameters"]["IssueKey"];
@@ -1993,7 +1996,10 @@ export interface operations {
     mergeIssue: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A repeated key within 24 hours returns the stored answer instead of acting again. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path: {
                 /** @description An issue key, such as `FOGO-85`. */
                 key: components["parameters"]["IssueKey"];

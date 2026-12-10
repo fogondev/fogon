@@ -54,7 +54,7 @@ fn suite_copy() -> (tempfile::TempDir, PathBuf) {
 
 fn check(evals: &Path) -> Output {
     let roles = root().join("roles");
-    let workflow = root().join("templates/workflow/brigade.json");
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-brigade.json");
     run(&[
         "eval",
         "check",

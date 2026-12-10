@@ -7,6 +7,7 @@
 use async_trait::async_trait;
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
+use fogon_core::pass::application::IssueDone;
 use fogon_core::workflow::application::{GateIssue, GateIssues, IssueThreads};
 use fogon_core::workflow::domain::ci_gate::{Child, RejectsMetadata};
 use fogon_core::workflow::domain::{IssueRef, IssueThread};
@@ -25,10 +26,11 @@ const CHILDREN: &str = "/api/issues/{id}/children";
 const COMMENTS: &str = "/api/issues/{id}/comments";
 const METADATA: &str = "/api/issues/{id}/metadata/{key}";
 /// The only metadata keys `fogon` writes: the D19 counters and where a blocked issue resumes.
-const WRITABLE_KEYS: [&str; 4] = [
+const WRITABLE_KEYS: [&str; 5] = [
     "fogon_rejects_integration",
     "fogon_rejects_design_review",
     "fogon_rejects_security_review",
+    "fogon_rejects_qa_review",
     "fogon_resume_status",
 ];
 /// Statuses `fogon` never moves an issue to (N2 of the FOGO-174 design review).
@@ -201,5 +203,14 @@ impl GateIssues for MulticaOrchestrator {
         let agent = uuid_text(agent.as_str())?;
         let body = json!({ "assignee_type": "agent", "assignee_id": agent });
         self.put_issue(id, &body).await
+    }
+}
+
+/// The human's merge (W4): the one write that moves an issue to `done`, which [`GateIssues`]
+/// refuses to every agent's run.
+#[async_trait]
+impl IssueDone for MulticaOrchestrator {
+    async fn mark_done(&self, issue: &RemoteId) -> Result<()> {
+        self.put_issue(issue, &json!({ "status": "done" })).await
     }
 }

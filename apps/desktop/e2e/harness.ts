@@ -1,5 +1,14 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -7,17 +16,41 @@ import type { Page } from "@playwright/test";
 /** The binary the CI job builds (`cargo build -p fogon-daemon`), relative to `apps/desktop`. */
 const FOGOND = join(process.cwd(), "..", "..", "target", "debug", "fogond");
 
-/** A real `fogond` on a temporary HOME, allowing the E2E app's origin. It starts in setup mode (no `factory.yaml`). */
+const ROOT = join(process.cwd(), "..", "..");
+const FOGON = join(ROOT, "target", "debug", "fogon");
+const EMULATOR = join(ROOT, "target", "debug", "fogon-multica-emulator");
+const BRIGADE_SEED = join(
+  ROOT,
+  "crates",
+  "fogon-multica-emulator",
+  "examples",
+  "handmade-brigade.json",
+);
+
+/** A real `fogond` on a temporary HOME, allowing the E2E app's origin. By default it starts in setup mode (no `factory.yaml`). */
 export class Daemon {
-  readonly home = mkdtempSync(join(tmpdir(), "fogon-e2e-"));
+  readonly home: string;
   private child: ChildProcess | undefined;
+
+  /** `home` is a HOME that already holds a kitchen (then `env` and `args` make the daemon connect to it). */
+  constructor(
+    home?: string,
+    private readonly env: Record<string, string> = {},
+    private readonly args: string[] = [],
+  ) {
+    this.home = home ?? mkdtempSync(join(tmpdir(), "fogon-e2e-"));
+  }
 
   /** Starts the daemon and waits until it has written its connection file. */
   async start(): Promise<void> {
-    this.child = spawn(FOGOND, ["--port", "0", "--allow-origin", "http://localhost:1420"], {
-      env: { PATH: process.env.PATH ?? "", HOME: this.home },
-      stdio: "ignore",
-    });
+    this.child = spawn(
+      FOGOND,
+      ["--port", "0", "--allow-origin", "http://localhost:1420", ...this.args],
+      {
+        env: { PATH: process.env.PATH ?? "", HOME: this.home, ...this.env },
+        stdio: "ignore",
+      },
+    );
     for (let waited = 0; waited < 10_000 && !existsSync(this.connectionFile()); waited += 50) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -62,4 +95,167 @@ export class Daemon {
       };
     });
   }
+}
+
+const TOKEN = "mul_e2e_placeholder_token";
+/** A Multica user that is not the human: the chat guard (D32) refuses a runtime owned by the human. */
+const BRIGADE_USER = "00000000-0000-4000-8000-0000000e0002";
+/** The id of the Chief of Staff in `handmade-brigade.json`; the scripted replies are keyed by it. */
+const CHIEF_OF_STAFF = "00000000-0000-4000-8000-00000000000a";
+
+/** The v1 brigade of the world: factory name, role and the id of the agent it adopts in the seed. */
+const AGENTS = [
+  ["chief-of-staff", CHIEF_OF_STAFF],
+  ["developer", "00000000-0000-4000-8000-00000000000c"],
+  ["qa", "00000000-0000-4000-8000-00000000000f"],
+  ["ci-gate", "00000000-0000-4000-8000-00000000000d"],
+] as const;
+const PROJECT_ID = "00000000-0000-4000-8000-00000000001e";
+
+/**
+ * A whole kitchen on a temporary HOME: the real Multica emulator seeded from `handmade-brigade.json` (with the
+ * scripted Chief of Staff replies), a `factory.yaml` for the project `fogon`, the state brought to synced by the real
+ * `fogon adopt` and `fogon sync --apply`, and a connected `fogond` (not setup mode).
+ */
+export class Kitchen {
+  readonly daemon: Daemon;
+  private readonly home = mkdtempSync(join(tmpdir(), "fogon-e2e-kitchen-"));
+  private emulator: ChildProcess | undefined;
+  private emulatorUrl = "";
+
+  /** `replies` are the scripted Chief of Staff replies, one per message the human sends. */
+  constructor(private readonly replies: string[]) {
+    this.daemon = new Daemon(this.home, { MULTICA_API_TOKEN: TOKEN, TZ: "UTC" }, [
+      "--poll-interval",
+      "5",
+    ]);
+  }
+
+  async start(): Promise<void> {
+    const seed = JSON.parse(readFileSync(BRIGADE_SEED, "utf8")) as Record<string, unknown>;
+    seed.token = TOKEN;
+    const [runtime] = seed.runtimes as Array<Record<string, unknown>>;
+    if (runtime) {
+      runtime.owner_id = BRIGADE_USER;
+    }
+    seed.chat_scripts = { [CHIEF_OF_STAFF]: this.replies.map((content) => ({ content })) };
+    writeFileSync(join(this.home, "seed.json"), JSON.stringify(seed));
+
+    const url = await this.startEmulator();
+    this.emulatorUrl = url;
+    const state = join(this.home, ".fogon", "state.db");
+    mkdirSync(join(this.home, ".fogon"), { recursive: true });
+    writeFileSync(join(this.home, ".fogon", "factory.yaml"), factory(url));
+    const fogon = (...args: string[]): string =>
+      execFileSync(FOGON, [...args, "--state", state], {
+        env: { PATH: process.env.PATH ?? "", HOME: this.home, MULTICA_API_TOKEN: TOKEN },
+        encoding: "utf8",
+      });
+    for (const [name, id] of AGENTS) {
+      fogon("adopt", "agent", name, id);
+    }
+    fogon("adopt", "project", "fogon", PROJECT_ID);
+    const plan = fogon("sync");
+    const fingerprint = /fogon sync --apply (\S+)/.exec(plan)?.[1];
+    if (!fingerprint) {
+      throw new Error(`fogon sync printed no fingerprint:\n${plan}`);
+    }
+    fogon("sync", "--apply", fingerprint, "--confirm-deletes");
+
+    await this.daemon.start();
+  }
+
+  /** Waits until the daemon has read the messages of the chat session from Multica at least once. */
+  async waitForFirstPoll(): Promise<void> {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const log = (await (
+        await fetch(`${this.emulatorUrl}/_emulator/log`, {
+          headers: { Authorization: `Bearer ${TOKEN}` },
+        })
+      ).json()) as { requests: Array<{ path?: string }> };
+      if (log.requests.some((request) => request.path?.includes("/messages/page"))) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("the daemon never polled the chat session");
+  }
+
+  /**
+   * Ends the running turn of the scripted Chief of Staff: its next reply is posted to the project's chat session.
+   * The emulator holds a turn (the thinking state) until this is called, so the spec decides when the reply lands.
+   * A queued task becomes running at the next request, so a 409 is retried for a moment.
+   */
+  async finishTurn(project = "fogon"): Promise<void> {
+    const connection = JSON.parse(
+      readFileSync(join(this.home, ".fogon", "fogond.json"), "utf8"),
+    ) as { url: string; token: string };
+    const chat = (await (
+      await fetch(`${connection.url}/v1/chat/${project}`, {
+        headers: { Authorization: `Bearer ${connection.token}` },
+      })
+    ).json()) as { session: { id: string } };
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const response = await fetch(
+        `${this.emulatorUrl}/_emulator/chat/sessions/${chat.session.id}/finish`,
+        { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } },
+      );
+      if (response.status === 200) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("the emulator never had a running turn to finish");
+  }
+
+  stop(): void {
+    this.daemon.stop();
+    this.emulator?.kill("SIGTERM");
+    rmSync(this.home, { recursive: true, force: true });
+  }
+
+  private async startEmulator(): Promise<string> {
+    const out = join(this.home, "emulator.out");
+    const fd = openSync(out, "w");
+    this.emulator = spawn(EMULATOR, ["--seed", join(this.home, "seed.json")], {
+      env: { PATH: process.env.PATH ?? "" },
+      stdio: ["ignore", fd, "ignore"],
+    });
+    closeSync(fd);
+    for (let waited = 0; waited < 10_000; waited += 50) {
+      const url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(readFileSync(out, "utf8"))?.[1];
+      if (url) {
+        return url;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("the Multica emulator did not report its URL");
+  }
+}
+
+function factory(url: string): string {
+  const agents = AGENTS.map(
+    ([name]) => `  - {name: ${name}, role: ${name}, provider: claude-code, runtime: local}`,
+  ).join("\n");
+  return `orchestrator:
+  type: multica
+  url: ${url}
+  token: \${MULTICA_API_TOKEN}
+  workspace: fogondev
+providers: [claude-code]
+memory:
+  repo: https://github.com/fogondev/brigade-memory
+runtimes:
+  - name: local
+    type: host
+    machine: m1
+agents:
+${agents}
+projects:
+  - name: fogon
+    repos:
+      - url: https://github.com/fogondev/fogon
+        home: true
+    team: [${AGENTS.map(([name]) => name).join(", ")}]
+`;
 }

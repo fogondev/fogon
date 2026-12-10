@@ -80,6 +80,17 @@ pub struct AgentDraft {
     pub verbosity: Option<String>,
     /// `low`, `medium` or `high`.
     pub strictness: Option<String>,
+    /// The `allow` list: programs and `multica` words the human allowed for this agent.
+    pub allow: Vec<AllowDraft>,
+}
+
+/// One entry of an agent's `allow`, unvalidated: `{command: <program>}` or `{multica: <words>}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllowDraft {
+    /// The program, when the entry has the `command` key.
+    pub command: Option<String>,
+    /// The `multica` words, when the entry has the `multica` key.
+    pub multica: Option<String>,
 }
 
 /// One entry of `projects`, unvalidated.
