@@ -455,7 +455,8 @@ impl<'a> Planner<'a> {
                 .iter()
                 .any(|agent| agent.id == row.remote_id);
             // An agent already archived in Multica is still planned: its state row is an orphan
-            // and apply removes it (the remote archive tolerates "already gone").
+            // and apply removes it without a remote call (Multica answers 409 to archiving an
+            // archived agent).
             if listed {
                 continue;
             }
@@ -479,7 +480,7 @@ impl<'a> Planner<'a> {
                 subject: row.name.to_string(),
                 reason: "no longer in factory.yaml".to_owned(),
                 fields: Vec::new(),
-                remote_id: Some(row.remote_id.clone()),
+                remote_id: live.then(|| row.remote_id.clone()),
                 data: ChangeData::AgentArchive {
                     name: row.name,
                     state_id: row.id,

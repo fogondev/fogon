@@ -9,7 +9,9 @@ use super::plan::{
     WorkflowChange, plan_sync, safe,
 };
 use super::ports::OrchestratorError;
-use super::sync_port::{Clock, ProjectSpec, RegistryWrite, WorkflowSpec, WorkflowStep};
+use super::sync_port::{
+    Clock, OrchestratorSync, ProjectSpec, RegistryWrite, WorkflowSpec, WorkflowStep,
+};
 use crate::factory::domain::{
     AgentState, ChangeAction, EntityKind, FogonId, NewAgent, NewProject, NewRegistryRepo,
     NewRuntime, NewSyncRun, NewWorkflow, ProjectState, RemoteId, RuntimeState, SyncChange,
@@ -136,6 +138,18 @@ fn internal(what: &str) -> SyncError {
 }
 
 /// A 404 on a delete means it is already done.
+/// Archives a live agent; without a remote ID it is already archived in Multica (which answers 409 to a
+/// second archive), so only its state row is left to remove.
+async fn archive_agent(
+    orchestrator: &dyn OrchestratorSync,
+    remote: Option<&RemoteId>,
+) -> Result<(), SyncError> {
+    match remote {
+        Some(id) => gone(orchestrator.archive_agent(id).await),
+        None => Ok(()),
+    }
+}
+
 fn gone(result: Result<(), OrchestratorError>) -> Result<(), SyncError> {
     match result {
         Ok(()) | Err(OrchestratorError::NotFound) => Ok(()),
@@ -275,8 +289,7 @@ impl<'a> Applier<'a> {
                     ));
                 }
                 ChangeData::AgentArchive { name, state_id } => {
-                    let id = remote.ok_or_else(|| internal("a delete without a remote ID"))?;
-                    gone(orchestrator.archive_agent(&id).await)?;
+                    archive_agent(orchestrator, remote.as_ref()).await?;
                     self.ctx
                         .state
                         .remove_agent(self.ctx.scope, state_id)
@@ -286,7 +299,7 @@ impl<'a> Applier<'a> {
                         EntityKind::Agent,
                         name.as_str(),
                         Some(state_id.clone()),
-                        Some(id),
+                        remote.clone(),
                     ));
                 }
             }
