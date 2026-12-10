@@ -1,4 +1,57 @@
-/* UI transitions are fades of 200 ms (design/ui-design.md, "Motion"); prefers-reduced-motion shortens them. */
+/*
+ * The browser surfaces and the UI motion of the shared components (design/ui-design.md, "Visual system" and "Motion").
+ * Every value comes from the generated tokens, so both themes follow. Numbers in tables and counters use Tailwind's
+ * `tabular-nums` utility.
+ */
+
+/* The parts of the page nobody draws: text rendering, selection, caret, form accents and scrollbars. */
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
+  caret-color: var(--fogon-color-ui-caret);
+  accent-color: var(--fogon-color-primary);
+}
+
+::selection {
+  background-color: var(--fogon-color-ui-selection);
+  color: var(--fogon-color-ink-foreground);
+}
+
+/* Chromium and Firefox take the standard properties (and then ignore the `-webkit-` ones). */
+@supports (scrollbar-color: auto) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--fogon-color-ui-scrollbar-thumb) transparent;
+  }
+}
+
+/* WebKit (the macOS webview) styles scrollbars only through the `-webkit-` pseudo-elements. */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-color: var(--fogon-color-ui-scrollbar-thumb);
+    background-clip: padding-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--fogon-color-ui-scrollbar-thumb-hover);
+  }
+}
+
+/* UI transitions are short fades (100–200 ms, eased out); popovers also move 4 px from their trigger. */
 @keyframes fogon-fade-in {
   from {
     opacity: 0;
@@ -8,8 +61,41 @@
   }
 }
 
+@keyframes fogon-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--fogon-pop-from, -4px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .fogon-fade,
 .fogon-overlay[data-state="open"],
 .fogon-dialog[data-state="open"] {
-  animation: fogon-fade-in 200ms ease-out;
+  animation: fogon-fade-in var(--fogon-duration-slow) var(--fogon-ease-out);
+}
+
+.fogon-pop[data-state="open"] {
+  animation: fogon-pop-in var(--fogon-duration-base) var(--fogon-ease-out);
+}
+
+.fogon-pop[data-side="top"] {
+  --fogon-pop-from: 4px;
+}
+
+/* Reduced motion: nothing moves, the fades stay (shorter). */
+@media (prefers-reduced-motion: reduce) {
+  .fogon-pop[data-state="open"] {
+    animation-name: fogon-fade-in;
+  }
+
+  .fogon-fade,
+  .fogon-overlay[data-state="open"],
+  .fogon-dialog[data-state="open"],
+  .fogon-pop[data-state="open"] {
+    animation-duration: var(--fogon-duration-fast);
+  }
 }

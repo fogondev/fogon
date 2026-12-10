@@ -74,6 +74,124 @@ describe("generated tokens.css", () => {
   });
 });
 
+describe("fonts", () => {
+  it("names the families the bundled @fontsource-variable packages register first", () => {
+    expect(source.font.sans?.startsWith('"Inter Variable", Inter,')).toBe(true);
+    expect(source.font.mono?.startsWith('"JetBrains Mono Variable", "JetBrains Mono",')).toBe(true);
+    expect(css).toContain('--fogon-font-sans: "Inter Variable", Inter,');
+    expect(css).toContain('--fogon-font-mono: "JetBrains Mono Variable", "JetBrains Mono",');
+  });
+});
+
+describe("layout, depth and motion tokens", () => {
+  it("has the 4 px spacing scale and maps Tailwind's spacing unit to it", () => {
+    expect(source["space-unit"]).toBe(4);
+    for (const [key, value] of Object.entries(source.space)) {
+      expect(css).toContain(`--fogon-space-${key}: ${value}px;`);
+      // Each named step is the Tailwind step of the same name: `p-3` is `space-3`.
+      expect(value).toBe(Number(key.replace("-", ".")) * 4);
+    }
+    expect(css).toContain("--fogon-space-unit: 4px;");
+    expect(css).toContain("--spacing: var(--fogon-space-unit);");
+  });
+
+  it("has the page, sidebar, header and row sizes", () => {
+    for (const name of [
+      "page-max",
+      "page-max-reading",
+      "sidebar-width",
+      "sidebar-width-min",
+      "sidebar-width-max",
+      "sidebar-rail",
+      "header-height",
+      "row-height",
+      "row-height-two-line",
+      "window-min-width",
+      "window-min-height",
+    ]) {
+      const value = source.layout[name];
+      expect(value, name).toBeTypeOf("number");
+      expect(css).toContain(`--fogon-${name}: ${value}px;`);
+    }
+  });
+
+  it("widens the page gutter at each window breakpoint", () => {
+    const { narrow, medium, wide } = source["page-gutter"];
+    expect([narrow, medium, wide]).toEqual([16, 24, 32]);
+    expect(block(":root {")).toContain(`--fogon-page-gutter: ${narrow}px;`);
+    expect(css).toContain(
+      `@media (min-width: ${source.breakpoint.medium}px) {\n  :root {\n    --fogon-page-gutter: ${medium}px;`,
+    );
+    expect(css).toContain(
+      `@media (min-width: ${source.breakpoint.wide}px) {\n  :root {\n    --fogon-page-gutter: ${wide}px;`,
+    );
+    for (const [key, value] of Object.entries(source.breakpoint)) {
+      expect(css).toContain(`--breakpoint-${key}: ${value}px;`);
+    }
+  });
+
+  it("has elevations as Tailwind shadows that follow the theme's shadow color", () => {
+    expect(Object.keys(source.elevation)).toEqual(["raised", "overlay", "dialog"]);
+    expect(css).toContain("--shadow-*: initial;");
+    for (const [key, value] of Object.entries(source.elevation)) {
+      expect(value).toContain("var(--fogon-color-shadow)");
+      expect(css).toContain(`--fogon-elevation-${key}: ${value};`);
+      expect(css).toContain(`--shadow-${key}: var(--fogon-elevation-${key});`);
+    }
+  });
+
+  it("stacks the z layers in their declared order", () => {
+    const layers = Object.entries(source.z);
+    expect(layers.map(([name]) => name)).toEqual([
+      "base",
+      "sticky",
+      "rail-overlay",
+      "sheet",
+      "dialog",
+      "popover",
+      "toast",
+      "tooltip",
+    ]);
+    const values = layers.map(([, value]) => value);
+    expect([...values].sort((a, b) => a - b)).toEqual(values);
+    expect(new Set(values).size).toBe(values.length);
+    for (const [key, value] of layers) {
+      expect(css).toContain(`--fogon-z-${key}: ${value};`);
+    }
+  });
+
+  it("keeps UI durations in the 100-200 ms band, eased out by default", () => {
+    expect(Object.keys(source.duration)).toEqual(["fast", "base", "slow"]);
+    for (const [key, value] of Object.entries(source.duration)) {
+      expect(value).toBeGreaterThanOrEqual(100);
+      expect(value).toBeLessThanOrEqual(200);
+      expect(css).toContain(`--fogon-duration-${key}: ${value}ms;`);
+    }
+    expect(source.ease.out).toMatch(/^cubic-bezier\(/);
+    for (const [key, value] of Object.entries(source.ease)) {
+      expect(css).toContain(`--fogon-ease-${key}: ${value};`);
+      expect(css).toContain(`--ease-${key}: var(--fogon-ease-${key});`);
+    }
+    expect(css).toContain("--default-transition-duration: var(--fogon-duration-base);");
+    expect(css).toContain("--default-transition-timing-function: var(--fogon-ease-out);");
+  });
+
+  it("has the browser-surface colors in both themes", () => {
+    for (const colors of [source.color, palette.color]) {
+      const names = flattenColors(colors).map((entry) => entry.name);
+      for (const name of [
+        "ui-selection",
+        "ui-scrollbar-thumb",
+        "ui-scrollbar-thumb-hover",
+        "ui-caret",
+        "shadow",
+      ]) {
+        expect(names).toContain(name);
+      }
+    }
+  });
+});
+
 describe("contrast (WCAG 4.5:1)", () => {
   const surfaces = ["surface-background", "surface-sidebar", "surface-card", "surface-raised"];
   const textTokens = [

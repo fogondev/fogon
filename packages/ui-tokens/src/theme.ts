@@ -1,6 +1,16 @@
 /** Theme selection: follow the system until the human picks one, then keep the pick. */
 
-export { controlHeights, palettes, typeScale } from "./palette.ts";
+export {
+  controlHeights,
+  elevations,
+  layoutSizes,
+  motionTokens,
+  palettes,
+  spaceScale,
+  type TokenEntry,
+  typeScale,
+  zLayers,
+} from "./palette.ts";
 
 /** The theme in effect: the human's pick, else what the system prefers. */
 export function resolveTheme(pick: Theme | null, systemPrefersLight: boolean): Theme {

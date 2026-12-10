@@ -36,6 +36,13 @@
       "completed": "#0B6F4D"
     },
     "primary": "#A64B00",
-    "primary-foreground": "#FFFFFF"
+    "primary-foreground": "#FFFFFF",
+    "ui": {
+      "selection": "#A64B0033",
+      "scrollbar-thumb": "#1E171226",
+      "scrollbar-thumb-hover": "#1E17124D",
+      "caret": "#A64B00"
+    },
+    "shadow": "#2A1D1426"
   }
 }

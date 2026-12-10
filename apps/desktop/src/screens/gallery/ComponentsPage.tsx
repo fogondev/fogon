@@ -1,10 +1,13 @@
 import {
+  Breadcrumb,
   BUTTON_VARIANTS,
   Button,
   Card,
   CHIP_TONES,
   Chip,
   CONTROL_SIZES,
+  type DateRange,
+  DateRangePicker,
   Dialog,
   DialogClose,
   DialogContent,
@@ -15,9 +18,15 @@ import {
   IconButton,
   Input,
   Notice,
+  Page,
+  PageHeader,
   PageTitle,
   ScrollArea,
+  SearchInput,
+  Section,
   SectionHeading,
+  SegmentedControl,
+  Select,
   Skeleton,
   Tabs,
   TabsContent,
@@ -25,12 +34,13 @@ import {
   TabsTrigger,
   Textarea,
   ToastProvider,
+  Toolbar,
   Tooltip,
   TooltipProvider,
   useToast,
 } from "@fogon/ui";
-import { Plus, Settings, Trash2 } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import { Download, Plus, Search, Settings, Trash2 } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-end gap-3">{children}</div>;
@@ -50,6 +60,112 @@ function ToastOnMount() {
   }, [toast]);
   return <p className="text-body-sm text-ink-muted">Toasts appear in the bottom-right corner.</p>;
 }
+
+/** The gallery's "today": fixed, so the date pickers and their captures do not change from day to day. */
+const TODAY = "2026-12-10";
+
+const STATUS_FILTER = [
+  { value: "all", label: "All" },
+  { value: "cooking", label: "Cooking", count: 2 },
+  { value: "waiting", label: "Waiting on you", count: 1 },
+  { value: "failed", label: "Failed", count: 0 },
+];
+
+const STATIONS = [
+  { value: "all", label: "All stations" },
+  { value: "chief-of-staff", label: "Chief of Staff" },
+  { value: "architect", label: "Architect" },
+  { value: "developer", label: "Developer" },
+  { value: "devops", label: "DevOps" },
+  { value: "ciso", label: "CISO" },
+];
+
+function StatusFilter({ size }: { size?: "sm" | "default" }) {
+  const [value, setValue] = useState("all");
+  return (
+    <SegmentedControl
+      label="Status"
+      size={size}
+      value={value}
+      onValueChange={setValue}
+      options={STATUS_FILTER}
+    />
+  );
+}
+
+function StationSelect({ open, size }: { open?: boolean; size?: "sm" | "default" }) {
+  const [value, setValue] = useState("all");
+  return (
+    <Select
+      label="Station"
+      size={size}
+      value={value}
+      onValueChange={setValue}
+      options={STATIONS}
+      defaultOpen={open}
+      className="w-44"
+    />
+  );
+}
+
+function IssueSearch({ initial = "", size }: { initial?: string; size?: "sm" | "default" }) {
+  const [value, setValue] = useState(initial);
+  return (
+    <SearchInput
+      label="Issue"
+      placeholder="FOGO-…"
+      size={size}
+      value={value}
+      onValueChange={setValue}
+      fieldClassName="w-48"
+    />
+  );
+}
+
+function Dates({
+  initial = { since: null, until: null },
+  open,
+  size,
+}: {
+  initial?: DateRange;
+  open?: boolean;
+  size?: "sm" | "default";
+}) {
+  const [value, setValue] = useState<DateRange>(initial);
+  return (
+    <DateRangePicker
+      label="Dates"
+      today={TODAY}
+      max={TODAY}
+      size={size}
+      value={value}
+      onChange={setValue}
+      defaultOpen={open}
+    />
+  );
+}
+
+/** The run filters of Activity, built from the shared pieces: what a screen's toolbar looks like. */
+function RunFilters() {
+  return (
+    <Toolbar
+      label="Run filters"
+      actions={
+        <Button size="sm">
+          <Download aria-hidden size={16} strokeWidth={1.75} />
+          Export
+        </Button>
+      }
+    >
+      <StatusFilter size="sm" />
+      <StationSelect size="sm" />
+      <IssueSearch size="sm" />
+      <Dates size="sm" initial={{ since: "2026-12-03", until: TODAY }} />
+    </Toolbar>
+  );
+}
+
+const TRAIL = [{ label: "The line", href: "#line" }, { label: "Developer" }];
 
 /** Whether a fixture is shown alone (the dialogs open by themselves then, and stay closed in the full page). */
 interface Context {
@@ -100,6 +216,12 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
         />
       ))}
       <Input aria-label="Disabled input" placeholder="Disabled" disabled />
+      <Input
+        aria-label="With slots"
+        placeholder="Leading icon and trailing hint"
+        leading={<Search aria-hidden size={16} strokeWidth={1.75} />}
+        trailing={<span className="pr-2 text-label text-ink-faint">⌘K</span>}
+      />
       <Textarea aria-label="Notes" placeholder="Textarea" />
     </div>
   ),
@@ -128,6 +250,16 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
       <TabsContent value="orders">Three orders on the pass.</TabsContent>
       <TabsContent value="history">Nothing cooked today.</TabsContent>
       <TabsContent value="notes">No notes.</TabsContent>
+    </Tabs>
+  ),
+  "header-tabs": () => (
+    <Tabs defaultValue="runs" className="max-w-xl">
+      <TabsList variant="header" aria-label="Activity views">
+        <TabsTrigger value="runs">Runs</TabsTrigger>
+        <TabsTrigger value="stats">Stats</TabsTrigger>
+      </TabsList>
+      <TabsContent value="runs">The runs table.</TabsContent>
+      <TabsContent value="stats">The stats.</TabsContent>
     </Tabs>
   ),
   tooltip: ({ alone }) => (
@@ -233,6 +365,156 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
     <div>
       <PageTitle>Service</PageTitle>
       <SectionHeading className="mt-4">Stations</SectionHeading>
+    </div>
+  ),
+  page: () => (
+    <div className="h-[28rem] overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <Page
+        as="div"
+        header={
+          <PageHeader
+            sticky
+            title="Activity"
+            description="Every run of the brigade, newest first."
+            actions={<Button size="sm">Ask in the chat</Button>}
+            tabs={
+              <Tabs defaultValue="runs">
+                <TabsList variant="header" aria-label="Activity views">
+                  <TabsTrigger value="runs">Runs</TabsTrigger>
+                  <TabsTrigger value="stats">Stats</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            }
+          />
+        }
+      >
+        <RunFilters />
+        <Section title="Today" count={3}>
+          <Skeleton className="h-24 w-full" />
+        </Section>
+        <Section title="Yesterday" count={6}>
+          <Skeleton className="h-40 w-full" />
+        </Section>
+      </Page>
+    </div>
+  ),
+  "page-header": () => (
+    <div className="flex flex-col gap-6">
+      <PageHeader title="Service" className="p-0" />
+      <PageHeader
+        className="p-0"
+        title="The brigade"
+        description="Five stations, each with its recipe, provider and runtime."
+        actions={
+          <>
+            <Button size="sm">Import</Button>
+            <Button size="sm" variant="primary">
+              <Plus aria-hidden size={16} strokeWidth={1.75} />
+              Add station
+            </Button>
+          </>
+        }
+      />
+      <PageHeader
+        className="p-0"
+        breadcrumb={<Breadcrumb items={TRAIL} />}
+        title="Developer"
+        description="Cooking FOGO-2 · Landing page hero and pricing copy"
+        actions={<Button size="sm">Ask in the chat</Button>}
+      />
+    </div>
+  ),
+  breadcrumb: () => (
+    <div className="flex flex-col gap-3">
+      <Breadcrumb items={TRAIL} />
+      <Breadcrumb items={[{ label: "Service", href: "#service" }, { label: "FOGO-1" }]} />
+      <Breadcrumb
+        items={[
+          { label: "The brigade", href: "#brigade" },
+          { label: "Developer", href: "#developer" },
+          { label: "Advanced" },
+        ]}
+      />
+    </div>
+  ),
+  section: () => (
+    <div className="flex max-w-2xl flex-col gap-8">
+      <Section title="The rail" count={3} actions={<Button size="sm">Fire one</Button>}>
+        <Skeleton className="h-16 w-full" />
+      </Section>
+      <Section
+        title="Stats"
+        description="Dec 3 – Dec 10"
+        actions={
+          <SegmentedControl
+            label="Period"
+            size="sm"
+            value="7"
+            onValueChange={() => {}}
+            options={[
+              { value: "7", label: "7 days" },
+              { value: "30", label: "30 days" },
+            ]}
+          />
+        }
+      >
+        <Skeleton className="h-16 w-full" />
+      </Section>
+    </div>
+  ),
+  toolbar: () => <RunFilters />,
+  "segmented-control": () => (
+    <div className="flex flex-col items-start gap-3">
+      <StatusFilter />
+      <StatusFilter size="sm" />
+      <SegmentedControl
+        label="Theme"
+        value="dark"
+        onValueChange={() => {}}
+        options={[
+          { value: "dark", label: "Dark" },
+          { value: "light", label: "Light" },
+          { value: "system", label: "System", disabled: true },
+        ]}
+      />
+    </div>
+  ),
+  select: ({ alone }) => (
+    <div className="flex flex-wrap items-start gap-3">
+      <StationSelect open={alone} />
+      <StationSelect size="sm" />
+      <Select
+        label="Provider"
+        placeholder="Pick a provider"
+        onValueChange={() => {}}
+        options={[
+          { value: "claude-code", label: "claude-code" },
+          { value: "codex", label: "codex" },
+        ]}
+        className="w-44"
+      />
+      <Select
+        label="Runtime"
+        value="host"
+        disabled
+        onValueChange={() => {}}
+        options={[{ value: "host", label: "Host" }]}
+        className="w-36"
+      />
+    </div>
+  ),
+  "search-input": () => (
+    <div className="flex flex-col items-start gap-3">
+      <IssueSearch />
+      <IssueSearch initial="FOGO-2" />
+      <IssueSearch size="sm" />
+    </div>
+  ),
+  "date-range-picker": ({ alone }) => (
+    <div className="flex flex-col items-start gap-3 pb-80">
+      <Dates open={alone} initial={{ since: "2026-12-03", until: TODAY }} />
+      <Dates />
+      <Dates size="sm" initial={{ since: "2025-12-29", until: "2026-01-04" }} />
     </div>
   ),
 };
