@@ -788,6 +788,19 @@ fn ac11_create_into_a_project_of_the_workflow_rule_is_allowed() {
         &format!("multica issue update FOGO-1 --project {PROJECT}"),
         "not allowed",
     );
+    for command in [
+        "multica issue create --title x --status todo --project=",
+        "multica issue create --title x --status todo --project P1",
+        "multica issue create --title x --status todo --project p1 --pr-auto-complete on",
+    ] {
+        refused("chief-of-staff", &ok, command, "not allowed");
+    }
+    refused(
+        "developer",
+        &ok,
+        &format!("multica issue create --title x --status todo --project {PROJECT}"),
+        "not allowed",
+    );
 }
 
 #[test]
