@@ -1,0 +1,59 @@
+import type { ReactNode } from "react";
+import { cn } from "./lib/cn.ts";
+import { plainLink, type RenderLink } from "./lib/link.tsx";
+
+/** Props of {@link IssueLink}. */
+export interface IssueLinkProps {
+  /** The issue's key (`FOGO-2`): its name in Fogón, so it is sans and muted, never mono. */
+  issueKey: string;
+  /** The issue's title; truncated to the space there is. */
+  title?: ReactNode;
+  /** Where the issue opens; without it, the reference is text. */
+  href?: string;
+  /** Draws the link with the app's router; a plain `<a>` by default. */
+  renderLink?: RenderLink;
+  className?: string;
+}
+
+/**
+ * A reference to an issue: the key, then the title, on one line that truncates. A quiet ink link (underline on
+ * hover), never the primary color: it must not compete with the view's one primary action.
+ */
+export function IssueLink({
+  issueKey,
+  title,
+  href,
+  renderLink = plainLink,
+  className,
+}: IssueLinkProps) {
+  const body = (
+    <>
+      <span className="shrink-0 font-medium text-ink-muted tabular-nums">{issueKey}</span>
+      {title !== undefined && (
+        <>
+          {/* A flex container drops this space from the layout; the accessible name keeps it. */}{" "}
+          <span
+            className={cn(
+              "min-w-0 truncate text-ink-foreground underline-offset-4",
+              href !== undefined && "group-hover/issue:underline",
+            )}
+          >
+            {title}
+          </span>
+        </>
+      )}
+    </>
+  );
+  const classes = cn(
+    "group/issue inline-flex min-w-0 max-w-full items-baseline gap-1.5",
+    className,
+  );
+  if (href === undefined) {
+    return <span className={classes}>{body}</span>;
+  }
+  return renderLink({
+    href,
+    className: cn(classes, "rounded-control transition-colors hover:text-ink-foreground"),
+    children: body,
+  });
+}

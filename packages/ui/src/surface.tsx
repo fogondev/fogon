@@ -23,15 +23,27 @@ const TONES: Record<ChipTone, string> = {
 
 /** Props of {@link Chip}. */
 export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
+  /**
+   * Neutral by default. A state (cooking, waiting, failed…) is a `StatusBadge`, not a colored chip; the tones stay
+   * for the few labels that are not a state.
+   */
   tone?: ChipTone;
+  /** `sm` (20 px) for counts and meta beside a title; `default` (24 px) for labels and filters. */
+  size?: "sm" | "default";
 }
 
-/** A short label or filter. */
-export function Chip({ tone = "neutral", className, ...props }: ChipProps) {
+const CHIP_SIZE = {
+  sm: "h-5 px-1.5 text-caption tabular-nums",
+  default: "h-6 px-2 text-label",
+} as const;
+
+/** A short label or filter. It never wraps inside itself and never shrinks (`claude-code` stays one word). */
+export function Chip({ tone = "neutral", size = "default", className, ...props }: ChipProps) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-chip border px-2 py-0.5 text-label",
+        "inline-flex shrink-0 items-center gap-1 rounded-chip border whitespace-nowrap",
+        CHIP_SIZE[size],
         TONES[tone],
         className,
       )}
@@ -40,12 +52,26 @@ export function Chip({ tone = "neutral", className, ...props }: ChipProps) {
   );
 }
 
-/** A card groups related content. Do not nest a card in a card. */
-export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+/** How much room a card leaves around its content: `none` for a list or table that runs edge to edge. */
+export type CardPadding = "none" | "sm" | "md";
+
+const CARD_PADDING: Record<CardPadding, string> = { none: "p-0", sm: "p-3", md: "p-4" };
+
+/** Props of {@link Card}. */
+export interface CardProps extends HTMLAttributes<HTMLDivElement> {
+  padding?: CardPadding;
+}
+
+/**
+ * A flat container that groups related content (a list, a table, a form). Not one per list item, and never
+ * nested in another card.
+ */
+export function Card({ padding = "md", className, ...props }: CardProps) {
   return (
     <div
       className={cn(
-        "rounded-card border border-surface-border bg-surface-card p-4 text-ink-foreground",
+        "rounded-card border border-surface-border bg-surface-card text-ink-foreground",
+        CARD_PADDING[padding],
         className,
       )}
       {...props}

@@ -1,5 +1,13 @@
 /** The shared components of the app: shadcn/ui copied as source and restyled with the tokens. */
 export {
+  AVATAR_SIZES,
+  type AvatarSize,
+  Monogram,
+  type MonogramProps,
+  StationAvatar,
+  type StationAvatarProps,
+} from "./avatar.tsx";
+export {
   Breadcrumb,
   type BreadcrumbItem,
   type BreadcrumbLinkProps,
@@ -14,6 +22,15 @@ export {
   IconButton,
   type IconButtonProps,
 } from "./button.tsx";
+export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
+export {
+  type ColumnPriority,
+  DataTable,
+  type DataTableColumn,
+  type DataTableProps,
+  type DataTableSort,
+  type SortDirection,
+} from "./data-table.tsx";
 export {
   type DateRange,
   DateRangePicker,
@@ -30,17 +47,41 @@ export {
   DialogFooter,
   DialogTrigger,
 } from "./dialog.tsx";
+export { Disclosure, type DisclosureProps } from "./disclosure.tsx";
 export {
   EmptyState,
   type EmptyStateProps,
   FieldError,
   type FieldErrorProps,
+  InlineCode,
+  type InlineCodeProps,
   Notice,
   type NoticeProps,
   type NoticeTone,
 } from "./feedback.tsx";
 export { PageTitle, SectionHeading } from "./headings.tsx";
 export { Input, type InputProps, Textarea, type TextareaProps } from "./input.tsx";
+export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
+export { Kbd, type KbdProps } from "./kbd.tsx";
+export {
+  formatAbsoluteTime,
+  formatClockTime,
+  formatCost,
+  formatCount,
+  formatDay,
+  formatDuration,
+  formatRelativeTime,
+  formatTokens,
+  type GithubProblem,
+  githubProblem,
+  type Instant,
+  issueStatus,
+  issueStatusLabel,
+  runStatus,
+  stationName,
+  stationStatus,
+  type TimeFormatOptions,
+} from "./labels.ts";
 export {
   Page,
   PageHeader,
@@ -52,7 +93,30 @@ export {
   Toolbar,
   type ToolbarProps,
 } from "./layout.tsx";
+export type { LinkRenderProps, RenderLink } from "./lib/link.tsx";
 export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
+export {
+  List,
+  ListGroup,
+  type ListGroupProps,
+  type ListProps,
+  ListRow,
+  type ListRowProps,
+  ListSkeleton,
+  type ListSkeletonProps,
+} from "./list.tsx";
+export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
+export {
+  type DeltaTone,
+  KeyValue,
+  type KeyValueItem,
+  type KeyValueProps,
+  StatCard,
+  type StatCardProps,
+  Timeline,
+  type TimelineItem,
+  type TimelineProps,
+} from "./records.tsx";
 export { ScrollArea } from "./scroll-area.tsx";
 export { SearchInput, type SearchInputProps } from "./search-input.tsx";
 export {
@@ -61,7 +125,23 @@ export {
   type SegmentedOption,
 } from "./segmented-control.tsx";
 export { Select, type SelectOption, type SelectProps } from "./select.tsx";
-export { Card, CHIP_TONES, Chip, type ChipProps, type ChipTone, Skeleton } from "./surface.tsx";
+export { Sheet, type SheetProps, SheetTrigger } from "./sheet.tsx";
+export {
+  StatusBadge,
+  type StatusBadgeProps,
+  StatusDot,
+  type StatusDotProps,
+} from "./status.tsx";
+export {
+  Card,
+  type CardPadding,
+  type CardProps,
+  CHIP_TONES,
+  Chip,
+  type ChipProps,
+  type ChipTone,
+  Skeleton,
+} from "./surface.tsx";
 export {
   Tabs,
   TabsContent,
@@ -70,6 +150,7 @@ export {
   TabsTrigger,
   type TabsVariant,
 } from "./tabs.tsx";
+export { Timestamp, type TimestampFormat, type TimestampProps } from "./timestamp.tsx";
 export {
   type ToastMessage,
   ToastProvider,

@@ -1,3 +1,4 @@
+import { Ember } from "@fogon/brand";
 import {
   Breadcrumb,
   BUTTON_VARIANTS,
@@ -15,6 +16,7 @@ import {
   DialogTrigger,
   EmptyState,
   FieldError,
+  githubProblem,
   IconButton,
   Input,
   Notice,
@@ -41,6 +43,7 @@ import {
 } from "@fogon/ui";
 import { Download, Plus, Search, Settings, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { DATA_FIXTURES, type FixtureContext } from "./DataFixtures.tsx";
 
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-end gap-3">{children}</div>;
@@ -167,13 +170,8 @@ function RunFilters() {
 
 const TRAIL = [{ label: "The line", href: "#line" }, { label: "Developer" }];
 
-/** Whether a fixture is shown alone (the dialogs open by themselves then, and stay closed in the full page). */
-interface Context {
-  alone: boolean;
-}
-
 /** Every fixture of `packages/ui`: one entry per component, each showing all of its variants and sizes. */
-const FIXTURES: Record<string, (context: Context) => ReactNode> = {
+const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   buttons: () => (
     <div className="flex flex-col gap-3">
       {BUTTON_VARIANTS.map((variant) => (
@@ -226,19 +224,46 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
     </div>
   ),
   chips: () => (
-    <Row>
-      {CHIP_TONES.map((tone) => (
-        <Chip key={tone} tone={tone}>
-          {tone}
-        </Chip>
-      ))}
-    </Row>
+    <div className="flex flex-col gap-3">
+      <Row>
+        {CHIP_TONES.map((tone) => (
+          <Chip key={tone} tone={tone}>
+            {tone}
+          </Chip>
+        ))}
+      </Row>
+      <Row>
+        <Chip>claude-code</Chip>
+        <Chip>host</Chip>
+        <Chip size="sm">12</Chip>
+        <Chip size="sm">3 PRs</Chip>
+      </Row>
+      <div className="flex w-40 gap-2 overflow-hidden rounded-control border border-dashed border-surface-border p-2">
+        <Chip>claude-code</Chip>
+        <Chip>host</Chip>
+      </div>
+    </div>
   ),
   cards: () => (
-    <Card className="max-w-sm">
-      <SectionHeading>Station: grill</SectionHeading>
-      <p className="mt-1 text-body-sm text-ink-muted">A card groups related content.</p>
-    </Card>
+    <div className="flex flex-col gap-3">
+      <Card className="max-w-sm">
+        <SectionHeading>Station: grill</SectionHeading>
+        <p className="mt-1 text-body-sm text-ink-muted">A card groups related content.</p>
+      </Card>
+      <Card padding="sm" className="max-w-sm text-body-sm">
+        padding sm: a compact group
+      </Card>
+      <Card padding="none" className="max-w-sm overflow-hidden">
+        {["FOGO-1", "FOGO-2", "FOGO-3"].map((key) => (
+          <p
+            key={key}
+            className="border-b border-surface-border px-3 py-2 text-body-sm last:border-b-0"
+          >
+            padding none: {key}, a list edge to edge
+          </p>
+        ))}
+      </Card>
+    </div>
   ),
   tabs: () => (
     <Tabs defaultValue="orders" className="max-w-md">
@@ -337,12 +362,23 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
     </div>
   ),
   "empty-state": () => (
-    <EmptyState
-      className="max-w-md"
-      title="No orders on the pass"
-      description="The kitchen is quiet. Fire the first one."
-      action={<Button variant="primary">New order</Button>}
-    />
+    <div className="flex max-w-2xl flex-col gap-6">
+      <Card padding="none">
+        <EmptyState
+          title="No memory database yet"
+          description="The brigade writes one when it records its first decision."
+        />
+      </Card>
+      <Card padding="none" className="flex">
+        <EmptyState
+          variant="page"
+          media={<Ember state="idle" station="chief-of-staff" size={72} />}
+          title="No projects yet"
+          description="Open a folder with your project's git clone. Fogón loads its .fogon/, or creates it."
+          action={<Button variant="primary">Open a folder…</Button>}
+        />
+      </Card>
+    </div>
   ),
   feedback: () => (
     <div className="flex max-w-md flex-col gap-4">
@@ -350,6 +386,12 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
         Start it with the fogond command.
       </Notice>
       <Notice tone="warning" title="The connection is slow" />
+      <Notice
+        title={githubProblem("gh_missing")?.title ?? ""}
+        action={<Button size="sm">Retry</Button>}
+      >
+        {githubProblem("gh_missing")?.fix}
+      </Notice>
       <div>
         <Input
           aria-label="Port"
@@ -517,6 +559,7 @@ const FIXTURES: Record<string, (context: Context) => ReactNode> = {
       <Dates size="sm" initial={{ since: "2025-12-29", until: "2026-01-04" }} />
     </div>
   ),
+  ...DATA_FIXTURES,
 };
 
 /** The fixture names, in the order the page shows them: the E2E suite opens each of them. */
