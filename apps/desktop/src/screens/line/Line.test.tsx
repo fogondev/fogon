@@ -1,0 +1,333 @@
+// @vitest-environment jsdom
+
+import { createClient, MAX_ACTION_LINES } from "@fogon/fogond-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FogondProvider } from "../../app/connection.tsx";
+import { EventStreamProvider } from "../../app/events.tsx";
+import { appRoutes } from "../../app/routes.tsx";
+
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const enc = new TextEncoder();
+type Obj = Record<string, unknown>;
+
+const error = (status: number, code: string) =>
+  Response.json({ error: { code, message: "x" } }, { status });
+
+const action = (seq: number, text = `step ${seq}`): Obj => ({
+  seq,
+  at: `2026-12-09T12:${String(seq % 60).padStart(2, "0")}:00Z`,
+  text,
+  failed: false,
+});
+
+const issue = (key: string, title: string | null = "Add the waitlist"): Obj => ({
+  key,
+  title,
+  project: "fogon",
+  status: "in_progress",
+});
+
+function card(agent: string, role: string, over: Obj = {}): Obj {
+  return {
+    agent,
+    role,
+    state: "idle",
+    issue: null,
+    branch: null,
+    last_actions: [],
+    ...over,
+  };
+}
+
+const STATIONS = [
+  card("chief-of-staff", "chief-of-staff", { state: "listening" }),
+  card("developer", "developer", {
+    state: "cooking",
+    issue: issue("FOGO-7"),
+    branch: "fogon/FOGO-7",
+    last_actions: [action(1), action(2), action(3)],
+  }),
+  card("qa", "qa", { state: "waiting_on_you", issue: issue("FOGO-8", null) }),
+  card("ci-gate", "devops"),
+];
+
+interface Setup {
+  line?: Response | (() => Response);
+  actions?: Response | ((path: string) => Response);
+}
+
+function mount(path: string, setup: Setup = {}) {
+  const calls: string[] = [];
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname + url.search);
+    if (url.pathname === "/v1/health") {
+      return Response.json({ contract_version: "1.4.0", setup_mode: false });
+    }
+    if (url.pathname === "/v1/events") {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streams.push(controller);
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.pathname === "/v1/line") {
+      const line = setup.line;
+      return typeof line === "function" ? line() : (line ?? Response.json({ stations: STATIONS }));
+    }
+    if (url.pathname.startsWith("/v1/line/") && url.pathname.endsWith("/actions")) {
+      const actions = setup.actions;
+      return typeof actions === "function"
+        ? actions(url.pathname)
+        : (actions ??
+            Response.json({
+              agent: "developer",
+              run: "run-1",
+              issue: "FOGO-7 Add the waitlist",
+              actions: [action(1), action(2), action(3), action(4)],
+              files_touched: ["src/main.rs", "docs/a b.md"],
+            }));
+    }
+    return error(404, "not_found");
+  });
+  const client = createClient({
+    provider: async () => ({
+      status: "ok",
+      url: "http://127.0.0.1:4711",
+      token: "t".repeat(64),
+      pid: 1,
+      started_at: "x",
+    }),
+    fetch: fetchFn as unknown as typeof fetch,
+  });
+  const router = createMemoryRouter(appRoutes({ gallery: false }), { initialEntries: [path] });
+  render(
+    <FogondProvider client={client}>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+        }
+      >
+        <EventStreamProvider>
+          <RouterProvider router={router} />
+        </EventStreamProvider>
+      </QueryClientProvider>
+    </FogondProvider>,
+  );
+  let n = 0;
+  const push = async (type: string, data: unknown) => {
+    await waitFor(() => expect(streams.length).toBeGreaterThan(0));
+    n += 1;
+    await act(async () => {
+      streams
+        .at(-1)
+        ?.enqueue(
+          enc.encode(`id: a1b2c3d4-${n}\nevent: ${type}\ndata: ${JSON.stringify(data)}\n\n`),
+        );
+      await new Promise((r) => setTimeout(r, 5));
+    });
+  };
+  return { calls, push, router };
+}
+
+describe("the line board", () => {
+  it("shows one station per agent with role, state, issue, branch and the last actions", async () => {
+    mount("/line");
+    const stations = await screen.findAllByRole("listitem", { name: /station$/ });
+    expect(stations).toHaveLength(4);
+    const dev = screen.getByRole("listitem", { name: "developer station" });
+    expect(within(dev).getByText("Developer")).toBeTruthy();
+    expect(within(dev).getByText("Working")).toBeTruthy();
+    expect(within(dev).getByText("FOGO-7")).toBeTruthy();
+    expect(within(dev).getByText("Add the waitlist")).toBeTruthy();
+    expect(within(dev).getByText("fogon/FOGO-7")).toBeTruthy();
+    expect(within(dev).getAllByText(/^step \d$/)).toHaveLength(3);
+    const qa = screen.getByRole("listitem", { name: "qa station" });
+    expect(within(qa).getByText("Waiting on you")).toBeTruthy();
+    const idle = screen.getByRole("listitem", { name: "ci-gate station" });
+    expect(within(idle).getByText("Idle")).toBeTruthy();
+    expect(within(idle).getByText("Nothing on this station")).toBeTruthy();
+  });
+
+  it("appends a station.action to the card, keeping 3, without asking again", async () => {
+    const { calls, push } = mount("/line");
+    await screen.findByText("step 3");
+    await push("station.action", { agent: "developer", run: "run-1", line: action(4) });
+    const dev = screen.getByRole("listitem", { name: "developer station" });
+    await waitFor(() => expect(within(dev).getByText("step 4")).toBeTruthy());
+    expect(within(dev).queryByText("step 1")).toBeNull();
+    expect(within(dev).getAllByText(/^step \d$/)).toHaveLength(3);
+    expect(calls.filter((c) => c === "/v1/line")).toHaveLength(1);
+  });
+
+  it("refetches the board when a station changes state", async () => {
+    let fetched = 0;
+    const { push } = mount("/line", {
+      line: () => {
+        fetched += 1;
+        return Response.json({
+          stations: fetched === 1 ? STATIONS : [card("developer", "developer", { state: "idle" })],
+        });
+      },
+    });
+    await screen.findByText("Working");
+    await push("station.changed", { agent: "developer", from: "cooking", to: "idle" });
+    await waitFor(() => expect(screen.queryByText("Working")).toBeNull());
+    expect(fetched).toBe(2);
+  });
+
+  it("opens a station's detail from its card", async () => {
+    const user = userEvent.setup();
+    const { router } = mount("/line");
+    await user.click(await screen.findByRole("link", { name: "Open developer" }));
+    expect(router.state.location.pathname).toBe("/line/developer");
+    await screen.findByText("step 4");
+  });
+
+  it("says so when the daemon returns no stations", async () => {
+    mount("/line", { line: Response.json({ stations: [] }) });
+    expect(await screen.findByText("No stations yet")).toBeTruthy();
+  });
+
+  it.each([
+    ["setup_required", 409, "Fogón is not set up yet"],
+    ["orchestrator_unavailable", 502, "Multica did not answer"],
+    ["internal", 500, "The line failed"],
+  ])("explains a %s error", async (code, status, title) => {
+    mount("/line", { line: error(status, code) });
+    expect(await screen.findByText(title)).toBeTruthy();
+  });
+
+  it("renders agent text as inert text", async () => {
+    mount("/line", {
+      line: Response.json({
+        stations: [
+          card("developer", "developer", {
+            state: "cooking",
+            issue: issue("FOGO-7", "<img src=x onerror=alert(1)>"),
+            last_actions: [action(1, "[click](javascript:alert(1)) <script>x</script>")],
+          }),
+        ],
+      }),
+    });
+    await screen.findByText("<img src=x onerror=alert(1)>");
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector("script")).toBeNull();
+    expect(document.querySelector('a[href^="javascript"]')).toBeNull();
+  });
+});
+
+describe("a station's detail", () => {
+  it("asks for the agent's actions and lists them with the files touched", async () => {
+    const { calls } = mount("/line/developer");
+    await screen.findByText("step 4");
+    expect(calls).toContain("/v1/line/developer/actions");
+    expect(screen.getAllByText(/^step \d$/)).toHaveLength(4);
+    const file = screen.getByText("docs/a b.md");
+    expect(file.tagName).toBe("CODE");
+    expect(screen.getByText("src/main.rs")).toBeTruthy();
+    expect(screen.getByText("FOGO-7 Add the waitlist")).toBeTruthy();
+  });
+
+  it("appends a station.action of the open run, once per seq", async () => {
+    const { push, calls } = mount("/line/developer");
+    await screen.findByText("step 4");
+    await push("station.action", { agent: "developer", run: "run-1", line: action(5) });
+    await screen.findByText("step 5");
+    await push("station.action", { agent: "developer", run: "run-1", line: action(5) });
+    expect(screen.getAllByText("step 5")).toHaveLength(1);
+    expect(calls.filter((c) => c.startsWith("/v1/line/developer/actions"))).toHaveLength(1);
+  });
+
+  it("keeps the newest 2,000 actions and says so", async () => {
+    const full = Array.from({ length: MAX_ACTION_LINES }, (_, i) => action(i + 1));
+    const { push } = mount("/line/developer", {
+      actions: Response.json({
+        agent: "developer",
+        run: "run-1",
+        issue: null,
+        actions: full,
+        files_touched: [],
+      }),
+    });
+    await screen.findByText("step 2000");
+    await push("station.action", {
+      agent: "developer",
+      run: "run-1",
+      line: action(MAX_ACTION_LINES + 1),
+    });
+    await screen.findByText("step 2001");
+    expect(screen.queryByText("step 1")).toBeNull();
+    expect(screen.getByText("Showing the newest 2,000 actions")).toBeTruthy();
+    expect(screen.getAllByText(/^step \d+$/)).toHaveLength(MAX_ACTION_LINES);
+  });
+
+  it("explains a station that has not run yet", async () => {
+    mount("/line/developer", {
+      actions: Response.json({
+        agent: "developer",
+        run: null,
+        issue: null,
+        actions: [],
+        files_touched: [],
+      }),
+    });
+    expect(await screen.findByText("No run to show yet")).toBeTruthy();
+  });
+
+  it("explains an agent the factory does not have", async () => {
+    mount("/line/ghost", { actions: error(404, "not_found") });
+    expect(await screen.findByText("Fogón does not know this station")).toBeTruthy();
+  });
+
+  it("explains an unavailable orchestrator and retries on request", async () => {
+    const user = userEvent.setup();
+    let hits = 0;
+    mount("/line/developer", {
+      actions: () => {
+        hits += 1;
+        return hits === 1
+          ? error(502, "orchestrator_unavailable")
+          : Response.json({
+              agent: "developer",
+              run: "run-1",
+              issue: null,
+              actions: [action(1)],
+              files_touched: [],
+            });
+      },
+    });
+    await screen.findByText("Multica did not answer");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("step 1");
+  });
+
+  it("renders action text and paths as inert text", async () => {
+    mount("/line/developer", {
+      actions: Response.json({
+        agent: "developer",
+        run: "run-1",
+        issue: "<b>x</b>",
+        actions: [action(1, "<img src=x onerror=alert(1)> [a](javascript:alert(1))")],
+        files_touched: ["<script>y</script>"],
+      }),
+    });
+    await screen.findByText("<script>y</script>");
+    expect(document.querySelector("img, script, b")).toBeNull();
+    expect(document.querySelector('a[href^="javascript"]')).toBeNull();
+  });
+});
