@@ -662,6 +662,8 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
             "the project has no chat session: create one first",
         ),
         Err(ChatFailure::Conflict(text)) => failure(StatusCode::CONFLICT, "conflict", &text),
+        Err(ChatFailure::NotFound(why)) => failure(StatusCode::NOT_FOUND, "not_found", why),
+        Err(ChatFailure::Invalid(why)) => failure(StatusCode::BAD_REQUEST, "invalid_body", why),
     }
 }
 
