@@ -283,6 +283,139 @@ async fn ac16_a_project_that_left_the_file_is_archived_never_deleted() {
     );
 }
 
+// ---- team changes ----------------------------------------------------------------------------
+
+async fn team_names(world: &World, project: &str) -> Vec<String> {
+    let row = world
+        .state
+        .project(&world.scope, &name(project))
+        .await
+        .unwrap()
+        .unwrap();
+    let agents = world.state.agents(&world.scope).await.unwrap();
+    row.team
+        .iter()
+        .map(|id| {
+            agents
+                .iter()
+                .find(|a| &a.id == id)
+                .unwrap()
+                .name
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_team_change_is_planned_and_applied_before_the_agents_leave() {
+    let mut world = World::new();
+    sync(&world, false).await;
+    reload(&mut world, |d| {
+        d.agents.retain(|a| a.name != "ciso");
+        d.agents
+            .push(super::plan_tests::agent_draft("ciso-2", "ciso"));
+        d.projects[0].team = [
+            "developer",
+            "chief-of-staff",
+            "architect",
+            "devops",
+            "ciso-2",
+        ]
+        .map(String::from)
+        .to_vec();
+    });
+    let plan = world.plan().await;
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    let project = plan
+        .changes
+        .iter()
+        .find(|c| c.kind == EntityKind::Project)
+        .expect("the team change is in the plan");
+    let team = project.fields.iter().find(|f| f.name == "team").unwrap();
+    assert_eq!(team.detail, "+ ciso-2, - ciso");
+    assert!(plan.render().contains("team: + ciso-2, - ciso"));
+
+    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
+    assert_eq!(report.failure, None);
+    assert_eq!(
+        team_names(&world, "fogon").await,
+        [
+            "developer",
+            "chief-of-staff",
+            "architect",
+            "devops",
+            "ciso-2"
+        ]
+    );
+    assert!(world.plan().await.changes.is_empty());
+}
+
+#[tokio::test]
+async fn a_reordered_team_is_a_change() {
+    let mut world = World::new();
+    sync(&world, false).await;
+    reload(&mut world, |d| {
+        d.projects[0].team.reverse();
+    });
+    let plan = world.plan().await;
+    let project = plan
+        .changes
+        .iter()
+        .find(|c| c.kind == EntityKind::Project)
+        .unwrap();
+    assert_eq!(project.fields[0].detail, "reordered");
+    assert_eq!(
+        apply(&world, &plan.fingerprint, false)
+            .await
+            .unwrap()
+            .failure,
+        None
+    );
+    assert_eq!(team_names(&world, "fogon").await[0], "ciso");
+}
+
+#[tokio::test]
+async fn an_agent_archived_in_multica_but_still_in_the_state_is_removed_from_it() {
+    let mut world = World::new();
+    sync(&world, false).await;
+    let old = world
+        .state
+        .agent(&world.scope, &name("ciso"))
+        .await
+        .unwrap()
+        .unwrap();
+    // Left over from a sync that stopped after the remote archive.
+    world.live(|w| w.agents.retain(|a| a.id != old.remote_id));
+    reload(&mut world, |d| {
+        d.agents.retain(|a| a.name != "ciso");
+        d.agents
+            .push(super::plan_tests::agent_draft("ciso-2", "ciso"));
+        for member in &mut d.projects[0].team {
+            if member == "ciso" {
+                *member = "ciso-2".into();
+            }
+        }
+    });
+    let plan = world.plan().await;
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    assert!(
+        plan.changes
+            .iter()
+            .any(|c| c.action == super::plan::PlanAction::Delete && c.subject == "ciso")
+    );
+    let report = apply(&world, &plan.fingerprint, true).await.unwrap();
+    assert_eq!(report.failure, None);
+    assert!(
+        world
+            .state
+            .agent(&world.scope, &name("ciso"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(world.plan().await.changes.is_empty());
+}
+
 // ---- AC17 ------------------------------------------------------------------------------------
 
 #[tokio::test]

@@ -308,6 +308,17 @@ impl World {
                             })
                             .collect(),
                     );
+                    let mut team = Vec::new();
+                    for member in &project.team {
+                        team.push(
+                            self.state
+                                .agent(&self.scope, member)
+                                .await
+                                .unwrap()
+                                .unwrap()
+                                .id,
+                        );
+                    }
                     let row = self
                         .state
                         .insert_project(
@@ -315,7 +326,7 @@ impl World {
                             NewProject {
                                 name: project.name.clone(),
                                 home_repo: project.home_repo.clone(),
-                                team: Vec::new(),
+                                team,
                                 remote_id: id,
                             },
                         )
@@ -800,7 +811,19 @@ async fn ac7_the_plan_text_has_every_action_and_every_kind_of_delete() {
         project_remote.is_none(),
         "the fresh state has no project row yet"
     );
-    // Track the project and its workflow.
+    // Track the project and its workflow, with the team the factory lists.
+    let mut team = Vec::new();
+    for member in &world2.factory.projects()[0].team {
+        team.push(
+            world2
+                .state
+                .agent(&world2.scope, member)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+        );
+    }
     let project_row = world2
         .state
         .insert_project(
@@ -808,7 +831,7 @@ async fn ac7_the_plan_text_has_every_action_and_every_kind_of_delete() {
             NewProject {
                 name: name("fogon"),
                 home_repo: FOGON.into(),
-                team: vec![],
+                team,
                 remote_id: rid("project-fogon"),
             },
         )
