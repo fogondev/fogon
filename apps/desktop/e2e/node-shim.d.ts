@@ -3,6 +3,10 @@ declare module "node:fs" {
   export function existsSync(path: string): boolean;
   export function mkdtempSync(prefix: string): string;
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function writeFileSync(path: string, data: string): void;
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
+  export function openSync(path: string, flags: string): number;
+  export function closeSync(fd: number): void;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
 }
 declare module "node:os" {
@@ -22,6 +26,11 @@ declare module "node:child_process" {
   export function spawn(
     command: string,
     args: string[],
-    options: { env: Record<string, string>; stdio: "ignore" },
+    options: { env: Record<string, string>; stdio: "ignore" | Array<"ignore" | number> },
   ): ChildProcess;
+  export function execFileSync(
+    command: string,
+    args: string[],
+    options: { env: Record<string, string>; encoding: "utf8" },
+  ): string;
 }
