@@ -1,5 +1,5 @@
 import { FogondError } from "@fogon/fogond-client";
-import { Button, type LinkRenderProps, Notice } from "@fogon/ui";
+import { Button, Notice } from "@fogon/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { MISSING } from "./format.ts";
@@ -14,15 +14,6 @@ export function useDebounced<T>(value: T, ms: number): T {
     return () => clearTimeout(timer);
   }, [json, ms]);
   return settled;
-}
-
-/** Draws a shared component's link with the app's router. */
-export function routerLink({ href, className, children, ...rest }: LinkRenderProps) {
-  return (
-    <Link to={href} className={className} {...rest}>
-      {children}
-    </Link>
-  );
 }
 
 /** A table cell's value, or a faint dash when there is none (so "nothing" never reads as a zero). */

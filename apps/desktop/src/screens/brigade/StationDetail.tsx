@@ -21,11 +21,12 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { BrigadeError } from "./errors.tsx";
 import { levelLabel, permissionSourceLabel, tierLabel } from "./labels.ts";
-import { displayName, routerLink } from "./shared.tsx";
+import { displayName } from "./shared.tsx";
 
 type Detail = components["schemas"]["StationDetail"];
 type Permission = Detail["permissions"][number];

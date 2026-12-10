@@ -1,7 +1,7 @@
 import type { components } from "@fogon/fogond-client";
 import { IssueLink, StationAvatar, Timestamp } from "@fogon/ui";
 import { CircleAlert } from "lucide-react";
-import { Link } from "react-router";
+import { routerLink } from "../../app/links.tsx";
 import { AgentText } from "./AgentText.tsx";
 import { type AnswerHandler, CardView } from "./CardView.tsx";
 import { SafeText } from "./SafeText.tsx";
@@ -27,21 +27,6 @@ const AVATARS: Record<Exclude<ChatMessage["author"], "human">, string> = {
 
 /** The room above a run: wide between runs, narrower right under a day's line. */
 const RUN_GAP = "mt-6 [[role=separator]+&]:mt-4";
-
-/** Draws an issue reference with the app's router. */
-const routerLink = ({
-  href,
-  className,
-  children,
-}: {
-  href: string;
-  className: string;
-  children: React.ReactNode;
-}) => (
-  <Link to={href} className={className}>
-    {children}
-  </Link>
-);
 
 /** The time of a message that does not open its run: quiet, shown while the pointer is over the message. */
 function HoverTime({ at }: { at: string }) {

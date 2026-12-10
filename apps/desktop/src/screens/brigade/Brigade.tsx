@@ -14,9 +14,10 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { BrigadeError } from "./errors.tsx";
 import { StationDetail } from "./StationDetail.tsx";
-import { displayName, routerLink } from "./shared.tsx";
+import { displayName } from "./shared.tsx";
 
 type Station = components["schemas"]["Station"];
 

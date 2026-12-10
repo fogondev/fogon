@@ -24,8 +24,9 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { periodToRange, rangeToParams } from "./format.ts";
-import { routerLink, TableBlock, useDebounced, Value } from "./shared.tsx";
+import { TableBlock, useDebounced, Value } from "./shared.tsx";
 
 type Doc = components["schemas"]["StatsDocument"];
 type Row = Record<string, unknown>;

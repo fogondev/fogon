@@ -25,9 +25,10 @@ import {
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { rangeToParams } from "./format.ts";
 import { Stats } from "./Stats.tsx";
-import { ActivityError, routerLink, useDebounced, Value } from "./shared.tsx";
+import { ActivityError, useDebounced, Value } from "./shared.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
 type RunsPage = { runs: ActivityRun[]; next_cursor: string | null };

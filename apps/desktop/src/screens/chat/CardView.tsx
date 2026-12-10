@@ -16,7 +16,7 @@ import {
   type LucideIcon,
   ShieldAlert,
 } from "lucide-react";
-import { Link } from "react-router";
+import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "./SafeText.tsx";
 
 export type ChatCard = components["schemas"]["Card"];
@@ -49,11 +49,7 @@ function PassLink({ issueKey, title }: { issueKey: string; title?: string }) {
       issueKey={issueKey}
       title={title}
       href={`/pass/${issueKey}`}
-      renderLink={({ href, className, children }) => (
-        <Link to={href} className={className}>
-          {children}
-        </Link>
-      )}
+      renderLink={routerLink}
     />
   );
 }

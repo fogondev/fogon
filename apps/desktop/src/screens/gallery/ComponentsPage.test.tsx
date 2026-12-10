@@ -60,6 +60,7 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "sheet",
       "disclosure",
       "menu",
+      "outside-link",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

@@ -44,6 +44,7 @@ import {
 import { Download, Plus, Search, Settings, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { DATA_FIXTURES, type FixtureContext } from "./DataFixtures.tsx";
+import { PATTERN_FIXTURES } from "./PatternFixtures.tsx";
 
 function Row({ children }: { children: ReactNode }) {
   return <div className="flex flex-wrap items-end gap-3">{children}</div>;
@@ -560,6 +561,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
     </div>
   ),
   ...DATA_FIXTURES,
+  ...PATTERN_FIXTURES,
 };
 
 /** The fixture names, in the order the page shows them: the E2E suite opens each of them. */

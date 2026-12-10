@@ -6,13 +6,14 @@ import {
   githubProblem,
   InlineCode,
   Notice,
+  OutsideLink,
   Section,
   StatusBadge,
 } from "@fogon/ui";
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide-react";
+import { openOutside } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import { ciLabel, prStateLabel, pullRequests, reviewLabel } from "./labels.ts";
-import { OutsideLink } from "./links.tsx";
 import { SinceWarning } from "./since.tsx";
 
 type Pass = components["schemas"]["Pass"];
@@ -66,7 +67,9 @@ function PullRequestRow({ pr }: { pr: PullRequest }) {
             {review === null ? null : (
               <StatusBadge size="sm" status={review.status} label={review.label} />
             )}
-            <OutsideLink href={pr.url}>Open on GitHub</OutsideLink>
+            <OutsideLink href={pr.url} onOpen={openOutside}>
+              Open on GitHub
+            </OutsideLink>
           </div>
         </div>
         {pr.since_checks ? <SinceWarning since={pr.since_checks} /> : null}

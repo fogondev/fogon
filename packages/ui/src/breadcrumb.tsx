@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "./lib/cn.ts";
+import { type LinkRenderProps, plainLink, type RenderLink } from "./lib/link.tsx";
 
 /** One step of a {@link Breadcrumb}: a label, and where it goes (none for the current page). */
 export interface BreadcrumbItem {
@@ -8,31 +9,19 @@ export interface BreadcrumbItem {
   href?: string;
 }
 
-/** What {@link BreadcrumbProps.renderLink} receives: draw a link to `href` with this class and children. */
-export interface BreadcrumbLinkProps {
-  href: string;
-  className: string;
-  children: ReactNode;
-}
+/** What {@link BreadcrumbProps.renderLink} receives: the shared link contract. */
+export type BreadcrumbLinkProps = LinkRenderProps;
 
 /** Props of {@link Breadcrumb}. */
 export interface BreadcrumbProps {
   items: readonly BreadcrumbItem[];
   /** Draws a link with the app's router (`<Link to={href}>`); a plain `<a>` by default. */
-  renderLink?: (link: BreadcrumbLinkProps) => ReactNode;
+  renderLink?: RenderLink;
   className?: string;
 }
 
 const LINK =
   "truncate rounded-control text-ink-muted underline-offset-4 transition-colors hover:text-ink-foreground hover:underline";
-
-function plainLink({ href, className, children }: BreadcrumbLinkProps) {
-  return (
-    <a href={href} className={className}>
-      {children}
-    </a>
-  );
-}
 
 /**
  * The way back from a detail page (`The line / Developer`). The last item without an `href` is the current page:

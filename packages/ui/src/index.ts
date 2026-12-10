@@ -95,6 +95,7 @@ export {
 } from "./layout.tsx";
 export type { LinkRenderProps, RenderLink } from "./lib/link.tsx";
 export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
+export { safeHttpsUrl } from "./lib/url.ts";
 export {
   List,
   ListGroup,
@@ -106,6 +107,7 @@ export {
   type ListSkeletonProps,
 } from "./list.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
+export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
 export {
   type DeltaTone,
   KeyValue,

@@ -12,12 +12,12 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
 import { Approvals } from "./Approvals.tsx";
 import { Checks } from "./Checks.tsx";
 import { Decisions } from "./Decisions.tsx";
 import { PassError } from "./errors.tsx";
-import { routerLink } from "./links.tsx";
 import { PullRequests } from "./PullRequests.tsx";
 
 type Pass = components["schemas"]["Pass"];
