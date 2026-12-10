@@ -3,6 +3,7 @@ import {
   Breadcrumb,
   Card,
   Chip,
+  CodeBlock,
   DataTable,
   type DataTableColumn,
   Disclosure,
@@ -23,7 +24,6 @@ import type { ReactNode } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
-import { CodeBlock } from "./CodeBlock.tsx";
 import { BrigadeError } from "./errors.tsx";
 import { levelLabel, permissionSourceLabel, tierLabel } from "./labels.ts";
 import { displayName } from "./shared.tsx";
@@ -268,7 +268,7 @@ function Advanced({ station }: { station: Detail }) {
           description="The role's ROLE.md."
           actions={<Truncated show={recipe.truncated} />}
         >
-          <CodeBlock wrap>
+          <CodeBlock code={recipe.text} wrap height="bounded">
             <SafeText text={recipe.text} />
           </CodeBlock>
         </Section>
@@ -295,7 +295,7 @@ function Advanced({ station }: { station: Detail }) {
           description="The role's generated settings.json, without its environment."
           actions={<Truncated show={config.truncated} />}
         >
-          <CodeBlock>{config.text}</CodeBlock>
+          <CodeBlock code={config.text} height="bounded" />
         </Section>
         <Section title="Skills and subagents">
           <KeyValue

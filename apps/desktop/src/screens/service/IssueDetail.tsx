@@ -15,6 +15,7 @@ import {
   runStatus,
   Section,
   Sheet,
+  SidePanel,
   StationAvatar,
   StatusBadge,
   stationName,
@@ -23,7 +24,6 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useFogond } from "../../app/connection.tsx";
-import { SidePanel } from "./SidePanel.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
 type IssueRef = components["schemas"]["IssueRef"];

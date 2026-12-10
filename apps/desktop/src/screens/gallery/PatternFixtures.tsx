@@ -1,7 +1,29 @@
-import { Button, EmptyState, OutsideLink, Page, PageHeader, Skeleton, Textarea } from "@fogon/ui";
+import {
+  Button,
+  CodeBlock,
+  EmptyState,
+  KeyValue,
+  OutsideLink,
+  Page,
+  PageHeader,
+  SidePanel,
+  Skeleton,
+  StatusBadge,
+  Textarea,
+} from "@fogon/ui";
 import type { ReactNode } from "react";
 import { openOutside } from "../../app/links.tsx";
 import type { FixtureContext } from "./DataFixtures.tsx";
+
+const CONFIG = JSON.stringify(
+  {
+    model: "claude-opus",
+    permissions: { allow: ["Bash(pnpm test:*)", "Bash(cargo test:*)"], deny: ["Bash(git push:*)"] },
+    env: {},
+  },
+  null,
+  2,
+);
 
 /**
  * The pieces the screens built first and the system took in: links, page slots, code, panels and the smaller
@@ -59,6 +81,39 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           action={<Button variant="primary">Open a folder…</Button>}
         />
       </Page>
+    </div>
+  ),
+  "code-block": () => (
+    <div className="flex max-w-2xl flex-col gap-4">
+      <CodeBlock code={CONFIG} height="bounded" copy copyLabel="Copy the config" />
+      <CodeBlock
+        wrap
+        code="Run `pnpm --filter desktop e2e` before the pull request; a long line wraps in the chat's column instead of pushing it wider."
+      />
+    </div>
+  ),
+  "side-panel": () => (
+    <div className="flex h-80 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <div className="min-w-0 flex-1 p-4 text-body-sm text-ink-muted">
+        The list stays usable beside the panel.
+      </div>
+      <SidePanel
+        label="FOGO-2"
+        title="Waitlist API"
+        description="With the Developer"
+        actions={<Button size="sm">Open the pass</Button>}
+        onClose={() => {}}
+      >
+        <KeyValue
+          items={[
+            {
+              label: "Status",
+              value: <StatusBadge size="sm" status="cooking" label="In development" />,
+            },
+            { label: "Branch", value: <span className="font-mono">fogo-2-waitlist-api</span> },
+          ]}
+        />
+      </SidePanel>
     </div>
   ),
   "outside-link": () => (

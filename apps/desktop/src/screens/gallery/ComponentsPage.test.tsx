@@ -61,6 +61,8 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "disclosure",
       "menu",
       "outside-link",
+      "code-block",
+      "side-panel",
       "page-footer",
       "page-fill",
     ]) {

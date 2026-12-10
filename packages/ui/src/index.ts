@@ -22,6 +22,7 @@ export {
   IconButton,
   type IconButtonProps,
 } from "./button.tsx";
+export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {
   type ColumnPriority,
@@ -127,7 +128,13 @@ export {
   type SegmentedOption,
 } from "./segmented-control.tsx";
 export { Select, type SelectOption, type SelectProps } from "./select.tsx";
-export { Sheet, type SheetProps, SheetTrigger } from "./sheet.tsx";
+export {
+  Sheet,
+  type SheetProps,
+  SheetTrigger,
+  SidePanel,
+  type SidePanelProps,
+} from "./sheet.tsx";
 export {
   StatusBadge,
   type StatusBadgeProps,
