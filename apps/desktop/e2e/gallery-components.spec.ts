@@ -27,8 +27,11 @@ test("every base-component fixture renders in both themes", async ({ page }) => 
       if (name === "toast") {
         await expect(page.getByText("Order up!", { exact: true })).toBeVisible();
       }
-      if (name.endsWith("dialog")) {
+      if (name.endsWith("dialog") || name === "sheet") {
         await expect(page.getByRole("dialog")).toBeVisible();
+      }
+      if (name === "menu") {
+        await expect(page.getByRole("menu")).toBeVisible();
       }
       // Popovers fade in: capture them settled, not halfway.
       await page.screenshot({

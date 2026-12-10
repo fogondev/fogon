@@ -4,6 +4,7 @@ import {
   CodeSnippet,
   DataTable,
   type DataTableColumn,
+  Disclosure,
   EmptyState,
   formatCost,
   formatDuration,
@@ -16,8 +17,11 @@ import {
   ListGroup,
   ListRow,
   ListSkeleton,
+  Menu,
   Monogram,
   runStatus,
+  Sheet,
+  SheetTrigger,
   StatCard,
   StationAvatar,
   StatusBadge,
@@ -27,7 +31,7 @@ import {
   Timestamp,
 } from "@fogon/ui";
 import { STATUS_KEYS } from "@fogon/ui-tokens/status";
-import { FilePen, GitBranch, MessageSquare, Terminal } from "lucide-react";
+import { Archive, Copy, FilePen, GitBranch, MessageSquare, Terminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 /** Whether a fixture is shown alone (overlays open by themselves then, and stay closed in the full page). */
@@ -553,6 +557,74 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         },
       ]}
     />
+  ),
+  sheet: ({ alone }) => (
+    <Sheet
+      defaultOpen={alone}
+      trigger={
+        <SheetTrigger asChild>
+          <Button>Open FOGO-2</Button>
+        </SheetTrigger>
+      }
+      title={<IssueLink issueKey="FOGO-2" title="Landing page hero and pricing copy" />}
+      description="On the burner of the Developer"
+      actions={<Button size="sm">Open the pass</Button>}
+    >
+      <div className="flex flex-col gap-6">
+        <KeyValue
+          items={[
+            {
+              label: "Status",
+              value: <StatusBadge status="cooking" size="sm" label="In development" />,
+            },
+            { label: "Station", value: stationName("developer") },
+            { label: "Fired", value: <Timestamp at={minutesAgo(40)} now={NOW} timeZone={ZONE} /> },
+          ]}
+        />
+        <DataTable
+          label="Runs of FOGO-2"
+          columns={RUN_COLUMNS.filter((column) => column.key !== "issue")}
+          rows={RUNS.slice(0, 3)}
+          rowKey={(run) => run.id}
+        />
+      </div>
+    </Sheet>
+  ),
+  disclosure: () => (
+    <div className="flex max-w-md flex-col gap-4">
+      <Disclosure title="Advanced" description="Personality knobs">
+        <KeyValue items={[{ label: "Autonomy", value: "Default" }]} />
+      </Disclosure>
+      <Disclosure title="Advanced, open" defaultOpen>
+        <KeyValue
+          items={[
+            { label: "Autonomy", value: "Default", hint: "How far it goes without asking" },
+            { label: "Verbosity", value: "Low" },
+          ]}
+        />
+      </Disclosure>
+    </div>
+  ),
+  menu: ({ alone }) => (
+    <div className="flex h-56 items-start gap-6">
+      <Menu
+        label="More actions for FOGO-2"
+        defaultOpen={alone}
+        align="start"
+        items={[
+          {
+            label: "Copy the key",
+            icon: <Copy size={16} strokeWidth={1.75} />,
+            shortcut: ["⌘", "C"],
+            onSelect: () => {},
+          },
+          { label: "Ask in the chat", icon: <MessageSquare size={16} strokeWidth={1.75} /> },
+          { type: "separator" },
+          { label: "Archive", icon: <Archive size={16} strokeWidth={1.75} />, disabled: true },
+        ]}
+      />
+      <Menu label="More" size="xs" items={[{ label: "Remove project" }]} />
+    </div>
   ),
   labels: () => (
     <dl className="grid max-w-md grid-cols-[10rem_1fr] gap-x-4 gap-y-2">

@@ -57,6 +57,9 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "key-value",
       "code-snippet",
       "timeline",
+      "sheet",
+      "disclosure",
+      "menu",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

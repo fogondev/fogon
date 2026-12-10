@@ -47,6 +47,7 @@ export {
   DialogFooter,
   DialogTrigger,
 } from "./dialog.tsx";
+export { Disclosure, type DisclosureProps } from "./disclosure.tsx";
 export {
   EmptyState,
   type EmptyStateProps,
@@ -104,6 +105,7 @@ export {
   ListSkeleton,
   type ListSkeletonProps,
 } from "./list.tsx";
+export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export {
   type DeltaTone,
   KeyValue,
@@ -123,6 +125,7 @@ export {
   type SegmentedOption,
 } from "./segmented-control.tsx";
 export { Select, type SelectOption, type SelectProps } from "./select.tsx";
+export { Sheet, type SheetProps, SheetTrigger } from "./sheet.tsx";
 export {
   StatusBadge,
   type StatusBadgeProps,
