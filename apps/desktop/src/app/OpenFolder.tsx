@@ -10,6 +10,8 @@ import {
   Input,
   Notice,
   Skeleton,
+  Tooltip,
+  type TooltipProps,
 } from "@fogon/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -189,8 +191,8 @@ export function OpenFolderButton({
   icon,
 }: Pick<ButtonProps, "variant" | "size"> & {
   children?: React.ReactNode;
-  /** Show only this icon, with `label` as the accessible name and the tooltip. */
-  icon?: { node: React.ReactNode; label: string };
+  /** Show only this icon, with `label` as the accessible name and the tooltip (on `side`, top by default). */
+  icon?: { node: React.ReactNode; label: string; side?: TooltipProps["side"] };
 }) {
   const [path, setPath] = useState<string | null>(null);
   const [failed, setFailed] = useState<unknown>(null);
@@ -214,9 +216,17 @@ export function OpenFolderButton({
           {children}
         </Button>
       ) : (
-        <IconButton label={icon.label} variant={variant} size={size} onClick={() => void choose()}>
-          {icon.node}
-        </IconButton>
+        <Tooltip content={icon.label} side={icon.side}>
+          <IconButton
+            label={icon.label}
+            title={undefined}
+            variant={variant}
+            size={size}
+            onClick={() => void choose()}
+          >
+            {icon.node}
+          </IconButton>
+        </Tooltip>
       )}
       {failed === null ? null : (
         <p role="alert" className="text-label text-status-failed">

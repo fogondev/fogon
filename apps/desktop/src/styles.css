@@ -48,3 +48,42 @@
     transition-duration: 0.01ms;
   }
 }
+
+/*
+ * A scrolling region that fades the edge with more to scroll (app/ScrollFade.tsx sets the data attributes). The mask
+ * works on any surface and over hovered rows, where a painted gradient would not. The two lengths are registered so
+ * the fade itself eases in and out.
+ */
+@property --fogon-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fogon-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.fogon-scroll-fade {
+  --fogon-fade-size: calc(var(--fogon-space-unit) * 6);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black var(--fogon-fade-top),
+    black calc(100% - var(--fogon-fade-bottom)),
+    transparent
+  );
+  transition:
+    --fogon-fade-top var(--fogon-duration-base) var(--fogon-ease-out),
+    --fogon-fade-bottom var(--fogon-duration-base) var(--fogon-ease-out);
+}
+
+.fogon-scroll-fade[data-fade-top="true"] {
+  --fogon-fade-top: var(--fogon-fade-size);
+}
+
+.fogon-scroll-fade[data-fade-bottom="true"] {
+  --fogon-fade-bottom: var(--fogon-fade-size);
+}

@@ -1,12 +1,39 @@
 import { FogonMark } from "@fogon/brand";
-import { IconButton } from "@fogon/ui";
-import { Activity, ChefHat, Flame, FolderPlus, Plus, Soup, Trash2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
-import { NavLink } from "react-router";
+import { IconButton, Tooltip } from "@fogon/ui";
+import {
+  Activity,
+  ChefHat,
+  Flame,
+  FolderPlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Soup,
+  Trash2,
+} from "lucide-react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import { NavLink, useLocation } from "react-router";
 import { KitchenEmber } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
 import { type ProjectEntry, useProjects } from "./projects.tsx";
 import { RemoveProjectDialog } from "./RemoveProject.tsx";
+import { ScrollFade } from "./ScrollFade.tsx";
+import {
+  SIDEBAR_STEP,
+  SIDEBAR_WIDTH,
+  type SidebarLayout,
+  sidebarShortcutLabel,
+} from "./sidebar-layout.ts";
 
 const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
@@ -17,20 +44,54 @@ const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/brigade", label: "Brigade", icon: <ChefHat {...ICON} /> },
 ];
 
-/** One row of the sidebar: 32 px, quiet until hovered, raised when it is the current page. */
-const ROW =
-  "flex h-8 items-center gap-2.5 rounded-control px-2 text-body-sm transition-colors duration-150 focus-visible:outline-offset-[-2px]";
-const row = ({ isActive }: { isActive: boolean }) =>
-  `${ROW} ${
-    isActive
-      ? "bg-surface-raised font-medium text-ink-foreground"
-      : "text-ink-muted hover:bg-surface-raised hover:text-ink-foreground"
-  }`;
+// The icons sit 28 px from the window's edge in every mode (8 px of panel, 10 px of row, half of the 20 px box), the
+// middle of the 56 px rail: collapsing moves nothing, it only takes the labels away.
 
-/** The heading of a group, with an optional action on its right. */
-function GroupLabel({ children, action }: { children: string; action?: ReactNode }) {
+/**
+ * One row of the sidebar: 32 px, quiet until hovered, raised when it is the current page. The current page is read
+ * from `aria-current` (NavLink sets it), not from a className function: a tooltip trigger merges classes as strings.
+ */
+const ROW =
+  "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
+
+/** On the rail an item's name is its tooltip; expanded, the name is on screen and needs none. */
+function RailTip({
+  rail,
+  label,
+  children,
+}: {
+  rail: boolean;
+  label: ReactNode;
+  children: ReactElement;
+}) {
+  return rail ? (
+    <Tooltip content={label} side="right">
+      {children}
+    </Tooltip>
+  ) : (
+    children
+  );
+}
+
+/** The heading of a group, with an optional action on its right; on the rail, a short rule between groups. */
+function GroupLabel({
+  children,
+  action,
+  rail,
+}: {
+  children: string;
+  action?: ReactNode;
+  rail: boolean;
+}) {
+  if (rail) {
+    return (
+      <div aria-hidden className="flex h-7 items-center px-2.5">
+        <span className="h-px w-5 bg-surface-border" />
+      </div>
+    );
+  }
   return (
-    <div className="flex h-7 items-center justify-between pr-0.5 pl-2">
+    <div className="flex h-7 items-center justify-between whitespace-nowrap pr-0.5 pl-2.5">
       <span aria-hidden className="text-label font-medium text-ink-faint">
         {children}
       </span>
@@ -39,52 +100,78 @@ function GroupLabel({ children, action }: { children: string; action?: ReactNode
   );
 }
 
-/** A project's mark: its initial on a small tile; the lit project (the open chat) burns in the fire color. */
-function Monogram({ name, active }: { name: string; active: boolean }) {
+/**
+ * A project's mark: its initial on a small tile; the lit project (the open chat) burns in the fire color. On the
+ * rail a project not synced yet carries the warning dot on its corner.
+ */
+function Monogram({ name, active, flag }: { name: string; active: boolean; flag: boolean }) {
   return (
     <span
       aria-hidden
-      className={`grid size-5 shrink-0 place-items-center rounded-chip text-caption font-semibold uppercase transition-colors duration-150 ${
+      className={`relative grid size-5 shrink-0 place-items-center rounded-chip text-caption font-semibold uppercase transition-colors ${
         active
           ? "bg-primary text-primary-foreground"
           : "bg-surface-raised text-ink-muted ring-1 ring-surface-border ring-inset"
       }`}
     >
       {name.charAt(0)}
+      {flag ? (
+        <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-status-warning ring-2 ring-surface-sidebar" />
+      ) : null}
     </span>
   );
 }
 
-function ProjectRow({ project, onRemove }: { project: ProjectEntry; onRemove: () => void }) {
-  const removable = project.source === "folder";
+const NOT_SYNCED = "Not synced with Multica yet: it has no chat";
+
+function ProjectRow({
+  project,
+  rail,
+  onRemove,
+}: {
+  project: ProjectEntry;
+  rail: boolean;
+  onRemove: () => void;
+}) {
+  const removable = project.source === "folder" && !rail;
+  const synced = project.chat;
   return (
     <li className="group/row relative">
-      <NavLink
-        to={`/chat/${project.name}`}
-        className={(state) => `${row(state)} ${removable ? "pr-8" : ""}`}
+      <RailTip
+        rail={rail}
+        label={
+          synced ? (
+            project.name
+          ) : (
+            <>
+              {project.name} <span className="text-ink-muted">· not synced yet</span>
+            </>
+          )
+        }
       >
-        {({ isActive }) => (
-          <>
-            <Monogram name={project.name} active={isActive} />
-            <span className="min-w-0 flex-1 truncate">{project.name}</span>
-            {project.chat ? null : (
-              <span
-                className="grid size-4 shrink-0 place-items-center"
-                title="Not synced with Multica yet: it has no chat"
-              >
-                <span className="size-1.5 rounded-full bg-status-warning" />
-                <span className="sr-only">not synced</span>
-              </span>
-            )}
-          </>
-        )}
-      </NavLink>
+        <NavLink to={`/chat/${project.name}`} className={removable ? `${ROW} pr-8` : ROW}>
+          {({ isActive }) => (
+            <>
+              <Monogram name={project.name} active={isActive} flag={rail && !synced} />
+              <span className={rail ? "sr-only" : "min-w-0 flex-1 truncate"}>{project.name}</span>
+              {synced ? null : rail ? (
+                <span className="sr-only"> not synced</span>
+              ) : (
+                <span className="grid size-4 shrink-0 place-items-center" title={NOT_SYNCED}>
+                  <span className="size-1.5 rounded-full bg-status-warning" />
+                  <span className="sr-only">not synced</span>
+                </span>
+              )}
+            </>
+          )}
+        </NavLink>
+      </RailTip>
       {removable ? (
         <IconButton
           label={`Remove project ${project.name}`}
           size="xs"
           onClick={onRemove}
-          className="absolute top-1 right-1 opacity-100 transition-opacity duration-150 focus-visible:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/row:opacity-100"
+          className="absolute top-1 right-1 opacity-100 transition-opacity focus-visible:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/row:opacity-100"
         >
           <Trash2 size={14} strokeWidth={1.75} aria-hidden />
         </IconButton>
@@ -93,67 +180,299 @@ function ProjectRow({ project, onRemove }: { project: ProjectEntry; onRemove: ()
   );
 }
 
-/** The left navigation: the projects (one chat each), the kitchen's sections and its Ember in the footer. */
-export function Sidebar() {
+/** The toggle's tooltip: what it does and its shortcut. */
+function ToggleTip({ children }: { children: string }) {
+  return (
+    <span className="flex items-center gap-2">
+      {children}
+      <kbd className="font-sans text-ink-faint">{sidebarShortcutLabel()}</kbd>
+    </span>
+  );
+}
+
+/**
+ * The top of the sidebar. Expanded: the brand and, on the right, the collapse toggle. On the rail the brand mark is
+ * the toggle: it turns into the "expand" icon under the pointer or the keyboard focus.
+ */
+function SidebarHeader({ layout, panelId }: { layout: SidebarLayout; panelId: string }) {
+  const rail = layout.mode === "rail";
+  const label = rail ? "Expand sidebar" : "Collapse sidebar";
+  return (
+    <div className="flex h-(--fogon-header-height) shrink-0 items-center gap-2 px-2">
+      {rail ? null : (
+        <span className="flex min-w-0 flex-1 items-center gap-2 pl-2.5">
+          <span aria-hidden className="grid shrink-0 place-items-center">
+            <FogonMark size={20} />
+          </span>
+          <span className="truncate font-semibold text-body-lg text-ink-foreground tracking-tight">
+            Fogón
+          </span>
+        </span>
+      )}
+      <Tooltip content={<ToggleTip>{label}</ToggleTip>} side={rail ? "right" : "bottom"}>
+        <IconButton
+          ref={layout.toggleRef}
+          label={label}
+          title={undefined}
+          size={rail ? "default" : "sm"}
+          aria-expanded={!rail}
+          aria-controls={panelId}
+          onClick={layout.toggle}
+          className={rail ? "group/toggle mx-auto" : "text-ink-faint"}
+        >
+          {rail ? (
+            <span className="grid place-items-center">
+              <span
+                aria-hidden
+                className="col-start-1 row-start-1 grid place-items-center transition-opacity group-hover/toggle:opacity-0 group-focus-visible/toggle:opacity-0"
+              >
+                <FogonMark size={20} />
+              </span>
+              <PanelLeftOpen
+                {...ICON}
+                className="col-start-1 row-start-1 opacity-0 transition-opacity group-hover/toggle:opacity-100 group-focus-visible/toggle:opacity-100"
+              />
+            </span>
+          ) : (
+            <PanelLeftClose {...ICON} />
+          )}
+        </IconButton>
+      </Tooltip>
+    </div>
+  );
+}
+
+/**
+ * The sidebar's right edge: drag it, or focus it and use the arrow keys (Home and End for the limits), to set the
+ * width between 200 and 320 px. A double click puts it back to 240.
+ */
+function ResizeHandle({
+  layout,
+  dragging,
+  onDragging,
+}: {
+  layout: SidebarLayout;
+  dragging: boolean;
+  onDragging: (dragging: boolean) => void;
+}) {
+  const drag = useRef<{ pointer: number; x: number; width: number } | null>(null);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLHRElement>) => {
+    const next: Record<string, number> = {
+      ArrowLeft: layout.width - SIDEBAR_STEP,
+      ArrowRight: layout.width + SIDEBAR_STEP,
+      Home: SIDEBAR_WIDTH.min,
+      End: SIDEBAR_WIDTH.max,
+    };
+    const width = next[event.key];
+    if (width !== undefined) {
+      event.preventDefault();
+      layout.resize(width, true);
+    }
+  };
+
+  const onPointerDown = (event: PointerEvent<HTMLHRElement>) => {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    drag.current = { pointer: event.pointerId, x: event.clientX, width: layout.width };
+    onDragging(true);
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLHRElement>) => {
+    const start = drag.current;
+    if (start !== null && start.pointer === event.pointerId) {
+      layout.resize(start.width + event.clientX - start.x, false);
+    }
+  };
+
+  const onPointerEnd = (event: PointerEvent<HTMLHRElement>) => {
+    const start = drag.current;
+    if (start === null || start.pointer !== event.pointerId) {
+      return;
+    }
+    drag.current = null;
+    layout.resize(start.width + event.clientX - start.x, true);
+    onDragging(false);
+  };
+
+  return (
+    <hr
+      aria-label="Resize sidebar"
+      aria-orientation="vertical"
+      aria-valuenow={layout.width}
+      aria-valuemin={SIDEBAR_WIDTH.min}
+      aria-valuemax={SIDEBAR_WIDTH.max}
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onDoubleClick={() => layout.resize(SIDEBAR_WIDTH.default, true)}
+      data-dragging={dragging}
+      // An 8 px grip over the border; its 2 px line shows under the pointer, in the fire color when focused or held.
+      className="absolute inset-y-0 -right-1 m-0 h-auto w-2 cursor-col-resize touch-none border-0 after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:transition-colors hover:after:bg-ink-quiet focus-visible:outline-none focus-visible:after:bg-primary data-[dragging=true]:after:bg-primary"
+    />
+  );
+}
+
+/** Closes the overlay on Esc, on a press outside the sidebar and when the route changes. */
+function useOverlayDismiss(layout: SidebarLayout, panel: RefObject<HTMLElement | null>) {
+  const { mode, closeOverlay } = layout;
+  const { pathname } = useLocation();
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the route changes
+  useEffect(() => {
+    closeOverlay();
+  }, [pathname, closeOverlay]);
+
+  useEffect(() => {
+    if (mode !== "overlay") {
+      return;
+    }
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        closeOverlay(true);
+      }
+    };
+    const onPress = (event: globalThis.PointerEvent) => {
+      const target = event.target;
+      // A tooltip or dialog opened from the sidebar lives in a portal: a press there is not "outside".
+      if (
+        target instanceof Node &&
+        (panel.current?.contains(target) ||
+          (target instanceof Element &&
+            target.closest("[data-radix-popper-content-wrapper], [role='dialog']") !== null))
+      ) {
+        return;
+      }
+      closeOverlay();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPress);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPress);
+    };
+  }, [mode, closeOverlay, panel]);
+}
+
+/**
+ * The left navigation: the projects (one chat each), the kitchen's sections and its Ember in the footer. Expanded
+ * it is resizable; as a rail it shows icons with their names in tooltips; opened from the rail it floats over the
+ * content. The header and footer stay put and the middle scrolls, fading at the edge that has more.
+ */
+export function Sidebar({ layout }: { layout: SidebarLayout }) {
   const projects = useProjects();
   const [removing, setRemoving] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+  useOverlayDismiss(layout, panel);
+
+  const { mode, width } = layout;
+  const rail = mode === "rail";
   const list = projects.data?.projects ?? [];
+  const expandedWidth = `${width}px`;
+  const railWidth = "var(--fogon-sidebar-rail)";
+  // Width moves at the UI pace, eased out; never while the edge is being dragged (it follows the pointer).
+  const motion = dragging ? "" : "transition-[width] duration-(--fogon-duration-slow) ease-out";
+
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-surface-border bg-surface-sidebar">
-      <div className="flex items-center gap-2 px-4 pt-4 pb-3">
-        <FogonMark size={20} />
-        <span className="font-semibold text-body-lg text-ink-foreground tracking-tight">Fogón</span>
-      </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 pt-1 pb-3">
-        <nav aria-label="Projects" className="flex flex-col">
-          <GroupLabel
-            action={
-              <OpenFolderButton
-                variant="ghost"
-                size="xs"
-                icon={{
-                  node: <Plus size={14} strokeWidth={1.75} aria-hidden />,
-                  label: "Open folder…",
-                }}
-              />
-            }
-          >
-            Projects
-          </GroupLabel>
-          {list.length === 0 && projects.isSuccess ? (
-            <OpenFolderButton variant="ghost" size="sm">
-              <FolderPlus {...ICON} />
-              Open a folder
-            </OpenFolderButton>
-          ) : (
-            <ul className="flex flex-col gap-px">
-              {list.map((project) => (
-                <ProjectRow
-                  key={project.name}
-                  project={project}
-                  onRemove={() => setRemoving(project.name)}
+    <aside
+      aria-label="Sidebar"
+      data-sidebar={mode}
+      style={{ width: mode === "expanded" ? expandedWidth : railWidth }}
+      className={`relative z-(--fogon-z-rail-overlay) shrink-0 ${motion} ${
+        dragging ? "cursor-col-resize select-none" : ""
+      }`}
+    >
+      <div
+        ref={panel}
+        id={panelId}
+        style={{ width: rail ? railWidth : expandedWidth }}
+        className={`absolute inset-y-0 left-0 flex flex-col overflow-hidden border-r border-surface-border bg-surface-sidebar ${motion} ${
+          mode === "overlay" ? "shadow-overlay" : ""
+        }`}
+      >
+        <SidebarHeader layout={layout} panelId={panelId} />
+        <ScrollFade
+          className={`flex min-h-0 flex-1 flex-col px-2 pt-1 pb-3 ${rail ? "gap-2" : "gap-5"}`}
+        >
+          <nav aria-label="Projects" className="flex flex-col">
+            <GroupLabel
+              rail={rail}
+              action={
+                <OpenFolderButton
+                  variant="ghost"
+                  size="xs"
+                  icon={{
+                    node: <Plus size={14} strokeWidth={1.75} aria-hidden />,
+                    label: "Open folder…",
+                  }}
                 />
+              }
+            >
+              Projects
+            </GroupLabel>
+            {list.length === 0 && projects.isSuccess && !rail ? (
+              <OpenFolderButton variant="ghost" size="sm">
+                <FolderPlus {...ICON} />
+                Open a folder
+              </OpenFolderButton>
+            ) : (
+              <ul className="flex flex-col gap-px">
+                {list.map((project) => (
+                  <ProjectRow
+                    key={project.name}
+                    project={project}
+                    rail={rail}
+                    onRemove={() => setRemoving(project.name)}
+                  />
+                ))}
+                {rail ? (
+                  <li className="flex justify-center">
+                    <OpenFolderButton
+                      variant="ghost"
+                      icon={{
+                        node: <Plus {...ICON} />,
+                        label: "Open folder…",
+                        side: "right",
+                      }}
+                    />
+                  </li>
+                ) : null}
+              </ul>
+            )}
+          </nav>
+          <nav aria-label="Kitchen" className="flex flex-col">
+            <GroupLabel rail={rail}>Kitchen</GroupLabel>
+            <ul className="flex flex-col gap-px">
+              {SECTIONS.map((section) => (
+                <li key={section.to}>
+                  <RailTip rail={rail} label={section.label}>
+                    <NavLink to={section.to} className={ROW}>
+                      <span className="grid size-5 shrink-0 place-items-center">
+                        {section.icon}
+                      </span>
+                      <span className={rail ? "sr-only" : "min-w-0 truncate"}>{section.label}</span>
+                    </NavLink>
+                  </RailTip>
+                </li>
               ))}
             </ul>
-          )}
-        </nav>
-        <nav aria-label="Kitchen" className="flex flex-col">
-          <GroupLabel>Kitchen</GroupLabel>
-          <ul className="flex flex-col gap-px">
-            {SECTIONS.map((section) => (
-              <li key={section.to}>
-                <NavLink to={section.to} className={row}>
-                  <span className="grid size-5 shrink-0 place-items-center">{section.icon}</span>
-                  {section.label}
-                </NavLink>
-              </li>
-            ))}
-          </ul>
-        </nav>
+          </nav>
+        </ScrollFade>
+        <div className="shrink-0 border-t border-surface-border px-2 py-2">
+          <KitchenEmber compact={rail} />
+        </div>
       </div>
-      <div className="border-t border-surface-border px-2 py-2">
-        <KitchenEmber />
-      </div>
+      {mode === "expanded" ? (
+        <ResizeHandle layout={layout} dragging={dragging} onDragging={setDragging} />
+      ) : null}
       {removing === null ? null : (
         <RemoveProjectDialog name={removing} onClose={() => setRemoving(null)} />
       )}
