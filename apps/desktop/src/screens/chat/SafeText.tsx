@@ -39,7 +39,7 @@ function Link({ url, label }: { url: URL; label: string | null }) {
     <a
       href={url.href}
       rel="noopener noreferrer"
-      className="text-status-running underline underline-offset-2"
+      className="rounded-control text-ink-foreground underline decoration-ink-faint underline-offset-2 transition-colors hover:decoration-ink-foreground"
       onClick={(event) => {
         event.preventDefault();
         void openOutside(url.href);
@@ -81,5 +81,6 @@ export function SafeText({ text }: { text: string }) {
     }
   }
   parts.push(text.slice(last));
-  return <span className="whitespace-pre-wrap break-words">{parts}</span>;
+  // `anywhere` breaks a long address or path that has no space, so it never pushes the thread wider.
+  return <span className="whitespace-pre-wrap wrap-anywhere">{parts}</span>;
 }

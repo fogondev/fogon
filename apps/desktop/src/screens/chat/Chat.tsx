@@ -1,6 +1,15 @@
 import { Ember } from "@fogon/brand";
 import { buildPath, cacheEffects, type components, FogondError, keys } from "@fogon/fogond-client";
-import { Button, EmptyState, Notice, PageTitle, Skeleton } from "@fogon/ui";
+import {
+  Button,
+  EmptyState,
+  Monogram,
+  Notice,
+  Page,
+  PageHeader,
+  Skeleton,
+  StationAvatar,
+} from "@fogon/ui";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
@@ -9,7 +18,9 @@ import { applyEffect } from "../../app/events.tsx";
 import { SyncDialog } from "../../app/ProjectSync.tsx";
 import { useProjects } from "../../app/projects.tsx";
 import { Composer } from "./Composer.tsx";
-import { type ChatMessage, MessageView } from "./MessageView.tsx";
+import { FILL } from "./layout.ts";
+import { type ChatMessage, DaySeparator, MessageView } from "./MessageView.tsx";
+import { threadRows } from "./thread.ts";
 
 type ChatSession = components["schemas"]["ChatSession"];
 type MessagesPage = { messages: ChatMessage[]; next_cursor: string | null };
@@ -52,9 +63,9 @@ function ErrorNotice({
         <Notice
           title="Fogón is not set up yet"
           action={
-            <Link to="/welcome" className="text-status-running underline">
-              Go to setup
-            </Link>
+            <Button asChild size="sm">
+              <Link to="/welcome">Go to setup</Link>
+            </Button>
           }
         >
           The chat opens once the kitchen is set up.
@@ -167,14 +178,18 @@ export function Chat() {
   );
   const chips = newestChief?.quick_actions ?? [];
 
-  // Keep the position: follow new messages at the bottom, and hold the view when older ones load above.
-  const thread = useRef<HTMLDivElement>(null);
+  const thinking = session.data?.cos_state === "thinking" || send.isPending;
+
+  // Keep the position: follow new messages at the bottom, and hold the view when older ones load above. The thread
+  // scrolls with the page, so the scroller is the page's body.
+  const page = useRef<HTMLElement>(null);
+  const scroller = () => page.current?.querySelector<HTMLElement>("[data-page-body]") ?? null;
   const edge = useRef<{ height: number; atBottom: boolean }>({ height: 0, atBottom: true });
   const count = messages.length;
   const first = messages[0]?.id;
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the thread's content changes
   useLayoutEffect(() => {
-    const el = thread.current;
+    const el = scroller();
     if (el === null) {
       return;
     }
@@ -184,12 +199,12 @@ export function Chat() {
       el.scrollTop += el.scrollHeight - edge.current.height;
     }
     edge.current.height = el.scrollHeight;
-  }, [count, first]);
+  }, [count, first, thinking]);
 
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = history;
-  const onScroll = () => {
-    const el = thread.current;
-    if (el === null) {
+  const onScroll = (event: React.UIEvent) => {
+    const el = scroller();
+    if (el === null || event.target !== el) {
       return;
     }
     edge.current.height = el.scrollHeight;
@@ -210,65 +225,59 @@ export function Chat() {
     });
   };
 
-  const thinking = session.data?.cos_state === "thinking" || send.isPending;
   const noSession = session.isSuccess && session.data.session === null;
 
   let body: React.ReactNode;
   if (notSynced) {
     body = (
-      <div className="p-8">
+      <>
         <EmptyState
+          variant="page"
+          media={<Ember state="idle" station="chief-of-staff" size={72} />}
           title={`${project} is not synced to Multica yet`}
           description="Its chat opens once the sync has created the project and its Chief of Staff in Multica."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
         />
         <SyncDialog open={syncing} onOpenChange={setSyncing} />
-      </div>
+      </>
     );
   } else if (session.isError) {
     body = (
-      <div className="p-4">
-        <ErrorNotice
-          error={session.error}
-          refused={refused}
-          onRetry={() => void session.refetch()}
-        />
-      </div>
+      <ErrorNotice error={session.error} refused={refused} onRetry={() => void session.refetch()} />
     );
   } else if (session.isPending) {
-    body = (
-      <div className="flex flex-col gap-3 p-4" aria-busy>
-        <Skeleton className="h-16" />
-        <Skeleton className="ml-12 h-10" />
-        <Skeleton className="h-20" />
-      </div>
-    );
+    body = <ThreadSkeleton />;
   } else if (noSession) {
     body = (
-      <div className="p-8">
-        <EmptyState
-          title="No conversation yet"
-          description="Start it to talk with this project's Chief of Staff."
-          action={
+      <EmptyState
+        variant="page"
+        media={<Ember state="idle" station="chief-of-staff" size={72} />}
+        title="No conversation yet"
+        description="Start it to talk with this project's Chief of Staff."
+        action={
+          <div className="flex flex-col items-center gap-4">
             <Button variant="primary" disabled={start.isPending} onClick={() => start.mutate()}>
               Start the conversation
             </Button>
-          }
-        />
-        {start.isError ? (
-          <div className="mt-4">
-            <ErrorNotice error={start.error} refused={refused} />
+            {start.isError ? <ErrorNotice error={start.error} refused={refused} /> : null}
           </div>
-        ) : null}
-      </div>
+        }
+      />
     );
   } else {
+    const empty = history.isSuccess && messages.length === 0;
     body = (
-      <>
-        <div ref={thread} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto p-4">
+      // The column runs to the page's bottom edge, where the composer stays pinned while the thread scrolls.
+      <div className="-mb-12 flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
           {hasNextPage ? (
-            <div className="mb-3 flex justify-center">
-              <Button size="sm" disabled={isFetchingNextPage} onClick={() => void fetchNextPage()}>
+            <div className="flex justify-center pb-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={isFetchingNextPage}
+                onClick={() => void fetchNextPage()}
+              >
                 {isFetchingNextPage ? "Loading…" : "Load older messages"}
               </Button>
             </div>
@@ -280,36 +289,48 @@ export function Chat() {
               onRetry={() => void history.refetch()}
             />
           ) : null}
-          {history.isPending && !history.isError ? <Skeleton className="h-16" /> : null}
-          {history.isSuccess && messages.length === 0 ? (
+          {history.isPending && !history.isError ? <ThreadSkeleton /> : null}
+          {empty ? (
             <EmptyState
+              variant="page"
+              media={<StationAvatar station="chief-of-staff" size="xl" />}
               title="Say hello to your Chief of Staff"
               description="Ask for a change, a status, or a decision."
             />
           ) : null}
-          <ol className="flex flex-col gap-3" aria-label="Conversation">
-            {messages.map((message) => (
-              <MessageView
-                key={message.id}
-                message={message}
-                onAnswer={answerOf}
-                disabled={send.isPending}
-              />
-            ))}
+          <ol className="flex min-w-0 flex-col pb-6" aria-label="Conversation">
+            {threadRows(messages).map((row) =>
+              row.kind === "day" ? (
+                <DaySeparator key={row.key} label={row.label} />
+              ) : (
+                <MessageView
+                  key={row.message.id}
+                  message={row.message}
+                  first={row.first}
+                  onAnswer={answerOf}
+                  disabled={send.isPending}
+                />
+              ),
+            )}
           </ol>
-        </div>
-        <div className="flex flex-col gap-2 border-t border-surface-border p-4">
           {thinking ? (
-            <p role="status" className="flex items-center gap-2 text-body-sm text-ink-muted">
-              <Ember
-                state="working"
-                station="chief-of-staff"
-                size={24}
-                label="Chief of Staff working"
-              />
+            <p
+              role="status"
+              className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body-sm text-ink-muted"
+            >
+              <span className="flex justify-center">
+                <Ember
+                  state="working"
+                  station="chief-of-staff"
+                  size={32}
+                  label="Chief of Staff working"
+                />
+              </span>
               Chief of Staff is thinking…
             </p>
           ) : null}
+        </div>
+        <div className="sticky bottom-0 z-(--fogon-z-sticky) flex flex-col gap-2 bg-surface-background pb-(--fogon-page-gutter) before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-linear-to-t before:from-surface-background before:to-transparent">
           {send.isError ? <ErrorNotice error={send.error} refused={refused} /> : null}
           {chips.length > 0 ? (
             <ul className="flex flex-wrap gap-2" aria-label="Quick replies">
@@ -332,17 +353,56 @@ export function Chat() {
             onSend={(text) => sendMessage({ text })}
           />
         </div>
-      </>
+      </div>
     );
   }
 
   return (
-    <main className="flex h-full min-h-0 flex-col">
-      <header className="flex items-center gap-3 border-b border-surface-border px-4 py-3">
-        <PageTitle>Chief of Staff</PageTitle>
-        <span className="font-mono text-label text-ink-muted">{project}</span>
-      </header>
+    <Page
+      ref={page}
+      width="reading"
+      onScrollCapture={onScroll}
+      className={FILL}
+      header={
+        <PageHeader
+          sticky
+          leading={
+            <StationAvatar
+              station="chief-of-staff"
+              size="xl"
+              {...(thinking ? { status: "cooking" as const } : {})}
+            />
+          }
+          title="Chief of Staff"
+          description={
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 align-middle">
+              <Monogram name={project} size="xs" />
+              <span className="truncate">{project}</span>
+            </span>
+          }
+        />
+      }
+    >
       {body}
-    </main>
+    </Page>
+  );
+}
+
+/** The thread's shape while it loads: two runs and an answer, no spinner. */
+function ThreadSkeleton() {
+  return (
+    <div aria-busy className="flex flex-col gap-6">
+      {[0, 1].map((run) => (
+        <div key={run} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3">
+          <Skeleton className="size-8 rounded-full" />
+          <div className="flex flex-col gap-2 pt-1">
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-3/4" />
+          </div>
+        </div>
+      ))}
+      <Skeleton className="ml-auto h-10 w-1/2 rounded-card" />
+    </div>
   );
 }
