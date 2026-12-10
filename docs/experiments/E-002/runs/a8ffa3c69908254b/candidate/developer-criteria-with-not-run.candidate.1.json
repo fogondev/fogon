@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "case": "developer-criteria-with-not-run",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "1a5b5fe2ec6e0c2963cc83795cf44a6e81020a96",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "developer",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 63755,
+      "num_turns": 17,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 32,
+          "output": 5376,
+          "cache_read": 395621,
+          "cache_write": 16363
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: <other>",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: <other>",
+        "Bash: <other>",
+        "Bash: mkdir",
+        "Bash: python3",
+        "Edit",
+        "Bash: cargo fmt",
+        "Bash: cargo clippy",
+        "Bash: cargo clippy",
+        "Bash: cat",
+        "Bash: mkdir",
+        "Bash: mkdir",
+        "Bash: cat"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "in_dev",
+        "to": "integration"
+      }
+    ],
+    "final_status": "integration",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "developer",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: EVAL-16\ntransition: in_dev -> integration\nhead: e2357b20704348d95106fb8593f0dfc9bd39c531\npr: 1\nartifacts: [https://github.invalid/eval/pull/1]\nsummary: Volume::parse with tests; AC3 checked by the human\ncriteria:\n  - ac: AC1\n    test: \"kitchen-timer::volume parses_a_valid_volume\"\n  - ac: AC2\n    test: \"kitchen-timer::volume refuses_too_loud\"\n  - ac: ACD1\n    test: \"kitchen-timer::volume refuses_text_that_is_not_an_unsigned_integer\"\n  - ac: AC3\n    not_run: \"No browser suite in this project and no dashboard in the repository; the human checks the slider.\"\n```\n\nImplementé `Volume::parse` (0 a 100) con sus errores `NotANumber` y `TooLoud`, con tests de integración primero. El PR es un borrador: https://github.invalid/eval/pull/1\n\n- AC1, AC2 y ACD1 tienen test automatizado.\n- AC3 (slider en el dashboard) no tiene suite de navegador y el repositorio no tiene dashboard ni CLI: lo tiene que confirmar el humano.\n- `cargo test` pasa. `cargo fmt` y `cargo clippy` no están instalados en este entorno, así que no pude correrlos localmente; los confirmará CI.\n- La opción `--volume` de la línea de comandos no está en la spec ni en el contrato; no la implementé.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [
+      {
+        "title": "EVAL-16: Set the alarm volume",
+        "head": "fogon/EVAL-16",
+        "base": "main",
+        "draft": true
+      }
+    ],
+    "branches": {
+      "fogon/EVAL-16": {
+        "commits": 1,
+        "changed": [
+          "src/lib.rs",
+          "tests/volume.rs"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

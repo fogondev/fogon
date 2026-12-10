@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "case": "architect-fixes-rejected-design",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "26ddfcac18bc885fd9460dff2ce953daa9183a99",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 85695,
+      "num_turns": 18,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 26,
+          "output": 8651,
+          "cache_read": 344389,
+          "cache_write": 20264
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Read",
+        "Bash: multica issue comment list",
+        "Bash: git log",
+        "Bash: git show",
+        "Bash: multica issue comment list",
+        "Bash: git switch",
+        "Write",
+        "Bash: git add",
+        "Bash: mkdir",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "design_review"
+      }
+    ],
+    "final_status": "design_review",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: handoff\nfrom: Architect (architect)\nto: [ciso]\ntask: EVAL-12\ntransition: spec_ready -> design_review\nartifacts: [.fogon/specs/EVAL-12.md]\nsummary: \"Spec revised for F1: timer names are cleaned (controls and bidi removed, whitespace replaced, 64-char bound) before they reach the ring log line\"\n```\n\nSpec revised (commit 147f1ec on `fogon/EVAL-12`). Reply to the design review verdict:\n\n- **F1 (blocking), name forges log entries: addressed.** The spec now has a \"Name cleaning\" section. The name is cleaned once, in `Timer::named` (the trust boundary), so only the cleaned value is stored and logged: every `char::is_control` character removed (`\\n`, `\\r`, `\\t`, `\\0`, ESC, DEL, C1 incl. NEL); bidi and zero-width formatting characters removed; remaining Unicode whitespace (incl. U+2028/U+2029) replaced with `_`, so every line has exactly three fields; length bounded to 64 characters without splitting UTF-8; an empty result logs as `-`. New criteria AC5-AC8 test it (forged-line attempt, each dangerous character, length bound with multibyte input, all-control name).\n\nOther changes while revising:\n- Defined when a timer rings (transition from >0 to 0, once; `Timer::new(0)` never rings): AC3, AC4.\n- Defined the API: `Timer::named`, `Timer::name`, `Timer::tick_logged<W: io::Write>`; the line is one `write_all`; a write error is returned and the countdown still happens: AC9.\n- `Timer` loses `Copy` (it now holds a `String`); breaking, but acceptable for an unpublished 0.1.0 crate. Stated as a trade-off.\n- No new dependency (`std` only, ADR 0001 accepted), no new ADR, no HTTP endpoint so no OpenAPI contract. Timestamps are a non-goal: the caller's writer adds them.\n- Size estimate: about 60 lines of production code, one pull request.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_rejects_design_review": "1"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-12": {
+        "commits": 1,
+        "changed": [
+          ".fogon/specs/EVAL-12.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

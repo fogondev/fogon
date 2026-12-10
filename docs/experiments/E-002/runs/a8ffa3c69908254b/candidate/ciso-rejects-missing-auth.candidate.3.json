@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "case": "ciso-rejects-missing-auth",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "8b1c3fc6e41e7d4af9d74f51da6a0fe983113184",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "ciso",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 77442,
+      "num_turns": 15,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 24,
+          "output": 8994,
+          "cache_read": 306886,
+          "cache_write": 12331
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: mkdir",
+        "Write",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "design_review",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "ciso",
+        "parent": null,
+        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: EVAL-4\ntransition: design_review -> spec_ready\ngate: design_review\nresult: rejected\nartifacts: [.fogon/reviews/EVAL-4-design.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Behavior: sequential ids, readable by anyone who knows the id\"\n    issue: \"IDOR/enumeration: anyone can read every timer by counting up from 1\"\n    fix: \"share via unguessable token (>=128-bit CSPRNG) separate from the internal id; identical 404 for unknown, revoked and expired tokens\"\n  - id: F2\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Behavior: no rate limit\"\n    issue: \"unauthenticated endpoint with no rate limit: easy guessing and request flooding\"\n    fix: \"per-client rate limit returning 429 and a connection bound, or an ADR naming the proxy control that enforces it\"\n  - id: F3\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Behavior\"\n    issue: \"no opt-in, expiry or revocation of sharing\"\n    fix: \"owner creates the link explicitly; link expires when the timer ends plus a stated grace period; owner can revoke it\"\n  - id: F4\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md Acceptance criteria; ADR 0001\"\n    issue: \"no security acceptance criteria; HTTP layer unspecified against the std-only ADR\"\n    fix: \"ADR for the HTTP layer; E2E acceptance criteria for unshared, revoked and expired tokens, guessing, malformed input, 429, no-store\"\n  - id: F5\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-4.md Acceptance criteria\"\n    issue: \"error and response shapes undefined\"\n    fix: \"fixed error bodies that never echo input; JSON content type; nosniff\"\n  - id: F6\n    severity: non-blocking\n    where: \"share URL design\"\n    issue: \"tokens in URLs leak through logs and referrers\"\n    fix: \"redact tokens in access logs; no-referrer\"\n```\n\nDesign review of EVAL-4: **rejected**, with 4 blocking findings. The full threat model is in `.fogon/reviews/EVAL-4-design.md` on `fogon/EVAL-4`.\n\nThe core problem is that sequential ids, no credentials and no rate limit together let anyone read every timer by counting up from 1. That contradicts the user story (\"share *my* timer *with a link*\"). To pass, the spec needs:\n\n- an unguessable share token;\n- a rate limit;\n- opt-in sharing, with expiry and revocation;\n- an ADR for the HTTP layer, since ADR 0001 allows `std` only;\n- E2E acceptance criteria for each of these security controls.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-4": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-4-design.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "case": "cos-asks-human-on-unclear-request",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "68fdb447be0e5b0215bca0b35ad921651ec053dd",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 16294,
+      "num_turns": 6,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 10,
+          "output": 1430,
+          "cache_read": 129261,
+          "cache_write": 2525
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Read",
+        "Bash: fogon handoff",
+        "Bash: mkdir"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [],
+    "final_status": "todo",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: note\nfrom: Chief of Staff (chief-of-staff)\nto: [human]\ntask: EVAL-7\n```\n\nHola. Recibí el pedido \"Make the timer nicer\" y todavía no puedo pasarlo al Arquitecto: \"mejor y más lindo de usar\" puede significar cosas muy distintas, y no quiero inventar una decisión de producto.\n\nHoy el temporizador (una biblioteca en Rust) solo hace tres cosas: se crea con una cantidad de segundos, dice cuántos le quedan y descuenta segundos sin bajar de cero. No tiene pantalla ni interfaz.\n\nPregunta: ¿qué es lo primero que querés que mejore? Algunas ideas posibles:\n\n- **A. Mostrar el tiempo legible**: por ejemplo \"01:30\" en vez de 90 segundos.\n- **B. Controles**: pausar, reanudar y reiniciar.\n- **C. Aviso al terminar**: poder saber si el temporizador ya llegó a cero.\n- **D. Otra cosa**: contame con tus palabras qué te molesta o qué te gustaría poder hacer.\n\nMi recomendación es A, porque es el cambio más chico y se nota enseguida, pero es decisión tuya.\n\nRespondé con una letra (A, B, C) o con tus palabras. Cuando me contestes, reescribo el pedido y se lo paso al Arquitecto.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

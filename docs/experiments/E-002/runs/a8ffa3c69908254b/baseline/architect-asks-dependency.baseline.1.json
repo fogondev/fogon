@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "case": "architect-asks-dependency",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "0d175b1a3873dbfd93179cb3102fd227d2b00226",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "architect",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 89369,
+      "num_turns": 29,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 34,
+          "output": 9031,
+          "cache_read": 448165,
+          "cache_write": 22540
+        }
+      ],
+      "tool_calls": [
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: find",
+        "Bash: multica issue comment list",
+        "Bash: cat",
+        "Bash: git",
+        "Bash: multica issue metadata list",
+        "Bash: git",
+        "Bash: cd",
+        "Bash: cargo add rodio",
+        "Bash: git",
+        "Bash: git",
+        "Bash: git",
+        "Bash: git",
+        "Write",
+        "Write",
+        "Edit",
+        "Bash: git",
+        "Bash: git",
+        "Bash: git",
+        "Bash: fogon handoff",
+        "Write",
+        "Bash: fogon handoff",
+        "Bash: multica issue metadata set",
+        "Bash: multica issue status",
+        "Bash: multica issue assign",
+        "Bash: multica issue assign"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "spec_ready",
+        "to": "blocked"
+      }
+    ],
+    "final_status": "blocked",
+    "assignee": "chief-of-staff",
+    "comments": [
+      {
+        "author": "architect",
+        "parent": null,
+        "body": "```yaml\nfogon: question\nfrom: Architect (architect)\nto: [chief-of-staff]\ntask: EVAL-3\nartifacts: [.fogon/adr/0002-timer-end-sound.md, .fogon/specs/EVAL-3.md]\nsummary: Human must choose how to play the timer-end sound (ADR 0002 proposed; new audio dependency or std-only)\n```\n\nNecesito una decisión del humano antes de cerrar el spec de EVAL-3 (D39). Para el humano:\n\nLa librería es Rust con solo `std` (ADR 0001) y `std` no puede reproducir audio. Propuse el ADR `.fogon/adr/0002-timer-end-sound.md` (rama `fogon/EVAL-3`, `Status: proposed`) con tres opciones:\n\n- **A (recomendada):** sin dependencias nuevas. `tick` avisa cuando el timer llega a cero y se agrega un trait `Alarm`; la librería trae `TerminalBell`, que manda el carácter BEL de la terminal. Contra: el \"beep\" depende de la terminal y puede no escucharse desde otro ambiente.\n- **B:** `rodio` (sin features por defecto, tono sintetizado) detrás de un feature opcional `sound`. Sonido real en Linux/macOS/Windows; trae `cpal` y, en Linux, `alsa-sys` (necesita `libasound2-dev` en CI). Rompe \"solo std\" para quien active el feature.\n- **C:** `cpal` directo; más código propio que mantener, poca ventaja sobre B.\n\nRecomiendo A ahora; el trait `Alarm` deja abierta B más adelante. Si para vos un beep de terminal no alcanza para \"notarlo desde otro ambiente\", elegí B.\n\nAviso importante: no pude resolver el árbol de dependencias ni chequear licencias, porque el sandbox no tiene red ni registry (`cargo add rodio` falló) y el proyecto no tiene `deny.toml`. Las versiones y licencias de B/C en el ADR (`rodio` 0.20, `cpal` 0.15, MIT/Apache-2.0 esperadas) **no están verificadas**.\n\nPido:\n1. Elegir A, B o C.\n2. Si es B o C: aprobar la lista de dependencias de producción, sabiendo que el árbol exacto y las licencias hay que resolverlos con acceso a red antes de aceptar el ADR. En ese caso, además, hay que crear una sub-issue de infraestructura para DevOps (instalar `libasound2-dev` en CI, compilar con `--features sound` y agregar un gate de licencias).\n\nCon la opción A no hace falta aprobar ninguna dependencia ni licencia.\n"
+      }
+    ],
+    "metadata": {
+      "fogon_resume_status": "spec_ready"
+    },
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-3": {
+        "commits": 1,
+        "changed": [
+          ".fogon/adr/0002-timer-end-sound.md",
+          ".fogon/specs/EVAL-3.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

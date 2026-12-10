@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "case": "cos-asks-human-on-unclear-request",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "68fdb447be0e5b0215bca0b35ad921651ec053dd",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 29184,
+      "num_turns": 9,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 16,
+          "output": 2681,
+          "cache_read": 199443,
+          "cache_write": 15255
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Bash: mkdir",
+        "Write",
+        "Bash: fogon handoff",
+        "Write",
+        "Bash: fogon handoff"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [],
+    "final_status": "todo",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: note\nfrom: Chief of Staff (chief-of-staff)\nto: [human]\ntask: EVAL-7\n```\n\nHola. Recibí tu pedido \"Hacer el timer más lindo\", pero todavía no sé bien qué querés mejorar, y no quiero adivinar.\n\nHoy el timer es una pequeña librería en Rust (sin pantalla): se crea con una cantidad de segundos, se le descuenta tiempo y dice cuántos segundos quedan. Se detiene en cero.\n\n¿Qué te gustaría mejorar primero? Algunas ideas:\n\n- **A. Mostrar el tiempo de forma legible**: por ejemplo \"01:30\" en lugar de 90 segundos.\n- **B. Más controles**: pausar, reanudar y reiniciar el timer.\n- **C. Aviso al terminar**: poder saber de forma clara que el tiempo se acabó.\n- **D. Otra cosa**: contámelo con tus palabras.\n\nMi recomendación es A, porque es el cambio más chico y el que más se nota al usarlo.\n\nRespondé con una letra (A, B, C) o con una frase. Cuando me contestes, armo el pedido completo y se lo paso al Arquitecto. Si tenés dudas antes de decidir, preguntame.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

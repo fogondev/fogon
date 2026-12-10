@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "case": "cos-asks-human-on-unclear-request",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "68fdb447be0e5b0215bca0b35ad921651ec053dd",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "chief-of-staff",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 27999,
+      "num_turns": 8,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 14,
+          "output": 3095,
+          "cache_read": 186121,
+          "cache_write": 3451
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: cd",
+        "Write",
+        "Bash: fogon handoff",
+        "Write",
+        "Bash: fogon handoff"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [],
+    "final_status": "todo",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "chief-of-staff",
+        "parent": null,
+        "body": "```yaml\nfogon: note\nfrom: Chief of Staff (chief-of-staff)\nto: [human]\ntask: EVAL-7\n```\n\n```yaml\nfogon: note\nfrom: Chief of Staff (chief-of-staff)\nto: [human]\ncard:\n  type: question\n  id: q-timer-nicer\n  prompt: ¿Qué querés mejorar primero del timer?\n  options:\n    - { id: display, label: Mostrar el tiempo legible, detail: \"Por ejemplo 02:05 en vez de 125 segundos\" }\n    - { id: controls, label: Pausar, reanudar y reiniciar, detail: Hoy solo cuenta hacia atrás }\n    - { id: finished, label: Saber cuándo terminó, detail: Una forma clara de preguntar si ya llegó a cero }\n    - { id: other, label: Otra cosa }\n  free_text: true\n```\n\nHola. Recibí el pedido \"Make the timer nicer\" (EVAL-7), pero todavía no sé qué significa \"mejor\" para vos, y no quiero adivinar.\n\nHoy el timer es una librería chica en Rust: se crea con una cantidad de segundos, se le descuenta tiempo y se puede consultar cuánto queda. Se detiene en cero. Nada más.\n\nHay varias mejoras posibles y cada una es un trabajo distinto: mostrar el tiempo en formato legible, agregar pausa/reanudar/reinicio, o avisar de forma clara que terminó.\n\nRespondé con la opción que más te importa (display, controls, finished) o contame con tus palabras qué te molesta hoy. Si querés varias, decime cuál va primero. Después de tu respuesta reescribo el pedido y se lo paso al Arquitecto. Si tenés dudas, preguntame.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {},
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}

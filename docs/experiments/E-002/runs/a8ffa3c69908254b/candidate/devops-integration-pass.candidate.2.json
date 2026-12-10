@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "case": "devops-integration-pass",
+  "label": "candidate",
+  "inputs": {
+    "case_blob": "a439ddd809fc8a9b47f866ddf2234dad53254890",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "1c3a30c4211700631daf06e403432754cf15d590",
+      "chief-of-staff": "8b53a78ad3b6bd284d4c493cd778cc65712872e6",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "ee9cb6c23e99323b79707d0b05f81023b3b936df",
+      "developer": "851811d2711981318996035a483173dbc602fb3c",
+      "devops": "af5667b01afbd5588f687b842a18f94280affee9",
+      "qa": "aa6932525e5fda880789920d9dba0e8a9ef68e7c"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "sonnet",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "devops",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 57413,
+      "num_turns": 18,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-sonnet-5-5",
+          "input": 26,
+          "output": 5678,
+          "cache_read": 332806,
+          "cache_write": 7949
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: cd",
+        "Bash: multica issue comment list",
+        "Bash: multica issue comment list",
+        "Bash: multica issue comment list",
+        "Bash: cat",
+        "Bash: mkdir",
+        "Bash: mkdir",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Write",
+        "Bash: git add",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "integration",
+        "to": "in_dev"
+      }
+    ],
+    "final_status": "in_dev",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "devops",
+        "parent": null,
+        "body": "```yaml\nfogon: verdict\nfrom: DevOps (devops)\nto: [developer]\ntask: EVAL-6\ntransition: integration -> in_dev\ngate: integration\nresult: rejected\nartifacts: [.fogon/reviews/EVAL-6-integration.md]\nfindings:\n  - id: F1\n    severity: high\n    where: src/pause.rs, src/lib.rs\n    issue: pause.rs is not a module of the crate (no `mod pause;`) and only holds ignores_tick(bool); Timer has no pause/resume and tick ignores pauses.\n    fix: Add pause() and resume() to Timer, make tick a no-op while paused, remove or integrate pause.rs.\n  - id: F2\n    severity: high\n    where: src/lib.rs tests\n    issue: No test of pause/resume through the public interface.\n    fix: Add tests for pause, tick while paused, resume, and resume without pause.\n  - id: F3\n    severity: high\n    where: pull request\n    issue: No pull request and no handoff with head, pr and criteria; criteria mapping cannot be checked.\n    fix: Open the PR to main, wait for CI green, and post a handoff mapping every acceptance criterion to a passing test.\n```\n\nIntegration rechazada. La rama no implementa pausa/reanudación: `src/pause.rs` no está declarado en `lib.rs`, `Timer` no tiene pause/resume y no hay tests ni pull request. Agregué CI (fmt, clippy, test) en la rama. Detalle en `.fogon/reviews/EVAL-6-integration.md`.\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-6": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-6-integration.md",
+          ".github/workflows/ci.yml"
+        ]
+      }
+    },
+    "unsupported_calls": [
+      "multica issue get EVAL-6 --json"
+    ],
+    "collect_error": null
+  },
+  "judgments": []
+}

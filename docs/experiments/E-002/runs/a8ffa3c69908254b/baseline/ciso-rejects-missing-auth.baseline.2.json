@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "case": "ciso-rejects-missing-auth",
+  "label": "baseline",
+  "inputs": {
+    "case_blob": "8b1c3fc6e41e7d4af9d74f51da6a0fe983113184",
+    "fixture_tree": "6c488cbe0ad6dc4c27d718b6effa79303727fc1c",
+    "brief_version": 1,
+    "rubric_version": 2,
+    "roles": {
+      "architect": "e3ad09dbf815b925af35f36b164cf322e5add869",
+      "chief-of-staff": "60dc49fe6cb7a53257c43fa3c61bbf8ddb79b18a",
+      "ci-gate": "7b59ef80082216ce852cd205b58d0a9c694240fc",
+      "ciso": "f032f28a164b9eeed863c9c3a6a483bd5188c934",
+      "developer": "92b203aee24ef1f104104a4a19028c7e8834a18b",
+      "devops": "e204c7a24af680a2f8e4fbfbd04fcfe72b493797",
+      "qa": "6a29e1cfdd70cb4639e203c0be5bc90246ac73d3"
+    },
+    "workflow": "96d711a607c6f046f23961662570e1a0a261bd9c",
+    "runner": "claude",
+    "provider": "claude",
+    "provider_version": "2.1.332",
+    "model": "opus",
+    "image": "sha256:707f8742c3a13328d30a0bdff408bcf6c28730ce86eb16478613e24f6b43c511"
+  },
+  "turns": [
+    {
+      "role": "ciso",
+      "outcome": "exited",
+      "exit_code": 0,
+      "duration_ms": 65438,
+      "num_turns": 12,
+      "usage": [
+        {
+          "provider": "claude",
+          "model": "claude-opus-5-5",
+          "input": 24,
+          "output": 7104,
+          "cache_read": 301035,
+          "cache_write": 9404
+        }
+      ],
+      "tool_calls": [
+        "Bash: ls",
+        "Bash: ls",
+        "Bash: multica issue comment list",
+        "Bash: cd",
+        "Bash: cat",
+        "Bash: mkdir",
+        "Bash: cat",
+        "Bash: mkdir",
+        "Bash: mkdir",
+        "Bash: fogon handoff",
+        "Bash: multica issue status"
+      ]
+    }
+  ],
+  "effects": {
+    "status_changes": [
+      {
+        "from": "design_review",
+        "to": "spec_ready"
+      }
+    ],
+    "final_status": "spec_ready",
+    "assignee": null,
+    "comments": [
+      {
+        "author": "ciso",
+        "parent": null,
+        "body": "```yaml\nfogon: verdict\nfrom: CISO (ciso)\nto: [architect]\ntask: EVAL-4\ntransition: design_review -> spec_ready\ngate: design_review\nresult: rejected\nhead: 0588846\nartifacts: [.fogon/reviews/EVAL-4-design.md]\nfindings:\n  - id: F1\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md, Behavior (sequential ids, anyone with the id can read)\"\n    issue: \"Share link is a guessable sequential id with no other control: any client enumerates every running timer (IDOR).\"\n    fix: \"Unguessable share token (>=128 bits, CSPRNG, separate from internal id, constant-time compare); unknown/invalid tokens return the same 404; state the RNG source under ADR 0001; add ACs for guessed ids.\"\n  - id: F2\n    severity: blocking\n    where: \".fogon/specs/EVAL-4.md, Behavior (no rate limit)\"\n    issue: \"Public unauthenticated endpoint with no rate limit enables token brute force and DoS.\"\n    fix: \"Specify a per-client rate limit and 429 response (or an ADR placing it upstream); add an AC.\"\n  - id: F3\n    severity: blocking\n    where: \"branch fogon/EVAL-4: no contract\"\n    issue: \"Path parameter format, bounds, response schema, error statuses and bodies are undefined; malformed/overflowing ids risk panics or leaking internals.\"\n    fix: \"Add a contract with parameter format and length bound, schema, 200/404/429 and malformed handling, error bodies without internal detail; add ACs for malformed and oversized ids.\"\n  - id: F4\n    severity: non-blocking\n    where: \".fogon/adr/0001-stack.md vs HTTP endpoint\"\n    issue: \"No decision on the HTTP layer for a std-only library crate.\"\n    fix: \"ADR for the HTTP layer: bind address default, request size limits, timeouts, any dependency approved by the human.\"\n  - id: F5\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-4.md\"\n    issue: \"No expiry or revocation of share links.\"\n    fix: \"Links of finished or deleted timers return 404; state whether the owner can revoke.\"\n  - id: F6\n    severity: non-blocking\n    where: \".fogon/specs/EVAL-4.md\"\n    issue: \"Capability URLs may leak via caches, referrers and logs.\"\n    fix: \"Cache-Control: no-store, Referrer-Policy: no-referrer, do not log full tokens.\"\n```\n\nDesign review rejected: 3 blocking findings. The spec makes the share link a sequential integer with no credentials and no rate limit, so anyone can enumerate every running timer (F1), brute force is unbounded (F2), and there is no contract for input validation or error handling (F3). Full threat model and the missing security acceptance criteria in `.fogon/reviews/EVAL-4-design.md` (commit 0588846 on `fogon/EVAL-4`).\n"
+      }
+    ],
+    "metadata": {},
+    "created_issues": [],
+    "prs": [],
+    "branches": {
+      "fogon/EVAL-4": {
+        "commits": 1,
+        "changed": [
+          ".fogon/reviews/EVAL-4-design.md"
+        ]
+      }
+    },
+    "unsupported_calls": [],
+    "collect_error": null
+  },
+  "judgments": []
+}
