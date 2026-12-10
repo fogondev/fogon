@@ -42,6 +42,14 @@ project rules for you are in `.fogon/scope.md`.
 - Phase 4: v2 (workflow service that enforces gates, Graphiti memory backend, remote and Docker runtimes, chat gateway).
 - Phase 5: own orchestrator inside `fogond` (inspired by Multica) and polished desktop/mobile apps.
 
+## UI work
+
+- Before any change to `apps/desktop` or `packages/ui*`, read `design/ui-design.md`: the "Build a new screen"
+  recipe and the component catalog. Build from `@fogon/ui`; a missing piece goes into `@fogon/ui` with a test and
+  a gallery fixture, never into the screen.
+- Look at the screen's captures (`apps/desktop/e2e/screens.spec.ts`) in both themes at 1440, 1100 and 820 px
+  before calling it done. The design rules in `packages/design-rules` run with `pnpm -r test`.
+
 ## Environment
 
 - Andrew's Multica runs on his own server (self-hosted). Ask for its URL and token when needed; never write them
