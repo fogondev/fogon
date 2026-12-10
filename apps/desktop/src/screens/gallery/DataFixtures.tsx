@@ -1,6 +1,9 @@
 import {
   AVATAR_SIZES,
   Button,
+  DataTable,
+  type DataTableColumn,
+  EmptyState,
   formatCost,
   formatDuration,
   formatTokens,
@@ -12,6 +15,7 @@ import {
   ListRow,
   ListSkeleton,
   Monogram,
+  runStatus,
   StationAvatar,
   StatusBadge,
   StatusDot,
@@ -84,6 +88,123 @@ const BURNERS = [
   { station: "chief-of-staff", status: "waiting", issue: "FOGO-1", title: "Pricing", since: 180 },
   { station: "architect", status: "idle", issue: null, title: null, since: null },
 ] as const;
+
+interface GalleryRun {
+  id: string;
+  status: string;
+  issue: string;
+  title: string;
+  station: string;
+  started: number;
+  seconds: number | null;
+  tokens: number | null;
+  micros: number | null;
+}
+
+const RUNS: GalleryRun[] = [
+  {
+    id: "41",
+    status: "running",
+    issue: "FOGO-2",
+    title: "Landing page hero and pricing copy",
+    station: "developer",
+    started: 40,
+    seconds: null,
+    tokens: 99_400,
+    micros: 1_355_100,
+  },
+  {
+    id: "40",
+    status: "waiting_on_you",
+    issue: "FOGO-1",
+    title: "Pricing page",
+    station: "chief-of-staff",
+    started: 180,
+    seconds: 744,
+    tokens: 12_000,
+    micros: 214_000,
+  },
+  {
+    id: "39",
+    status: "completed",
+    issue: "FOGO-3",
+    title: "Security review of the waitlist API",
+    station: "ciso",
+    started: 1440,
+    seconds: 1_872,
+    tokens: 1_250_000,
+    micros: 9_871_000,
+  },
+  {
+    id: "38",
+    status: "failed",
+    issue: "FOGO-5",
+    title: "Deploy preview for every pull request",
+    station: "unmapped",
+    started: 4 * 1440,
+    seconds: 45,
+    tokens: null,
+    micros: null,
+  },
+];
+
+const RUN_COLUMNS: DataTableColumn<GalleryRun>[] = [
+  {
+    key: "status",
+    header: "Status",
+    cell: (run) => <StatusBadge status={runStatus(run.status)} size="sm" />,
+    width: "w-36",
+  },
+  {
+    key: "issue",
+    header: "Issue",
+    cell: (run) => <IssueLink issueKey={run.issue} title={run.title} />,
+    grow: true,
+    sortValue: (run) => run.issue,
+  },
+  {
+    key: "station",
+    header: "Station",
+    cell: (run) => (
+      <span className="inline-flex items-center gap-2">
+        <StationAvatar station={run.station} size="xs" />
+        {stationName(run.station)}
+      </span>
+    ),
+    priority: "medium",
+  },
+  {
+    key: "started",
+    header: "Started",
+    cell: (run) => <Timestamp at={minutesAgo(run.started)} now={NOW} timeZone={ZONE} />,
+    align: "end",
+    sortValue: (run) => -run.started,
+  },
+  {
+    key: "duration",
+    header: "Duration",
+    cell: (run) => formatDuration(run.seconds),
+    align: "end",
+    priority: "low",
+    sortValue: (run) => run.seconds,
+  },
+  {
+    key: "tokens",
+    header: "Tokens",
+    cell: (run) => formatTokens(run.tokens),
+    align: "end",
+    priority: "low",
+    sortValue: (run) => run.tokens,
+  },
+  {
+    key: "cost",
+    header: "Cost",
+    cell: (run) => formatCost(run.micros),
+    align: "end",
+    priority: "medium",
+    sortValue: (run) => run.micros,
+  },
+];
 
 function StationPicker() {
   const [value, setValue] = useState("developer");
@@ -288,6 +409,55 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     <div className="grid max-w-3xl grid-cols-2 gap-8">
       <ListSkeleton label="The rail" rows={3} leading />
       <ListSkeleton label="On the burners" rows={3} twoLine leading />
+    </div>
+  ),
+  "data-table": () => (
+    <div className="flex flex-col gap-8">
+      <DataTable
+        label="Runs"
+        columns={RUN_COLUMNS}
+        rows={RUNS}
+        rowKey={(run) => run.id}
+        rowHref={(run) => `#run-${run.id}`}
+        linkColumn="issue"
+        selectedKey="40"
+        defaultSort={{ key: "started", direction: "descending" }}
+      />
+      <div className="max-w-md rounded-card border border-dashed border-surface-border p-2">
+        <p className="mb-2 px-1 text-label text-ink-faint">
+          A 28rem container: medium and low columns hide
+        </p>
+        <DataTable
+          label="Runs, narrow"
+          columns={RUN_COLUMNS}
+          rows={RUNS}
+          rowKey={(run) => run.id}
+        />
+      </div>
+    </div>
+  ),
+  "data-table-states": () => (
+    <div className="flex flex-col gap-8">
+      <DataTable
+        label="Runs loading"
+        columns={RUN_COLUMNS}
+        rows={[]}
+        rowKey={(run) => run.id}
+        loading
+        loadingRows={3}
+      />
+      <DataTable
+        label="No runs"
+        columns={RUN_COLUMNS}
+        rows={[]}
+        rowKey={(run) => run.id}
+        empty={
+          <EmptyState
+            title="No runs in these dates"
+            description="Widen the dates or clear the station filter."
+          />
+        }
+      />
     </div>
   ),
   labels: () => (

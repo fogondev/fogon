@@ -51,6 +51,8 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "kbd",
       "list",
       "list-skeleton",
+      "data-table",
+      "data-table-states",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

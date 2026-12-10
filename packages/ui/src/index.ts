@@ -23,6 +23,14 @@ export {
   type IconButtonProps,
 } from "./button.tsx";
 export {
+  type ColumnPriority,
+  DataTable,
+  type DataTableColumn,
+  type DataTableProps,
+  type DataTableSort,
+  type SortDirection,
+} from "./data-table.tsx";
+export {
   type DateRange,
   DateRangePicker,
   type DateRangePickerProps,
