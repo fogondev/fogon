@@ -21,9 +21,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use fogon_core::factory::domain::Factory;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -36,9 +35,11 @@ use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure, SendBackRequest};
+use crate::projects::{self, Loaded};
 use crate::query::{self, Pairs};
 use crate::setup;
 use crate::sse::{Stream, pump};
+use crate::swap::Swap;
 
 /// The contract version this daemon implements (`info.version` of `fogond.yaml`).
 pub(crate) const CONTRACT_VERSION: &str = "1.5.0";
@@ -63,8 +64,6 @@ pub(crate) struct App {
     pub(crate) origins: Vec<String>,
     /// `GET /v1/health` body, but for the collector's last result (the engine's).
     pub(crate) health: Value,
-    /// `GET /v1/kitchen` body; `None` in setup mode.
-    pub(crate) kitchen: Option<Value>,
     /// The brigade view; `None` in setup mode.
     pub(crate) brigade: Option<Brigade>,
     /// The collector and the board; `None` in setup mode.
@@ -73,8 +72,15 @@ pub(crate) struct App {
     pub(crate) events: Arc<EventLog>,
     /// Becomes `true` when the daemon is stopping: every stream ends.
     pub(crate) stop: watch::Receiver<bool>,
-    /// The factory; `None` in setup mode.
-    pub(crate) factory: Option<Arc<Factory>>,
+    /// What was loaded: the factory (`None` in setup mode) and the folders it came from. Replaced
+    /// by [`App::reload`] when the projects change.
+    pub(crate) loaded: Swap<Loaded>,
+    /// The factory file in use.
+    pub(crate) config: PathBuf,
+    /// The machine's list of opened folders (`~/.fogon/folders.yaml`).
+    pub(crate) folders: PathBuf,
+    /// One change of the projects at a time: the list, the folder and the reload go together.
+    pub(crate) projects_lock: Mutex<()>,
     /// The canonical `$HOME`, or `None` when it cannot be resolved (every inspect then fails).
     pub(crate) home: Option<PathBuf>,
     /// One doctor run at a time.
@@ -113,6 +119,9 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/setup/check", get(setup::setup_check))
         .route("/v1/setup/orchestrator", get(setup::setup_orchestrator))
         .route("/v1/setup/projects/inspect", post(setup::inspect))
+        .route("/v1/setup/projects", post(projects::bring))
+        .route("/v1/projects", get(projects::list))
+        .route("/v1/projects/{project}", delete(projects::remove))
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
@@ -492,8 +501,8 @@ async fn events(
 }
 
 async fn kitchen(State(app): State<Arc<App>>) -> Response {
-    match &app.kitchen {
-        Some(body) => Json(body.clone()).into_response(),
+    match app.factory() {
+        Some(factory) => Json(projects::kitchen(&factory)).into_response(),
         None => failure(
             StatusCode::CONFLICT,
             "setup_required",
@@ -603,7 +612,7 @@ fn preflight() -> Response {
     let headers = response.headers_mut();
     headers.insert(
         ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST"),
+        HeaderValue::from_static("GET, POST, DELETE"),
     );
     headers.insert(
         ACCESS_CONTROL_ALLOW_HEADERS,
@@ -807,7 +816,7 @@ fn approval_answer(result: Result<Value, ApprovalFailure>) -> Response {
     }
 }
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()

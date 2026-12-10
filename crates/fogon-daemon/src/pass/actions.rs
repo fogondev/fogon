@@ -254,22 +254,21 @@ struct Seen {
 impl PassHub {
     /// The issue of `key` and its project's repositories, or `NotFound`.
     fn target<'a>(
-        &'a self,
+        &self,
         snapshot: &'a Snapshot,
         key: &str,
     ) -> Result<
         (
             &'a IssueRef,
             &'a fogon_core::factory::domain::RemoteId,
-            &'a [String],
+            Vec<String>,
         ),
         ActionFailure,
     > {
         let (issue, remote) = snapshot.issue(key).ok_or(ActionFailure::NotFound)?;
         let repos = self
             .setup
-            .repos
-            .get(&issue.project)
+            .repos_of(&issue.project)
             .ok_or(ActionFailure::NotFound)?;
         Ok((issue, remote, repos))
     }
@@ -384,7 +383,7 @@ impl PassHub {
                     ActionFailure::Orchestrator("the linked pull requests could not be read")
                 }
             })?;
-        let candidates = filter_linked(&linked.rows, repos).list;
+        let candidates = filter_linked(&linked.rows, &repos).list;
         let seen = self.read_heads(&gh, candidates).await?;
         check_request(&seen, &request)?;
         let results = self.merge_all(&gh, seen).await?;

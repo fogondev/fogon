@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The factory of `factory.yaml`, as loaded at start. Never the orchestrator token or its source. */
+        /** The factory as loaded (`factory.yaml` plus the opened folders' projects, loaded again when one is opened or closed). Never the orchestrator token or its source. */
         get: operations["getKitchen"];
         put?: never;
         post?: never;
@@ -285,7 +285,7 @@ export interface paths {
         put?: never;
         /**
          * Opens a folder as a project (D93, D94).
-         * @description The folder is checked like `inspectProjectFolder` (canonical, strictly inside `$HOME`, the root of a git work tree) and must have a GitHub `origin` (else `400 invalid_path`). If it has `.fogon/project.yaml`, the folder is only registered in the machine's list of opened folders (`~/.fogon/folders.yaml`): the project's name comes from the file, a given `name` must equal it (else `400 invalid_name`) and nothing is created. Without it, `fogon init project`'s skeleton is created (what is missing, never overwriting), then `.fogon/project.yaml` (`name` is required then; the `origin` is the home repo; `base_branch` is the origin's default branch when it is known, else `develop`) and the folder is registered. The project has no chat until the next sync (`sync_needed`, D95). Emits `kitchen.changed`. `409 conflict` when another project already has the name or the folder is already open. Answers `409 setup_required` in setup mode.
+         * @description The folder is checked like `inspectProjectFolder` (canonical, strictly inside `$HOME`, the root of a git work tree) and must have a GitHub `origin` (else `400 invalid_path`). If it has `.fogon/project.yaml`, the folder is only registered in the machine's list of opened folders (`~/.fogon/folders.yaml`): the project's name comes from the file, a given `name` must equal it (else `400 invalid_name`) and nothing is created. Without it, `fogon init project`'s skeleton is created (what is missing, never overwriting), then `.fogon/project.yaml` (`name` is required then; the `origin` is the home repo; `base_branch` is the origin's default branch when it is known, else `develop`) and the folder is registered. The project has no chat until the next sync (`sync_needed`, D95). Emits `kitchen.changed`. `409 conflict` when another project already has the name or the folder is already open. Answers `409 setup_required` in setup mode. A name that is missing (no `.fogon/project.yaml`) or not valid is `400 invalid_name`; a folder whose `.fogon/project.yaml` cannot be read is `400 invalid_path`; a project file the factory cannot load with (for example a team member it does not have) is `409 refused` and the folder is not registered. The project is in `listProjects`, `getKitchen` and the chat roster as soon as this answers: there is no restart. One change of projects runs at a time.
          */
         post: operations["bringProject"];
         delete?: never;

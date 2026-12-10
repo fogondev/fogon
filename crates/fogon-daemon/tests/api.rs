@@ -646,7 +646,10 @@ fn preflight_needs_an_allowed_origin_and_no_token() {
         ok.header("access-control-allow-origin"),
         Some("tauri://localhost")
     );
-    assert_eq!(ok.header("access-control-allow-methods"), Some("GET, POST"));
+    assert_eq!(
+        ok.header("access-control-allow-methods"),
+        Some("GET, POST, DELETE")
+    );
     assert_eq!(
         ok.header("access-control-allow-headers"),
         Some("authorization, content-type, idempotency-key, last-event-id")
@@ -7332,4 +7335,595 @@ fn ap2_a_second_refusal_after_an_allow_neither_creates_nor_reopens_a_card() {
     wait_for("the count", || daemon.approvals("allowed")[0]["count"] == 2);
     assert_eq!(daemon.approvals("allowed")[0]["status"], "allowed");
     assert_eq!(daemon.approvals("open"), Vec::<Value>::new());
+}
+
+// ---- Part PJ1 and W6: projects from a folder (D93, D94) ------------------------------------------
+//
+// Every test runs against a temporary HOME; the folders are clones made by hand (a `.git` with an
+// `origin`), never the real `~/.fogon`.
+
+impl Daemon {
+    fn delete(&self, path: &str) -> Reply {
+        let bearer = format!("Bearer {}", self.token);
+        let host = self.host();
+        self.send(
+            "DELETE",
+            path,
+            &[("Host", &host), ("Authorization", &bearer)],
+            b"",
+        )
+    }
+
+    fn open_folder(&self, path: &Path, name: Option<&str>) -> Reply {
+        let mut body = json!({"path": path.to_str().unwrap()});
+        if let Some(name) = name {
+            body["name"] = json!(name);
+        }
+        self.post("/v1/setup/projects", &body.to_string())
+    }
+
+    fn projects(&self) -> Value {
+        let reply = self.get("/v1/projects", &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.json()
+    }
+
+    fn project_names(&self) -> Vec<String> {
+        self.projects()["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+/// A git clone `name` under `parent`: an `origin` on `url` whose default branch is `main`, and no
+/// `.fogon/`.
+fn bare_clone(parent: &Path, name: &str, url: &str) -> PathBuf {
+    let folder = parent.join(name);
+    fs::create_dir_all(folder.join(".git/refs/remotes/origin")).unwrap();
+    fs::write(
+        folder.join(".git/config"),
+        format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {url}\n"),
+    )
+    .unwrap();
+    fs::write(
+        folder.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/main\n",
+    )
+    .unwrap();
+    folder
+}
+
+/// A clone that already has `.fogon/project.yaml` for the project `name` (no `team`).
+fn project_clone(parent: &Path, name: &str, url: &str) -> PathBuf {
+    let folder = bare_clone(parent, name, url);
+    fs::create_dir_all(folder.join(".fogon")).unwrap();
+    fs::write(
+        folder.join(".fogon/project.yaml"),
+        format!(
+            "schema: 1\nname: {name}\nrepos:\n  - url: {url}\n    home: true\nbase_branch: main\n"
+        ),
+    )
+    .unwrap();
+    folder
+}
+
+fn machine_list(home: &Home) -> PathBuf {
+    home.dir.path().join(".fogon/folders.yaml")
+}
+
+#[test]
+fn pj1_the_list_has_the_factorys_projects_then_the_folders() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&[]);
+
+    let before = daemon.projects();
+    assert_eq!(
+        before,
+        json!({
+            "projects": [{
+                "name": "demo",
+                "path": null,
+                "source": "factory",
+                "repos": [
+                    {"url": "https://github.com/example/demo", "home": true},
+                    {"url": "https://github.com/example/demo-web", "home": false},
+                ],
+                "base_branch": "develop",
+                "synced": false,
+                "chat": false,
+            }],
+            "warnings": [],
+        })
+    );
+
+    let added = daemon.open_folder(&shop, None);
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert_eq!(
+        added.json(),
+        json!({
+            "name": "shop",
+            "path": shop.to_str().unwrap(),
+            "created": [],
+            "sync_needed": true,
+        })
+    );
+    let after = daemon.projects();
+    assert_eq!(after["projects"][0], before["projects"][0]);
+    assert_eq!(
+        after["projects"][1],
+        json!({
+            "name": "shop",
+            "path": shop.to_str().unwrap(),
+            "source": "folder",
+            "repos": [{"url": "https://github.com/acme/shop", "home": true}],
+            "base_branch": "main",
+            "synced": false,
+            "chat": false,
+        })
+    );
+    // The list of folders is the machine's, not the repository's: nothing was created in the folder.
+    assert!(machine_list(&home).is_file());
+    assert_eq!(
+        fs::read_dir(shop.join(".fogon")).unwrap().count(),
+        1,
+        "only project.yaml"
+    );
+}
+
+#[test]
+fn pj1_a_folder_without_fogon_gets_the_skeleton_and_its_project_file() {
+    let (home, root) = inspect_home();
+    let folder = bare_clone(&root, "shop", "git@github.com:acme/shop.git");
+    let daemon = home.start(&[]);
+
+    let missing = daemon.open_folder(&folder, None);
+    assert_eq!(
+        (missing.status, missing.code().as_str()),
+        (400, "invalid_name"),
+        "{}",
+        missing.body
+    );
+    assert!(!folder.join(".fogon").exists(), "a refusal writes nothing");
+
+    let added = daemon.open_folder(&folder, Some("shop"));
+    assert_eq!(added.status, 200, "{}", added.body);
+    let body = added.json();
+    assert_eq!(body["name"], "shop");
+    assert_eq!(body["sync_needed"], true);
+    let created: BTreeSet<String> = body["created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    for path in [
+        ".fogon/adr/.gitkeep",
+        ".fogon/contracts/.gitkeep",
+        ".fogon/project.yaml",
+        ".github/workflows/security.yml",
+        ".gitignore",
+    ] {
+        assert!(created.contains(path), "{path} in {created:?}");
+        assert!(folder.join(path).is_file(), "{path} on disk");
+    }
+    let file = fs::read_to_string(folder.join(".fogon/project.yaml")).unwrap();
+    assert!(
+        file.contains("schema: 1") && file.contains("name: \"shop\""),
+        "{file}"
+    );
+    assert!(file.contains("https://github.com/acme/shop"), "{file}");
+    assert!(file.contains("base_branch: \"main\""), "{file}");
+    assert_eq!(daemon.project_names(), ["demo", "shop"]);
+
+    // The same folder again is the folder that is already open.
+    let again = daemon.open_folder(&folder, Some("shop"));
+    assert_eq!((again.status, again.code().as_str()), (409, "conflict"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one table of refusals
+fn pj1_a_folder_that_is_refused_writes_nothing() {
+    let (home, root) = inspect_home();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_path = outside.path().canonicalize().unwrap();
+    let elsewhere = bare_clone(&outside_path, "shop", "https://github.com/acme/shop");
+    let plain = root.join("plain");
+    fs::create_dir(&plain).unwrap();
+    let inner = bare_clone(&root, "mono", "https://github.com/acme/mono");
+    let nested = inner.join("pkg");
+    fs::create_dir(&nested).unwrap();
+    let gitlab = bare_clone(&root, "gitlab", "https://gitlab.com/acme/shop");
+    let nameless = bare_clone(&root, "nameless", "https://github.com/acme/nameless");
+    let taken = bare_clone(&root, "taken", "https://github.com/acme/taken");
+    let taken_file = project_clone(&root, "other", "https://github.com/acme/other");
+    fs::write(
+        taken_file.join(".fogon/project.yaml"),
+        "schema: 1\nname: demo\nrepos: [{url: 'https://github.com/acme/other', home: true}]\n",
+    )
+    .unwrap();
+    let mismatch = project_clone(&root, "mismatch", "https://github.com/acme/mismatch");
+    let broken = project_clone(&root, "broken", "https://github.com/acme/broken");
+    fs::write(broken.join(".fogon/project.yaml"), "schema: 9\n").unwrap();
+    let daemon = home.start(&[]);
+    let snapshot = files_under(&root);
+
+    let relative = "relative/path";
+    let cases: Vec<(String, Option<&str>, u16, &str)> = vec![
+        (
+            elsewhere.to_str().unwrap().to_owned(),
+            Some("shop"),
+            400,
+            "invalid_path",
+        ),
+        (relative.to_owned(), Some("shop"), 400, "invalid_path"),
+        (
+            format!("{}/", plain.display()),
+            Some("shop"),
+            400,
+            "invalid_path",
+        ),
+        (
+            plain.to_str().unwrap().to_owned(),
+            Some("shop"),
+            400,
+            "invalid_path",
+        ),
+        (
+            nested.to_str().unwrap().to_owned(),
+            Some("shop"),
+            400,
+            "invalid_path",
+        ),
+        (
+            gitlab.to_str().unwrap().to_owned(),
+            Some("shop"),
+            400,
+            "invalid_path",
+        ),
+        (
+            root.to_str().unwrap().to_owned(),
+            Some("shop"),
+            400,
+            "invalid_path",
+        ),
+        (
+            nameless.to_str().unwrap().to_owned(),
+            Some("Not A Name"),
+            400,
+            "invalid_name",
+        ),
+        (
+            taken.to_str().unwrap().to_owned(),
+            Some("demo"),
+            409,
+            "conflict",
+        ),
+        (
+            taken_file.to_str().unwrap().to_owned(),
+            None,
+            409,
+            "conflict",
+        ),
+        (
+            mismatch.to_str().unwrap().to_owned(),
+            Some("another"),
+            400,
+            "invalid_name",
+        ),
+        (
+            broken.to_str().unwrap().to_owned(),
+            None,
+            400,
+            "invalid_path",
+        ),
+    ];
+    for (path, name, status, code) in cases {
+        let mut body = json!({"path": path});
+        if let Some(name) = name {
+            body["name"] = json!(name);
+        }
+        let reply = daemon.post("/v1/setup/projects", &body.to_string());
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (status, code),
+            "{path}: {}",
+            reply.body
+        );
+        assert!(
+            !reply.body.contains(&path) || path == relative,
+            "no path echoed: {}",
+            reply.body
+        );
+    }
+    assert_eq!(files_under(&root), snapshot, "nothing was written");
+    assert!(!machine_list(&home).exists(), "nothing was registered");
+    assert_eq!(daemon.project_names(), ["demo"]);
+
+    // The body is exactly {path, name?}.
+    for body in ["{}", r#"{"path":1}"#, r#"{"path":"/x","extra":true}"#, "[]"] {
+        let reply = daemon.post("/v1/setup/projects", body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn pj1_removing_a_folder_project_leaves_the_folder_alone() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    let folder_before = files_under(&shop);
+
+    let removed = daemon.delete("/v1/projects/shop");
+    assert_eq!(removed.status, 200, "{}", removed.body);
+    assert_eq!(removed.json(), json!({"name": "shop", "sync_needed": true}));
+    assert_eq!(daemon.project_names(), ["demo"]);
+    assert_eq!(files_under(&shop), folder_before);
+    assert!(shop.join(".git").is_dir());
+
+    let listed = daemon.delete("/v1/projects/demo");
+    assert_eq!(
+        (listed.status, listed.code().as_str()),
+        (409, "not_allowed"),
+        "{}",
+        listed.body
+    );
+    let unknown = daemon.delete("/v1/projects/nope");
+    assert_eq!(
+        (unknown.status, unknown.code().as_str()),
+        (404, "not_found")
+    );
+    assert_eq!(daemon.project_names(), ["demo"]);
+
+    // Opened again after the removal: it is the same project.
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    assert_eq!(daemon.project_names(), ["demo", "shop"]);
+}
+
+#[test]
+fn pj1_an_open_folder_survives_a_restart_and_a_gone_one_is_a_warning() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    drop(daemon);
+    let _ = fs::remove_file(home.connection_file());
+
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.project_names(), ["demo", "shop"]);
+    fs::remove_dir_all(&shop).unwrap();
+    drop(daemon);
+    let _ = fs::remove_file(home.connection_file());
+    let daemon = home.start(&[]);
+    let list = daemon.projects();
+    assert_eq!(daemon.project_names(), ["demo"]);
+    assert_eq!(list["warnings"].as_array().unwrap().len(), 1, "{list}");
+}
+
+#[test]
+fn pj1_in_setup_mode_the_list_has_the_folders_and_the_writes_ask_for_the_setup() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    fs::create_dir_all(home.dir.path().join(".fogon")).unwrap();
+    fs::write(
+        machine_list(&home),
+        format!("schema: 1\nfolders:\n  - {}\n", shop.display()),
+    )
+    .unwrap();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+
+    let list = daemon.projects();
+    assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(list["projects"][0]["name"], "shop");
+    assert_eq!(list["projects"][0]["source"], "folder");
+    assert_eq!(list["projects"][0]["path"], shop.to_str().unwrap());
+    assert_eq!(list["projects"][0]["synced"], false);
+    assert_eq!(list["projects"][0]["chat"], false);
+    let other = project_clone(&root, "other", "https://github.com/acme/other");
+    let add = daemon.open_folder(&other, None);
+    assert_eq!((add.status, add.code().as_str()), (409, "setup_required"));
+    let remove = daemon.delete("/v1/projects/shop");
+    assert_eq!(
+        (remove.status, remove.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn pj1_the_list_says_which_projects_are_synced_and_can_chat() {
+    let emulator = Emulator::start(chat_seed(OTHER_OWNER)).unwrap();
+    let home = board_home(&emulator);
+    let root = home.dir.path().canonicalize().unwrap();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    // `shop` is in Multica: the state holds its id (as a sync leaves it).
+    insert_synced_project(&home, emulator.url(), "shop", 0x1f);
+    let daemon = home.start(&["--poll-interval", "5"]);
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    let projects = daemon.projects();
+    let by_name = |name: &str| {
+        projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (&by_name("demo")["synced"], &by_name("demo")["chat"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(
+        (&by_name("shop")["synced"], &by_name("shop")["chat"]),
+        (&json!(true), &json!(true))
+    );
+}
+
+fn insert_synced_project(home: &Home, url: &str, name: &str, id: u32) {
+    let path = home.dir.path().join(".fogon/state.db");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = SqliteStateStore::open(&path).await.unwrap();
+        let scope = sync_scope(url.trim_start_matches("http://"), "fogondev").unwrap();
+        store
+            .insert_project(
+                &scope,
+                NewProject {
+                    name: name.parse::<Name>().unwrap(),
+                    home_repo: format!("https://github.com/acme/{name}"),
+                    team: vec![],
+                    remote_id: RemoteId::new(uid(id)).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+fn pj1_s7_a_project_added_while_running_has_its_chat_and_the_stream_says_so() {
+    let emulator = Emulator::start(chat_seed(OTHER_OWNER)).unwrap();
+    let home = board_home(&emulator);
+    let root = home.dir.path().canonicalize().unwrap();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&["--poll-interval", "5"]);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    assert_eq!(sse.status, 200);
+    hello(&mut sse);
+
+    assert_eq!(daemon.get("/v1/chat/shop", &[]).status, 404);
+    assert_eq!(daemon.delete("/v1/projects/shop").status, 404);
+    let kitchen_before = daemon.get("/v1/kitchen", &[]).json();
+    let brigade_before = daemon.get("/v1/brigade", &[]).body;
+
+    assert_eq!(daemon.open_folder(&shop, None).status, 200);
+    // No restart: the project is in the list, the kitchen and the chat.
+    assert_eq!(daemon.project_names(), ["demo", "shop"]);
+    let kitchen = daemon.get("/v1/kitchen", &[]).json();
+    assert_eq!(kitchen["projects"][1]["name"], "shop");
+    assert_eq!(
+        kitchen["projects"][1]["team"],
+        json!(["chief-of-staff", "developer", "ci-gate"]),
+        "a folder project without a team has every agent"
+    );
+    let chat = daemon.get("/v1/chat/shop", &[]);
+    assert_eq!(chat.status, 200, "{}", chat.body);
+    assert_eq!(chat.json()["cos_agent"], "chief-of-staff");
+    assert_eq!(chat.json()["session"], Value::Null);
+    // Not synced yet: the chat's own rule, not an unknown project.
+    let session = daemon.post("/v1/chat/shop/session", "{}");
+    assert_eq!(
+        (session.status, session.code().as_str()),
+        (409, "not_allowed"),
+        "{}",
+        session.body
+    );
+    assert!(session.body.contains("synced"), "{}", session.body);
+    let events = sse.settle(QUIET);
+    let changed: Vec<&Block> = events
+        .iter()
+        .filter(|b| b.event.as_deref() == Some("kitchen.changed"))
+        .collect();
+    assert_eq!(changed.len(), 1, "one kitchen.changed for the add");
+    check_payload("kitchen.changed", &changed[0].json());
+
+    // Removed: gone from every reader again, and the stream says so.
+    assert_eq!(daemon.delete("/v1/projects/shop").status, 200);
+    assert_eq!(daemon.project_names(), ["demo"]);
+    assert_eq!(daemon.get("/v1/chat/shop", &[]).status, 404);
+    assert_eq!(daemon.get("/v1/kitchen", &[]).json(), kitchen_before);
+    assert_eq!(daemon.get("/v1/brigade", &[]).body, brigade_before);
+    let events = sse.settle(QUIET);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|b| b.event.as_deref() == Some("kitchen.changed"))
+            .count(),
+        1,
+        "one kitchen.changed for the remove"
+    );
+}
+
+#[test]
+fn pj1_a_folder_the_factory_cannot_load_is_refused_and_not_registered() {
+    let (home, root) = inspect_home();
+    let bad = project_clone(&root, "bad", "https://github.com/acme/bad");
+    // A team member that the factory does not have.
+    fs::write(
+        bad.join(".fogon/project.yaml"),
+        "schema: 1\nname: bad\nrepos: [{url: 'https://github.com/acme/bad', home: true}]\nteam: [ghost]\n",
+    )
+    .unwrap();
+    let daemon = home.start(&[]);
+    let reply = daemon.open_folder(&bad, None);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "refused"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("ghost"), "{}", reply.body);
+    assert_eq!(daemon.project_names(), ["demo"]);
+    assert_eq!(daemon.get("/v1/kitchen", &[]).status, 200);
+    let list = fs::read_to_string(machine_list(&home)).unwrap_or_default();
+    assert!(!list.contains("bad"), "{list}");
+}
+
+#[test]
+fn pj1_two_writes_at_once_open_the_folder_once() {
+    let (home, root) = inspect_home();
+    let shop = project_clone(&root, "shop", "https://github.com/acme/shop");
+    let daemon = home.start(&[]);
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| daemon.open_folder(&shop, None).status))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 200).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 409).count(),
+        3,
+        "{statuses:?}"
+    );
+    assert_eq!(daemon.project_names(), ["demo", "shop"]);
+}
+
+#[test]
+fn the_routes_of_part_pj1_and_w6_are_the_contracts() {
+    let pj1: BTreeSet<(String, String)> = [
+        ("GET", "/v1/projects"),
+        ("DELETE", "/v1/projects/{project}"),
+    ]
+    .map(|(m, p)| (m.to_owned(), p.to_owned()))
+    .into_iter()
+    .collect();
+    assert_eq!(contract_operations("PJ1"), pj1);
+    let w6: BTreeSet<(String, String)> = [("POST", "/v1/setup/projects")]
+        .map(|(m, p)| (m.to_owned(), p.to_owned()))
+        .into_iter()
+        .collect();
+    assert_eq!(contract_operations("W6"), w6);
+    let home = Home::new();
+    let daemon = home.start(&[]);
+    assert_eq!(daemon.get("/v1/projects", &[]).status, 200);
+    assert_eq!(daemon.delete("/v1/projects/nope").status, 404);
+    assert_eq!(daemon.post("/v1/setup/projects", "{}").status, 400);
 }
