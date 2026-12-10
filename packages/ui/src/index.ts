@@ -51,6 +51,8 @@ export {
   type EmptyStateProps,
   FieldError,
   type FieldErrorProps,
+  InlineCode,
+  type InlineCodeProps,
   Notice,
   type NoticeProps,
   type NoticeTone,
@@ -115,7 +117,16 @@ export {
   StatusDot,
   type StatusDotProps,
 } from "./status.tsx";
-export { Card, CHIP_TONES, Chip, type ChipProps, type ChipTone, Skeleton } from "./surface.tsx";
+export {
+  Card,
+  type CardPadding,
+  type CardProps,
+  CHIP_TONES,
+  Chip,
+  type ChipProps,
+  type ChipTone,
+  Skeleton,
+} from "./surface.tsx";
 export {
   Tabs,
   TabsContent,
