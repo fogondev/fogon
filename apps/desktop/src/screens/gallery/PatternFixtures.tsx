@@ -77,8 +77,8 @@ const GATE_COLUMNS: DataTableColumn<Gate>[] = [
  */
 export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   "page-footer": () => (
-    <div className="flex flex-col gap-4">
-      <div className="h-80 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+    <div className="grid grid-cols-2 gap-4">
+      <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
         <Page
           as="div"
           width="reading"
@@ -96,7 +96,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           </div>
         </Page>
       </div>
-      <div className="h-80 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
         <Page
           as="div"
           header={<PageHeader title="The pass" />}
