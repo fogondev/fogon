@@ -86,6 +86,7 @@ describe("design/ui-design.md", () => {
       "Copy",
       "The declutter pass",
       "Design rules",
+      "Build a new screen",
       "Component catalog",
     ]) {
       expect(guide, heading).toContain(`\n## ${heading}\n`);

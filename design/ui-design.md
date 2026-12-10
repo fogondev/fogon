@@ -24,16 +24,118 @@ Changes from the original (Apache-2.0, section 4(b)):
 6. The design rules are Fogón's own set (`packages/design-rules`), named here with their rationale; the bundle-size
    budget is 350 KB gzipped for the startup set.
 7. Component names follow Fogón's shared components (`packages/ui`); the kitchen voice is added to the copy rules.
-8. The component catalog is Fogón's own, written from `packages/ui` as it ships; a test keeps it in step with the
-   package's exports.
+8. The "Build a new screen" recipe and the component catalog are Fogón's own, written from `packages/ui` as it
+   ships; a test keeps the catalog in step with the package's exports.
 -->
 
 # Fogón UI design guide
 
-This guide is for whoever builds or reviews a screen of the desktop app. The design rules below run as tests in CI;
-the rest is judgment, and the declutter pass is how you check it. The product flows live in
-`design/ux-guide.md`; the [component catalog](#component-catalog) lists every shared component. The brand and Ember live in `design/brand/` and
-`design/brigade.md`; the values live in `design/tokens.json`. This file says how to use them.
+This guide is for whoever builds or reviews a screen of the desktop app, human or agent. The design rules at the
+end run as tests in CI; the rest is judgment, and the declutter pass is how you check it. The brand and Ember live
+in `design/brand/` and `design/brigade.md`; the values live in `design/tokens.json`; the product flows (the chat,
+cards, approvals, the brigade's settings) live in `design/ux-guide.md`. This file says how to build the screens.
+
+| You are about to | Read |
+| --- | --- |
+| build or change a screen | [Build a new screen](#build-a-new-screen), then the [catalog](#component-catalog) |
+| look for a component | [Component catalog](#component-catalog), and its fixture in `/dev/gallery/components` |
+| add a component | step 12 of the recipe |
+| decide what a flow does | `design/ux-guide.md` |
+
+## Build a new screen
+
+The next screen reuses what exists: every piece below is already in `@fogon/ui`, in the gallery and in a finished
+screen. Copy the closest reference screen's shape: `screens/activity/` (a page of filters and a table) or
+`screens/pass/` (a detail page with a breadcrumb and a pinned action bar).
+
+1. **Look first.** Read the catalog below and open `/dev/gallery/components` (`pnpm --filter desktop dev`) in both
+   themes. Find the screen that already solves the closest problem and follow its structure.
+2. **One file per screen** in `apps/desktop/src/screens/<area>/`, its route in `apps/desktop/src/app/routes.tsx`
+   (a route parameter goes through `Guard`), a top-level screen in the sidebar's list in `app/Sidebar.tsx`.
+3. **`Page` and `PageHeader`.** The title is the thing's name (the issue's title, the station's name), not the kind
+   of page. A detail page has a `Breadcrumb` back to its list. At most one `variant="primary"` action, in `actions`.
+   `width="reading"` for what is read top to bottom; `footer` for a bar that stays (a decision, a composer).
+4. **`Section`s** split the page: a title, a `count`, its own `actions`. No hand-made headings, margins or dividers.
+5. **List or table.** Records read one by one are a `List` of `ListRow`s in a `Card padding="list"`; records
+   compared across columns are a `DataTable`. A detail opens beside its list: `SidePanel` from 1100 px, `Sheet`
+   below. Never a stack of cards.
+6. **Filters in a `Toolbar`:** `SegmentedControl` for two to four choices, `Select` for more, `SearchInput`,
+   `DateRangePicker`; "Clear filters" is a ghost action. A filter's error is a `FieldError` under the toolbar.
+7. **Statuses through the vocabulary.** A state is a `StatusBadge` (next to text) or a `StatusDot` (rows, avatars),
+   mapped with `runStatus`, `issueStatus` or `stationStatus`. Never a colored `Chip`, never a color of your own.
+8. **Machine values through `labels.ts`.** Times are `Timestamp`; costs, durations, tokens and counts are
+   `formatCost`, `formatDuration`, `formatTokens`, `formatCount`; a missing value is `CellValue` or `MISSING`. When
+   no helper fits, add one to `packages/ui/src/labels.ts` with a test; never format in the screen.
+9. **Links.** Inside the app: the shared component's `renderLink={routerLink}`, or `Button asChild` around a
+   router `Link`. Out of the app: `OutsideLink onOpen={openOutside}`. Both come from `app/links.tsx`; never an `<a>`.
+10. **Every state.** Loading holds the shape (`ListSkeleton`, `DataTable loading`, `Skeleton`, inside an
+    `aria-busy` region); empty is an `EmptyState` with the one thing to do; an error is a `Notice` in words with a
+    "Try again" (map fogond's error codes in the screen's `errors.tsx`); setup and offline point to `/welcome`.
+11. **Adapt, in both themes.** The sidebar turns into a rail below 1100 px, so the content must hold at 1440, 1100
+    and 820 px wide. Let containers decide (`@container`, column `priority`, `hideBelow`), truncate long text,
+    never scroll sideways. Tokens only, so dark and light both work.
+12. **A missing piece goes into `@fogon/ui`,** not into the screen: the component with its test, a gallery fixture,
+    a row in the catalog below (a test fails without it). A piece two screens need is a missing piece.
+13. **Capture and look.** Add the screen to `apps/desktop/e2e/screens.spec.ts` (`await capture(page, "<screen>",
+    ready)`), run `pnpm --filter desktop e2e screens.spec.ts`, and open `e2e/screenshots/screens/<screen>-<theme>-<width>.png`
+    for both themes and the three widths. Do the declutter pass and list its changes in the PR.
+14. **Check:** `pnpm -r test` (the design rules run there), `pnpm --filter desktop typecheck`, `pnpm biome ci`.
+
+A list screen, modeled on Activity (`Thing`, `keys.things` and `ThingsError` stand for yours):
+
+```tsx
+import { buildPath, type components, keys } from "@fogon/fogond-client";
+import {
+  DataTable, type DataTableColumn, EmptyState, Page, PageHeader, runStatus, Section, StatusBadge, Timestamp,
+} from "@fogon/ui";
+import { useQuery } from "@tanstack/react-query";
+import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
+import { ThingsError } from "./errors.tsx";
+
+type Thing = components["schemas"]["Thing"];
+
+const COLUMNS: DataTableColumn<Thing>[] = [
+  { key: "status", header: "Status", width: "w-32", cell: (t) => <StatusBadge size="sm" status={runStatus(t.state)} /> },
+  { key: "name", header: "Name", grow: true, cell: (t) => t.name },
+  { key: "updated", header: "Updated", align: "end", priority: "low", cell: (t) => <Timestamp at={t.updated_at} /> },
+];
+
+/** Things: what this screen is for, in one line. */
+export function Things() {
+  const client = useFogond();
+  const connection = useConnectionState();
+  const ready = connection.kind === "connected" && !connection.setupMode;
+  const query = useQuery({
+    queryKey: keys.things(),
+    queryFn: () => client.get<Thing[]>(buildPath(["things"])),
+    enabled: ready,
+  });
+  return (
+    <Page header={<PageHeader title="Things" />}>
+      <Section title="Recent" count={query.data?.length}>
+        {query.isError ? (
+          <ThingsError error={query.error} onRetry={() => void query.refetch()} />
+        ) : (
+          <DataTable
+            label="Things"
+            columns={COLUMNS}
+            rows={query.data ?? []}
+            rowKey={(t) => t.id}
+            rowHref={(t) => `/things/${encodeURIComponent(t.id)}`}
+            renderLink={routerLink}
+            loading={query.data === undefined}
+            empty={<EmptyState title="No things yet" description="They show up once a station makes one." />}
+          />
+        )}
+      </Section>
+    </Page>
+  );
+}
+```
+
+A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ label: "Things", href: "/things" },
+{ label: thing.name }]} />}` to its `PageHeader`, as `screens/pass/Pass.tsx` does.
 
 ## Principles
 
@@ -236,7 +338,7 @@ no helper fits, add one here with a test.
 The rules every screen follows when it uses the catalog.
 
 - Use the shared component for the job; do not restyle a raw element. A missing component goes into `@fogon/ui`
-  (with a test, a gallery fixture and a catalog row), never into a screen.
+  (step 12 of the recipe), never into a screen.
 - A view has **one primary** button. A native `<select>` is never used: the shared `Select`, or a segmented control
   for two to four options.
 - **Destructive stays neutral until the confirm step.** The first button that starts a destructive action looks like
