@@ -217,6 +217,9 @@ struct Permissions {
 struct Hooks {
     #[serde(rename = "PreToolUse")]
     pre_tool_use: Vec<Matcher>,
+    /// E-002: the turn meter, only for a role whose document turns the toggle on.
+    #[serde(rename = "PostToolUse", skip_serializing_if = "Vec::is_empty")]
+    post_tool_use: Vec<Matcher>,
     #[serde(rename = "UserPromptSubmit", skip_serializing_if = "Vec::is_empty")]
     user_prompt_submit: Vec<Matcher>,
     #[serde(rename = "Stop", skip_serializing_if = "Vec::is_empty")]
@@ -283,6 +286,25 @@ fn turn_hooks(guard: &str, repos: &[String], pack: Option<String>) -> Vec<Matche
     }]
 }
 
+/// The turn meter hook (E-002): after every tool call Claude Code runs `fogon turn-meter`, which
+/// adds one line of context. A few files and no network: seconds at most, and it never fails.
+const TURN_METER_TIMEOUT_SECONDS: u32 = 30;
+
+/// The `PostToolUse` hooks of a role: the turn meter when its toggle is on, else none.
+fn post_tool_use_hooks(policy: &RolePolicy, guard: &str) -> Vec<Matcher> {
+    if !policy.turn_meter {
+        return Vec::new();
+    }
+    vec![Matcher {
+        matcher: Some("*"),
+        hooks: vec![Hook {
+            kind: "command",
+            command: format!("{guard} turn-meter"),
+            timeout: Some(TURN_METER_TIMEOUT_SECONDS),
+        }],
+    }]
+}
+
 /// The command Claude Code runs before every tool call of the role.
 pub(super) fn hook_command(guard: &str, dir: &str, role: &str) -> String {
     format!("{guard} guard --policy {dir}/roles/{role}/policy.json")
@@ -343,6 +365,7 @@ pub(super) fn settings_json(
                     timeout: None,
                 }],
             }],
+            post_tool_use: post_tool_use_hooks(policy, guard),
             user_prompt_submit: turn_hooks(guard, repos, memory.map(|m| m.pack.clone())),
             stop: memory.map_or_else(Vec::new, |m| {
                 vec![Matcher {
@@ -432,6 +455,7 @@ fn ci_gate_settings_json(
                     timeout: None,
                 }],
             }],
+            post_tool_use: Vec::new(),
             user_prompt_submit,
             stop: Vec::new(),
         },
@@ -605,6 +629,7 @@ mod tests {
             network: false,
             git_scope,
             gh,
+            turn_meter: false,
         }
     }
 
@@ -634,6 +659,58 @@ mod tests {
         let without = policy_json(&policy(None, None), false, None);
         assert!(!without.contains("git_scope") && !without.contains("\"gh\""));
         assert!(!without.contains("open_commands"));
+    }
+
+    fn settings(turn_meter: bool) -> String {
+        let mut policy = policy(None, None);
+        policy.turn_meter = turn_meter;
+        let options = InstallOptions {
+            os_sandbox: true,
+            open_commands: false,
+            dir: "/home/x/.fogon".into(),
+            guard: "/opt/fogon/bin/fogon".into(),
+            stack_commands: fogon_core::factory::domain::StackCommands::default(),
+            allow_group_writable_guard: false,
+            attribution: false,
+            mcp: None,
+            orchestrator_host: None,
+            repos: Vec::new(),
+            ci_gate: None,
+            workflow: None,
+        };
+        settings_json(
+            &policy,
+            "/opt/fogon/bin/fogon",
+            ("/home/x/.fogon", true),
+            &options,
+            None,
+        )
+    }
+
+    /// E-002: with the toggle off the settings carry no `PostToolUse` at all (they are what they
+    /// were before the toggle existed); with it on they gain exactly the meter's hook.
+    #[test]
+    fn the_turn_meter_adds_exactly_one_post_tool_use_hook_and_off_adds_none() {
+        let off = settings(false);
+        assert!(
+            !off.contains("PostToolUse") && !off.contains("turn-meter"),
+            "{off}"
+        );
+        let mut on: serde_json::Value = serde_json::from_str(&settings(true)).unwrap();
+        let hook = on["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PostToolUse")
+            .unwrap();
+        assert_eq!(
+            hook,
+            serde_json::json!([{"matcher": "*", "hooks": [{
+                "type": "command",
+                "command": "/opt/fogon/bin/fogon turn-meter",
+                "timeout": 30
+            }]}])
+        );
+        assert_eq!(on, serde_json::from_str::<serde_json::Value>(&off).unwrap());
     }
 
     /// D83: `open_commands` is written only when on.

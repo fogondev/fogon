@@ -31,6 +31,17 @@ pub(crate) struct Source {
     network: bool,
     git_scope: Option<String>,
     gh: Option<Vec<String>>,
+    /// Written only when on (E-002), so the source of every other install is as it was.
+    #[serde(default, skip_serializing_if = "is_off")]
+    turn_meter: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+const fn is_off(value: &bool) -> bool {
+    !*value
 }
 
 impl Source {
@@ -45,6 +56,7 @@ impl Source {
             network: policy.network,
             git_scope: policy.git_scope.map(|s| s.as_str().to_owned()),
             gh: policy.gh.clone(),
+            turn_meter: policy.turn_meter,
         }
     }
 
@@ -69,6 +81,7 @@ impl Source {
                 network: self.network,
                 git_scope,
                 gh: self.gh,
+                turn_meter: self.turn_meter,
             },
             self.attribution,
         ))

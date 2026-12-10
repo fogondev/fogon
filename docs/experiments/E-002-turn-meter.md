@@ -2,7 +2,8 @@
 
 - **Status:** proposed
 - **Kind:** behavior (evals)
-- **Toggle:** `turn_meter`, off by default; recorded in each run's recipe (`toggles`)
+- **Toggle:** `turn_meter`, off by default (`toggles: {turn_meter: true}` in the `ROLE.md` front matter; see
+  `docs/usage/turn-meter.md`); recorded in each run's recipe (`toggles`)
 - **Decision:** pending
 
 ## Change

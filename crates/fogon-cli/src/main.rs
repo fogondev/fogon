@@ -24,6 +24,7 @@ mod sandbox;
 mod stats;
 mod store;
 mod sync;
+mod turn_meter;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,13 @@ enum Command {
         #[arg(long = "repo", value_name = "URL")]
         repos: Vec<String>,
     },
+    /// The `PostToolUse` hook of the turn meter (E-002, toggle `turn_meter`): reads the hook event on
+    /// stdin and prints the JSON that adds one line of context after the tool call: its number,
+    /// the tokens used so far and the time since the run started, all read from the session
+    /// transcript.
+    ///
+    /// Never fails a turn: anything it cannot read prints nothing and exits 0.
+    TurnMeter,
     /// The `UserPromptSubmit` hook of the mechanical `ci-gate` agent (D76): `fogon gate integration
     /// --gh <PATH> --chief-of-staff <ID> --project <ID>=<URL>@<BASE>...`.
     ///
@@ -490,7 +498,9 @@ fn main() -> ExitCode {
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, (&config, cli.state));
         }
-        Some(Command::Gate { .. } | Command::Sandbox(_)) | None => return ExitCode::SUCCESS,
+        Some(Command::Gate { .. } | Command::Sandbox(_) | Command::TurnMeter) | None => {
+            return ExitCode::SUCCESS;
+        }
         Some(Command::Stats(args)) => {
             let setup = setup(&config, cli.state, &*keychain);
             return stats_command(&mut out, &mut err, setup, &args);
@@ -561,6 +571,11 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
     match cli.command.take() {
         Some(Command::Gate { args }) => Some(gate::run(out, err, &args, home)),
         Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
+        Some(Command::TurnMeter) => Some(turn_meter::run(
+            out,
+            &mut std::io::stdin().lock(),
+            turn_meter::clock(),
+        )),
         other => {
             cli.command = other;
             None

@@ -11,6 +11,7 @@ mod grader;
 mod guard;
 mod install;
 mod provider;
+mod turn_meter;
 
 pub use container_install::{install_from_source, read_source};
 pub use grader::{ClaudeCodeGrader, GRADER_DENIED_TOOLS};
@@ -19,3 +20,4 @@ pub use install::FsPermissionsInstaller;
 pub use provider::{
     CONTAINER_CONFIG_DIR, ClaudeCodeProvider, ClaudeInstallRenderer, config_dir_of,
 };
+pub use turn_meter::{MAX_TRANSCRIPT_BYTES, hook_output, transcript_path};
