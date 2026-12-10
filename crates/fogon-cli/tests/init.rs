@@ -179,11 +179,11 @@ fn the_non_interactive_onboarding_goes_from_an_empty_home_to_a_passing_doctor() 
     assert!(!text.contains("token:"), "{text}");
     assert!(text.contains("telemetry: false"), "{text}");
     // 1 runtime + one agent per role.
-    assert_eq!(
-        text.matches("  - name: ").count(),
-        1 + fogon_core::factory::domain::Role::ALL.len(),
-        "{text}"
-    );
+    assert_eq!(text.matches("  - name: ").count(), 1 + 4, "{text}");
+    // D91: the v1 brigade is the Chief of Staff, the Developer, QA and the CI gate.
+    for role in ["architect", "ciso", "devops"] {
+        assert!(!text.contains(&format!("role: \"{role}\"")), "{text}");
+    }
     // AC21: the QA is an agent of the brigade, and it is in every project's team (D53).
     assert!(
         text.contains("  - name: \"qa\"\n    role: \"qa\"\n"),
@@ -475,14 +475,14 @@ fn a_local_clone_becomes_a_home_project_with_the_whole_brigade() {
     let positions: Vec<usize> = steps.iter().map(|s| position(&run.stdout, s)).collect();
     assert!(positions.is_sorted(), "{}", run.stdout);
     assert!(
-        run.stdout.contains("6 agents; 1 project)"),
+        run.stdout.contains("4 agents; 1 project)"),
         "{}",
         run.stdout
     );
     let text = std::fs::read_to_string(setup.file()).unwrap();
     assert!(text.contains("home: true"), "{text}");
     assert!(text.contains(MEMORY), "{text}");
-    for role in ["chief-of-staff", "architect", "developer", "devops", "ciso"] {
+    for role in ["chief-of-staff", "developer", "qa", "ci-gate"] {
         assert!(text.matches(&format!("\"{role}\"")).count() >= 2, "{text}");
     }
     let again = setup.run(&["doctor"], "", &[]);

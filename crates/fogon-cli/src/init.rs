@@ -743,7 +743,7 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
     let path = path.display();
     match action {
         FactoryFileAction::Create => format!(
-            "  create   {path}   ({}, workspace {}; runtime {}; 6 agents; {} project{})",
+            "  create   {path}   ({}, workspace {}; runtime {}; 4 agents; {} project{})",
             destination_of(&answers.url),
             answers.workspace,
             answers.runtime,
@@ -1038,7 +1038,7 @@ mod tests {
         assert!(asked[6].starts_with("Repository of the factory memory"));
         assert_eq!(asked[7], TELEMETRY_QUESTION);
         assert!(shown.contains("  project web (https://github.com/acme/Web.git)"));
-        assert!(shown.contains("6 agents; 1 project)"), "{shown}");
+        assert!(shown.contains("4 agents; 1 project)"), "{shown}");
         let file = file.unwrap();
         assert!(file.contains("home: true"), "{file}");
         assert!(file.contains(memory), "{file}");
