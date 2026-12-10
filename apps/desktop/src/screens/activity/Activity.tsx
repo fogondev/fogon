@@ -1,57 +1,113 @@
 import { buildPath, type components, isIssueKey, isName, keys } from "@fogon/fogond-client";
 import {
   Button,
-  Chip,
-  type ChipTone,
+  DataTable,
+  type DataTableColumn,
+  type DateRange,
+  DateRangePicker,
   EmptyState,
-  Input,
-  PageTitle,
-  SectionHeading,
-  Skeleton,
+  FieldError,
+  formatDuration,
+  formatTokens,
+  IssueLink,
+  Page,
+  PageHeader,
+  runStatus,
+  SearchInput,
+  Section,
+  SegmentedControl,
+  StationAvatar,
+  StatusBadge,
+  stationName,
+  Timestamp,
+  Toolbar,
 } from "@fogon/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
-import { SafeText } from "../chat/SafeText.tsx";
-import { dayToInstant, formatCount, formatDuration } from "./format.ts";
+import { rangeToParams } from "./format.ts";
 import { Stats } from "./Stats.tsx";
-import { ActivityError, Field, Segmented, useDebounced } from "./shared.tsx";
+import { ActivityError, routerLink, useDebounced, Value } from "./shared.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
-type Page = { runs: ActivityRun[]; next_cursor: string | null };
+type RunsPage = { runs: ActivityRun[]; next_cursor: string | null };
 type RunStatus = ActivityRun["activity_status"];
 type StatusFilter = RunStatus | "all";
 
-const STATUS_LABEL: Record<RunStatus, string> = {
-  running: "Running",
-  waiting_on_you: "Waiting on you",
-  completed: "Completed",
-  failed: "Failed",
-};
-
-const STATUS_TONE: Record<RunStatus, ChipTone> = {
-  running: "running",
-  waiting_on_you: "warning",
-  completed: "success",
-  failed: "failed",
-};
-
+// The labels are the status vocabulary's, in the order a human looks for them: what is cooking, what waits on them.
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: "all", label: "All" },
-  { value: "running", label: "Running" },
+  { value: "running", label: "Cooking" },
   { value: "waiting_on_you", label: "Waiting on you" },
   { value: "failed", label: "Failed" },
-  { value: "completed", label: "Completed" },
+  { value: "completed", label: "Done" },
+];
+
+const NO_DATES: DateRange = { since: null, until: null };
+
+/** Where a run's issue opens: its detail on the service board. */
+function issueHref(run: ActivityRun): string | undefined {
+  return isIssueKey(run.issue.key)
+    ? `/service?${new URLSearchParams({ issue: run.issue.key })}`
+    : undefined;
+}
+
+const COLUMNS: DataTableColumn<ActivityRun>[] = [
+  {
+    key: "status",
+    header: "Status",
+    cell: (run) => <StatusBadge status={runStatus(run.activity_status)} size="sm" />,
+    width: "w-32",
+  },
+  {
+    key: "issue",
+    header: "Issue",
+    // Untrusted text renders as text: the key and the title are plain strings, never markup.
+    cell: (run) => <IssueLink issueKey={run.issue.key} title={run.issue.title ?? undefined} />,
+    grow: true,
+  },
+  {
+    key: "station",
+    header: "Station",
+    cell: (run) => (
+      <span className="inline-flex items-center gap-2">
+        <StationAvatar station={run.agent ?? "unmapped"} size="xs" />
+        <span className={run.agent === null ? "text-ink-faint" : undefined}>
+          {stationName(run.agent)}
+        </span>
+      </span>
+    ),
+    priority: "medium",
+  },
+  {
+    key: "started",
+    header: "Started",
+    cell: (run) => <Timestamp at={run.started_at ?? run.created_at} />,
+    align: "end",
+  },
+  {
+    key: "duration",
+    header: "Duration",
+    cell: (run) => <Value text={formatDuration(run.duration_seconds)} />,
+    align: "end",
+    priority: "low",
+  },
+  {
+    key: "tokens",
+    header: "Tokens",
+    cell: (run) => <Value text={formatTokens(run.tokens.total)} />,
+    align: "end",
+    priority: "low",
+  },
 ];
 
 /** Activity: the runs, newest first, with their filters, and the stats of a period. */
 export function Activity() {
   return (
-    <main className="flex flex-col gap-6 p-8">
-      <PageTitle>Activity</PageTitle>
+    <Page header={<PageHeader title="Activity" />}>
       <Runs />
       <Stats />
-    </main>
+    </Page>
   );
 }
 
@@ -62,18 +118,26 @@ function Runs() {
   const [status, setStatus] = useState<StatusFilter>("all");
   const [station, setStation] = useState("");
   const [issue, setIssue] = useState("");
-  const [since, setSince] = useState("");
-  const [until, setUntil] = useState("");
+  const [dates, setDates] = useState<DateRange>(NO_DATES);
+  const stationErrorId = useId();
+  const issueErrorId = useId();
 
   const stationError =
     station === "" || isName(station) ? null : "A station name looks like developer.";
   const issueError = issue === "" || isIssueKey(issue) ? null : "An issue key looks like FOGO-12.";
-  const sinceAt = dayToInstant(since);
-  const untilAt = dayToInstant(until);
-  const rangeError =
-    sinceAt !== null && untilAt !== null && untilAt <= sinceAt
-      ? "Until must be after Since."
-      : null;
+  const range = rangeToParams(dates);
+  const filtered =
+    status !== "all" ||
+    station !== "" ||
+    issue !== "" ||
+    dates.since !== null ||
+    dates.until !== null;
+  const clear = () => {
+    setStatus("all");
+    setStation("");
+    setIssue("");
+    setDates(NO_DATES);
+  };
 
   // Only valid values reach the daemon; the fields settle for a moment before it is asked.
   const filters = useDebounced(
@@ -81,8 +145,8 @@ function Runs() {
       status: status === "all" ? undefined : status,
       agent: stationError === null && station !== "" ? station : undefined,
       issue: issueError === null && issue !== "" ? issue : undefined,
-      since: sinceAt ?? undefined,
-      until: rangeError === null ? (untilAt ?? undefined) : undefined,
+      since: range.since,
+      until: range.until,
     },
     300,
   );
@@ -90,7 +154,7 @@ function Runs() {
   const query = useInfiniteQuery({
     queryKey: keys.activity(filters),
     queryFn: ({ pageParam }) =>
-      client.get<Page>(buildPath(["activity"], { ...filters, cursor: pageParam })),
+      client.get<RunsPage>(buildPath(["activity"], { ...filters, cursor: pageParam })),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: ready,
@@ -98,73 +162,97 @@ function Runs() {
   const runs = query.data?.pages.flatMap((page) => page.runs) ?? [];
 
   return (
-    <section aria-label="Runs section" className="flex flex-col gap-4">
-      <SectionHeading>Runs</SectionHeading>
-      <div className="flex flex-wrap items-start gap-4">
-        <Segmented label="Status" value={status} options={STATUS_OPTIONS} onChange={setStatus} />
-        <Field label="Station" error={stationError}>
-          {(p) => <Input {...p} value={station} onChange={(e) => setStation(e.target.value)} />}
-        </Field>
-        <Field label="Issue" error={issueError}>
-          {(p) => <Input {...p} value={issue} onChange={(e) => setIssue(e.target.value)} />}
-        </Field>
-        <Field label="Since">
-          {(p) => (
-            <Input {...p} type="date" value={since} onChange={(e) => setSince(e.target.value)} />
-          )}
-        </Field>
-        <Field label="Until" error={rangeError}>
-          {(p) => (
-            <Input {...p} type="date" value={until} onChange={(e) => setUntil(e.target.value)} />
-          )}
-        </Field>
+    <Section title="Runs">
+      <div className="flex flex-col gap-1">
+        <Toolbar
+          label="Run filters"
+          actions={
+            filtered ? (
+              <Button variant="ghost" size="sm" onClick={clear}>
+                Clear filters
+              </Button>
+            ) : undefined
+          }
+        >
+          <SegmentedControl
+            label="Status"
+            size="sm"
+            value={status}
+            onValueChange={setStatus}
+            options={STATUS_OPTIONS}
+          />
+          <SearchInput
+            label="Station"
+            size="sm"
+            placeholder="Station"
+            fieldClassName="w-32"
+            value={station}
+            onValueChange={setStation}
+            aria-invalid={stationError !== null}
+            aria-describedby={stationError === null ? undefined : stationErrorId}
+            clearLabel="Clear the station"
+          />
+          <SearchInput
+            label="Issue"
+            size="sm"
+            placeholder="FOGO-…"
+            fieldClassName="w-28"
+            value={issue}
+            onValueChange={setIssue}
+            aria-invalid={issueError !== null}
+            aria-describedby={issueError === null ? undefined : issueErrorId}
+            clearLabel="Clear the issue"
+          />
+          <DateRangePicker label="Dates" size="sm" value={dates} onChange={setDates} />
+        </Toolbar>
+        {stationError === null ? null : <FieldError id={stationErrorId}>{stationError}</FieldError>}
+        {issueError === null ? null : <FieldError id={issueErrorId}>{issueError}</FieldError>}
       </div>
       {query.isError ? (
         <ActivityError error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.data === undefined ? (
-        <Skeleton className="h-32 w-full" />
-      ) : runs.length === 0 ? (
-        <EmptyState title="No runs match" description="Nothing has run with these filters yet." />
       ) : (
         <>
-          <ul aria-label="Runs" className="flex flex-col divide-y divide-surface-border">
-            {runs.map((run) => (
-              <RunRow key={run.id} run={run} />
-            ))}
-          </ul>
+          <DataTable
+            label="Runs"
+            columns={COLUMNS}
+            rows={runs}
+            rowKey={(run) => run.id}
+            rowHref={issueHref}
+            linkColumn="issue"
+            renderLink={routerLink}
+            loading={query.data === undefined}
+            empty={
+              filtered ? (
+                <EmptyState
+                  title="No runs match"
+                  description="Nothing has run with these filters."
+                  action={
+                    <Button size="sm" onClick={clear}>
+                      Clear filters
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="No runs yet"
+                  description="When a station starts cooking, its runs show up here."
+                />
+              )
+            }
+          />
           {query.hasNextPage ? (
-            <div>
+            <div className="flex justify-center">
               <Button
                 size="sm"
                 disabled={query.isFetchingNextPage}
                 onClick={() => void query.fetchNextPage()}
               >
-                Load more
+                {query.isFetchingNextPage ? "Loading…" : "Load more"}
               </Button>
             </div>
           ) : null}
         </>
       )}
-    </section>
-  );
-}
-
-function RunRow({ run }: { run: ActivityRun }) {
-  const when = new Date(run.created_at);
-  return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-body-sm">
-      <Chip tone={STATUS_TONE[run.activity_status]}>{STATUS_LABEL[run.activity_status]}</Chip>
-      <span className="font-medium text-ink-foreground">
-        <SafeText text={run.description} />
-      </span>
-      <span className="min-w-0 flex-1 truncate text-ink-muted">
-        {run.issue.title === null ? null : <SafeText text={run.issue.title} />}
-      </span>
-      <span className="text-ink-muted">{formatDuration(run.duration_seconds)}</span>
-      <span className="text-ink-muted">{`${formatCount(run.tokens.total)} tokens`}</span>
-      <time dateTime={run.created_at} className="text-label text-ink-faint">
-        {Number.isNaN(when.getTime()) ? "" : when.toLocaleString()}
-      </time>
-    </li>
+    </Section>
   );
 }

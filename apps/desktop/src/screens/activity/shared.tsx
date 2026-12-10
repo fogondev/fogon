@@ -1,7 +1,8 @@
 import { FogondError } from "@fogon/fogond-client";
-import { Button, FieldError, Notice } from "@fogon/ui";
+import { Button, FieldError, type LinkRenderProps, Notice } from "@fogon/ui";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { Link } from "react-router";
+import { MISSING } from "./format.ts";
 
 /** `value`, but only after it has stopped changing for `ms`; the same object while its JSON is unchanged. */
 export function useDebounced<T>(value: T, ms: number): T {
@@ -13,6 +14,43 @@ export function useDebounced<T>(value: T, ms: number): T {
     return () => clearTimeout(timer);
   }, [json, ms]);
   return settled;
+}
+
+/** Draws a shared component's link with the app's router. */
+export function routerLink({ href, className, children, ...rest }: LinkRenderProps) {
+  return (
+    <Link to={href} className={className} {...rest}>
+      {children}
+    </Link>
+  );
+}
+
+/** A table cell's value, or a faint dash when there is none (so "nothing" never reads as a zero). */
+export function Value({ text }: { text: string | null }) {
+  return text === null ? <span className="text-ink-faint">{MISSING}</span> : text;
+}
+
+/**
+ * A table with its visible title above it. The title is the table's caption for assistive technology already
+ * (`DataTable`'s `label`), so the visible one is hidden from it.
+ */
+export function TableBlock({
+  title,
+  className,
+  children,
+}: {
+  title: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={className}>
+      <p aria-hidden className="mb-1 text-label font-medium text-ink-muted">
+        {title}
+      </p>
+      {children}
+    </div>
+  );
 }
 
 /** A row of exclusive choices, shown as pressed buttons (the app has no native select). */
@@ -84,9 +122,13 @@ export function ActivityError({ error, onRetry }: { error: unknown; onRetry: () 
     case "setup_required":
       return (
         <Notice
+          tone="warning"
           title="Fogón is not set up yet"
           action={
-            <Link to="/welcome" className="text-status-running underline">
+            <Link
+              to="/welcome"
+              className="rounded-control text-body-sm font-medium text-ink-foreground underline underline-offset-4"
+            >
               Go to setup
             </Link>
           }
