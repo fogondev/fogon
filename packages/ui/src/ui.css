@@ -99,3 +99,31 @@ html {
     animation-duration: var(--fogon-duration-fast);
   }
 }
+
+/* A cooking status dot breathes out a ring (the one UI loop besides Ember; design/ui-design.md, "Motion"). */
+@keyframes fogon-status-pulse {
+  from {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+
+.fogon-status-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: fogon-status-pulse 1.6s var(--fogon-ease-out) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fogon-status-live::after {
+    animation: none;
+    opacity: 0;
+  }
+}

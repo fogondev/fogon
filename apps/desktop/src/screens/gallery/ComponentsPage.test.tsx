@@ -43,6 +43,12 @@ describe("the components gallery page (AC8, AC9c)", () => {
       "date-range-picker",
       "timestamp",
       "labels",
+      "status-badge",
+      "status-dot",
+      "station-avatar",
+      "monogram",
+      "issue-link",
+      "kbd",
     ]) {
       expect(FIXTURE_NAMES).toContain(name);
     }

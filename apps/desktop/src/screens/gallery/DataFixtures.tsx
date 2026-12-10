@@ -1,11 +1,19 @@
 import {
+  AVATAR_SIZES,
   formatCost,
   formatDuration,
   formatTokens,
+  IssueLink,
   issueStatusLabel,
+  Kbd,
+  Monogram,
+  StationAvatar,
+  StatusBadge,
+  StatusDot,
   stationName,
   Timestamp,
 } from "@fogon/ui";
+import { STATUS_KEYS } from "@fogon/ui-tokens/status";
 import type { ReactNode } from "react";
 
 /** Whether a fixture is shown alone (overlays open by themselves then, and stay closed in the full page). */
@@ -31,6 +39,17 @@ function Pair({ raw, shown }: { raw: string; shown: ReactNode }) {
   );
 }
 
+/** The five stations and two the kit has no color for. */
+export const GALLERY_STATIONS = [
+  "chief-of-staff",
+  "architect",
+  "developer",
+  "devops",
+  "ciso",
+  "qa",
+  "release-manager",
+] as const;
+
 /** The data and display components of `packages/ui`, one fixture each. */
 export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   timestamp: () => (
@@ -55,6 +74,102 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         shown={<Timestamp at={minutesAgo(5)} format="datetime" timeZone={ZONE} />}
       />
     </dl>
+  ),
+  "status-badge": () => (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {STATUS_KEYS.map((status) => (
+          <StatusBadge key={status} status={status} />
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {STATUS_KEYS.map((status) => (
+          <StatusBadge key={status} status={status} size="sm" />
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge status="cooking" size="sm" label={issueStatusLabel("in_dev")} />
+        <StatusBadge status="waiting" size="sm" label={issueStatusLabel("ready_for_human")} />
+      </div>
+    </div>
+  ),
+  "status-dot": () => (
+    <div className="flex flex-wrap items-center gap-5">
+      {STATUS_KEYS.map((status) => (
+        <span key={status} className="inline-flex items-center gap-2 text-body-sm text-ink-muted">
+          <StatusDot status={status} decorative />
+          {status}
+        </span>
+      ))}
+    </div>
+  ),
+  "station-avatar": () => (
+    <div className="flex flex-col gap-4">
+      {(["icon", "initials"] as const).map((variant) => (
+        <div key={variant} className="flex flex-wrap items-center gap-3">
+          {GALLERY_STATIONS.map((station) => (
+            <StationAvatar
+              key={station}
+              station={station}
+              variant={variant}
+              label={stationName(station)}
+            />
+          ))}
+        </div>
+      ))}
+      <div className="flex flex-wrap items-end gap-3">
+        {AVATAR_SIZES.map((size) => (
+          <StationAvatar key={size} station="developer" size={size} status="cooking" />
+        ))}
+        <StationAvatar station="chief-of-staff" size="lg" status="waiting" />
+        <StationAvatar station="ciso" size="lg" status="idle" />
+      </div>
+      <ul className="flex max-w-xs flex-col gap-2">
+        {GALLERY_STATIONS.slice(0, 5).map((station) => (
+          <li key={station} className="flex items-center gap-2 text-body-sm text-ink-foreground">
+            <StationAvatar station={station} size="xs" />
+            {stationName(station)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ),
+  monogram: () => (
+    <div className="flex flex-wrap items-center gap-3">
+      <Monogram name="fogon" active />
+      <Monogram name="fogon.dev" />
+      <Monogram name="kitchen-sink" size="sm" />
+      <Monogram name="Waitlist" size="default" />
+      <Monogram name="api" size="lg" label="Project api" />
+    </div>
+  ),
+  "issue-link": () => (
+    <div className="flex max-w-sm flex-col gap-2 text-body-sm">
+      <IssueLink issueKey="FOGO-2" title="Landing page hero and pricing copy" href="#issue" />
+      <IssueLink
+        issueKey="FOGO-153"
+        title="The waitlist API answers 429 when a burst of signups arrives at once from one address"
+        href="#issue"
+      />
+      <IssueLink issueKey="FOGO-7" href="#issue" />
+      <IssueLink issueKey="FOGO-9" title="Plain text, no link" />
+    </div>
+  ),
+  kbd: () => (
+    <div className="flex flex-wrap items-center gap-4 text-body-sm text-ink-muted">
+      <span className="inline-flex items-center gap-2">
+        Search <Kbd keys={["⌘", "K"]} label="Command K" />
+      </span>
+      <span className="inline-flex items-center gap-2">
+        Close <Kbd keys={["Esc"]} />
+      </span>
+      <span className="inline-flex items-center gap-2">
+        New line <Kbd keys={["Shift", "Enter"]} />
+      </span>
+      <span className="inline-flex items-center gap-2">
+        Collapse the sidebar <Kbd keys={["⌘", "\\"]} label="Command backslash" />
+      </span>
+    </div>
   ),
   labels: () => (
     <dl className="grid max-w-md grid-cols-[10rem_1fr] gap-x-4 gap-y-2">

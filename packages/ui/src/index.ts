@@ -1,5 +1,13 @@
 /** The shared components of the app: shadcn/ui copied as source and restyled with the tokens. */
 export {
+  AVATAR_SIZES,
+  type AvatarSize,
+  Monogram,
+  type MonogramProps,
+  StationAvatar,
+  type StationAvatarProps,
+} from "./avatar.tsx";
+export {
   Breadcrumb,
   type BreadcrumbItem,
   type BreadcrumbLinkProps,
@@ -41,6 +49,8 @@ export {
 } from "./feedback.tsx";
 export { PageTitle, SectionHeading } from "./headings.tsx";
 export { Input, type InputProps, Textarea, type TextareaProps } from "./input.tsx";
+export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
+export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
   formatAbsoluteTime,
   formatClockTime,
@@ -71,6 +81,7 @@ export {
   Toolbar,
   type ToolbarProps,
 } from "./layout.tsx";
+export type { LinkRenderProps, RenderLink } from "./lib/link.tsx";
 export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
 export { ScrollArea } from "./scroll-area.tsx";
 export { SearchInput, type SearchInputProps } from "./search-input.tsx";
@@ -80,6 +91,12 @@ export {
   type SegmentedOption,
 } from "./segmented-control.tsx";
 export { Select, type SelectOption, type SelectProps } from "./select.tsx";
+export {
+  StatusBadge,
+  type StatusBadgeProps,
+  StatusDot,
+  type StatusDotProps,
+} from "./status.tsx";
 export { Card, CHIP_TONES, Chip, type ChipProps, type ChipTone, Skeleton } from "./surface.tsx";
 export {
   Tabs,
