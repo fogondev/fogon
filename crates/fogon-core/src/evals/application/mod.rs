@@ -23,8 +23,8 @@ pub use judge::{
 };
 pub use ports::{CaseFile, CaseParser, InstallRenderer, RecordFile, SuiteError, SuiteSource};
 pub use real::{
-    AgentInputs, AgentProvider, MIN_FREE_BYTES, RealError, RealPorts, RealReport, RealRequest,
-    RealRunReport, RealWorkspace, RunSide, StopTiming, run_real,
+    AgentInputs, AgentProvider, MAX_JOBS, MIN_FREE_BYTES, RealError, RealPorts, RealReport,
+    RealRequest, RealRunReport, RealWorkspace, RunSide, StopTiming, run_real,
 };
 pub use run::{AgentRunner, CaseWorkspace, Prepared, RecordSink, RunOptions, RunOutcome, run_case};
 pub use setup::{

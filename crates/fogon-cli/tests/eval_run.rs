@@ -389,6 +389,32 @@ fn without_a_terminal_it_refuses_and_runs_nothing() {
 }
 
 #[test]
+fn jobs_outside_1_to_8_are_refused_with_exit_2_and_nothing_runs() {
+    let world = World::new();
+    for jobs in ["0", "9", "x"] {
+        let output = world.command(&["--jobs", jobs]).output().unwrap();
+        let (_, stderr) = text(&output);
+        assert_eq!(output.status.code(), Some(2), "{jobs}: {stderr}");
+        assert!(stderr.contains("--jobs"), "{jobs}: {stderr}");
+    }
+    assert_eq!(world.ran(), 0);
+}
+
+#[test]
+fn with_jobs_2_both_runs_happen_and_finish_as_with_one() {
+    if !have_script() {
+        return;
+    }
+    let world = World::new();
+    let (code, output) = world.answered("y", &["--jobs", "2"]);
+    assert_eq!(code, Some(0), "{output}");
+    assert_eq!(world.ran(), 2, "{output}");
+    assert!(output.contains("eval run: 2 runs"), "{output}");
+    let first = output.find("baseline #1").unwrap();
+    assert!(first < output.find("candidate #1").unwrap(), "{output}");
+}
+
+#[test]
 fn a_leftover_container_is_listed_and_never_killed() {
     // AC 78, first part
     let world = World::new();

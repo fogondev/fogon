@@ -283,7 +283,7 @@ Claude Code writes under `config/` (sessions, caches) are not compared.
 ### Run it: `fogon eval run`
 
 ```sh
-fogon eval run --baseline roles --candidate ../my-candidate-roles [--case <id>]... [--repeat 2] [--reuse <dir>]
+fogon eval run --baseline roles --candidate ../my-candidate-roles [--case <id>]... [--repeat 2] [--jobs 4] [--reuse <dir>]
 ```
 
 From the repository root, after `fogon eval setup`, typed by you in a plain terminal. Before anything else it refuses,
@@ -297,6 +297,16 @@ Then it selects the cases whose inputs differ between the two packs, prints the 
 goes on; there is no flag to skip it. The cap is 50,000,000 tokens for the whole invocation (D86) and cannot be raised by a flag. A case without
 `budget.tokens` is planned at 400,000 tokens, twice what a real run spent.
 
+- **`--jobs N` (1 to 8, default 1)** runs up to N runs at once, in plan order, so 108 runs take a fraction of the time
+  for the same tokens (`make experiment` passes 4, `JOBS=` changes it). The cap is for all of them together: a run
+  starts only when what finished runs spent, plus the budgets of the runs in flight, plus its own budget fit under
+  50,000,000 tokens; if they do not and a run is in flight it waits for that run to finish (its reservation becomes
+  what it really spent), and if nothing is in flight it is `not run (budget)`. Every container's stream also adds to one
+  live total, and all running containers are killed as their lines arrive once it reaches the cap. A `budget` outcome,
+  a refused run or an interrupt stops starting new runs; the ones already running finish or are interrupted. The lines,
+  `(total N)` and the report come in plan order whatever the finishing order; the `<n>` of a record file counts runs in
+  the order they finished. A run is a little slower under load, on both sides alike because the sides alternate in the
+  plan, so a comparison of time stays fair (use fewer jobs when comparing time closely).
 - **Where things go.** Records are written to `--out` (default `evals/runs/<run id>`), one file per run:
   `<case>.<baseline|candidate>.<n>.json`. A `--out` that already holds records is refused. Run roots are made under
   `~/.fogon/eval-runs/<run id>/` (mode 700; Colima shares the home directory with its VM and not the system temporary

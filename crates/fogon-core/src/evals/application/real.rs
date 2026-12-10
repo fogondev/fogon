@@ -6,9 +6,10 @@
 //! its limit. Every kill goes through [`ContainerEngine::kill`].
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use super::{
@@ -23,6 +24,8 @@ use crate::shared::domain::Secret;
 
 /// Free space the host must have before a run is materialized (CISO N14).
 pub const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// The most runs `fogon eval run --jobs` starts at once.
+pub const MAX_JOBS: u32 = 8;
 const REDACTED: &str = "[redacted]";
 
 /// The clock of stopping a container and of watching a silent one. The defaults are the spec's
@@ -153,6 +156,8 @@ pub struct RealRequest<'a> {
     pub price_micro_usd_per_mtok: u64,
     /// The kill escalation and watchdog clock.
     pub timing: StopTiming,
+    /// How many runs may be in flight at once, `1..=`[`MAX_JOBS`] (anything else is clamped).
+    pub jobs: u32,
     /// A stop request the caller owns (SIGINT, SIGTERM, SIGHUP): once set, the running turn is
     /// stopped through the kill escalation and no further run starts.
     pub interrupt: &'a AtomicBool,
@@ -169,7 +174,7 @@ pub struct RealPorts<'a, W, E, P> {
     /// The provider.
     pub provider: &'a P,
     /// Where records go.
-    pub sink: &'a dyn RecordSink,
+    pub sink: &'a (dyn RecordSink + Sync),
     /// The person at the terminal.
     pub terminal: &'a mut dyn Terminal,
 }
@@ -248,7 +253,7 @@ where
     W: RealWorkspace + Sync,
     W::Handle: Sync,
     E: ContainerEngine + Sync,
-    P: AgentProvider,
+    P: AgentProvider + Sync,
 {
     let RealPorts {
         baseline,
@@ -399,10 +404,149 @@ struct Exec<'a, W, E, P> {
     candidate: &'a W,
     engine: &'a E,
     provider: &'a P,
-    sink: &'a dyn RecordSink,
+    sink: &'a (dyn RecordSink + Sync),
     request: &'a RealRequest<'a>,
 }
 
+/// What a worker hands back: the finished run, or why the invocation must end.
+type Finish = Result<Ran, RealError>;
+
+struct Ran {
+    record: RunRecord,
+    kept: Option<String>,
+    notes: Notes,
+}
+
+/// What the plan did with a run, held until every run before it has been printed.
+enum Slot {
+    Ran(Box<Ran>),
+    Skipped(String),
+}
+
+/// Sends the run's end when the worker leaves, also by a panic, so the scheduler never waits for a
+/// run that is gone.
+struct Ending<'a> {
+    done: &'a Sender<(usize, Finish)>,
+    index: usize,
+    sent: bool,
+}
+
+impl Ending<'_> {
+    fn send(mut self, finish: Finish) {
+        self.sent = true;
+        let _ = self.done.send((self.index, finish));
+    }
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        if !self.sent {
+            let _ = self.done.send((
+                self.index,
+                Err(RealError("a run ended abnormally".to_owned())),
+            ));
+        }
+    }
+}
+
+/// Where the invocation stands: what finished runs spent, what runs in flight may still spend,
+/// why nothing more starts, and the runs not yet printed.
+#[derive(Default)]
+struct Schedule {
+    spent: u64,
+    reserved: u64,
+    in_flight: usize,
+    stopped: Option<&'static str>,
+    failure: Option<RealError>,
+    slots: BTreeMap<usize, Slot>,
+    printed: usize,
+    total: u64,
+}
+
+impl Schedule {
+    fn stop(&mut self, reason: &'static str) {
+        // An interrupt is the reason that stands, as it always was.
+        if self.stopped != Some("interrupted") {
+            self.stopped = Some(reason);
+        }
+    }
+
+    /// A run ended: its reservation becomes what it spent.
+    fn finish(&mut self, budget: u64, index: usize, finish: Finish, report: &mut RealReport) {
+        self.in_flight -= 1;
+        self.reserved = self.reserved.saturating_sub(budget);
+        match finish {
+            Err(error) => {
+                self.failure.get_or_insert(error);
+            }
+            Ok(ran) => {
+                self.spent = self.spent.saturating_add(ran.notes.tokens);
+                match ran.record.turns.first().map(|t| t.outcome.as_str()) {
+                    Some("budget") => self.stop("budget"),
+                    Some("refused") => self.stop("stopped after a refused run"),
+                    _ => {}
+                }
+                if ran.notes.interrupted {
+                    report.interrupted = true;
+                    self.stopped = Some("interrupted");
+                }
+                self.slots.insert(index, Slot::Ran(Box::new(ran)));
+            }
+        }
+    }
+
+    /// Prints, in plan order, every run whose predecessors are all printed.
+    fn flush(&mut self, planned: &[Planned<'_>], report: &mut RealReport, out: &mut dyn Write) {
+        while let Some(slot) = self.slots.remove(&self.printed) {
+            let run = &planned[self.printed];
+            self.printed += 1;
+            let name = format!("{} {}", printable(&run.case.id), run.side.label());
+            match slot {
+                Slot::Skipped(line) => {
+                    let _ = writeln!(out, "{line}");
+                    report.not_run.push(line);
+                }
+                Slot::Ran(ran) => {
+                    let Ran {
+                        record,
+                        kept,
+                        notes,
+                    } = *ran;
+                    self.total = self.total.saturating_add(notes.tokens);
+                    let turn = record.turns.first().map(|t| t.outcome.as_str());
+                    let _ = writeln!(
+                        out,
+                        "{name} #{}: {}, {} tokens (total {}){}",
+                        run.repeat + 1,
+                        printable(turn.unwrap_or("unknown")),
+                        notes.tokens,
+                        self.total,
+                        if notes.interrupted {
+                            " (interrupted)"
+                        } else {
+                            ""
+                        }
+                    );
+                    if let Some(finding) = &notes.finding {
+                        let _ = writeln!(out, "  {finding}");
+                    }
+                    if let Some(kept) = &kept {
+                        let _ = writeln!(out, "  kept: {}", printable(kept));
+                    }
+                    report.runs.push(finished(run, record, notes));
+                }
+            }
+        }
+    }
+}
+
+/// Starts the planned runs in order, at most `request.jobs` at once, and reports them in order.
+///
+/// The cap is kept twice. A run starts only when what finished runs spent, plus the budgets of the
+/// runs in flight, plus its own budget stay within [`EVAL_TOKEN_CAP`]; when they do not and
+/// something is in flight it waits for that run (whose reservation becomes what it really spent),
+/// and when nothing is in flight it is `not run (budget)`. And every stream adds its tokens to one
+/// live total, so a container is killed when all of them together reach the cap.
 fn execute<W, E, P>(
     exec: &Exec<'_, W, E, P>,
     planned: &[Planned<'_>],
@@ -413,87 +557,119 @@ where
     W: RealWorkspace + Sync,
     W::Handle: Sync,
     E: ContainerEngine + Sync,
-    P: AgentProvider,
+    P: AgentProvider + Sync,
 {
     let request = exec.request;
-    let mut spent = 0u64;
-    let mut stopped: Option<&str> = None;
-    for (index, run) in planned.iter().enumerate() {
-        let name = format!("{} {}", printable(&run.case.id), run.side.label());
-        let budget = run.case.budget.tokens.unwrap_or(DEFAULT_CASE_BUDGET);
-        if request.interrupt.load(Ordering::SeqCst) {
-            report.interrupted = true;
-            stopped = Some("interrupted");
-        }
-        let over = spent.saturating_add(budget) > EVAL_TOKEN_CAP;
-        if let Some(reason) = stopped.or(over.then_some("budget")) {
-            let line = format!("{name}: not run ({reason})");
-            let _ = writeln!(out, "{line}");
-            report.not_run.push(line);
-            continue;
-        }
-        let workspace = match run.side {
-            RunSide::Baseline => exec.baseline,
-            RunSide::Candidate => exec.candidate,
-        };
-        if workspace.free_bytes() < MIN_FREE_BYTES {
-            return refuse("not enough free disk space to run");
-        }
-        let runner = ContainerRunner {
-            workspace,
-            engine: exec.engine,
-            provider: exec.provider,
-            token: request.token,
-            name: format!("fogon-eval-{}-{}", request.run_id, index + 1),
-            timing: request.timing,
-            interrupt: request.interrupt,
-            spent_before: spent,
-            notes: RefCell::default(),
-        };
-        let mut options = request.options.clone();
-        options.label = Some(run.side.label().to_owned());
-        options.secrets.push(request.token.expose().to_owned());
-        let outcome = run_case(workspace, &runner, exec.sink, run.case, &options).map_err(|e| {
-            RealError(format!(
-                "{}: {}",
-                printable(&run.case.id),
-                e.replace(request.token.expose(), REDACTED)
-            ))
-        })?;
-        let notes = runner.notes.into_inner();
-        spent = spent.saturating_add(notes.tokens);
-        let turn = outcome.record.turns.first().map(|t| t.outcome.as_str());
-        match turn {
-            Some("budget") => stopped = Some("budget"),
-            Some("refused") => stopped = Some("stopped after a refused run"),
-            _ => {}
-        }
-        if notes.interrupted {
-            report.interrupted = true;
-            stopped = Some("interrupted");
-        }
-        let line = format!(
-            "{name} #{}: {}, {} tokens (total {spent}){}",
-            run.repeat + 1,
-            printable(turn.unwrap_or("unknown")),
-            notes.tokens,
-            if notes.interrupted {
-                " (interrupted)"
-            } else {
-                ""
+    let jobs = request.jobs.clamp(1, MAX_JOBS) as usize;
+    let live = AtomicU64::new(0);
+    let (done, finished) = channel::<(usize, Finish)>();
+    let budget_of = |index: usize| {
+        planned[index]
+            .case
+            .budget
+            .tokens
+            .unwrap_or(DEFAULT_CASE_BUDGET)
+    };
+    let mut state = Schedule::default();
+    let mut next = 0usize;
+    std::thread::scope(|scope| {
+        while state.in_flight > 0 || (next < planned.len() && state.failure.is_none()) {
+            if next < planned.len() && state.failure.is_none() {
+                let run = &planned[next];
+                if request.interrupt.load(Ordering::SeqCst) {
+                    report.interrupted = true;
+                    state.stopped = Some("interrupted");
+                }
+                let budget = budget_of(next);
+                let fits = state
+                    .spent
+                    .saturating_add(state.reserved)
+                    .saturating_add(budget)
+                    <= EVAL_TOKEN_CAP;
+                let skip = state
+                    .stopped
+                    .or((!fits && state.in_flight == 0).then_some("budget"));
+                if let Some(reason) = skip {
+                    let name = format!("{} {}", printable(&run.case.id), run.side.label());
+                    let skipped = format!("{name}: not run ({reason})");
+                    state.slots.insert(next, Slot::Skipped(skipped));
+                    next += 1;
+                } else if fits && state.in_flight < jobs {
+                    let workspace = match run.side {
+                        RunSide::Baseline => exec.baseline,
+                        RunSide::Candidate => exec.candidate,
+                    };
+                    if workspace.free_bytes() < MIN_FREE_BYTES {
+                        state.failure = Some(RealError("not enough free disk space to run".into()));
+                    } else {
+                        state.reserved = state.reserved.saturating_add(budget);
+                        state.in_flight += 1;
+                        let (index, live, done) = (next, &live, &done);
+                        next += 1;
+                        scope.spawn(move || {
+                            let ending = Ending {
+                                done,
+                                index,
+                                sent: false,
+                            };
+                            ending.send(run_one(exec, run, index, workspace, live));
+                        });
+                    }
+                } else if let Ok((index, finish)) = finished.recv() {
+                    state.finish(budget_of(index), index, finish, report);
+                }
+            } else if let Ok((index, finish)) = finished.recv() {
+                state.finish(budget_of(index), index, finish, report);
             }
-        );
-        let _ = writeln!(out, "{line}");
-        if let Some(finding) = &notes.finding {
-            let _ = writeln!(out, "  {finding}");
+            state.flush(planned, report, out);
         }
-        if let Some(kept) = &outcome.kept {
-            let _ = writeln!(out, "  kept: {}", printable(kept));
-        }
-        report.runs.push(finished(run, outcome.record, notes));
-    }
-    report.tokens = spent;
-    Ok(())
+    });
+    state.flush(planned, report, out);
+    report.tokens = state.spent;
+    state.failure.map_or(Ok(()), Err)
+}
+
+/// One run, on its own thread: its runner, its notes, its record.
+fn run_one<W, E, P>(
+    exec: &Exec<'_, W, E, P>,
+    run: &Planned<'_>,
+    index: usize,
+    workspace: &W,
+    live: &AtomicU64,
+) -> Finish
+where
+    W: RealWorkspace + Sync,
+    W::Handle: Sync,
+    E: ContainerEngine + Sync,
+    P: AgentProvider + Sync,
+{
+    let request = exec.request;
+    let runner = ContainerRunner {
+        workspace,
+        engine: exec.engine,
+        provider: exec.provider,
+        token: request.token,
+        name: format!("fogon-eval-{}-{}", request.run_id, index + 1),
+        timing: request.timing,
+        interrupt: request.interrupt,
+        live,
+        notes: RefCell::default(),
+    };
+    let mut options = request.options.clone();
+    options.label = Some(run.side.label().to_owned());
+    options.secrets.push(request.token.expose().to_owned());
+    let outcome = run_case(workspace, &runner, exec.sink, run.case, &options).map_err(|e| {
+        RealError(format!(
+            "{}: {}",
+            printable(&run.case.id),
+            e.replace(request.token.expose(), REDACTED)
+        ))
+    })?;
+    Ok(Ran {
+        record: outcome.record,
+        kept: outcome.kept,
+        notes: runner.notes.into_inner(),
+    })
 }
 
 /// What the report keeps of a run that happened.
@@ -544,7 +720,7 @@ struct ContainerRunner<'a, W, E, P> {
     name: String,
     timing: StopTiming,
     interrupt: &'a AtomicBool,
-    spent_before: u64,
+    live: &'a AtomicU64,
     notes: RefCell<Notes>,
 }
 
@@ -760,8 +936,9 @@ pub(super) struct StreamJob<'a, E> {
     pub timing: StopTiming,
     /// The caller's stop request.
     pub interrupt: &'a AtomicBool,
-    /// Tokens the invocation spent before this stream.
-    pub spent_before: u64,
+    /// The tokens every stream of the invocation has counted so far, this one's included as it
+    /// goes: the cap is checked against it.
+    pub counted: &'a AtomicU64,
     /// Bytes the run root holds now; callable from two threads.
     pub root_bytes: &'a (dyn Fn() -> u64 + Sync),
     /// One line of the stream, as the provider reads it.
@@ -793,7 +970,7 @@ where
                 limit,
                 timing: self.timing,
                 interrupt: self.interrupt,
-                spent_before: self.spent_before,
+                counted: self.live,
                 root_bytes: &root_bytes,
                 parse_line: &|line| self.provider.parse_line(line),
                 result_text: &|line| self.provider.result_text(line),
@@ -803,6 +980,14 @@ where
             &mut |_| {},
         )
     }
+}
+
+/// Adds what the stream counted since the last line to the invocation's live total, and returns
+/// that total.
+fn count(live: &AtomicU64, total: u64, counted: &mut u64) -> u64 {
+    let added = total.saturating_sub(std::mem::replace(counted, total));
+    live.fetch_add(added, Ordering::SeqCst)
+        .saturating_add(added)
 }
 
 /// Runs the container, counting its stream line by line and killing it at the cap, at an overlong
@@ -824,6 +1009,8 @@ pub(super) fn stream_container<E: ContainerEngine + Sync>(
         let mut last_line = String::new();
         let mut last_result: Option<String> = None;
         let mut killed = false;
+        // What this stream has added to `job.counted` so far.
+        let mut counted = 0u64;
         let mut guard = KillOnDrop {
             engine,
             name,
@@ -861,9 +1048,10 @@ pub(super) fn stream_container<E: ContainerEngine + Sync>(
                         Some(event) => meter.feed(event),
                         None => meter.unparsed_line(),
                     }
+                    let live = count(job.counted, meter.total(), &mut counted);
                     if meter.too_many_ids() {
                         stops.oversize = true;
-                    } else if job.spent_before.saturating_add(meter.total()) >= EVAL_TOKEN_CAP {
+                    } else if live >= EVAL_TOKEN_CAP {
                         stops.over_cap = true;
                     } else if (job.root_bytes)() > MAX_RUN_ROOT_BYTES {
                         stops.disk = true;

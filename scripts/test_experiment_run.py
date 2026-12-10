@@ -51,11 +51,17 @@ class ExperimentRun(unittest.TestCase):
         self.assertTrue(pack.is_relative_to(self.home / ".fogon" / "experiments"), pack)
         self.assertIn("fogon handoff", (pack / "developer" / "ROLE.md").read_text())
         self.assertEqual(args[6:8], ["--repeat", "3"])
+        self.assertEqual(args[8:10], ["--jobs", "4"])
 
     def test_the_repeat_can_be_given(self):
         result = self.run_script("E-001", "1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--repeat\n1\n", (self.home / "args.txt").read_text())
+
+    def test_the_jobs_can_be_given(self):
+        result = self.run_script("E-001", "2", "8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--repeat\n2\n--jobs\n8\n", (self.home / "args.txt").read_text())
 
     def test_copies_the_new_run_into_the_experiment_with_its_report(self):
         run_id = "test-evidence-" + Path(self.tmp.name).name
@@ -80,7 +86,16 @@ class ExperimentRun(unittest.TestCase):
         self.assertNotIn("evidence of", result.stdout)
 
     def test_refuses_an_unknown_experiment_and_starts_nothing(self):
-        for args in (["E-999"], ["E-1"], [], ["E-001", "x"]):
+        for args in (
+            ["E-999"],
+            ["E-1"],
+            [],
+            ["E-001", "x"],
+            ["E-001", "3", "0"],
+            ["E-001", "3", "9"],
+            ["E-001", "3", "x"],
+            ["E-001", "3", "2", "1"],
+        ):
             result = self.run_script(*args)
             self.assertEqual(result.returncode, 2, args)
             self.assertTrue(result.stderr.startswith("error: "), result.stderr)
