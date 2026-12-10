@@ -5320,6 +5320,42 @@ fn the_routes_of_part_ch2_are_the_contracts() {
     assert_eq!(contract_operations("CH2"), expected);
 }
 
+/// A human who starts the conversation and writes at once: the poller has no baseline for the
+/// new session yet, and the Chief of Staff's reply must still reach the stream.
+#[test]
+fn ac56_a_send_on_a_session_the_poller_has_not_seen_still_streams_the_reply() {
+    let scripts = json!([{"content": "reply one"}]);
+    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, Some(scripts))).unwrap();
+    let home = chat_home(&emulator, false);
+    let daemon = home.start(&["--poll-interval", "60"]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    wait_for("the chat to be allowed", || daemon.refused().is_null());
+    let mut seen = sse.settle(Duration::from_millis(300));
+
+    let session = daemon.post_with("/v1/chat/demo/session", "{}", &[]);
+    assert!(session.status < 300, "{} {}", session.status, session.body);
+    let sent = daemon.post_with(
+        "/v1/chat/demo/messages",
+        r#"{"text":"hola Chief"}"#,
+        &[("Idempotency-Key", "key-early")],
+    );
+    assert_eq!(sent.status, 201, "{}", sent.body);
+    // The Chief of Staff answers before the poller's first look at the new session.
+    let id = session.json()["session"]["id"].as_str().unwrap().to_owned();
+    let finish = format!("/_emulator/chat/sessions/{id}/finish");
+    assert_eq!(emu(&emulator, "POST", &finish, &json!({})).0, 200);
+
+    gather(&mut sse, &mut seen, "thinking and the reply", |s| {
+        chat_kinds(s, "chat.cos_state")
+            .iter()
+            .any(|d| d["cos_state"] == "thinking")
+            && chat_kinds(s, "chat.message")
+                .iter()
+                .any(|d| d["message"]["text"] == "reply one")
+    });
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // one scenario, read top to bottom
 fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() {
