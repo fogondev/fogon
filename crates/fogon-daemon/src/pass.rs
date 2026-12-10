@@ -30,6 +30,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::time::timeout;
 
 use crate::events::EventLog;
+use crate::swap::Swap;
 
 mod actions;
 mod since;
@@ -99,10 +100,18 @@ impl Tuning {
 pub(crate) struct PassSetup {
     /// The gate steps of the workflow, in order, with the role that handles each.
     pub(crate) gates: Vec<Gate>,
-    /// Project name → its GitHub repositories as `owner/name`.
-    pub(crate) repos: HashMap<String, Vec<String>>,
+    /// Project name → its GitHub repositories as `owner/name`. Replaced when a project is added
+    /// or removed.
+    pub(crate) repos: Swap<HashMap<String, Vec<String>>>,
     /// Step status → the status the human sends the issue back to (from the workflow).
     pub(crate) backs: HashMap<String, String>,
+}
+
+impl PassSetup {
+    /// The repositories of `project`, or `None` when the factory has no such project.
+    pub(crate) fn repos_of(&self, project: &str) -> Option<Vec<String>> {
+        self.repos.get().get(project).cloned()
+    }
 }
 
 /// Why a pass request could not be answered.
@@ -406,6 +415,11 @@ impl PassHub {
         }
     }
 
+    /// The repositories of every project after the factory was reloaded.
+    pub(crate) fn reload_repos(&self, repos: Arc<HashMap<String, Vec<String>>>) {
+        self.setup.repos.set(repos);
+    }
+
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -504,8 +518,7 @@ impl PassHub {
         let (issue, remote) = snapshot.issue(key).ok_or(PassFailure::NotFound)?;
         let repos = self
             .setup
-            .repos
-            .get(&issue.project)
+            .repos_of(&issue.project)
             .ok_or(PassFailure::NotFound)?;
         // Held until the answer is built, so at most two passes read at once.
         let _slot = timeout(self.tuning.slot_wait, self.slots.clone().acquire_owned())
@@ -531,7 +544,7 @@ impl PassHub {
             })?;
         let stations = self.stations().await?;
         let checks = select_checks(&self.setup.gates, &stations, &issue.key, &thread);
-        let candidates = filter_linked(&linked.rows, repos);
+        let candidates = filter_linked(&linked.rows, &repos);
         let mut ignored = candidates.ignored + linked.dropped;
         let deadline = Deadline::after(self.tuning.deadline);
         let mut sinces: Vec<Option<Since>> = Vec::new();
@@ -709,11 +722,11 @@ impl PassHub {
             let Some((issue, remote)) = round.snapshot.issue(key) else {
                 continue;
             };
-            let Some(repos) = self.setup.repos.get(&issue.project) else {
+            let Some(repos) = self.setup.repos_of(&issue.project) else {
                 continue;
             };
             if let Ok(linked) = self.orchestrator.linked(remote).await {
-                wanted.push((issue.clone(), filter_linked(&linked.rows, repos).list));
+                wanted.push((issue.clone(), filter_linked(&linked.rows, &repos).list));
             }
         }
         if let Some(gh) = gh {
@@ -804,14 +817,14 @@ impl PassHub {
                 self.inner().pending.remove(&key);
                 continue;
             }
-            let Some(repos) = self.setup.repos.get(&issue.project) else {
+            let Some(repos) = self.setup.repos_of(&issue.project) else {
                 self.inner().pending.remove(&key);
                 continue;
             };
             let Ok(linked) = self.orchestrator.linked(&id).await else {
                 continue;
             };
-            let merged: Vec<Candidate> = filter_linked(&linked.rows, repos)
+            let merged: Vec<Candidate> = filter_linked(&linked.rows, &repos)
                 .list
                 .into_iter()
                 .filter(|candidate| candidate.orchestrator_state == "merged")

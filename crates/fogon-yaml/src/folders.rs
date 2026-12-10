@@ -12,7 +12,7 @@ use fogon_core::factory::domain::ProjectDraft;
 use serde_saphyr::Error;
 
 use crate::atomic::{self, Failure};
-use crate::dto::{FoldersFileDto, ProjectFileDto};
+use crate::dto::{FolderEntryDto, FoldersFileDto, ProjectFileDto};
 use crate::render::quoted;
 use crate::{MAX_FILE_BYTES, errors, options};
 
@@ -86,35 +86,75 @@ pub fn render_project(project: &ProjectDraft) -> String {
     out
 }
 
-fn parse_folders(location: &str, text: &str) -> Result<Vec<PathBuf>, FactorySourceError> {
+/// An opened folder and the project name recorded when it was opened (none for a folder opened
+/// by an older version, or a list written by hand).
+pub type FolderEntry = (PathBuf, Option<String>);
+
+fn parse_entries(location: &str, text: &str) -> Result<Vec<FolderEntry>, FactorySourceError> {
     let dto: FoldersFileDto = parse(location, text)?;
     if dto.schema != 1 {
         return Err(malformed(location, "unsupported schema (only 1 is known)"));
     }
-    let mut folders: Vec<PathBuf> = Vec::new();
-    for raw in dto.folders {
+    let mut folders: Vec<FolderEntry> = Vec::new();
+    for entry in dto.folders {
+        let (raw, name) = match entry {
+            FolderEntryDto::Path(path) => (path, None),
+            FolderEntryDto::Named(named) => (named.path, named.name),
+        };
         let path = PathBuf::from(raw);
         if !path.is_absolute() {
             return Err(malformed(location, "every folder must be an absolute path"));
         }
-        if !folders.contains(&path) {
-            folders.push(path);
+        if name
+            .as_deref()
+            .is_some_and(|name| name.is_empty() || name.chars().count() > 64)
+        {
+            return Err(malformed(
+                location,
+                "a recorded name must have 1 to 64 characters",
+            ));
+        }
+        if !folders.iter().any(|(known, _)| *known == path) {
+            folders.push((path, name));
         }
     }
     Ok(folders)
 }
 
-fn render_folders(folders: &[PathBuf]) -> String {
+fn render_entries(folders: &[FolderEntry]) -> String {
     let mut out = String::from("# The folders opened as projects on this machine.\nschema: 1\n");
     if folders.is_empty() {
         out.push_str("folders: []\n");
         return out;
     }
     out.push_str("folders:\n");
-    for folder in folders {
-        let _ = writeln!(out, "  - {}", quoted(&folder.to_string_lossy()));
+    for (folder, name) in folders {
+        match name {
+            None => {
+                let _ = writeln!(out, "  - {}", quoted(&folder.to_string_lossy()));
+            }
+            Some(name) => {
+                let _ = writeln!(out, "  - path: {}", quoted(&folder.to_string_lossy()));
+                let _ = writeln!(out, "    name: {}", quoted(name));
+            }
+        }
     }
     out
+}
+
+/// The first symbolic link among `.fogon` and `.fogon/project.yaml` of `folder`, which a project
+/// file is never read from or written through: a link could lead out of the folder.
+fn project_link(folder: &Path) -> Option<&'static str> {
+    let fogon = folder.join(".fogon");
+    if std::fs::symlink_metadata(&fogon).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Some(".fogon is a symbolic link");
+    }
+    if std::fs::symlink_metadata(folder.join(PROJECT_FILE))
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Some(".fogon/project.yaml is a symbolic link");
+    }
+    None
 }
 
 /// The list of opened folders at `~/.fogon/folders.yaml` and the project file of each folder.
@@ -158,10 +198,12 @@ impl DiskFolders {
     fn location(&self) -> String {
         self.list.display().to_string()
     }
-}
 
-impl ProjectFolders for DiskFolders {
-    fn opened(&self) -> Result<Vec<PathBuf>, FactorySourceError> {
+    /// The opened folders with the name recorded for each, in list order.
+    ///
+    /// # Errors
+    /// The list exists and cannot be read.
+    pub fn entries(&self) -> Result<Vec<FolderEntry>, FactorySourceError> {
         let location = self.location();
         match std::fs::symlink_metadata(&self.list) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -172,12 +214,16 @@ impl ProjectFolders for DiskFolders {
                 location: location.clone(),
                 reason: "not a regular UTF-8 file within the size limit".to_owned(),
             })?;
-        parse_folders(&location, &text)
+        parse_entries(&location, &text)
     }
 
-    fn save_opened(&self, folders: &[PathBuf]) -> Result<(), String> {
-        let rendered = render_folders(folders);
-        let back = parse_folders(&self.location(), &rendered).map_err(|e| e.to_string())?;
+    /// Replaces the list, names included.
+    ///
+    /// # Errors
+    /// The reason it could not be written; the list is as it was.
+    pub fn save_entries(&self, folders: &[FolderEntry]) -> Result<(), String> {
+        let rendered = render_entries(folders);
+        let back = parse_entries(&self.location(), &rendered).map_err(|e| e.to_string())?;
         if back != folders {
             return Err("the list does not read back as written".to_owned());
         }
@@ -200,8 +246,51 @@ impl ProjectFolders for DiskFolders {
             Err(_) => atomic::replace(&self.list, &rendered, None).map_err(failed),
         }
     }
+}
+
+impl ProjectFolders for DiskFolders {
+    fn opened(&self) -> Result<Vec<PathBuf>, FactorySourceError> {
+        Ok(self.entries()?.into_iter().map(|(path, _)| path).collect())
+    }
+
+    fn save_opened(&self, folders: &[PathBuf]) -> Result<(), String> {
+        // A folder that stays keeps the name recorded for it.
+        let current = self.entries().map_err(|e| e.to_string())?;
+        let entries: Vec<FolderEntry> = folders
+            .iter()
+            .map(|path| {
+                let name = current
+                    .iter()
+                    .find(|(known, _)| known == path)
+                    .and_then(|(_, name)| name.clone());
+                (path.clone(), name)
+            })
+            .collect();
+        self.save_entries(&entries)
+    }
+
+    fn recorded_name(&self, folder: &Path) -> Option<String> {
+        self.entries()
+            .ok()?
+            .into_iter()
+            .find(|(path, _)| path == folder)
+            .and_then(|(_, name)| name)
+    }
+
+    fn record_name(&self, folder: &Path, name: &str) -> Result<(), String> {
+        let mut entries = self.entries().map_err(|e| e.to_string())?;
+        let entry = entries
+            .iter_mut()
+            .find(|(path, _)| path == folder)
+            .ok_or("the folder is not in the list")?;
+        entry.1 = Some(name.to_owned());
+        self.save_entries(&entries)
+    }
 
     fn read_project(&self, folder: &Path) -> FolderProject {
+        if let Some(why) = project_link(folder) {
+            return FolderProject::Invalid(why.to_owned());
+        }
         let file = folder.join(PROJECT_FILE);
         let meta = match std::fs::symlink_metadata(&file) {
             Ok(meta) => meta,
@@ -237,6 +326,9 @@ impl ProjectFolders for DiskFolders {
     }
 
     fn write_project(&self, folder: &Path, project: &ProjectDraft) -> Result<(), String> {
+        if let Some(why) = project_link(folder) {
+            return Err(why.to_owned());
+        }
         let file = folder.join(PROJECT_FILE);
         let text = render_project(project);
         let back = parse_project("", &text).map_err(|e| e.to_string())?;

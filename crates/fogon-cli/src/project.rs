@@ -11,9 +11,8 @@ use fogon_core::factory::application::{
     FactorySource, FactorySourceError, FolderContext, RemoveFolderError, add_project_folder,
     remove_project_folder,
 };
-use fogon_yaml::{DiskFiles, DiskFolders, DiskProbe, YamlFactoryFile};
+use fogon_yaml::{DiskFiles, DiskFolders, DiskProbe, PROJECT_TEMPLATES, YamlFactoryFile};
 
-use crate::init_project::TEMPLATES;
 use crate::say;
 
 /// What to do with a folder.
@@ -130,7 +129,7 @@ fn add(
         probe: &DiskProbe,
         files: &DiskFiles,
         folders: place.folders,
-        templates: &TEMPLATES,
+        templates: &PROJECT_TEMPLATES,
     };
     match add_project_folder(&ctx, place.names, raw, name) {
         Ok(added) => {

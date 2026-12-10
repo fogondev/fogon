@@ -27,6 +27,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::events::EventLog;
+use crate::swap::Swap;
 
 /// Messages asked of Multica per poll and the default page size.
 const POLL_PAGE: u8 = 50;
@@ -288,8 +289,9 @@ pub(crate) struct Chat {
     port: Arc<MulticaOrchestrator>,
     scope: StateScope,
     events: Arc<EventLog>,
-    /// Each project of the factory with the name of its Chief of Staff agent.
-    roster: Vec<(String, Option<String>)>,
+    /// Each project of the factory with the name of its Chief of Staff agent. Replaced when a
+    /// project is added or removed.
+    roster: Swap<Vec<(String, Option<String>)>>,
     shared: Mutex<Shared>,
     create: AsyncMutex<()>,
     /// One send at a time: a retried key never races its first send.
@@ -340,11 +342,21 @@ impl Chat {
             port,
             scope,
             events,
-            roster,
+            roster: Swap::new(Arc::new(roster)),
             shared: Mutex::new(Shared::default()),
             create: AsyncMutex::new(()),
             sending: AsyncMutex::new(()),
         }
+    }
+
+    /// The roster after the factory changed: new projects can be opened, removed ones are unknown.
+    pub(crate) fn reload(&self, roster: Vec<(String, Option<String>)>) {
+        self.roster.set(Arc::new(roster));
+    }
+
+    /// Whether the chat of `project` can open: it is synced and has a Chief of Staff synced.
+    pub(crate) async fn can_open(&self, project: &str) -> Result<bool, ChatFailure> {
+        Ok(self.remote_ids(project).await?.is_some())
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -360,7 +372,7 @@ impl Chat {
     }
 
     fn guard(&self, project: &str) -> Result<(), ChatFailure> {
-        if !self.roster.iter().any(|(name, _)| name == project) {
+        if !self.roster.get().iter().any(|(name, _)| name == project) {
             return Err(ChatFailure::Unknown);
         }
         self.refused()
@@ -371,6 +383,7 @@ impl Chat {
     async fn remote_ids(&self, project: &str) -> Result<Option<(RemoteId, RemoteId)>, ChatFailure> {
         let Some(cos) = self
             .roster
+            .get()
             .iter()
             .find(|(name, _)| name == project)
             .and_then(|(_, cos)| cos.clone())
@@ -420,6 +433,7 @@ impl Chat {
         let live = session.filter(|s| !self.is_gone(project, s));
         let cos = self
             .roster
+            .get()
             .iter()
             .find(|(n, _)| n == project)
             .and_then(|(_, c)| c.clone());
@@ -1083,9 +1097,10 @@ impl Chat {
         marks: &HashMap<&RemoteId, (i64, i64)>,
     ) -> Vec<(IssueRef, RemoteId, (i64, i64))> {
         let mut shared = self.lock();
+        let roster = self.roster.get();
         let ours: Vec<_> = snapshot
             .issues()
-            .filter(|(issue, _)| self.roster.iter().any(|(name, _)| *name == issue.project))
+            .filter(|(issue, _)| roster.iter().any(|(name, _)| *name == issue.project))
             .collect();
         if shared.scan_pending.is_none() {
             shared.scan_pending = Some(ours.iter().map(|(_, id)| id.as_str().to_owned()).collect());

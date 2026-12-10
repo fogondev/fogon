@@ -42,7 +42,18 @@ pub trait ProjectFolders {
     /// The reason it could not be written; the list is as it was.
     fn save_opened(&self, folders: &[PathBuf]) -> Result<(), String>;
 
-    /// The project file of `folder`.
+    /// The project name recorded for `folder` when it was opened, if one was: the only way to name
+    /// a folder that is gone.
+    fn recorded_name(&self, folder: &Path) -> Option<String>;
+
+    /// Records `name` for `folder`, which must be in the list.
+    ///
+    /// # Errors
+    /// The reason it could not be written; the list is as it was.
+    fn record_name(&self, folder: &Path, name: &str) -> Result<(), String>;
+
+    /// The project file of `folder`. A project file that is, or sits behind, a symbolic link is
+    /// [`FolderProject::Invalid`]: nothing is read or written through a link.
     fn read_project(&self, folder: &Path) -> FolderProject;
 
     /// Writes the project file of `folder`, which must not have one.
@@ -328,8 +339,13 @@ pub fn add_project_folder(
             (name.to_owned(), created)
         }
     };
+    let before = list.clone();
     list.push(path.clone());
     ctx.folders.save_opened(&list).map_err(AddFolderError::Io)?;
+    if let Err(why) = ctx.folders.record_name(&path, &name) {
+        let _ = ctx.folders.save_opened(&before);
+        return Err(AddFolderError::Io(why));
+    }
     Ok(AddedFolder {
         name,
         path,
@@ -403,8 +419,11 @@ fn base_branch(probe: &dyn FolderProbe, folder: &Path) -> String {
 fn taken_names(folders: &dyn ProjectFolders, list: &[PathBuf], listed: &[String]) -> Vec<String> {
     let mut names = listed.to_vec();
     for folder in list {
-        if let FolderProject::Found(project) = folders.read_project(folder) {
-            names.push(project.name);
+        match folders.read_project(folder) {
+            FolderProject::Found(project) => names.push(project.name),
+            // A folder that is gone still holds the name it was opened with.
+            FolderProject::Missing => names.extend(folders.recorded_name(folder)),
+            FolderProject::Invalid(_) => {}
         }
     }
     names
@@ -477,8 +496,8 @@ pub enum RemoveFolderError {
     Io,
 }
 
-/// Takes the project `name` off the list of opened folders. The folder and its `.fogon/` are never
-/// touched; the next sync archives the project in the orchestrator.
+/// Takes the project `name` off the list of opened folders, also when its folder is gone. The folder
+/// and its `.fogon/` are never touched; the next sync archives the project in the orchestrator.
 ///
 /// # Errors
 /// [`RemoveFolderError`], one per rule.
@@ -488,9 +507,14 @@ pub fn remove_project_folder(
     name: &str,
 ) -> Result<RemovedFolder, RemoveFolderError> {
     let list = folders.opened().map_err(|_| RemoveFolderError::Io)?;
-    let found = list.iter().position(|folder| {
-        matches!(folders.read_project(folder), FolderProject::Found(project) if project.name == name)
-    });
+    let found = list
+        .iter()
+        .position(|folder| match folders.read_project(folder) {
+            FolderProject::Found(project) => project.name == name,
+            // A folder that is gone is named by what was recorded when it was opened.
+            FolderProject::Missing => folders.recorded_name(folder).as_deref() == Some(name),
+            FolderProject::Invalid(_) => false,
+        });
     let Some(index) = found else {
         return Err(if factory_names.iter().any(|listed| listed == name) {
             RemoveFolderError::Listed

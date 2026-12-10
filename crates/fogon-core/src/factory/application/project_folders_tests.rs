@@ -90,6 +90,7 @@ struct FakeFolders {
     opened: RefCell<Vec<PathBuf>>,
     projects: RefCell<BTreeMap<PathBuf, FolderProject>>,
     saves: RefCell<usize>,
+    names: RefCell<BTreeMap<PathBuf, String>>,
 }
 
 impl FakeFolders {
@@ -112,6 +113,15 @@ impl ProjectFolders for FakeFolders {
     fn save_opened(&self, folders: &[PathBuf]) -> Result<(), String> {
         *self.opened.borrow_mut() = folders.to_vec();
         *self.saves.borrow_mut() += 1;
+        Ok(())
+    }
+    fn recorded_name(&self, folder: &Path) -> Option<String> {
+        self.names.borrow().get(folder).cloned()
+    }
+    fn record_name(&self, folder: &Path, name: &str) -> Result<(), String> {
+        self.names
+            .borrow_mut()
+            .insert(folder.to_path_buf(), name.to_owned());
         Ok(())
     }
     fn read_project(&self, folder: &Path) -> FolderProject {
@@ -593,4 +603,24 @@ fn a_project_listed_in_the_factory_cannot_be_removed_from_here() {
         RemoveFolderError::Unknown
     ));
     assert_eq!(*folders.saves.borrow(), 0);
+}
+
+#[test]
+fn a_folder_that_is_gone_is_removed_by_the_name_recorded_when_it_was_opened() {
+    let folders = FakeFolders::default();
+    folders
+        .opened
+        .borrow_mut()
+        .push(PathBuf::from("/home/a/gone"));
+    folders
+        .record_name(Path::new("/home/a/gone"), "gone")
+        .unwrap();
+    // The folder is not there: its project file reads as missing.
+    let removed = remove_project_folder(&folders, &[], "gone").unwrap();
+    assert_eq!(removed.path, PathBuf::from("/home/a/gone"));
+    assert!(folders.opened().unwrap().is_empty());
+    assert_eq!(
+        remove_project_folder(&folders, &[], "gone"),
+        Err(RemoveFolderError::Unknown)
+    );
 }

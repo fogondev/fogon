@@ -105,6 +105,9 @@ pub fn backup(path: &Path, text: &str, now_ms: i64) -> Result<PathBuf, Failure> 
     Err(Failure::Write)
 }
 
+/// Counts the writes of this process, to give each its own temporary file.
+static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Writes `text` to a temporary file next to `path` (private while it is written, then with
 /// `permissions` when given) and renames it over `path`.
 ///
@@ -119,8 +122,10 @@ pub fn replace(
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or(Failure::Write)?;
-    let temp = path.with_file_name(format!(".{name}.tmp"));
-    let _ = fs::remove_file(&temp);
+    // One temporary file per write: two writes never share it, and a leftover of a crash is not
+    // reused (`create_new` below).
+    let unique = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.{}.{unique}.tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
