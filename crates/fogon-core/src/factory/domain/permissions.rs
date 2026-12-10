@@ -1,5 +1,10 @@
 //! What a role may do: the parsed `permissions` header of its `ROLE.md`.
 
+use crate::shared::domain::{
+    MulticaClass, ProgramClass, classify_multica, classify_program, is_multica_words,
+    is_program_name,
+};
+
 /// The `permissions` header of a role document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RolePermissions {
@@ -303,6 +308,53 @@ impl StackCommands {
     #[must_use]
     pub fn names(&self) -> &[String] {
         &self.0
+    }
+}
+
+/// One entry of an agent's `allow` list in `factory.yaml` (D59, "Always allow"): exactly the
+/// program or the `multica` words an approval card was about, never a glob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowRule {
+    /// A program (`pnpm`), as the guard names it.
+    Command(String),
+    /// `multica` words (`issue comment add`), as the guard shows them.
+    Multica(String),
+}
+
+impl AllowRule {
+    /// The rule as `command pnpm` or `multica issue comment add`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Command(program) => format!("command {program}"),
+            Self::Multica(words) => format!("multica {words}"),
+        }
+    }
+
+    /// Re-checks the rule against the lists the guard and the approval cards share (CISO F2): a
+    /// program must be a plain name that is not forbidden, an interpreter or hard-denied (with or
+    /// without a trailing version); `multica` words must be on the allow-list and grantable.
+    ///
+    /// # Errors
+    /// Why the rule can never be allowed.
+    pub fn check(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Command(program) => match classify_program(program) {
+                ProgramClass::Allowable { .. } => Ok(()),
+                ProgramClass::Never if !is_program_name(program) => Err("not a program name"),
+                ProgramClass::Never => {
+                    Err("never allowed: it runs code, reaches the network or changes the machine")
+                }
+            },
+            Self::Multica(words) => match classify_multica(words) {
+                MulticaClass::Allowable { .. } if GRANTABLE_MULTICA.contains(&words.as_str()) => {
+                    Ok(())
+                }
+                MulticaClass::Allowable { .. } => Err("not a grantable multica subcommand"),
+                MulticaClass::Never if !is_multica_words(words) => Err("not multica words"),
+                MulticaClass::Never => Err("multica subcommand never allowed from an approval"),
+            },
+        }
     }
 }
 

@@ -577,6 +577,19 @@ pub(super) struct Manifest {
     /// Written only when the install rendered the project tables (FOGO-178).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) workflow: Option<WorkflowPolicy>,
+    /// Written only when some agent was allowed something from an approval card (D59), by role.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) allow: BTreeMap<String, Vec<AllowRecord>>,
+}
+
+/// One allowed rule as the manifest records it: exactly one of the two keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AllowRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) multica: Option<String>,
 }
 
 #[expect(
@@ -677,6 +690,7 @@ mod tests {
             repos: Vec::new(),
             ci_gate: None,
             workflow: None,
+            allow: std::collections::BTreeMap::new(),
         };
         settings_json(
             &policy,

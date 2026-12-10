@@ -174,6 +174,7 @@ fn install_options(
             repos: Vec::new(),
             ci_gate: None,
             workflow: None,
+            allow: BTreeMap::new(),
             os_sandbox,
             open_commands,
         }),

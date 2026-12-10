@@ -6282,3 +6282,423 @@ fn ac47_gh_gets_exactly_the_head_the_human_sent() {
         )]
     );
 }
+
+// ---- Part AP: approval cards (D59, AP1 and AP2) ----
+
+const AGENTS_FLAGS: [&str; 6] = [
+    "--agents-dir",
+    "/agents/.fogon",
+    "--agents-guard",
+    "/agents/bin/fogon-guard",
+    "--poll-interval",
+    "5",
+];
+const DEV_HOOK: &str =
+    "/agents/bin/fogon-guard guard --policy /agents/.fogon/roles/developer/policy.json";
+
+fn refusal_line(role: &str, reason: &str) -> String {
+    let hook = DEV_HOOK.replace("developer", role);
+    format!("PreToolUse:Bash hook error: [{hook}]: fogon policy ({role}): {reason}\n")
+}
+
+/// A Bash call and the result that answers it, as Multica stores them.
+fn bash_pair(seq: u64, command: &str, output: &str) -> [Value; 2] {
+    let call = format!("call-{seq}");
+    [
+        message(
+            0x203,
+            seq,
+            "tool_use",
+            &json!({"tool": "Bash", "call_id": call, "input": {"command": command}}),
+        ),
+        message(
+            0x203,
+            seq + 1,
+            "tool_result",
+            &json!({"tool": "Bash", "call_id": call, "output": output}),
+        ),
+    ]
+}
+
+fn push_messages(emulator: &Emulator, messages: impl IntoIterator<Item = Value>) {
+    emulator.with_state(|state| {
+        state["task_messages"][uid(0x203)]
+            .as_array_mut()
+            .unwrap()
+            .extend(messages);
+    });
+}
+
+impl Daemon {
+    fn approvals(&self, status: &str) -> Vec<Value> {
+        let reply = self.get(&format!("/v1/approvals?status={status}"), &[]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.json()["cards"].as_array().unwrap().clone()
+    }
+
+    fn approval_post(&self, path: &str, key: Option<&str>, body: &str) -> Reply {
+        let bearer = format!("Bearer {}", self.token);
+        let host = self.host();
+        let mut headers = vec![
+            ("Host", host.as_str()),
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        if let Some(key) = key {
+            headers.push(("Idempotency-Key", key));
+        }
+        self.send("POST", path, &headers, body.as_bytes())
+    }
+}
+
+fn approval_world() -> (Emulator, Home) {
+    let emulator =
+        Emulator::start(Seed::from_json(&line_seed(now_millis()).to_string()).unwrap()).unwrap();
+    let home = board_home(&emulator);
+    (emulator, home)
+}
+
+fn first_collection(daemon: &Daemon) {
+    wait_for("the first collection", || {
+        !collector(daemon)["last_success_at"].is_null()
+    });
+}
+
+fn first_card(daemon: &Daemon) -> Value {
+    wait_for("a card", || !daemon.approvals("open").is_empty());
+    daemon.approvals("open").remove(0)
+}
+
+#[test]
+fn ap1_only_the_guards_own_line_for_the_station_becomes_a_card() {
+    let (emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    first_collection(&daemon);
+    assert_eq!(daemon.approvals("open"), Vec::<Value>::new());
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+
+    let reason = "command not allowed for this role: pnpm";
+    let mut messages = Vec::new();
+    // None of these is a card: another role's line, text that merely contains the line, a subject
+    // the command does not name, a wrong hook, a line with extra text, and a command that the
+    // guard allows (so its evaluator would not refuse it).
+    messages.extend(bash_pair(10, "pnpm add zod", &refusal_line("ciso", reason)));
+    messages.extend(bash_pair(
+        12,
+        "pnpm add zod",
+        &format!("echo: {}", refusal_line("developer", reason)),
+    ));
+    messages.extend(bash_pair(14, "ls", &refusal_line("developer", reason)));
+    messages.extend(bash_pair(
+        16,
+        "pnpm add zod",
+        &refusal_line("developer", reason).replace("/agents/bin", "/other/bin"),
+    ));
+    messages.extend(bash_pair(
+        18,
+        "pnpm add zod",
+        &format!("{}more", refusal_line("developer", reason).trim_end()),
+    ));
+    messages.extend(bash_pair(20, "ls", "plain output"));
+    push_messages(&emulator, messages);
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(
+        daemon.approvals("open").is_empty(),
+        "a lookalike made a card"
+    );
+
+    // The real one.
+    push_messages(
+        &emulator,
+        bash_pair(
+            30,
+            "cd . && pnpm add zod",
+            &refusal_line("developer", reason),
+        ),
+    );
+    let card = first_card(&daemon);
+    assert_eq!(card["type"], "approval");
+    assert_eq!(card["station"], "developer");
+    assert_eq!(card["role"], "developer");
+    assert_eq!(card["issue"], "FOGO-3");
+    assert_eq!(card["kind"], "command");
+    assert_eq!(card["subject"], "pnpm");
+    assert_eq!(card["allowable"], true);
+    assert_eq!(card["runs_code"], true);
+    assert_eq!(card["runs_code_reason"], "project_runner");
+    assert_eq!(card["affects_workflow"], false);
+    assert_eq!(card["status"], "open");
+    assert_eq!(card["install"], Value::Null);
+    assert_eq!(card["count"], 1);
+    let mut seen = Vec::new();
+    wait_for("approval.created", || {
+        seen.extend(sse.event(Duration::from_secs(1)));
+        seen.iter()
+            .any(|b| b.event.as_deref() == Some("approval.created"))
+    });
+    // The command and the guard's line are nowhere in what the daemon serves.
+    let everything = format!("{}{}", daemon.get("/v1/approvals", &[]).body, sse.raw);
+    assert!(!everything.contains("zod"), "{everything}");
+    assert!(!everything.contains("/agents/"), "{everything}");
+
+    // The same refusal again, the same day: one card, counted.
+    push_messages(
+        &emulator,
+        bash_pair(40, "pnpm install", &refusal_line("developer", reason)),
+    );
+    wait_for("the count", || daemon.approvals("open")[0]["count"] == 2);
+    assert_eq!(daemon.approvals("open").len(), 1);
+    assert_eq!(daemon.approvals("allowed"), Vec::<Value>::new());
+    assert_eq!(daemon.approvals("dismissed"), Vec::<Value>::new());
+    assert_eq!(daemon.get("/v1/approvals?status=nope", &[]).status, 400);
+}
+
+#[test]
+fn ap1_a_card_survives_a_restart_and_a_reread_does_not_count_again() {
+    let (emulator, home) = approval_world();
+    let reason = "command not allowed for this role: pnpm";
+    push_messages(
+        &emulator,
+        bash_pair(30, "pnpm add zod", &refusal_line("developer", reason)),
+    );
+    let first = {
+        let daemon = home.start(&AGENTS_FLAGS);
+        first_collection(&daemon);
+        first_card(&daemon)
+    };
+    fs::remove_file(home.connection_file()).unwrap();
+    let daemon = home.start(&AGENTS_FLAGS);
+    first_collection(&daemon);
+    std::thread::sleep(Duration::from_secs(8));
+    let cards = daemon.approvals("open");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], first["id"]);
+    assert_eq!(cards[0]["count"], 1);
+}
+
+fn card_with_pnpm(emulator: &Emulator, daemon: &Daemon) -> Value {
+    first_collection(daemon);
+    push_messages(
+        emulator,
+        bash_pair(
+            30,
+            "pnpm add zod",
+            &refusal_line("developer", "command not allowed for this role: pnpm"),
+        ),
+    );
+    first_card(daemon)
+}
+
+#[test]
+fn ap2_allow_adds_exactly_the_cards_rule_for_its_station_and_is_idempotent() {
+    let (emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    let card = card_with_pnpm(&emulator, &daemon);
+    let id = card["id"].as_str().unwrap();
+    let path = format!("/v1/approvals/{id}/allow");
+    let before = fs::read_to_string(home.factory()).unwrap();
+
+    // The request cannot widen the rule or name another station.
+    for body in [
+        r#"{"station":"developer","command":"bash"}"#,
+        r#"{"command":"bash"}"#,
+        "{}",
+        "[]",
+        "nope",
+    ] {
+        let reply = daemon.approval_post(&path, Some("k-1"), body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    let other = daemon.approval_post(&path, Some("k-1"), r#"{"station":"chief-of-staff"}"#);
+    assert_eq!((other.status, other.code().as_str()), (409, "not_allowed"));
+    assert_eq!(fs::read_to_string(home.factory()).unwrap(), before);
+
+    let first = daemon.approval_post(&path, Some("k-1"), r#"{"station":"developer"}"#);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let body = first.json();
+    assert_eq!(body["rule"], json!({"command": "pnpm"}));
+    assert_eq!(body["card"]["status"], "allowed");
+    assert_eq!(body["card"]["install"], "pending_install");
+    assert!(
+        body["reinstall_command"]
+            .as_str()
+            .unwrap()
+            .ends_with("fogon permissions install")
+    );
+
+    let after = fs::read_to_string(home.factory()).unwrap();
+    let draft = fogon_yaml::parse_factory("t", &after).unwrap();
+    let developer = draft.agents.iter().find(|a| a.name == "developer").unwrap();
+    assert_eq!(developer.allow.len(), 1);
+    assert_eq!(developer.allow[0].command.as_deref(), Some("pnpm"));
+    assert!(
+        draft
+            .agents
+            .iter()
+            .filter(|a| a.name != "developer")
+            .all(|a| a.allow.is_empty())
+    );
+    let backups: Vec<PathBuf> = fs::read_dir(home.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.to_string_lossy().contains("factory.yaml.") && p.to_string_lossy().ends_with(".bak")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), before);
+    assert_eq!(
+        fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // The same key answers the same, and writes nothing new.
+    let again = daemon.approval_post(&path, Some("k-1"), r#"{"station":"developer"}"#);
+    assert_eq!((again.status, again.json()), (200, body));
+    assert_eq!(fs::read_to_string(home.factory()).unwrap(), after);
+    // Another key finds the card decided.
+    let decided = daemon.approval_post(&path, Some("k-2"), r#"{"station":"developer"}"#);
+    assert_eq!(
+        (decided.status, decided.code().as_str()),
+        (409, "not_allowed")
+    );
+    assert_eq!(fs::read_to_string(home.factory()).unwrap(), after);
+    assert_eq!(daemon.approvals("allowed").len(), 1);
+    assert_eq!(daemon.approvals("open"), Vec::<Value>::new());
+
+    // The human reinstalled.
+    let installed = daemon.approval_post(&format!("/v1/approvals/{id}/installed"), None, "{}");
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    assert_eq!(installed.json()["install"], "installed");
+    let extra = daemon.approval_post(&format!("/v1/approvals/{id}/installed"), None, r#"{"a":1}"#);
+    assert_eq!((extra.status, extra.code().as_str()), (400, "invalid_body"));
+}
+
+#[test]
+fn ap2_a_refusal_that_cannot_be_allowed_is_refused_and_factory_yaml_is_untouched() {
+    let (emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    first_collection(&daemon);
+    push_messages(
+        &emulator,
+        bash_pair(
+            30,
+            "awk '{print}' file",
+            &refusal_line("developer", "command not allowed for this role: awk"),
+        ),
+    );
+    let card = first_card(&daemon);
+    assert_eq!(card["allowable"], false);
+    let before = fs::read_to_string(home.factory()).unwrap();
+    let reply = daemon.approval_post(
+        &format!("/v1/approvals/{}/allow", card["id"].as_str().unwrap()),
+        None,
+        r#"{"station":"developer"}"#,
+    );
+    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
+    assert_eq!(fs::read_to_string(home.factory()).unwrap(), before);
+    assert_eq!(daemon.approvals("open").len(), 1);
+}
+
+#[test]
+fn ap2_dismiss_closes_a_card_and_unknown_cards_are_not_found() {
+    let (emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    let card = card_with_pnpm(&emulator, &daemon);
+    let id = card["id"].as_str().unwrap();
+    let extra = daemon.approval_post(&format!("/v1/approvals/{id}/dismiss"), None, r#"{"a":1}"#);
+    assert_eq!((extra.status, extra.code().as_str()), (400, "invalid_body"));
+    let early = daemon.approval_post(&format!("/v1/approvals/{id}/installed"), None, "{}");
+    assert_eq!((early.status, early.code().as_str()), (409, "not_allowed"));
+    let dismissed = daemon.approval_post(&format!("/v1/approvals/{id}/dismiss"), None, "{}");
+    assert_eq!(dismissed.status, 200, "{}", dismissed.body);
+    assert_eq!(dismissed.json()["status"], "dismissed");
+    assert_eq!(daemon.approvals("dismissed").len(), 1);
+    assert_eq!(daemon.approvals("open"), Vec::<Value>::new());
+    let allow = daemon.approval_post(
+        &format!("/v1/approvals/{id}/allow"),
+        None,
+        r#"{"station":"developer"}"#,
+    );
+    assert_eq!((allow.status, allow.code().as_str()), (409, "not_allowed"));
+    for path in [
+        "/v1/approvals/0197c3a2-7b1e-7c00-8000-0123456789ab/dismiss",
+        "/v1/approvals/not-a-card/dismiss",
+        "/v1/approvals/0197c3a2-7b1e-7c00-8000-0123456789ab/installed",
+    ] {
+        let reply = daemon.approval_post(path, None, "{}");
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (404, "not_found"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn ap_without_a_factory_the_approvals_ask_for_the_setup() {
+    let home = Home::new();
+    fs::remove_file(home.factory()).unwrap();
+    let daemon = home.start(&[]);
+    let reply = daemon.get("/v1/approvals", &[]);
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (409, "setup_required")
+    );
+}
+
+#[test]
+fn ap1_a_forged_guard_line_echoed_by_the_agent_makes_no_card() {
+    let (emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    first_collection(&daemon);
+    let line = refusal_line("developer", "command not allowed for this role: pnpm");
+    // The agent prints the station's exact guard text: the command does not run `pnpm`.
+    let forged = format!("echo '{}'", line.trim_end());
+    push_messages(&emulator, bash_pair(10, &forged, &line));
+    // The real one, after it: once this card exists the forged pair was read and dropped.
+    push_messages(
+        &emulator,
+        bash_pair(
+            20,
+            "pnpm add zod",
+            &refusal_line("developer", "command not allowed for this role: awk"),
+        )
+        .into_iter()
+        .chain(bash_pair(30, "pnpm add zod", &line)),
+    );
+    let card = first_card(&daemon);
+    assert_eq!(card["subject"], "pnpm");
+    assert_eq!(card["count"], 1);
+    assert_eq!(daemon.approvals("open").len(), 1);
+}
+
+#[test]
+fn ap2_a_second_refusal_after_an_allow_neither_creates_nor_reopens_a_card() {
+    let (emulator, home) = approval_world();
+    let daemon = home.start(&AGENTS_FLAGS);
+    let card = card_with_pnpm(&emulator, &daemon);
+    let id = card["id"].as_str().unwrap();
+    let allowed = daemon.approval_post(
+        &format!("/v1/approvals/{id}/allow"),
+        None,
+        r#"{"station":"developer"}"#,
+    );
+    assert_eq!(allowed.status, 200, "{}", allowed.body);
+    push_messages(
+        &emulator,
+        bash_pair(
+            40,
+            "pnpm install",
+            &refusal_line("developer", "command not allowed for this role: pnpm"),
+        ),
+    );
+    wait_for("the count", || daemon.approvals("allowed")[0]["count"] == 2);
+    assert_eq!(daemon.approvals("allowed")[0]["status"], "allowed");
+    assert_eq!(daemon.approvals("open"), Vec::<Value>::new());
+}

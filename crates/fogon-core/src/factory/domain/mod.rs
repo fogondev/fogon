@@ -7,15 +7,15 @@ mod price;
 mod state;
 
 pub use draft::{
-    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft, RepoDraft,
-    RuntimeDraft,
+    AgentDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft,
+    RepoDraft, RuntimeDraft,
 };
 pub use model::{
     Agent, Factory, Human, IntegrationGate, LanguageTag, Level, Orchestrator, OrchestratorKind,
     Project, Provider, Repo, Role, Runtime, RuntimeKind, TokenSource,
 };
 pub use permissions::{
-    GRANTABLE_MULTICA, GhCommands, GitScope, MulticaCommands, MulticaCommandsError,
+    AllowRule, GRANTABLE_MULTICA, GhCommands, GitScope, MulticaCommands, MulticaCommandsError,
     RolePermissions, StackCommands, StackCommandsError,
 };
 pub use price::{Billing, Price, PriceError, parse_micro_usd};

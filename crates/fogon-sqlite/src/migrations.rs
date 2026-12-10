@@ -16,10 +16,10 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ChatSessions, MetricComments, MetricGuardRefusals, MetricIssues, MetricRunMessages,
-    MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects, RegistryRepos, Routing,
-    RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark, Runtimes, SchemaMigrations,
-    SyncChanges, SyncRuns, Workflows,
+    Agents, ApprovalCards, ChatSessions, MetricComments, MetricGuardRefusals, MetricIssues,
+    MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects,
+    RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark,
+    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -164,7 +164,60 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_comment_tables(),
         add_run_message_tables(),
         add_run_recipe_columns(),
+        add_approval_cards(),
     ]
+}
+
+/// Migration 15: the approval cards (D59, part AP1), so a card survives a restart of `fogond`: one
+/// per (station, kind, subject) and day, with how many refusals it counted and where it stands.
+/// Only the validated subject (a program name or `multica` words) is kept: nothing of the command,
+/// its output or the hook's text.
+fn add_approval_cards() -> Migration {
+    Migration {
+        version: 15,
+        name: "add_approval_cards",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(ApprovalCards::Table)
+                    .col(text_col(ApprovalCards::Id).primary_key())
+                    .col(text_col(ApprovalCards::Scope))
+                    .col(text_col(ApprovalCards::Station))
+                    .col(text_col(ApprovalCards::Role))
+                    .col(null_text_col(ApprovalCards::Issue))
+                    .col(text_col(ApprovalCards::Run))
+                    .col(text_col(ApprovalCards::Kind))
+                    .col(null_text_col(ApprovalCards::Subject))
+                    .col(big_col(ApprovalCards::Allowable))
+                    .col(big_col(ApprovalCards::Count))
+                    .col(big_col(ApprovalCards::RefusedAt))
+                    .col(text_col(ApprovalCards::Status))
+                    .col(null_big_col(ApprovalCards::DecidedAt))
+                    .col(null_big_col(ApprovalCards::InstalledAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_approval_cards_subject")
+                    .table(ApprovalCards::Table)
+                    .col(ApprovalCards::Scope)
+                    .col(ApprovalCards::Station)
+                    .col(ApprovalCards::Kind)
+                    .col(ApprovalCards::Subject)
+                    .col(ApprovalCards::RefusedAt)
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_approval_cards_status")
+                    .table(ApprovalCards::Table)
+                    .col(ApprovalCards::Scope)
+                    .col(ApprovalCards::Status)
+                    .col(ApprovalCards::RefusedAt)
+                    .take(),
+            ),
+        ],
+    }
 }
 
 /// Migration 8: the routing's move check (FOGO-174): the watermark with the queue cursor, one row

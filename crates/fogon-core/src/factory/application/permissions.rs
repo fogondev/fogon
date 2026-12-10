@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::factory::domain::{Agent, Role, StackCommands};
+use crate::factory::domain::{Agent, AllowRule, Role, StackCommands};
 use crate::workflow::domain::transitions::WorkflowPolicy;
 
 use super::brigade::RenderedFile;
@@ -45,6 +45,9 @@ pub struct InstallOptions {
     /// The `workflow` block of every role's policy (ADR 0019); `None` leaves the guard's
     /// transition rule off.
     pub workflow: Option<WorkflowPolicy>,
+    /// What each role's agent was allowed from an approval card (`agents[].allow`, D59), by role
+    /// id. It reaches the role's `policy.json`; the install re-checks every entry (CISO F2).
+    pub allow: BTreeMap<String, Vec<AllowRule>>,
 }
 
 /// The inputs of the `ci-gate` role's `fogon gate integration` hook (D76).
@@ -177,12 +180,56 @@ pub trait PermissionsInstaller {
 
 pub(super) fn policies(
     pack: &dyn BrigadePack,
-    stack: &StackCommands,
+    options: &InstallOptions,
 ) -> Result<Vec<RolePolicy>, PermissionsError> {
     Role::ALL
         .into_iter()
-        .map(|role| Ok(role_policy(role, &pack.role(role)?.permissions, stack)))
+        .map(|role| {
+            let mut policy =
+                role_policy(role, &pack.role(role)?.permissions, &options.stack_commands);
+            // What the human allowed from an approval card joins the role's own lists: the guard
+            // reads one `commands` and one `multica`, so the policy file stays the single source
+            // (D17).
+            for rule in options.allow.get(role.id()).into_iter().flatten() {
+                let (list, entry) = match rule {
+                    AllowRule::Command(program) => (&mut policy.commands, program),
+                    AllowRule::Multica(words) => (&mut policy.multica, words),
+                };
+                if !list.contains(entry) {
+                    list.push(entry.clone());
+                }
+            }
+            Ok(policy)
+        })
         .collect()
+}
+
+/// Re-checks every `allow` entry of the agents against the lists the guard and the approval cards
+/// share (CISO F2): one line per bad entry, so a hand-edited `factory.yaml` cannot slip a program
+/// that runs code, or a `multica` subcommand a role may never have, into a policy.
+///
+/// # Errors
+/// [`PermissionsError::Refused`] with one line per entry that can never be allowed.
+pub(super) fn check_allow(agents: &[Agent]) -> Result<(), PermissionsError> {
+    let lines: Vec<String> = agents
+        .iter()
+        .flat_map(|agent| {
+            agent.allow.iter().filter_map(|rule| {
+                rule.check().err().map(|why| {
+                    format!(
+                        "agent {}: allow {} refused: {why}",
+                        agent.name,
+                        crate::shared::domain::quote(&rule.describe())
+                    )
+                })
+            })
+        })
+        .collect();
+    if lines.is_empty() {
+        Ok(())
+    } else {
+        Err(PermissionsError::Refused(lines.join("\n")))
+    }
 }
 
 /// Installs the permissions of every role of the pack.
@@ -194,7 +241,7 @@ pub fn install_role_permissions(
     installer: &dyn PermissionsInstaller,
     options: &InstallOptions,
 ) -> Result<InstallReport, PermissionsError> {
-    installer.install(&policies(pack, &options.stack_commands)?, options)
+    installer.install(&policies(pack, options)?, options)
 }
 
 /// Reports how the installed files differ from what this build would generate, using the
@@ -212,7 +259,7 @@ pub fn check_role_permissions(
         Err(error @ PermissionsError::Manifest(_)) => return Ok(vec![Drift(error.to_string())]),
         Err(error) => return Err(error),
     };
-    installer.check(&policies(pack, &options.stack_commands)?, &options)
+    installer.check(&policies(pack, &options)?, &options)
 }
 
 #[cfg(test)]
@@ -281,6 +328,7 @@ mod tests {
             repos: Vec::new(),
             ci_gate: None,
             workflow: None,
+            allow: BTreeMap::new(),
         }
     }
 
@@ -295,6 +343,7 @@ mod tests {
             autonomy: crate::factory::domain::Level::Medium,
             verbosity: crate::factory::domain::Level::Medium,
             strictness: crate::factory::domain::Level::Medium,
+            allow: Vec::new(),
         }
     }
 

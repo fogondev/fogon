@@ -4,12 +4,15 @@ use std::fmt;
 use super::ports::{Environment, FactorySource, FactorySourceError};
 use super::substitution::{self, Piece, TemplateError};
 use crate::factory::domain::{
-    Agent, AgentDraft, Billing, Factory, FactoryDraft, Human, IntegrationGate, LanguageTag, Level,
-    Orchestrator, OrchestratorDraft, OrchestratorKind, Price, PriceDraft, Project, ProjectDraft,
-    Provider, Repo, Role, Runtime, RuntimeKind, StackCommands, StackCommandsError, TokenSource,
-    parse_micro_usd,
+    Agent, AgentDraft, AllowDraft, AllowRule, Billing, Factory, FactoryDraft, Human,
+    IntegrationGate, LanguageTag, Level, Orchestrator, OrchestratorDraft, OrchestratorKind, Price,
+    PriceDraft, Project, ProjectDraft, Provider, Repo, Role, Runtime, RuntimeKind, StackCommands,
+    StackCommandsError, TokenSource, parse_micro_usd,
 };
-use crate::shared::domain::{InvalidName, Name, Secret, check_repo_url, quote, valid_branch};
+use crate::shared::domain::{
+    InvalidName, Name, Secret, check_repo_url, is_multica_words, is_program_name, quote,
+    valid_branch,
+};
 
 /// Most characters of an agent's personality.
 const MAX_PERSONALITY: usize = 1000;
@@ -559,6 +562,7 @@ impl Validator<'_> {
         let autonomy = self.level(&at("autonomy"), raw.autonomy.as_deref());
         let verbosity = self.level(&at("verbosity"), raw.verbosity.as_deref());
         let strictness = self.level(&at("strictness"), raw.strictness.as_deref());
+        let allow = self.allow(&at("allow"), &raw.allow);
         Some(Agent {
             name: name?,
             display_name: display_name_ok.then(|| {
@@ -573,7 +577,50 @@ impl Validator<'_> {
             autonomy: autonomy?,
             verbosity: verbosity?,
             strictness: strictness?,
+            allow: allow?,
         })
+    }
+
+    /// The shape of an `allow` list: each entry has exactly one of `command` (a program name) or
+    /// `multica` (one to three words). What may never be allowed is checked at install time, where
+    /// every entry is re-checked against the shared lists (CISO F2). Repeats are dropped.
+    fn allow(&mut self, path: &str, raw: &[AllowDraft]) -> Option<Vec<AllowRule>> {
+        let mut rules: Vec<AllowRule> = Vec::new();
+        let mut valid = true;
+        for (index, entry) in raw.iter().enumerate() {
+            let at = format!("{path}[{index}]");
+            let rule = match (&entry.command, &entry.multica) {
+                (Some(program), None) if is_program_name(program) => {
+                    AllowRule::Command(program.clone())
+                }
+                (Some(program), None) => {
+                    self.issue(
+                        &format!("{at}.command"),
+                        format!("{} is not a program name", quote(program)),
+                    );
+                    valid = false;
+                    continue;
+                }
+                (None, Some(words)) if is_multica_words(words) => AllowRule::Multica(words.clone()),
+                (None, Some(words)) => {
+                    self.issue(
+                        &format!("{at}.multica"),
+                        format!("{} is not one to three multica words", quote(words)),
+                    );
+                    valid = false;
+                    continue;
+                }
+                _ => {
+                    self.issue(&at, "an allow entry has exactly one of command or multica");
+                    valid = false;
+                    continue;
+                }
+            };
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        }
+        valid.then_some(rules)
     }
 
     fn role(&mut self, path: &str, raw: &str) -> Option<Role> {

@@ -5,6 +5,7 @@
 
 mod render;
 
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -14,17 +15,24 @@ use fogon_core::factory::application::{
     CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
     PermissionsError, PermissionsInstaller, RenderedFile, RolePolicy,
 };
-use fogon_core::factory::domain::StackCommands;
+use fogon_core::factory::domain::{AllowRule, StackCommands};
 use fogon_core::shared::domain::valid_branch;
 
 use self::render::{
-    CI_GATE_ROLE, CiGateRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, QA_ROLE,
-    hook_command, mcp_json, policy_json, settings_json,
+    AllowRecord, CI_GATE_ROLE, CiGateRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks,
+    QA_ROLE, hook_command, mcp_json, policy_json, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
 const MAX_READ: u64 = 64 * 1024;
 const MANIFEST: &str = "permissions.json";
+
+/// The command of the `PreToolUse` hook of `role`, exactly as the generated `settings.json` holds
+/// it, which Claude Code names in brackets in the hook's error text (the approval cards match it).
+#[must_use]
+pub fn guard_hook_command(guard: &str, dir: &str, role: &str) -> String {
+    hook_command(guard, dir, role)
+}
 
 /// The installer that writes to the local filesystem.
 #[derive(Debug, Clone, Copy, Default)]
@@ -192,6 +200,7 @@ pub(crate) fn rendered_files(
         repos: Vec::new(),
         ci_gate: None,
         workflow: None,
+        allow: BTreeMap::new(),
     };
     let policies = std::slice::from_ref(policy);
     layout_with(policies, guard, (root, dir), &options, false)
@@ -372,6 +381,71 @@ fn check_ci_gate(gate: &CiGateSettings) -> Result<(), PermissionsError> {
     Ok(())
 }
 
+/// Refuses the whole install when the options hold an allowed rule that can never be allowed
+/// (CISO F2): the core checked the factory already, the installer does not trust its caller.
+fn check_allowed(options: &InstallOptions) -> Result<(), PermissionsError> {
+    let lines: Vec<String> = options
+        .allow
+        .iter()
+        .flat_map(|(role, rules)| {
+            rules.iter().filter_map(move |rule| {
+                rule.check().err().map(|why| {
+                    format!(
+                        "role {role}: allow {} refused: {why}",
+                        fogon_core::shared::domain::quote(&rule.describe())
+                    )
+                })
+            })
+        })
+        .collect();
+    if lines.is_empty() {
+        Ok(())
+    } else {
+        Err(refused(lines.join("\n")))
+    }
+}
+
+fn allow_record(options: &InstallOptions) -> BTreeMap<String, Vec<AllowRecord>> {
+    options
+        .allow
+        .iter()
+        .filter(|(_, rules)| !rules.is_empty())
+        .map(|(role, rules)| {
+            let records = rules
+                .iter()
+                .map(|rule| match rule {
+                    AllowRule::Command(program) => AllowRecord {
+                        command: Some(program.clone()),
+                        multica: None,
+                    },
+                    AllowRule::Multica(words) => AllowRecord {
+                        command: None,
+                        multica: Some(words.clone()),
+                    },
+                })
+                .collect();
+            (role.clone(), records)
+        })
+        .collect()
+}
+
+fn allow_of(records: BTreeMap<String, Vec<AllowRecord>>) -> BTreeMap<String, Vec<AllowRule>> {
+    records
+        .into_iter()
+        .map(|(role, records)| {
+            let rules = records
+                .into_iter()
+                .filter_map(|record| match (record.command, record.multica) {
+                    (Some(program), None) => Some(AllowRule::Command(program)),
+                    (None, Some(words)) => Some(AllowRule::Multica(words)),
+                    _ => None,
+                })
+                .collect();
+            (role, rules)
+        })
+        .collect()
+}
+
 /// What the manifest records of the CI gate hook.
 fn ci_gate_record(gate: &CiGateSettings) -> CiGateRecord {
     CiGateRecord {
@@ -412,6 +486,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         if let Some(gate) = &options.ci_gate {
             check_ci_gate(gate)?;
         }
+        check_allowed(options)?;
         let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
         preflight(&layout, &options.dir)?;
 
@@ -486,6 +561,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                     .collect(),
             }),
             workflow: manifest.workflow,
+            allow: allow_of(manifest.allow),
         })
     }
 
@@ -607,6 +683,7 @@ fn manifest_of(
         repos: options.repos.clone(),
         ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
         workflow: options.workflow.clone(),
+        allow: allow_record(options),
         os_sandbox: options.os_sandbox,
         open_commands: options.open_commands,
     }

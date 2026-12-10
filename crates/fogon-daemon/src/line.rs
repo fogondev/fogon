@@ -24,6 +24,8 @@ const GIVEN_UP: usize = 500;
 pub(crate) struct Live {
     pub(crate) run: String,
     pub(crate) issue: RemoteId,
+    /// The issue's key (`FOGO-12`), for the approval cards.
+    pub(crate) issue_key: String,
     pub(crate) agent: String,
     pub(crate) created_at: Timestamp,
     pub(crate) in_flight: bool,
@@ -199,6 +201,14 @@ impl Tracker {
             .collect();
         lines.reverse();
         lines
+    }
+
+    /// The work directory of each tracked run that has one.
+    pub(crate) fn work_dirs(&self) -> HashMap<String, String> {
+        self.queue
+            .iter()
+            .filter_map(|t| Some((t.run.clone(), t.work_dir.clone()?)))
+            .collect()
     }
 
     /// The latest run the tracker read for `agent`.

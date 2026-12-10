@@ -30,6 +30,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::brigade::{Brigade, StationError};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::{Engine, LineFailure, ServiceError};
@@ -120,6 +121,10 @@ pub(crate) fn router(app: Arc<App>) -> Router {
             "/v1/chat/{project}/messages",
             get(chat_messages).post(chat_send),
         )
+        .route("/v1/approvals", get(approvals_list))
+        .route("/v1/approvals/{card}/allow", post(approvals_allow))
+        .route("/v1/approvals/{card}/dismiss", post(approvals_dismiss))
+        .route("/v1/approvals/{card}/installed", post(approvals_installed))
         .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "no such route") })
         .method_not_allowed_fallback(|| async {
             failure(StatusCode::NOT_FOUND, "not_found", "no such route")
@@ -757,6 +762,177 @@ async fn chat_send(
         Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
         Err(error) => chat_answer(Err(error)),
     }
+}
+
+/// The approval cards, or the `setup_required` answer in setup mode.
+fn approvals_of(app: &App) -> Result<&Approvals, Response> {
+    app.engine
+        .as_ref()
+        .and_then(|engine| engine.approvals())
+        .ok_or_else(|| {
+            failure(
+                StatusCode::CONFLICT,
+                "setup_required",
+                "there is no factory.yaml yet: finish the setup first",
+            )
+        })
+}
+
+fn approval_answer(result: Result<Value, ApprovalFailure>) -> Response {
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(ApprovalFailure::NotFound) => {
+            failure(StatusCode::NOT_FOUND, "not_found", "no such approval card")
+        }
+        Err(ApprovalFailure::NotAllowed(text)) => {
+            failure(StatusCode::CONFLICT, "not_allowed", text)
+        }
+        Err(ApprovalFailure::Conflict) => failure(
+            StatusCode::CONFLICT,
+            "conflict",
+            "the Idempotency-Key was used with another request",
+        ),
+        Err(ApprovalFailure::Factory) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "factory.yaml could not be changed",
+        ),
+        Err(ApprovalFailure::State) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the state could not be read",
+        ),
+    }
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// The body as a JSON object, or the `400 invalid_body` answer.
+fn object_body(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response> {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the body must be a JSON object",
+        )),
+    }
+}
+
+/// `GET /v1/approvals?status=open|allowed|dismissed`.
+async fn approvals_list(
+    State(app): State<Arc<App>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let approvals = match approvals_of(&app) {
+        Ok(approvals) => approvals,
+        Err(response) => return response,
+    };
+    let status = match query.get("status").map(String::as_str) {
+        None => Some(fogon_core::approval::application::Status::Open),
+        Some(text) => fogon_core::approval::application::Status::parse(text),
+    };
+    let Some(status) = status else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the status must be open, allowed or dismissed",
+        );
+    };
+    approval_answer(approvals.list(status).await)
+}
+
+/// `POST /v1/approvals/{card}/allow`: the body is exactly `{"station": ...}`.
+async fn approvals_allow(
+    State(app): State<Arc<App>>,
+    Path(card): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let approvals = match approvals_of(&app) {
+        Ok(approvals) => approvals,
+        Err(response) => return response,
+    };
+    let key = match headers.get("idempotency-key").map(HeaderValue::to_str) {
+        None => None,
+        Some(Ok(key)) if idempotency_key(key) => Some(key),
+        Some(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the Idempotency-Key must be 1 to 64 letters, digits or hyphens",
+            );
+        }
+    };
+    let map = match object_body(&body) {
+        Ok(map) => map,
+        Err(response) => return response,
+    };
+    let station = match (map.len(), map.get("station").and_then(Value::as_str)) {
+        (1, Some(station)) if !station.is_empty() && station.len() <= 64 => station,
+        _ => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the body must be exactly {\"station\": <name>}",
+            );
+        }
+    };
+    approval_answer(approvals.allow(&card, station, key, now_millis()).await)
+}
+
+/// `POST /v1/approvals/{card}/dismiss`: the body must be exactly `{}`.
+async fn approvals_dismiss(
+    State(app): State<Arc<App>>,
+    Path(card): Path<String>,
+    body: Bytes,
+) -> Response {
+    let approvals = match approvals_of(&app) {
+        Ok(approvals) => approvals,
+        Err(response) => return response,
+    };
+    match object_body(&body) {
+        Ok(map) if map.is_empty() => {}
+        Ok(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the body must be an empty JSON object",
+            );
+        }
+        Err(response) => return response,
+    }
+    approval_answer(approvals.dismiss(&card, now_millis()).await)
+}
+
+/// `POST /v1/approvals/{card}/installed`: the body must be exactly `{}`.
+async fn approvals_installed(
+    State(app): State<Arc<App>>,
+    Path(card): Path<String>,
+    body: Bytes,
+) -> Response {
+    let approvals = match approvals_of(&app) {
+        Ok(approvals) => approvals,
+        Err(response) => return response,
+    };
+    match object_body(&body) {
+        Ok(map) if map.is_empty() => {}
+        Ok(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_body",
+                "the body must be an empty JSON object",
+            );
+        }
+        Err(response) => return response,
+    }
+    approval_answer(approvals.installed(&card, now_millis()).await)
 }
 
 #[cfg(test)]

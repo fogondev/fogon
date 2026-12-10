@@ -34,6 +34,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use fogon_sandbox::recipe_files::RecipeFiles;
 
+use crate::approvals::{AgentsSetup, Approvals};
 use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::line::{Live, Tracker, fetch};
@@ -139,6 +140,9 @@ pub(crate) struct Engine {
     pass: PassHub,
     /// What the routing builds the workflow tables from.
     routing: Routing,
+    /// The approval cards: detection from the run messages and the decisions. `None` when the
+    /// factory's file is not known.
+    approvals: Option<Approvals>,
     /// Runs the routing looked at and skipped last cycle: they go after the rest (N1). Kept in
     /// memory: after a restart the order starts again from the oldest run.
     deferred: Mutex<HashSet<String>>,
@@ -150,6 +154,8 @@ pub(crate) struct Engine {
 pub(crate) struct Routing {
     pub(crate) factory: Factory,
     pub(crate) template: WorkflowTemplate,
+    /// Where `factory.yaml` is (the approval cards change it) and the agents' machine.
+    pub(crate) file: Option<(std::path::PathBuf, AgentsSetup)>,
 }
 
 /// What the engine is built from besides the store, the orchestrator and the scope: the stage
@@ -181,6 +187,19 @@ impl Engine {
             setup,
             Tuning::from_env(),
         );
+        let approvals = routing.file.as_ref().map(|(path, agents)| {
+            Approvals::new(
+                (
+                    store.clone(),
+                    orchestrator.clone(),
+                    scope.clone(),
+                    events.clone(),
+                ),
+                routing.factory.clone(),
+                path.clone(),
+                agents,
+            )
+        });
         let chat = Arc::new(Chat::new(
             store.clone(),
             orchestrator.clone(),
@@ -202,6 +221,7 @@ impl Engine {
             chat,
             pass,
             routing,
+            approvals,
             deferred: Mutex::new(HashSet::new()),
             human: Mutex::new(None),
         }
@@ -210,6 +230,11 @@ impl Engine {
     /// The chat of the Chief of Staff.
     pub(crate) fn chat(&self) -> &Arc<Chat> {
         &self.chat
+    }
+
+    /// The approval cards.
+    pub(crate) fn approvals(&self) -> Option<&Approvals> {
+        self.approvals.as_ref()
     }
 
     /// The daemon's clock.
@@ -515,10 +540,11 @@ impl Engine {
     async fn track(&self, snapshot: &Snapshot, baseline: bool) {
         let live: Vec<Live> = snapshot
             .runs()
-            .filter_map(|(run, issue, _)| {
+            .filter_map(|(run, issue, issue_ref)| {
                 Some(Live {
                     run: run.id.clone(),
                     issue: issue.clone(),
+                    issue_key: issue_ref.key.clone(),
                     agent: run.agent.clone()?,
                     created_at: run.created_at,
                     in_flight: run.in_flight,
@@ -545,6 +571,18 @@ impl Engine {
                 "station.action",
                 &json!({"agent": item.agent, "run": item.run, "line": line_json(&item.line)}),
             );
+        }
+        if let Some(approvals) = &self.approvals {
+            let work_dirs = self
+                .tracker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .work_dirs();
+            let now = SystemClock.now();
+            let (day_start, _) = local_day(now).await;
+            approvals
+                .scan(&live, &work_dirs, (baseline, now.0, day_start.0))
+                .await;
         }
     }
 
