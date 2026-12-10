@@ -5,7 +5,7 @@
  * The inputs are the daemon's raw strings and numbers; nothing here imports the daemon's types, so a value the
  * daemon adds later still gets a readable label (its words) instead of breaking the screen.
  */
-import type { StatusKey } from "@fogon/ui-tokens/status";
+import { STATUSES, type StatusKey } from "@fogon/ui-tokens/status";
 
 /** `release-manager` or `design_review` as words: "Release manager", "Design review". */
 function words(key: string): string {
@@ -77,6 +77,20 @@ const RUN_STATES: Readonly<Record<string, StatusKey>> = {
   failed: "failed",
   completed: "done",
 };
+
+/**
+ * The states that rest like Idle in the vocabulary but say more: the chat is open, or the station handed its work
+ * on. They keep Idle's color with their own word.
+ */
+const STATION_STATE_WORDS: Readonly<Record<string, string>> = {
+  listening: "Listening",
+  handed_off: "Handed off",
+};
+
+/** A station's state in words for its badge: "Listening" and "Handed off", else the vocabulary's label. */
+export function stationStateLabel(state: string): string {
+  return STATION_STATE_WORDS[state] ?? STATUSES[stationStatus(state)].label;
+}
 
 /** A run's state (`running`, `waiting_on_you`, `failed`, `completed`) in the vocabulary. */
 export function runStatus(state: string): StatusKey {
@@ -276,4 +290,156 @@ export function formatDay(at: Instant, options: TimeFormatOptions = {}): string 
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
   });
+}
+
+/** The calendar day of a moment in a zone, as a key ("2026-12-10"). */
+function dayKey(ms: number, timeZone: string | undefined): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(ms);
+}
+
+/** A day as a thread says it: "Today", "Yesterday", or the date ("Dec 8", with the year when it is not this year's). */
+export function dayLabel(at: Instant, options: TimeFormatOptions = {}): string | null {
+  const ms = toEpoch(at);
+  const now = toEpoch(options.now ?? Date.now());
+  if (ms === null || now === null) {
+    return null;
+  }
+  const day = dayKey(ms, options.timeZone);
+  if (day === dayKey(now, options.timeZone)) {
+    return "Today";
+  }
+  // Noon of today, less a day: yesterday's date in this zone whatever the hour or a daylight-saving change.
+  const today = dayKey(now, options.timeZone);
+  const yesterday = dayKey(Date.parse(`${today}T12:00:00Z`) - 86_400_000, "UTC");
+  if (day === yesterday) {
+    return "Yesterday";
+  }
+  return formatDay(ms, options);
+}
+
+/** What a cell or a value shows when the daemon does not have one: a dash, so nothing never reads as a zero. */
+export const MISSING = "—";
+
+// The pass: a pull request's CI, review and state, a gate's verdict and a merge result.
+
+/** A label and the state it shows as (a badge's words and color). */
+export interface Labeled {
+  label: string;
+  status: StatusKey;
+}
+
+const unknown = (label: string): Labeled => ({ label, status: "idle" });
+
+const CI: Readonly<Record<string, Labeled>> = {
+  passing: { label: "CI passing", status: "done" },
+  failing: { label: "CI failing", status: "failed" },
+  pending: { label: "CI running", status: "cooking" },
+  none: { label: "No CI", status: "idle" },
+};
+
+/** A pull request's CI rollup. */
+export function ciLabel(ci: string): Labeled {
+  return CI[ci] ?? unknown("CI unknown");
+}
+
+const REVIEWS: Readonly<Record<string, Labeled>> = {
+  approved: { label: "Review approved", status: "done" },
+  changes_requested: { label: "Changes requested", status: "blocked" },
+  review_required: { label: "Review required", status: "waiting" },
+};
+
+/** A pull request's review decision; null when nobody reviewed it. */
+export function reviewLabel(decision: string | null): Labeled | null {
+  return decision === null ? null : (REVIEWS[decision] ?? unknown("Reviewed"));
+}
+
+const STATES: Readonly<Record<string, Labeled>> = {
+  merged: { label: "Merged", status: "done" },
+  closed: { label: "Closed", status: "idle" },
+};
+
+/** A pull request's state, shown only when it is not open (open is what the pass expects). */
+export function prStateLabel(state: string): Labeled | null {
+  return state === "open" ? null : (STATES[state] ?? unknown("Not open"));
+}
+
+const VERDICTS: Readonly<Record<string, Labeled>> = {
+  approved: { label: "Approved", status: "done" },
+  rejected: { label: "Rejected", status: "failed" },
+  unknown: { label: "Unclear", status: "waiting" },
+};
+
+/** A gate's newest verdict. `unknown` is a result Fogón cannot read, or a thread that may miss a newer one. */
+export function verdictLabel(verdict: string): Labeled {
+  return VERDICTS[verdict] ?? VERDICTS.unknown ?? unknown("Unclear");
+}
+
+const MERGES: Readonly<Record<string, Labeled>> = {
+  merged: { label: "Merged", status: "done" },
+  already_merged: { label: "Already merged", status: "done" },
+  failed: { label: "Not merged", status: "failed" },
+  not_tried: { label: "Not tried", status: "idle" },
+};
+
+/** What happened to one pull request of a merge. */
+export function mergeLabel(result: string): Labeled {
+  return MERGES[result] ?? unknown("Unknown");
+}
+
+/** `2 pull requests`, `1 pull request`. */
+export function pullRequests(count: number): string {
+  return `${count} pull request${count === 1 ? "" : "s"}`;
+}
+
+// The brigade: a station's personality, its memory and its permissions.
+
+/** A personality knob (`low`, `medium`, `high`); a knob the factory leaves unset is "Default". */
+export function levelLabel(level: string | null): string {
+  return level === null ? "Default" : words(level);
+}
+
+/** A memory entry's tier: "Semantic" (what it knows) or "Episodic" (what happened). */
+export function tierLabel(tier: string): string {
+  return words(tier);
+}
+
+const PERMISSION_SOURCES: Readonly<Record<string, string>> = {
+  role: "Role",
+  stack_commands: "Stack commands",
+  factory: "factory.yaml",
+};
+
+/** Where a permission rule comes from: the role's pack, the stack's commands, or factory.yaml. */
+export function permissionSourceLabel(source: string): string {
+  return PERMISSION_SOURCES[source] ?? words(source);
+}
+
+// Approvals: why a station's guard refused a command.
+
+const REFUSAL_REASONS: Readonly<Record<string, string>> = {
+  command_not_allowed: "Not on the station's list of commands",
+  multica_subcommand_not_allowed: "A Multica command not on the station's list",
+  structural: "The command's shape is not allowed",
+};
+
+/** Why the guard refused a command, as the start of a sentence; an unknown reason reads as its words. */
+export function refusalReasonLabel(reason: string): string {
+  return REFUSAL_REASONS[reason] ?? words(reason);
+}
+
+// Stats: how a model is billed.
+
+const BILLINGS: Readonly<Record<string, string>> = {
+  api: "API",
+  subscription: "Subscription",
+};
+
+/** How a model's use is billed: "API" (per token) or "Subscription". */
+export function billingLabel(billing: string): string {
+  return BILLINGS[billing] ?? words(billing);
 }

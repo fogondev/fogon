@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { MISSING } from "./labels.ts";
 import { cn } from "./lib/cn.ts";
 import { plainLink, type RenderLink } from "./lib/link.tsx";
 import { Skeleton } from "./surface.tsx";
@@ -18,6 +19,17 @@ export interface DataTableSort {
  * 36rem wide, `low` under 48rem. The table measures its own container, not the window.
  */
 export type ColumnPriority = "high" | "medium" | "low";
+
+/** A table width at which a column starts to show (the table's own width, not the window's). */
+export type TableBreakpoint =
+  | "24rem"
+  | "28rem"
+  | "32rem"
+  | "36rem"
+  | "40rem"
+  | "48rem"
+  | "56rem"
+  | "64rem";
 
 /** One column of a {@link DataTable}. */
 export interface DataTableColumn<Row> {
@@ -59,14 +71,47 @@ export interface DataTableProps<Row> {
   loadingRows?: number;
   /** What shows in place of the rows when there are none: usually an inline `EmptyState`. */
   empty?: ReactNode;
+  /**
+   * A visible title over the table ("Per role"); `label` names it for a screen reader already, so the title is
+   * hidden from it.
+   */
+  title?: ReactNode;
+  /**
+   * The table widths at which `medium` and `low` columns start to show, for a table that lives in a narrow place
+   * (a side panel) or a wide one: `{ medium: "36rem", low: "48rem" }` by default.
+   */
+  hideBelow?: { medium?: TableBreakpoint; low?: TableBreakpoint };
   className?: string;
 }
 
-const PRIORITY: Record<ColumnPriority, string> = {
-  high: "",
-  medium: "hidden @min-[36rem]:table-cell",
-  low: "hidden @min-[48rem]:table-cell",
+/** Each width's class, written out so the stylesheet has it. */
+const SHOW_FROM: Record<TableBreakpoint, string> = {
+  "24rem": "hidden @min-[24rem]:table-cell",
+  "28rem": "hidden @min-[28rem]:table-cell",
+  "32rem": "hidden @min-[32rem]:table-cell",
+  "36rem": "hidden @min-[36rem]:table-cell",
+  "40rem": "hidden @min-[40rem]:table-cell",
+  "48rem": "hidden @min-[48rem]:table-cell",
+  "56rem": "hidden @min-[56rem]:table-cell",
+  "64rem": "hidden @min-[64rem]:table-cell",
 };
+
+const DEFAULT_HIDE_BELOW = { medium: "36rem", low: "48rem" } as const;
+
+/** Props of {@link CellValue}. */
+export interface CellValueProps {
+  /** The formatted value, or `null`/`undefined` when the daemon does not have one. */
+  value: ReactNode | null | undefined;
+}
+
+/** A table cell's value, or a faint dash when there is none (so "nothing" never reads as a zero). */
+export function CellValue({ value }: CellValueProps) {
+  return value === null || value === undefined ? (
+    <span className="text-ink-faint">{MISSING}</span>
+  ) : (
+    value
+  );
+}
 
 function compare(a: string | number | null | undefined, b: string | number | null | undefined) {
   const aEmpty = a === null || a === undefined || a === "";
@@ -107,12 +152,16 @@ function Fit({ width, children }: { width: string | undefined; children: ReactNo
   return width === undefined ? children : <div className={width}>{children}</div>;
 }
 
-function cellClass<Row>(column: DataTableColumn<Row>) {
+function cellClass<Row>(
+  column: DataTableColumn<Row>,
+  hideBelow: { medium: TableBreakpoint; low: TableBreakpoint },
+) {
+  const priority = column.priority ?? "high";
   return cn(
     "px-2 first:pl-3 last:pr-3",
     column.align === "end" && "text-right tabular-nums",
     column.grow ? "w-full max-w-0" : "whitespace-nowrap",
-    PRIORITY[column.priority ?? "high"],
+    priority !== "high" && SHOW_FROM[hideBelow[priority]],
   );
 }
 
@@ -136,8 +185,11 @@ export function DataTable<Row>({
   loading = false,
   loadingRows = 5,
   empty,
+  title,
+  hideBelow,
   className,
 }: DataTableProps<Row>) {
+  const hide = { ...DEFAULT_HIDE_BELOW, ...hideBelow };
   const [own, setOwn] = useState<DataTableSort | null>(defaultSort);
   const sort = controlled === undefined ? own : controlled;
   const linkKey = linkColumn ?? columns[0]?.key;
@@ -161,6 +213,11 @@ export function DataTable<Row>({
 
   return (
     <div className={cn("@container min-w-0", className)}>
+      {title !== undefined && (
+        <p aria-hidden className="mb-1 text-label font-medium text-ink-muted">
+          {title}
+        </p>
+      )}
       <table aria-busy={loading || undefined} className="w-full border-collapse text-body-sm">
         <caption className="sr-only">{label}</caption>
         <thead>
@@ -175,7 +232,7 @@ export function DataTable<Row>({
                   scope="col"
                   aria-sort={sortable ? (active ?? "none") : undefined}
                   className={cn(
-                    cellClass(column),
+                    cellClass(column, hide),
                     "sticky top-0 z-(--fogon-z-sticky) h-8 border-b border-surface-border bg-surface-background text-left text-label font-medium whitespace-nowrap text-ink-faint",
                     column.align === "end" && "text-right",
                   )}
@@ -219,7 +276,7 @@ export function DataTable<Row>({
               // biome-ignore lint/suspicious/noArrayIndexKey: placeholders have no identity.
               <tr key={index} className="h-(--fogon-row-height) border-b border-surface-border/60">
                 {columns.map((column) => (
-                  <td key={column.key} className={cellClass(column)}>
+                  <td key={column.key} className={cellClass(column, hide)}>
                     <Fit width={column.width}>
                       <Skeleton
                         className={cn(
@@ -257,7 +314,7 @@ export function DataTable<Row>({
                   {columns.map((column) => {
                     const content = column.cell(row);
                     return (
-                      <td key={column.key} className={cellClass(column)}>
+                      <td key={column.key} className={cellClass(column, hide)}>
                         <Fit width={column.width}>
                           {href !== undefined && column.key === linkKey ? (
                             renderLink({

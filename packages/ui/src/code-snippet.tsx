@@ -1,7 +1,5 @@
-import { Check, Copy } from "lucide-react";
-import { useEffect, useState } from "react";
-import { IconButton } from "./button.tsx";
 import { cn } from "./lib/cn.ts";
+import { CopyButton } from "./lib/copy.tsx";
 
 /** Props of {@link CodeSnippet}. */
 export interface CodeSnippetProps {
@@ -14,34 +12,11 @@ export interface CodeSnippetProps {
   className?: string;
 }
 
-/** How long the button says "Copied". */
-const COPIED_MS = 1_600;
-
 /**
  * A command the human runs (`gh auth login`, `fogond`): mono text and its copy button inside one field. The
- * button turns into a check for a moment and a screen reader hears "Copied".
+ * button turns into a check for a moment and a screen reader hears "Copied". For several lines, {@link CodeBlock}.
  */
 export function CodeSnippet({ code, copyLabel = "Copy", onCopy, className }: CodeSnippetProps) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) {
-      return;
-    }
-    const id = setTimeout(() => setCopied(false), COPIED_MS);
-    return () => clearTimeout(id);
-  }, [copied]);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-    } catch {
-      // No clipboard (an insecure context): the command stays selectable.
-      return;
-    }
-    setCopied(true);
-    onCopy?.();
-  };
-
   return (
     <div
       className={cn(
@@ -52,16 +27,7 @@ export function CodeSnippet({ code, copyLabel = "Copy", onCopy, className }: Cod
       <code className="min-w-0 flex-1 truncate font-mono text-label text-ink-foreground select-all">
         {code}
       </code>
-      <IconButton label={copied ? "Copied" : copyLabel} size="sm" onClick={copy}>
-        {copied ? (
-          <Check aria-hidden size={16} strokeWidth={1.75} className="text-status-success" />
-        ) : (
-          <Copy aria-hidden size={16} strokeWidth={1.75} />
-        )}
-      </IconButton>
-      <span role="status" className="sr-only">
-        {copied ? "Copied" : ""}
-      </span>
+      <CopyButton text={code} label={copyLabel} onCopy={onCopy} />
     </div>
   );
 }

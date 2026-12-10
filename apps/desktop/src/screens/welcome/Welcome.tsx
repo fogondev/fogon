@@ -1,5 +1,5 @@
 import { Ember, Wordmark } from "@fogon/brand";
-import { Button, CodeSnippet, PageTitle } from "@fogon/ui";
+import { Button, CodeSnippet, PageTitle, Step, Steps } from "@fogon/ui";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate } from "react-router";
 import { useConnectionState, useFogond, useFogondStarter } from "../../app/connection.tsx";
@@ -94,24 +94,6 @@ function Command({ lead, code, copyLabel }: { lead: string; code: string; copyLa
   );
 }
 
-/** One step of a short setup: its number, what to do, and the command for it. */
-function Step({ number, lead, children }: { number: number; lead: string; children?: ReactNode }) {
-  return (
-    <li className="flex gap-3">
-      <span
-        aria-hidden
-        className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-raised text-caption font-medium text-ink-muted tabular-nums"
-      >
-        {number}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="text-body-sm text-ink-muted">{lead}</p>
-        {children}
-      </div>
-    </li>
-  );
-}
-
 /** A line that says the screen keeps looking on its own, so nobody reloads it. */
 function Watching() {
   return (
@@ -183,12 +165,12 @@ export function Welcome() {
         title="Fogón has no kitchen set up yet"
         description="One command connects Multica, signs you in and writes factory.yaml."
       >
-        <ol className="flex w-full max-w-sm flex-col gap-4 text-left">
-          <Step number={1} lead="In a terminal, set up the kitchen:">
+        <Steps className="w-full max-w-sm">
+          <Step title="In a terminal, set up the kitchen:">
             <CodeSnippet code={INIT_COMMAND} copyLabel="Copy the command" />
           </Step>
-          <Step number={2} lead="Then restart fogond: it reads the kitchen when it starts." />
-        </ol>
+          <Step title="Then restart fogond: it reads the kitchen when it starts." />
+        </Steps>
       </Frame>
     );
   }

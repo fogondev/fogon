@@ -17,10 +17,28 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
   width?: PageWidth;
   /** The page's header, usually a {@link PageHeader}. It scrolls with the page unless it is `sticky`. */
   header?: ReactNode;
+  /**
+   * The column runs the pane's full height and the content after the header takes the rest, with no bottom
+   * padding: a page empty state centers in the window, and a thread can reach the footer.
+   */
+  fill?: boolean;
+  /**
+   * Pinned under the scrolling body, aligned to the page column: the chat's composer, the pass's decision bar.
+   * The body scrolls above it; a page with a footer fills the pane.
+   */
+  footer?: ReactNode;
+  /** The footer's top edge: a `border` (default, an action bar) or a `fade` the content scrolls under (a composer). */
+  footerEdge?: "border" | "fade";
   /** `main` (default) for a screen; `div` only to preview a page inside another one (the gallery). */
   as?: "main" | "div";
   ref?: Ref<HTMLElement>;
 }
+
+const FOOTER_EDGE = {
+  border: "border-t border-surface-border py-3",
+  // The content fades out over the last 24 px above the footer instead of being cut by a line.
+  fade: "pb-(--fogon-page-gutter) before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-linear-to-t before:from-surface-background before:to-transparent",
+} as const;
 
 /**
  * A screen's one page edge: the `main` landmark, a scrolling body, the gutter (16/24/32 px by window width) and
@@ -29,6 +47,9 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
 export function Page({
   width = "content",
   header,
+  fill = false,
+  footer,
+  footerEdge = "border",
   as: Root = "main",
   className,
   children,
@@ -36,6 +57,7 @@ export function Page({
   ...props
 }: PageProps) {
   const [scrolled, setScrolled] = useState(false);
+  const filled = fill || footer !== undefined;
   return (
     <Root
       ref={ref as Ref<HTMLDivElement>}
@@ -52,16 +74,42 @@ export function Page({
         <div
           data-page-column
           className={cn(
-            "mx-auto flex w-full min-w-0 flex-col px-(--fogon-page-gutter) pb-12",
+            "mx-auto flex w-full min-w-0 flex-col px-(--fogon-page-gutter)",
+            filled ? "min-h-full" : "pb-12",
             MAX_WIDTH[width],
           )}
         >
           {header}
-          <div className={cn("flex min-w-0 flex-col gap-8", header === undefined && "pt-6")}>
+          <div
+            className={cn(
+              "flex min-w-0 flex-col gap-8",
+              header === undefined && "pt-6",
+              filled && "flex-1",
+            )}
+          >
             {children}
           </div>
         </div>
       </div>
+      {footer === undefined ? null : (
+        <div
+          data-page-footer
+          data-edge={footerEdge}
+          className={cn(
+            "relative z-(--fogon-z-sticky) shrink-0 bg-surface-background",
+            FOOTER_EDGE[footerEdge],
+          )}
+        >
+          <div
+            className={cn(
+              "mx-auto flex w-full min-w-0 flex-col gap-2 px-(--fogon-page-gutter)",
+              MAX_WIDTH[width],
+            )}
+          >
+            {footer}
+          </div>
+        </div>
+      )}
     </Root>
   );
 }

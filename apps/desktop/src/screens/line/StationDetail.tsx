@@ -9,6 +9,7 @@ import {
   ListSkeleton,
   Page,
   PageHeader,
+  PathText,
   Section,
   StationAvatar,
   stationName,
@@ -17,9 +18,9 @@ import {
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { FileCode } from "lucide-react";
-import { Link } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
-import { ActionIcon, actionParts, editCounts, PathText } from "./actions.tsx";
+import { routerLink } from "../../app/links.tsx";
+import { ActionIcon, actionParts, editCounts } from "./actions.tsx";
 import { ErrorNotice, issueHref } from "./shared.tsx";
 
 type StationActions = {
@@ -50,11 +51,7 @@ export function StationDetail({ agent }: { agent: string }) {
           breadcrumb={
             <Breadcrumb
               items={[{ label: "The line", href: "/line" }, { label: name }]}
-              renderLink={({ href, className, children }) => (
-                <Link to={href} className={className}>
-                  {children}
-                </Link>
-              )}
+              renderLink={routerLink}
             />
           }
           leading={<StationAvatar station={agent} size="xl" />}
@@ -63,17 +60,7 @@ export function StationDetail({ agent }: { agent: string }) {
             issue === null ? undefined : (
               <>
                 Run on{" "}
-                <IssueLink
-                  issueKey={issue}
-                  href={issueHref(issue)}
-                  // A key without a title has no underline of its own on hover.
-                  className="decoration-ink-faint underline-offset-4 hover:underline"
-                  renderLink={({ href, className, children }) => (
-                    <Link to={href} className={className}>
-                      {children}
-                    </Link>
-                  )}
-                />
+                <IssueLink issueKey={issue} href={issueHref(issue)} renderLink={routerLink} />
               </>
             )
           }

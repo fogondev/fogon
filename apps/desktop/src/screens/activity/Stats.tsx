@@ -1,6 +1,8 @@
 import { buildPath, type components, isIssueKey, keys } from "@fogon/fogond-client";
 import {
   Button,
+  billingLabel,
+  CellValue,
   DataTable,
   type DataTableColumn,
   type DateRange,
@@ -11,8 +13,10 @@ import {
   formatDateRange,
   formatDuration,
   formatTokens,
+  InlineWarning,
   IssueLink,
   issueStatusLabel,
+  MISSING,
   Notice,
   Section,
   SegmentedControl,
@@ -22,10 +26,11 @@ import {
   stationName,
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
+import { routerLink } from "../../app/links.tsx";
 import { periodToRange, rangeToParams } from "./format.ts";
-import { routerLink, TableBlock, useDebounced, Value } from "./shared.tsx";
+import { useDebounced } from "./shared.tsx";
 
 type Doc = components["schemas"]["StatsDocument"];
 type Row = Record<string, unknown>;
@@ -49,8 +54,6 @@ const strings = (v: unknown): string[] =>
 
 /** Today as `YYYY-MM-DD` (UTC, as the period's days are read). */
 const todayIso = () => new Date().toISOString().slice(0, 10);
-
-const BILLING: Readonly<Record<string, string>> = { api: "API", subscription: "Subscription" };
 
 /** The stats panel: the `fogon.stats/v1` document of the selected period (default: the last 7 days). */
 export function Stats() {
@@ -144,33 +147,33 @@ const GATE_COLUMNS: DataTableColumn<Row>[] = [
   {
     key: "issues",
     header: "Issues",
-    cell: (r) => <Value text={formatCount(r.issues)} />,
+    cell: (r) => <CellValue value={formatCount(r.issues)} />,
     align: "end",
     priority: "medium",
   },
   {
     key: "runs",
     header: "Runs",
-    cell: (r) => <Value text={formatCount(r.runs)} />,
+    cell: (r) => <CellValue value={formatCount(r.runs)} />,
     align: "end",
     priority: "medium",
   },
   {
     key: "time",
     header: "Time",
-    cell: (r) => <Value text={formatDuration(r.seconds)} />,
+    cell: (r) => <CellValue value={formatDuration(r.seconds)} />,
     align: "end",
   },
   {
     key: "median",
     header: "Median",
-    cell: (r) => <Value text={formatDuration(r.median_seconds)} />,
+    cell: (r) => <CellValue value={formatDuration(r.median_seconds)} />,
     align: "end",
   },
   {
     key: "rejections",
     header: "Rejections",
-    cell: (r) => <Value text={formatCount(r.rejections)} />,
+    cell: (r) => <CellValue value={formatCount(r.rejections)} />,
     align: "end",
     priority: "low",
   },
@@ -181,20 +184,20 @@ const SPEND_COLUMNS: DataTableColumn<Row>[] = [
   {
     key: "runs",
     header: "Runs",
-    cell: (r) => <Value text={formatCount(r.runs)} />,
+    cell: (r) => <CellValue value={formatCount(r.runs)} />,
     align: "end",
     priority: "medium",
   },
   {
     key: "tokens",
     header: "Tokens",
-    cell: (r) => <Value text={formatTokens(r.total_tokens)} />,
+    cell: (r) => <CellValue value={formatTokens(r.total_tokens)} />,
     align: "end",
   },
   {
     key: "cost",
     header: "Cost",
-    cell: (r) => <Value text={formatCost(r.cost_usd_micros)} />,
+    cell: (r) => <CellValue value={formatCost(r.cost_usd_micros)} />,
     align: "end",
   },
 ];
@@ -215,11 +218,11 @@ const ROLE_COLUMNS: DataTableColumn<Row>[] = [
 ];
 
 const MODEL_COLUMNS: DataTableColumn<Row>[] = [
-  { key: "model", header: "Model", cell: (r) => <Value text={text(r.model)} />, grow: true },
+  { key: "model", header: "Model", cell: (r) => <CellValue value={text(r.model)} />, grow: true },
   {
     key: "provider",
     header: "Provider",
-    cell: (r) => <Value text={text(r.provider)} />,
+    cell: (r) => <CellValue value={text(r.provider)} />,
     priority: "medium",
   },
   {
@@ -227,7 +230,7 @@ const MODEL_COLUMNS: DataTableColumn<Row>[] = [
     header: "Billing",
     cell: (r) => {
       const billing = text(r.billing);
-      return <Value text={billing === null ? null : (BILLING[billing] ?? billing)} />;
+      return <CellValue value={billing === null ? null : billingLabel(billing)} />;
     },
     priority: "low",
   },
@@ -240,7 +243,7 @@ const ISSUE_COLUMNS: DataTableColumn<Row>[] = [
   {
     key: "issue",
     header: "Issue",
-    cell: (r) => <IssueLink issueKey={issueOf(r) ?? "—"} />,
+    cell: (r) => <IssueLink issueKey={issueOf(r) ?? MISSING} />,
     grow: true,
   },
   ...SPEND_COLUMNS,
@@ -261,18 +264,6 @@ function plural(count: unknown, noun: string): string {
 
 /** A row's key: its name, or its place when the daemon sent none. */
 const keyOf = (name: string | null, r: Row, all: Row[]) => name ?? `#${all.indexOf(r)}`;
-
-function Note({ tone, children }: { tone: "warning" | "muted"; children: ReactNode }) {
-  return (
-    <p
-      className={
-        tone === "warning" ? "text-label text-status-warning" : "text-label text-ink-muted"
-      }
-    >
-      {children}
-    </p>
-  );
-}
 
 function Document({ doc }: { doc: Doc }) {
   const total = obj(doc.total);
@@ -299,21 +290,21 @@ function Document({ doc }: { doc: Doc }) {
       ? undefined
       : `${formatTokens(total.input_tokens)} in · ${formatTokens(total.output_tokens)} out`;
   const waitHint = hasWait
-    ? `Median ${formatDuration(wait.median_seconds) ?? "—"} · ${plural(wait.issues, "issue")}`
+    ? `Median ${formatDuration(wait.median_seconds) ?? MISSING} · ${plural(wait.issues, "issue")}`
     : "Nothing waited on you";
   return (
     <div className="flex flex-col gap-6">
       <div className="@container">
         <div className="grid grid-cols-2 gap-3 @min-[48rem]:grid-cols-4">
-          <StatCard label="Runs" value={formatCount(total.runs) ?? "—"} />
+          <StatCard label="Runs" value={formatCount(total.runs) ?? MISSING} />
           <StatCard
             label="Tokens"
-            value={formatTokens(total.total_tokens) ?? "—"}
+            value={formatTokens(total.total_tokens) ?? MISSING}
             hint={tokensSplit}
           />
           <StatCard
             label="Cost"
-            value={formatCost(total.cost_usd_micros) ?? "—"}
+            value={formatCost(total.cost_usd_micros) ?? MISSING}
             hint={
               total.cost_complete === false ? (
                 <span className="text-status-warning">Some runs have no price</span>
@@ -322,55 +313,51 @@ function Document({ doc }: { doc: Doc }) {
           />
           <StatCard
             label="Waited on you"
-            value={hasWait ? (formatDuration(wait.seconds) ?? "—") : "—"}
+            value={hasWait ? (formatDuration(wait.seconds) ?? MISSING) : MISSING}
             hint={waitHint}
           />
         </div>
       </div>
       {byStage.length === 0 ? null : (
-        <TableBlock title="Time per gate">
-          <DataTable
-            label="Time per gate"
-            columns={GATE_COLUMNS}
-            rows={byStage}
-            rowKey={(r) => keyOf(text(r.stage), r, byStage)}
-          />
-        </TableBlock>
+        <DataTable
+          title="Time per gate"
+          label="Time per gate"
+          columns={GATE_COLUMNS}
+          rows={byStage}
+          rowKey={(r) => keyOf(text(r.stage), r, byStage)}
+        />
       )}
       {byRole.length + byModel.length + byIssue.length === 0 ? null : (
         <div className="@container">
           <div className="grid gap-x-8 gap-y-6 @min-[60rem]:grid-cols-2">
             {byRole.length === 0 ? null : (
-              <TableBlock title="Per role">
-                <DataTable
-                  label="Tokens and cost per role"
-                  columns={ROLE_COLUMNS}
-                  rows={byRole}
-                  rowKey={(r) => keyOf(text(r.role), r, byRole)}
-                />
-              </TableBlock>
+              <DataTable
+                title="Per role"
+                label="Tokens and cost per role"
+                columns={ROLE_COLUMNS}
+                rows={byRole}
+                rowKey={(r) => keyOf(text(r.role), r, byRole)}
+              />
             )}
             {byModel.length === 0 ? null : (
-              <TableBlock title="Per model">
-                <DataTable
-                  label="Tokens and cost per model"
-                  columns={MODEL_COLUMNS}
-                  rows={byModel}
-                  rowKey={(r) => keyOf(`${text(r.provider)}/${text(r.model)}`, r, byModel)}
-                />
-              </TableBlock>
+              <DataTable
+                title="Per model"
+                label="Tokens and cost per model"
+                columns={MODEL_COLUMNS}
+                rows={byModel}
+                rowKey={(r) => keyOf(`${text(r.provider)}/${text(r.model)}`, r, byModel)}
+              />
             )}
             {byIssue.length === 0 ? null : (
-              <TableBlock title="Per issue">
-                <DataTable
-                  label="Tokens and cost per issue"
-                  columns={ISSUE_COLUMNS}
-                  rows={byIssue}
-                  rowKey={(r) => keyOf(issueOf(r), r, byIssue)}
-                  rowHref={issueHref}
-                  renderLink={routerLink}
-                />
-              </TableBlock>
+              <DataTable
+                title="Per issue"
+                label="Tokens and cost per issue"
+                columns={ISSUE_COLUMNS}
+                rows={byIssue}
+                rowKey={(r) => keyOf(issueOf(r), r, byIssue)}
+                rowHref={issueHref}
+                renderLink={routerLink}
+              />
             )}
           </div>
         </div>
@@ -378,13 +365,13 @@ function Document({ doc }: { doc: Doc }) {
       {unpriced.length + subscription.length + incomplete.length === 0 ? null : (
         <div className="flex flex-col gap-1">
           {unpriced.length === 0 ? null : (
-            <Note tone="warning">{`No price for: ${unpriced.join(", ")}`}</Note>
+            <InlineWarning size="sm">{`No price for: ${unpriced.join(", ")}`}</InlineWarning>
           )}
           {subscription.length === 0 ? null : (
-            <Note tone="muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</Note>
+            <p className="text-label text-ink-muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</p>
           )}
           {incomplete.length === 0 ? null : (
-            <Note tone="warning">{`Timelines cut short for: ${incomplete.join(", ")}`}</Note>
+            <InlineWarning size="sm">{`Timelines cut short for: ${incomplete.join(", ")}`}</InlineWarning>
           )}
         </div>
       )}

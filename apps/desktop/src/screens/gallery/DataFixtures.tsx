@@ -1,7 +1,10 @@
 import {
   AVATAR_SIZES,
   Button,
+  billingLabel,
+  CellValue,
   CodeSnippet,
+  ciLabel,
   DataTable,
   type DataTableColumn,
   Disclosure,
@@ -17,8 +20,14 @@ import {
   ListGroup,
   ListRow,
   ListSkeleton,
+  levelLabel,
   Menu,
   Monogram,
+  mergeLabel,
+  permissionSourceLabel,
+  prStateLabel,
+  refusalReasonLabel,
+  reviewLabel,
   runStatus,
   Sheet,
   SheetTrigger,
@@ -29,6 +38,8 @@ import {
   stationName,
   Timeline,
   Timestamp,
+  tierLabel,
+  verdictLabel,
 } from "@fogon/ui";
 import { STATUS_KEYS } from "@fogon/ui-tokens/status";
 import { Archive, Copy, FilePen, GitBranch, MessageSquare, Terminal } from "lucide-react";
@@ -635,6 +646,29 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       <Pair raw="1355100 (micros)" shown={formatCost(1_355_100)} />
       <Pair raw="744 (seconds)" shown={formatDuration(744)} />
       <Pair raw="99400 (tokens)" shown={formatTokens(99_400)} />
+      <Pair raw="ci: pending" shown={<StatusBadge size="sm" {...ciLabel("pending")} />} />
+      <Pair
+        raw="review: changes_requested"
+        shown={<StatusBadge size="sm" {...(reviewLabel("changes_requested") ?? ciLabel("none"))} />}
+      />
+      <Pair
+        raw="pr: merged"
+        shown={<StatusBadge size="sm" {...(prStateLabel("merged") ?? ciLabel("none"))} />}
+      />
+      <Pair
+        raw="verdict: rejected"
+        shown={<StatusBadge size="sm" {...verdictLabel("rejected")} />}
+      />
+      <Pair
+        raw="merge: already_merged"
+        shown={<StatusBadge size="sm" {...mergeLabel("already_merged")} />}
+      />
+      <Pair raw="command_not_allowed" shown={refusalReasonLabel("command_not_allowed")} />
+      <Pair raw="stack_commands" shown={permissionSourceLabel("stack_commands")} />
+      <Pair raw="level: null" shown={levelLabel(null)} />
+      <Pair raw="tier: episodic" shown={tierLabel("episodic")} />
+      <Pair raw="billing: api" shown={billingLabel("api")} />
+      <Pair raw="null (a cell)" shown={<CellValue value={null} />} />
     </dl>
   ),
 };

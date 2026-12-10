@@ -7,14 +7,17 @@ import {
   DialogContent,
   DialogFooter,
   InlineCode,
+  InlineWarning,
+  List,
+  ListRow,
   Notice,
+  refusalReasonLabel,
   Section,
   StationAvatar,
   StatusBadge,
   stationName,
 } from "@fogon/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import { useFogond } from "../../app/connection.tsx";
 import { ActionError } from "./errors.tsx";
@@ -29,13 +32,6 @@ type Allowed = {
 type Decision =
   | { kind: "allowed"; result: Allowed; installed: boolean }
   | { kind: "denied"; card: ApprovalCard };
-
-/** Why the guard refused, as a sentence; a reason Fogón does not know yet reads as the guard's refusal. */
-const REASONS: Record<string, string> = {
-  command_not_allowed: "Not on the station's list of commands",
-  multica_subcommand_not_allowed: "A Multica command not on the station's list",
-  structural: "The command's shape is not allowed",
-};
 
 /** The warnings the contract asks for before "Allow always", one line each inside the card's row. */
 function WarningLines({ card }: { card: ApprovalCard }) {
@@ -60,16 +56,10 @@ function WarningLines({ card }: { card: ApprovalCard }) {
   return (
     <ul aria-label="Before you allow it" className="flex flex-col gap-1">
       {lines.map(([title, text]) => (
-        <li key={title} className="flex items-start gap-2 text-body-sm text-ink-muted">
-          <TriangleAlert
-            aria-hidden
-            size={16}
-            strokeWidth={1.75}
-            className="mt-0.5 shrink-0 text-status-warning"
-          />
-          <p>
+        <li key={title}>
+          <InlineWarning>
             <span className="font-medium text-ink-foreground">{title}</span> {text}
-          </p>
+          </InlineWarning>
         </li>
       ))}
     </ul>
@@ -147,85 +137,91 @@ function CardRow({
   const refusals = `${card.count} ${card.count === 1 ? "refusal" : "refusals"} today`;
 
   return (
-    <li data-card className="flex min-w-0 gap-3 px-4 py-3">
-      <StationAvatar station={card.role} size="sm" />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
-          <div className="flex min-w-[min(100%,12rem)] flex-1 flex-col gap-0.5">
-            <p className="text-body-sm font-medium text-ink-foreground">
-              {`${station} was refused `}
-              {card.subject === null ? "a command" : <InlineCode text={`\`${card.subject}\``} />}
-            </p>
-            <p className="text-label text-ink-muted">
-              {`${REASONS[card.reason] ?? "Refused by the station's guard"} · ${refusals}`}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {decision?.kind === "denied" ? (
-              <StatusBadge size="sm" status="idle" label="Denied" />
-            ) : decision?.kind === "allowed" ? (
-              <StatusBadge size="sm" status="done" label="Allowed" />
-            ) : (
-              <>
-                <Button size="sm" disabled={deny.isPending} onClick={() => deny.mutate()}>
-                  Deny
-                </Button>
-                {card.allowable ? (
-                  <Button size="sm" onClick={() => setConfirming(true)}>
-                    Allow always
-                  </Button>
-                ) : null}
-              </>
-            )}
-          </div>
-        </div>
-        {decision?.kind === "denied" ? (
-          <p className="text-body-sm text-ink-muted">Nothing changes for the station.</p>
+    <ListRow
+      leading={<StationAvatar station={card.role} size="sm" />}
+      title={
+        <span className="font-medium">
+          {`${station} was refused `}
+          {card.subject === null ? "a command" : <InlineCode text={`\`${card.subject}\``} />}
+        </span>
+      }
+      description={`${refusalReasonLabel(card.reason)} · ${refusals}`}
+      trailing={
+        decision?.kind === "denied" ? (
+          <StatusBadge size="sm" status="idle" label="Denied" />
         ) : decision?.kind === "allowed" ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-body-sm text-ink-muted">
-              Allowed from the station's next run, once this command runs on the host:
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <CodeSnippet
-                code={decision.result.reinstall_command}
-                copyLabel="Copy the command"
-                className="min-w-0 flex-1 basis-64"
-              />
-              {decision.installed ? (
-                <StatusBadge size="sm" status="done" label="Installed" />
-              ) : (
-                <Button size="sm" disabled={installed.isPending} onClick={() => installed.mutate()}>
-                  I ran it
-                </Button>
-              )}
+          <StatusBadge size="sm" status="done" label="Allowed" />
+        ) : (
+          <>
+            <Button size="sm" disabled={deny.isPending} onClick={() => deny.mutate()}>
+              Deny
+            </Button>
+            {card.allowable ? (
+              <Button size="sm" onClick={() => setConfirming(true)}>
+                Allow always
+              </Button>
+            ) : null}
+          </>
+        )
+      }
+      body={
+        <div className="flex flex-col gap-2">
+          {decision?.kind === "denied" ? (
+            <p className="text-body-sm text-ink-muted">Nothing changes for the station.</p>
+          ) : decision?.kind === "allowed" ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-body-sm text-ink-muted">
+                Allowed from the station's next run, once this command runs on the host:
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <CodeSnippet
+                  code={decision.result.reinstall_command}
+                  copyLabel="Copy the command"
+                  className="min-w-0 flex-1 basis-64"
+                />
+                {decision.installed ? (
+                  <StatusBadge size="sm" status="done" label="Installed" />
+                ) : (
+                  <Button
+                    size="sm"
+                    disabled={installed.isPending}
+                    onClick={() => installed.mutate()}
+                  >
+                    I ran it
+                  </Button>
+                )}
+              </div>
             </div>
-          </div>
-        ) : card.allowable ? (
-          <WarningLines card={card} />
-        ) : null}
-        {error === null ? null : <ActionError error={error} what="The decision" />}
-      </div>
-      <Dialog open={confirming} onOpenChange={setConfirming}>
-        <DialogContent
-          confirm
-          title="Allow always?"
-          description={`${station} will be allowed ${card.subject ?? "this"} from its next run. The running agent is not paused.`}
-        >
-          <div className="flex flex-col gap-2">
-            <Warnings card={card} />
-          </div>
-          <DialogFooter>
-            <Button autoFocus onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" disabled={allow.isPending} onClick={() => allow.mutate()}>
-              Allow always
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </li>
+          ) : card.allowable ? (
+            <WarningLines card={card} />
+          ) : null}
+          {error === null ? null : <ActionError error={error} what="The decision" />}
+          <Dialog open={confirming} onOpenChange={setConfirming}>
+            <DialogContent
+              confirm
+              title="Allow always?"
+              description={`${station} will be allowed ${card.subject ?? "this"} from its next run. The running agent is not paused.`}
+            >
+              <div className="flex flex-col gap-2">
+                <Warnings card={card} />
+              </div>
+              <DialogFooter>
+                <Button autoFocus onClick={() => setConfirming(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={allow.isPending}
+                  onClick={() => allow.mutate()}
+                >
+                  Allow always
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </div>
+      }
+    />
   );
 }
 
@@ -271,12 +267,12 @@ export function Approvals({ issue, ready }: { issue: string; ready: boolean }) {
       count={shown.size}
       description="Commands a station's guard refused on this issue."
     >
-      <Card padding="none">
-        <ul aria-label="Approval cards" className="flex flex-col divide-y divide-surface-border">
+      <Card padding="list">
+        <List label="Approval cards">
           {[...shown.values()].map((card) => (
             <CardRow key={card.id} card={card} decision={decisions[card.id]} onDecide={decide} />
           ))}
-        </ul>
+        </List>
       </Card>
     </Section>
   );

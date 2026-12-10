@@ -1,23 +1,14 @@
 import { type components, FogondError } from "@fogon/fogond-client";
-import { Button, Notice, StatusBadge, stationStatus } from "@fogon/ui";
+import { Button, Notice, StatusBadge, stationStateLabel, stationStatus } from "@fogon/ui";
 import { Link } from "react-router";
 
 export type LineCard = components["schemas"]["LineCard"];
 export type ActionLine = components["schemas"]["ActionLine"];
 type StationState = LineCard["state"];
 
-/**
- * The states that rest like Idle in the status vocabulary but say more: the chat is open, or the station handed
- * its work on. They keep Idle's color with their own word.
- */
-const PRECISE: Partial<Record<StationState, string>> = {
-  listening: "Listening",
-  handed_off: "Handed off",
-};
-
-/** A station's state as a badge of the one status vocabulary. */
+/** A station's state as a badge of the one status vocabulary, with its finer words ("Listening"). */
 export function StationBadge({ state, size }: { state: StationState; size?: "sm" | "default" }) {
-  return <StatusBadge status={stationStatus(state)} label={PRECISE[state]} size={size} />;
+  return <StatusBadge status={stationStatus(state)} label={stationStateLabel(state)} size={size} />;
 }
 
 /** "2 cooking · 1 waiting on you": what needs a look, at one glance. */

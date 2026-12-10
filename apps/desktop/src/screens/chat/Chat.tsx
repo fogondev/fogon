@@ -2,6 +2,7 @@ import { Ember } from "@fogon/brand";
 import { buildPath, cacheEffects, type components, FogondError, keys } from "@fogon/fogond-client";
 import {
   Button,
+  DaySeparator,
   EmptyState,
   Monogram,
   Notice,
@@ -18,8 +19,7 @@ import { applyEffect } from "../../app/events.tsx";
 import { SyncDialog } from "../../app/ProjectSync.tsx";
 import { useProjects } from "../../app/projects.tsx";
 import { Composer } from "./Composer.tsx";
-import { FILL } from "./layout.ts";
-import { type ChatMessage, DaySeparator, MessageView } from "./MessageView.tsx";
+import { type ChatMessage, MessageView } from "./MessageView.tsx";
 import { threadRows } from "./thread.ts";
 
 type ChatSession = components["schemas"]["ChatSession"];
@@ -228,6 +228,7 @@ export function Chat() {
   const noSession = session.isSuccess && session.data.session === null;
 
   let body: React.ReactNode;
+  let footer: React.ReactNode;
   if (notSynced) {
     body = (
       <>
@@ -266,94 +267,90 @@ export function Chat() {
     );
   } else {
     const empty = history.isSuccess && messages.length === 0;
+    // The composer is the page's pinned footer: the thread scrolls above it.
     body = (
-      // The column runs to the page's bottom edge, where the composer stays pinned while the thread scrolls.
-      <div className="-mb-12 flex min-w-0 flex-1 flex-col">
-        <div className="flex min-w-0 flex-1 flex-col">
-          {hasNextPage ? (
-            <div className="flex justify-center pb-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={isFetchingNextPage}
-                onClick={() => void fetchNextPage()}
-              >
-                {isFetchingNextPage ? "Loading…" : "Load older messages"}
-              </Button>
-            </div>
-          ) : null}
-          {history.isError && !isFetchNextPageError ? (
-            <ErrorNotice
-              error={history.error}
-              refused={refused}
-              onRetry={() => void history.refetch()}
-            />
-          ) : null}
-          {history.isPending && !history.isError ? <ThreadSkeleton /> : null}
-          {empty ? (
-            <EmptyState
-              variant="page"
-              media={<StationAvatar station="chief-of-staff" size="xl" />}
-              title="Say hello to your Chief of Staff"
-              description="Ask for a change, a status, or a decision."
-            />
-          ) : null}
-          <ol className="flex min-w-0 flex-col pb-6" aria-label="Conversation">
-            {threadRows(messages).map((row) =>
-              row.kind === "day" ? (
-                <DaySeparator key={row.key} label={row.label} />
-              ) : (
-                <MessageView
-                  key={row.message.id}
-                  message={row.message}
-                  first={row.first}
-                  onAnswer={answerOf}
-                  disabled={send.isPending}
-                />
-              ),
-            )}
-          </ol>
-          {thinking ? (
-            <p
-              role="status"
-              className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body-sm text-ink-muted"
+      <div className="flex min-w-0 flex-1 flex-col">
+        {hasNextPage ? (
+          <div className="flex justify-center pb-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isFetchingNextPage}
+              onClick={() => void fetchNextPage()}
             >
-              <span className="flex justify-center">
-                <Ember
-                  state="working"
-                  station="chief-of-staff"
-                  size={32}
-                  label="Chief of Staff working"
-                />
-              </span>
-              Chief of Staff is thinking…
-            </p>
-          ) : null}
-        </div>
-        <div className="sticky bottom-0 z-(--fogon-z-sticky) flex flex-col gap-2 bg-surface-background pb-(--fogon-page-gutter) before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-linear-to-t before:from-surface-background before:to-transparent">
-          {send.isError ? <ErrorNotice error={send.error} refused={refused} /> : null}
-          {chips.length > 0 ? (
-            <ul className="flex flex-wrap gap-2" aria-label="Quick replies">
-              {chips.map((chip) => (
-                <li key={chip.label}>
-                  <Button
-                    size="sm"
-                    disabled={send.isPending}
-                    onClick={() => void sendMessage({ text: chip.label })}
-                  >
-                    {chip.label}
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <Composer
-            busy={send.isPending}
-            disabled={false}
-            onSend={(text) => sendMessage({ text })}
+              {isFetchingNextPage ? "Loading…" : "Load older messages"}
+            </Button>
+          </div>
+        ) : null}
+        {history.isError && !isFetchNextPageError ? (
+          <ErrorNotice
+            error={history.error}
+            refused={refused}
+            onRetry={() => void history.refetch()}
           />
-        </div>
+        ) : null}
+        {history.isPending && !history.isError ? <ThreadSkeleton /> : null}
+        {empty ? (
+          <EmptyState
+            variant="page"
+            media={<StationAvatar station="chief-of-staff" size="xl" />}
+            title="Say hello to your Chief of Staff"
+            description="Ask for a change, a status, or a decision."
+          />
+        ) : null}
+        <ol className="flex min-w-0 flex-col pb-6" aria-label="Conversation">
+          {threadRows(messages).map((row) =>
+            row.kind === "day" ? (
+              <DaySeparator key={row.key} label={row.label} as="li" className="mt-8 first:mt-0" />
+            ) : (
+              <MessageView
+                key={row.message.id}
+                message={row.message}
+                first={row.first}
+                onAnswer={answerOf}
+                disabled={send.isPending}
+              />
+            ),
+          )}
+        </ol>
+        {thinking ? (
+          <p
+            role="status"
+            className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body-sm text-ink-muted"
+          >
+            <span className="flex justify-center">
+              <Ember
+                state="working"
+                station="chief-of-staff"
+                size={32}
+                label="Chief of Staff working"
+              />
+            </span>
+            Chief of Staff is thinking…
+          </p>
+        ) : null}
       </div>
+    );
+    footer = (
+      <>
+        {send.isError ? <ErrorNotice error={send.error} refused={refused} /> : null}
+        {chips.length > 0 ? (
+          <ul className="flex flex-wrap gap-2" aria-label="Quick replies">
+            {chips.map((chip) => (
+              <li key={chip.label}>
+                <Button
+                  size="sm"
+                  disabled={send.isPending}
+                  onClick={() => void sendMessage({ text: chip.label })}
+                >
+                  {chip.label}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <Composer busy={send.isPending} disabled={false} onSend={(text) => sendMessage({ text })} />
+      </>
     );
   }
 
@@ -362,7 +359,9 @@ export function Chat() {
       ref={page}
       width="reading"
       onScrollCapture={onScroll}
-      className={FILL}
+      fill
+      footer={footer}
+      footerEdge="fade"
       header={
         <PageHeader
           sticky

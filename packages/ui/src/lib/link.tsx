@@ -7,6 +7,8 @@ export interface LinkRenderProps {
   children: ReactNode;
   /** Set on the selected row of a list: pass it to the link. */
   "aria-current"?: "true";
+  /** A row's `data-*` markers (a screen finds its row again with them): pass them to the link. */
+  [data: `data-${string}`]: string | undefined;
 }
 
 /** Draws a link with the app's router (`<Link to={href}>`); components use a plain `<a>` without one. */

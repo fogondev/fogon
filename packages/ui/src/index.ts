@@ -22,14 +22,17 @@ export {
   IconButton,
   type IconButtonProps,
 } from "./button.tsx";
+export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {
+  CellValue,
   type ColumnPriority,
   DataTable,
   type DataTableColumn,
   type DataTableProps,
   type DataTableSort,
   type SortDirection,
+  type TableBreakpoint,
 } from "./data-table.tsx";
 export {
   type DateRange,
@@ -55,6 +58,8 @@ export {
   type FieldErrorProps,
   InlineCode,
   type InlineCodeProps,
+  InlineWarning,
+  type InlineWarningProps,
   Notice,
   type NoticeProps,
   type NoticeTone,
@@ -64,6 +69,9 @@ export { Input, type InputProps, Textarea, type TextareaProps } from "./input.ts
 export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
 export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
+  billingLabel,
+  ciLabel,
+  dayLabel,
   formatAbsoluteTime,
   formatClockTime,
   formatCost,
@@ -77,10 +85,22 @@ export {
   type Instant,
   issueStatus,
   issueStatusLabel,
+  type Labeled,
+  levelLabel,
+  MISSING,
+  mergeLabel,
+  permissionSourceLabel,
+  prStateLabel,
+  pullRequests,
+  refusalReasonLabel,
+  reviewLabel,
   runStatus,
   stationName,
+  stationStateLabel,
   stationStatus,
   type TimeFormatOptions,
+  tierLabel,
+  verdictLabel,
 } from "./labels.ts";
 export {
   Page,
@@ -95,8 +115,12 @@ export {
 } from "./layout.tsx";
 export type { LinkRenderProps, RenderLink } from "./lib/link.tsx";
 export { CONTROL_SIZES, type ControlSize } from "./lib/size.ts";
+export { safeHttpsUrl } from "./lib/url.ts";
 export {
   List,
+  type ListColumn,
+  ListColumns,
+  type ListColumnsProps,
   ListGroup,
   type ListGroupProps,
   type ListProps,
@@ -106,6 +130,8 @@ export {
   type ListSkeletonProps,
 } from "./list.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
+export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
+export { PathText, type PathTextProps } from "./path-text.tsx";
 export {
   type DeltaTone,
   KeyValue,
@@ -125,13 +151,20 @@ export {
   type SegmentedOption,
 } from "./segmented-control.tsx";
 export { Select, type SelectOption, type SelectProps } from "./select.tsx";
-export { Sheet, type SheetProps, SheetTrigger } from "./sheet.tsx";
+export {
+  Sheet,
+  type SheetProps,
+  SheetTrigger,
+  SidePanel,
+  type SidePanelProps,
+} from "./sheet.tsx";
 export {
   StatusBadge,
   type StatusBadgeProps,
   StatusDot,
   type StatusDotProps,
 } from "./status.tsx";
+export { Step, type StepProps, Steps, type StepsProps } from "./steps.tsx";
 export {
   Card,
   type CardPadding,
@@ -150,6 +183,13 @@ export {
   TabsTrigger,
   type TabsVariant,
 } from "./tabs.tsx";
+export {
+  DaySeparator,
+  type DaySeparatorProps,
+  HOVER_GROUP,
+  HoverTime,
+  type HoverTimeProps,
+} from "./thread.tsx";
 export { Timestamp, type TimestampFormat, type TimestampProps } from "./timestamp.tsx";
 export {
   type ToastMessage,

@@ -3,6 +3,7 @@ import {
   Button,
   Card,
   IssueLink,
+  refusalReasonLabel,
   StationAvatar,
   StatusBadge,
   type StatusBadgeProps,
@@ -16,7 +17,7 @@ import {
   type LucideIcon,
   ShieldAlert,
 } from "lucide-react";
-import { Link } from "react-router";
+import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "./SafeText.tsx";
 
 export type ChatCard = components["schemas"]["Card"];
@@ -27,11 +28,10 @@ type ApprovalCard = Extract<ChatCard, { type: "approval" }>;
 /** What a human answer of a card sends: the option id (or `start`/`change`) and the text shown in the thread. */
 export type AnswerHandler = (choice: string, text: string) => void;
 
-const REASONS: Record<string, string> = {
-  command_not_allowed: "the command is not on the station's list",
-  multica_subcommand_not_allowed: "the Multica command is not on the station's list",
-  structural: "the command's shape is not allowed",
-};
+/** A label that starts a sentence, inside one: "not on the station's list of commands". */
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
 
 /** An approval's state in the status vocabulary, with its own word. */
 const APPROVAL_STATUS: Record<
@@ -49,11 +49,7 @@ function PassLink({ issueKey, title }: { issueKey: string; title?: string }) {
       issueKey={issueKey}
       title={title}
       href={`/pass/${issueKey}`}
-      renderLink={({ href, className, children }) => (
-        <Link to={href} className={className}>
-          {children}
-        </Link>
-      )}
+      renderLink={routerLink}
     />
   );
 }
@@ -281,7 +277,7 @@ export function CardView({
             <p className="text-ink-foreground">
               The {stationName(card.station)} station was refused
               {card.subject === null ? "" : ` ${card.subject}`}:{" "}
-              {REASONS[card.reason] ?? card.reason.replace(/_/g, " ")}.
+              {lowerFirst(refusalReasonLabel(card.reason))}.
             </p>
           }
         >

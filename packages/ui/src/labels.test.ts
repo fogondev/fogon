@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  billingLabel,
+  ciLabel,
   formatAbsoluteTime,
   formatClockTime,
   formatCost,
@@ -10,9 +12,18 @@ import {
   githubProblem,
   issueStatus,
   issueStatusLabel,
+  levelLabel,
+  mergeLabel,
+  permissionSourceLabel,
+  prStateLabel,
+  pullRequests,
+  refusalReasonLabel,
+  reviewLabel,
   runStatus,
   stationName,
   stationStatus,
+  tierLabel,
+  verdictLabel,
 } from "./labels.ts";
 
 describe("stationName", () => {
@@ -181,5 +192,55 @@ describe("time formats", () => {
   it("gives nothing for a time it cannot read", () => {
     expect(formatRelativeTime("yesterday", options)).toBeNull();
     expect(formatAbsoluteTime("", options)).toBeNull();
+  });
+});
+
+describe("pass labels", () => {
+  it("names a pull request's CI, review and state in the status vocabulary", () => {
+    expect(ciLabel("passing")).toEqual({ label: "CI passing", status: "done" });
+    expect(ciLabel("pending")).toEqual({ label: "CI running", status: "cooking" });
+    expect(ciLabel("weird")).toEqual({ label: "CI unknown", status: "idle" });
+    expect(reviewLabel(null)).toBeNull();
+    expect(reviewLabel("changes_requested")).toEqual({
+      label: "Changes requested",
+      status: "blocked",
+    });
+    expect(prStateLabel("open")).toBeNull();
+    expect(prStateLabel("merged")).toEqual({ label: "Merged", status: "done" });
+    expect(prStateLabel("draft")).toEqual({ label: "Not open", status: "idle" });
+  });
+
+  it("names a gate's verdict and a merge's result, an unknown one as words", () => {
+    expect(verdictLabel("rejected")).toEqual({ label: "Rejected", status: "failed" });
+    expect(verdictLabel("something")).toEqual({ label: "Unclear", status: "waiting" });
+    expect(mergeLabel("already_merged")).toEqual({ label: "Already merged", status: "done" });
+    expect(mergeLabel("nope")).toEqual({ label: "Unknown", status: "idle" });
+    expect(pullRequests(1)).toBe("1 pull request");
+    expect(pullRequests(2)).toBe("2 pull requests");
+  });
+});
+
+describe("brigade labels", () => {
+  it("names a personality level, a memory tier and a permission's source", () => {
+    expect(levelLabel(null)).toBe("Default");
+    expect(levelLabel("very_high")).toBe("Very high");
+    expect(tierLabel("semantic")).toBe("Semantic");
+    expect(permissionSourceLabel("factory")).toBe("factory.yaml");
+    expect(permissionSourceLabel("stack_commands")).toBe("Stack commands");
+    expect(permissionSourceLabel("team_policy")).toBe("Team policy");
+  });
+});
+
+describe("guard and billing labels", () => {
+  it("says why a station's guard refused a command, an unknown reason as its words", () => {
+    expect(refusalReasonLabel("command_not_allowed")).toBe("Not on the station's list of commands");
+    expect(refusalReasonLabel("structural")).toBe("The command's shape is not allowed");
+    expect(refusalReasonLabel("too_many_pipes")).toBe("Too many pipes");
+  });
+
+  it("names how a model is billed", () => {
+    expect(billingLabel("api")).toBe("API");
+    expect(billingLabel("subscription")).toBe("Subscription");
+    expect(billingLabel("enterprise_plan")).toBe("Enterprise plan");
   });
 });

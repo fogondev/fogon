@@ -79,23 +79,41 @@ the rest is judgment, and the declutter pass is how you check it. The brand and 
 ## Components
 
 - **Layout:** `Page`, `PageHeader` (breadcrumb, title, description, actions, header tabs), `Breadcrumb` for the way
-  back, `Section` (heading, count, actions) and `Toolbar` (one wrapping row of filters and actions). **Inputs:**
+  back, `Section` (heading, count, actions) and `Toolbar` (one wrapping row of filters and actions). `Page fill`
+  runs the column the pane's height (a page empty state centers in the window); `Page footer` pins a bar under the
+  scrolling body, aligned to the column, with a `border` edge (an action bar: the pass's decision) or a `fade`
+  (a composer: the chat). A screen never reaches into `Page`'s inner elements or cancels its padding. **Inputs:**
   `Input` (with `leading`/`trailing` slots), `SearchInput`, `Select`, `SegmentedControl` and `DateRangePicker`
   (never a native date input). Each one is in the gallery (`/dev/gallery/components`) with its states.
 - **Data:** `List`/`ListRow` (32 px rows, 40 px with a second line; leading, trailing, hover actions, a quiet
   selected fill; one tab stop with arrow keys; a listbox when it holds a choice; `ListGroup`, `ListSkeleton`) for
   records that are read one by one, and `DataTable` (a real table: aligned columns, right-aligned tabular numbers,
   sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a
-  narrow container) for records compared across columns. A list is never a stack of cards.
+  narrow container) for records compared across columns. A list is never a stack of cards. A `ListRow` `body` makes
+  a tall row with content under it aligned with the title (a warning, a decision's outcome, a command); `null`
+  keeps a row without one as tall as its neighbours. `data-*` props on a row go to its link or button. `ListColumns`
+  names the trailing columns over a list; a list sits in `Card padding="list"`. `DataTable` has a visible `title`,
+  `hideBelow` (the table widths at which `medium` and `low` columns show) and `CellValue` (a faint dash for a
+  missing value).
 - **Display:** `StatusBadge` and `StatusDot` (the status vocabulary; only Cooking pulses), `StationAvatar` (the role
   color and gear, never below 20 px), `Monogram`, `IssueLink` (key, then the title truncated), `Timestamp`
-  (relative, the full date in its title, keeps itself current), `StatCard`, `KeyValue`, `Timeline`, `CodeSnippet`
-  (a command with its copy button), `Kbd`. **Overlays and disclosure:** `Sheet` (a detail beside its list),
-  `Menu` (a row's or header's "…"), `Disclosure` (never a native `<details>`).
+  (relative, the full date in its title, keeps itself current), `HoverTime` (shown on hover of a `HOVER_GROUP`),
+  `DaySeparator` with `dayLabel`, `StatCard`, `KeyValue`, `Timeline`, `CodeSnippet` (a command with its copy
+  button), `CodeBlock` (several lines of code: wrapping or scrolling, bounded height, optional copy), `PathText` (a
+  path cut from the start), `InlineWarning` (a warning that belongs to one thing on the page; a page-wide one is a
+  `Notice`), `Steps`/`Step` (a short numbered setup), `Kbd`. **Overlays and disclosure:** `Sheet` (a detail beside
+  its list), `SidePanel` (the sheet docked beside its list on a wide window), `Menu` (a row's or header's "…"),
+  `Disclosure` (never a native `<details>`).
+- **Links:** every shared component that links takes `renderLink` (the `RenderLink` contract); the app's router
+  adapter is `routerLink` in `apps/desktop/src/app/links.tsx`. A link out of the app is `OutsideLink` (https only,
+  the host in its name) with `onOpen={openOutside}` from the same module.
 - **Machine values are formatted in one place** (`packages/ui/src/labels.ts`): `stationName`, `issueStatusLabel`
-  and `issueStatus`, `stationStatus`, `runStatus`, `githubProblem`, `formatCost` (`$1.36`), `formatDuration`
-  (`12m 24s`), `formatTokens` (`99.4k`), `formatCount` and the time formats. A screen never shows `in_dev`,
-  `unmapped`, a reason code or a raw timestamp; a value it does not know reads as words, not as its key.
+  and `issueStatus`, `stationStatus`, `stationStateLabel`, `runStatus`, `githubProblem`, the pass's `ciLabel`,
+  `reviewLabel`, `prStateLabel`, `verdictLabel` and `mergeLabel`, `refusalReasonLabel`, `levelLabel`, `tierLabel`,
+  `permissionSourceLabel`, `billingLabel`, `formatCost` (`$1.36`), `formatDuration` (`12m 24s`), `formatTokens`
+  (`99.4k`), `formatCount`, `dayLabel` and the time formats; `MISSING` is the dash for a value that is not there.
+  A screen never shows `in_dev`, `unmapped`, a reason code or a raw timestamp; a value it does not know reads as
+  words, not as its key.
 - Use the shared component for the job (`packages/ui`); do not restyle a raw element. Buttons have variants
   (primary, secondary, ghost, destructive); a view has **one primary**. A native `<select>` is never used: pick the
   shared Select, or a segmented control for two to four options.

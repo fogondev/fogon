@@ -58,6 +58,58 @@ describe("Page", () => {
   });
 });
 
+describe("Page fill and footer", () => {
+  it("fills the pane with its column when asked, without the bottom padding", () => {
+    const { container, unmount } = render(<Page>body</Page>);
+    const column = () => container.querySelector("[data-page-column]") as HTMLElement;
+    expect(column().className).toContain("pb-12");
+    expect(column().className).not.toContain("min-h-full");
+    unmount();
+    const filled = render(<Page fill>body</Page>);
+    const filledColumn = filled.container.querySelector("[data-page-column]") as HTMLElement;
+    expect(filledColumn.className).toContain("min-h-full");
+    expect(filledColumn.className).not.toContain("pb-12");
+    // The content after the header takes the rest, so a page empty state centers in the window.
+    expect((filledColumn.lastElementChild as HTMLElement).className).toContain("flex-1");
+  });
+
+  it("pins its footer under the scrolling body, aligned to the page column", () => {
+    const { container } = render(
+      <Page width="reading" footer={<button type="button">Send</button>}>
+        <p>thread</p>
+      </Page>,
+    );
+    const main = screen.getByRole("main");
+    const body = main.querySelector("[data-page-body]") as HTMLElement;
+    const footer = main.querySelector("[data-page-footer]") as HTMLElement;
+    expect(within(body).queryByRole("button", { name: "Send" })).toBeNull();
+    expect(within(footer).getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(footer.className).toContain("shrink-0");
+    const column = footer.firstElementChild as HTMLElement;
+    expect(column.className).toContain("max-w-(--fogon-page-max-reading)");
+    expect(column.className).toContain("px-(--fogon-page-gutter)");
+    // A page with a footer fills the pane: its body ends at the footer, with no gap of its own.
+    expect(container.querySelector("[data-page-column]")?.className).not.toContain("pb-12");
+  });
+
+  it("draws the footer's edge as a border by default, or a fade over the content", () => {
+    const { container, unmount } = render(<Page footer="bar">body</Page>);
+    const footer = () => container.querySelector("[data-page-footer]") as HTMLElement;
+    expect(footer().dataset.edge).toBe("border");
+    expect(footer().className).toContain("border-t");
+    unmount();
+    const faded = render(
+      <Page footer="composer" footerEdge="fade">
+        body
+      </Page>,
+    );
+    const fadeFooter = faded.container.querySelector("[data-page-footer]") as HTMLElement;
+    expect(fadeFooter.dataset.edge).toBe("fade");
+    expect(fadeFooter.className).not.toContain("border-t");
+  });
+});
+
 describe("PageHeader", () => {
   it("has the title, description, breadcrumb, actions and tabs in their places", () => {
     render(

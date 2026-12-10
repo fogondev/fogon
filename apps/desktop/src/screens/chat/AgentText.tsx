@@ -1,4 +1,4 @@
-import { InlineCode } from "@fogon/ui";
+import { CodeBlock, InlineCode } from "@fogon/ui";
 import { SafeText } from "./SafeText.tsx";
 
 /** A fenced block: three backticks, an optional language on the same line, the code, three backticks. */
@@ -6,15 +6,6 @@ const FENCE = /```[^\n`]*\n([\s\S]*?)\n?```/g;
 
 /** Code between single backticks on one line. */
 const TICKS = /`([^`\n]+)`/g;
-
-/** A multi-line block of code: mono, on the field surface, wrapping instead of pushing the thread wider. */
-function CodeBlock({ code }: { code: string }) {
-  return (
-    <pre className="rounded-control border border-surface-border bg-surface-sidebar px-3 py-2 font-mono text-label whitespace-pre-wrap text-ink-foreground wrap-anywhere">
-      <code>{code}</code>
-    </pre>
-  );
-}
 
 /** A run of prose: `code` spans drawn as inline code, the rest as {@link SafeText} (its links included). */
 function Prose({ text }: { text: string }) {
@@ -59,7 +50,8 @@ export function AgentText({ text }: { text: string }) {
         }
         // biome-ignore-start lint/suspicious/noArrayIndexKey: the blocks are positional and never reorder.
         return block.code ? (
-          <CodeBlock key={index} code={prose} />
+          // Wrapping, so a long line never pushes the thread wider.
+          <CodeBlock key={index} code={prose} wrap />
         ) : (
           <p key={index} className="min-w-0">
             <Prose text={prose} />

@@ -1,7 +1,8 @@
 import { X } from "lucide-react";
 import { Dialog as Primitive } from "radix-ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import { IconButton } from "./button.tsx";
+import { SectionHeading } from "./headings.tsx";
 import { cn } from "./lib/cn.ts";
 
 /** The element that opens a sheet; pass `asChild` to use your own button. */
@@ -37,6 +38,52 @@ const WIDTH = {
   default: "medium:w-[26.25rem]",
   wide: "medium:w-[35rem]",
 } as const;
+
+function CloseButton(props: { onClick?: () => void }) {
+  return (
+    <IconButton label="Close" size="sm" {...props}>
+      <X aria-hidden size={16} strokeWidth={1.75} />
+    </IconButton>
+  );
+}
+
+/** The header a sheet and a side panel share: title and description, actions, then close. */
+function PanelHeader({
+  title,
+  description,
+  actions,
+  close,
+}: {
+  title: ReactNode;
+  description: ReactNode;
+  actions: ReactNode;
+  close: ReactNode;
+}) {
+  return (
+    <header className="flex min-h-(--fogon-header-height) shrink-0 items-center gap-3 border-b border-surface-border px-4 py-2">
+      <div className="min-w-0 flex-1">
+        {title}
+        {description}
+      </div>
+      {actions !== undefined && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {close}
+    </header>
+  );
+}
+
+/** The scrolling body and the optional footer a sheet and a side panel share. */
+function PanelBody({ footer, children }: { footer: ReactNode; children: ReactNode }) {
+  return (
+    <>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+      {footer !== undefined && (
+        <footer className="flex shrink-0 justify-end gap-2 border-t border-surface-border px-4 py-3">
+          {footer}
+        </footer>
+      )}
+    </>
+  );
+}
 
 /**
  * A panel from the right edge for a detail (an issue, a station) that keeps the list it came from: a dialog with a
@@ -82,34 +129,111 @@ export function Sheet({
             className,
           )}
         >
-          <header className="flex min-h-(--fogon-header-height) shrink-0 items-center gap-3 border-b border-surface-border px-4 py-2">
-            <div className="min-w-0 flex-1">
+          <PanelHeader
+            title={
               <Primitive.Title className="truncate text-body-lg font-semibold">
                 {title}
               </Primitive.Title>
-              {description !== undefined && (
+            }
+            description={
+              description !== undefined && (
                 <Primitive.Description className="truncate text-body-sm text-ink-muted">
                   {description}
                 </Primitive.Description>
-              )}
-            </div>
-            {actions !== undefined && (
-              <div className="flex shrink-0 items-center gap-2">{actions}</div>
-            )}
-            <Primitive.Close asChild>
-              <IconButton label="Close" size="sm">
-                <X aria-hidden size={16} strokeWidth={1.75} />
-              </IconButton>
-            </Primitive.Close>
-          </header>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
-          {footer !== undefined && (
-            <footer className="flex shrink-0 justify-end gap-2 border-t border-surface-border px-4 py-3">
-              {footer}
-            </footer>
-          )}
+              )
+            }
+            actions={actions}
+            close={
+              <Primitive.Close asChild>
+                <CloseButton />
+              </Primitive.Close>
+            }
+          />
+          <PanelBody footer={footer}>{children}</PanelBody>
         </Primitive.Content>
       </Primitive.Portal>
     </Primitive.Root>
+  );
+}
+
+/** Props of {@link SidePanel}. */
+export interface SidePanelProps {
+  /** The panel's accessible name (the issue's key). */
+  label: string;
+  title: ReactNode;
+  /** One line under the title. */
+  description?: ReactNode;
+  /** The header's actions, before the close button. */
+  actions?: ReactNode;
+  /** A row of buttons at the bottom that stays in view. */
+  footer?: ReactNode;
+  onClose: () => void;
+  /** `default` 380 px (420 px on a wide window), `wide` 560 px. */
+  width?: "default" | "wide";
+  children?: ReactNode;
+  className?: string;
+}
+
+const DOCKED_WIDTH = {
+  default: "w-[23.75rem] wide:w-[26.25rem]",
+  wide: "w-[35rem]",
+} as const;
+
+/**
+ * The docked form of {@link Sheet}: a detail beside its list on a wide window, with the sheet's header and body, in
+ * the layout instead of over it, so the list stays usable (pick another row and the panel follows). Below 1100 px
+ * a screen shows the same detail in a `Sheet`. Escape closes it unless something above it (a select, a dialog)
+ * took the key first.
+ */
+export function SidePanel({
+  label,
+  title,
+  description,
+  actions,
+  footer,
+  onClose,
+  width = "default",
+  children,
+  className,
+}: SidePanelProps) {
+  const descriptionId = useId();
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // Radix layers (select, menu, dialog) mark the Esc they handle; the panel only takes the rest.
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        close.current();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <section
+      aria-label={label}
+      aria-describedby={description === undefined ? undefined : descriptionId}
+      className={cn(
+        "flex h-full shrink-0 flex-col border-l border-surface-border bg-surface-background",
+        DOCKED_WIDTH[width],
+        className,
+      )}
+    >
+      <PanelHeader
+        title={<SectionHeading className="truncate">{title}</SectionHeading>}
+        description={
+          description !== undefined && (
+            <p id={descriptionId} className="truncate text-body-sm text-ink-muted">
+              {description}
+            </p>
+          )
+        }
+        actions={actions}
+        close={<CloseButton onClick={onClose} />}
+      />
+      <PanelBody footer={footer}>{children}</PanelBody>
+    </section>
   );
 }

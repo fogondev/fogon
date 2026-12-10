@@ -11,8 +11,8 @@ import {
   StatusDot,
   stationName,
   Timestamp,
+  verdictLabel,
 } from "@fogon/ui";
-import { verdictLabel } from "./labels.ts";
 
 type Pass = components["schemas"]["Pass"];
 type Check = Pass["checks"][number];
