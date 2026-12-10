@@ -283,8 +283,94 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** `fogon init project` on the folder, then adds the project to `factory.yaml`. */
+        /**
+         * Opens a folder as a project (D93, D94).
+         * @description The folder is checked like `inspectProjectFolder` (canonical, strictly inside `$HOME`, the root of a git work tree) and must have a GitHub `origin` (else `400 invalid_path`). If it has `.fogon/project.yaml`, the folder is only registered in the machine's list of opened folders (`~/.fogon/folders.yaml`): the project's name comes from the file, a given `name` must equal it (else `400 invalid_name`) and nothing is created. Without it, `fogon init project`'s skeleton is created (what is missing, never overwriting), then `.fogon/project.yaml` (`name` is required then; the `origin` is the home repo; `base_branch` is the origin's default branch when it is known, else `develop`) and the folder is registered. The project has no chat until the next sync (`sync_needed`, D95). Emits `kitchen.changed`. `409 conflict` when another project already has the name or the folder is already open. Answers `409 setup_required` in setup mode.
+         */
         post: operations["bringProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The projects of this machine, by name (D94).
+         * @description The projects of `factory.yaml` plus one per opened folder (`.fogon/project.yaml`). Answers in setup mode too (folder projects only). A folder that is gone is left out and named in `warnings`.
+         */
+        get: operations["listProjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes a project that was opened from a folder (D93, D95).
+         * @description Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched. The project is archived in Multica at the next sync (`sync_needed` is always true). A project that `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`. Emits `kitchen.changed`.
+         */
+        delete: operations["removeProject"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sync/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What `fogon sync` would change in Multica, with the plan's fingerprint (D95).
+         * @description The same plan and fingerprint `fogon sync` prints. Reads Multica; `502 orchestrator_unavailable` when it cannot be reached. `409 setup_required` in setup mode.
+         */
+        get: operations["planSync"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applies the plan whose fingerprint the human confirmed (D95).
+         * @description Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat roster holds the projects the sync created.
+         */
+        post: operations["applySync"];
         delete?: never;
         options?: never;
         head?: never;
@@ -523,7 +609,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;
@@ -543,7 +629,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;
@@ -563,7 +649,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;
@@ -815,6 +901,41 @@ export interface components {
             project: string | null;
             /** @description The size of `project`'s team; 0 without a project. */
             station_count: number;
+        };
+        ProjectEntry: {
+            name: string;
+            /** @description The opened folder; null for a project that only `factory.yaml` lists. */
+            path: string | null;
+            /** @enum {string} */
+            source: "folder" | "factory";
+            repos: {
+                url: string;
+                home: boolean;
+            }[];
+            base_branch: string;
+            /** @description The state holds the project's Multica id. */
+            synced: boolean;
+            /** @description The chat can open (the project is synced and has a Chief of Staff on its team). */
+            chat: boolean;
+        };
+        SyncChange: {
+            /** @enum {string} */
+            action: "create" | "update" | "delete";
+            /** @enum {string} */
+            kind: "status" | "agent" | "workflow" | "project" | "repo";
+            target: string;
+        };
+        SyncPlan: {
+            fingerprint: string;
+            /** @description There is nothing to apply. */
+            empty: boolean;
+            /** @description In the order apply runs them. A `delete` needs `confirm_deletes`. */
+            changes: (components["schemas"]["SyncChange"] & {
+                /** @description Why, and the fields that change. */
+                detail: string;
+            })[];
+            blockers: string[];
+            warnings: string[];
         };
         Tokens: {
             input: number;
@@ -1280,7 +1401,7 @@ export interface components {
     };
     parameters: {
         ApprovalCardId: string;
-        /** @description A project name of `factory.yaml`. */
+        /** @description A project name, as `listProjects` returns it. */
         Project: string;
         /** @description An agent name of `factory.yaml`. */
         Agent: string;
@@ -1731,12 +1852,13 @@ export interface operations {
             content: {
                 "application/json": {
                     path: string;
-                    name: string;
+                    /** @description Required when the folder has no `.fogon/project.yaml`. */
+                    name?: string;
                 };
             };
         };
         responses: {
-            /** @description Done. `created` lists the `.fogon/` parts that were missing. */
+            /** @description Done. `created` lists the paths created, relative to the folder. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1744,7 +1866,117 @@ export interface operations {
                 content: {
                     "application/json": {
                         name: string;
+                        path: string;
                         created: string[];
+                        /** @description The project is not in Multica yet. */
+                        sync_needed: boolean;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listProjects: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        projects: components["schemas"]["ProjectEntry"][];
+                        warnings: string[];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    removeProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed from the list. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        name: string;
+                        /** @constant */
+                        sync_needed: true;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    planSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncPlan"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    applySync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    fingerprint: string;
+                    /** @default false */
+                    confirm_deletes?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Done, or stopped at a failure (see `failed`). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        applied: components["schemas"]["SyncChange"][];
+                        failed: {
+                            message: string;
+                        }[];
                     };
                 };
             };
@@ -2094,7 +2326,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;
@@ -2118,7 +2350,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;
@@ -2150,7 +2382,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;
@@ -2180,7 +2412,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
-                /** @description A project name of `factory.yaml`. */
+                /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
             };
             cookie?: never;

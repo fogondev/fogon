@@ -1935,7 +1935,7 @@ fn the_routes_of_part_ch1_are_the_contracts() {
     let daemon = home.start(&[]);
     assert_eq!(daemon.health_contract(), contract_version());
     // C7 (FOGO-94) made the contract 1.3.0 and the pass's `since_checks` 1.4.0; the daemon answers the version the file declares.
-    assert_eq!(contract_version(), "1.4.0");
+    assert_eq!(contract_version(), "1.5.0");
 }
 
 // ---- Part CH1, daemon level: the poller, the guard, the notices and the secrets ----
@@ -4630,7 +4630,7 @@ fn the_routes_of_part_c7_are_the_contracts() {
     let expected: BTreeSet<(String, String)> =
         std::iter::once(("GET".to_owned(), "/v1/issues/{key}/pass".to_owned())).collect();
     assert_eq!(contract_operations("C7"), expected);
-    assert_eq!(contract_version(), "1.4.0");
+    assert_eq!(contract_version(), "1.5.0");
     let world = PassWorld::new(vec![], vec![], vec![]);
     let daemon = world.start(&[]);
     assert_eq!(pass_of(&daemon).status, 200);

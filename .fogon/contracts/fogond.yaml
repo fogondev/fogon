@@ -19,6 +19,10 @@
 # merges, C7 takes the next free minor.
 # 1.4.0 (the pass says when the head moved after the checks): `PullRequest` gains `since_checks`. Additive; the merge
 # rule does not change.
+# 1.5.0 (projects from a folder, D93-D95): `listProjects`, `removeProject`, `planSync` and `applySync` are new;
+# `bringProject` (W6) changes in place, as no daemon served it yet: the body's `name` is optional, the folder's
+# `.fogon/project.yaml` is the project's truth (D94) and the answer gains `path` and `sync_needed`. The `Project` path
+# parameter now names any project `listProjects` returns, not only one of `factory.yaml`.
 # Versioning: semver on `info.version`; the path prefix `/v1` changes only with a major version. Adding an endpoint,
 # an optional parameter, a response field, an event type or an error code is minor (clients ignore unknown fields,
 # event types and codes). Removing or renaming anything, or tightening a limit, is major and needs an ADR.
@@ -32,7 +36,7 @@
 openapi: 3.1.0
 info:
   title: fogond local API
-  version: 1.4.0
+  version: 1.5.0
   description: |
     The local API of the Fogón daemon, for the desktop app (D26, D47). Loopback only. Every request needs the bearer
     token of `~/.fogon/fogond.json` (`fogon.daemon/v1`), an allowed `Host` (`127.0.0.1:<port>` or
@@ -51,6 +55,8 @@ security:
 tags:
   - name: daemon
   - name: setup
+  - name: projects
+  - name: sync
   - name: kitchen
   - name: service
   - name: line
@@ -417,10 +423,20 @@ paths:
 
   /v1/setup/projects:
     post:
-      tags: [setup, writes]
+      tags: [setup, projects, writes]
       operationId: bringProject
       x-fogon-part: W6
-      summary: "`fogon init project` on the folder, then adds the project to `factory.yaml`."
+      summary: Opens a folder as a project (D93, D94).
+      description: >-
+        The folder is checked like `inspectProjectFolder` (canonical, strictly inside `$HOME`, the root of a git work
+        tree) and must have a GitHub `origin` (else `400 invalid_path`). If it has `.fogon/project.yaml`, the folder
+        is only registered in the machine's list of opened folders (`~/.fogon/folders.yaml`): the project's name
+        comes from the file, a given `name` must equal it (else `400 invalid_name`) and nothing is created. Without
+        it, `fogon init project`'s skeleton is created (what is missing, never overwriting), then
+        `.fogon/project.yaml` (`name` is required then; the `origin` is the home repo; `base_branch` is the origin's
+        default branch when it is known, else `develop`) and the folder is registered. The project has no chat until
+        the next sync (`sync_needed`, D95). Emits `kitchen.changed`. `409 conflict` when another project already has
+        the name or the folder is already open. Answers `409 setup_required` in setup mode.
       requestBody:
         required: true
         content:
@@ -428,21 +444,142 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [path, name]
+              required: [path]
               properties:
                 path: { type: string, minLength: 1, maxLength: 1024 }
-                name: { type: string, minLength: 1, maxLength: 64 }
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: Required when the folder has no `.fogon/project.yaml`.
       responses:
         "200":
-          description: Done. `created` lists the `.fogon/` parts that were missing.
+          description: Done. `created` lists the paths created, relative to the folder.
           content:
             application/json:
               schema:
                 type: object
-                required: [name, created]
+                required: [name, path, created, sync_needed]
                 properties:
                   name: { type: string }
+                  path: { type: string }
                   created: { type: array, items: { type: string } }
+                  sync_needed: { type: boolean, description: The project is not in Multica yet. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      x-fogon-part: PJ1
+      summary: The projects of this machine, by name (D94).
+      description: >-
+        The projects of `factory.yaml` plus one per opened folder (`.fogon/project.yaml`). Answers in setup mode too
+        (folder projects only). A folder that is gone is left out and named in `warnings`.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects, warnings]
+                properties:
+                  projects:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProjectEntry" }
+                  warnings:
+                    type: array
+                    items: { type: string }
+                    x-fogon-untrusted: true
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/projects/{project}:
+    parameters:
+      - $ref: "#/components/parameters/Project"
+    delete:
+      tags: [projects, writes]
+      operationId: removeProject
+      x-fogon-part: PJ1
+      summary: Removes a project that was opened from a folder (D93, D95).
+      description: >-
+        Takes the folder out of the machine's list of opened folders; the folder and its `.fogon/` are never touched.
+        The project is archived in Multica at the next sync (`sync_needed` is always true). A project that
+        `factory.yaml` lists is `409 not_allowed` (remove it from `factory.yaml`); an unknown one is `404 not_found`.
+        Emits `kitchen.changed`.
+      responses:
+        "200":
+          description: Removed from the list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, sync_needed]
+                properties:
+                  name: { type: string }
+                  sync_needed: { type: boolean, const: true }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/sync/plan:
+    get:
+      tags: [sync]
+      operationId: planSync
+      x-fogon-part: SY1
+      summary: What `fogon sync` would change in Multica, with the plan's fingerprint (D95).
+      description: >-
+        The same plan and fingerprint `fogon sync` prints. Reads Multica; `502 orchestrator_unavailable` when it
+        cannot be reached. `409 setup_required` in setup mode.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPlan" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/sync:
+    post:
+      tags: [sync, writes]
+      operationId: applySync
+      x-fogon-part: SY1
+      summary: Applies the plan whose fingerprint the human confirmed (D95).
+      description: >-
+        Applies only if the current plan's fingerprint equals `fingerprint` (else `409 conflict` with the current
+        plan as `error.details.plan`) and, when the plan deletes or archives something, `confirm_deletes` is true
+        (else `409 not_allowed`). A plan with blockers is `409 refused`. It stops at the first change that fails: that
+        one is in `failed` and the changes before it are in `applied`. Emits `kitchen.changed`; after it the chat
+        roster holds the projects the sync created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fingerprint]
+              properties:
+                fingerprint: { type: string, pattern: "^[0-9a-f]{16}$" }
+                confirm_deletes: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Done, or stopped at a failure (see `failed`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applied, failed]
+                properties:
+                  applied:
+                    type: array
+                    items: { $ref: "#/components/schemas/SyncChange" }
+                  failed:
+                    type: array
+                    maxItems: 1
+                    items:
+                      type: object
+                      required: [message]
+                      properties:
+                        message: { type: string, x-fogon-untrusted: true }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/service:
@@ -1037,7 +1174,7 @@ components:
       name: project
       in: path
       required: true
-      description: A project name of `factory.yaml`.
+      description: A project name, as `listProjects` returns it.
       schema: { type: string, minLength: 1, maxLength: 64 }
     Agent:
       name: agent
@@ -1306,6 +1443,56 @@ components:
           type: integer
           minimum: 0
           description: The size of `project`'s team; 0 without a project.
+
+    ProjectEntry:
+      type: object
+      required: [name, path, source, repos, base_branch, synced, chat]
+      properties:
+        name: { type: string }
+        path:
+          type: [string, "null"]
+          description: The opened folder; null for a project that only `factory.yaml` lists.
+        source: { type: string, enum: [folder, factory] }
+        repos:
+          type: array
+          items:
+            type: object
+            required: [url, home]
+            properties:
+              url: { type: string }
+              home: { type: boolean }
+        base_branch: { type: string }
+        synced: { type: boolean, description: The state holds the project's Multica id. }
+        chat:
+          type: boolean
+          description: The chat can open (the project is synced and has a Chief of Staff on its team).
+
+    SyncChange:
+      type: object
+      required: [action, kind, target]
+      properties:
+        action: { type: string, enum: [create, update, delete] }
+        kind: { type: string, enum: [status, agent, workflow, project, repo] }
+        target: { type: string, x-fogon-untrusted: true }
+
+    SyncPlan:
+      type: object
+      required: [fingerprint, empty, changes, blockers, warnings]
+      properties:
+        fingerprint: { type: string, pattern: "^[0-9a-f]{16}$" }
+        empty: { type: boolean, description: There is nothing to apply. }
+        changes:
+          type: array
+          description: In the order apply runs them. A `delete` needs `confirm_deletes`.
+          items:
+            allOf:
+              - $ref: "#/components/schemas/SyncChange"
+              - type: object
+                required: [detail]
+                properties:
+                  detail: { type: string, x-fogon-untrusted: true, description: "Why, and the fields that change." }
+        blockers: { type: array, items: { type: string, x-fogon-untrusted: true } }
+        warnings: { type: array, items: { type: string, x-fogon-untrusted: true } }
 
     Tokens:
       type: object
