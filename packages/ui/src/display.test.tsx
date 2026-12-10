@@ -114,6 +114,8 @@ describe("Monogram", () => {
     expect(mark.textContent).toBe("F");
     expect(mark.getAttribute("aria-hidden")).toBe("true");
     expect(mark.className).not.toContain("bg-primary");
+    // Projects are rounded squares; stations are the circles.
+    expect(mark.className).toContain("rounded-[30%]");
     rerender(<Monogram name="fogon.dev" active />);
     expect((container.firstElementChild as HTMLElement).className).toContain("bg-primary");
   });

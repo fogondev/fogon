@@ -154,7 +154,8 @@ export function Monogram({
     <span
       {...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
       className={cn(
-        "inline-grid shrink-0 place-items-center rounded-chip font-semibold transition-colors",
+        // A rounded square: projects are squares, stations (StationAvatar) are circles.
+        "inline-grid shrink-0 place-items-center rounded-[30%] font-semibold transition-colors",
         box.box,
         box.text,
         active
