@@ -1,18 +1,29 @@
 import { buildPath, type components, FogondError, keys } from "@fogon/fogond-client";
 import {
   Button,
-  Card,
-  Chip,
-  type ChipTone,
+  DataTable,
+  type DataTableColumn,
   EmptyState,
+  formatDuration,
+  formatTokens,
+  IssueLink,
+  issueStatus,
+  issueStatusLabel,
+  KeyValue,
+  type KeyValueItem,
   Notice,
-  SectionHeading,
-  Skeleton,
+  runStatus,
+  Section,
+  Sheet,
+  StationAvatar,
+  StatusBadge,
+  stationName,
+  Timestamp,
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { useFogond } from "../../app/connection.tsx";
-import { formatSeconds } from "./format.ts";
+import { SidePanel } from "./SidePanel.tsx";
 
 type ActivityRun = components["schemas"]["ActivityRun"];
 type IssueRef = components["schemas"]["IssueRef"];
@@ -20,53 +31,58 @@ type IssueRef = components["schemas"]["IssueRef"];
 /** How many runs the detail asks for (the newest ones). */
 const RUN_LIMIT = 50;
 
-const RUN_LABEL: Record<ActivityRun["activity_status"], string> = {
-  waiting_on_you: "Waiting on you",
-  running: "Running",
-  failed: "Failed",
-  completed: "Completed",
-};
-
-const RUN_TONE: Record<ActivityRun["activity_status"], ChipTone> = {
-  waiting_on_you: "warning",
-  running: "running",
-  failed: "failed",
-  completed: "success",
-};
-
-function RunItem({ run }: { run: ActivityRun }) {
-  const tokens = run.tokens.total;
+/** A station with its avatar, the way every table of the app names one. */
+function Station({ slug }: { slug: string | null }) {
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-surface-border py-2 last:border-b-0">
-      <Chip tone={RUN_TONE[run.activity_status]}>{RUN_LABEL[run.activity_status]}</Chip>
-      <span className="text-body-sm">{run.agent ?? "unmapped"}</span>
-      <span className="text-label text-ink-muted">
-        {run.started_at === null ? "not started" : new Date(run.started_at).toLocaleString()}
-      </span>
-      <span className="text-label text-ink-muted">
-        {run.duration_seconds === null ? "—" : formatSeconds(run.duration_seconds)}
-      </span>
-      <span className="text-label text-ink-muted">
-        {tokens === null ? "tokens unknown" : `${tokens.toLocaleString("en-US")} tokens`}
-      </span>
-    </li>
+    <span className="inline-flex max-w-full min-w-0 items-center gap-2">
+      <StationAvatar station={slug ?? "unmapped"} size="xs" />
+      <span className="truncate">{stationName(slug)}</span>
+    </span>
   );
 }
 
-/** The detail of one issue: who holds it now, its runs, and the way to its pass and its chat. */
-export function IssueDetail({
-  issueKey,
-  issue,
-  handler,
-  onClose,
-}: {
-  issueKey: string;
-  /** What the board knows of the issue (null when it is not on the board). */
-  issue: IssueRef | null;
-  /** The station that has it on a burner now. */
-  handler: string | null;
-  onClose: () => void;
-}) {
+// The detail is narrow (a 380–420 px panel): status, station, start and duration always show; the tokens from
+// 48rem of table, which the full-width sheet of a narrow window reaches.
+const RUN_COLUMNS: DataTableColumn<ActivityRun>[] = [
+  {
+    key: "status",
+    header: "Status",
+    cell: (run) => <StatusBadge status={runStatus(run.activity_status)} size="sm" />,
+  },
+  {
+    key: "station",
+    header: "Station",
+    cell: (run) => <Station slug={run.agent} />,
+    grow: true,
+  },
+  {
+    key: "started",
+    header: "Started",
+    cell: (run) => (run.started_at === null ? null : <Timestamp at={run.started_at} />),
+    align: "end",
+  },
+  {
+    key: "duration",
+    header: "Duration",
+    cell: (run) => formatDuration(run.duration_seconds),
+    align: "end",
+  },
+  {
+    key: "tokens",
+    header: "Tokens",
+    cell: (run) => formatTokens(run.tokens.total),
+    align: "end",
+    priority: "low",
+  },
+];
+
+/** Who holds the issue now, in one sentence. */
+function holder(handler: string | null): string {
+  return handler === null ? "No station has it now" : `On the burner of ${stationName(handler)}`;
+}
+
+/** The body of the detail: the ways out, the issue's facts and its runs. */
+function IssueBody({ issueKey, issue }: { issueKey: string; issue: IssueRef | null }) {
   const client = useFogond();
   const runs = useQuery({
     queryKey: keys.activity({ issue: issueKey, limit: RUN_LIMIT }),
@@ -77,67 +93,106 @@ export function IssueDetail({
   });
   const project = issue?.project ?? runs.data?.runs[0]?.issue.project ?? null;
 
-  let body: React.ReactNode;
-  if (runs.isError) {
-    body = (
-      <Notice
-        title="The runs failed to load"
-        action={
-          <Button size="sm" onClick={() => void runs.refetch()}>
-            Try again
-          </Button>
-        }
-      >
-        Something went wrong asking the daemon (
-        {runs.error instanceof FogondError ? runs.error.code : "unknown"}).
-      </Notice>
-    );
-  } else if (runs.isPending) {
-    body = <Skeleton className="h-16" aria-busy />;
-  } else if (runs.data.runs.length === 0) {
-    body = <EmptyState title="No runs yet" description="No station has worked on this issue." />;
-  } else {
-    body = (
-      <ol aria-label="Runs">
-        {runs.data.runs.map((run) => (
-          <RunItem key={run.id} run={run} />
-        ))}
-      </ol>
-    );
+  const facts: KeyValueItem[] = [];
+  if (issue !== null) {
+    facts.push({
+      label: "Status",
+      value: (
+        <StatusBadge
+          status={issueStatus(issue.status)}
+          label={issueStatusLabel(issue.status)}
+          size="sm"
+        />
+      ),
+    });
+  }
+  if (project !== null) {
+    facts.push({ label: "Project", value: project });
   }
 
   return (
-    <section aria-label={issueKey} className="flex flex-col gap-3">
-      <Card className="flex flex-col gap-3">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="font-mono text-label text-ink-muted">{issueKey}</p>
-            <SectionHeading>{issue?.title ?? "Untitled issue"}</SectionHeading>
-          </div>
-          <Button size="sm" onClick={onClose}>
-            Close
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap gap-2">
+        <Button asChild size="sm">
+          <Link to={`/pass/${issueKey}`}>Open the pass</Link>
+        </Button>
+        {project === null ? null : (
+          <Button asChild size="sm">
+            <Link to={`/chat/${project}`}>Ask in the chat</Link>
           </Button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-body-sm text-ink-muted">
-          {issue === null ? null : <Chip>{issue.status}</Chip>}
-          {handler === null ? (
-            <span>No station has it now</span>
-          ) : (
-            <span>On the burner of {handler}</span>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-3 text-body-sm">
-          <Link to={`/pass/${issueKey}`} className="text-status-running underline">
-            Open the pass
-          </Link>
-          {project === null ? null : (
-            <Link to={`/chat/${project}`} className="text-status-running underline">
-              Ask in the chat
-            </Link>
-          )}
-        </div>
-      </Card>
-      <Card>{body}</Card>
-    </section>
+        )}
+      </div>
+      {facts.length === 0 ? null : <KeyValue items={facts} />}
+      <Section title="Runs" count={runs.data?.runs.length}>
+        {runs.isError ? (
+          <Notice
+            title="The runs failed to load"
+            action={
+              <Button size="sm" onClick={() => void runs.refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            Something went wrong asking the daemon (
+            {runs.error instanceof FogondError ? runs.error.code : "unknown"}).
+          </Notice>
+        ) : (
+          <DataTable
+            label="Runs"
+            columns={RUN_COLUMNS}
+            rows={runs.data?.runs ?? []}
+            rowKey={(run) => run.id}
+            loading={runs.isPending}
+            loadingRows={3}
+            empty={
+              <EmptyState title="No runs yet" description="No station has worked on this issue." />
+            }
+          />
+        )}
+      </Section>
+    </div>
+  );
+}
+
+/** Props of {@link IssueDetail}. */
+export interface IssueDetailProps {
+  issueKey: string;
+  /** What the board knows of the issue (null when it is not on the board). */
+  issue: IssueRef | null;
+  /** The station that has it on a burner now. */
+  handler: string | null;
+  /**
+   * `panel`: beside the board on a wide window; the board stays usable and Esc closes it. `sheet`: over the board
+   * on a narrow window, holding the focus until it closes.
+   */
+  presentation: "panel" | "sheet";
+  onClose: () => void;
+}
+
+/** The detail of one issue: who holds it now, its facts, its runs, and the way to its pass and its chat. */
+export function IssueDetail({ issueKey, issue, handler, presentation, onClose }: IssueDetailProps) {
+  const title = <IssueLink issueKey={issueKey} title={issue?.title ?? "Untitled issue"} />;
+  if (presentation === "panel") {
+    return (
+      <SidePanel label={issueKey} title={title} description={holder(handler)} onClose={onClose}>
+        <IssueBody issueKey={issueKey} issue={issue} />
+      </SidePanel>
+    );
+  }
+  return (
+    <Sheet
+      open
+      onOpenChange={(open) => {
+        if (!open) {
+          onClose();
+        }
+      }}
+      title={title}
+      description={holder(handler)}
+    >
+      <section aria-label={issueKey}>
+        <IssueBody issueKey={issueKey} issue={issue} />
+      </section>
+    </Sheet>
   );
 }
