@@ -2,8 +2,9 @@
 //! spends tokens or needs Docker (AC 41).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::real::{
@@ -1307,12 +1308,59 @@ fn jobs_world() -> (Ws, Ws, Sink) {
     )
 }
 
+/// What the invocation printed so far, shared so that a run's body can wait for a line: a line
+/// is printed only after the scheduler took in the run it reports.
+#[derive(Default)]
+struct Printed {
+    text: Mutex<String>,
+    changed: Condvar,
+}
+
+impl Printed {
+    fn wait_for_line(&self, what: &str) {
+        let text = self.text.lock().unwrap();
+        let (_text, result) = self
+            .changed
+            .wait_timeout_while(text, WAIT, |t| !t.contains(what))
+            .unwrap();
+        assert!(!result.timed_out(), "timed out waiting for the line {what}");
+    }
+}
+
+struct PrintedWriter(Arc<Printed>);
+
+impl Write for PrintedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .text
+            .lock()
+            .unwrap()
+            .push_str(&String::from_utf8_lossy(bytes));
+        self.0.changed.notify_all();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// One invocation of `run_real` over the gated engine, with `jobs` runs at once.
 fn run_gated(
     engine: &Gated,
     jobs: u32,
     cases: &[Case],
     interrupt: &AtomicBool,
+) -> (Result<RealReport, RealError>, String, Sink) {
+    run_gated_printing(engine, jobs, cases, interrupt, &Arc::default())
+}
+
+/// [`run_gated`] that prints into `printed`, which a run's body may wait on.
+fn run_gated_printing(
+    engine: &Gated,
+    jobs: u32,
+    cases: &[Case],
+    interrupt: &AtomicBool,
+    printed: &Arc<Printed>,
 ) -> (Result<RealReport, RealError>, String, Sink) {
     let (base, cand, sink) = jobs_world();
     let token = Secret::new(TOKEN);
@@ -1334,7 +1382,7 @@ fn run_gated(
         answer: true,
         asked: vec![],
     };
-    let mut out = Vec::new();
+    let mut out = PrintedWriter(Arc::clone(printed));
     let result = run_real(
         RealPorts {
             baseline: &base,
@@ -1347,7 +1395,8 @@ fn run_gated(
         &request,
         &mut out,
     );
-    (result, String::from_utf8_lossy(&out).into_owned(), sink)
+    let text = printed.text.lock().unwrap().clone();
+    (result, text, sink)
 }
 
 fn many_cases(count: usize, budget: Option<u64>) -> Vec<Case> {
@@ -1414,19 +1463,22 @@ fn a_run_waits_for_the_reservations_in_flight_and_is_not_run_when_it_still_does_
     // Budgets of 10M each (plan 40M, under the cap). The first run spends 35M, the second 2M: the
     // third (10M) does not fit while the second is in flight (35M + 10M + 10M) and does after it
     // (37M + 10M); the fourth does not fit even alone (47M + 10M).
-    let engine = Gated::new(|gate, name, output| match name {
-        n if n == container(1) => {
-            output("u a m 35000000 0");
-            gate.flag("one");
-        }
+    //
+    // The second run ends only after the invocation printed the first one's line, which it does
+    // once it took that run in: were the second to end first, the third would fit beside the first
+    // (2M + 10M + 10M) and nothing would wait for anything.
+    let printed = Arc::new(Printed::default());
+    let seen = Arc::clone(&printed);
+    let engine = Gated::new(move |_, name, output| match name {
+        n if n == container(1) => output("u a m 35000000 0"),
         n if n == container(2) => {
-            gate.wait_flag("one");
+            seen.wait_for_line("c1 baseline #1");
             output("u b m 2000000 0");
         }
         _ => output("u c m 10000000 0"),
     });
     let cases = many_cases(2, Some(10_000_000));
-    let (result, _, _) = run_gated(&engine, 2, &cases, &AtomicBool::new(false));
+    let (result, _, _) = run_gated_printing(&engine, 2, &cases, &AtomicBool::new(false), &printed);
     let report = result.unwrap();
     assert_eq!(report.runs.len(), 3);
     assert_eq!(report.not_run, ["c2 candidate: not run (budget)"]);
