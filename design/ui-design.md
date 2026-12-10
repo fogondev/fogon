@@ -15,7 +15,8 @@ limitations under the License.
 Changes from the original (Apache-2.0, section 4(b)):
 
 1. Bot colors are replaced by the five role colors and the fire (`tokens.json`); color means status or identity only.
-2. The system font is replaced by Inter (UI) and JetBrains Mono (ids, paths, commands), bundled with the app.
+2. The system font is replaced by Inter (UI) and JetBrains Mono (ids, paths, commands), bundled with the app
+   (`@fontsource-variable`, registered as `"Inter Variable"` and `"JetBrains Mono Variable"`).
 3. The type scale and the control heights (24/28/32/36/48) are Fogón's, from `design/tokens.json`.
 4. Motion: Rakazo allows only 100–200 ms UI transitions. Fogón keeps that for the UI and lets Ember, the burners and
    the pass animate to carry state: this is Fogón's deliberate difference.
@@ -45,25 +46,42 @@ the rest is judgment, and the declutter pass is how you check it. The brand and 
 - **Surfaces and ink.** The order of lightness is fixed in each theme: background, sidebar, card, raised; text is
   foreground, muted, faint, quiet. Surfaces are opaque; text, borders, hover and selection are ink at an opacity.
   Every text and icon token must keep 4.5:1 on the surfaces it is used on, in both themes.
-- **Type.** Inter for the UI, JetBrains Mono for ids, paths and commands. Sizes come only from the scale
-  (`caption`, `label`, `body-sm`, `body`, `body-lg`, `title`, `heading`, `display`); Tailwind's default sizes do not
-  exist.
+- **Type.** Inter for the UI, JetBrains Mono for paths, branches and commands (not as a costume for ids: issue keys
+  are sans). Sizes come only from the scale (`caption`, `label`, `body-sm`, `body`, `body-lg`, `title`, `heading`,
+  `display`); Tailwind's default sizes do not exist. Numbers that line up in columns or change in place use
+  `tabular-nums`.
+- **Spacing** is a 4 px scale and Tailwind's steps are its names: 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12 (2–48 px).
+  Use only these; tight inside a group, wider between groups.
 - **Control heights** are 24/28/32/36/48 and come only through a `size` prop (`xs`, `sm`, `default`, `lg`, `xl`).
   Never set a height with a class on a control.
 - **Radius** comes from one variable per kind (control, card, dialog, chip).
-- **One page edge.** Every screen uses the same horizontal padding and the same maximum content width; a screen does
-  not invent its own margin.
+- **One page edge.** Every screen is a `Page`: the gutter (`--fogon-page-gutter`: 16 px below 960, 24 px from 960,
+  32 px from 1280), the content width (1120 px) or the reading width (760 px, threads and details), and a
+  `PageHeader`. A screen does not invent its own margin or header.
+- **Elevation** is for what floats: `shadow-raised` (a picked segment, a tooltip), `shadow-overlay` (popovers, selects,
+  menus, toasts), `shadow-dialog` (dialogs, sheets). Cards stay flat. Stacking uses the `--fogon-z-*` layers (sticky,
+  rail overlay, sheet, dialog, popover, toast, tooltip), never a bare `z-50`.
+- **Browser surfaces** come from the tokens (`packages/ui/src/ui.css`): selection, caret, thin scrollbars and font
+  smoothing, in both themes.
+- **Status** has one vocabulary (`@fogon/ui-tokens/status`): Idle, Cooking, Waiting on you, Blocked, Failed, Done,
+  each with one color. A screen maps its machine values to it and never invents a label or a color for a state.
 - **Icons** are Lucide at 16 px, stroke 1.75, and an icon-only button has an accessible name.
 
 ## Motion
 
-- UI transitions are fades and short moves of 100–200 ms. Nothing else in the UI moves on its own.
+- UI transitions are fades and short moves of 100–200 ms (`--fogon-duration-fast`/`base`/`slow`: 100/150/200),
+  eased out (`ease-out` is `--fogon-ease-out`; it is also the default of every `transition-*` utility). Nothing else
+  in the UI moves on its own.
 - **Fogón's deliberate difference:** Ember, the burners and the pass moments animate to carry state (see
   `design/brigade.md`): the flame says a station is cooking, the lamp says an order is up. Nothing else loops.
-- `prefers-reduced-motion` stops every loop; the UI keeps its fades only.
+- `prefers-reduced-motion` stops every loop; the UI keeps its fades only (popovers fade without moving).
 
 ## Components
 
+- **Layout:** `Page`, `PageHeader` (breadcrumb, title, description, actions, header tabs), `Breadcrumb` for the way
+  back, `Section` (heading, count, actions) and `Toolbar` (one wrapping row of filters and actions). **Inputs:**
+  `Input` (with `leading`/`trailing` slots), `SearchInput`, `Select`, `SegmentedControl` and `DateRangePicker`
+  (never a native date input). Each one is in the gallery (`/dev/gallery/components`) with its states.
 - Use the shared component for the job (`packages/ui`); do not restyle a raw element. Buttons have variants
   (primary, secondary, ghost, destructive); a view has **one primary**. A native `<select>` is never used: pick the
   shared Select, or a segmented control for two to four options.
