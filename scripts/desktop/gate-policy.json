@@ -16,6 +16,7 @@
     "notification:allow-notify",
     "allow-fogond-connection",
     "allow-fogond-start",
+    "allow-pick-folder",
     {"identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}]}
   ],
   "cargo_allow": ["MIT", "Apache-2.0", "Unicode-3.0", "ISC"],

@@ -38,12 +38,12 @@ describe("the main capability", () => {
       "core:window:allow-show",
       "core:window:allow-is-focused",
       "core:app:allow-version",
-      "dialog:allow-open",
       "notification:allow-is-permission-granted",
       "notification:allow-request-permission",
       "notification:allow-notify",
       "allow-fogond-connection",
       "allow-fogond-start",
+      "allow-pick-folder",
       { identifier: "opener:allow-open-url", allow: [{ url: "https://*" }] },
     ]);
     expect(JSON.stringify(capability.permissions)).not.toContain("core:default");

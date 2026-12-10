@@ -11,7 +11,7 @@ import { EventStreamProvider } from "./events.tsx";
 import { appRoutes } from "./routes.tsx";
 
 const pick = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pick }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: pick }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
 afterEach(() => {
@@ -249,11 +249,11 @@ async function openFolder(user: ReturnType<typeof userEvent.setup>, path: string
 }
 
 describe("opening a folder (S2)", () => {
-  it("asks the native picker for a directory, then registers a folder that already has .fogon/", async () => {
+  it("asks the app's pick_folder command for a directory, then registers a folder that already has .fogon/", async () => {
     const user = userEvent.setup();
     const { calls } = mount({ projects: [] });
     await openFolder(user, "/Users/me/alpha");
-    expect(pick).toHaveBeenCalledWith(expect.objectContaining({ directory: true }));
+    expect(pick).toHaveBeenCalledWith("pick_folder");
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText(/Found .fogon\/ here/)).toBeTruthy();
     expect(calls.find((c) => c.path === "/v1/setup/projects/inspect")?.body).toEqual({
