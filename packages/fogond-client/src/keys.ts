@@ -26,4 +26,6 @@ export const keys = {
   approvals: (status?: string) => ["fogond", "approvals", status] as const,
   setup: (...parts: string[]) => ["fogond", "setup", ...parts] as const,
   doctor: () => ["fogond", "doctor"] as const,
+  projects: () => ["fogond", "projects"] as const,
+  syncPlan: () => ["fogond", "sync-plan"] as const,
 };
