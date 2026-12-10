@@ -397,6 +397,15 @@ Each rule is one test file in `packages/design-rules/src/rules/`, runs over `app
 | `no-default-tailwind-text-sizes` | `text-xs` … `text-9xl` | One type scale with named steps; defaults would bring a second, unreviewed scale. |
 | `one-primary-per-view` | more than one `variant="primary"` button in a screen module | Two primary actions compete; the allow-list needs a reason a reviewer can read. |
 | `no-fogond-urls-outside-client` | a `"/v1/` path string outside `packages/fogond-client` | A path built by hand skips the encoding of its segments; one builder keeps a route parameter from becoming a different request. |
+| `no-native-details` | a native `<details>` | It ignores the theme's focus ring and motion; `Disclosure` is one button with a chevron that turns, the same everywhere. |
+| `no-native-date-inputs` | an `<input>` or `Input` of type `date`, `datetime-local`, `time`, `month` or `week` | The browser's picker ignores the theme and differs on every OS; `DateRangePicker` is themed and keyboard-driven. |
+| `no-hand-formatted-values` | `Intl.*(` and `toLocale*String(` outside `labels.ts` and `lib/dates.ts` | A date or number formatted in a screen reads differently from the next screen; `Timestamp` and the `labels.ts` helpers say them one way. |
+| `no-raw-anchors` | an `<a>` in `apps/desktop/src` (allow-list with reasons: the chat's inline links in agent text) | A raw link skips the router or opens a URL inside the app's window; `routerLink` and `OutsideLink` (https only, host shown) do it right. |
+| `no-navlink-in-screens` | `NavLink` imported in `apps/desktop/src/screens` | An active-state link is the sidebar's job; screens link through the shared components (or `Button asChild` around `Link`, which stays allowed). |
+| `no-native-tables` | a `<table>` outside `packages/ui` | A hand-made table loses alignment, sorting, the sticky header and narrow-container columns; `DataTable` has them. |
+| `no-native-controls` | a `<button>`, `<input>` or `<textarea>` outside `packages/ui` | A native control has no size, focus ring or theme; the shared ones carry all three, and a missing one is added to `@fogon/ui`. |
+| `no-bare-z-index` | `z-50`, `-z-10`, `z-[60]`, `zIndex: 100`, `z-index: 10` outside `ui-tokens` | Numbers chosen one by one end up fighting; the named `--fogon-z-*` layers keep sheets, popovers and toasts in order. |
+| `no-default-tailwind-shadows` | `shadow-sm` … `shadow-2xl`, `shadow-inner` and `shadow-[…]` outside `ui-tokens` | The tokens reset Tailwind's shadows, so a default step draws nothing and an arbitrary one skips the light theme; elevation is `shadow-raised`, `-overlay` or `-dialog`. |
 
 **Bundle-size budget** (`packages/design-rules/bundle-size.budget.json`): the gzipped startup set (the entry chunk,
 every chunk `index.html` preloads, and the CSS) is at most **350 KB**; screens are lazy-loaded routes. It runs after
