@@ -82,15 +82,33 @@ the rest is judgment, and the declutter pass is how you check it. The brand and 
   back, `Section` (heading, count, actions) and `Toolbar` (one wrapping row of filters and actions). **Inputs:**
   `Input` (with `leading`/`trailing` slots), `SearchInput`, `Select`, `SegmentedControl` and `DateRangePicker`
   (never a native date input). Each one is in the gallery (`/dev/gallery/components`) with its states.
+- **Data:** `List`/`ListRow` (32 px rows, 40 px with a second line; leading, trailing, hover actions, a quiet
+  selected fill; one tab stop with arrow keys; a listbox when it holds a choice; `ListGroup`, `ListSkeleton`) for
+  records that are read one by one, and `DataTable` (a real table: aligned columns, right-aligned tabular numbers,
+  sorting with `aria-sort`, a sticky header, row links, empty and loading rows, low-priority columns that hide in a
+  narrow container) for records compared across columns. A list is never a stack of cards.
+- **Display:** `StatusBadge` and `StatusDot` (the status vocabulary; only Cooking pulses), `StationAvatar` (the role
+  color and gear, never below 20 px), `Monogram`, `IssueLink` (key, then the title truncated), `Timestamp`
+  (relative, the full date in its title, keeps itself current), `StatCard`, `KeyValue`, `Timeline`, `CodeSnippet`
+  (a command with its copy button), `Kbd`. **Overlays and disclosure:** `Sheet` (a detail beside its list),
+  `Menu` (a row's or header's "…"), `Disclosure` (never a native `<details>`).
+- **Machine values are formatted in one place** (`packages/ui/src/labels.ts`): `stationName`, `issueStatusLabel`
+  and `issueStatus`, `stationStatus`, `runStatus`, `githubProblem`, `formatCost` (`$1.36`), `formatDuration`
+  (`12m 24s`), `formatTokens` (`99.4k`), `formatCount` and the time formats. A screen never shows `in_dev`,
+  `unmapped`, a reason code or a raw timestamp; a value it does not know reads as words, not as its key.
 - Use the shared component for the job (`packages/ui`); do not restyle a raw element. Buttons have variants
   (primary, secondary, ghost, destructive); a view has **one primary**. A native `<select>` is never used: pick the
   shared Select, or a segmented control for two to four options.
 - **Destructive stays neutral until the confirm step.** The first button that starts a destructive action looks like
   any secondary button; only the confirmation in the dialog turns destructive.
 - A **dialog** interrupts for a decision that needs one; **tabs** switch between views of the same thing; **chips**
-  are short labels or filters; a **card** groups related content and is not nested in another card.
+  are short labels or filters that never wrap (a state is a `StatusBadge`, not a colored chip); a **card** is a flat
+  container that groups related content (a list, a table), not one per item, and is not nested in another card; a
+  **sheet** shows a detail beside the list it came from, a full-page view below 960 px.
 - **Headings** are `PageTitle` and `SectionHeading`. A screen has one page title.
-- An **empty state** is the shared component: what is missing, and the one thing to do about it.
+- An **empty state** is the shared component: what is missing, and the one thing to do about it. `inline` (the
+  default) sits compact inside a section or a table; `page` centers itself when the whole page is empty, with Ember
+  or an icon above.
 
 ## Feedback
 
