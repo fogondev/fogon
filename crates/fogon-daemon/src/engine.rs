@@ -37,7 +37,9 @@ use fogon_sandbox::recipe_files::RecipeFiles;
 use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::line::{Live, Tracker, fetch};
-use crate::pass::{PassFailure, PassHub, PassSetup, Round, Tuning};
+use crate::pass::{
+    ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, SendBackRequest, Tuning,
+};
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 /// Actions-endpoint reads that run at once, and how long a request waits for one.
@@ -477,6 +479,34 @@ impl Engine {
             .await
             .map_err(|_| PassFailure::State)?;
         self.pass.pass(&snapshot, key).await
+    }
+
+    /// `POST /v1/issues/{key}/send-back`.
+    pub(crate) async fn send_back(
+        &self,
+        key: &str,
+        request: SendBackRequest,
+        idempotency: Option<&str>,
+    ) -> Result<(u16, Value), ActionFailure> {
+        let snapshot = service_snapshot(&self.context().await)
+            .await
+            .map_err(|_| ActionFailure::State)?;
+        self.pass
+            .send_back(&snapshot, key, request, idempotency)
+            .await
+    }
+
+    /// `POST /v1/issues/{key}/merge`.
+    pub(crate) async fn merge(
+        &self,
+        key: &str,
+        request: MergeRequest,
+        idempotency: Option<&str>,
+    ) -> Result<(u16, Value), ActionFailure> {
+        let snapshot = service_snapshot(&self.context().await)
+            .await
+            .map_err(|_| ActionFailure::State)?;
+        self.pass.merge(&snapshot, key, request, idempotency).await
     }
 
     /// The line's part of a successful cycle: reads the new messages of the runs in flight and

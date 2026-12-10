@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fogon_core::pass::application::{MergeError, PullMerger};
 use fogon_core::workflow::application::{Forge, ForgeError};
 use fogon_core::workflow::domain::ci_gate::{
     Annotation, ChangedFile, CheckRun, Comparison, Pull, RequiredCheck, Review,
@@ -399,5 +400,17 @@ impl Forge for GhForge {
             Err(Call::NotFound) => Ok(None),
             Err(Call::Failed) => Err(ForgeError),
         }
+    }
+}
+
+#[async_trait]
+impl PullMerger for GhForge {
+    async fn merge(&self, repo: &str, number: u64, head_sha: &str) -> Result<(), MergeError> {
+        let (owner, name) = split_repo(repo).map_err(|_| MergeError)?;
+        if !(1..MAX_ID).contains(&number) || !sha_ok(head_sha) {
+            return Err(MergeError);
+        }
+        let url = format!("https://github.com/{owner}/{name}/pull/{number}");
+        self.gh.merge(&url, head_sha).map_err(|_| MergeError)
     }
 }
