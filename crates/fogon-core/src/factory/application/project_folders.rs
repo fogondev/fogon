@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use super::init_project::{
     FileAction, Files, InitProjectError, ProjectTemplates, apply_init_project, plan_init_project,
 };
-use super::init_projects::derive_project;
 use super::load::{ConfigIssue, LoadFactoryError, validate};
 use super::ports::{Environment, FactorySource, FactorySourceError};
 use crate::factory::domain::{Factory, ProjectDraft, RepoDraft};
-use crate::shared::domain::{Name, origin_url, quote, strip_remote_url, valid_branch};
+use crate::shared::domain::{
+    Name, check_repo_url, origin_url, quote, ssh_to_https, strip_remote_url, valid_branch,
+};
 
 /// Where a folder keeps its project, relative to the folder.
 pub const PROJECT_FILE: &str = ".fogon/project.yaml";
@@ -388,14 +389,16 @@ fn github_origin(probe: &dyn FolderProbe, folder: &Path) -> Result<String, AddFo
         .as_deref()
         .and_then(strip_remote_url)
         .ok_or(AddFolderError::NoGithubOrigin)?;
-    let candidate = derive_project(&url).map_err(|_| AddFolderError::NoGithubOrigin)?;
-    let host = candidate
-        .url
+    // Only the URL is checked here: the repository's name need not be a project name (a dot,
+    // as in `fogon.dev`), since the name comes from the project file or the request.
+    let url = ssh_to_https(url.trim()).unwrap_or_else(|| url.trim().to_owned());
+    check_repo_url(&url).map_err(|_| AddFolderError::NoGithubOrigin)?;
+    let host = url
         .strip_prefix("https://")
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("");
     if host.eq_ignore_ascii_case("github.com") {
-        Ok(candidate.url)
+        Ok(url)
     } else {
         Err(AddFolderError::NoGithubOrigin)
     }

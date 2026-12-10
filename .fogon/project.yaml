@@ -1,0 +1,11 @@
+# The Fogón project of this repository (D94): what `fogon project add <folder>` and the app read.
+schema: 1
+name: fogon
+repos:
+  - url: https://github.com/fogondev/fogon
+    home: true
+team:
+  - chief-of-staff
+  - developer
+  - qa
+  - ci-gate

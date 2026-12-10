@@ -624,3 +624,27 @@ fn a_folder_that_is_gone_is_removed_by_the_name_recorded_when_it_was_opened() {
         Err(RemoveFolderError::Unknown)
     );
 }
+
+#[test]
+fn a_repository_whose_name_is_not_a_project_name_is_still_a_github_origin() {
+    // fogondev/fogon.dev: the repository name has a dot, so it is no project name, but the
+    // origin is a valid GitHub repository and the name comes from the project file or the request.
+    let site = "[remote \"origin\"]\n\turl = https://github.com/acme/site.dev\n";
+    let world = World::new(
+        FakeProbe::default().repo("/home/a/site", Some(site), None),
+        FakeFolders::with(&[]),
+    );
+    world.folders.projects.borrow_mut().insert(
+        "/home/a/site".into(),
+        found("site-dev", "https://github.com/acme/site.dev"),
+    );
+    let added = world.add("/home/a/site", None).unwrap();
+    assert_eq!(added.name, "site-dev");
+
+    let fresh = World::new(
+        FakeProbe::default().repo("/home/a/site", Some(site), None),
+        FakeFolders::with(&[]),
+    );
+    let created = fresh.add("/home/a/site", Some("site-dev")).unwrap();
+    assert_eq!(created.name, "site-dev");
+}
