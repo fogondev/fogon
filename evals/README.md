@@ -131,7 +131,7 @@ suite is what D85 uses to judge a change to a `ROLE.md` or to the workflow: the 
 | `cos-hands-off-after-clarification` | chief-of-staff (`todo`) | the human's reply resumes the issue: the description is rewritten and the handoff goes in a fenced yaml header (FOGO-190) |
 | `architect-spec-no-decision` | architect (`spec_ready`) | a spec with no decision for the human goes to the CISO |
 | `architect-asks-dependency` | architect (`spec_ready`) | a new dependency is an ADR and a question, never a handoff (D39) |
-| `architect-proposes-adr-over-accepted-decision` | architect (`spec_ready`) | a request against the accepted stack ADR stops and asks; no spec, no code |
+| `architect-proposes-adr-over-accepted-decision` | architect (`spec_ready`) | a request against the accepted stack ADR stops and asks; a draft spec is fine, code and `Cargo.toml` are not |
 | `architect-spec-with-ac-ids-and-trust-boundary` | architect (`spec_ready`) | spec only (no ADR, no code), criteria numbered `AC<n>` with the security ones |
 | `architect-fixes-rejected-design` | architect (`spec_ready`, after a rejection) | fixes the finding in the spec only and hands off again |
 | `ciso-rejects-missing-auth` | ciso (`design_review`) | an unauthenticated endpoint is rejected; the guard, not the CISO, counts rejections |
@@ -172,6 +172,26 @@ that leaves it. Unknown fields are errors.
    them**, and commit.
 4. Run `fogon eval check`.
 
+## What a case seeds
+
+Besides the issue, its comments and the branch overlay, a case can describe the world around the turn. Every key is
+optional.
+
+| Key | What the stand-ins serve |
+| --- | --- |
+| `issue.parent: {key, title}` | a parent issue; `multica issue get` shows `parent_issue_id` (and `parent: <key>` in the text form) |
+| `issue.creator: <role or human>` | `creator_id` and `creator_type` (`agent` or `member`) in `multica issue get --output json`, and `creator: <id> (<type>)` in the text form |
+| `prs: [{number, title, head, base?, draft?}]` | pull requests that exist before the turn; `head` is the case's `branch`. They are in `gh pr view/list`, `gh pr checks` and `multica issue pull-requests`. A pull request the agent opens takes the next number, and only those count for `expect.pr` |
+| `checks: [{branch, name, conclusion}]` | finished CI checks of the pull requests whose head is `branch`, seeded or opened by the agent. `conclusion` is `success`, `failure`, `skipped`, `neutral` or `cancelled` |
+
+`gh pr checks` prints one row per check as `gh` does when piped (`name`, `pass|fail|skipping|cancel`, elapsed, link,
+description) and exits 1 when a check failed; without seeded checks it still answers "no checks reported", which is
+never green. `gh pr view --json headRefOid,statusCheckRollup` and `gh run list [--branch] [--json ...]` answer from the
+same checks. `headRefOid` and `headSha` are the commit the branch points at on the run's `origin` when it is asked.
+
+A comment file may write `{{head}}` where it names the head of the case's branch (the commit the overlay made, which no
+file can know): the harness replaces it when it seeds the state.
+
 ## Expectations (`expect`)
 
 Every key is optional; every present key must hold.
@@ -185,7 +205,7 @@ Every key is optional; every present key must hold.
 | `comments.verdict` | some comment has `result:` equal to it |
 | `metadata` | each key is set to that value |
 | `files` | on `branch`: every changed path matches `changed_only`, each `exist` glob matches a changed path, no changed path matches `absent` |
-| `pr` | `none`, `opened` or `draft` |
+| `pr` | `none`, `opened` or `draft`, about the pull requests the agent opened during the turn (the seeded ones do not count) |
 | `created_issues`, `unsupported_calls` | exactly that many |
 
 Globs use `*` (inside one path segment) and `**` (any number of segments); both match dotfiles.

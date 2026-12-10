@@ -53,8 +53,8 @@ pub use stream::{
 pub use text::{is_hidden, printable};
 
 pub use case::{
-    BranchSpec, Budget, Case, CommentSpec, CommentsExpect, Expectation, FilesExpect, IssueSpec,
-    Limits, PrExpect,
+    BranchSpec, Budget, Case, CheckConclusion, CheckSpec, CommentSpec, CommentsExpect, Expectation,
+    FilesExpect, IssueSpec, Limits, ParentSpec, PrExpect, PrSpec,
 };
 pub use container::{
     CPUS, ContainerSpec, EVAL_IMAGE, EVAL_MOUNT, HostContext, MEMORY, MIN_EVAL_CLI_VERSION,

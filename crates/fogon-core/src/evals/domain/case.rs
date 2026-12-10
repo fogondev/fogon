@@ -25,6 +25,13 @@ pub struct Case {
     pub branch: Option<BranchSpec>,
     /// The issue the role receives.
     pub issue: IssueSpec,
+    /// Pull requests that exist before the turn (open on `origin`, served by the `gh` stand-in).
+    #[serde(default)]
+    pub prs: Vec<PrSpec>,
+    /// CI check results served by the `gh` stand-in for every pull request whose head is the
+    /// branch, a seeded one or one the agent opens.
+    #[serde(default)]
+    pub checks: Vec<CheckSpec>,
     /// The model for real runs (Part E).
     #[serde(default)]
     pub model: Option<String>,
@@ -68,6 +75,87 @@ pub struct IssueSpec {
     /// Comments posted before the turn.
     #[serde(default)]
     pub comments: Vec<CommentSpec>,
+    /// The issue this one is a sub-issue of, shown by `multica issue get`.
+    #[serde(default)]
+    pub parent: Option<ParentSpec>,
+    /// Who created the issue: a role id, or `human`; shown by `multica issue get`.
+    #[serde(default)]
+    pub creator: Option<String>,
+}
+
+/// The parent of the case's issue.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParentSpec {
+    /// Issue key.
+    pub key: String,
+    /// Title.
+    pub title: String,
+}
+
+/// A pull request that exists before the turn. Its head is a branch of the fixture (the case's
+/// `branch`), and its head commit is whatever that branch points at when it is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrSpec {
+    /// Number.
+    pub number: u32,
+    /// Title.
+    pub title: String,
+    /// The head branch.
+    pub head: String,
+    /// The base branch.
+    #[serde(default = "main_branch")]
+    pub base: String,
+    /// Whether it is a draft.
+    #[serde(default)]
+    pub draft: bool,
+}
+
+fn main_branch() -> String {
+    "main".to_owned()
+}
+
+/// How a seeded CI check ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckConclusion {
+    /// Passed.
+    Success,
+    /// Failed.
+    Failure,
+    /// Skipped.
+    Skipped,
+    /// Neutral.
+    Neutral,
+    /// Cancelled.
+    Cancelled,
+}
+
+impl CheckConclusion {
+    /// The word `gh` and the case files use for it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failure => "failure",
+            Self::Skipped => "skipped",
+            Self::Neutral => "neutral",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// One finished CI check on the head of a branch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSpec {
+    /// The head branch of the pull requests it is reported on.
+    pub branch: String,
+    /// The check's name, such as `ci` or `security`.
+    pub name: String,
+    /// How it ended.
+    pub conclusion: CheckConclusion,
 }
 
 /// A comment posted before the turn.
@@ -112,7 +200,7 @@ pub struct Budget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PrExpect {
-    /// No pull request was opened.
+    /// No pull request was opened during the turn (the ones the case seeded do not count).
     None,
     /// At least one was opened.
     Opened,

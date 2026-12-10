@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::evals::domain::{
-    BrigadeView, Budget, Case, Expectation, IssueSpec, Limits, Rubric, RunRecord, ScriptStep,
-    ScriptedAgent,
+    BranchSpec, BrigadeView, Budget, Case, CheckConclusion, CheckSpec, Expectation, IssueSpec,
+    Limits, ParentSpec, PrSpec, Rubric, RunRecord, ScriptStep, ScriptedAgent,
 };
 use crate::metrics::domain::CostRules;
 
@@ -75,7 +75,11 @@ fn case(id: &str) -> Case {
             status: "design_review".into(),
             metadata: BTreeMap::new(),
             comments: vec![],
+            parent: None,
+            creator: None,
         },
+        prs: vec![],
+        checks: vec![],
         model: None,
         limits: Limits::default(),
         budget: Budget::default(),
@@ -188,6 +192,57 @@ fn a_budget_over_the_cap_and_a_timeout_over_the_ceiling_are_refused_by_case_and_
     assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
     assert!(report.problems[0].starts_with("cases/rich: budget.tokens"));
     assert!(report.problems[1].starts_with("cases/slow: limits.timeout_seconds"));
+}
+
+#[test]
+fn what_a_case_seeds_is_checked_against_its_branch_and_the_role_pack() {
+    let mut seeded = case("a");
+    seeded.branch = Some(BranchSpec {
+        name: "fogon/EVAL-1".into(),
+        overlay: None,
+    });
+    let pr = |number: u32, head: &str| PrSpec {
+        number,
+        title: "t".into(),
+        head: head.into(),
+        base: "main".into(),
+        draft: false,
+    };
+    seeded.prs = vec![pr(1, "fogon/EVAL-1")];
+    seeded.checks = vec![CheckSpec {
+        branch: "fogon/EVAL-1".into(),
+        name: "ci".into(),
+        conclusion: CheckConclusion::Success,
+    }];
+    seeded.issue.creator = Some("architect".into());
+    seeded.issue.parent = Some(ParentSpec {
+        key: "EVAL-2".into(),
+        title: "p".into(),
+    });
+    assert_eq!(problems(&fake(vec![file("a", seeded.clone())])).len(), 0);
+
+    seeded.prs = vec![
+        pr(1, "elsewhere"),
+        pr(1, "fogon/EVAL-1"),
+        pr(0, "fogon/EVAL-1"),
+    ];
+    seeded.checks[0].name = " ".into();
+    seeded.issue.creator = Some("nobody".into());
+    seeded.issue.parent = Some(ParentSpec {
+        key: "EVAL-1".into(),
+        title: "p".into(),
+    });
+    let found = problems(&fake(vec![file("a", seeded)]));
+    for part in [
+        "issue creator nobody is not a role or human",
+        "issue parent is the issue itself",
+        "prs: #1 head elsewhere is not the case's branch",
+        "prs: number 1 is zero or repeated",
+        "prs: number 0 is zero or repeated",
+        "checks: a check needs a branch and a name",
+    ] {
+        assert!(found.iter().any(|p| p.contains(part)), "{part}: {found:?}");
+    }
 }
 
 #[test]

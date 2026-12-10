@@ -107,6 +107,7 @@ struct ParamsDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fogon_core::evals::domain::CheckConclusion;
 
     const CASE: &str = "version: 1\nid: a\ndescription: d\nrole: ciso\nfixture: f\nrepository: https://example.invalid/r\nbranch: {name: fogon/EVAL-3, overlay: overlay/}\nissue:\n  key: EVAL-3\n  title: t\n  description_file: description.md\n  status: design_review\n  comments: [{author: architect, file: handoff.md}]\nexpect:\n  status: spec_ready\n  comments: {count: 1, kinds: [verdict], verdict: rejected}\n  metadata: {k: \"1\"}\n  files: {branch: b, changed_only: [\".fogon/**\"]}\n  pr: none\n";
 
@@ -118,6 +119,39 @@ mod tests {
         assert_eq!(case.expect.metadata["k"], "1");
         assert_eq!(case.expect.comments.unwrap().count, Some(1));
         assert_eq!(case.issue.comments[0].author, "architect");
+    }
+
+    #[test]
+    fn parses_the_pull_requests_checks_parent_and_creator_a_case_seeds() {
+        let seeded = format!(
+            "{CASE}prs:\n  - {{number: 4, title: Seeded, head: fogon/EVAL-3, draft: true}}\nchecks:\n  - {{branch: fogon/EVAL-3, name: ci, conclusion: success}}\n"
+        )
+        .replace(
+            "  status: design_review\n",
+            "  status: design_review\n  parent: {key: EVAL-1, title: Parent}\n  creator: chief-of-staff\n",
+        );
+        let case = YamlCaseParser.parse_case(&seeded).unwrap();
+        assert_eq!(case.prs[0].number, 4);
+        assert_eq!(
+            (case.prs[0].base.as_str(), case.prs[0].draft),
+            ("main", true)
+        );
+        assert_eq!(case.checks[0].conclusion, CheckConclusion::Success);
+        assert_eq!(case.issue.parent.unwrap().key, "EVAL-1");
+        assert_eq!(case.issue.creator.as_deref(), Some("chief-of-staff"));
+        let plain = YamlCaseParser.parse_case(CASE).unwrap();
+        assert!(plain.prs.is_empty() && plain.checks.is_empty() && plain.issue.parent.is_none());
+    }
+
+    #[test]
+    fn rejects_a_seeded_check_with_an_unknown_conclusion_or_pr_field() {
+        for bad in [
+            format!("{CASE}checks:\n  - {{branch: b, name: ci, conclusion: green}}\n"),
+            format!("{CASE}checks:\n  - {{branch: b, name: ci}}\n"),
+            format!("{CASE}prs:\n  - {{number: 1, title: t, head: b, merged: true}}\n"),
+        ] {
+            assert!(YamlCaseParser.parse_case(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
