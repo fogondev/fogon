@@ -1,6 +1,6 @@
 //! `fogon eval check` and `fogon eval grade`: brigade evals that spend no tokens (D48).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,8 +10,8 @@ use fogon_core::evals::application::{
     RunOptions, SuiteSource, check_suite, compare_records, grade_record, run_case,
 };
 use fogon_core::evals::domain::{
-    Card, Case, CaseComparison, CaseGrade, Comparison, Direction, Judgment, ScriptedAgent,
-    SideRate, Verdict, case_summary, percent_delta, printable,
+    Card, Case, CaseComparison, CaseGrade, Comparison, Direction, Judgment, RunRecord,
+    ScriptedAgent, SideRate, Verdict, case_summary, percent_delta, printable,
 };
 use fogon_core::metrics::domain::CostRules;
 use fogon_evals::{
@@ -504,9 +504,17 @@ fn compare(
             return ExitCode::from(2);
         }
     };
+    let stale = stale_case_versions(evals, before.iter().chain(&after));
+    if let Some(warning) = &stale {
+        say(err, &safe(warning));
+    }
     let suite = FsSuite::new(evals, YamlCaseParser);
     match compare_records(&suite, before, after, &CostRules::default()) {
         Ok(comparison) => {
+            if let Some(warning) = &stale {
+                say(out, &safe(warning));
+                say(out, "");
+            }
             print_report(out, &suite, &comparison, card.as_ref(), sides);
             ExitCode::from(u8::from(comparison.regressions > 0))
         }
@@ -515,6 +523,56 @@ fn compare(
             ExitCode::from(2)
         }
     }
+}
+
+/// A warning when some records ran another version of their case than the one in `evals`: `compare` grades them
+/// again against the given cases, so their numbers are not the ones the run produced. Records without a real blob
+/// (the hand-made ones under `evals/records/`) and cases whose file cannot be hashed are not checked.
+fn stale_case_versions<'a>(
+    evals: &Path,
+    records: impl Iterator<Item = &'a RunRecord>,
+) -> Option<String> {
+    let mut current: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let (mut checked, mut stale) = (0_usize, BTreeSet::new());
+    let mut stale_records = 0_usize;
+    for record in records {
+        let blob = &record.inputs.case_blob;
+        if blob.len() != 40 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let now = current.entry(record.case.clone()).or_insert_with(|| {
+            git_blob(&evals.join("cases").join(format!("{}.yaml", record.case)))
+        });
+        let Some(now) = now else { continue };
+        checked += 1;
+        if now != blob {
+            stale_records += 1;
+            stale.insert(record.case.clone());
+        }
+    }
+    if stale.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "WARNING: {stale_records} of {checked} records ran another version of their case than the one in {} \
+         ({}): they are graded again against today's case, so their numbers differ from the run's. To reproduce \
+         the run, pass --evals with the cases of the commit that ran it (git archive <commit> evals | tar -x -C <dir>).",
+        evals.display(),
+        stale.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// The git blob id of `path` (`git hash-object`), or `None` when git cannot hash it.
+fn git_blob(path: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("hash-object")
+        .arg("--")
+        .arg(path)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// Reads and parses a card; the error names the card.
