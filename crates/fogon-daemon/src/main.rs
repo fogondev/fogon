@@ -16,6 +16,7 @@ mod setup;
 mod sse;
 mod store;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -221,7 +222,19 @@ fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
             (project.name.as_str().to_owned(), repos)
         })
         .collect();
-    PassSetup { gates, repos }
+    let mut backs = HashMap::new();
+    for step in &template.steps {
+        if let Some(back) = &step.back_status_key {
+            backs
+                .entry(step.status_key.clone())
+                .or_insert_with(|| back.clone());
+        }
+    }
+    PassSetup {
+        gates,
+        repos,
+        backs,
+    }
 }
 
 /// Each project with the name of its Chief of Staff agent: the first of its team with that role.

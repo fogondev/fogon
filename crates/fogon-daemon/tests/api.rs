@@ -5640,3 +5640,645 @@ fn ac56_a_session_gone_in_multica_is_session_missing() {
     );
     assert!(daemon.get("/v1/chat/demo", &[]).json()["session"].is_null());
 }
+
+// ---- Parts W2 and W4 (FOGO-103, FOGO-105): send back and merge ----------------------------------
+
+const OTHER_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+impl PassWorld {
+    /// Puts a `gh` in front of the stand-in that records every `pr merge` in `merges.log`, checks
+    /// its arguments are exactly `<url> --merge --match-head-commit <40 hex>`, refuses the pull
+    /// requests listed in `refuse` (with a text that must never be served), accepts but queues
+    /// the ones in `queue` (exit 0, not merged), and otherwise marks the PR merged so the next
+    /// read of it shows `merged: true`. Anything else goes to the stand-in, which keeps its state
+    /// beside this script.
+    fn with_merging_gh(&self, refusing: &[u32]) {
+        let bin = self.bin.path();
+        let real = bin.join("gh-stand-in");
+        fs::rename(bin.join("gh"), &real).unwrap();
+        for n in 1..=21 {
+            let merged = &github_pr(n, true, "example/demo", &[])[0]["body"];
+            fs::write(bin.join(format!("pull-{n}.json")), merged.to_string()).unwrap();
+        }
+        self.refuse(refusing);
+        self.queue(&[]);
+        let d = bin.display();
+        let script = format!(
+            "#!/bin/bash\n\
+             D={d}\n\
+             if [ \"$1 $2\" = \"pr merge\" ]; then\n\
+               echo \"$@\" >> $D/merges.log\n\
+               if [ \"$4\" != \"--merge\" ] || [ \"$5\" != \"--match-head-commit\" ] \
+                  || [ ${{#6}} -ne 40 ] || [ -n \"$7\" ]; then echo BADARGS >&2; exit 2; fi\n\
+               n=${{3##*/}}\n\
+               IFS= read -r refused < $D/refuse\n\
+               IFS= read -r queued < $D/queue\n\
+               case \"$refused\" in *\" $n \"*) echo SECRET-GH-TEXT >&2; exit 1;; esac\n\
+               case \"$queued\" in *\" $n \"*) exit 0;; esac\n\
+               : > $D/merged-$n\n\
+               exit 0\n\
+             fi\n\
+             case \"$4\" in repos/example/demo/pulls/*)\n\
+               n=${{4##*/}}\n\
+               if [ -f $D/merged-$n ]; then IFS= read -r body < $D/pull-$n.json; echo \"$body\"; exit 0; fi;;\n\
+             esac\n\
+             exec -a {d}/gh {real} \"$@\"\n",
+            real = real.display(),
+        );
+        let path = bin.join("gh");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn list_file(&self, name: &str, numbers: &[u32]) {
+        let list = numbers
+            .iter()
+            .map(|n| format!(" {n} "))
+            .collect::<Vec<_>>()
+            .concat();
+        fs::write(self.bin.path().join(name), format!("{list}\n")).unwrap();
+    }
+
+    /// The pull requests `gh pr merge` refuses.
+    fn refuse(&self, numbers: &[u32]) {
+        self.list_file("refuse", numbers);
+    }
+
+    /// The pull requests `gh pr merge` accepts but a merge queue holds (not merged yet).
+    fn queue(&self, numbers: &[u32]) {
+        self.list_file("queue", numbers);
+    }
+
+    /// The `gh pr merge` argument lists, one per line.
+    fn merges(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.bin.path().join("merges.log")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// Nothing was merged and nothing was written to FOGO-4.
+    fn assert_untouched(&self) {
+        assert_eq!(self.merges().len(), 0);
+        assert_eq!(self.writes().len(), 0, "{:?}", self.writes());
+    }
+
+    /// The writes the Multica emulator saw on FOGO-4: comments and issue updates.
+    fn writes(&self) -> Vec<Value> {
+        requests(&self.emulator)
+            .into_iter()
+            .filter(|r| r["method"] != "GET" && path_has(r, &uid(PASS_ISSUE)))
+            .collect()
+    }
+}
+
+/// The JSON body of a request the emulator logged.
+fn sent_body(request: &Value) -> Value {
+    serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
+}
+
+fn send_back_body(expected: &str, comment: &str) -> String {
+    json!({"expected_status": expected, "comment": comment}).to_string()
+}
+
+fn merge_body(expected: &str, prs: &[(u32, &str)]) -> String {
+    let prs: Vec<Value> = prs
+        .iter()
+        .map(|(n, sha)| {
+            json!({"url": format!("https://github.com/example/demo/pull/{n}"), "head_sha": sha})
+        })
+        .collect();
+    json!({"expected_status": expected, "prs": prs}).to_string()
+}
+
+const SEND_BACK: &str = "/v1/issues/FOGO-4/send-back";
+const MERGE: &str = "/v1/issues/FOGO-4/merge";
+
+fn two_open_prs() -> PassWorld {
+    let mut api = open_pr(7);
+    api.extend(open_pr(9));
+    let world = PassWorld::new(vec![home_row(9, "open"), home_row(7, "open")], api, vec![]);
+    world.with_merging_gh(&[]);
+    world
+}
+
+#[test]
+fn the_routes_of_parts_w2_and_w4_are_the_contracts() {
+    let w2: BTreeSet<(String, String)> =
+        std::iter::once(("POST".to_owned(), "/v1/issues/{key}/send-back".to_owned())).collect();
+    let w4: BTreeSet<(String, String)> =
+        std::iter::once(("POST".to_owned(), "/v1/issues/{key}/merge".to_owned())).collect();
+    assert_eq!(contract_operations("W2"), w2);
+    assert_eq!(contract_operations("W4"), w4);
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let host = daemon.host();
+    for path in [SEND_BACK, MERGE] {
+        let bare = daemon.send(
+            "POST",
+            path,
+            &[("Host", &host), ("Content-Type", "application/json")],
+            b"{}",
+        );
+        assert_eq!(bare.status, 401, "{path}");
+        assert_eq!(daemon.post(path, "{}").status, 400, "{path}");
+    }
+    for path in ["/v1/issues/FOGO-99/send-back", "/v1/issues/FOGO-99/merge"] {
+        let body = if path.ends_with("merge") {
+            merge_body("ready_for_human", &[(7, PASS_SHA)])
+        } else {
+            send_back_body("ready_for_human", "x")
+        };
+        let unknown = daemon.post(path, &body);
+        assert_eq!(
+            (unknown.status, unknown.code().as_str()),
+            (404, "not_found")
+        );
+    }
+    assert!(world.writes().is_empty() && world.merges().is_empty());
+}
+
+#[test]
+fn ac43_a_send_back_posts_the_humans_comment_then_moves_the_issue_to_the_return_status() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    let reply = daemon.post(
+        SEND_BACK,
+        &send_back_body("ready_for_human", "Fix the title, please"),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        json!({"issue": "FOGO-4", "from": "ready_for_human", "to": "integration"})
+    );
+    let writes = world.writes();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(writes[0]["method"] == "POST" && path_has(&writes[0], "/comments"));
+    let content = sent_body(&writes[0])["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        content.starts_with("```yaml\nfogon: verdict\nfrom: human\n"),
+        "{content}"
+    );
+    assert!(content.contains("verdict: rejected\n"), "{content}");
+    assert!(content.ends_with("```\nFix the title, please"), "{content}");
+    assert!(writes[1]["method"] == "PUT" && path_has(&writes[1], &uid(PASS_ISSUE)));
+    assert_eq!(sent_body(&writes[1]), json!({"status": "integration"}));
+    let sent = event_of(&mut sse, "issue.sent_back", Duration::from_secs(5)).expect("sent_back");
+    assert_eq!(sent["issue"]["key"], "FOGO-4");
+    assert_eq!(
+        (sent["from"].as_str(), sent["to"].as_str()),
+        (Some("ready_for_human"), Some("integration"))
+    );
+    assert_eq!(world.merges().len(), 0);
+}
+
+#[test]
+fn ac44_a_stale_status_or_a_step_without_a_return_status_posts_nothing() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let stale = daemon.post(SEND_BACK, &send_back_body("in_dev", "no"));
+    assert_eq!((stale.status, stale.code().as_str()), (409, "conflict"));
+    assert_eq!(
+        stale.json()["error"]["details"]["status"],
+        "ready_for_human"
+    );
+    world.finish("blocked");
+    let none = daemon.post(SEND_BACK, &send_back_body("blocked", "no"));
+    assert_eq!((none.status, none.code().as_str()), (409, "not_allowed"));
+    assert_eq!(world.writes().len(), 0, "{:?}", world.writes());
+}
+
+#[test]
+fn ac44_bad_send_backs_are_400_and_change_nothing() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let long = "é".repeat(4_001);
+    for comment in ["", "  \n", long.as_str()] {
+        let reply = daemon.post(SEND_BACK, &send_back_body("ready_for_human", comment));
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_comment")
+        );
+    }
+    let edge = "é".repeat(4_000);
+    assert_eq!(
+        daemon
+            .post(SEND_BACK, &send_back_body("ready_for_human", &edge))
+            .status,
+        200
+    );
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    for body in [
+        "not json".to_owned(),
+        "{}".to_owned(),
+        json!({"comment": "x"}).to_string(),
+        json!({"expected_status": "ready_for_human"}).to_string(),
+        json!({"expected_status": "ready_for_human", "comment": "x", "to": "done"}).to_string(),
+        json!({"expected_status": 3, "comment": "x"}).to_string(),
+        json!({"expected_status": "Ready For Human", "comment": "x"}).to_string(),
+        json!({"expected_status": "ready_for_human", "comment": 7}).to_string(),
+    ] {
+        let reply = daemon.post(SEND_BACK, &body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    let bad_key = daemon.post_with(
+        SEND_BACK,
+        &send_back_body("ready_for_human", "x"),
+        &[("Idempotency-Key", "not a key!")],
+    );
+    assert_eq!(
+        (bad_key.status, bad_key.code().as_str()),
+        (400, "invalid_body")
+    );
+    assert_eq!(world.writes().len(), 0);
+}
+
+#[test]
+fn ac43_a_repeated_idempotency_key_sends_back_once() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let body = send_back_body("ready_for_human", "once");
+    let key = [("Idempotency-Key", "send-back-1")];
+    let first = daemon.post_with(SEND_BACK, &body, &key);
+    let second = daemon.post_with(SEND_BACK, &body, &key);
+    assert_eq!((first.status, second.status), (200, 200));
+    assert_eq!(first.body, second.body);
+    assert_eq!(world.writes().len(), 2);
+    let other = daemon.post_with(SEND_BACK, &send_back_body("ready_for_human", "twice"), &key);
+    assert_eq!((other.status, other.code().as_str()), (409, "conflict"));
+    assert_eq!(world.writes().len(), 2);
+}
+
+#[test]
+fn ac47_a_merge_merges_each_pull_request_at_its_head_and_moves_the_issue_to_done() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let reply = daemon.post(MERGE, &body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(
+        (answer["issue"].as_str(), answer["status"].as_str()),
+        (Some("FOGO-4"), Some("done"))
+    );
+    let results: Vec<(&str, &str)> = answer["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pr| (pr["url"].as_str().unwrap(), pr["result"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("https://github.com/example/demo/pull/7", "merged"),
+            ("https://github.com/example/demo/pull/9", "merged")
+        ]
+    );
+    assert_eq!(
+        world.merges(),
+        [7, 9].map(|n| format!(
+            "pr merge https://github.com/example/demo/pull/{n} --merge --match-head-commit {PASS_SHA}"
+        ))
+    );
+    assert!(world.merges().iter().all(|call| !call.contains("--admin")));
+    let writes = world.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(sent_body(&writes[0]), json!({"status": "done"}));
+    let shipped = event_of(&mut sse, "pr.shipped", Duration::from_secs(5)).expect("pr.shipped");
+    assert_eq!(shipped["issue"]["key"], "FOGO-4");
+    assert_eq!(
+        shipped["prs"],
+        json!([
+            "https://github.com/example/demo/pull/7",
+            "https://github.com/example/demo/pull/9"
+        ])
+    );
+    // The collector sees the issue at `done` with merged PRs: it never ships it a second time.
+    assert!(event_of(&mut sse, "pr.shipped", Duration::from_secs(8)).is_none());
+}
+
+#[test]
+fn ac48_a_moved_head_or_another_pull_request_list_merges_nothing() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    for body in [
+        merge_body("ready_for_human", &[(7, PASS_SHA), (9, OTHER_SHA)]),
+        merge_body("ready_for_human", &[(7, PASS_SHA)]),
+        merge_body("ready_for_human", &[(9, PASS_SHA), (7, PASS_SHA)]),
+        merge_body(
+            "ready_for_human",
+            &[(7, PASS_SHA), (9, PASS_SHA), (11, PASS_SHA)],
+        ),
+    ] {
+        let reply = daemon.post(MERGE, &body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (409, "conflict"),
+            "{body}"
+        );
+    }
+    assert_eq!(world.merges().len(), 0);
+    assert_eq!(world.writes().len(), 0);
+}
+
+#[test]
+fn ac48_when_the_second_merge_fails_the_first_stays_merged_and_the_issue_does_not_move() {
+    let mut api = open_pr(7);
+    api.extend(open_pr(9));
+    api.extend(open_pr(11));
+    let rows = vec![
+        home_row(7, "open"),
+        home_row(9, "open"),
+        home_row(11, "open"),
+    ];
+    let world = PassWorld::new(rows, api, vec![]);
+    world.with_merging_gh(&[9]);
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    let body = merge_body(
+        "ready_for_human",
+        &[(7, PASS_SHA), (9, PASS_SHA), (11, PASS_SHA)],
+    );
+    let reply = daemon.post(MERGE, &body);
+    assert_eq!(reply.status, 207, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(answer["status"], "ready_for_human");
+    let results: Vec<&str> = answer["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pr| pr["result"].as_str().unwrap())
+        .collect();
+    assert_eq!(results, ["merged", "failed", "not_tried"]);
+    let message = answer["prs"][1]["message"].as_str().unwrap();
+    assert!(!message.contains('\n') && !reply.body.contains("SECRET-GH-TEXT"));
+    assert_eq!(answer["prs"][0]["message"], Value::Null);
+    assert_eq!(world.merges().len(), 2);
+    assert_eq!(world.writes().len(), 0);
+    assert!(event_of(&mut sse, "pr.shipped", Duration::from_secs(6)).is_none());
+}
+
+#[test]
+fn ac47_a_pull_request_merged_already_counts_as_merged() {
+    let mut api = github_pr(7, true, "example/demo", &[]);
+    api.extend(open_pr(9));
+    let world = PassWorld::new(
+        vec![home_row(7, "merged"), home_row(9, "open")],
+        api,
+        vec![],
+    );
+    world.with_merging_gh(&[]);
+    let daemon = world.start(&[]);
+    let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let reply = daemon.post(MERGE, &body);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let results: Vec<String> = reply.json()["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pr| pr["result"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(results, ["already_merged", "merged"]);
+    assert_eq!(world.merges().len(), 1);
+    assert_eq!(world.writes().len(), 1);
+}
+
+#[test]
+fn ac47_a_merge_is_made_only_from_ready_for_human_and_at_the_status_the_human_saw() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let body = merge_body("in_dev", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let stale = daemon.post(MERGE, &body);
+    assert_eq!((stale.status, stale.code().as_str()), (409, "conflict"));
+    assert_eq!(
+        stale.json()["error"]["details"]["status"],
+        "ready_for_human"
+    );
+    world.finish("in_dev");
+    let moved = daemon.post(
+        MERGE,
+        &merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]),
+    );
+    assert_eq!((moved.status, moved.code().as_str()), (409, "conflict"));
+    let outside = daemon.post(MERGE, &body);
+    assert_eq!(
+        (outside.status, outside.code().as_str()),
+        (409, "not_allowed")
+    );
+    world.assert_untouched();
+}
+
+#[test]
+fn ac47_bad_merge_bodies_are_400_and_merge_nothing() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let many: Vec<(u32, &str)> = (1..=21).map(|n| (n, PASS_SHA)).collect();
+    let bodies = [
+        "not json".to_owned(),
+        json!({"expected_status": "ready_for_human", "prs": []}).to_string(),
+        merge_body("ready_for_human", &many),
+        merge_body("ready_for_human", &[(7, "0123")]),
+        merge_body("ready_for_human", &[(7, &PASS_SHA.to_uppercase())]),
+        json!({"expected_status": "ready_for_human", "prs": [{"url": "https://github.com/example/demo/pull/7"}]})
+            .to_string(),
+        json!({"expected_status": "ready_for_human", "prs": [{"url": "u", "head_sha": PASS_SHA, "x": 1}]})
+            .to_string(),
+        json!({"expected_status": "ready_for_human", "prs": [{"url": "u".repeat(513), "head_sha": PASS_SHA}]})
+            .to_string(),
+        json!({"expected_status": "ready_for_human", "prs": [], "admin": true}).to_string(),
+        json!({"prs": [{"url": "u", "head_sha": PASS_SHA}]}).to_string(),
+    ];
+    for body in bodies {
+        let reply = daemon.post(MERGE, &body);
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (400, "invalid_body"),
+            "{body}"
+        );
+    }
+    world.assert_untouched();
+}
+
+#[test]
+fn ac47_a_repeated_idempotency_key_merges_once() {
+    let world = two_open_prs();
+    let daemon = world.start(&[]);
+    let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let key = [("Idempotency-Key", "merge-1")];
+    let first = daemon.post_with(MERGE, &body, &key);
+    let second = daemon.post_with(MERGE, &body, &key);
+    assert_eq!((first.status, second.status), (200, 200));
+    assert_eq!(first.body, second.body);
+    assert_eq!(world.merges().len(), 2);
+    assert_eq!(world.writes().len(), 1);
+}
+
+#[test]
+fn ac47_without_gh_or_signed_out_a_merge_is_502_and_merges_nothing() {
+    for gh in [(false, false), (true, true)] {
+        let world = PassWorld::build(vec![home_row(7, "open")], open_pr(7), vec![], gh);
+        if gh.0 {
+            world.with_merging_gh(&[]);
+        }
+        let daemon = world.start(&[]);
+        let reply = daemon.post(MERGE, &merge_body("ready_for_human", &[(7, PASS_SHA)]));
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (502, "github_unavailable"),
+            "{gh:?}"
+        );
+        world.assert_untouched();
+    }
+}
+
+#[test]
+fn ac47_a_fork_is_never_merged_even_when_the_request_names_it() {
+    let mut api = github_pr(
+        7,
+        false,
+        "attacker/demo",
+        &[check_run_of("completed", Some("success"))],
+    );
+    api.extend(open_pr(9));
+    let world = PassWorld::new(vec![home_row(7, "open"), home_row(9, "open")], api, vec![]);
+    world.with_merging_gh(&[]);
+    let daemon = world.start(&[]);
+    let named = daemon.post(
+        MERGE,
+        &merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]),
+    );
+    assert_eq!((named.status, named.code().as_str()), (409, "conflict"));
+    assert_eq!(world.merges().len(), 0);
+    let own = daemon.post(MERGE, &merge_body("ready_for_human", &[(9, PASS_SHA)]));
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(world.merges().len(), 1);
+}
+
+#[test]
+fn ac47_a_merge_that_gh_accepts_but_a_queue_holds_is_not_counted_as_merged() {
+    let world = two_open_prs();
+    world.queue(&[9]);
+    let daemon = world.start(&[]);
+    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
+    hello(&mut sse);
+    let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let reply = daemon.post(MERGE, &body);
+    assert_eq!(reply.status, 207, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(answer["status"], "ready_for_human");
+    assert_eq!(answer["prs"][0]["result"], "merged");
+    assert_eq!(answer["prs"][1]["result"], "failed");
+    assert_eq!(answer["prs"][1]["message"], "queued, not merged yet");
+    assert_eq!(world.writes().len(), 0, "{:?}", world.writes());
+    assert!(event_of(&mut sse, "pr.shipped", Duration::from_secs(6)).is_none());
+}
+
+#[test]
+fn ac48_a_207_is_replayed_by_its_key_and_a_new_key_finishes_only_what_is_left() {
+    let world = two_open_prs();
+    world.refuse(&[9]);
+    let daemon = world.start(&[]);
+    let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let first = daemon.post_with(MERGE, &body, &[("Idempotency-Key", "try-1")]);
+    assert_eq!(first.status, 207, "{}", first.body);
+    world.refuse(&[]);
+    let replay = daemon.post_with(MERGE, &body, &[("Idempotency-Key", "try-1")]);
+    assert_eq!(
+        (replay.status, replay.body.as_str()),
+        (207, first.body.as_str())
+    );
+    assert_eq!(world.merges().len(), 2, "{:?}", world.merges());
+    let retry = daemon.post_with(MERGE, &body, &[("Idempotency-Key", "try-2")]);
+    assert_eq!(retry.status, 200, "{}", retry.body);
+    let results: Vec<String> = retry.json()["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pr| pr["result"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(results, ["already_merged", "merged"]);
+    let merges = world.merges();
+    assert_eq!(merges.len(), 3, "{merges:?}");
+    assert_eq!(
+        merges
+            .iter()
+            .filter(|call| call.contains("/pull/7 "))
+            .count(),
+        1
+    );
+    assert!(merges[2].contains("/pull/9 "));
+    assert_eq!(world.writes().len(), 1);
+}
+
+#[test]
+fn ac48_a_closed_pull_request_is_failed_without_asking_gh_to_merge_it() {
+    let mut api = open_pr(7);
+    let mut closed = github_pr(
+        9,
+        false,
+        "example/demo",
+        &[check_run_of("completed", Some("success"))],
+    );
+    closed[0]["body"]["state"] = json!("closed");
+    api.extend(closed);
+    let world = PassWorld::new(
+        vec![home_row(7, "open"), home_row(9, "closed")],
+        api,
+        vec![],
+    );
+    world.with_merging_gh(&[]);
+    let daemon = world.start(&[]);
+    let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
+    let reply = daemon.post(MERGE, &body);
+    assert_eq!(reply.status, 207, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(answer["prs"][0]["result"], "merged");
+    assert_eq!(answer["prs"][1]["result"], "failed");
+    assert_eq!(world.merges().len(), 1);
+    assert!(!world.merges()[0].contains("/pull/9 "));
+    assert_eq!(world.writes().len(), 0);
+}
+
+#[test]
+fn ac48_a_pull_request_of_the_repository_linked_to_another_issue_is_never_merged() {
+    let mut api = open_pr(7);
+    api.extend(open_pr(11));
+    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    world.with_merging_gh(&[]);
+    let daemon = world.start(&[]);
+    let reply = daemon.post(
+        MERGE,
+        &merge_body("ready_for_human", &[(7, PASS_SHA), (11, PASS_SHA)]),
+    );
+    assert_eq!((reply.status, reply.code().as_str()), (409, "conflict"));
+    world.assert_untouched();
+}
+
+#[test]
+fn ac47_gh_gets_exactly_the_head_the_human_sent() {
+    let other = "fedcba9876543210fedcba9876543210fedcba98";
+    let mut api = open_pr(7);
+    api[0]["body"]["head"]["sha"] = json!(other);
+    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    world.with_merging_gh(&[]);
+    let daemon = world.start(&[]);
+    let reply = daemon.post(MERGE, &merge_body("ready_for_human", &[(7, other)]));
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        world.merges(),
+        [format!(
+            "pr merge https://github.com/example/demo/pull/7 --merge --match-head-commit {other}"
+        )]
+    );
+}

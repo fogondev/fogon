@@ -31,6 +31,11 @@ use tokio::time::timeout;
 
 use crate::events::EventLog;
 
+mod actions;
+
+use actions::Writes;
+pub(crate) use actions::{ActionFailure, MergeRequest, SendBackRequest};
+
 /// Pass reads that run at once, and how long a request waits for one.
 const READS: usize = 2;
 const SLOT_WAIT: Duration = Duration::from_secs(10);
@@ -94,6 +99,8 @@ pub(crate) struct PassSetup {
     pub(crate) gates: Vec<Gate>,
     /// Project name → its GitHub repositories as `owner/name`.
     pub(crate) repos: HashMap<String, Vec<String>>,
+    /// Step status → the status the human sends the issue back to (from the workflow).
+    pub(crate) backs: HashMap<String, String>,
 }
 
 /// Why a pass request could not be answered.
@@ -221,6 +228,8 @@ pub(crate) struct PassHub {
     access: AsyncMutex<Option<(Instant, Access)>>,
     slots: Arc<Semaphore>,
     inner: Mutex<Inner>,
+    /// The human's writes: locks per issue and stored answers.
+    writes: Writes,
 }
 
 /// Runs `work` on a blocking thread: `gh` is a child process and the adapter waits for it.
@@ -387,6 +396,7 @@ impl PassHub {
             access: AsyncMutex::new(None),
             slots: Arc::new(Semaphore::new(READS)),
             inner: Mutex::new(Inner::default()),
+            writes: Writes::default(),
         }
     }
 

@@ -57,11 +57,25 @@ impl Gh {
             .map(|body| without_escapes(&body))
     }
 
+    /// `gh pr merge <url> --merge --match-head-commit <sha>`: a merge commit only when the head
+    /// is still `sha`. Never `--admin`, never `--auto`, never a branch deletion: GitHub's rules
+    /// decide. The caller built `url` and `sha` from validated parts.
+    pub(crate) fn merge(&self, url: &str, sha: &str) -> Result<(), Call> {
+        let args = ["pr", "merge", url, "--merge", "--match-head-commit", sha];
+        self.run(&args, MAX_RESPONSE, false).map(drop)
+    }
+
     fn fetch(&self, path: &str, cap: usize, keep_cut: bool) -> Result<Vec<u8>, Call> {
+        let args = ["api", "--method", "GET", path];
+        let more = keep_cut.then_some("--allow-escape-sequences");
+        let all: Vec<&str> = args.into_iter().chain(more).collect();
+        self.run(&all, cap, keep_cut)
+    }
+
+    fn run(&self, args: &[&str], cap: usize, keep_cut: bool) -> Result<Vec<u8>, Call> {
         let mut command = Command::new(&self.path);
         command
-            .args(["api", "--method", "GET", path])
-            .args(keep_cut.then_some("--allow-escape-sequences"))
+            .args(args)
             .env_clear()
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")

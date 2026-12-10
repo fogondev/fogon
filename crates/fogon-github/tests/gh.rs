@@ -453,3 +453,57 @@ async fn compare_reads_status_and_file_names_and_refuses_bad_shas() {
         "gh never ran"
     );
 }
+
+#[tokio::test]
+async fn a_merge_is_one_merge_commit_at_the_head_and_never_an_admin_one() {
+    use fogon_core::pass::application::PullMerger;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let forge = gh(
+        dir.path(),
+        &format!("echo \"$@\" >> {}\nenv >> {}", log.display(), log.display()),
+    );
+    forge.merge("o/r", 7, SHA).await.unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "pr merge https://github.com/o/r/pull/7 --merge --match-head-commit {SHA}\n"
+        )),
+        "{text}"
+    );
+    for banned in [
+        "--admin",
+        "--auto",
+        "--delete-branch",
+        "GH_HOST",
+        "GITHUB_TOKEN",
+    ] {
+        assert!(!text.contains(banned), "{banned}");
+    }
+    assert!(text.contains("GH_PROMPT_DISABLED=1"));
+}
+
+#[tokio::test]
+async fn a_merge_that_gh_refuses_or_that_names_bad_parts_is_one_error_without_running_gh() {
+    use fogon_core::pass::application::PullMerger;
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let refusing = gh(
+        dir.path(),
+        &format!("touch {}\necho 'SECRET-TEXT' >&2\nexit 1", marker.display()),
+    );
+    let error = refusing.merge("o/r", 7, SHA).await.unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("SECRET-TEXT"));
+    assert!(marker.exists());
+    std::fs::remove_file(&marker).unwrap();
+    for (repo, number, sha) in [
+        ("o", 7, SHA),
+        ("o/../r", 7, SHA),
+        ("o/r", 0, SHA),
+        ("o/r", 7, "HEAD"),
+        ("o/r", 7, "0123456"),
+    ] {
+        assert!(refusing.merge(repo, number, sha).await.is_err());
+    }
+    assert!(!marker.exists(), "gh ran for an invalid merge");
+}

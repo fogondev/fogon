@@ -34,7 +34,7 @@ use crate::brigade::{Brigade, StationError};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::{Engine, LineFailure, ServiceError};
 use crate::events::EventLog;
-use crate::pass::PassFailure;
+use crate::pass::{ActionFailure, MergeRequest, PassFailure, SendBackRequest};
 use crate::query::{self, Pairs};
 use crate::setup;
 use crate::sse::{Stream, pump};
@@ -103,6 +103,8 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/line", get(line))
         .route("/v1/line/{agent}/actions", get(line_actions))
         .route("/v1/issues/{key}/pass", get(pass))
+        .route("/v1/issues/{key}/send-back", post(send_back))
+        .route("/v1/issues/{key}/merge", post(merge))
         .route("/v1/events", get(events))
         .route("/v1/brigade", get(stations))
         .route("/v1/brigade/{agent}", get(station))
@@ -248,6 +250,95 @@ async fn pass(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response 
             failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
         }
         Err(PassFailure::State) => unreadable(),
+    }
+}
+
+/// The `Idempotency-Key` of a write: none, valid, or the `400` to answer with.
+fn write_key(headers: &HeaderMap) -> Result<Option<&str>, Response> {
+    match headers.get("idempotency-key").map(HeaderValue::to_str) {
+        None => Ok(None),
+        Some(Ok(key)) if idempotency_key(key) => Ok(Some(key)),
+        Some(_) => Err(failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            "the Idempotency-Key must be 1 to 64 letters, digits or hyphens",
+        )),
+    }
+}
+
+/// The answer of a write at the pass.
+fn action_answer(result: Result<(u16, Value), ActionFailure>) -> Response {
+    match result {
+        Ok((status, body)) => (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+            Json(body),
+        )
+            .into_response(),
+        Err(ActionFailure::NotFound) => {
+            failure(StatusCode::NOT_FOUND, "not_found", "no such issue")
+        }
+        Err(ActionFailure::InvalidBody(why)) => {
+            failure(StatusCode::BAD_REQUEST, "invalid_body", why)
+        }
+        Err(ActionFailure::InvalidComment) => failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_comment",
+            "the comment must be 1 to 4,000 characters",
+        ),
+        Err(ActionFailure::Conflict { message, status }) => {
+            let details = status.map(|status| json!({"status": status}));
+            let body =
+                json!({"error": {"code": "conflict", "message": message, "details": details}});
+            (StatusCode::CONFLICT, Json(body)).into_response()
+        }
+        Err(ActionFailure::NotAllowed(why)) => failure(StatusCode::CONFLICT, "not_allowed", why),
+        Err(ActionFailure::Orchestrator(why)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", why)
+        }
+        Err(ActionFailure::Github(why)) => {
+            failure(StatusCode::BAD_GATEWAY, "github_unavailable", why)
+        }
+        Err(ActionFailure::State) => unreadable(),
+    }
+}
+
+/// `POST /v1/issues/{key}/send-back`: the human's comment, and the issue back one step.
+async fn send_back(
+    State(app): State<Arc<App>>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let idempotency = match write_key(&headers) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    match SendBackRequest::parse(&body) {
+        Ok(request) => action_answer(engine.send_back(&key, request, idempotency).await),
+        Err(error) => action_answer(Err(error)),
+    }
+}
+
+/// `POST /v1/issues/{key}/merge`: every linked pull request at the head the human saw.
+async fn merge(
+    State(app): State<Arc<App>>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    let idempotency = match write_key(&headers) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    match MergeRequest::parse(&body) {
+        Ok(request) => action_answer(engine.merge(&key, request, idempotency).await),
+        Err(error) => action_answer(Err(error)),
     }
 }
 
