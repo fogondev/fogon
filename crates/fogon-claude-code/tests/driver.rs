@@ -745,7 +745,7 @@ fn a_host_turn_carries_the_guard_and_the_turn_meter_with_a_private_policy() {
         .as_str()
         .unwrap();
     assert!(
-        pre.starts_with("[ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '"),
+        pre.starts_with("[ -f '/opt/fogon/bin/fogon' ] && [ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '"),
         "{pre}"
     );
     let policy = pre
@@ -860,5 +860,9 @@ fn the_guard_hook_of_a_run_fails_closed_and_survives_a_path_with_a_space() {
     let out = run(&hook);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("fogon guard missing"));
+    // A directory is "executable" for `[ -x ]`, and `exec` of it exits 126, which does not block.
+    std::fs::create_dir(&program).unwrap();
+    let out = run(&hook);
+    assert_eq!(out.status.code(), Some(2));
     driver.release(&task.run.id);
 }

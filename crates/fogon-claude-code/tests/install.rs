@@ -166,12 +166,14 @@ fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
             .map(|rule| rule.as_str().unwrap())
             .collect();
         assert!(deny.contains(&"Bash(sudo:*)"), "{station}");
+        let quote =
+            |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        let program = quote(&s.guard);
+        let policy = quote(&s.dir.join(format!("stations/{station}/policy.json")));
         assert_eq!(
             value["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             format!(
-                "{} guard --policy {}/stations/{station}/policy.json",
-                s.guard.display(),
-                s.dir.display()
+                "[ -f {program} ] && [ -x {program} ] || {{ echo 'fogon guard missing' >&2; exit 2; }}; exec {program} guard --policy {policy}"
             )
         );
     }

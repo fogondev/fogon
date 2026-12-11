@@ -79,7 +79,7 @@ impl Default for AgentsSetup {
 struct Station {
     /// The station id: the project's name.
     name: String,
-    /// `<guard> guard --policy <dir>/stations/<station>/policy.json`
+    /// The fail-closed guard command over `<dir>/stations/<station>/policy.json`.
     hook: String,
     /// The station's computed `policy.json`.
     policy: String,
@@ -638,7 +638,7 @@ projects:
         let demo = &stations["demo"];
         assert_eq!(demo.name, "demo");
         assert!(
-            demo.hook.ends_with("/stations/demo/policy.json"),
+            demo.hook.ends_with("/stations/demo/policy.json'") && demo.hook.contains("exit 2"),
             "{}",
             demo.hook
         );

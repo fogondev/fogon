@@ -187,9 +187,10 @@ fn install_writes_one_station_per_project_and_check_reports_drift() {
             .contains(&format!("installed into {}", dir.display()))
     );
     assert!(run.stdout.contains(&format!(
-        "hook: {guard} guard --policy {}/stations/kitchen/policy.json",
+        "exec '{guard}' guard --policy '{}/stations/kitchen/policy.json'",
         dir.display()
     )));
+    assert!(run.stdout.contains("hook: [ -f "));
     assert!(station_file(&home, "kitchen", "claude/settings.json").is_file());
     assert!(!dir.join("roles").exists());
 

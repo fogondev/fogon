@@ -57,7 +57,8 @@ Read it before doing any work, and re-read the relevant section before each phas
 
 - Target repo layout is in the "Monorepo y onboarding" section of `docs/DESIGN.md` (Cargo workspace in `crates/`,
   desktop app in `apps/desktop/`, skills in `skills/`).
-- Ports and adapters: nothing outside `fogon-orchestrator` talks to the orchestrator server directly.
+- Ports and adapters: nothing outside `fogon-orchestrator-client` talks to a remote orchestrator directly;
+  everything else goes through the `fogon_core::work` and `ControlApi` ports.
 - One branch per task, small PRs, tests for every behavior change. Run tests and linters before saying something
   is done.
 - Never touch production systems or real user data. Never commit secrets.

@@ -48,7 +48,7 @@ fn s1_anything_unreadable_or_malformed_blocks() {
     let mut stdin: &[u8] = b"{}";
     assert_eq!(
         reason_of(&run_guard(Some(&bad), &mut stdin, None)),
-        "invalid policy"
+        "invalid policy, run `fogon permissions install`"
     );
 
     assert_eq!(
@@ -89,10 +89,14 @@ fn s2_the_policy_needs_every_key_and_no_other() {
     let typed = r#"{"station":"x","write":"**","deny_write":[],"commands":[],"network":false}"#;
     for (name, text) in [("m.json", missing), ("e.json", extra), ("t.json", typed)] {
         let verdict = decide_with(&write_policy(&h, name, text), &event("ls"));
-        assert_eq!(reason_of(&verdict), "invalid policy", "{name}");
+        assert_eq!(
+            reason_of(&verdict),
+            "invalid policy, run `fogon permissions install`",
+            "{name}"
+        );
         assert_eq!(
             verdict.message().unwrap(),
-            "fogon policy (?): invalid policy"
+            "fogon policy (?): invalid policy, run `fogon permissions install`"
         );
     }
 }
@@ -130,7 +134,10 @@ fn s5_input_sizes_are_bounded() {
         "a".repeat(100 * 1024)
     );
     let verdict = decide_with(&write_policy(&h, "fat.json", &fat), &event("ls"));
-    assert_eq!(reason_of(&verdict), "invalid policy");
+    assert_eq!(
+        reason_of(&verdict),
+        "invalid policy, run `fogon permissions install`"
+    );
 }
 
 #[test]

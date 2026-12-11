@@ -395,6 +395,17 @@ fn stats_command(
 
 #[allow(clippy::too_many_lines)] // one arm per command: a table, not logic
 fn main() -> ExitCode {
+    // Claude Code treats a hook exit other than 2 as "go on": a panicking guard (exit 101) would
+    // let the tool run. The guard blocks on any panic.
+    if std::env::args().nth(1).as_deref() == Some("guard") {
+        std::panic::set_hook(Box::new(|info| {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("fogon policy (?): the guard failed: {info}\n"),
+            );
+            std::process::exit(2);
+        }));
+    }
     let mut cli = Cli::parse();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();

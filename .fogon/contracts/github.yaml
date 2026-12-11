@@ -19,7 +19,7 @@ info:
 
     The part of GitHub's REST API that the `fogon-github` adapter reads. Fogón does not serve these endpoints:
     GitHub does. This contract is what the adapter is coded against and what its GitHub stand-in in tests
-    implements (the `gh api` subset of `fogon-agent-cli-emulator`, D48). Only the fields listed here are read; any
+    implements (D48). Only the fields listed here are read; any
     other field in a response must be ignored. Every operation is a read: nothing here writes to GitHub.
 
     Owner: Architect. 1.0.0 for FOGO-143 (D76, the deterministic CI gate). FOGO-94 (the pass) and FOGO-101 (the
