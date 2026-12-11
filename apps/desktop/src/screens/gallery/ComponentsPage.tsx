@@ -31,10 +31,13 @@ import {
   SegmentedControl,
   Select,
   Skeleton,
+  StatusPill,
+  TAG_TONES,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
+  Tag,
   Textarea,
   ToastProvider,
   Toolbar,
@@ -248,6 +251,16 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   ),
   cards: () => (
     <div className="flex flex-col gap-3">
+      <Row>
+        <Card variant="panel" className="w-48">
+          <SectionHeading>Grill · backend</SectionHeading>
+          <p className="mt-2 text-body">panel: a grid card</p>
+        </Card>
+        <Card variant="panel" selected className="w-48">
+          <SectionHeading>Sauté · frontend</SectionHeading>
+          <p className="mt-2 text-body">panel, selected</p>
+        </Card>
+      </Row>
       <Card className="max-w-sm">
         <SectionHeading>Station: grill</SectionHeading>
         <p className="mt-1 text-body-sm text-ink-muted">A card groups related content.</p>
@@ -421,10 +434,9 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         as="div"
         header={
           <PageHeader
-            sticky
             title="Activity"
             description="Every run of the brigade, newest first."
-            actions={<Button size="sm">Ask in the chat</Button>}
+            actions={<Button size="lg">Ask in the chat</Button>}
             tabs={
               <Tabs defaultValue="runs">
                 <TabsList variant="header" aria-label="Activity views">
@@ -447,29 +459,67 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
     </div>
   ),
   "page-header": () => (
-    <div className="flex flex-col gap-6">
-      <PageHeader title="Service" className="p-0" />
+    <div className="flex flex-col gap-6 overflow-hidden rounded-card border border-surface-border bg-surface-background pb-6">
       <PageHeader
-        className="p-0"
-        title="The brigade"
-        description="Five stations, each with its recipe, provider and runtime."
+        title="Service"
+        status={<StatusPill status="cooking">Kitchen is hot · 4 burners on</StatusPill>}
         actions={
           <>
-            <Button size="sm">Import</Button>
-            <Button size="sm" variant="primary">
+            <Button size="lg">Talk to the Chief of Staff</Button>
+            <Button size="lg" variant="primary">
               <Plus aria-hidden size={16} strokeWidth={1.75} />
-              Add station
+              Taste it
             </Button>
           </>
         }
       />
       <PageHeader
-        className="p-0"
+        title="The brigade"
+        description="Five stations, each with its recipe, provider and runtime."
+        status={<StatusPill status="idle">Kitchen is quiet</StatusPill>}
+      />
+      <PageHeader
         breadcrumb={<Breadcrumb items={TRAIL} />}
         title="Developer"
         description="Cooking FOGO-2 · Landing page hero and pricing copy"
-        actions={<Button size="sm">Ask in the chat</Button>}
+        actions={<Button size="lg">Ask in the chat</Button>}
       />
+    </div>
+  ),
+  "status-pill": () => (
+    <div className="flex flex-col items-start gap-3">
+      <StatusPill status="cooking">Kitchen is hot · 4 burners on</StatusPill>
+      <StatusPill status="waiting">Order up · waiting on you at the pass</StatusPill>
+      <StatusPill status="idle">Kitchen is quiet</StatusPill>
+      <StatusPill status="blocked">A task is blocked</StatusPill>
+      <StatusPill status="failed">A run failed</StatusPill>
+      <StatusPill status="done">Served</StatusPill>
+    </div>
+  ),
+  tag: () => (
+    <div className="flex flex-col gap-3">
+      <Row>
+        {TAG_TONES.map((tone) => (
+          <Tag key={tone} tone={tone} station="chief-of-staff">
+            {tone === "role"
+              ? "asks: chief-of-staff"
+              : tone === "hot"
+                ? ".fogon/reviews/**"
+                : "gh pr view"}
+          </Tag>
+        ))}
+      </Row>
+      <Row>
+        <Tag>semgrep</Tag>
+        <Tag>gitleaks</Tag>
+        <Tag tone="hot">src/**</Tag>
+        <Tag tone="role" station="developer">
+          handoff: developer
+        </Tag>
+        <Tag tone="role" station="qa">
+          verdict: pass
+        </Tag>
+      </Row>
     </div>
   ),
   breadcrumb: () => (

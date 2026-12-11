@@ -2,11 +2,21 @@ import { type HTMLAttributes, type ReactNode, type Ref, useId, useState } from "
 import { PageTitle, SectionHeading } from "./headings.tsx";
 import { cn } from "./lib/cn.ts";
 
-/** How wide a page's content runs: the content width, the reading measure, or the whole pane. */
+/**
+ * How wide a page's content runs: `content` fills the window up to 2240 px (a 32" ultrawide fills; a 5K window
+ * stops there, start-aligned), its grids adding columns as it grows; `reading` for what is read top to bottom
+ * (760 px); `full` for a screen with no maximum at all (a board that scrolls sideways).
+ */
 export type PageWidth = "content" | "reading" | "full";
 
 /** Where a reading page's column sits: on the content column's left edge (`start`), or centered in the pane. */
 export type PageAlign = "start" | "center";
+
+/** The window width from which a page's aside sits beside the body: `rail` (1100 px) or `ultra` (1600 px). */
+export type PageAsideFrom = "rail" | "ultra";
+
+/** What the aside does below that width: `stack` under the content (one scroll), or `hidden`. */
+export type PageAsideBelow = "stack" | "hidden";
 
 const MAX_WIDTH = {
   content: "max-w-(--fogon-page-max)",
@@ -20,26 +30,57 @@ const READING_MEASURE = "max-w-[calc(var(--fogon-page-max-reading)_-_2*var(--fog
 
 /** The column's and the measure's widths for a page's width and alignment. */
 function pageWidths(width: PageWidth, align: PageAlign): { column: string; measure?: string } {
-  if (width === "reading" && align === "start") {
-    return { column: MAX_WIDTH.content, measure: READING_MEASURE };
+  if (width === "reading") {
+    return align === "start"
+      ? { column: MAX_WIDTH.content, measure: READING_MEASURE }
+      : { column: `${MAX_WIDTH.reading} mx-auto` };
   }
   return { column: MAX_WIDTH[width] };
 }
 
+/**
+ * The classes that switch a page with an aside between its two layouts, written out per breakpoint so Tailwind sees
+ * them. Beside: the body and the aside scroll on their own. Stacked: the page itself scrolls, the bar and the footer
+ * stick, and the aside follows the content.
+ */
+const ASIDE_LAYOUT = {
+  rail: {
+    root: "overflow-y-auto rail:overflow-visible",
+    split: "flex-col rail:flex-row",
+    main: "flex-none rail:min-h-0 rail:flex-1",
+    body: "overflow-visible rail:overflow-y-auto",
+    stack:
+      "w-full border-t rail:w-(--fogon-aside-width) rail:border-t-0 rail:border-l rail:overflow-y-auto",
+    hidden: "hidden rail:flex rail:w-(--fogon-aside-width) rail:border-l rail:overflow-y-auto",
+  },
+  ultra: {
+    root: "overflow-y-auto ultra:overflow-visible",
+    split: "flex-col ultra:flex-row",
+    main: "flex-none ultra:min-h-0 ultra:flex-1",
+    body: "overflow-visible ultra:overflow-y-auto",
+    stack:
+      "w-full border-t ultra:w-(--fogon-aside-width) ultra:border-t-0 ultra:border-l ultra:overflow-y-auto",
+    hidden: "hidden ultra:flex ultra:w-(--fogon-aside-width) ultra:border-l ultra:overflow-y-auto",
+  },
+} as const;
+
 /** Props of {@link Page}. */
 export interface PageProps extends HTMLAttributes<HTMLElement> {
-  /** The content's maximum width (default `content`, 1120 px; `reading` is 760 px for threads and details). */
+  /**
+   * The content's maximum width: `content` (default: fills up to 2240 px), `reading` (760 px,
+   * threads and details) or `full` (the operational screens: no maximum).
+   */
   width?: PageWidth;
   /**
    * A `reading` page starts on the content column's edge by default, so every screen shares one left edge (a
    * detail does not jump right of its list). `center` centers the reading column in the pane: a chat thread.
    */
   align?: PageAlign;
-  /** The page's header, usually a {@link PageHeader}. It scrolls with the page unless it is `sticky`. */
+  /** The page's top bar, a {@link PageHeader}: it stays at the top while the body scrolls under it. */
   header?: ReactNode;
   /**
-   * The column runs the pane's full height and the content after the header takes the rest, with no bottom
-   * padding: a page empty state centers in the window, and a thread can reach the footer.
+   * The column runs the pane's full height and the content takes the rest, with no bottom padding: a page empty
+   * state centers in the window, and a thread can reach the footer.
    */
   fill?: boolean;
   /**
@@ -47,22 +88,33 @@ export interface PageProps extends HTMLAttributes<HTMLElement> {
    * The body scrolls above it; a page with a footer fills the pane.
    */
   footer?: ReactNode;
-  /** The footer's top edge: a `border` (default, an action bar) or a `fade` the content scrolls under (a composer). */
+  /** The footer's top edge: a hairline (`border`, default, an action bar) or a `fade` the content scrolls under. */
   footerEdge?: "border" | "fade";
+  /**
+   * The live or selected thing beside the body (the pass under the lamps, the station being watched): a panel on
+   * the aside surface right of the body, under the bar, 360 px wide (400 px on an ultrawide window).
+   */
+  aside?: ReactNode;
+  /** The aside's accessible name ("The pass", "Watching"); required with `aside`. */
+  asideLabel?: string;
+  /** From which window width the aside sits beside the body (default `rail`, 1100 px). */
+  asideFrom?: PageAsideFrom;
+  /** Below that width, the aside is stacked under the content (default) or `hidden`. */
+  asideBelow?: PageAsideBelow;
   /** `main` (default) for a screen; `div` only to preview a page inside another one (the gallery). */
   as?: "main" | "div";
   ref?: Ref<HTMLElement>;
 }
 
 const FOOTER_EDGE = {
-  border: "border-t border-surface-border py-3",
+  border: "border-t border-line-divider py-3",
   // The content fades out over the last 24 px above the footer instead of being cut by a line.
   fade: "pb-(--fogon-page-gutter) before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-linear-to-t before:from-surface-background before:to-transparent",
 } as const;
 
 /**
- * A screen's one page edge: the `main` landmark, a scrolling body, the gutter (16/24/32 px by window width) and
- * the maximum width. Every screen is a `Page`; none sets its own padding or width.
+ * A screen's one page edge: the `main` landmark, the top bar, a scrolling body, the gutter (16/24/32 px by window
+ * width), the maximum width and an optional aside. Every screen is a `Page`; none sets its own padding or width.
  */
 export function Page({
   width = "content",
@@ -71,6 +123,10 @@ export function Page({
   fill = false,
   footer,
   footerEdge = "border",
+  aside,
+  asideLabel,
+  asideFrom = "rail",
+  asideBelow = "stack",
   as: Root = "main",
   className,
   children,
@@ -80,59 +136,86 @@ export function Page({
   const [scrolled, setScrolled] = useState(false);
   const filled = fill || footer !== undefined;
   const widths = pageWidths(width, align);
+  const hasAside = aside !== undefined && aside !== null;
+  const stacked = hasAside && asideBelow === "stack";
+  const layout = ASIDE_LAYOUT[asideFrom];
   return (
     <Root
       ref={ref as Ref<HTMLDivElement>}
-      className={cn("group/page flex h-full min-h-0 min-w-0 flex-1 flex-col", className)}
+      className={cn(
+        "group/page flex h-full min-h-0 min-w-0 flex-1 flex-col",
+        stacked && layout.root,
+        className,
+      )}
       data-page-width={width}
       data-page-align={align}
       data-scrolled={scrolled ? "true" : "false"}
+      {...(hasAside ? { "data-aside-from": asideFrom, "data-aside-below": asideBelow } : {})}
       {...props}
     >
+      {header}
       <div
-        data-page-body
-        className="min-h-0 flex-1 overflow-y-auto"
-        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+        data-page-split
+        className={cn("flex min-h-0 min-w-0 flex-1", stacked ? layout.split : "flex-row")}
       >
         <div
-          data-page-column
-          className={cn(
-            "mx-auto flex w-full min-w-0 flex-col px-(--fogon-page-gutter)",
-            filled ? "min-h-full" : "pb-12",
-            widths.column,
-          )}
+          data-page-main
+          className={cn("flex min-w-0 flex-col", stacked ? layout.main : "min-h-0 flex-1")}
         >
           <div
-            data-page-measure
-            className={cn("flex w-full min-w-0 flex-col", widths.measure, filled && "flex-1")}
+            data-page-body
+            className={cn("min-h-0 flex-1", stacked ? layout.body : "overflow-y-auto")}
+            onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
           >
-            {header}
             <div
+              data-page-column
               className={cn(
-                "flex min-w-0 flex-col gap-8",
-                header === undefined && "pt-6",
-                filled && "flex-1",
+                "flex w-full min-w-0 flex-col px-(--fogon-page-gutter) pt-6",
+                filled ? "min-h-full" : "pb-12",
+                widths.column,
               )}
             >
-              {children}
+              <div
+                data-page-measure
+                className={cn("flex w-full min-w-0 flex-col", widths.measure, filled && "flex-1")}
+              >
+                <div className={cn("flex min-w-0 flex-col gap-8", filled && "flex-1")}>
+                  {children}
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
-      {footer === undefined ? null : (
-        <div
-          data-page-footer
-          data-edge={footerEdge}
-          className={cn(
-            "relative z-(--fogon-z-sticky) shrink-0 bg-surface-background",
-            FOOTER_EDGE[footerEdge],
+          {footer === undefined ? null : (
+            <div
+              data-page-footer
+              data-edge={footerEdge}
+              className={cn(
+                "relative z-(--fogon-z-sticky) shrink-0 bg-surface-background",
+                stacked && "sticky bottom-0",
+                FOOTER_EDGE[footerEdge],
+              )}
+            >
+              <div className={cn("w-full min-w-0 px-(--fogon-page-gutter)", widths.column)}>
+                <div className={cn("flex w-full min-w-0 flex-col gap-2", widths.measure)}>
+                  {footer}
+                </div>
+              </div>
+            </div>
           )}
-        >
-          <div className={cn("mx-auto w-full min-w-0 px-(--fogon-page-gutter)", widths.column)}>
-            <div className={cn("flex w-full min-w-0 flex-col gap-2", widths.measure)}>{footer}</div>
-          </div>
         </div>
-      )}
+        {hasAside ? (
+          <aside
+            data-page-aside
+            aria-label={asideLabel}
+            className={cn(
+              "flex shrink-0 flex-col gap-6 border-line-divider bg-surface-aside px-(--fogon-page-gutter) py-6 ultra:w-(--fogon-aside-width-wide)",
+              asideBelow === "stack" ? layout.stack : layout.hidden,
+            )}
+          >
+            {aside}
+          </aside>
+        ) : null}
+      </div>
     </Root>
   );
 }
@@ -141,46 +224,45 @@ export function Page({
 export interface PageHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
   /** The page's one title (an `h1`). */
   title: ReactNode;
-  /** One or two lines under the title: what this page is about, or its state. */
+  /** One line under the title: what this page is about. The bar grows to hold it. */
   description?: ReactNode;
   /** The way back, usually a {@link Breadcrumb}; it sits above the title. */
   breadcrumb?: ReactNode;
   /** Before the title, a fixed-size avatar or icon. */
   leading?: ReactNode;
-  /** The page's actions, right of the title; one of them at most is primary. */
+  /**
+   * The page's live state, right after the title: a {@link StatusPill} the screen fills with real data ("Kitchen is
+   * hot · 4 burners on"). Leave it out when the page has no live state.
+   */
+  status?: ReactNode;
+  /** The page's actions, at the bar's right end; one of them at most is primary. */
   actions?: ReactNode;
-  /** A header-tabs row (`<TabsList variant="header">`) under the title. */
+  /** A header-tabs row (`<TabsList variant="header">`) in the bar's bottom edge. */
   tabs?: ReactNode;
-  /** Stay at the top of the page while its body scrolls, with an edge once something scrolls under it. */
-  sticky?: boolean;
   ref?: Ref<HTMLElement>;
 }
 
-/** The header of a page: breadcrumb, title, description, actions and tabs, aligned to the page edge. */
+/**
+ * The page's top bar (`Page`'s `header`): 64 px tall across the main area, a hairline under it. Breadcrumb above the
+ * title, the title (22 px), its live status, the actions on the right, tabs in the bottom edge.
+ */
 export function PageHeader({
   title,
   description,
   breadcrumb,
   leading,
+  status,
   actions,
   tabs,
-  sticky = false,
   className,
   ...props
 }: PageHeaderProps) {
   return (
     <header
+      data-page-header
       className={cn(
-        "flex min-w-0 flex-col gap-2 pt-6",
-        // Below the header: the tabs' own border, or the header's padding; a sticky header keeps its edge in view.
-        tabs !== undefined ? "mb-6" : sticky ? "mb-6 pb-4" : "pb-6",
-        sticky &&
-          "sticky top-0 z-(--fogon-z-sticky) -mx-(--fogon-page-gutter) bg-surface-background px-(--fogon-page-gutter)",
-        // Once something scrolls under it, a short fade of the background (not a line): the content slides out of
-        // view under the title the same way it slides under a composer's fade, at every width.
-        sticky &&
-          tabs === undefined &&
-          "after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-4 after:bg-linear-to-b after:from-surface-background after:to-transparent after:opacity-0 after:transition-opacity group-data-[scrolled=true]/page:after:opacity-100",
+        "sticky top-0 z-(--fogon-z-sticky) flex min-h-(--fogon-header-height) shrink-0 flex-col justify-center gap-1 border-b border-line-divider bg-surface-background px-(--fogon-page-gutter)",
+        tabs === undefined ? "py-3" : "pt-3",
         className,
       )}
       {...props}
@@ -188,15 +270,16 @@ export function PageHeader({
       {breadcrumb}
       {/* The title has a line of its own, as tall as the actions, and the actions sit on it: the title is at the
           same place on every screen, with or without a description under it or actions beside it. */}
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex min-w-[min(100%,16rem)] flex-1 items-center gap-3">
           {leading !== undefined && <div className="flex shrink-0 items-center">{leading}</div>}
-          <div className="min-w-0">
-            <div className="flex min-h-(--fogon-control-height-lg) min-w-0 items-center">
-              <PageTitle className="truncate">{title}</PageTitle>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-h-(--fogon-control-height-lg) min-w-0 items-center gap-3">
+              <PageTitle className="min-w-0 truncate">{title}</PageTitle>
+              {status}
             </div>
             {description !== undefined && (
-              <p className="mt-0.5 line-clamp-2 text-body text-ink-muted">{description}</p>
+              <p className="line-clamp-2 text-body-sm text-ink-muted">{description}</p>
             )}
           </div>
         </div>
@@ -206,16 +289,16 @@ export function PageHeader({
           </div>
         )}
       </div>
-      {tabs !== undefined && <div className="mt-2">{tabs}</div>}
+      {tabs !== undefined && <div className="-mb-px">{tabs}</div>}
     </header>
   );
 }
 
 /** Props of {@link Section}. */
 export interface SectionProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
-  /** The section's heading (an `h2`). */
+  /** The section's heading (an `h2`), drawn as the reference's kicker: mono caps, tracked, faint. */
   title: ReactNode;
-  /** How many items the section holds, shown muted beside the title. */
+  /** How many items the section holds, after a dot ("THE RAIL · 4"). */
   count?: number;
   /** One line under the heading. */
   description?: ReactNode;
@@ -224,7 +307,10 @@ export interface SectionProps extends Omit<HTMLAttributes<HTMLElement>, "title">
   ref?: Ref<HTMLElement>;
 }
 
-/** A titled part of a page: heading, count, description and actions, then the content, spaced the same everywhere. */
+/**
+ * A titled part of a page: the kicker heading and its count, a description, actions, then the content, spaced the
+ * same everywhere.
+ */
 export function Section({
   title,
   count,
@@ -241,12 +327,20 @@ export function Section({
       className={cn("flex min-w-0 flex-col gap-3", className)}
       {...props}
     >
-      <div className="flex min-h-(--fogon-control-height-default) flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-x-4 gap-y-2",
+          actions !== undefined && "min-h-(--fogon-control-height-sm)",
+        )}
+      >
         <div className="min-w-0">
           <SectionHeading id={headingId} className="flex items-baseline gap-2">
             {title}
             {count !== undefined && (
-              <span className="text-body-sm font-normal text-ink-faint tabular-nums">{count}</span>
+              <>
+                <span aria-hidden>·</span>
+                <span className="tabular-nums">{count}</span>
+              </>
             )}
           </SectionHeading>
           {description !== undefined && (

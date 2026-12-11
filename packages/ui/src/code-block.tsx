@@ -16,12 +16,15 @@ export interface CodeBlockProps {
   copy?: boolean;
   /** The copy button's name ("Copy", "Copy the recipe"). */
   copyLabel?: string;
+  /** Number the lines (`01`, `02`… in quiet ink, out of the selection): a recipe, a log. Uses `code`, not `children`. */
+  lineNumbers?: boolean;
   className?: string;
 }
 
 /**
  * Several lines of code or a file's text, shown as they are (a fenced block in the chat, a recipe, a generated
- * config): mono, on the field surface, with an optional copy button. For one command to copy, `CodeSnippet`.
+ * config, a log): mono, in the well (the darkest surface), with optional line numbers and a copy button. For one
+ * command to copy, `CodeSnippet`.
  */
 export function CodeBlock({
   code,
@@ -30,19 +33,40 @@ export function CodeBlock({
   height = "auto",
   copy = false,
   copyLabel = "Copy",
+  lineNumbers = false,
   className,
 }: CodeBlockProps) {
+  const lines = code.split("\n");
+  const digits = Math.max(2, String(lines.length).length);
   return (
     <div className={cn("relative min-w-0", className)}>
       <pre
         className={cn(
-          "min-w-0 overflow-x-auto rounded-control border border-surface-border bg-surface-sidebar px-3 py-2 font-mono text-body-sm leading-5 text-ink-foreground",
+          "min-w-0 overflow-x-auto rounded-control border border-surface-border bg-surface-well px-4 py-3 font-mono text-body-sm leading-6 text-ink-foreground",
           wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre",
           height === "bounded" && "max-h-96 overflow-y-auto",
           copy && "pr-10",
         )}
       >
-        <code>{children ?? code}</code>
+        {lineNumbers ? (
+          <code className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4">
+            {lines.map((line, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a line is its position in the text.
+              <span key={index} className="contents">
+                <span
+                  data-line-number
+                  aria-hidden="true"
+                  className="text-right text-ink-quiet tabular-nums select-none"
+                >
+                  {String(index + 1).padStart(digits, "0")}
+                </span>
+                <span>{line === "" ? " " : line}</span>
+              </span>
+            ))}
+          </code>
+        ) : (
+          <code>{children ?? code}</code>
+        )}
       </pre>
       {copy && (
         <div className="absolute top-1 right-1">

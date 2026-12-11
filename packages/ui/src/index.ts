@@ -113,6 +113,8 @@ export {
 export {
   Page,
   type PageAlign,
+  type PageAsideBelow,
+  type PageAsideFrom,
   PageHeader,
   type PageHeaderProps,
   type PageProps,
@@ -172,17 +174,24 @@ export {
   type StatusBadgeProps,
   StatusDot,
   type StatusDotProps,
+  StatusPill,
+  type StatusPillProps,
 } from "./status.tsx";
 export { Step, type StepProps, Steps, type StepsProps } from "./steps.tsx";
 export {
   Card,
   type CardPadding,
   type CardProps,
+  type CardVariant,
   CHIP_TONES,
   Chip,
   type ChipProps,
   type ChipTone,
   Skeleton,
+  TAG_TONES,
+  Tag,
+  type TagProps,
+  type TagTone,
 } from "./surface.tsx";
 export {
   Tabs,

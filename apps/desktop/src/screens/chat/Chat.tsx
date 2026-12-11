@@ -329,7 +329,6 @@ export function Chat() {
       footerEdge="fade"
       header={
         <PageHeader
-          sticky
           leading={
             <StationAvatar
               station="chief-of-staff"

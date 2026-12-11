@@ -22,10 +22,12 @@ import {
   Page,
   PageHeader,
   PathText,
+  Section,
   SidePanel,
   Skeleton,
   StationAvatar,
   StatusBadge,
+  StatusPill,
   Step,
   Steps,
   stationName,
@@ -126,7 +128,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           footer={
             <Textarea aria-label="Message" placeholder="Message the Chief of Staff" rows={2} />
           }
-          header={<PageHeader sticky title="Chief of Staff" />}
+          header={<PageHeader title="Chief of Staff" />}
         >
           <div className="flex flex-col gap-3">
             {[0, 1, 2, 3].map((line) => (
@@ -156,6 +158,42 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
       </div>
     </div>
   ),
+  "page-aside": () => (
+    <div className="h-96 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <Page
+        as="div"
+        width="full"
+        header={
+          <PageHeader
+            title="Service"
+            status={<StatusPill status="cooking">Kitchen is hot · 2 burners on</StatusPill>}
+            actions={<Button size="lg">Talk to the Chief of Staff</Button>}
+          />
+        }
+        aside={
+          <Card variant="panel" className="flex flex-col gap-3">
+            <p className="text-body font-bold">Order up!</p>
+            <p className="text-body-sm text-ink-muted">FOGO-1 · Waitlist API</p>
+            <Button variant="primary" size="lg" className="w-full">
+              Taste it
+            </Button>
+          </Card>
+        }
+        asideLabel="The pass"
+      >
+        <Section title="The line" count={2}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(11.5rem,1fr))] gap-3">
+            <Card variant="panel" selected>
+              <Skeleton className="h-24 w-full" />
+            </Card>
+            <Card variant="panel">
+              <Skeleton className="h-24 w-full" />
+            </Card>
+          </div>
+        </Section>
+      </Page>
+    </div>
+  ),
   "page-fill": () => (
     <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
       <Page as="div" width="reading" fill>
@@ -171,6 +209,12 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
   "code-block": () => (
     <div className="flex max-w-2xl flex-col gap-4">
       <CodeBlock code={CONFIG} height="bounded" copy copyLabel="Copy the config" />
+      <CodeBlock
+        lineNumbers
+        code={
+          "Read .fogon/contracts/auth.yaml\nEdit src/auth/google.ts\nRun pnpm test auth\n19 passing"
+        }
+      />
       <CodeBlock
         wrap
         code="Run `pnpm --filter desktop e2e` before the pull request; a long line wraps in the chat's column instead of pushing it wider."

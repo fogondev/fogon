@@ -53,8 +53,10 @@ screen. Copy the closest reference screen's shape: `screens/activity/` (a page o
 2. **One file per screen** in `apps/desktop/src/screens/<area>/`, its route in `apps/desktop/src/app/routes.tsx`
    (a route parameter goes through `Guard`), a top-level screen in the sidebar's list in `app/Sidebar.tsx`.
 3. **`Page` and `PageHeader`.** The title is the thing's name (the issue's title, the station's name), not the kind
-   of page. A detail page has a `Breadcrumb` back to its list. At most one `variant="primary"` action, in `actions`.
-   `width="reading"` for what is read top to bottom; `footer` for a bar that stays (a decision, a composer).
+   of page. A detail page has a `Breadcrumb` back to its list. At most one `variant="primary"` action, in `actions`;
+   the header's actions are `size="lg"` (40 px). A live `StatusPill` in `status` only when fogond serves the state.
+   The default width fills the window; `width="reading"` for what is read top to bottom; `aside` for what stays
+   beside the work (the pass, today's numbers); `footer` for a bar that stays (a decision, a composer).
 4. **`Section`s** split the page: a title, a `count`, its own `actions`. No hand-made headings, margins or dividers.
 5. **List or table.** Records read one by one are a `List` of `ListRow`s in a `Card padding="list"`; records
    compared across columns are a `DataTable`. A detail opens beside its list: `SidePanel` from 1100 px, `Sheet`
@@ -72,14 +74,14 @@ screen. Copy the closest reference screen's shape: `screens/activity/` (a page o
     `aria-busy` region); empty is an `EmptyState` with the one thing to do; a failed read is `FogondErrorNotice` from
     `app/errors.tsx` with the screen's `FogondErrorWords` (what failed, what shows up after setup, the codes of its own
     routes): the shared codes read the same on every screen; setup and offline point to `/welcome`.
-11. **Adapt, in both themes.** The sidebar turns into a rail below 1100 px, so the content must hold at 1440, 1100
-    and 820 px wide. Let containers decide (`@container`, column `priority`, `hideBelow`), truncate long text,
+11. **Adapt, in both themes.** The sidebar turns into a rail below 1100 px, so the content must hold at 2560, 1440,
+    1100 and 820 px wide (see [Shell](#shell) for what changes at each). Let containers decide (`@container`, column `priority`, `hideBelow`), truncate long text,
     never scroll sideways. Tokens only, so dark and light both work.
 12. **A missing piece goes into `@fogon/ui`,** not into the screen: the component with its test, a gallery fixture,
     a row in the catalog below (a test fails without it). A piece two screens need is a missing piece.
 13. **Capture and look.** Add the screen to `apps/desktop/e2e/screens.spec.ts` (`await capture(page, "<screen>",
     ready)`), run `pnpm --filter desktop e2e screens.spec.ts`, and open `e2e/screenshots/screens/<screen>-<theme>-<width>.png`
-    for both themes and the three widths. Do the declutter pass and list its changes in the PR.
+    for both themes and the four widths. Do the declutter pass and list its changes in the PR.
 14. **Check:** `pnpm -r test` (the design rules run there), `pnpm --filter desktop typecheck`, `pnpm biome ci`.
 
 A list screen, modeled on Activity (`Thing`, `keys.things` and `THINGS_ERRORS` stand for yours):
@@ -170,19 +172,30 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   | Secondary text | `body-sm` (13) | a row's second line, a field's label, hint and error, a tooltip, a page section's description, a 24 px control, code and paths |
   | Metadata | `label` (12) | times, counts, a table's column names, a list group's heading, small badges and chips, the line under a composer |
   | Captions | `caption` (11) | only a true caption: a key in `Kbd`, a weekday over a month grid, a token's name in the gallery |
-  | Headings | `body-lg` (16), `title` (20) | a section heading and a dialog title; the page title |
+  | Kickers | `label` (12), mono, caps, `tracking-kicker` | a page section's title (`Section`), a sidebar group ("PROJECTS"): the heading itself, never an eyebrow above another heading |
+  | Headings | `body-lg` (16), `title` (22), `heading` (26), `display` (34) | a dialog or panel title; the page title in the 64 px bar; a hero's title (Welcome); the pass moment's one big line |
 
   Never below 12 px for anything the human needs to read, and never a size between the steps.
 - **Spacing** is a 4 px scale and Tailwind's steps are its names: 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12 (2–48 px).
   Use only these; tight inside a group, wider between groups.
-- **Control heights** are 24/28/32/36/48 and come only through a `size` prop (`xs`, `sm`, `default`, `lg`, `xl`).
-  Never set a height with a class on a control.
-- **Radius** comes from one variable per kind: control 12 px, card 16, dialog 20, chips and avatars full.
+- **Control heights** are 24/32/36/40/48 and come only through a `size` prop (`xs`, `sm`, `default`, `lg`, `xl`):
+  36 in a form or a toolbar, 40 for the header's actions, 48 for a hero's one action. Never set a height with a
+  class on a control. Rows are 40 px (`--fogon-row-height`, the sidebar's), 56 with a second line.
+- **Radius** comes from one variable per kind: tag 8 px, item 10 (a sidebar row, a menu item), control 12, card 16,
+  panel 18 (a card in a grid, the pass), dialog 20, paper 3 (a ticket), chips and avatars full.
+- **Lines.** A border is a `line-*` token: `line-divider` between regions (the header bar, an aside, a footer),
+  `line-control` around a control (inputs, secondary buttons, menus), `line-hot` around what is hot (a hot tag),
+  `line-paper` on paper. Cards keep `surface-border`.
+- **Surfaces beyond the four.** `surface-aside` for a side panel and a page's aside, `surface-well` for code and
+  logs, `surface-bubble` for the human's chat message, `surface-paper` with `ink-on-paper` for a ticket. The fire's
+  `fire-tint` and `fire-highlight` are the hot pill's and the hot tag's fill and ink.
+- **Focus.** Every focus ring is `--fogon-color-focus` (the reference's gold, a darker gold in light), 2 px with a
+  2 px offset (`:focus-visible` in `styles.css`); never the primary colour (a design rule checks it).
 - **Color** is identity (the five role colors and the fire: Ember, Flame, Core) or state, nothing else. The one
   primary action is Flame on Char (`primary`, `primary-foreground`).
 - **One page edge.** Every screen is a `Page`: the gutter (`--fogon-page-gutter`: 16 px below 960, 24 px from 960,
-  32 px from 1280), the content width (1120 px) or the reading width (760 px, threads and details), and a
-  `PageHeader`. A screen does not invent its own margin or header; titles, section headings and labels start on
+  32 px from 1280), the content width (it fills the window up to 2240 px) or the reading width (760 px, threads and
+  details), and a `PageHeader`. A screen does not invent its own margin or header; titles, section headings and labels start on
   the page title's edge.
 - **Elevation** is for what floats: `shadow-raised` (a picked segment, a tooltip), `shadow-overlay` (popovers, selects,
   menus, toasts), `shadow-dialog` (dialogs, sheets). Cards stay flat. Stacking uses the `--fogon-z-*` layers (sticky,
@@ -217,6 +230,10 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   render. With reduced motion the fill holds still for that time, then goes.
 - A `SidePanel` enters with a fade and an 8 px slide from its edge (150 ms; a `Sheet` slides 16 px). With reduced
   motion it only fades.
+- The kitchen's moments have named curves in the tokens (`--fogon-motion-*`: `breathe`, `flick`, `bob`, `hop`,
+  `shake`, `spark-cooking`, `smoke`, `zz`, `glow`, `lamp`, `ring`, `pulse`, `rise`), so the characters, the lamp and
+  the pass use the same timings everywhere. `rise` (a card coming in, 6 px up) is the only one a screen's UI uses;
+  the rest belong to the brand. The lamp's and the hearth's light are `--fogon-glow-lamp` and `--fogon-glow-hearth`.
 
 ## Characters
 
@@ -240,6 +257,41 @@ sweats, failed is ash with × eyes and smoke, done is gold and proud. Without a 
 - **Reduced motion** stops every loop; the face and the colour still say the state.
 - **Accessibility.** Beside its name the avatar is decorative; alone, give it a `label` ("Developer, cooking").
 
+## Shell
+
+The frame every screen sits in (`apps/desktop/src/app/`): the sidebar on the left, the page's bar on top, the
+body under it, and an aside on the right when the page has one.
+
+- **The header bar** is `PageHeader`: 64 px (`--fogon-header-height`), pinned, the page background with a
+  `line-divider` under it. Left: breadcrumb over the 22 px title, then its `StatusPill`. Right: the actions at 40 px,
+  the one primary last. Tabs sit on the bar's bottom edge. The sidebar's brand row is as tall, so the two line up.
+- **The status pill** says the kitchen's state in the kitchen's words, from fogond only ("Kitchen is hot · 4 burners
+  on" when the kitchen state has stations cooking). A screen that has no live state shows no pill; never a number
+  fogond does not serve.
+- **The sidebar** (`Sidebar.tsx`), top to bottom:
+  - the brand row: the 26 px mark and the mono `fogon` wordmark, the collapse button on the right (⌘\);
+  - the kitchen's four destinations as 40 px rows (radius 10, 14 px, the icon faint): the current one raised and
+    600, its icon in the foreground; an order up at the pass is a Flame dot on Service's row (fogond serves a flag,
+    not a count, so it is never a number);
+  - "PROJECTS" as a mono kicker with its +, then one row per project (monogram, name);
+  - the footer: the kitchen's Ember card (56 px Ember, the state in 14/600, what it means under it: "Cooking · 3
+    agents at work", "Order up · Waiting on you at the pass", "Blocked · A task is blocked", "Quiet · Nothing on the
+    burners", "Kitchen closed" and why), linking to the line; the zoom row under it.
+  - It resizes from 200 to 320 px (240 by default); the list scrolls with fades at its edges; while the kitchen is
+    closed (setup, offline) the destinations are off with the reason in a tooltip.
+- **Width, 820 to 2560.**
+
+  | Window | Sidebar | Content | Aside |
+  | --- | --- | --- | --- |
+  | 820–1099 | a 56 px rail (icons, tooltips; ⌘\ opens it over the content with a scrim) | fills, gutter 16–24 | stacked under the content (or hidden) |
+  | 1100–1599 | expanded, 240 px | fills | beside, 360 px (`asideFrom="rail"`) |
+  | 1600–2560 | expanded | fills up to 2240 px; grids add columns (`auto-fill` with a minimum, never a fixed count) | beside, 400 px; `asideFrom="ultra"` pages (the chat) get theirs here |
+  | above 2560 | expanded | stops at 2240 px, start-aligned | beside |
+
+  Text never runs as wide as the window: a reading column is 760 px (`width="reading"`), a description clamps to
+  two lines, a row truncates. A wide window shows more columns and keeps its asides open; it never stretches a
+  line of prose.
+
 ## Component catalog
 
 Every export of `@fogon/ui` (`packages/ui/src/index.ts`), once, grouped by job. Use the first row that fits; the
@@ -250,13 +302,13 @@ Every export of `@fogon/ui` (`packages/ui/src/index.ts`), once, grouped by job. 
 
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
-| `Page` | Every screen's one page edge: the `main` landmark, the gutter, the maximum width, the scrolling body. A screen never sets its own padding or width, never reaches into its inner elements or cancels its padding. | `header`, `width` (`PageWidth`: `content` 1120 px, `reading` 760 px, `full`), `align` (`PageAlign`: `start` keeps a reading page on the content column's left edge, the default; `center` for the chat thread), `fill` (the column takes the pane's height: a page empty state centers, a thread reaches the footer), `footer` + `footerEdge` (`border` for an action bar, `fade` for a composer) | `page`, `page-fill`, `page-footer` |
-| `PageHeader` | The page's breadcrumb, one title, description, actions and header tabs, aligned to the page edge. The title has a line of its own as tall as the actions, so it sits at the same place on every screen. | `title` (the thing's name), `breadcrumb`, `description`, `leading`, `actions` (one primary at most), `tabs`, `sticky` | `page-header` |
-| `Section` | A titled part of a page, spaced the same everywhere (not a `Card` with a hand-made heading). | `title`, `count`, `description`, `actions` | `section` |
+| `Page` | Every screen's one page edge: the `main` landmark, the gutter, the maximum width, the scrolling body, and an aside beside it. A screen never sets its own padding or width, never reaches into its inner elements or cancels its padding. | `header`, `width` (`PageWidth`: `content` fills up to 2240 px, `reading` 760 px, `full` no maximum), `aside` + `asideLabel` (a `complementary` column, 360 px, 400 from 1600, on `surface-aside`), `asideFrom` (`PageAsideFrom`: `rail` beside from 1100 px, `ultra` from 1600), `asideBelow` (`PageAsideBelow`: `stack` under the content in one scroll, or `hidden`), `align` (`PageAlign`: `start` keeps a reading page on the content column's left edge, the default; `center` for the chat thread), `fill` (the column takes the pane's height: a page empty state centers, a thread reaches the footer), `footer` + `footerEdge` (`border` for an action bar, `fade` for a composer) | `page`, `page-fill`, `page-footer`, `page-aside` |
+| `PageHeader` | The page's 64 px bar, pinned on top of the body with a divider under it: breadcrumb, the 22 px title and its live status, a description, actions on the right, header tabs. The title's line is as tall as the actions, so it sits at the same place on every screen. | `title` (the thing's name), `status` (a `StatusPill` from fogond's data, never invented), `breadcrumb`, `description` (two lines at most), `leading`, `actions` (`size="lg"`, one primary at most), `tabs` | `page-header` |
+| `Section` | A titled part of a page, spaced the same everywhere (not a `Card` with a hand-made heading). Its title is the mono kicker ("THE RAIL · 3"). | `title`, `count`, `description`, `actions` | `section` |
 | `Toolbar` | One row of filters (left) and actions (right) that wraps on a narrow window. | `label` (its accessible name), `actions` | `toolbar` |
-| `Card` | A flat container that groups related content: a list, a table, a form. Not one per item, never nested. | `padding` (`CardPadding`: `none` for an edge-to-edge table, `list` for a `List`, `sm`, `md`) | `cards` |
+| `Card` | A flat container that groups related content: a list, a table, a form; as a `panel`, one card of a grid (a burner, a station). Not one per item of a list, never nested. | `padding` (`CardPadding`: `none` for an edge-to-edge table, `list` for a `List`, `sm`, `md`), `variant` (`CardVariant`: `card`, `panel` with the 18 px radius), `selected` (the Flame border of the picked one) | `cards` |
 | `ScrollArea` | A region that scrolls inside a fixed height with the themed scrollbar (the page body already scrolls). | a height or a flex parent | `scroll-area` |
-| `PageTitle` · `SectionHeading` | The `h1` and `h2` styles. Screens get them through `PageHeader` and `Section`; use these only inside `packages/ui`. | `className` | `headings` |
+| `PageTitle` · `SectionHeading` | The `h1` (22 px, bold, tight) and `h2` (the mono kicker) styles. Screens get them through `PageHeader` and `Section`; use these only inside `packages/ui`. | `className` | `headings` |
 
 ### Navigation
 
@@ -276,10 +328,10 @@ Every shared component that links takes `renderLink`, a `RenderLink` that receiv
 
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
-| `Button` | Every action. One `variant="primary"` per view; `destructive` looks neutral until a confirm dialog. With `asChild`, a router `Link` styled as a button. | `variant` (`ButtonVariant`: `primary`, `secondary`, `ghost`, `destructive`), `size`, `asChild` | `buttons` |
+| `Button` | Every action. One `variant="primary"` per view (the Flame fill, bold); `secondary` is outlined on the page; `ghost` for the quiet ones; `destructive` looks neutral until a confirm dialog. With `asChild`, a router `Link` styled as a button. | `variant` (`ButtonVariant`: `primary`, `secondary`, `ghost`, `destructive`), `size`, `asChild` | `buttons` |
 | `IconButton` | An action shown only as a 16 px Lucide icon; its `label` is its name and its native tooltip. | `label` (required), `variant`, `size` | `icon-buttons` |
 | `BUTTON_VARIANTS` | Every button variant in order, for the gallery and tests (not to pick a variant at run time). | — | `buttons` |
-| `CONTROL_SIZES` | Every `ControlSize` (`xs` 24, `sm` 28, `default` 32, `lg` 36, `xl` 48 px), for the gallery and tests. Heights come only through `size`, never a class. | — | `buttons` |
+| `CONTROL_SIZES` | Every `ControlSize` (`xs` 24, `sm` 32, `default` 36, `lg` 40, `xl` 48 px), for the gallery and tests. Heights come only through `size`, never a class. | — | `buttons` |
 | `Input` · `Textarea` | A text field, with a visible label; on error `aria-invalid` and a `FieldError`. A `Textarea` has no resize grip; give it `rows`. | `size`, `leading` (an icon), `trailing` (a unit, a clear button), `fieldClassName` (the width) | `inputs` |
 | `SearchInput` | A search or filter field: icon, placeholder, a clear button, Esc clears. The placeholder names what it filters (`Station`, `Issue`), never a sample value that reads as cut off. | `label`, `value`, `onValueChange`, `clearLabel`, `fieldClassName` | `search-input` |
 | `Select` | A choice of five or more options (never a native `<select>`; for two to four, a `SegmentedControl`). | `options` (`SelectOption`; `all` for "no filter", never `""`), `value`, `onValueChange`, `label`, `size` | `select` |
@@ -312,6 +364,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | --- | --- | --- | --- |
 | `StatusBadge` | A state next to text: its dot and its label, in ink on a light tint (not a colored `Chip`). | `status`, `label` (a more precise word in the same color), `size` (`sm` in rows and tables) | `status-badge`, `station-state` |
 | `StatusDot` | A state as a dot in rows, the sidebar and on avatars; only Cooking pulses. Next to its words, a `StatusBadge`. | `status`, `label`, `decorative`, `pulse` | `status-dot` |
+| `StatusPill` | The kitchen's live state beside a page title ("Kitchen is hot · 4 burners on"): a 28 px pill, hot on the fire's tint while cooking or waiting. Only from data fogond serves; a row's state is a `StatusBadge`. | `status`, the words as children | `status-pill` |
 | `StationAvatar` | A station as its character (see [Characters](#characters)) in a tile of its role colour (10 % fill, 28 % edge, radius about 0.28 of its size), fixed size: the burners, The line, the pass's checks, the brigade, tables and chat authors. Pass `state` wherever the screen knows it. `lg` (32 px) leads a two-line row, `sm` a table cell or a one-line row, `xs` a line of text, `2xl` (56) a card header, `hero` (104) a profile header. | `station` (the role slug), `agent` (the CI gate is found by its name, `ci-gate`), `state` (`StatusKey`; none: the station rests, awake), `size` (`AvatarSize`, never below 20 px), `variant` (`character`, `bare` without the tile, `initials`; `icon` is the old name of `character`), `motion` (`StationCharacterMotion`), `status`, `label` | `station-avatar` |
 | `StationCharacterProvider` | Fills the avatar's character slot once, at the app's root, with `RoleCharacter` of `@fogon/brand` (`app/characters.tsx`): `@fogon/ui` sits below the brand and cannot import it. Without it an avatar shows initials. The slot takes a `StationCharacterProps` component. | `character` | `station-avatar` |
 | `Monogram` | A project's initial in a rounded square (the sidebar, the chat header). | `name`, `size`, `active`, `label` | `monogram` |
@@ -329,6 +382,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | `DaySeparator` | A day's line across a thread or a log, named with `dayLabel`. | `label`, `as` (`li` inside a list) | `day-separator` |
 | `PathText` | A file path in mono, cut from the start so its file name stays in view. | `path`, `className` (size and color) | `path-text` |
 | `Chip` | A short label or filter that never wraps or shrinks (`claude-code`), in proportional figures (tabular ones widen Inter's hyphen). A state is a `StatusBadge`, not a chip. | `tone` (`ChipTone`: `neutral` by default), `size` | `chips` |
+| `Tag` · `TAG_TONES` | A path, a command, a tool or a handoff in mono, 28 px with the 8 px radius (`gh pr view`, `.fogon/reviews/**`, `asks: chief-of-staff`). A word is a `Chip`. | `tone` (`TagTone`: `neutral`, `hot` for what the station writes, `role` in a station's colour), `station` (the role slug, with `role`) | `tag` |
 | `CHIP_TONES` | Every chip tone, for the gallery and tests. | — | `chips` |
 | `Kbd` | A keyboard shortcut hint (menus, tooltips, the composer). | `keys` (`["⌘", "K"]`), `label` | `kbd` |
 | `Steps` · `Step` | A short numbered setup of two to four steps; a longer procedure belongs in the docs. | `Steps label`; `Step title` and its content (a command, a button) | `steps` |
@@ -341,7 +395,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | `Dialog` · `DialogTrigger` · `DialogContent` · `DialogFooter` · `DialogClose` | An interruption for a decision that needs one; traps focus, returns it to the trigger. | `DialogContent title` (the decision), `description`, `confirm` (a confirm dialog: cancel first). It opens on its first field, else (confirm) on Cancel; never set `autoFocus` yourself. | `dialog`, `confirm-dialog` |
 | `ConfirmScope` | The context a confirm dialog sets so a `destructive` button inside it turns red; `DialogContent confirm` provides it, a screen never does. | — | `confirm-dialog` |
 | `Sheet` · `SheetTrigger` | A detail from the right edge that keeps its list (an issue, a station); the full width below 960 px. | `title`, `description`, `actions`, `footer`, `modal`, `width` (`default` 420, `wide` 560 px), `open`/`onOpenChange` | `sheet` |
-| `SidePanel` | The sheet docked beside its list on a wide window (from 1100 px; below it the screen shows a `Sheet`). Its title sits on the page title's line and wraps to two lines; it slides 8 px in as it opens. | `label`, `title`, `description`, `actions`, `footer`, `onClose`, `width` | `side-panel` |
+| `SidePanel` | The sheet docked beside its list on a wide window (from 1100 px; below it the screen shows a `Sheet`), on `surface-aside`. Its header is as tall as the page's 64 px bar and its title wraps to two lines; it slides 8 px in as it opens. | `label`, `title`, `description`, `actions`, `footer`, `onClose`, `width` | `side-panel` |
 | `Menu` | Overflow actions behind one "…" button (a row's, a header's). A destructive item opens a confirm dialog. | `label`, `items` (`MenuItem`: `label`, `onSelect`, `icon`, `shortcut`, `disabled`, or a `separator`), `trigger`, `size` (`xs` in rows) | `menu` |
 | `Tooltip` | A short hint on hover or focus; never the only copy of something the human needs. | `content`, `side` | `tooltip` |
 | `TooltipProvider` | Wraps the app once and sets the delay every tooltip shares. | — | `tooltip` |
@@ -363,7 +417,7 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | Export | Use it for (not for) | Key props | Gallery |
 | --- | --- | --- | --- |
 | `CodeSnippet` | One command the human runs, with its copy button (`gh auth login`). | `code`, `copyLabel`, `onCopy` | `code-snippet` |
-| `CodeBlock` | Several lines of code or a file's text (a fenced block, a recipe, a generated config). | `code` (what is copied), `wrap`, `height` (`bounded` scrolls inside 24rem), `copy`, `copyLabel` | `code-block` |
+| `CodeBlock` | Several lines of code or a file's text (a fenced block, a recipe, a generated config), in the `surface-well`. | `code` (what is copied), `wrap`, `height` (`bounded` scrolls inside 24rem), `lineNumbers` (a station's log), `copy`, `copyLabel` | `code-block` |
 | `InlineCode` | Text whose backtick spans are code (fogond's messages, a fix to run, a file name in copy), drawn inline without the backticks. | `text` | `inline-code` |
 
 ### Labels and formatters
@@ -460,6 +514,7 @@ Each rule is one test file in `packages/design-rules/src/rules/`, runs over `app
 | `no-native-tables` | a `<table>` outside `packages/ui` | A hand-made table loses alignment, sorting, the sticky header and narrow-container columns; `DataTable` has them. |
 | `no-native-controls` | a `<button>`, `<input>` or `<textarea>` outside `packages/ui` | A native control has no size, focus ring or theme; the shared ones carry all three, and a missing one is added to `@fogon/ui`. |
 | `no-bare-z-index` | `z-50`, `-z-10`, `z-[60]`, `zIndex: 100`, `z-index: 10` outside `ui-tokens` | Numbers chosen one by one end up fighting; the named `--fogon-z-*` layers keep sheets, popovers and toasts in order. |
+| `focus-ring-token` | a `focus*:outline-primary`, `ring-primary` or `border-primary` class, or a `:focus` rule whose outline is `--fogon-color-primary` | The focus ring is one colour everywhere, `--fogon-color-focus`: the Flame says "the one action", not "where the keyboard is". |
 | `no-default-tailwind-shadows` | `shadow-sm` … `shadow-2xl`, `shadow-inner` and `shadow-[…]` outside `ui-tokens` | The tokens reset Tailwind's shadows, so a default step draws nothing and an arbitrary one skips the light theme; elevation is `shadow-raised`, `-overlay` or `-dialog`. |
 
 **Bundle-size budget** (`packages/design-rules/bundle-size.budget.json`): the gzipped startup set (the entry chunk,

@@ -46,7 +46,7 @@ describe("Input, slots", () => {
     const field = input.parentElement as HTMLElement;
     expect(field.hasAttribute("data-input-field")).toBe(true);
     expect(within(field).getByText("⌘K")).toBeTruthy();
-    expect(input.className).toContain("pl-8");
+    expect(input.className).toContain("pl-9");
     expect(input.className).toContain("pr-8");
   });
 

@@ -105,7 +105,6 @@ describe("layout, depth and motion tokens", () => {
       "sidebar-rail",
       "aside-width",
       "aside-width-wide",
-      "page-max-wide",
       "header-height",
       "row-height",
       "row-height-two-line",
@@ -219,7 +218,7 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
       "header-height": 64,
       "aside-width": 360,
       "aside-width-wide": 400,
-      "page-max": 1120,
+      "page-max": 2240,
     });
     expect(source.radius).toMatchObject({ control: 12, card: 16, panel: 18, item: 10, tag: 8 });
     expect(source.breakpoint.ultra).toBe(1600);
@@ -245,7 +244,9 @@ describe("Andrew's reference (design/critique/reference-study.md, 5.1)", () => {
         16,
       );
     for (const name of ["glow-lamp", "glow-hearth"]) {
-      expect(Math.abs(alpha(palette.color, name) * 2 - alpha(source.color, name))).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(alpha(palette.color, name) * 2 - alpha(source.color, name)),
+      ).toBeLessThanOrEqual(1);
     }
   });
 

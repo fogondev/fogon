@@ -59,7 +59,7 @@ export function Composer({
     <form
       onSubmit={onSubmit}
       aria-busy={busy}
-      className="flex flex-col rounded-card border border-surface-border bg-surface-card shadow-raised transition-colors hover:border-ink-quiet has-[textarea:disabled]:bg-surface-raised has-[textarea:focus-visible]:border-primary has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-primary/15"
+      className="flex flex-col rounded-card border border-surface-border bg-surface-card shadow-raised transition-colors hover:border-ink-quiet has-[textarea:disabled]:bg-surface-raised has-[textarea:focus-visible]:border-focus has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-focus/15"
     >
       <Textarea
         ref={field}
