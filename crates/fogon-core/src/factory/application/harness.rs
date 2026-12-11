@@ -16,7 +16,7 @@ const MAX_INLINED_SKILL_BYTES: usize = 6_000;
 /// The `lean` harness profile (D104) is the goal, the done criteria and the reasons, with the
 /// skills and the delegation left to the agent. The `guided` one is the same plus the structure a
 /// small model needs: an ordered working loop, the skills listed (and, for a provider that cannot
-/// load them on demand, inlined within [`MAX_INLINED_SKILL_BYTES`]), a fixed final report and no
+/// load them on demand, inlined within `MAX_INLINED_SKILL_BYTES`), a fixed final report and no
 /// sub-agents. `skills` is the pack the agent has installed; `lean` does not read it.
 #[must_use]
 pub fn base_prompt(
