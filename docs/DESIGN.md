@@ -448,7 +448,7 @@ fogon/
 
 **`fogon doctor` verifica:** conexión a Multica y versión compatible; token válido con acceso al workspace; runtimes registrados y activos; CLIs logueados dentro de cada runtime; acceso a los repos de los proyectos con `gh`.
 
-**Estado de la migración:** `roles/` y `templates/workflow/` siguen en el repo hasta que las etapas E2 y E4 del harness v2 los reemplacen por `skills/` y los borren (`docs/PROGRESS.md`).
+**Estado de la migración:** `roles/`, `templates/workflow/`, los casos de evals por rol y el flujo de experimentos ya se borraron (etapa E4b del harness v2); `skills/` los reemplaza (`docs/PROGRESS.md`).
 
 ## factory.yaml, estado y persistencia
 
