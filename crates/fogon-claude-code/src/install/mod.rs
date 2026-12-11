@@ -167,42 +167,6 @@ fn layout_with(
     Layout { dirs, files }
 }
 
-/// The files an install of one agent writes under `dir` inside the eval container, as paths
-/// relative to `dir` with their exact content, without touching the filesystem. Equal to what
-/// `fogon permissions install` renders (D68) except that Claude Code's OS sandbox is off (D75):
-/// the eval container is the boundary, and the sandbox needs namespaces it forbids.
-pub(crate) fn rendered_files(
-    policy: &AgentPolicy,
-    guard: &str,
-    dir: &str,
-    attribution: bool,
-) -> Vec<(String, String)> {
-    let root = Path::new(dir);
-    // An eval image has no memory server and no project repositories to clone (yet).
-    let options = InstallOptions {
-        project_agents: Vec::new(),
-        os_sandbox: true,
-        open_commands: false,
-        dir: root.to_path_buf(),
-        guard: PathBuf::from(guard),
-        stack_commands: StackCommands::default(),
-        allow_group_writable_guard: false,
-        attribution,
-        mcp: None,
-        orchestrator_host: None,
-        allow: BTreeMap::new(),
-    };
-    let policies = std::slice::from_ref(policy);
-    layout_with(policies, guard, (root, dir), &options, false)
-        .files
-        .into_iter()
-        .filter_map(|(path, content)| {
-            let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
-            Some((relative, content))
-        })
-        .collect()
-}
-
 /// Refuses when a path of the install is a symlink or has the wrong kind; reads only metadata.
 fn preflight(layout: &Layout, dir: &Path) -> Result<(), PermissionsError> {
     let manifest = dir.join(MANIFEST);

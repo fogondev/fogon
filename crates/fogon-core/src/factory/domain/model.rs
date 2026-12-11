@@ -395,7 +395,7 @@ pub const MAX_LIMIT_MINUTES: u64 = 1_440;
 /// each optional. They are real: the turn meter shows them to the agent against what it used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Tokens per task run (the count `fogon eval run` records); none for no limit.
+    /// Tokens per task run; none for no limit.
     pub tokens: Option<u64>,
     /// Minutes of wall-clock per run, from the first entry of its session; none for no limit.
     pub minutes: Option<u64>,

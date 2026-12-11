@@ -1,6 +1,5 @@
-# The build context of the eval image (evals/harness/Dockerfile), as an allow-list: a new file at the
-# root is not in the context until it is listed here, and `fogon eval setup` hashes exactly these
-# paths into the image tag. Never list target/, .git/, .env*, .fogon/tmp/ or evals/runs/.
+# The build context of the sandbox image (`fogon sandbox build`), as an allow-list: a new file at the
+# root is not in the context until it is listed here. Never list target/, .git/ or .env*.
 # This file sits at the root because every Docker builder reads it there (only BuildKit reads
 # one next to the Dockerfile).
 *
@@ -10,4 +9,3 @@
 !crates
 !templates
 !skills
-!evals/harness

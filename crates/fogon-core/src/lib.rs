@@ -8,7 +8,6 @@
 //! - [`problem`]: what an agent in an unattended run reports when its task or environment is broken (D103).
 //! - [`approval`]: the cards after a guard refusal, and what "Always allow" may add (D59).
 //! - [`chat`]: the chat with the project's agent (D57): cards, authors, answers and the thread.
-//! - [`evals`]: evals, cases graded by the effects of an agent's turn (D48).
 //! - [`factory`]: configuration as code (agents, roles, runtimes, projects), `sync` and `doctor`.
 //! - [`mod@line`]: the action lines of the stations, summarized from run messages, never raw (FOGO-92).
 //! - [`metrics`]: token usage of the agents' runs, collected from the orchestrator (D48, D50).
@@ -20,7 +19,6 @@
 pub mod approval;
 pub mod chat;
 pub mod check;
-pub mod evals;
 pub mod factory;
 pub mod issue_thread;
 pub mod line;

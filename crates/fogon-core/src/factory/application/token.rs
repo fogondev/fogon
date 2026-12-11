@@ -25,16 +25,6 @@ impl CredentialKey {
         }
     }
 
-    /// The entry of the Claude Code token the evals run with (FOGO-59 E13).
-    #[must_use]
-    pub fn eval_provider() -> Self {
-        Self {
-            service: "dev.fogon.eval",
-            account: "claude-code".to_owned(),
-            label: "Fogón: eval Claude Code token",
-        }
-    }
-
     /// The service of the entry.
     #[must_use]
     pub fn service(&self) -> &'static str {

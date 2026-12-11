@@ -9,7 +9,6 @@ pub mod atomic;
 mod chat;
 mod dto;
 mod errors;
-mod evals;
 mod folders;
 mod qa;
 mod render;
@@ -17,7 +16,6 @@ mod skills;
 mod templates;
 
 pub use chat::{MAX_BLOCK_BYTES, Unreadable, read_header};
-pub use evals::YamlCaseParser;
 pub use folders::{DiskFiles, DiskFolders, DiskProbe, FolderEntry, parse_project, render_project};
 pub use qa::YamlScenarioParser;
 pub use render::render_factory;

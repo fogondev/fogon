@@ -411,8 +411,6 @@ impl World {
         std::fs::read_to_string(self.keychain.path().join("calls.log"))
             .unwrap_or_default()
             .lines()
-            // The doctor also reads the eval token, a different entry: not what these tests watch.
-            .filter(|line| !line.ends_with("dev.fogon.eval"))
             .collect::<Vec<_>>()
             .join("\n")
     }

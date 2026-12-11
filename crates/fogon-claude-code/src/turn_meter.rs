@@ -2,15 +2,14 @@
 //! call, the tokens used so far and the time since the run started.
 //!
 //! The numbers come from the session transcript Claude Code points to (`transcript_path` of the
-//! hook event), read with the same meter the evals use, so the tokens of a message that appears in
+//! hook event), read with the stream meter, so the tokens of a message that appears in
 //! several lines count once. A meter must never break a turn: whatever cannot be read gives
 //! `None`, and the command prints nothing.
 
-use fogon_core::evals::domain::{MAX_LINE_BYTES, TurnMeter};
 use fogon_core::factory::domain::Limits;
 use serde_json::Value;
 
-use crate::provider::event_of;
+use crate::stream::{MAX_LINE_BYTES, TurnMeter, event_of};
 
 /// The largest transcript read; a bigger one is not measured.
 pub const MAX_TRANSCRIPT_BYTES: u64 = 256 * 1024 * 1024;
@@ -26,7 +25,7 @@ pub fn transcript_path(event: &str) -> Option<String> {
 /// With limits, the meter speaks on the first call, on every tenth, and on every call once either
 /// number is at [`NEAR_PERCENT`] of its limit: a line after every call is noise the agent learns to
 /// skip, and the numbers only matter when they are moving toward a limit. Without limits (the
-/// legacy meter of the evals) it speaks after every call.
+/// legacy meter) it speaks after every call.
 const CADENCE: u64 = 10;
 const NEAR_PERCENT: u64 = 90;
 /// Past this share of a limit the run is stopped (`continue: false`): the limit the agent sees is
@@ -74,7 +73,7 @@ pub fn hook_output(transcript: &str, now: u64, limits: Option<Limits>) -> Option
 }
 
 fn measure(transcript: &str, now: u64) -> Option<Used> {
-    let mut meter = TurnMeter::new("claude");
+    let mut meter = TurnMeter::new();
     let mut started = None;
     for line in transcript.lines().filter(|l| l.len() <= MAX_LINE_BYTES) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {

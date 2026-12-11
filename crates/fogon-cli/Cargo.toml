@@ -18,9 +18,7 @@ clap.workspace = true
 fogon-claude-code = { path = "../fogon-claude-code" }
 brasa-cli = { path = "../brasa/brasa-cli" }
 fogon-core = { path = "../fogon-core" }
-fogon-docker = { path = "../fogon-docker" }
 fogon-github = { path = "../fogon-github" }
-fogon-evals = { path = "../fogon-evals" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
@@ -49,10 +47,6 @@ required-features = ["test-qa-source"]
 [[test]]
 name = "qa_scenarios"
 required-features = ["test-qa-source"]
-
-[[test]]
-name = "eval_run"
-required-features = ["test-credential-store"]
 
 [[test]]
 name = "login"

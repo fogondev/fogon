@@ -7,11 +7,6 @@ mod check;
 mod config;
 mod doctor;
 mod doctor_host;
-mod eval;
-mod eval_compare;
-mod eval_judge;
-mod eval_run;
-mod eval_setup;
 mod guard;
 mod init;
 mod init_project;
@@ -111,10 +106,6 @@ enum Command {
         #[arg(long, value_name = "URL")]
         url: Option<String>,
     },
-    /// Evals (D48): cases graded by the effects of an agent's turn. These commands spend no
-    /// tokens.
-    #[command(subcommand)]
-    Eval(eval::EvalCommand),
     /// The QA runner (D53): scenarios run against binaries built from the reviewed commit.
     #[command(subcommand)]
     Qa(qa::QaCommand),
@@ -469,7 +460,6 @@ fn main() -> ExitCode {
                 host,
             );
         }
-        Some(Command::Eval(command)) => return eval::run(&mut out, &mut err, &*keychain, command),
         Some(Command::Qa(c)) => return qa::run(&mut out, &mut err, c, (&cli.config, &cli.state)),
         Some(Command::Init(init)) => {
             let streams = (&mut out as &mut dyn Write, &mut err as &mut dyn Write);

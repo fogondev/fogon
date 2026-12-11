@@ -905,50 +905,6 @@ fn every_project_agent_gets_its_context_pack_before_each_turn() {
 }
 
 #[test]
-fn the_eval_container_render_differs_from_production_only_in_the_os_sandbox() {
-    // D75: inside the eval container Claude Code's OS sandbox is off; `fogon permissions install`
-    // (D68) keeps it on, and nothing else changes.
-    let Some(s) = setup() else { return };
-    install(&s.options()).unwrap();
-    let stack = StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]);
-    let policies: Vec<_> = STATIONS
-        .iter()
-        .map(|station| agent_policy(station, &stack))
-        .collect();
-    let renderer =
-        fogon_claude_code::ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", true);
-    for station in STATIONS {
-        let production =
-            fs::read_to_string(s.file(&format!("stations/{station}/claude/settings.json")))
-                .unwrap()
-                .replace(s.dir.to_str().unwrap(), "/eval/config")
-                .replace(s.guard.to_str().unwrap(), "/opt/fogon/bin/fogon");
-        let mut production: Value = serde_json::from_str(&production).unwrap();
-        let in_container = renderer
-            .expected(station)
-            .unwrap()
-            .into_iter()
-            .find(|(path, _)| path.ends_with("claude/settings.json"))
-            .unwrap()
-            .1;
-        let mut eval: Value = serde_json::from_str(&in_container).unwrap();
-        assert_eq!(production["sandbox"]["enabled"], true, "{station}");
-        assert_eq!(
-            production["sandbox"]["failIfUnavailable"], true,
-            "{station}"
-        );
-        assert_eq!(eval["sandbox"]["enabled"], false, "{station}");
-        assert_eq!(eval["sandbox"]["failIfUnavailable"], false, "{station}");
-        for settings in [&mut production, &mut eval] {
-            let sandbox = settings["sandbox"].as_object_mut().unwrap();
-            sandbox.remove("enabled");
-            sandbox.remove("failIfUnavailable");
-        }
-        assert_eq!(production, eval, "{station}");
-    }
-}
-
-#[test]
 fn render_returns_exactly_the_bytes_install_writes_for_every_role() {
     let Some(s) = setup() else { return };
     let options = s.with_mcp();

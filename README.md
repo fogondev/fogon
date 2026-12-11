@@ -21,7 +21,7 @@ Fogón is an open source software kitchen: a desktop app and CLI where a develop
   head of the PR. The turn meter shows the real token and time limits, and `report_problem` lets an unattended run
   say what failed.
 - **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
-  profile, and `fogon eval run --profile` measures which one a model needs.
+  profile.
 - **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator (Multica today), the
   runtime and the memory.
 
