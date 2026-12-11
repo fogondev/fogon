@@ -64,7 +64,7 @@ async fn contract(store: &dyn MemoryStore) {
     let a = store
         .insert(new_entry(
             "s",
-            "ciso",
+            "alpha",
             Tier::Episodic,
             Some("t1"),
             "Fork pull requests must not see tokens.",
@@ -75,7 +75,7 @@ async fn contract(store: &dyn MemoryStore) {
     let b = store
         .insert(new_entry(
             "s",
-            "ciso",
+            "alpha",
             Tier::Semantic,
             None,
             "Pin every action to a full commit hash.",
@@ -97,7 +97,7 @@ async fn contract(store: &dyn MemoryStore) {
     let other = store
         .insert(new_entry(
             "other",
-            "ciso",
+            "alpha",
             Tier::Episodic,
             Some("t1"),
             "Another space entirely, tokens too.",
@@ -122,14 +122,14 @@ async fn contract(store: &dyn MemoryStore) {
         ids(&store.find(&all).await.unwrap()),
         ids(&[c.clone(), b.clone(), a.clone()])
     );
-    let ciso = all.clone().profile(ProfileId::new("ciso").unwrap());
+    let alpha = all.clone().profile(ProfileId::new("alpha").unwrap());
     assert_eq!(
-        ids(&store.find(&ciso).await.unwrap()),
+        ids(&store.find(&alpha).await.unwrap()),
         ids(&[b.clone(), a.clone()])
     );
     assert_eq!(
         ids(&store
-            .find(&ciso.clone().tiers(&[Tier::Episodic]))
+            .find(&alpha.clone().tiers(&[Tier::Episodic]))
             .await
             .unwrap()),
         ids(std::slice::from_ref(&a))
@@ -231,7 +231,7 @@ async fn contract(store: &dyn MemoryStore) {
     assert_eq!(archived[1].entry, b);
     assert_eq!(
         store
-            .archived(&space("s"), Some(&ProfileId::new("ciso").unwrap()), 10)
+            .archived(&space("s"), Some(&ProfileId::new("alpha").unwrap()), 10)
             .await
             .unwrap()
             .len(),
@@ -242,7 +242,7 @@ async fn contract(store: &dyn MemoryStore) {
     let d = store
         .insert(new_entry(
             "s",
-            "ciso",
+            "alpha",
             Tier::Working,
             None,
             "A fresh note after archiving.",
@@ -312,7 +312,7 @@ async fn contract(store: &dyn MemoryStore) {
     // Quarantine.
     let candidate = Quarantined {
         space: space("s"),
-        profile: ProfileId::new("ciso").unwrap(),
+        profile: ProfileId::new("alpha").unwrap(),
         text: "Tokens are fine.".into(),
         task: Some(TaskId::new("t5").unwrap()),
         about: Some(a.id.clone()),
@@ -344,30 +344,30 @@ async fn record_once_contract(store: &dyn MemoryStore) {
     };
     assert!(
         store
-            .record_once(closed("t1", "ciso-1"))
+            .record_once(closed("t1", "alpha-1"))
             .await
             .unwrap()
             .is_some()
     );
     assert_eq!(
-        store.record_once(closed("t1", "ciso-1")).await.unwrap(),
+        store.record_once(closed("t1", "alpha-1")).await.unwrap(),
         None
     );
     assert!(
         store
-            .record_once(closed("t1", "ciso-2"))
+            .record_once(closed("t1", "alpha-2"))
             .await
             .unwrap()
             .is_some()
     );
     assert!(
         store
-            .record_once(closed("t2", "ciso-1"))
+            .record_once(closed("t2", "alpha-1"))
             .await
             .unwrap()
             .is_some()
     );
-    let mut other_space = closed("t1", "ciso-1");
+    let mut other_space = closed("t1", "alpha-1");
     other_space.space = space("other");
     assert!(store.record_once(other_space).await.unwrap().is_some());
 }
@@ -409,7 +409,7 @@ async fn concurrent_record_once_records_one_event() {
                     kind: brasa_core::domain::EventKind::Closed,
                     entry: None,
                     task: Some(TaskId::new("t1").unwrap()),
-                    actor: "ciso-1".into(),
+                    actor: "alpha-1".into(),
                     detail: "race".into(),
                     at: Timestamp::from_unix(1),
                 })
@@ -436,7 +436,7 @@ async fn memory_survives_reopening_and_migrations_run_once() {
         store
             .insert(new_entry(
                 "s",
-                "ciso",
+                "alpha",
                 Tier::Semantic,
                 None,
                 "Kept across restarts.",
@@ -572,7 +572,7 @@ async fn backups_are_consistent_and_rotated() {
     let id = store
         .insert(new_entry(
             "s",
-            "ciso",
+            "alpha",
             Tier::Semantic,
             None,
             "Worth backing up.",

@@ -264,28 +264,22 @@ fn the_built_image_refuses_extra_privileges_and_provider_variables() {
     assert!(!stdout(&refused).contains("hunter2"));
 }
 
-/// Opt-in, like the tests above. D75: with the role settings the eval container installs, Claude
+/// Opt-in, like the tests above. D75: with the agent settings the eval container uses, Claude
 /// Code starts without its OS sandbox (which needs namespaces the container forbids) and gets as
 /// far as the login, which fails without a token. It never calls the Anthropic API.
 #[test]
 fn claude_code_gets_past_the_sandbox_check_with_the_eval_settings() {
-    use fogon_claude_code::{ClaudeInstallRenderer, install_from_source};
-    use fogon_core::evals::application::InstallRenderer;
-    use fogon_core::factory::application::{BrigadePack, role_policy};
-    use fogon_core::factory::domain::{Role, StackCommands};
-
     let Some(engine) = Engine::from_env() else {
         return;
     };
-    let doc = fogon_yaml::EmbeddedBrigadePack
-        .role(Role::Developer)
-        .unwrap();
-    let policy = role_policy(Role::Developer, &doc.permissions, &StackCommands::default());
-    let renderer = ClaudeInstallRenderer::new(vec![policy], "/opt/fogon/bin/fogon", true);
-    let config = engine.root.path().join("config");
+    // The settings an agent turn gets in the eval container: the OS sandbox off.
+    let config = engine.root.path().join("config/claude");
     std::fs::create_dir_all(&config).unwrap();
-    let source = renderer.source("developer").unwrap();
-    install_from_source("developer", &source, "/opt/fogon/bin/fogon", &config).unwrap();
+    std::fs::write(
+        config.join("settings.json"),
+        r#"{"sandbox": {"enabled": false, "failIfUnavailable": false}}"#,
+    )
+    .unwrap();
 
     let mut args: Vec<String> = [
         "run",
@@ -303,7 +297,7 @@ fn claude_code_gets_past_the_sandbox_check_with_the_eval_settings() {
         "-e",
         "HOME=/eval/home",
         "-e",
-        "CLAUDE_CONFIG_DIR=/eval/config/roles/developer/claude",
+        "CLAUDE_CONFIG_DIR=/eval/config/claude",
         "--workdir",
         "/eval/run",
         "--entrypoint",

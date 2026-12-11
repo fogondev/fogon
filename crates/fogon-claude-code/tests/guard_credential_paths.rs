@@ -14,11 +14,18 @@ const DEV: &str = "/Users/fogon/developments/x";
 
 // A test helper: one argument per part of the event keeps every call site one line.
 #[allow(clippy::too_many_arguments)]
-fn run_at(h: &Harness, cwd: &Path, home: &str, role: &str, tool: &str, input: &Value) -> Verdict {
+fn run_at(
+    h: &Harness,
+    cwd: &Path,
+    home: &str,
+    station: &str,
+    tool: &str,
+    input: &Value,
+) -> Verdict {
     let event = json!({"tool_name": tool, "tool_input": input, "cwd": cwd});
     let stdin = event.to_string().into_bytes();
     run_guard(
-        Some(&h.policy_path(role)),
+        Some(&h.policy_path(station)),
         &mut stdin.as_slice(),
         Some(home),
     )
@@ -31,7 +38,7 @@ fn refused_in(cwd: &str, command: &str) {
         &h,
         Path::new(cwd),
         common::HOME,
-        "developer",
+        "fogon",
         "Bash",
         &json!({"command": command}),
     );
@@ -53,7 +60,7 @@ fn allowed_in(cwd: &str, command: &str) {
         &h,
         Path::new(cwd),
         common::HOME,
-        "developer",
+        "fogon",
         "Bash",
         &json!({"command": command}),
     );
@@ -68,14 +75,14 @@ fn allowed(command: &str) {
 #[track_caller]
 fn tool_refused(tool: &str, input: &Value) {
     let h = Harness::new();
-    let verdict = run_at(&h, Path::new(DEV), common::HOME, "developer", tool, input);
+    let verdict = run_at(&h, Path::new(DEV), common::HOME, "fogon", tool, input);
     assert!(matches!(verdict, Verdict::Block { .. }), "{tool} {input}");
 }
 
 #[track_caller]
 fn tool_allowed(tool: &str, input: &Value) {
     let h = Harness::new();
-    let verdict = run_at(&h, Path::new(DEV), common::HOME, "developer", tool, input);
+    let verdict = run_at(&h, Path::new(DEV), common::HOME, "fogon", tool, input);
     assert_eq!(verdict, Verdict::Allow, "{tool} {input}");
 }
 
@@ -212,8 +219,8 @@ fn ac13_other_expansions() {
         refused(command);
     }
     let h = Harness::new();
-    h.bash_blocked("developer", r"cat $'\x2e'ssh/x", "unparsable command");
-    h.bash_blocked("developer", r#"cat ~/$".ssh"/x"#, "unparsable command");
+    h.bash_blocked("fogon", r"cat $'\x2e'ssh/x", "unparsable command");
+    h.bash_blocked("fogon", r#"cat ~/$".ssh"/x"#, "unparsable command");
 }
 
 #[test]
@@ -259,7 +266,7 @@ fn ac18_caps() {
         format!("ls {}", words.join(" "))
     };
     let h = Harness::new();
-    h.bash_blocked("developer", &many(400), "command too complex to check");
+    h.bash_blocked("fogon", &many(400), "command too complex to check");
     allowed(&many(200));
 }
 
@@ -316,7 +323,7 @@ fn ac15_and_16_symlinks_and_loops() {
             &h,
             &work,
             &home_text,
-            "developer",
+            "fogon",
             "Bash",
             &json!({"command": command}),
         )
@@ -348,7 +355,7 @@ fn ac15_and_16_symlinks_and_loops() {
             &h,
             &work,
             &home_text,
-            "developer",
+            "fogon",
             "Glob",
             &json!({"pattern": pattern}),
         )
@@ -359,7 +366,7 @@ fn ac15_and_16_symlinks_and_loops() {
         &h,
         &work,
         &home_text,
-        "developer",
+        "fogon",
         "Read",
         &json!({"file_path": "link/id_ed25519"}),
     );
@@ -407,12 +414,7 @@ fn ac21_to_23_read_tools() {
     tool_refused("Glob", &json!({"pattern": "*", "path": "~/.ssh"}));
     let many = format!("{{{}}}", vec!["a"; 300].join(","));
     let h = Harness::new();
-    h.blocked(
-        "developer",
-        "Glob",
-        &json!({"pattern": many}),
-        "too complex",
-    );
+    h.blocked("fogon", "Glob", &json!({"pattern": many}), "too complex");
 }
 
 /// FOGO-185: after `cd x` the guard also follows `~/x` (`CDPATH`), and a word starting with a

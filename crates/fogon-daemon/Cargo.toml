@@ -22,7 +22,6 @@ fogon-github = { path = "../fogon-github" }
 fogon-host-runtime = { path = "../fogon-host-runtime" }
 fogon-keyring = { path = "../fogon-keyring" }
 fogon-multica = { path = "../fogon-multica" }
-fogon-sandbox = { path = "../fogon-sandbox" }
 fogon-sqlite = { path = "../fogon-sqlite" }
 fogon-yaml = { path = "../fogon-yaml" }
 getrandom.workspace = true

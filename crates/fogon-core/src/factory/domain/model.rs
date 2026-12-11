@@ -11,7 +11,7 @@ pub struct Factory {
     pub(crate) billing: Vec<Billing>,
     pub(crate) pricing: Vec<(String, Price)>,
     pub(crate) runtimes: Vec<Runtime>,
-    pub(crate) agents: Vec<Agent>,
+    pub(crate) allow: Vec<(Name, Vec<AllowRule>)>,
     pub(crate) agent_profiles: Vec<AgentProfile>,
     pub(crate) projects: Vec<Project>,
     pub(crate) human: Human,
@@ -19,7 +19,6 @@ pub struct Factory {
     pub(crate) attribution: bool,
     pub(crate) stack_commands: StackCommands,
     pub(crate) telemetry: Option<bool>,
-    pub(crate) routing: bool,
 }
 
 impl Factory {
@@ -58,49 +57,45 @@ impl Factory {
         &self.runtimes
     }
 
-    /// The role agents of the old brigade, in file order. Harness v2 (D105) syncs one agent per
-    /// project instead; E4 deletes this list.
-    #[must_use]
-    pub fn agents(&self) -> &[Agent] {
-        &self.agents
-    }
-
     /// The agent profiles (D104), in file order.
     #[must_use]
     pub fn agent_profiles(&self) -> &[AgentProfile] {
         &self.agent_profiles
     }
 
-    /// The providers whose agents run on `runtime`: the legacy role agents' and the declared
-    /// agent profiles' (D105).
+    /// The providers whose agents run on `runtime`: the declared agent profiles' (D105).
     #[must_use]
     pub fn providers_on(&self, runtime: &Name) -> Vec<Provider> {
         let mut providers: Vec<Provider> = Vec::new();
-        let legacy = self
-            .agents
-            .iter()
-            .filter(|a| &a.runtime == runtime)
-            .map(|a| a.provider);
-        let profiles = self
-            .agent_profiles
-            .iter()
-            .filter(|p| &p.runtime == runtime)
-            .map(|p| p.provider);
-        for provider in legacy.chain(profiles) {
-            if !providers.contains(&provider) {
-                providers.push(provider);
+        for profile in self.agent_profiles.iter().filter(|p| &p.runtime == runtime) {
+            if !providers.contains(&profile.provider) {
+                providers.push(profile.provider);
             }
         }
         providers
     }
 
-    /// The profile a project's agent runs with; `None` when the project names none.
+    /// What the human allowed for a project's agent from an approval card (D59), in file order.
+    #[must_use]
+    pub fn allow_of(&self, project: &Name) -> &[AllowRule] {
+        self.allow
+            .iter()
+            .find(|(name, _)| name == project)
+            .map_or(&[], |(_, rules)| rules.as_slice())
+    }
+
+    /// Every project's allow list, in file order.
+    #[must_use]
+    pub fn allow(&self) -> &[(Name, Vec<AllowRule>)] {
+        &self.allow
+    }
+
+    /// The profile a project's agent runs with.
     #[must_use]
     pub fn profile_of(&self, project: &Project) -> Option<&AgentProfile> {
-        let wanted = project.agent_profile.as_ref()?;
         self.agent_profiles
             .iter()
-            .find(|profile| &profile.name == wanted)
+            .find(|profile| profile.name == project.agent_profile)
     }
 
     /// Projects, in file order.
@@ -139,13 +134,6 @@ impl Factory {
     #[must_use]
     pub fn telemetry(&self) -> Option<bool> {
         self.telemetry
-    }
-
-    /// Whether the daemon routes the runs that ended (`routing: on`, the default): `off` records
-    /// nothing and writes nothing.
-    #[must_use]
-    pub fn routing(&self) -> bool {
-        self.routing
     }
 }
 
@@ -276,67 +264,6 @@ pub struct Runtime {
     pub machine: Option<String>,
 }
 
-/// A role of the default pack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// Chief of Staff.
-    ChiefOfStaff,
-    /// Architect.
-    Architect,
-    /// Developer.
-    Developer,
-    /// `DevOps`.
-    DevOps,
-    /// CISO.
-    Ciso,
-    /// QA (D53, D77).
-    Qa,
-    /// The mechanical CI gate (D76): a hook decides, no model runs.
-    CiGate,
-}
-
-impl Role {
-    /// Every role of the brigade, in the order the pack lists them.
-    pub const ALL: [Self; 7] = [
-        Self::ChiefOfStaff,
-        Self::Architect,
-        Self::Developer,
-        Self::DevOps,
-        Self::Ciso,
-        Self::Qa,
-        Self::CiGate,
-    ];
-
-    /// Parses the id used in `factory.yaml`.
-    #[must_use]
-    pub fn parse(id: &str) -> Option<Self> {
-        match id {
-            "chief-of-staff" => Some(Self::ChiefOfStaff),
-            "architect" => Some(Self::Architect),
-            "developer" => Some(Self::Developer),
-            "devops" => Some(Self::DevOps),
-            "ciso" => Some(Self::Ciso),
-            "qa" => Some(Self::Qa),
-            "ci-gate" => Some(Self::CiGate),
-            _ => None,
-        }
-    }
-
-    /// The id used in `factory.yaml`.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::ChiefOfStaff => "chief-of-staff",
-            Self::Architect => "architect",
-            Self::Developer => "developer",
-            Self::DevOps => "devops",
-            Self::Ciso => "ciso",
-            Self::Qa => "qa",
-            Self::CiGate => "ci-gate",
-        }
-    }
-}
-
 /// A low/medium/high setting of an agent (D18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Level {
@@ -370,33 +297,6 @@ impl Level {
             Self::High => "high",
         }
     }
-}
-
-/// An agent of the brigade.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Agent {
-    /// Unique name.
-    pub name: Name,
-    /// Name of the agent in the orchestrator; the agent name when absent.
-    pub display_name: Option<String>,
-    /// Role.
-    pub role: Role,
-    /// Provider that runs it.
-    pub provider: Provider,
-    /// Name of the runtime it runs on.
-    pub runtime: Name,
-    /// Free text about its personality (untrusted prompt content).
-    pub personality: Option<String>,
-    /// Autonomy.
-    pub autonomy: Level,
-    /// Verbosity.
-    pub verbosity: Level,
-    /// Strictness.
-    pub strictness: Level,
-    /// What the human allowed for this agent from an approval card (D59), in file order. The
-    /// shape is checked on load; `fogon permissions install` re-checks every entry against the
-    /// lists of `shared::domain::commands`.
-    pub allow: Vec<AllowRule>,
 }
 
 /// How much structure the base prompt of an agent carries (D104).
@@ -464,57 +364,12 @@ pub struct Project {
     pub name: Name,
     /// Repositories; exactly one is the home repo.
     pub repos: Vec<Repo>,
-    /// The agent profile of the project's one agent (D105); `None` only for a project still on
-    /// the old brigade.
-    pub agent_profile: Option<Name>,
+    /// The agent profile of the project's one agent (D105).
+    pub agent_profile: Name,
     /// What "done" means for the project's tasks unless a task says otherwise (S5).
     pub done_criteria: Vec<String>,
-    /// Old brigade: agents on the team, each one defined in `agents`. E4 deletes it.
-    pub team: Vec<Name>,
-    /// Who decides the `integration` step (D76).
-    pub integration_gate: IntegrationGate,
-    /// The branch the CI gate pins (`develop` unless the file says otherwise).
+    /// The branch pull requests target and the check reads required checks of (`develop` unless the file says otherwise).
     pub base_branch: String,
-}
-
-/// Who runs the `integration` gate of a project (D76).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum IntegrationGate {
-    /// The mechanical `ci-gate` agent (the default).
-    #[default]
-    Ci,
-    /// The `devops` agent, for projects with services of their own.
-    DevOps,
-}
-
-impl IntegrationGate {
-    /// Parses `ci` or `devops`.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "ci" => Some(Self::Ci),
-            "devops" => Some(Self::DevOps),
-            _ => None,
-        }
-    }
-
-    /// The word used in `factory.yaml` and in the workflow template.
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Ci => "ci",
-            Self::DevOps => "devops",
-        }
-    }
-
-    /// The role that decides the gate.
-    #[must_use]
-    pub fn role(self) -> Role {
-        match self {
-            Self::Ci => Role::CiGate,
-            Self::DevOps => Role::DevOps,
-        }
-    }
 }
 
 /// A language tag such as `es`, `es-AR` or `en`.
@@ -633,19 +488,7 @@ mod tests {
         for id in ["claude-code", "codex", "gemini"] {
             assert_eq!(Provider::parse(id).map(Provider::id), Some(id));
         }
-        for id in [
-            "chief-of-staff",
-            "architect",
-            "developer",
-            "devops",
-            "ciso",
-            "qa",
-        ] {
-            assert_eq!(Role::parse(id).map(Role::id), Some(id));
-        }
-        assert_eq!(Role::ALL.last(), Some(&Role::CiGate));
         assert_eq!(Provider::parse("x"), None);
-        assert_eq!(Role::parse("x"), None);
         assert_eq!(Level::parse("high"), Some(Level::High));
         assert_eq!(Level::parse("low"), Some(Level::Low));
         assert_eq!(Level::parse("x"), None);

@@ -77,7 +77,7 @@ function mapPages(old: unknown, fn: (messages: unknown[], index: number) => unkn
 
 function clearOlderChips(messages: unknown[], keepId: string): unknown[] {
   return messages.map((m) =>
-    isMsg(m) && m.author === "chief_of_staff" && m.id !== keepId && hasChips(m)
+    isMsg(m) && m.author === "agent" && m.id !== keepId && hasChips(m)
       ? { ...m, quick_actions: [] }
       : m,
   );
@@ -118,7 +118,7 @@ function chatMessage(d: Obj): CacheEffect[] {
           copy.splice(at < 0 ? copy.length : at, 0, message);
           return copy;
         });
-        if (message.author === "chief_of_staff") {
+        if (message.author === "agent") {
           next = mapPages(next, (messages) => clearOlderChips(messages, message.id));
         }
         return next;
@@ -167,7 +167,7 @@ function quickActions(d: Obj): CacheEffect[] {
             if (m.id === id) {
               return { ...m, quick_actions: chips };
             }
-            return m.author === "chief_of_staff" && hasChips(m) && m.at < target
+            return m.author === "agent" && hasChips(m) && m.at < target
               ? { ...m, quick_actions: [] }
               : m;
           }),
@@ -210,19 +210,16 @@ export function cacheEffects(
       return [inv(["fogond", "service"]), inv(["fogond", "activity"]), inv(["fogond", "stats"])];
     case "issue.added":
     case "issue.status_changed":
-    case "issue.sent_back":
     case "ticket.fired":
       return [inv(["fogond", "service"]), inv(["fogond", "activity"]), passKey(d)];
     case "pr.shipped":
       return [passKey(d), inv(["fogond", "service"]), inv(["fogond", "activity"])];
     case "pass.changed":
       return [passKey(d), inv(["fogond", "service"])];
-    case "memory.decided":
-      return [inv(["fogond", "pass"]), inv(keys.memoryProposals())];
     case "chat.message":
       return chatMessage(d);
-    case "chat.cos_state":
-      if (!isStr(d.project) || (d.cos_state !== "thinking" && d.cos_state !== "idle")) {
+    case "chat.agent_state":
+      if (!isStr(d.project) || (d.agent_state !== "thinking" && d.agent_state !== "idle")) {
         return everything;
       }
       return [
@@ -233,7 +230,7 @@ export function cacheEffects(
             old === undefined
               ? old
               : isObj(old)
-                ? { ...old, cos_state: d.cos_state }
+                ? { ...old, agent_state: d.agent_state }
                 : SHAPE_MISMATCH,
         },
       ];

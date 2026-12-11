@@ -9,7 +9,6 @@ import {
   Rail,
   RailTicket,
   roleInk,
-  TerminalTail,
   TicketLog,
   TicketPaper,
   useArrivals,
@@ -277,57 +276,6 @@ describe("PassLamp and OrderUp", () => {
     render(<OrderUp title="Order up!" issue="FOGO-2" />);
     expect(document.querySelector(".fogon-bell-ring")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
-  });
-});
-
-describe("TerminalTail", () => {
-  const lines = [
-    { id: 1, text: "Read index.astro" },
-    { id: 2, text: "Edit Hero.astro", failed: true },
-  ];
-
-  it("prints the last actions after a prompt, in a named list", () => {
-    render(<TerminalTail label="Last actions of developer" lines={lines} />);
-    const list = screen.getByRole("list", { name: "Last actions of developer" });
-    const items = within(list).getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toEqual(["›Read index.astro", "›Edit Hero.astro"]);
-    // A failed action's marker takes the failure colour.
-    expect(items[1]?.firstElementChild?.className).toContain("text-status-failed");
-    expect(list.querySelector("[data-cursor]")).toBeNull();
-  });
-
-  it("numbers the lines of a log and blinks a cursor after the last while the station cooks", () => {
-    render(<TerminalTail label="Log" lines={lines} numbered live />);
-    const items = screen.getAllByRole("listitem");
-    expect(items.map((li) => li.textContent)).toEqual(["01Read index.astro", "02Edit Hero.astro"]);
-    expect(items[1]?.querySelector("[data-cursor]")).not.toBeNull();
-    expect(items[0]?.querySelector("[data-cursor]")).toBeNull();
-  });
-
-  it("prints a line's time at its end when the log is given one (a station's page)", () => {
-    render(
-      <TerminalTail
-        label="Log"
-        numbered
-        lines={[
-          { id: 1, text: "Read index.astro", meta: "10:42" },
-          { id: 2, text: "Grep" },
-        ]}
-      />,
-    );
-    const [first, second] = screen.getAllByRole("listitem");
-    expect(first?.textContent).toBe("01Read index.astro10:42");
-    expect(within(first as HTMLElement).getByText("10:42").className).toContain("text-ink-faint");
-    expect(second?.textContent).toBe("02Grep");
-  });
-
-  it("raises only the lines that arrive after it first showed", () => {
-    const { rerender } = render(<TerminalTail label="Log" lines={lines} />);
-    expect(document.querySelector(".fogon-rise")).toBeNull();
-    rerender(<TerminalTail label="Log" lines={[...lines, { id: 3, text: "Bash pnpm test" }]} />);
-    expect([...document.querySelectorAll(".fogon-rise")].map((li) => li.textContent)).toEqual([
-      "›Bash pnpm test",
-    ]);
   });
 });
 

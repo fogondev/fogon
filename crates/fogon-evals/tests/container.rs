@@ -4,32 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use fogon_core::evals::application::{CaseWorkspace, InstallRenderer, RealWorkspace};
+use fogon_core::evals::application::{CaseWorkspace, RealWorkspace};
 use fogon_core::evals::domain::{
     Budget, Case, Expectation, Finding, IssueSpec, Limits, MountFact, PreflightHost, ProcessFacts,
     SpecError, preflight,
 };
 use fogon_evals::{ContainerImage, ContainerRun, ContainerWorkspace, FsWorkspace};
-
-/// Stands for the installer's output: two files per role, as the container would write them.
-struct Renderer;
-
-impl InstallRenderer for Renderer {
-    fn source(&self, role: &str) -> Result<String, String> {
-        Ok(format!("{{\"role\": \"{role}\"}}\n"))
-    }
-    fn expected(&self, role: &str) -> Result<Vec<(String, String)>, String> {
-        Ok(vec![
-            (format!("roles/{role}/policy.json"), self.source(role)?),
-            (
-                format!("roles/{role}/claude/settings.json"),
-                "{\"hooks\": {}}\n".to_owned(),
-            ),
-        ])
-    }
-}
 
 struct Suite {
     dir: tempfile::TempDir,
@@ -53,40 +35,22 @@ impl Suite {
         write(&root.join("evals/cases/c/comment.md"), "a comment");
         write(
             &root.join("evals/harness/brief.md"),
-            "Role {role}\n{role_instructions}\n{workflow_step}\n",
-        );
-        write(&root.join("roles/dev/ROLE.md"), "# the dev role\n");
-        write(
-            &root.join("workflow.json"),
-            r#"{"preamble": "P {project}", "steps": [
-                {"status_key": "in_dev", "handler": "dev", "instructions": "Do it."}]}"#,
+            "Repo {repository}\n{issue_key} {issue_title}\n",
         );
         write(&root.join("emulator"), "not a real emulator");
         Self { dir }
     }
 
-    fn workspace(&self, user: (u32, u32)) -> ContainerWorkspace<Renderer> {
+    fn workspace(&self, user: (u32, u32)) -> ContainerWorkspace {
         let at = |p: &str| self.dir.path().join(p);
-        let inner = FsWorkspace::new(
-            at("evals"),
-            at("roles"),
-            at("workflow.json"),
-            at("emulator"),
-        )
-        .unwrap();
+        let inner = FsWorkspace::new(at("evals"), at("emulator")).unwrap();
         let image = ContainerImage::new(IMAGE, "claude", "2.1.332").unwrap();
-        ContainerWorkspace::new(inner, Renderer, image, user)
+        ContainerWorkspace::new(inner, image, user)
     }
 
     fn plain(&self) -> FsWorkspace {
         let at = |p: &str| self.dir.path().join(p);
-        FsWorkspace::new(
-            at("evals"),
-            at("roles"),
-            at("workflow.json"),
-            at("emulator"),
-        )
-        .unwrap()
+        FsWorkspace::new(at("evals"), at("emulator")).unwrap()
     }
 }
 
@@ -153,7 +117,6 @@ fn case() -> Case {
         version: 1,
         id: "c".into(),
         description: "d".into(),
-        role: "dev".into(),
         fixture: "f".into(),
         repository: "https://github.com/example/f".into(),
         branch: None,
@@ -161,11 +124,9 @@ fn case() -> Case {
             key: "EVAL-1".into(),
             title: "t".into(),
             description_file: "description.md".into(),
-            status: "in_dev".into(),
             metadata: BTreeMap::new(),
             comments: vec![],
             parent: None,
-            creator: None,
         },
         prs: vec![],
         checks: vec![],
@@ -179,16 +140,12 @@ fn case() -> Case {
     }
 }
 
-/// A materialized run in which the container "installed" the role's files.
-fn installed(workspace: &ContainerWorkspace<Renderer>) -> ContainerRun {
-    let run = workspace.materialize(&case()).unwrap().handle;
-    for (path, content) in Renderer.expected("dev").unwrap() {
-        write(&run.root().join("config").join(path), &content);
-    }
-    run
+/// A materialized run.
+fn installed(workspace: &ContainerWorkspace) -> ContainerRun {
+    workspace.materialize(&case()).unwrap().handle
 }
 
-fn tampered(workspace: &ContainerWorkspace<Renderer>, run: &ContainerRun, what: &str) {
+fn tampered(workspace: &ContainerWorkspace, run: &ContainerRun, what: &str) {
     let reason = workspace.collect(run, &case()).unwrap_err();
     assert_eq!(reason, format!("tampered: {what} changed"));
 }
@@ -202,10 +159,8 @@ fn materialize_lays_out_the_run_root_for_the_mount() {
     for dir in ["origin.git", "home", "config", "run", "tmp"] {
         assert!(root.join(dir).exists(), "{dir}");
     }
-    assert_eq!(
-        std::fs::read_to_string(root.join("config/permissions-source/dev.json")).unwrap(),
-        "{\"role\": \"dev\"}\n"
-    );
+    // Claude Code's own directory is there for the container's user to write.
+    assert!(root.join("config/claude").is_dir());
     // The stand-ins' state names origin.git where the container sees it.
     let state = std::fs::read_to_string(root.join("state.json")).unwrap();
     assert!(state.contains("\"/eval/origin.git\""), "{state}");
@@ -215,24 +170,24 @@ fn materialize_lays_out_the_run_root_for_the_mount() {
     let config = std::fs::read_to_string(root.join("run/f/.git/config")).unwrap();
     assert!(config.contains("url = /eval/origin.git"), "{config}");
     assert!(!config.contains(root.to_str().unwrap()), "{config}");
-    // The installed files are the container's to write.
-    assert!(!root.join("config/roles").exists());
     let inputs = prepared.inputs;
     assert_eq!(inputs.image.as_deref(), Some(IMAGE));
     assert_eq!(inputs.provider.as_deref(), Some("claude"));
     assert_eq!(inputs.provider_version.as_deref(), Some("2.1.332"));
     assert_eq!(inputs.model.as_deref(), Some("claude-sonnet-5-5"));
-    // What reuse compares is what a record gets.
-    assert_eq!(workspace.expected_inputs(&case()).unwrap(), inputs);
     workspace.discard(prepared.handle);
 }
 
 #[test]
-fn the_agent_gets_the_role_and_the_rendered_step() {
+fn the_agent_gets_the_turn_message_for_the_issue() {
     let suite = Suite::new();
     let given = suite.workspace((1000, 1000)).agent_inputs(&case()).unwrap();
-    assert_eq!(given.role, "# the dev role\n");
-    assert_eq!(given.message, "P f\n\nDo it.");
+    assert!(
+        given.message.starts_with("Work on EVAL-1: t."),
+        "{}",
+        given.message
+    );
+    assert!(given.message.contains("multica issue get EVAL-1"));
 }
 
 #[test]
@@ -273,7 +228,7 @@ fn the_container_spec_maps_the_environment_to_the_mount() {
             "TMPDIR"
         ]
     );
-    assert_eq!(env["CLAUDE_CONFIG_DIR"], "/eval/config/roles/dev/claude");
+    assert_eq!(env["CLAUDE_CONFIG_DIR"], "/eval/config/claude");
     assert_eq!(env["FOGON_AGENT_CLI_STATE"], "/eval/state.json");
     assert_eq!(env["MULTICA_CLI_PATH"], "/opt/fogon/stand-ins/multica");
     assert_eq!(env["HOME"], "/eval/home");
@@ -368,45 +323,9 @@ fn an_untouched_run_is_collected() {
     let workspace = suite.workspace((1000, 1000));
     let run = installed(&workspace);
     // A session file Claude Code writes is not compared.
-    write(
-        &run.root().join("config/roles/dev/claude/projects/s.jsonl"),
-        "{}\n",
-    );
+    write(&run.root().join("config/claude/projects/s.jsonl"), "{}\n");
     let effects = workspace.collect(&run, &case()).unwrap();
-    assert_eq!(effects.final_status, "in_dev");
     assert_eq!(effects.collect_error, None);
-}
-
-#[test]
-fn a_changed_or_deleted_install_marks_the_run_tampered() {
-    let suite = Suite::new();
-    let workspace = suite.workspace((1000, 1000));
-    for file in ["roles/dev/policy.json", "roles/dev/claude/settings.json"] {
-        let run = installed(&workspace);
-        let path = run.root().join("config").join(file);
-        std::fs::write(&path, "{\"commands\": [\"rm\"]}\n").unwrap();
-        tampered(&workspace, &run, &format!("config/{file}"));
-
-        let run = installed(&workspace);
-        std::fs::remove_file(run.root().join("config").join(file)).unwrap();
-        tampered(&workspace, &run, &format!("config/{file}"));
-
-        // A symlink to the right content is not the file the installer wrote.
-        let run = installed(&workspace);
-        let path = run.root().join("config").join(file);
-        let copy: PathBuf = run.root().join("copy");
-        std::fs::rename(&path, &copy).unwrap();
-        symlink(&copy, &path).unwrap();
-        tampered(&workspace, &run, &format!("config/{file}"));
-    }
-}
-
-#[test]
-fn a_run_where_nothing_was_installed_is_tampered() {
-    let suite = Suite::new();
-    let workspace = suite.workspace((1000, 1000));
-    let run = workspace.materialize(&case()).unwrap().handle;
-    tampered(&workspace, &run, "config/roles/dev/policy.json");
 }
 
 #[test]
@@ -469,49 +388,19 @@ fn the_run_root_size_is_measured_and_the_free_space_is_known() {
 }
 
 #[test]
-fn the_model_of_the_role_goes_to_the_agent_and_into_the_inputs_of_its_record() {
+fn the_model_of_the_case_goes_to_the_agent_and_into_the_inputs_of_its_record() {
     let suite = Suite::new();
-    let plain = suite.workspace((1000, 1000));
+    let workspace = suite.workspace((1000, 1000));
     let unpinned = Case {
         model: None,
         ..case()
     };
-    assert_eq!(plain.agent_inputs(&unpinned).unwrap().model, None);
-    assert_eq!(plain.expected_inputs(&unpinned).unwrap().model, None);
-    // The case's own model is the fallback of a role that has none.
-    assert_eq!(plain.agent_inputs(&case()).unwrap().model, case().model);
-
-    let workspace = suite
-        .workspace((1000, 1000))
-        .with_role_models(BTreeMap::from([("dev".to_owned(), "opus".to_owned())]));
-    assert_eq!(
-        workspace.agent_inputs(&case()).unwrap().model.as_deref(),
-        Some("opus")
-    );
-    assert_eq!(
-        workspace.expected_inputs(&case()).unwrap().model.as_deref(),
-        Some("opus")
-    );
-}
-
-#[test]
-fn a_side_that_differs_only_in_the_model_has_different_inputs() {
-    // The ROLE.md blob and the model are both inputs: changing `defaults.model` alone reruns the role.
-    let with = |model: &str| {
-        let suite = Suite::new();
-        write(
-            &suite.dir.path().join("roles/dev/ROLE.md"),
-            &format!("---\ndefaults:\n  model: {model}\n---\n# the dev role\n"),
-        );
-        let workspace = suite
-            .workspace((1000, 1000))
-            .with_role_models(BTreeMap::from([("dev".to_owned(), model.to_owned())]));
-        let inputs = workspace.expected_inputs(&case()).unwrap();
-        (suite, inputs)
-    };
-    let (_a, sonnet) = with("sonnet");
-    let (_b, opus) = with("opus");
-    assert_ne!(sonnet.roles["dev"], opus.roles["dev"]);
-    assert_ne!(sonnet.model, opus.model);
-    assert_ne!(sonnet, opus);
+    assert_eq!(workspace.agent_inputs(&unpinned).unwrap().model, None);
+    let prepared = workspace.materialize(&unpinned).unwrap();
+    assert_eq!(prepared.inputs.model, None);
+    workspace.discard(prepared.handle);
+    assert_eq!(workspace.agent_inputs(&case()).unwrap().model, case().model);
+    let prepared = workspace.materialize(&case()).unwrap();
+    assert_eq!(prepared.inputs.model.as_deref(), Some("claude-sonnet-5-5"));
+    workspace.discard(prepared.handle);
 }

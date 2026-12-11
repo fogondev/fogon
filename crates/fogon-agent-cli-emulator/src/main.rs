@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let cwd = std::env::current_dir().unwrap_or_default();
-    // A caller that clears the environment (the CI gate runs `gh` so) cannot pass the variable:
+    // A caller that clears the environment (a harness that runs `gh` so) cannot pass the variable:
     // then the state is `<dir of argv0>/agent-cli-state.json`, when argv0 is an absolute path.
     let beside = std::path::Path::new(&argv0)
         .parent()

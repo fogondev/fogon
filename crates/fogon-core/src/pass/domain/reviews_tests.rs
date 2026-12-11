@@ -1,7 +1,7 @@
 //! `AC35b`: the review decision.
 
 use super::*;
-use crate::workflow::domain::ci_gate::Review;
+use crate::check::domain::Review;
 
 fn review(id: u64, user: Option<u64>, state: &str) -> Review {
     Review {

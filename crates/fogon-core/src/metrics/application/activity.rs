@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use super::collect::MetricsError;
 use super::ports::MetricsStore;
-use super::report::UNMAPPED_ROLE;
 use crate::factory::application::StateStore;
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
 use crate::metrics::domain::{
@@ -49,7 +48,7 @@ pub struct ActivityRun {
     pub issue: IssueRef,
     /// The run itself.
     pub run: RunView,
-    /// `<role> on <issue key>`.
+    /// `<project> on <issue key>`.
     pub description: String,
     /// What the screen shows.
     pub status: ActivityStatus,
@@ -128,13 +127,8 @@ pub async fn activity_page(
         .filter_map(|record| {
             let project = names.get(&record.issue.project)?;
             let key = record.issue.key.to_string();
-            let role = record
-                .run
-                .role
-                .map_or(UNMAPPED_ROLE, |role| role.id())
-                .to_owned();
             Some(ActivityRun {
-                description: format!("{role} on {key}"),
+                description: format!("{project} on {key}"),
                 status: activity_status(
                     &record.run,
                     record.issue.status.as_str(),

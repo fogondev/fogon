@@ -94,7 +94,7 @@ pub struct Issue {
     /// True for issues the agent created during the run.
     #[serde(default)]
     pub created_by_agent: bool,
-    /// Who created the issue (a role id or `human`), when the case says.
+    /// Who created the issue (an agent name or `human`), when the case says.
     #[serde(default)]
     pub creator_id: Option<String>,
     /// `agent` or `member`, with `creator_id`.

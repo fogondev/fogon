@@ -18,7 +18,7 @@ use super::protected::Protected;
 use super::shell::{Expansion, ExpansionKind, Scan, Segment, scan, shlex_split};
 use super::{Blocked, Check};
 
-/// Read-only helpers every role may run on top of its own commands.
+/// Read-only helpers every agent may run on top of its own commands.
 ///
 /// If a builtin is ever added here, check whether it assigns variables or evaluates arithmetic
 /// (`printf`, `test` and `[` do, see `check_helper`).
@@ -410,19 +410,13 @@ fn is_directory_change(words: &[String], rules: &Rules) -> bool {
 /// The one command entry that names a subcommand (D53): the QA runner.
 const QA_RUN_ENTRY: &str = "fogon qa run";
 
-/// The entry that lets a role post its header with `fogon handoff` (E-001, toggle `handoff_tool`).
-const HANDOFF_ENTRY: &str = fogon_core::workflow::domain::ci_gate::HANDOFF_ENTRY;
-
-/// Whether the role's `commands` allow this command. `fogon` passes only through the entries
-/// `fogon qa run` (with `qa run` as its first two arguments) and `fogon handoff` (with `handoff`
-/// as its first argument): `fogon qa`, `fogon qa <other>`, `fogon handoffx` and every other
-/// subcommand stay refused.
+/// Whether the agent's `commands` allow this command. `fogon` passes only through the entry
+/// `fogon qa run` (with `qa run` as its first two arguments): `fogon qa`, `fogon qa <other>` and
+/// every other subcommand stay refused.
 fn command_listed(name: &str, args: &[String], policy: &Policy) -> bool {
     if name == "fogon" {
         let listed = |entry: &str| policy.commands.iter().any(|c| c == entry);
-        return (listed(QA_RUN_ENTRY)
-            && matches!(args, [qa, run, ..] if qa == "qa" && run == "run"))
-            || (listed(HANDOFF_ENTRY) && matches!(args, [first, ..] if first == "handoff"));
+        return listed(QA_RUN_ENTRY) && matches!(args, [qa, run, ..] if qa == "qa" && run == "run");
     }
     policy.commands.iter().any(|c| c == name)
 }
@@ -432,14 +426,13 @@ fn check_command_arguments(
     name: &str,
     args: &[String],
     (policy, ctx, moved): (&Policy, &Context, bool),
-    posts: bool,
     scope: Option<&mut Scope>,
 ) -> Check {
     match (name, scope) {
-        ("multica", _) => check_multica(args, (policy, ctx, moved), posts)?,
+        ("multica", _) => check_multica(args, (policy, ctx, moved))?,
         ("git", Some(scope)) => scope.check_git(args)?,
         ("cd" | "pushd", Some(scope)) => scope.change_directory(args),
-        // The rules every role has (aliases, extensions, `api`) are reported before the list.
+        // The rules every agent has (aliases, extensions, `api`) are reported before the list.
         ("gh", _) => {
             check_arguments(name, args)?;
             check_gh_list(args, policy)?;
@@ -492,14 +485,14 @@ fn check_gh_list(args: &[String], policy: &Policy) -> Check {
     } else {
         let shown: String = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
         Err(Blocked::new(format!(
-            "gh subcommand not allowed for this role: {}",
+            "gh subcommand not allowed for this agent: {}",
             shown.chars().take(60).collect::<String>()
         )))
     }
 }
 
-/// A segment's command must be on the role's lists, unless the policy is open (D83): then an
-/// unlisted command runs, and every file it names must be one the role may write.
+/// A segment's command must be on the agent's lists, unless the policy is open (D83): then an
+/// unlisted command runs, and every file it names must be one the agent may write.
 fn check_listed(
     words: &[String],
     policy: &Policy,
@@ -518,7 +511,7 @@ fn check_listed(
         && (SAFE_COMMANDS.contains(&name) || command_listed(name, &words[1..], policy));
     if !listed && !open {
         return Err(Blocked::new(format!(
-            "command not allowed for this role: {name}"
+            "command not allowed for this agent: {name}"
         )));
     }
     if !listed {
@@ -530,55 +523,7 @@ fn check_listed(
     Ok(())
 }
 
-/// Whether a segment is `multica issue comment add` or `fogon handoff` (which posts one): a call
-/// that posts a message the same call may then try to move on.
-fn posts_a_comment(words: &[String]) -> bool {
-    let multica = words.iter().position(|w| basename(w) == "multica");
-    let fogon = words.iter().position(|w| basename(w) == "fogon");
-    multica.is_some_and(|at| {
-        words[at + 1..]
-            .iter()
-            .take(3)
-            .map(String::as_str)
-            .eq(["issue", "comment", "add"])
-    }) || fogon.is_some_and(|at| words.get(at + 1).is_some_and(|w| w == "handoff"))
-}
-
-/// Whether a segment is a `multica` form that can move an issue or decide how it moves.
-fn is_checked_form(words: &[String]) -> bool {
-    let at = |i: usize| words.get(i).map(String::as_str);
-    words.first().is_some_and(|w| basename(w) == "multica")
-        && at(1) == Some("issue")
-        && (matches!(at(2), Some("status" | "update" | "create"))
-            || (at(2) == Some("metadata") && at(3) == Some("set")))
-}
-
-/// FOGO-181 (N7): a call with a checked `multica` form and any environment change is refused, so
-/// `HOME` or `XDG_CONFIG_HOME` cannot point the CLI at another profile.
-fn check_environment(all_words: &[Option<Vec<String>>], rules: &Rules, policy: &Policy) -> Check {
-    if policy.workflow.is_none() {
-        return Ok(());
-    }
-    let mut checked = false;
-    let mut changes = false;
-    for words in all_words.iter().flatten() {
-        let (assignments, command) = split_assignments(words, rules);
-        changes |= !assignments.is_empty()
-            || command.first().is_some_and(|c| {
-                matches!(
-                    basename(c),
-                    "export" | "env" | "set" | "declare" | "typeset" | "unset"
-                )
-            });
-        checked |= is_checked_form(command);
-    }
-    if checked && changes {
-        return Err(Blocked::new("environment change with a status move"));
-    }
-    Ok(())
-}
-
-/// Blocks a `Bash` command the role may not run.
+/// Blocks a `Bash` command the agent may not run.
 pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check {
     let rules = rules()?;
     let text = command
@@ -618,7 +563,6 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
     }
     check_paths(&all_words, rules, ctx)?;
-    check_environment(&all_words, rules, policy)?;
     let changes_dir = all_words
         .iter()
         .flatten()
@@ -628,10 +572,6 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         check_redirect((operator, target), changes_dir, rules, policy, ctx)?;
     }
     let directory_changes = directory_change_ranges(&all_words, &scan, rules);
-    let posts = all_words
-        .iter()
-        .flatten()
-        .any(|words| posts_a_comment(words));
     let mut scope = policy.git_scope.map(|_| Scope::new(ctx));
     let mut directories = Directories::new(ctx);
     for (words, segment) in all_words.into_iter().zip(&scan.segments) {
@@ -651,13 +591,7 @@ pub(super) fn check_bash(command: &str, policy: &Policy, ctx: &Context) -> Check
         }
         check_listed(words, policy, ctx, &mut directories)?;
         let moved = moved_before(&directory_changes, segment);
-        check_command_arguments(
-            name,
-            &words[1..],
-            (policy, ctx, moved),
-            posts,
-            scope.as_mut(),
-        )?;
+        check_command_arguments(name, &words[1..], (policy, ctx, moved), scope.as_mut())?;
         if writes_a_file(name, &words[1..]) {
             return Err(Blocked::new("writing through a read-only helper"));
         }

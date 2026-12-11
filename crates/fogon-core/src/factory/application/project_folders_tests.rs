@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::factory::domain::{
-    AgentDraft, FactoryDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentProfileDraft, FactoryDraft, HumanDraft, OrchestratorDraft, ProjectDraft, RepoDraft,
+    RuntimeDraft,
 };
 
 struct Source(FactoryDraft);
@@ -29,32 +30,20 @@ impl Environment for Env {
     }
 }
 
-fn agent(name: &str, role: &str) -> AgentDraft {
-    AgentDraft {
-        name: name.into(),
-        role: role.into(),
-        provider: "claude-code".into(),
-        runtime: "local".into(),
-        ..AgentDraft::default()
-    }
-}
-
-fn project(name: &str, url: &str, team: &[&str]) -> ProjectDraft {
+fn project(name: &str, url: &str) -> ProjectDraft {
     ProjectDraft {
         name: name.into(),
         repos: vec![RepoDraft {
             url: url.into(),
             home: Some(true),
         }],
-        agent_profile: None,
+        agent_profile: Some("frontier".into()),
         done_criteria: Vec::new(),
-        team: team.iter().map(|t| (*t).to_owned()).collect(),
-        integration_gate: None,
         base_branch: None,
     }
 }
 
-/// A factory with the three agents a CI-gated project needs and one listed project.
+/// A factory with one agent profile and one listed project.
 fn factory_draft() -> FactoryDraft {
     FactoryDraft {
         orchestrator: OrchestratorDraft {
@@ -69,16 +58,13 @@ fn factory_draft() -> FactoryDraft {
             kind: Some("host".into()),
             machine: None,
         }],
-        agents: vec![
-            agent("architect", "architect"),
-            agent("dev", "developer"),
-            agent("gate", "ci-gate"),
-        ],
-        projects: vec![project(
-            "listed",
-            "https://github.com/acme/listed",
-            &["architect", "dev", "gate"],
-        )],
+        agent_profiles: vec![AgentProfileDraft {
+            name: "frontier".into(),
+            provider: "claude-code".into(),
+            runtime: "local".into(),
+            ..AgentProfileDraft::default()
+        }],
+        projects: vec![project("listed", "https://github.com/acme/listed")],
         human: Some(HumanDraft {
             language: Some("en".into()),
         }),
@@ -142,7 +128,7 @@ impl ProjectFolders for FakeFolders {
 }
 
 fn found(name: &str, url: &str) -> FolderProject {
-    FolderProject::Found(project(name, url, &[]))
+    FolderProject::Found(project(name, url))
 }
 
 fn load(draft: FactoryDraft, folders: &FakeFolders) -> Result<LoadedFactory, LoadFactoryError> {
@@ -199,19 +185,6 @@ fn the_projects_are_the_listed_ones_then_one_per_opened_folder() {
             },
         ]
     );
-}
-
-#[test]
-fn a_folder_project_without_a_team_gets_the_whole_brigade() {
-    let folders = FakeFolders::with(&[("/home/a/p", found("p", "https://github.com/acme/p"))]);
-    let loaded = load(factory_draft(), &folders).unwrap();
-    let project = &loaded.factory.projects()[1];
-    let team: Vec<&str> = project
-        .team
-        .iter()
-        .map(crate::shared::domain::Name::as_str)
-        .collect();
-    assert_eq!(team, ["architect", "dev", "gate"]);
 }
 
 #[test]
@@ -272,8 +245,8 @@ fn an_invalid_project_file_is_a_load_error_that_names_the_folder() {
 
 #[test]
 fn the_problems_of_a_folder_project_point_at_its_file_not_at_an_index() {
-    let mut bad = project("bad", "ssh://not-allowed/x", &[]);
-    bad.integration_gate = Some("nope".into());
+    let mut bad = project("bad", "ssh://not-allowed/x");
+    bad.base_branch = Some("bad branch".into());
     let folders = FakeFolders::with(&[("/home/a/bad", FolderProject::Found(bad))]);
     let found = issues(factory_draft(), &folders);
     assert!(!found.is_empty());
@@ -472,7 +445,6 @@ fn a_clone_without_fogon_gets_the_skeleton_and_a_project_file() {
     assert_eq!(draft.repos[0].url, "https://github.com/acme/shop");
     assert_eq!(draft.repos[0].home, Some(true));
     assert_eq!(draft.base_branch.as_deref(), Some("main"));
-    assert!(draft.team.is_empty());
     assert_eq!(
         *world.folders.opened.borrow(),
         [PathBuf::from("/home/a/shop")]

@@ -1,8 +1,8 @@
 //! The shape of `factory.yaml`, as private serde types that map 1:1 into the core's draft.
 
 use fogon_core::factory::domain::{
-    AgentDraft, AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft,
-    PriceDraft, ProjectDraft, RepoDraft, RuntimeDraft,
+    AgentProfileDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft,
+    ProjectAllowDraft, ProjectDraft, RepoDraft, RuntimeDraft,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ pub(crate) struct FileDto {
     #[serde(default)]
     runtimes: Vec<RuntimeDto>,
     #[serde(default)]
-    agents: Vec<AgentDto>,
+    allow: BTreeMap<String, Vec<AllowDto>>,
     #[serde(default)]
     agent_profiles: Vec<AgentProfileDto>,
     #[serde(default)]
@@ -28,25 +28,6 @@ pub(crate) struct FileDto {
     attribution: Option<bool>,
     stack_commands: Option<Vec<String>>,
     telemetry: Option<bool>,
-    routing: Option<SwitchDto>,
-}
-
-/// A switch: `on` and `off` as words, or as the booleans a YAML 1.1 reader makes of them.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum SwitchDto {
-    Flag(bool),
-    Word(String),
-}
-
-impl SwitchDto {
-    fn word(self) -> String {
-        match self {
-            Self::Flag(true) => "on".to_owned(),
-            Self::Flag(false) => "off".to_owned(),
-            Self::Word(word) => word,
-        }
-    }
 }
 
 /// A provider: the id alone (billing `api`) or `{ id, billing }`.
@@ -99,22 +80,6 @@ struct RuntimeDto {
     machine: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgentDto {
-    name: String,
-    display_name: Option<String>,
-    role: String,
-    provider: String,
-    runtime: String,
-    personality: Option<String>,
-    autonomy: Option<String>,
-    verbosity: Option<String>,
-    strictness: Option<String>,
-    #[serde(default)]
-    allow: Vec<AllowDto>,
-}
-
 /// An agent profile (D104): what runs a project's agent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,7 +92,7 @@ struct AgentProfileDto {
     harness: Option<String>,
 }
 
-/// One entry of an agent's `allow`: `{command: <program>}` or `{multica: <words>}`. The core says
+/// One entry of a project's `allow`: `{command: <program>}` or `{multica: <words>}`. The core says
 /// whether it has exactly one of them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,9 +109,6 @@ pub(crate) struct ProjectDto {
     agent_profile: Option<String>,
     #[serde(default)]
     done_criteria: Vec<String>,
-    #[serde(default)]
-    team: Vec<String>,
-    integration_gate: Option<String>,
     base_branch: Option<String>,
 }
 
@@ -189,8 +151,6 @@ impl ProjectDto {
                 .collect(),
             agent_profile: self.agent_profile,
             done_criteria: self.done_criteria,
-            team: self.team,
-            integration_gate: self.integration_gate,
             base_branch: self.base_branch,
         }
     }
@@ -206,9 +166,6 @@ pub(crate) struct ProjectFileDto {
     agent_profile: Option<String>,
     #[serde(default)]
     done_criteria: Vec<String>,
-    #[serde(default)]
-    team: Vec<String>,
-    integration_gate: Option<String>,
     base_branch: Option<String>,
 }
 
@@ -219,8 +176,6 @@ impl ProjectFileDto {
             repos: self.repos,
             agent_profile: self.agent_profile,
             done_criteria: self.done_criteria,
-            team: self.team,
-            integration_gate: self.integration_gate,
             base_branch: self.base_branch,
         }
         .into_draft()
@@ -292,21 +247,12 @@ impl FileDto {
                     machine: runtime.machine,
                 })
                 .collect(),
-            agents: self
-                .agents
+            allow: self
+                .allow
                 .into_iter()
-                .map(|agent| AgentDraft {
-                    name: agent.name,
-                    display_name: agent.display_name,
-                    role: agent.role,
-                    provider: agent.provider,
-                    runtime: agent.runtime,
-                    personality: agent.personality,
-                    autonomy: agent.autonomy,
-                    verbosity: agent.verbosity,
-                    strictness: agent.strictness,
-                    allow: agent
-                        .allow
+                .map(|(project, rules)| ProjectAllowDraft {
+                    project,
+                    rules: rules
                         .into_iter()
                         .map(|entry| AllowDraft {
                             command: entry.command,
@@ -339,7 +285,6 @@ impl FileDto {
             attribution: self.attribution,
             stack_commands: self.stack_commands,
             telemetry: self.telemetry,
-            routing: self.routing.map(SwitchDto::word),
         }
     }
 }

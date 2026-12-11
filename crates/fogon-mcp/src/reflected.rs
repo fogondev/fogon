@@ -1,6 +1,6 @@
-//! `fogon-mcp reflected`: the hook Claude Code runs when a role's turn is about to end (D71).
+//! `fogon-mcp reflected`: the hook Claude Code runs when an agent's turn is about to end (D71).
 //! In a run on an issue at `ready_for_human` (or `done`) whose agent has not closed its part of the task yet, it blocks the
-//! end once, telling the role to reflect. Anywhere else it does nothing.
+//! end once, telling the agent to reflect. Anywhere else it does nothing.
 //!
 //! It never traps a run: when Claude Code reports that a stop hook already kept the turn going
 //! (`stop_hook_active`), or anything cannot be read, it lets the turn end, with one stderr line
@@ -37,7 +37,7 @@ pub(crate) fn run(args: &ServeArgs, stdin: &mut dyn Read) -> ExitCode {
                 "reason": format!(
                     "Before you finish: {key} is ready for the human and you have not reflected on it yet \
                      (D71). {}",
-                    fogon_brasa::reflection_instruction(&key, &args.role)
+                    fogon_brasa::reflection_instruction(&key, &args.project)
                 ),
             });
             let _ = writeln!(std::io::stdout(), "{decision}");

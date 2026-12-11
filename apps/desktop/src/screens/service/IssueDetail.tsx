@@ -44,7 +44,7 @@ const RUN_LIMIT = 50;
  */
 export type IssuePlace =
   | { kind: "rail"; firedAt: string | null; repo: string | null }
-  | { kind: "burner"; agent: string; role: string; state: StationState; since: number | null }
+  | { kind: "burner"; agent: string; project: string; state: StationState; since: number | null }
   | { kind: "pass"; prCount: number; waitingSeconds: number | null };
 
 /** What the detail says when its runs fail to load (`app/errors.tsx` has the shared words). */
@@ -63,7 +63,7 @@ function turn(run: ActivityRun): TicketLogEntry {
   ].filter((part): part is string => part !== null);
   return {
     id: run.id,
-    station: run.role ?? run.agent ?? "unmapped",
+    station: run.agent ?? "unmapped",
     agent: run.agent ?? undefined,
     name: stationName(run.agent),
     status: runStatus(run.activity_status),
@@ -104,10 +104,10 @@ function Where({ place }: { place: IssuePlace }) {
       <Section title="On the burner">
         <Card variant="panel" className="flex min-w-0 items-center gap-4">
           {/* The ticket's station standing on its stove, as on the board. */}
-          <Burner station={place.role} agent={place.agent} state={state} />
+          <Burner station={place.agent} agent={place.agent} state={state} />
           <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
             <span
-              className={`max-w-full truncate text-body-lg font-semibold ${roleInk(place.role, place.agent)}`}
+              className={`max-w-full truncate text-body-lg font-semibold ${roleInk(place.agent, place.agent)}`}
             >
               {stationName(place.agent)}
             </span>

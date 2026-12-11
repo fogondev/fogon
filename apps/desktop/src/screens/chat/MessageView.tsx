@@ -1,15 +1,6 @@
 import type { components } from "@fogon/fogond-client";
-import {
-  Bubble,
-  HOVER_GROUP,
-  HoverTime,
-  IssueLink,
-  roleInk,
-  StationAvatar,
-  Timestamp,
-} from "@fogon/ui";
+import { Bubble, HOVER_GROUP, HoverTime, StationAvatar, Timestamp } from "@fogon/ui";
 import { CircleAlert } from "lucide-react";
-import { routerLink } from "../../app/links.tsx";
 import { AgentText } from "./AgentText.tsx";
 import { type AnswerHandler, CardView } from "./CardView.tsx";
 import { SafeText } from "./SafeText.tsx";
@@ -18,7 +9,7 @@ export type ChatMessage = components["schemas"]["ChatMessage"];
 
 const AUTHORS: Record<ChatMessage["author"], string> = {
   human: "You",
-  chief_of_staff: "Agent",
+  agent: "Agent",
   fogond: "Fogón",
   other: "Someone else",
 };
@@ -28,7 +19,7 @@ const AUTHORS: Record<ChatMessage["author"], string> = {
  * else by initials. The human has none: their messages are the filled ones on the right.
  */
 const AVATARS: Record<Exclude<ChatMessage["author"], "human">, string> = {
-  chief_of_staff: "chief-of-staff",
+  agent: "agent",
   fogond: "fogond",
   other: "someone-else",
 };
@@ -104,7 +95,6 @@ export function MessageView({
       </li>
     );
   }
-  const note = message.source === "issue" ? message.issue : null;
   return (
     <li
       data-author={author}
@@ -116,22 +106,7 @@ export function MessageView({
       <div className="flex min-w-0 flex-col gap-2">
         {first ? (
           <p className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-body">
-            <span
-              className={`font-semibold ${author === "chief_of_staff" ? roleInk(AVATARS[author], AVATARS[author]) : "text-ink-foreground"}`}
-            >
-              {AUTHORS[author]}
-            </span>
-            {note === null ? null : (
-              <span className="flex min-w-0 items-baseline gap-1 text-ink-muted">
-                on
-                <IssueLink
-                  issueKey={note.key}
-                  title={note.title}
-                  href={`/pass/${note.key}`}
-                  renderLink={routerLink}
-                />
-              </span>
-            )}
+            <span className={`font-semibold text-ink-foreground`}>{AUTHORS[author]}</span>
             <Timestamp at={message.at} format="time" className="text-label text-ink-faint" />
           </p>
         ) : null}

@@ -9,9 +9,9 @@ use crate::shared::domain::Secret;
 
 use super::*;
 use crate::factory::domain::{
-    AgentDraft, Billing, Factory, FactoryDraft, HumanDraft, IntegrationGate, Level,
-    OrchestratorDraft, OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, Role,
-    RuntimeDraft, RuntimeKind, TokenSource,
+    AgentProfileDraft, Billing, Factory, FactoryDraft, HumanDraft, OrchestratorDraft,
+    OrchestratorKind, PriceDraft, ProjectDraft, Provider, RepoDraft, RuntimeDraft, RuntimeKind,
+    TokenSource,
 };
 
 const TOKEN: &str = "distinctive-token-value-42";
@@ -59,13 +59,12 @@ impl Environment for FakeEnv {
     }
 }
 
-fn agent(name: &str, role: &str) -> AgentDraft {
-    AgentDraft {
+fn profile(name: &str) -> AgentProfileDraft {
+    AgentProfileDraft {
         name: name.into(),
-        role: role.into(),
         provider: "claude-code".into(),
         runtime: "local".into(),
-        ..AgentDraft::default()
+        ..AgentProfileDraft::default()
     }
 }
 
@@ -85,12 +84,8 @@ fn valid() -> FactoryDraft {
             kind: Some("host".into()),
             machine: None,
         }],
-        agents: vec![
-            agent("architect", "architect"),
-            agent("dev", "developer"),
-            agent("gate", "ci-gate"),
-        ],
-        agent_profiles: Vec::new(),
+        allow: Vec::new(),
+        agent_profiles: vec![profile("fast"), profile("frontier"), profile("small")],
         projects: vec![ProjectDraft {
             name: "fogon".into(),
             repos: vec![
@@ -103,10 +98,8 @@ fn valid() -> FactoryDraft {
                     home: None,
                 },
             ],
-            agent_profile: None,
+            agent_profile: Some("frontier".into()),
             done_criteria: Vec::new(),
-            team: vec!["architect".into(), "dev".into(), "gate".into()],
-            integration_gate: None,
             base_branch: None,
         }],
         human: Some(HumanDraft {
@@ -116,7 +109,6 @@ fn valid() -> FactoryDraft {
         attribution: None,
         stack_commands: None,
         telemetry: None,
-        routing: None,
     }
 }
 
@@ -162,23 +154,13 @@ fn a_valid_draft_loads_into_typed_parts() {
     assert_eq!(factory.providers(), [Provider::ClaudeCode]);
     assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
     assert_eq!(factory.runtimes()[0].name.as_str(), "local");
-    let agents = factory.agents();
-    assert_eq!(agents.len(), 3);
-    assert_eq!(agents[1].role, Role::Developer);
-    assert_eq!(agents[1].runtime.as_str(), "local");
-    assert_eq!(
-        (
-            agents[0].autonomy,
-            agents[0].verbosity,
-            agents[0].strictness
-        ),
-        (Level::Medium, Level::Medium, Level::Medium)
-    );
+    let profiles = factory.agent_profiles();
+    assert_eq!(profiles.len(), 3);
+    assert_eq!(profiles[1].runtime.as_str(), "local");
     let project = &factory.projects()[0];
     assert_eq!(project.name.as_str(), "fogon");
     assert!(project.repos[0].home && !project.repos[1].home);
-    assert_eq!(project.team.len(), 3);
-    assert_eq!(project.integration_gate, IntegrationGate::Ci);
+    assert_eq!(project.agent_profile.as_str(), "frontier");
     assert_eq!(project.base_branch, "develop");
     assert_eq!(factory.human().language.as_str(), "es-AR");
 }
@@ -259,25 +241,18 @@ fn omitted_optional_parts_take_their_defaults() {
     let mut draft = valid();
     draft.providers.clear();
     draft.runtimes.clear();
-    draft.agents.clear();
+    draft.agent_profiles.clear();
     draft.projects.clear();
     draft.human = None;
     let factory = load(draft, &FakeEnv::standard()).unwrap();
-    assert!(factory.agents().is_empty() && factory.projects().is_empty());
+    assert!(factory.agent_profiles().is_empty() && factory.projects().is_empty());
     assert_eq!(factory.human().language.as_str(), "en");
 
     let mut draft = valid();
     draft.runtimes[0].kind = None;
-    draft.agents[0].personality = Some("calm".into());
-    draft.agents[0].autonomy = Some("high".into());
-    draft.agents[0].verbosity = Some("low".into());
-    draft.agents[0].strictness = Some("medium".into());
     draft.human = Some(HumanDraft { language: None });
     let factory = load(draft, &FakeEnv::standard()).unwrap();
     assert_eq!(factory.runtimes()[0].kind, RuntimeKind::Host);
-    let first = &factory.agents()[0];
-    assert_eq!(first.personality.as_deref(), Some("calm"));
-    assert_eq!((first.autonomy, first.verbosity), (Level::High, Level::Low));
     assert_eq!(factory.human().language.as_str(), "en");
 }
 
@@ -295,91 +270,17 @@ fn broken_references_fail_with_the_field_path() {
     let env = FakeEnv::standard();
 
     let mut draft = valid();
-    draft.agents[1].runtime = "remote".into();
+    draft.agent_profiles[0].runtime = "remote".into();
     assert_eq!(
         only_issue(draft, &env),
-        "agents[1].runtime: unknown runtime \"remote\" (declared runtimes: local)"
+        "agent_profiles[0].runtime: unknown runtime \"remote\" (declared runtimes: local)"
     );
 
     let mut draft = valid();
-    draft.providers = vec!["codex".into()];
-    draft.agents.truncate(1);
-    draft.projects[0].team.truncate(1);
+    draft.agent_profiles[2].provider = "codex".into();
     assert_eq!(
         only_issue(draft, &env),
-        "agents[0].provider: provider 'claude-code' is not listed in providers"
-    );
-}
-
-#[test]
-fn a_broken_reference_to_a_provider_or_team_member_is_reported_once() {
-    let env = FakeEnv::standard();
-    let mut draft = valid();
-    draft.providers = vec!["codex".into()];
-    let found = issues(draft, &env);
-    assert_eq!(found.len(), 3, "{found:?}");
-    assert!(
-        found
-            .iter()
-            .all(|line| line.contains("not listed in providers"))
-    );
-
-    let mut draft = valid();
-    draft.projects[0].team.push("ghost".into());
-    assert_eq!(
-        only_issue(draft, &env),
-        "projects[0].team[3]: unknown agent \"ghost\""
-    );
-}
-
-/// AC28: `integration_gate` defaults to `ci`, accepts `devops`, refuses anything else, and the
-/// team must have the agent of the gate it chooses.
-#[test]
-fn the_integration_gate_is_checked_against_the_team() {
-    let env = FakeEnv::standard();
-    let factory = load(valid(), &env).unwrap();
-    assert_eq!(factory.projects()[0].integration_gate, IntegrationGate::Ci);
-
-    let mut draft = valid();
-    draft.projects[0].integration_gate = Some("devops".into());
-    assert_eq!(
-        only_issue(draft.clone(), &env),
-        "projects[0].team: integration_gate devops needs an agent with role devops on the team"
-    );
-    draft.agents.push(agent("ops", "devops"));
-    draft.projects[0].team.push("ops".into());
-    let factory = load(draft, &env).unwrap();
-    assert_eq!(
-        factory.projects()[0].integration_gate,
-        IntegrationGate::DevOps
-    );
-
-    let mut draft = valid();
-    draft.projects[0].integration_gate = Some("none".into());
-    assert_eq!(
-        only_issue(draft, &env),
-        "projects[0].integration_gate: \"none\" is not one of: ci, devops"
-    );
-
-    let mut draft = valid();
-    draft.agents.pop();
-    draft.projects[0].team.pop();
-    assert_eq!(
-        only_issue(draft, &env),
-        "projects[0].team: integration_gate ci needs an agent with role ci-gate on the team"
-    );
-}
-
-/// The hook of the `ci-gate` role is a Claude Code hook: another provider is refused.
-#[test]
-fn a_ci_gate_agent_must_use_claude_code() {
-    let env = FakeEnv::standard();
-    let mut draft = valid();
-    draft.providers.push("codex".into());
-    draft.agents[2].provider = "codex".into();
-    assert_eq!(
-        only_issue(draft, &env),
-        "agents[2].provider: the ci-gate role needs the claude-code provider (its hook is a Claude Code hook)"
+        "agent_profiles[2].provider: provider 'codex' is not listed in providers"
     );
 }
 
@@ -420,18 +321,12 @@ fn check_cases(cases: Vec<(Mutation, &str)>) {
 fn name_and_kind_rules_fail_with_the_field_path() {
     let cases: Vec<(Mutation, &str)> = vec![
         (
-            Box::new(|d| {
-                d.agents[0].name = "Bad Name".into();
-                d.projects[0].team.remove(0);
-            }),
-            "agents[0].name: invalid name \"Bad Name\": a name must start with a lowercase letter",
+            Box::new(|d| d.agent_profiles[0].name = "Bad Name".into()),
+            "agent_profiles[0].name: invalid name \"Bad Name\": a name must start with a lowercase letter",
         ),
         (
-            Box::new(|d| {
-                d.agents[1].name = "architect".into();
-                d.projects[0].team.truncate(1);
-            }),
-            "agents[1].name: duplicate agent name 'architect' (also agents[0])",
+            Box::new(|d| d.agent_profiles[2].name = "fast".into()),
+            "agent_profiles[2].name: duplicate agent profile name 'fast'",
         ),
         (
             Box::new(|d| d.runtimes.push(d.runtimes[0].clone())),
@@ -450,12 +345,8 @@ fn name_and_kind_rules_fail_with_the_field_path() {
             "providers[1]: unknown provider \"gpt\" (known: claude-code, codex, gemini)",
         ),
         (
-            Box::new(|d| d.agents[0].role = "wizard".into()),
-            "agents[0].role: unknown role \"wizard\" (known: chief-of-staff, architect, developer, devops, ciso, qa, ci-gate)",
-        ),
-        (
-            Box::new(|d| d.agents[0].provider = "gpt".into()),
-            "agents[0].provider: unknown provider \"gpt\" (known: claude-code, codex, gemini)",
+            Box::new(|d| d.agent_profiles[0].provider = "gpt".into()),
+            "agent_profiles[0].provider: unknown provider \"gpt\" (known: claude-code, codex, gemini)",
         ),
         (
             Box::new(|d| d.runtimes[0].kind = Some("docker".into())),
@@ -493,18 +384,6 @@ fn project_and_setting_rules_fail_with_the_field_path() {
             "projects[0].repos[1].url: must not be empty",
         ),
         (
-            Box::new(|d| d.projects[0].team.push("dev".into())),
-            "projects[0].team[3]: duplicate team member 'dev'",
-        ),
-        (
-            Box::new(|d| d.agents[0].autonomy = Some("extreme".into())),
-            "agents[0].autonomy: \"extreme\" is not one of low, medium, high",
-        ),
-        (
-            Box::new(|d| d.agents[0].strictness = Some("x".into())),
-            "agents[0].strictness: \"x\" is not one of low, medium, high",
-        ),
-        (
             Box::new(|d| {
                 d.human = Some(HumanDraft {
                     language: Some("Spanish".into()),
@@ -512,27 +391,16 @@ fn project_and_setting_rules_fail_with_the_field_path() {
             }),
             "human.language: \"Spanish\" is not a language tag such as 'es' or 'es-AR'",
         ),
-        (
-            Box::new(|d| d.agents[0].personality = Some("x".repeat(1001))),
-            "agents[0].personality: at most 1000 characters, got 1001",
-        ),
     ];
     check_cases(cases);
-}
-
-#[test]
-fn a_personality_of_exactly_1000_characters_is_accepted() {
-    let mut draft = valid();
-    draft.agents[0].personality = Some("x".repeat(1000));
-    assert!(load(draft, &FakeEnv::standard()).is_ok());
 }
 
 #[test]
 fn every_problem_is_reported_in_file_order() {
     let mut draft = valid();
     draft.orchestrator.kind = "jira".into();
-    draft.agents[0].role = "wizard".into();
-    draft.agents[1].runtime = "remote".into();
+    draft.agent_profiles[0].provider = "gpt".into();
+    draft.agent_profiles[2].runtime = "remote".into();
     draft.projects[0].repos[0].home = None;
     draft.human = Some(HumanDraft {
         language: Some("??".into()),
@@ -549,8 +417,8 @@ fn every_problem_is_reported_in_file_order() {
             "orchestrator.type",
             "orchestrator.token",
             "orchestrator.workspace",
-            "agents[0].role",
-            "agents[1].runtime",
+            "agent_profiles[0].provider",
+            "agent_profiles[2].runtime",
             "projects[0].repos",
             "human.language",
         ]
@@ -625,20 +493,8 @@ fn references_outside_the_orchestrator_fields_are_rejected() {
     let env = FakeEnv::standard();
     let cases: Vec<(Mutation, &str)> = vec![
         (
-            Box::new(|d| d.agents[0].name = "${MULTICA_X}".into()),
-            "agents[0].name",
-        ),
-        (
-            Box::new(|d| d.agents[0].personality = Some("${MULTICA_API_TOKEN}".into())),
-            "agents[0].personality",
-        ),
-        (
             Box::new(|d| d.projects[0].repos[0].url = "https://${MULTICA_API_TOKEN}@x".into()),
             "projects[0].repos[0].url",
-        ),
-        (
-            Box::new(|d| d.projects[0].team[0] = "${FOGON_X}".into()),
-            "projects[0].team[0]",
         ),
         (
             Box::new(|d| d.providers[0] = "${FOGON_X}".into()),
@@ -722,9 +578,9 @@ fn variables_outside_the_namespace_are_never_read() {
 #[test]
 fn file_text_in_messages_is_escaped_and_truncated() {
     let mut draft = valid();
-    draft.agents[0].name = "evil\u{1b}[31m\nname".into();
-    draft.agents[1].role = "r".repeat(200);
-    draft.projects[0].team.clear();
+    draft.agent_profiles[0].name = "evil\u{1b}[31m\nname".into();
+    draft.agent_profiles[1].provider = "r".repeat(200);
+    draft.projects[0].agent_profile = Some("small".into());
     let found = issues(draft, &FakeEnv::standard());
     assert_eq!(found.len(), 2);
     for line in &found {
@@ -757,7 +613,6 @@ fn the_sync_keys_load_and_are_checked() {
     let mut draft = valid();
     draft.memory_repo = Some("https://github.com/fogondev/brigade-memory".into());
     draft.runtimes[0].machine = Some("fogon-mac-mini.local_1".into());
-    draft.agents[0].display_name = Some("  Chief of Staff  ".into());
     let factory = load(draft, &env).unwrap();
     assert_eq!(
         factory.memory_repo(),
@@ -766,10 +621,6 @@ fn the_sync_keys_load_and_are_checked() {
     assert_eq!(
         factory.runtimes()[0].machine.as_deref(),
         Some("fogon-mac-mini.local_1")
-    );
-    assert_eq!(
-        factory.agents()[0].display_name.as_deref(),
-        Some("Chief of Staff")
     );
 
     let cases: Vec<(Mutation, &str)> = vec![
@@ -788,22 +639,6 @@ fn the_sync_keys_load_and_are_checked() {
         (
             Box::new(|d| d.runtimes[0].machine = Some("bad host".into())),
             "runtimes[0].machine: must have 1 to 63 characters: ASCII letters, digits, '.', '-' and '_'",
-        ),
-        (
-            Box::new(|d| d.agents[0].display_name = Some("   ".into())),
-            "agents[0].display_name: must have 1 to 64 characters after trimming, without control characters",
-        ),
-        (
-            Box::new(|d| d.agents[0].display_name = Some("a".repeat(65))),
-            "agents[0].display_name: must have 1 to 64 characters after trimming, without control characters",
-        ),
-        (
-            Box::new(|d| d.agents[0].display_name = Some("a\u{1b}b".into())),
-            "agents[0].display_name: must have 1 to 64 characters after trimming, without control characters",
-        ),
-        (
-            Box::new(|d| d.agents[0].display_name = Some("${MULTICA_URL}".into())),
-            "agents[0].display_name: environment variable references are only allowed in orchestrator.url, orchestrator.token and orchestrator.workspace",
         ),
     ];
     for (mutate, expected) in cases {
@@ -868,7 +703,7 @@ fn a_bad_stack_command_fails_with_its_position() {
     for (entry, expected) in [
         (
             "sudo",
-            "stack_commands[1]: \"sudo\" may never be granted to a role",
+            "stack_commands[1]: \"sudo\" may never be granted to an agent",
         ),
         (
             "No De",
@@ -898,13 +733,13 @@ fn install_inputs_take_everything_from_the_factory_and_the_flag_wins_for_the_sta
         options.orchestrator_host.as_deref(),
         Some("multica.example.com")
     );
-    assert_eq!(options.repos, ["https://github.com/fogondev/fogon"]);
+    assert_eq!(
+        options.project_agents[0].repos,
+        ["https://github.com/fogondev/fogon"]
+    );
     let mcp = options.mcp.unwrap();
-    // Memory is the project's (harness v2, S2): the install names it, the role does not.
-    assert_eq!(mcp.project, "fogon");
-    let agents = mcp.agents;
-    assert_eq!(agents["architect"], "architect");
-    assert_eq!(agents["developer"], "dev");
+    // One project agent per project (D105): its station is the project's name.
+    assert_eq!(mcp.project_of("fogon"), Some("fogon"));
 
     let flag = Some(StackCommands::new(vec!["node".into()]));
     let options = install_inputs(&factory, MachinePaths::placeholders(), flag).unwrap();
@@ -912,10 +747,28 @@ fn install_inputs_take_everything_from_the_factory_and_the_flag_wins_for_the_sta
 }
 
 #[test]
-fn install_inputs_key_memory_by_the_one_project_and_refuse_several() {
+fn install_inputs_make_one_station_per_project() {
     use crate::factory::application::{MachinePaths, install_inputs};
     let env = FakeEnv::standard();
-    // A factory with no project has no name to key memory by: it keeps the shared `default`.
+    let mut two = valid();
+    let mut second = two.projects[0].clone();
+    second.name = "other".into();
+    two.projects.push(second);
+    let options = install_inputs(
+        &load(two, &env).unwrap(),
+        MachinePaths::placeholders(),
+        None,
+    )
+    .unwrap();
+    let stations: Vec<&str> = options
+        .project_agents
+        .iter()
+        .map(|a| a.station.as_str())
+        .collect();
+    assert_eq!(stations, ["fogon", "other"]);
+    let mcp = options.mcp.unwrap();
+    assert_eq!(mcp.project_of("other"), Some("other"));
+
     let mut none = valid();
     none.projects.clear();
     let options = install_inputs(
@@ -924,36 +777,5 @@ fn install_inputs_key_memory_by_the_one_project_and_refuse_several() {
         None,
     )
     .unwrap();
-    assert_eq!(options.mcp.unwrap().project, "default");
-
-    let mut two = valid();
-    let mut second = two.projects[0].clone();
-    second.name = "other".into();
-    two.projects.push(second);
-    let error = install_inputs(
-        &load(two, &env).unwrap(),
-        MachinePaths::placeholders(),
-        None,
-    )
-    .unwrap_err();
-    let text = error.to_string();
-    assert!(
-        text.contains("exactly one project") && text.contains("fogon, other"),
-        "{text}"
-    );
-}
-
-#[test]
-fn install_inputs_refuse_a_role_with_two_agents_with_the_message_install_prints() {
-    use crate::factory::application::{MachinePaths, install_inputs};
-    let env = FakeEnv::standard();
-    let mut draft = valid();
-    draft.agents.push(agent("dev2", "developer"));
-    draft.projects[0].team.push("dev2".into());
-    let factory = load(draft, &env).unwrap();
-    let error = install_inputs(&factory, MachinePaths::placeholders(), None).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "role developer has 2 agents (dev, dev2): the memory server needs exactly one per role"
-    );
+    assert_eq!(options.project_agents, []);
 }

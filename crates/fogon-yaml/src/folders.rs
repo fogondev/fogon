@@ -80,15 +80,6 @@ pub fn render_project(project: &ProjectDraft) -> String {
             let _ = writeln!(out, "  - {}", quoted(criterion));
         }
     }
-    if !project.team.is_empty() {
-        out.push_str("team:\n");
-        for member in &project.team {
-            let _ = writeln!(out, "  - {}", quoted(member));
-        }
-    }
-    if let Some(gate) = &project.integration_gate {
-        let _ = writeln!(out, "integration_gate: {}", quoted(gate));
-    }
     if let Some(base) = &project.base_branch {
         let _ = writeln!(out, "base_branch: {}", quoted(base));
     }

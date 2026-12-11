@@ -506,7 +506,6 @@ mod tests {
     async fn a_factory_without_runtimes_asks_for_no_runtimes() {
         let mut draft = crate::factory::application::plan_tests::draft();
         draft.runtimes.clear();
-        draft.agents.clear();
         draft.agent_profiles.clear();
         draft.projects.clear();
         draft.memory_repo = None;

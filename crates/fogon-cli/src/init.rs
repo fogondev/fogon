@@ -1161,7 +1161,7 @@ mod tests {
 
     #[test]
     fn enter_on_replace_keeps_the_existing_file() {
-        let old = "# mine\norchestrator:\n  type: multica\n  url: <URL>\n  workspace: acme\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagents:\n  - name: developer\n    role: developer\n    provider: claude-code\n    runtime: local\n";
+        let old = "# mine\norchestrator:\n  type: multica\n  url: <URL>\n  workspace: acme\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n";
         // The existing file already says where Multica is, so only the token is asked first.
         let answers = [TOKEN, "2", "", "", ""];
         let (asked, shown, file) = interactive(Some(old), &answers);

@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
+use fogon_core::issue_thread::application::IssueThreads;
+use fogon_core::issue_thread::domain::IssueRef;
 use fogon_core::shared::domain::Secret;
-use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
-use fogon_core::workflow::domain::IssueRef;
 use serde::Deserialize;
 
 /// The variable naming the per-turn file of a warm agent process.
@@ -46,11 +46,10 @@ pub trait RunSource: Send + Sync {
     fn current(&self) -> Result<RunAccess, String>;
 }
 
-/// What a run reaches the orchestrator through, with its own credential: its issues and their
-/// wakeups (D71).
-pub trait RunPorts: IssueThreads + IssueWakeups {}
+/// What a run reaches the orchestrator through, with its own credential: its issues.
+pub trait RunPorts: IssueThreads {}
 
-impl<T: IssueThreads + IssueWakeups + ?Sized> RunPorts for T {}
+impl<T: IssueThreads + ?Sized> RunPorts for T {}
 
 /// Builds the orchestrator access of a run.
 pub type Connect = Arc<dyn Fn(&RunAccess) -> Result<Arc<dyn RunPorts>, String> + Send + Sync>;
@@ -165,7 +164,7 @@ impl Runs {
     }
 
     /// The current run, its issue and its orchestrator access; `None` when the run works on no
-    /// issue, as a chat turn of the Chief of Staff does.
+    /// issue (a chat turn).
     pub(crate) async fn current_if_any(&self) -> Result<Option<CurrentRun>, String> {
         let run = self.source.current()?;
         let ports = (self.connect)(&run)?;

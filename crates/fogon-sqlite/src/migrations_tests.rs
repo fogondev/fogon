@@ -131,7 +131,6 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
             NewProject {
                 name: name("fogon"),
                 home_repo: "https://github.com/fogondev/fogon".into(),
-                team: vec![],
                 remote_id: remote("p1"),
             },
         )
@@ -140,7 +139,7 @@ async fn ac22_migration_2_applies_on_a_version_1_database_and_keeps_its_rows() {
     }
     let v2 = SqliteStateStore::open(&path).await.expect("open v2");
     let applied = versions(&path).await;
-    assert_eq!(applied.len(), 16);
+    assert_eq!(applied.len(), 17);
     assert_eq!(applied[0], (1, "create_state_tables".into()));
     assert_eq!(applied[9], (10, "add_routing_escalations".into()));
     assert_eq!(v2.agents(&scope).await.expect("agents").len(), 1);
@@ -169,7 +168,7 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     drop(store);
     let mut conn = raw(&path).await;
     sqlx::query(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (17, 'future', 0)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (18, 'future', 0)",
     )
     .execute(&mut conn)
     .await
@@ -181,8 +180,8 @@ async fn ac4_a_newer_schema_fails_and_leaves_the_file_untouched() {
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 17,
-            supported: 16
+            found: 18,
+            supported: 17
         }
     );
     assert!(error.to_string().contains("upgrade Fogón"));
@@ -280,4 +279,213 @@ fn ac16_every_migration_renders_for_sqlite_and_postgres() {
     let (insert, values) = record_applied(&m1(), 7).build(PostgresQueryBuilder);
     assert!(insert.contains("INSERT INTO"));
     assert_eq!(values.0.len(), 3);
+}
+
+/// Migration 17 on a database written by the previous build (v1..v16): the role model leaves, the
+/// rows the new build still needs stay readable and writable.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one fixture, told step by step
+async fn migration_17_drops_the_role_model_and_keeps_a_v16_database_working() {
+    use fogon_core::approval::application::{ApprovalStore, NewRefusal};
+    use fogon_core::approval::domain::Kind;
+    use fogon_core::factory::application::StateStore;
+    use fogon_core::factory::domain::{NewRuntime, RemoteId, RuntimeKind, StateScope, Timestamp};
+    use fogon_core::metrics::application::MetricsStore;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    let scope = StateScope::new("s").expect("scope");
+    let remote = |v: &str| RemoteId::new(v).expect("remote");
+    let runtime_id;
+    {
+        let v16 = SqliteStateStore::open_with(&path, &migrations()[..16])
+            .await
+            .expect("open v16");
+        let runtime = v16
+            .insert_runtime(
+                &scope,
+                NewRuntime {
+                    name: "local".parse().expect("name"),
+                    kind: RuntimeKind::Host,
+                    remote_id: remote("rt"),
+                },
+            )
+            .await
+            .expect("runtime");
+        runtime_id = runtime.id.to_string();
+        let mut conn = raw(&path).await;
+        for sql in [
+            // An agent of the old brigade: a role, no project.
+            format!("INSERT INTO agents (id, scope, name, role, provider, runtime_id, remote_id) VALUES ('00000000-0000-7000-8000-0000000000a1', 's', 'developer', 'developer', 'claude-code', '{runtime_id}', 'a1')"),
+            "INSERT INTO projects (id, scope, name, home_repo, remote_id) VALUES ('00000000-0000-7000-8000-0000000000b1', 's', 'fogon', 'https://github.com/o/r', 'p1')".to_owned(),
+            "INSERT INTO project_members (project_id, agent_id, position) VALUES ('00000000-0000-7000-8000-0000000000b1', '00000000-0000-7000-8000-0000000000a1', 0)".to_owned(),
+            "INSERT INTO metric_issues (id, scope, remote_id, issue_key, remote_project_id, status, updated_at, last_activity_at, collected_at, timeline_truncated) VALUES ('i', 's', 'i1', 'FOGO-1', 'p1', 'in_dev', 1, 1, 1, 0)".to_owned(),
+            "INSERT INTO metric_runs (id, scope, remote_id, remote_issue_id, remote_agent_id, role, status, created_at, started_at, recipe_role) VALUES ('r', 's', 'run1', 'i1', 'a1', 'developer', 'completed', 100, 100, 'developer')".to_owned(),
+            "INSERT INTO metric_usage (id, run_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES ('u', 'r', 'claude', 'm', 5, 1, 0, 0)".to_owned(),
+            "INSERT INTO metric_comments (id, scope, remote_id, remote_issue_id, created_at, author_type) VALUES ('c', 's', 'c1', 'i1', 1, 'member')".to_owned(),
+            "INSERT INTO routing (scope, run_id, issue_id, outcome, decided_at) VALUES ('s', 'run1', 'i1', 'ok', 1)".to_owned(),
+            "INSERT INTO approval_cards (id, scope, station, role, issue, run, kind, subject, allowable, count, refused_at, status) VALUES ('card1', 's', 'developer', 'developer', 'FOGO-1', 'run1', 'command', 'pnpm', 1, 1, 5, 'open')".to_owned(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&mut conn)
+                .await
+                .expect(&sql);
+        }
+    }
+    let store = SqliteStateStore::open(&path).await.expect("open v17");
+    let applied = versions(&path).await;
+    assert_eq!(applied.last(), Some(&(17, "drop_role_model".into())));
+
+    // The role columns and the brigade tables are gone.
+    let mut conn = raw(&path).await;
+    for table in ["agents", "approval_cards", "metric_runs"] {
+        assert!(
+            !columns_of(&path, table).await.iter().any(|c| c == "role"),
+            "{table}"
+        );
+    }
+    assert!(
+        columns_of(&path, "metric_runs")
+            .await
+            .iter()
+            .any(|c| c == "project")
+    );
+    for table in [
+        "project_members",
+        "metric_comments",
+        "routing",
+        "routing_move",
+    ] {
+        let found = sqlx::query("SELECT name FROM sqlite_schema WHERE name = ?")
+            .bind(table)
+            .fetch_all(&mut conn)
+            .await
+            .expect("schema");
+        assert!(found.is_empty(), "{table} is still there");
+    }
+
+    // Legacy rows read through the new ports.
+    let agents = store.agents(&scope).await.expect("agents");
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].project, None, "an old agent has no project");
+    let runs = store
+        .runs_between(&scope, Timestamp(0), Timestamp(1000))
+        .await
+        .expect("runs");
+    assert_eq!((runs.len(), runs[0].project.clone()), (1, None));
+    assert_eq!(runs[0].run.usage[0].tokens.input, 5);
+    let cards = store.cards(&scope, None).await.expect("cards");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].station, "developer");
+
+    // And they still write: archive the old agent, record a refusal for a project agent.
+    store
+        .remove_agent(&scope, &agents[0].id)
+        .await
+        .expect("a legacy agent stays archivable");
+    let recorded = store
+        .record_refusal(
+            &scope,
+            &NewRefusal {
+                station: "fogon".to_owned(),
+                issue: None,
+                run: "run2".to_owned(),
+                kind: Kind::Command,
+                subject: Some("make".to_owned()),
+                allowable: true,
+                at: 10,
+            },
+            0,
+            true,
+        )
+        .await
+        .expect("record");
+    assert!(recorded.created);
+}
+
+async fn columns_of(path: &Path, table: &str) -> Vec<String> {
+    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+    let mut conn = raw(path).await;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(&mut conn)
+        .await
+        .expect("columns")
+        .iter()
+        .map(|r| r.get::<String, _>(0))
+        .collect()
+}
+
+/// The migration that drops copies the file first, once, and the copy is the v16 database.
+#[tokio::test]
+async fn a_dropping_migration_backs_the_file_up_once_and_the_copy_is_the_old_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    let backup = dir.path().join("state.db.before-v17.bak");
+    {
+        let v16 = SqliteStateStore::open_with(&path, &migrations()[..16])
+            .await
+            .expect("open v16");
+        drop(v16);
+        let mut conn = raw(&path).await;
+        sqlx::query("INSERT INTO metric_issues (id, scope, remote_id, issue_key, remote_project_id, status, updated_at, last_activity_at, collected_at, timeline_truncated) VALUES ('i', 's', 'i1', 'FOGO-1', 'p1', 'in_dev', 1, 1, 1, 0)")
+            .execute(&mut conn)
+            .await
+            .expect("legacy row");
+        sqlx::query("INSERT INTO metric_runs (id, scope, remote_id, remote_issue_id, remote_agent_id, role, status, created_at, started_at) VALUES ('r', 's', 'run1', 'i1', 'a1', 'developer', 'completed', 100, 100)")
+            .execute(&mut conn)
+            .await
+            .expect("legacy run");
+    }
+    assert!(!backup.exists(), "no backup before the migration");
+
+    SqliteStateStore::open(&path).await.expect("migrate to v17");
+    assert!(backup.exists(), "the copy is next to the database");
+    let before = std::fs::read(&backup).expect("read the copy");
+
+    // The copy is the v16 database: the dropped tables and the legacy rows are in it.
+    let mut conn = raw(&backup).await;
+    let tables: Vec<String> = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .fetch_all(&mut conn)
+        .await
+        .expect("tables")
+        .iter()
+        .map(|row| row.get("name"))
+        .collect();
+    assert!(tables.contains(&"project_members".to_owned()), "{tables:?}");
+    assert!(tables.contains(&"metric_comments".to_owned()), "{tables:?}");
+    let role: String = sqlx::query("SELECT role FROM metric_runs WHERE id = 'r'")
+        .fetch_one(&mut conn)
+        .await
+        .expect("legacy run is in the copy")
+        .get("role");
+    assert_eq!(role, "developer");
+    drop(conn);
+    let before = {
+        let after_read = std::fs::read(&backup).expect("read the copy again");
+        assert_eq!(after_read.len(), before.len());
+        after_read
+    };
+
+    // A second open does not touch it, and the migrated database lost the role.
+    SqliteStateStore::open(&path).await.expect("second open");
+    assert_eq!(std::fs::read(&backup).expect("copy"), before);
+    let mut live = raw(&path).await;
+    let has_role =
+        sqlx::query("SELECT 1 FROM pragma_table_info('metric_runs') WHERE name = 'role'")
+            .fetch_optional(&mut live)
+            .await
+            .expect("pragma");
+    assert!(has_role.is_none());
+}
+
+/// A new database has nothing to lose: no copy.
+#[tokio::test]
+async fn a_new_database_is_not_backed_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    SqliteStateStore::open(&db_path(&dir)).await.expect("open");
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.contains(".bak")), "{names:?}");
 }

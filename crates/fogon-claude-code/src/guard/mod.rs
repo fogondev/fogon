@@ -12,16 +12,14 @@ mod paths;
 mod policy;
 mod protected;
 mod shell;
-mod workflow;
 
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use fogon_core::workflow::application::MoveReader;
 use serde_json::{Map, Value};
 
 use self::paths::{Context, check_glob, check_read, check_write};
@@ -65,8 +63,8 @@ pub enum Verdict {
     Allow,
     /// The tool call is blocked.
     Block {
-        /// The role of the policy, or `?` when it could not be read.
-        role: String,
+        /// The station of the policy, or `?` when it could not be read.
+        station: String,
         /// Why.
         reason: String,
     },
@@ -87,16 +85,16 @@ impl Verdict {
     pub fn message(&self) -> Option<String> {
         match self {
             Self::Allow => None,
-            Self::Block { role, reason } => {
-                let line = format!("fogon policy ({role}): {reason}");
+            Self::Block { station, reason } => {
+                let line = format!("fogon policy ({station}): {reason}");
                 Some(line.replace(char::is_control, "?"))
             }
         }
     }
 
-    fn block(role: &str, reason: Blocked) -> Self {
+    fn block(station: &str, reason: Blocked) -> Self {
         Self::Block {
-            role: role.to_owned(),
+            station: station.to_owned(),
             reason: reason.0,
         }
     }
@@ -110,25 +108,8 @@ impl Verdict {
 /// "allow". Past the limit the answer is a block.
 #[must_use]
 pub fn run_guard(policy_path: Option<&Path>, stdin: &mut dyn Read, home: Option<&str>) -> Verdict {
-    run_guard_with(policy_path, stdin, home, None)
-}
-
-/// Like [`run_guard`], with the reader the workflow rule reads an issue with (FOGO-173). A policy
-/// with a `workflow` block and no reader refuses every status move.
-#[must_use]
-pub fn run_guard_with(
-    policy_path: Option<&Path>,
-    stdin: &mut dyn Read,
-    home: Option<&str>,
-    reader: Option<Arc<dyn MoveReader>>,
-) -> Verdict {
     let policy_path = policy_path.map(Path::to_path_buf);
-    decide_with(
-        move || policy::load(policy_path.as_deref()),
-        stdin,
-        home,
-        reader,
-    )
+    decide_with(move || policy::load(policy_path.as_deref()), stdin, home)
 }
 
 /// Decides one `Bash` command against a policy given as the bytes of its `policy.json`, exactly
@@ -148,7 +129,6 @@ pub fn evaluate_bash(policy_json: &[u8], command: &str, cwd: &Path, home: Option
         move || policy::parse(&policy_json),
         &mut event.as_bytes(),
         home,
-        None,
     )
 }
 
@@ -156,7 +136,6 @@ fn decide_with(
     load: impl FnOnce() -> Result<Policy, Blocked> + Send + 'static,
     stdin: &mut dyn Read,
     home: Option<&str>,
-    reader: Option<Arc<dyn MoveReader>>,
 ) -> Verdict {
     let mut bytes = Vec::new();
     let read = stdin
@@ -170,9 +149,9 @@ fn decide_with(
                 Ok(policy) => policy,
                 Err(blocked) => return Verdict::block("?", blocked),
             };
-            match event_and_decide(&policy, read, home.as_deref(), reader) {
+            match event_and_decide(&policy, read, home.as_deref()) {
                 Ok(()) => Verdict::Allow,
-                Err(blocked) => Verdict::block(&policy.role, blocked),
+                Err(blocked) => Verdict::block(&policy.station, blocked),
             }
         });
         catch_unwind(run).unwrap_or_else(|_| Verdict::block("?", Blocked::new("internal error")))
@@ -214,12 +193,7 @@ fn text<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, Blocked
     }
 }
 
-fn event_and_decide(
-    policy: &Policy,
-    bytes: std::io::Result<Vec<u8>>,
-    home: Option<&str>,
-    reader: Option<Arc<dyn MoveReader>>,
-) -> Check {
+fn event_and_decide(policy: &Policy, bytes: std::io::Result<Vec<u8>>, home: Option<&str>) -> Check {
     let bytes = bytes.map_err(|_| malformed())?;
     if bytes.len() as u64 > MAX_EVENT_BYTES {
         return Err(malformed());
@@ -241,7 +215,6 @@ fn event_and_decide(
     let ctx = Context {
         cwd,
         home: home.filter(|home| home.starts_with('/')).map(str::to_owned),
-        reader,
     };
     decide(tool, input, policy, &ctx)
 }
@@ -270,7 +243,7 @@ fn decide(tool: &str, input: &Map<String, Value>, policy: &Policy, ctx: &Context
             Ok(())
         }
         "WebFetch" | "WebSearch" if policy.network => Ok(()),
-        "WebFetch" | "WebSearch" => Err(Blocked::new("network not allowed for this role")),
+        "WebFetch" | "WebSearch" => Err(Blocked::new("network not allowed for this agent")),
         other => Err(Blocked::new(format!("tool not allowed: {other}"))),
     }
 }

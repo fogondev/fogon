@@ -9,21 +9,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use fogon_core::factory::application::{OrchestratorError, StateStore};
-use fogon_core::factory::domain::{RemoteId, StateScope};
+use fogon_core::check::application::Forge;
+use fogon_core::factory::domain::RemoteId;
 use fogon_core::metrics::domain::{IssueRef, IssueTitle, Snapshot};
 use fogon_core::pass::application::{LinkedPrs, LinkedPrsError};
 use fogon_core::pass::domain::{
-    Candidate, Check, Gate, PassTracker, PrFacts, ReviewDecision, Station, checked_head, ci_rollup,
-    filter_linked, is_same_repo, pull_url, review_decision, select_checks,
+    Candidate, PassTracker, PrFacts, ReviewDecision, ci_rollup, filter_linked, is_same_repo,
+    pull_url, review_decision,
 };
-use fogon_core::shared::domain::format_rfc3339;
-use fogon_core::workflow::application::Forge;
-use fogon_core::workflow::application::IssueThreads;
 use fogon_github::GhForge;
 use fogon_host_runtime::{CliProbe, GH_DEADLINE};
 use fogon_multica::MulticaOrchestrator;
-use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
@@ -33,11 +29,9 @@ use crate::events::EventLog;
 use crate::swap::Swap;
 
 mod actions;
-mod since;
 
 use actions::Writes;
-pub(crate) use actions::{ActionFailure, MergeRequest, SendBackRequest};
-use since::Since;
+pub(crate) use actions::{ActionFailure, MergeRequest};
 
 /// Pass reads that run at once, and how long a request waits for one.
 const READS: usize = 2;
@@ -96,15 +90,11 @@ impl Tuning {
     }
 }
 
-/// What the factory gives the pass: the gates of the workflow and each project's repositories.
+/// What the factory gives the pass: each project's repositories.
 pub(crate) struct PassSetup {
-    /// The gate steps of the workflow, in order, with the role that handles each.
-    pub(crate) gates: Vec<Gate>,
     /// Project name → its GitHub repositories as `owner/name`. Replaced when a project is added
     /// or removed.
     pub(crate) repos: Swap<HashMap<String, Vec<String>>>,
-    /// Step status → the status the human sends the issue back to (from the workflow).
-    pub(crate) backs: HashMap<String, String>,
 }
 
 impl PassSetup {
@@ -211,9 +201,6 @@ impl Shipped {
 #[derive(Default)]
 struct Inner {
     cache: HashMap<(String, u64), Cached>,
-    /// What changed after a checked commit, by repository, checked commit and head: it never changes
-    /// for the same three.
-    since: HashMap<(String, String, String), (Instant, Since)>,
     refreshes: VecDeque<Instant>,
     counts: HashMap<String, u64>,
     tracker: PassTracker,
@@ -233,8 +220,6 @@ pub(crate) struct Round<'a> {
 /// The pass: reads, caches and events.
 pub(crate) struct PassHub {
     orchestrator: Arc<MulticaOrchestrator>,
-    store: SqliteStateStore,
-    scope: StateScope,
     events: Arc<EventLog>,
     setup: PassSetup,
     tuning: Tuning,
@@ -354,7 +339,7 @@ fn facts_of(fact: &Fact) -> PrFacts {
     }
 }
 
-fn pr_json(fact: &Fact, since: Option<&Since>) -> Value {
+fn pr_json(fact: &Fact) -> Value {
     json!({
         "url": pull_url(&fact.repo, fact.number),
         "number": fact.number,
@@ -364,18 +349,6 @@ fn pr_json(fact: &Fact, since: Option<&Since>) -> Value {
         "head_sha": fact.head_sha,
         "review_decision": fact.review,
         "ci": fact.ci,
-        "since_checks": since.map(Since::json),
-    })
-}
-
-fn check_json(check: &Check) -> Value {
-    json!({
-        "gate": check.gate,
-        "verdict": check.verdict.as_str(),
-        "pass": check.pass,
-        "head": check.head,
-        "station": check.station,
-        "at": format_rfc3339(check.at.0),
     })
 }
 
@@ -390,20 +363,13 @@ fn issue_json(issue: &IssueRef) -> Value {
 
 impl PassHub {
     pub(crate) fn new(
-        parts: (
-            Arc<MulticaOrchestrator>,
-            SqliteStateStore,
-            StateScope,
-            Arc<EventLog>,
-        ),
+        parts: (Arc<MulticaOrchestrator>, Arc<EventLog>),
         setup: PassSetup,
         tuning: Tuning,
     ) -> Self {
-        let (orchestrator, store, scope, events) = parts;
+        let (orchestrator, events) = parts;
         Self {
             orchestrator,
-            store,
-            scope,
             events,
             setup,
             tuning,
@@ -534,20 +500,9 @@ impl PassHub {
                 LinkedPrsError::NotFound => PassFailure::NotFound,
                 LinkedPrsError::Failed => upstream(""),
             })?;
-        let thread = self
-            .orchestrator
-            .thread(remote)
-            .await
-            .map_err(|error| match error {
-                OrchestratorError::NotFound => PassFailure::NotFound,
-                _ => upstream(""),
-            })?;
-        let stations = self.stations().await?;
-        let checks = select_checks(&self.setup.gates, &stations, &issue.key, &thread);
         let candidates = filter_linked(&linked.rows, &repos);
         let mut ignored = candidates.ignored + linked.dropped;
         let deadline = Deadline::after(self.tuning.deadline);
-        let mut sinces: Vec<Option<Since>> = Vec::new();
         let (github, reason, prs) = match self.access().await {
             Access::Missing => ("unavailable", Some("gh_missing"), Vec::new()),
             Access::SignedOut => ("unavailable", Some("gh_signed_out"), Vec::new()),
@@ -555,12 +510,7 @@ impl PassHub {
                 .confirm(&gh, deadline, &candidates.list, &mut ignored)
                 .await
             {
-                Some(prs) => {
-                    for fact in &prs {
-                        sinces.push(self.since(&gh, deadline, fact, &checks.entries).await);
-                    }
-                    ("available", None, prs)
-                }
+                Some(prs) => ("available", None, prs),
                 None => ("unavailable", Some("github_failed"), Vec::new()),
             },
         };
@@ -568,10 +518,8 @@ impl PassHub {
             "issue": issue_json(issue),
             "github": github,
             "github_reason": reason,
-            "prs": prs.iter().zip(&sinces).map(|(fact, since)| pr_json(fact, since.as_ref())).collect::<Vec<_>>(),
+            "prs": prs.iter().map(pr_json).collect::<Vec<_>>(),
             "prs_ignored": ignored,
-            "checks_truncated": checks.truncated,
-            "checks": checks.entries.iter().map(check_json).collect::<Vec<_>>(),
         }))
     }
 
@@ -606,78 +554,6 @@ impl PassHub {
             }
         }
         Some(shown)
-    }
-
-    /// What changed in `fact`'s pull request after the commit the gates approved: `None` when the
-    /// pull request is at it, or no check names one. One compare read, kept for the window; a
-    /// failed read (or one past the deadline) is `unknown`, never an error of the pass.
-    async fn since(
-        &self,
-        gh: &Path,
-        deadline: Deadline,
-        fact: &Fact,
-        checks: &[Check],
-    ) -> Option<Since> {
-        let head = checked_head(checks, &fact.head_sha)?.to_owned();
-        let key = (key_of(&fact.repo, 0).0, head.clone(), fact.head_sha.clone());
-        let cached = self
-            .inner()
-            .since
-            .get(&key)
-            .filter(|(at, _)| at.elapsed() <= self.tuning.window)
-            .map(|(_, since)| since.clone());
-        if let Some(since) = cached {
-            return Some(since);
-        }
-        let (path, repo, base, to) = (
-            gh.to_owned(),
-            fact.repo.clone(),
-            head.clone(),
-            fact.head_sha.clone(),
-        );
-        let number = fact.number;
-        let read = blocking(move |_| {
-            let reader = forge(&path, deadline)?;
-            let read = reader.changes_since(&repo, &base, &to);
-            if read.is_err() {
-                log_failure("comparison", &repo, number);
-            }
-            Some(read)
-        })
-        .await
-        .flatten()
-        .unwrap_or_else(|| {
-            log_failure("comparison", &fact.repo, number);
-            Err(fogon_core::workflow::application::ForgeError)
-        });
-        let since = Since::of(&head, read);
-        let mut inner = self.inner();
-        if inner.since.len() >= CACHE_KEPT {
-            let window = self.tuning.window * 5;
-            inner.since.retain(|_, (at, _)| at.elapsed() < window);
-        }
-        inner.since.insert(key, (Instant::now(), since.clone()));
-        Some(since)
-    }
-
-    /// The factory's agents as the pass trusts them: role and orchestrator ID from Fogón's state.
-    async fn stations(&self) -> Result<Vec<Station>, PassFailure> {
-        let agents = self
-            .store
-            .agents(&self.scope)
-            .await
-            .map_err(|_| PassFailure::State)?;
-        // The pass reads role stations; a project's agent has no role (D105, E4).
-        Ok(agents
-            .into_iter()
-            .filter_map(|agent| {
-                Some(Station {
-                    remote_id: agent.remote_id,
-                    name: agent.name.as_str().to_owned(),
-                    role: agent.role?,
-                })
-            })
-            .collect())
     }
 
     /// The collector's part of a successful cycle that is not the baseline.

@@ -1,6 +1,6 @@
 [package]
 name = "fogon-github"
-description = "GitHub adapter: implements the CI gate's `Forge` port by running `gh api` (contract github.yaml)."
+description = "GitHub adapter: implements the `Forge` port by running `gh api` (contract github.yaml)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

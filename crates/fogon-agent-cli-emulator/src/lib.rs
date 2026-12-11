@@ -95,7 +95,7 @@ pub fn run(inv: &Invocation<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8
     let asks_help = words.iter().any(|w| matches!(*w, "--help" | "-h"));
     let result = if asks_help {
         Ok(format!(
-            "{tool} in this eval: help is not available; the commands the roles use work as in the real CLI\n"
+            "{tool} in this eval: help is not available; the commands the agents use work as in the real CLI\n"
         ))
     } else if tool == "multica" {
         multica::run(&mut state, &words, cwd, root)

@@ -11,19 +11,15 @@ import {
   formatCost,
   formatCount,
   formatDateRange,
-  formatDuration,
   formatTokens,
   InlineWarning,
   IssueLink,
-  issueStatusLabel,
   MISSING,
   Notice,
   Section,
   SegmentedControl,
   Skeleton,
   StatCard,
-  StationAvatar,
-  stationName,
 } from "@fogon/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -55,7 +51,7 @@ const strings = (v: unknown): string[] =>
 /** Today as `YYYY-MM-DD` (UTC, as the period's days are read). */
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
-/** The stats panel: the `fogon.stats/v1` document of the selected period (default: the last 7 days). */
+/** The stats panel: the `fogon.stats/v2` document of the selected period (default: the last 7 days). */
 export function Stats() {
   const client = useFogond();
   const connection = useConnectionState();
@@ -125,7 +121,7 @@ export function Stats() {
       ) : query.data === undefined ? (
         <div aria-busy className="@container">
           <div className="grid grid-cols-2 gap-3 @min-[48rem]:grid-cols-4">
-            {["runs", "tokens", "cost", "wait"].map((key) => (
+            {["runs", "tokens", "cost"].map((key) => (
               <Skeleton key={key} className="h-20 rounded-card" />
             ))}
           </div>
@@ -136,48 +132,6 @@ export function Stats() {
     </Section>
   );
 }
-
-const GATE_COLUMNS: DataTableColumn<Row>[] = [
-  {
-    key: "gate",
-    header: "Gate",
-    cell: (r) => issueStatusLabel(text(r.stage) ?? ""),
-    grow: true,
-  },
-  {
-    key: "issues",
-    header: "Issues",
-    cell: (r) => <CellValue value={formatCount(r.issues)} />,
-    align: "end",
-    priority: "medium",
-  },
-  {
-    key: "runs",
-    header: "Runs",
-    cell: (r) => <CellValue value={formatCount(r.runs)} />,
-    align: "end",
-    priority: "medium",
-  },
-  {
-    key: "time",
-    header: "Time",
-    cell: (r) => <CellValue value={formatDuration(r.seconds)} />,
-    align: "end",
-  },
-  {
-    key: "median",
-    header: "Median",
-    cell: (r) => <CellValue value={formatDuration(r.median_seconds)} />,
-    align: "end",
-  },
-  {
-    key: "rejections",
-    header: "Rejections",
-    cell: (r) => <CellValue value={formatCount(r.rejections)} />,
-    align: "end",
-    priority: "low",
-  },
-];
 
 /** Runs, tokens and cost: the closing columns of every "per …" table. */
 const SPEND_COLUMNS: DataTableColumn<Row>[] = [
@@ -202,15 +156,12 @@ const SPEND_COLUMNS: DataTableColumn<Row>[] = [
   },
 ];
 
-const ROLE_COLUMNS: DataTableColumn<Row>[] = [
+const PROJECT_COLUMNS: DataTableColumn<Row>[] = [
   {
-    key: "role",
-    header: "Role",
+    key: "project",
+    header: "Project",
     cell: (r) => (
-      <span className="inline-flex items-center gap-2">
-        <StationAvatar station={text(r.role) ?? "unmapped"} size="sm" />
-        {stationName(text(r.role))}
-      </span>
+      <span className="inline-flex items-center gap-2">{text(r.project) ?? MISSING}</span>
     ),
     grow: true,
   },
@@ -256,28 +207,18 @@ function issueHref(r: Row): string | undefined {
     : undefined;
 }
 
-/** "1 issue", "3 issues"; a dash for a count the daemon does not have. */
-function plural(count: unknown, noun: string): string {
-  const n = formatCount(count);
-  return n === null ? `— ${noun}s` : `${n} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 /** A row's key: its name, or its place when the daemon sent none. */
 const keyOf = (name: string | null, r: Row, all: Row[]) => name ?? `#${all.indexOf(r)}`;
 
 function Document({ doc }: { doc: Doc }) {
   const total = obj(doc.total);
-  const byRole = rows(doc.by_role);
+  const byProject = rows(doc.by_project);
   const byModel = rows(doc.by_model);
   const byIssue = rows(doc.by_issue);
-  const byStage = rows(doc.by_stage);
   const unpriced = strings(doc.unpriced_models);
   const subscription = strings(doc.subscription_providers);
-  const incomplete = strings(doc.incomplete_timelines);
-  const wait = obj(doc.human_wait);
   const empty = total.runs === undefined || total.runs === 0;
-  const hasWait = typeof wait.seconds === "number" && wait.seconds > 0;
-  if (empty && byStage.length === 0 && !hasWait) {
+  if (empty) {
     return (
       <EmptyState
         title="No data for this period"
@@ -289,13 +230,10 @@ function Document({ doc }: { doc: Doc }) {
     formatTokens(total.input_tokens) === null || formatTokens(total.output_tokens) === null
       ? undefined
       : `${formatTokens(total.input_tokens)} in · ${formatTokens(total.output_tokens)} out`;
-  const waitHint = hasWait
-    ? `Median ${formatDuration(wait.median_seconds) ?? MISSING} · ${plural(wait.issues, "issue")}`
-    : "Nothing waited on you";
   return (
     <div className="flex flex-col gap-6">
       <div className="@container">
-        <div className="grid grid-cols-2 gap-3 @min-[48rem]:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 @min-[48rem]:grid-cols-3">
           <StatCard label="Runs" value={formatCount(total.runs) ?? MISSING} />
           <StatCard
             label="Tokens"
@@ -311,34 +249,19 @@ function Document({ doc }: { doc: Doc }) {
               ) : undefined
             }
           />
-          <StatCard
-            label="Waited on you"
-            value={hasWait ? (formatDuration(wait.seconds) ?? MISSING) : MISSING}
-            hint={waitHint}
-          />
         </div>
       </div>
-      {byStage.length === 0 ? null : (
-        <DataTable
-          surface="card"
-          title="Time per gate"
-          label="Time per gate"
-          columns={GATE_COLUMNS}
-          rows={byStage}
-          rowKey={(r) => keyOf(text(r.stage), r, byStage)}
-        />
-      )}
-      {byRole.length + byModel.length + byIssue.length === 0 ? null : (
+      {byProject.length + byModel.length + byIssue.length === 0 ? null : (
         <div className="@container">
           <div className="grid gap-x-8 gap-y-6 @min-[60rem]:grid-cols-2">
-            {byRole.length === 0 ? null : (
+            {byProject.length === 0 ? null : (
               <DataTable
                 surface="card"
-                title="Per role"
-                label="Tokens and cost per role"
-                columns={ROLE_COLUMNS}
-                rows={byRole}
-                rowKey={(r) => keyOf(text(r.role), r, byRole)}
+                title="Per project"
+                label="Tokens and cost per project"
+                columns={PROJECT_COLUMNS}
+                rows={byProject}
+                rowKey={(r) => keyOf(text(r.project), r, byProject)}
               />
             )}
             {byModel.length === 0 ? null : (
@@ -366,16 +289,13 @@ function Document({ doc }: { doc: Doc }) {
           </div>
         </div>
       )}
-      {unpriced.length + subscription.length + incomplete.length === 0 ? null : (
+      {unpriced.length + subscription.length === 0 ? null : (
         <div className="flex flex-col gap-1">
           {unpriced.length === 0 ? null : (
             <InlineWarning size="sm">{`No price for: ${unpriced.join(", ")}`}</InlineWarning>
           )}
           {subscription.length === 0 ? null : (
             <p className="text-body-sm text-ink-muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</p>
-          )}
-          {incomplete.length === 0 ? null : (
-            <InlineWarning size="sm">{`Timelines cut short for: ${incomplete.join(", ")}`}</InlineWarning>
           )}
         </div>
       )}

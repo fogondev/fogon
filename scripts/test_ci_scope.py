@@ -18,31 +18,11 @@ class Scope(unittest.TestCase):
     def test_a_usage_guide_alone_skips_the_heavy_jobs(self):
         self.assertFalse(self.code(["docs/usage/turn-meter.md"]))
 
-    def test_an_experiment_card_with_its_evidence_skips_the_heavy_jobs(self):
-        self.assertFalse(
-            self.code(
-                [
-                    "docs/experiments/E-005-qa-header-fence.md",
-                    "docs/experiments/E-005/runs/89f42a3e36df7d3c/report.txt",
-                    "docs/experiments/E-005/runs/89f42a3e36df7d3c/baseline/qa.baseline.1.json",
-                ]
-            )
-        )
-
     def test_one_rust_file_among_docs_runs_everything(self):
         self.assertTrue(self.code(["docs/usage/turn-meter.md", "crates/fogon-cli/src/main.rs"]))
 
     def test_the_design_runs_everything_because_a_test_reads_its_decisions(self):
         self.assertTrue(self.code(["docs/DESIGN.md"]))
-
-    def test_an_experiment_overlay_runs_everything_because_tests_read_it(self):
-        self.assertTrue(self.code(["docs/experiments/E-005/roles/qa/ROLE.md"]))
-
-    def test_a_role_runs_everything(self):
-        self.assertTrue(self.code(["roles/qa/ROLE.md"]))
-
-    def test_the_brigade_inputs_list_runs_everything(self):
-        self.assertTrue(self.code(["docs/experiments/brigade-inputs.txt"]))
 
     def test_a_markdown_file_outside_the_list_runs_everything(self):
         self.assertTrue(self.code(["evals/README.md"]))

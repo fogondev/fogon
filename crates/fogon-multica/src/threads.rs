@@ -1,5 +1,5 @@
 //! [`IssueThreads`] over the Multica REST API, for memory: which issue a run works on, who
-//! created it and wrote each comment, and the brigade role of an agent.
+//! created it and wrote each comment.
 //!
 //! Only the fields listed in the rows below are read. Meant for an adapter built with
 //! [`MulticaOrchestrator::for_run`], so it reads with the run's own task token.
@@ -7,9 +7,9 @@
 use async_trait::async_trait;
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
+use fogon_core::issue_thread::application::IssueThreads;
+use fogon_core::issue_thread::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 use fogon_core::shared::domain::parse_rfc3339;
-use fogon_core::workflow::application::IssueThreads;
-use fogon_core::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,7 +19,6 @@ use crate::{MAX_BODY_BYTES, MAX_LIST_BYTES, MulticaOrchestrator};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
 
-const AGENT: &str = "/api/agents/{id}";
 const AGENT_TASKS: &str = "/api/agents/{id}/tasks";
 const ISSUE: &str = "/api/issues/{id}";
 const COMMENTS: &str = "/api/issues/{id}/comments";
@@ -61,12 +60,6 @@ struct CommentRow {
     revision: Option<u64>,
 }
 
-#[derive(Deserialize)]
-struct AgentRow {
-    #[serde(default)]
-    instructions: Option<String>,
-}
-
 fn remote(text: &str, what: &str) -> Result<RemoteId> {
     RemoteId::new(text).map_err(|_| unexpected(format!("Multica returned an invalid {what} ID")))
 }
@@ -76,30 +69,6 @@ fn author(kind: &str, id: &str) -> Result<Author> {
         kind: AuthorKind::from_name(kind),
         id: remote(id, "author")?,
     })
-}
-
-/// The `id` of the role pack an agent's instructions start with: a front matter block
-/// (`---` lines) holding a line `id: <role>`.
-fn role_of(instructions: &str) -> Option<String> {
-    let mut lines = instructions.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    for line in lines {
-        let line = line.trim();
-        if line == "---" {
-            return None;
-        }
-        if let Some(value) = line.strip_prefix("id:") {
-            let role = value.trim().trim_matches(['"', '\'']);
-            let valid = !role.is_empty()
-                && role
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            return valid.then(|| role.to_owned());
-        }
-    }
-    None
 }
 
 impl MulticaOrchestrator {
@@ -187,37 +156,5 @@ impl IssueThreads for MulticaOrchestrator {
             comments,
             truncated,
         })
-    }
-
-    async fn agent_role(&self, agent: &RemoteId) -> Result<Option<String>> {
-        let id = uuid_text(agent.as_str())?;
-        let path = AGENT.replace("{id}", id);
-        let sent = self.call(Method::GET, AGENT, &path, None).await?;
-        let row: AgentRow = self.read(sent, MAX_BODY_BYTES).await?;
-        Ok(row.instructions.as_deref().and_then(role_of))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::role_of;
-
-    #[test]
-    fn the_role_is_the_front_matter_id() {
-        assert_eq!(
-            role_of("---\nid: ciso\nname: CISO\n---\n# CISO"),
-            Some("ciso".to_owned())
-        );
-        assert_eq!(
-            role_of("---\nname: x\nid: \"chief-of-staff\"\n---"),
-            Some("chief-of-staff".to_owned())
-        );
-        assert_eq!(role_of("id: ciso"), None, "no front matter");
-        assert_eq!(
-            role_of("---\nname: x\n---\nid: ciso"),
-            None,
-            "after the block"
-        );
-        assert_eq!(role_of("---\nid: CISO!\n---"), None, "not a role id");
     }
 }

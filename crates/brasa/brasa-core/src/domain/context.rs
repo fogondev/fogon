@@ -38,7 +38,7 @@ pub struct ContextItem {
     pub kind: ItemKind,
     /// The memory entry it shows, if it is memory.
     pub entry: Option<EntryId>,
-    /// Provenance, shown before the text: `[semantic · ciso · FOGO-80 · ...]`.
+    /// Provenance, shown before the text: `[semantic · alpha · FOGO-80 · ...]`.
     pub label: String,
     /// The text.
     pub text: String,

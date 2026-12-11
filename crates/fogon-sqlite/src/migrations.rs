@@ -10,7 +10,7 @@ use fogon_core::shared::domain::quote;
 use sea_query::{
     ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
     Query, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table, TableAlterStatement,
-    TableCreateStatement,
+    TableCreateStatement, TableDropStatement,
 };
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
@@ -28,8 +28,10 @@ pub(crate) enum SchemaStatement {
     Table(Box<TableCreateStatement>),
     /// `CREATE INDEX`.
     Index(Box<IndexCreateStatement>),
-    /// `ALTER TABLE` that adds a column.
+    /// `ALTER TABLE` that adds or drops a column.
     Alter(Box<TableAlterStatement>),
+    /// `DROP TABLE`.
+    DropTable(Box<TableDropStatement>),
 }
 
 /// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
@@ -49,6 +51,7 @@ impl SchemaStatement {
             Self::Table(statement) => statement.to_string(builder),
             Self::Index(statement) => statement.to_string(builder),
             Self::Alter(statement) => statement.to_string(builder),
+            Self::DropTable(statement) => statement.to_string(builder),
         }
     }
 }
@@ -64,7 +67,7 @@ impl SchemaStatement {
                 .get_index_spec()
                 .get_name()
                 .map(ToString::to_string),
-            Self::Alter(_) => None,
+            Self::Alter(_) | Self::DropTable(_) => None,
         }
     }
 }
@@ -166,7 +169,69 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_run_recipe_columns(),
         add_approval_cards(),
         add_agent_project(),
+        drop_role_model(),
     ]
+}
+
+/// `ALTER TABLE <table> DROP COLUMN <column>`; one per statement, as `SQLite` takes one change each.
+fn drop_from(
+    table: impl sea_query::IntoTableRef,
+    column: impl sea_query::IntoIden,
+) -> SchemaStatement {
+    SchemaStatement::Alter(Box::new(
+        Table::alter().table(table).drop_column(column).take(),
+    ))
+}
+
+fn drop_table(table: impl sea_query::IntoTableRef) -> SchemaStatement {
+    SchemaStatement::DropTable(Box::new(Table::drop().table(table).if_exists().take()))
+}
+
+/// Migration 17: the role model leaves the state (harness v2, E4b). The role of an agent, of a run
+/// and of an approval card go; so do the team of a project, the routing tables, the comments, the
+/// run messages and the recipe columns, which only the brigade read. A run keeps the project it
+/// ran for (nullable: runs stored before have none). Rows of the old brigade stay readable: an
+/// agent left over from it has no project and `fogon sync` still proposes to archive it.
+fn drop_role_model() -> Migration {
+    let mut statements = vec![
+        drop_from(Agents::Table, Agents::Role),
+        drop_from(ApprovalCards::Table, ApprovalCards::Role),
+        drop_from(MetricRuns::Table, MetricRuns::Role),
+    ];
+    statements.extend(
+        [
+            MetricRuns::RecipeRole,
+            MetricRuns::RecipeCommit,
+            MetricRuns::RecipeRoleMdSha256,
+            MetricRuns::RecipePolicySha256,
+            MetricRuns::RecipeModel,
+            MetricRuns::RecipeToggles,
+            MetricRuns::RoleRecipe,
+            MetricRuns::BrigadeRecipe,
+        ]
+        .into_iter()
+        .map(|column| drop_from(MetricRuns::Table, column)),
+    );
+    statements.extend([
+        drop_from(MetricStatusChanges::Table, MetricStatusChanges::ActorType),
+        drop_from(MetricStatusChanges::Table, MetricStatusChanges::ActorId),
+        drop_from(MetricIssues::Table, MetricIssues::ConversationCollectedAt),
+        add_to(MetricRuns::Table, null_text_col(MetricRuns::Project)),
+        drop_table(ProjectMembers::Table),
+        drop_table(MetricComments::Table),
+        drop_table(MetricGuardRefusals::Table),
+        drop_table(MetricRunMessages::Table),
+        drop_table(RoutingWatermark::Table),
+        drop_table(RoutingMove::Table),
+        drop_table(RoutingQueue::Table),
+        drop_table(RoutingEscalation::Table),
+        drop_table(Routing::Table),
+    ]);
+    Migration {
+        version: 17,
+        name: "drop_role_model",
+        statements,
+    }
 }
 
 /// Migration 16: the project an agent works on (D105), nullable: the agents of the old brigade
@@ -971,8 +1036,69 @@ pub(crate) async fn migrate(
         }
     }
 
-    for migration in known.iter().skip(applied.len()) {
+    let pending = known.iter().skip(applied.len());
+    // A database that already holds a schema is copied before a migration drops from it; a new
+    // one has nothing to lose.
+    if !applied.is_empty()
+        && let Some(dropping) = pending.clone().find(|m| m.drops())
+    {
+        backup_before(conn, dropping.version).await?;
+    }
+    for migration in pending {
         apply(conn, migration).await?;
+    }
+    Ok(())
+}
+
+impl Migration {
+    /// Whether the migration drops a table or a column: what no later migration can rebuild.
+    fn drops(&self) -> bool {
+        self.statements.iter().any(|statement| match statement {
+            SchemaStatement::DropTable(_) => true,
+            SchemaStatement::Alter(_) => {
+                statement.render(SqliteQueryBuilder).contains("DROP COLUMN")
+            }
+            _ => false,
+        })
+    }
+}
+
+/// Copies the database file to `<file>.before-v<version>.bak` once: an existing copy is never
+/// overwritten. The WAL is folded into the file first, so the copy alone is the database. The copy
+/// is private to the user (`0600`). When it cannot be made, the migration does not run.
+async fn backup_before(conn: &mut SqliteConnection, version: i64) -> Result<(), StateError> {
+    let failed = |what: String| {
+        StateError::Unavailable(format!(
+            "no backup before migration {version}: {}",
+            quote(&what)
+        ))
+    };
+    let row = sqlx::query("PRAGMA database_list")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| failed(e.to_string()))?
+        .into_iter()
+        .find(|row| sqlx::Row::get::<String, _>(row, "name") == "main");
+    let file: String = row.map_or_else(String::new, |row| sqlx::Row::get(&row, "file"));
+    if file.is_empty() {
+        return Ok(()); // an in-memory database has no file to copy
+    }
+    let mut target = std::ffi::OsString::from(&file);
+    target.push(format!(".before-v{version}.bak"));
+    let target = std::path::PathBuf::from(target);
+    if target.exists() {
+        return Ok(());
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    std::fs::copy(&file, &target).map_err(|e| failed(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| failed(e.to_string()))?;
     }
     Ok(())
 }

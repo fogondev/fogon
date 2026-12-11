@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Harness, ROLES};
+use common::{Harness, STATIONS};
 
 const UNPARSABLE: &str = "unparsable command";
 const ARITHMETIC: &str = "arithmetic in a command";
@@ -18,14 +18,14 @@ fn harness() -> Harness {
 #[track_caller]
 fn all_allowed(h: &Harness, commands: &[&str]) {
     for command in commands {
-        h.bash_allowed("developer", command);
+        h.bash_allowed("fogon", command);
     }
 }
 
 #[track_caller]
 fn all_blocked(h: &Harness, commands: &[&str], reason: &str) {
     for command in commands {
-        h.bash_blocked("developer", command, reason);
+        h.bash_blocked("fogon", command, reason);
     }
 }
 
@@ -60,7 +60,7 @@ fn ac2_separators_outside_quotes_still_split() {
             "echo \"a\"\ncurl x",
             r"echo \>| curl x",
         ],
-        "command not allowed for this role: curl",
+        "command not allowed for this agent: curl",
     );
     all_allowed(
         &h,
@@ -140,7 +140,7 @@ fn ac5_arithmetic_and_expansions_cannot_assign() {
         ],
         ARITHMETIC,
     );
-    h.bash_blocked("developer", "ls *([1])", "zsh glob qualifier");
+    h.bash_blocked("fogon", "ls *([1])", "zsh glob qualifier");
     all_blocked(
         &h,
         &[
@@ -267,16 +267,16 @@ fn ac8_helpers_and_file_descriptors_cannot_assign() {
 #[test]
 fn review_f1_a_run_of_at_braces_is_decided_in_linear_time() {
     let h = harness();
-    h.bash_blocked("developer", "echo HEAD@{a;curl x}", "brace expansion");
-    h.bash_blocked("developer", "echo HEAD@{'a'}", "brace expansion");
-    h.bash_allowed("developer", "git log HEAD@{-1} @{u} main@{2.days.ago}");
+    h.bash_blocked("fogon", "echo HEAD@{a;curl x}", "brace expansion");
+    h.bash_blocked("fogon", "echo HEAD@{'a'}", "brace expansion");
+    h.bash_allowed("fogon", "git log HEAD@{-1} @{u} main@{2.days.ago}");
     // Without and with a closing brace at the end (review N4).
     for command in [
         format!("echo {}", "@{".repeat(500_000)),
         format!("echo {}}}", "@{".repeat(500_000)),
     ] {
         let started = std::time::Instant::now();
-        h.bash_blocked("developer", &command, "brace expansion");
+        h.bash_blocked("fogon", &command, "brace expansion");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(15),
             "{:?}",
@@ -354,17 +354,17 @@ fn review_n3_an_equals_in_an_allowed_variable_cannot_be_evaluated() {
         "echo x {RUST_LOG}>f",
         "RANDOM=RUST_LOG",
     ] {
-        h.bash_blocked("developer", &format!("RUST_LOG=HOME=0; {route}"), "");
+        h.bash_blocked("fogon", &format!("RUST_LOG=HOME=0; {route}"), "");
     }
-    h.bash_allowed("developer", "RUST_LOG=HOME=0 cargo test");
+    h.bash_allowed("fogon", "RUST_LOG=HOME=0 cargo test");
 }
 
 #[test]
 fn ac9_parentheses_and_braces_outside_quotes_are_refused() {
     let h = harness();
-    for role in ROLES {
+    for station in STATIONS {
         h.bash_blocked(
-            role.id(),
+            station,
             "git () sh .fogon/tmp/x.sh; git status",
             "parenthesis outside quotes",
         );
@@ -381,9 +381,9 @@ fn ac9_parentheses_and_braces_outside_quotes_are_refused() {
         ],
         "parenthesis outside quotes",
     );
-    for role in ROLES {
+    for station in STATIONS {
         h.bash_blocked(
-            role.id(),
+            station,
             "git {-c,alias.x=!sh\\ .fogon/tmp/x.sh} x",
             "brace expansion",
         );

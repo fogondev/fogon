@@ -22,11 +22,9 @@ import {
   ListGroup,
   ListRow,
   ListSkeleton,
-  levelLabel,
   Menu,
   Monogram,
   mergeLabel,
-  permissionSourceLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -42,7 +40,6 @@ import {
   stationName,
   Timeline,
   Timestamp,
-  tierLabel,
   verdictLabel,
 } from "@fogon/ui";
 import { STATUS_KEYS } from "@fogon/ui-tokens/status";
@@ -718,9 +715,6 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         shown={<StatusBadge size="sm" {...mergeLabel("already_merged")} />}
       />
       <Pair raw="command_not_allowed" shown={refusalReasonLabel("command_not_allowed")} />
-      <Pair raw="stack_commands" shown={permissionSourceLabel("stack_commands")} />
-      <Pair raw="level: null" shown={levelLabel(null)} />
-      <Pair raw="tier: episodic" shown={tierLabel("episodic")} />
       <Pair raw="billing: api" shown={billingLabel("api")} />
       <Pair raw="null (a cell)" shown={<CellValue value={null} />} />
       <Pair raw="pullRequests(1)" shown={pullRequests(1)} />

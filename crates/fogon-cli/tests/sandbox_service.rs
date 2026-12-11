@@ -1,4 +1,4 @@
-//! `fogon sandbox service`: `fogon sandbox serve` as the user's launchd agent, so the brigade's
+//! `fogon sandbox service`: `fogon sandbox serve` as the user's launchd agent, so the agents'
 //! runtime (D82) starts at login and comes back when it stops.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic

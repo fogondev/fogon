@@ -86,7 +86,7 @@ function placeOf(
     return {
       kind: "burner",
       agent: burner.agent,
-      role: burner.role,
+      project: burner.project,
       state: burner.state,
       since: secondsBefore(base, burner.on_burner_seconds),
     };
@@ -392,7 +392,7 @@ export function Service() {
             return (
               <BurnerCard
                 key={burner.agent}
-                station={burner.role}
+                station={burner.agent}
                 agent={burner.agent}
                 name={stationName(burner.agent)}
                 state={stationCharacterState(burner.state)}
@@ -511,7 +511,6 @@ export function Service() {
             // biome-ignore lint/a11y/noInteractiveElementToNoninteractiveRole: a dl is not interactive.
             <dl role="group" aria-label="Today" className="flex flex-col gap-2.5">
               <TodayRow label="Served" hint="done today" value={data.today.served} />
-              <TodayRow label="Sent back" hint="by a gate today" value={data.today.sent_back} />
               <TodayRow label="Burned" hint="blocked now" value={data.today.burned} />
             </dl>
           )}

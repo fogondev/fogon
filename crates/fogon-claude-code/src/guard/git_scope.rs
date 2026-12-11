@@ -1,4 +1,4 @@
-//! `git_scope: workdir` (FOGO-74, behavior 11): `git` reads and writes only inside the role's
+//! `git_scope: workdir` (FOGO-74, behavior 11): `git` reads and writes only inside the agent's
 //! working directory, runs a short list of subcommands, writes no file through an option and never
 //! writes to a remote.
 //!
@@ -140,7 +140,7 @@ impl Scope {
                     self.enter(&base, &arg["--namespace=".len()..])?;
                     i += 1;
                 }
-                // `--git-dir` and `--work-tree` are refused for every role (arguments.rs).
+                // `--git-dir` and `--work-tree` are refused for every agent (arguments.rs).
                 _ if arg.starts_with('-') => i += 1,
                 _ => break,
             }
@@ -158,7 +158,7 @@ impl Scope {
             _ => None,
         };
         if !ALLOWED.contains(&sub) {
-            return refuse(format!("git subcommand not allowed for this role: {sub}"));
+            return refuse(format!("git subcommand not allowed for this agent: {sub}"));
         }
         let before_terminator = rest.iter().take_while(|arg| *arg != "--");
         for arg in before_terminator.clone() {

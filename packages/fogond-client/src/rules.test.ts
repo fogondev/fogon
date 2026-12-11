@@ -28,11 +28,9 @@ describe("the event → cache rules (AC23)", () => {
     ["run.finished", {}, ["service", "activity", "stats"]],
     ["issue.added", { issue }, ["service", "activity", "pass/FOGO-1"]],
     ["issue.status_changed", { issue }, ["service", "activity", "pass/FOGO-1"]],
-    ["issue.sent_back", { issue }, ["service", "activity", "pass/FOGO-1"]],
     ["ticket.fired", { issue }, ["service", "activity", "pass/FOGO-1"]],
     ["pr.shipped", { issue }, ["pass/FOGO-1", "service", "activity"]],
     ["pass.changed", { issue }, ["pass/FOGO-1", "service"]],
-    ["memory.decided", {}, ["pass", "memory-proposals"]],
     ["approval.created", {}, ["approvals", "chat-messages"]],
     ["approval.decided", {}, ["approvals", "chat-messages"]],
     ["collector.failed", { message: "boom" }, ["collector:boom"]],
@@ -67,7 +65,7 @@ describe("the event → cache rules (AC23)", () => {
   });
 
   it("refetches everything for a known event with missing fields", () => {
-    for (const type of ["chat.message", "chat.cos_state", "collector.failed"] as const) {
+    for (const type of ["chat.message", "chat.agent_state", "collector.failed"] as const) {
       expect(cacheEffects(ev(type, {}))).toEqual([{ kind: "invalidate", key: ["fogond"] }]);
     }
     expect(cacheEffects(ev("pass.changed", null))).toEqual([
@@ -111,9 +109,9 @@ describe("chat events", () => {
     ).toEqual(["chat:1", "chat:3", "fogond:1"]);
   });
 
-  it("clears older chips when a new chief_of_staff message arrives", () => {
-    const old = cached([msg("chat:1", "2026-01-01T00:00:01Z", "chief_of_staff", true)]);
-    const m = msg("chat:2", "2026-01-01T00:00:02Z", "chief_of_staff", true);
+  it("clears older chips when a new agent message arrives", () => {
+    const old = cached([msg("chat:1", "2026-01-01T00:00:01Z", "agent", true)]);
+    const m = msg("chat:2", "2026-01-01T00:00:02Z", "agent", true);
     const next = update(cacheEffects(ev("chat.message", { project: "p", message: m })))(
       old,
     ) as Cached;
@@ -132,8 +130,8 @@ describe("chat events", () => {
 
   it("sets quick actions on a message, clears older ones, and ignores unknown ids", () => {
     const old = cached([
-      msg("chat:1", "2026-01-01T00:00:01Z", "chief_of_staff", true),
-      msg("chat:2", "2026-01-01T00:00:02Z", "chief_of_staff"),
+      msg("chat:1", "2026-01-01T00:00:01Z", "agent", true),
+      msg("chat:2", "2026-01-01T00:00:02Z", "agent"),
     ]);
     const fn = update(
       cacheEffects(
@@ -158,11 +156,13 @@ describe("chat events", () => {
     expect(unknown({})).toBe(SHAPE_MISMATCH);
   });
 
-  it("sets cos_state when the session is cached", () => {
-    const fn = update(cacheEffects(ev("chat.cos_state", { project: "p", cos_state: "thinking" })));
-    expect(fn({ project: "p", cos_state: "idle" })).toEqual({
+  it("sets agent_state when the session is cached", () => {
+    const fn = update(
+      cacheEffects(ev("chat.agent_state", { project: "p", agent_state: "thinking" })),
+    );
+    expect(fn({ project: "p", agent_state: "idle" })).toEqual({
       project: "p",
-      cos_state: "thinking",
+      agent_state: "thinking",
     });
     expect(fn(undefined)).toBeUndefined();
     expect(fn(3)).toBe(SHAPE_MISMATCH);

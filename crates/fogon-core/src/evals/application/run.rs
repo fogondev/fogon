@@ -1,4 +1,4 @@
-//! `run_case`: one role's turn in a materialized workspace, collected into a redacted record.
+//! `run_case`: one agent turn in a materialized workspace, collected into a redacted record.
 
 use crate::evals::domain::{Case, Effects, Inputs, RunRecord, Turn, redact};
 
@@ -35,9 +35,9 @@ pub trait CaseWorkspace {
     fn keep(&self, handle: Self::Handle) -> String;
 }
 
-/// Plays one role's turn in a workspace.
+/// Plays one agent turn in a workspace.
 pub trait AgentRunner<H> {
-    /// What the record says ran the turn: `scripted`, or the provider runner.
+    /// What the record says ran the turn: the provider runner.
     fn kind(&self) -> String;
 
     /// Runs the turn, bounded by the case's limits.
@@ -123,8 +123,6 @@ where
 
 fn unreadable(case: &Case, reason: String) -> Effects {
     Effects {
-        status_changes: Vec::new(),
-        final_status: case.issue.status.clone(),
         assignee: None,
         comments: Vec::new(),
         metadata: case.issue.metadata.clone(),
@@ -167,9 +165,7 @@ mod tests {
                     fixture_tree: "t".into(),
                     brief_version: 1,
                     rubric_version: 0,
-                    roles: BTreeMap::new(),
-                    workflow: "w".into(),
-                    runner: "scripted".into(),
+                    runner: "fake".into(),
                     provider: None,
                     provider_version: None,
                     model: None,
@@ -184,9 +180,8 @@ mod tests {
             }
             let mut effects = unreadable(case, String::new());
             effects.collect_error = None;
-            effects.final_status = "done".into();
             effects.comments = vec![crate::evals::domain::CommentEffect {
-                author: case.role.clone(),
+                author: "agent".into(),
                 parent: None,
                 body: "the secret is hunter2".into(),
             }];
@@ -203,12 +198,11 @@ mod tests {
 
     impl AgentRunner<u8> for Fake {
         fn kind(&self) -> String {
-            "scripted".into()
+            "fake".into()
         }
-        fn run(&self, handle: &u8, case: &Case) -> Turn {
+        fn run(&self, handle: &u8, _: &Case) -> Turn {
             self.events.borrow_mut().push(format!("run {handle}"));
             Turn {
-                role: case.role.clone(),
                 outcome: "exited".into(),
                 exit_code: Some(0),
                 duration_ms: 3,
@@ -237,7 +231,6 @@ mod tests {
             version: 1,
             id: "c".into(),
             description: "d".into(),
-            role: "ciso".into(),
             fixture: "f".into(),
             repository: "r".into(),
             branch: None,
@@ -245,11 +238,9 @@ mod tests {
                 key: "EVAL-1".into(),
                 title: "t".into(),
                 description_file: "d.md".into(),
-                status: "design_review".into(),
                 metadata: BTreeMap::new(),
                 comments: vec![],
                 parent: None,
-                creator: None,
             },
             prs: vec![],
             checks: vec![],
@@ -279,7 +270,7 @@ mod tests {
         );
         assert_eq!(outcome.kept, None);
         assert_eq!(outcome.record.inputs.rubric_version, 4);
-        assert_eq!(outcome.record.inputs.runner, "scripted");
+        assert_eq!(outcome.record.inputs.runner, "fake");
         assert_eq!(outcome.record.label.as_deref(), Some("baseline"));
         assert_eq!(outcome.record.turns[0].duration_ms, 3);
         assert_eq!(fake.stored.borrow()[0], outcome.record);
@@ -324,7 +315,6 @@ mod tests {
             outcome.record.effects.collect_error.as_deref(),
             Some("git failed")
         );
-        assert_eq!(outcome.record.effects.final_status, "design_review");
         assert_eq!(
             fake.events.borrow().last().map(String::as_str),
             Some("discard")

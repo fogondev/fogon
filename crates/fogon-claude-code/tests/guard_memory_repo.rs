@@ -1,4 +1,4 @@
-//! FOGO-70 (CISO F2): the memory repo lives under `~/.fogon`, which the guard protects, so no role
+//! FOGO-70 (security review F2): the memory repo lives under `~/.fogon`, which the guard protects, so no station
 //! can approve or change memory through its own tools.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
@@ -13,12 +13,12 @@ use serde_json::{Value, json};
 
 const CWD: &str = "/Users/fogon/developments/x";
 
-fn verdict(role: &str, tool: &str, input: &Value) -> Verdict {
+fn verdict(station: &str, tool: &str, input: &Value) -> Verdict {
     let h = Harness::new();
     let event = json!({"tool_name": tool, "tool_input": input, "cwd": Path::new(CWD)});
     let stdin = event.to_string().into_bytes();
     run_guard(
-        Some(&h.policy_path(role)),
+        Some(&h.policy_path(station)),
         &mut stdin.as_slice(),
         Some(common::HOME),
     )
@@ -26,10 +26,10 @@ fn verdict(role: &str, tool: &str, input: &Value) -> Verdict {
 
 #[track_caller]
 fn refused(tool: &str, input: &Value) {
-    for role in ["architect", "developer", "ciso", "devops", "chief-of-staff"] {
+    for station in ["fogon", "web"] {
         assert!(
-            matches!(verdict(role, tool, input), Verdict::Block { .. }),
-            "{role}: {tool} {input} should be refused"
+            matches!(verdict(station, tool, input), Verdict::Block { .. }),
+            "{station}: {tool} {input} should be refused"
         );
     }
 }

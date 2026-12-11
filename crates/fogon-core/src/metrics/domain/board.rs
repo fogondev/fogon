@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use super::{Gate, IssueKey, IssueTimeline, RunStatus, StatusKey, rejections};
-use crate::factory::domain::{AgentState, ProjectState, RemoteId, Role, Timestamp};
+use super::{IssueKey, IssueTimeline, RunStatus, StatusKey};
+use crate::factory::domain::{AgentState, ProjectState, RemoteId, Timestamp};
 use crate::shared::domain::is_cf;
 
 /// The longest title kept, in characters.
@@ -118,8 +118,6 @@ impl RunTokens {
 pub struct BoardRun {
     /// ID in the orchestrator.
     pub id: RemoteId,
-    /// The role it ran as, when known.
-    pub role: Option<Role>,
     /// The tokens it used.
     pub tokens: RunTokens,
     /// The agent that ran it, when known.
@@ -182,8 +180,8 @@ pub struct RailItem {
 pub struct Burner {
     /// Agent name.
     pub agent: String,
-    /// Its role.
-    pub role: Role,
+    /// The project it works on.
+    pub project: String,
     /// What it is doing.
     pub state: StationState,
     /// The issue of its in-flight run, else of its latest run.
@@ -208,8 +206,6 @@ pub struct PassItem {
 pub struct Today {
     /// Status changes into `done`.
     pub served: u64,
-    /// Rejections: changes from a gate back to its earlier step.
-    pub sent_back: u64,
     /// Issues in `blocked` now.
     pub burned: u64,
 }
@@ -237,8 +233,6 @@ pub struct BoardInput<'a> {
     pub issues: &'a [BoardIssue],
     /// The status changes of every issue.
     pub timelines: &'a [IssueTimeline],
-    /// The steps work can be sent back from.
-    pub gates: &'a [Gate],
     /// The current time.
     pub now: Timestamp,
     /// The local day, `[start, end)`.
@@ -364,9 +358,9 @@ fn burners(
     input
         .agents
         .iter()
-        // The Brigade view shows role stations; a project's agent has no role (D105, E4).
-        .filter_map(|agent| Some((agent, agent.role?)))
-        .map(|(agent, role)| {
+        // One burner per project's agent (D105); an agent left over from before has no project.
+        .filter_map(|agent| Some((agent, agent.project.as_ref()?)))
+        .map(|(agent, project)| {
             let runs: Vec<(&BoardRun, &BoardIssue)> = input
                 .issues
                 .iter()
@@ -396,7 +390,7 @@ fn burners(
             });
             Burner {
                 agent: agent.name.to_string(),
-                role,
+                project: project.to_string(),
                 state: station_state(&statuses, input.now),
                 issue: shown.and_then(|(_, issue)| reference(issue)),
                 on_burner_seconds: current
@@ -423,9 +417,6 @@ fn today(input: &BoardInput<'_>, wanted: impl Fn(&&BoardIssue) -> bool) -> Today
         .count() as u64;
     Today {
         served,
-        sent_back: rejections(&in_scope, input.gates, start, end)
-            .values()
-            .sum(),
         burned: ours
             .iter()
             .filter(|issue| issue.status.as_str() == "blocked")

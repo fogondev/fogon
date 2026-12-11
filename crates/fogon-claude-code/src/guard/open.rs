@@ -1,11 +1,11 @@
-//! D83: `open_commands`, a role inside its sandbox microVM (D82). The VM is the boundary, so
-//! the allow-lists of commands open; what stays is what the VM cannot keep: the files the role
+//! D83: `open_commands`, an agent inside its sandbox microVM (D82). The VM is the boundary, so
+//! the allow-lists of commands open; what stays is what the VM cannot keep: the files the agent
 //! must not write, the credentials, and the git and GitHub actions that are the human's.
 //!
-//! An opened command (one the role's list does not name) may be any program, so each of its
+//! An opened command (one the agent's list does not name) may be any program, so each of its
 //! arguments that could name a file is checked like a write: a program run this way cannot
 //! write a denied file by name. A script or interpreter can still write what its code names;
-//! the CI gate and the review are the check for that.
+//! the review is the check for that.
 
 use std::path::{Path, PathBuf};
 
@@ -205,7 +205,7 @@ fn file_arguments<'a>(name: &str, args: &'a [String]) -> Vec<&'a String> {
     out
 }
 
-/// Every file an opened command names must be one the role may write.
+/// Every file an opened command names must be one the agent may write.
 pub(super) fn check_opened_arguments(
     name: &str,
     args: &[String],
@@ -239,7 +239,6 @@ pub(super) fn check_opened_arguments(
             let at = Context {
                 cwd: dir.to_path_buf(),
                 home: ctx.home.clone(),
-                reader: ctx.reader.clone(),
             };
             check_denied(word, policy, &at, !literal)?;
         }

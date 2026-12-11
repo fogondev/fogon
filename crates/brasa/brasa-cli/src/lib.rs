@@ -53,7 +53,7 @@ pub enum Format {
 pub enum Command {
     /// The live entries, by tier.
     Show {
-        /// Only this profile (a role).
+        /// Only this profile (an agent profile).
         #[arg(long)]
         profile: Option<String>,
         /// Only this tier.

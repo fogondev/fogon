@@ -191,7 +191,7 @@ pub(crate) async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Respons
             );
         }
     };
-    let (project, linked_repos, station_count) =
+    let (project, linked_repos) =
         match_project(app.factory().as_deref(), folder.home_repo.as_deref());
     Json(json!({
         "path": folder.path,
@@ -200,7 +200,6 @@ pub(crate) async fn inspect(State(app): State<Arc<App>>, body: Bytes) -> Respons
         "home_repo": folder.home_repo,
         "linked_repos": linked_repos,
         "project": project,
-        "station_count": station_count,
     }))
     .into_response()
 }
@@ -213,12 +212,9 @@ fn invalid_body() -> Response {
     )
 }
 
-/// The first project, in file order, whose home repo is `origin`: its name, its other repos and
-/// its team size. Nothing without a factory or an origin.
-fn match_project(
-    factory: Option<&Factory>,
-    origin: Option<&str>,
-) -> (Option<String>, Vec<String>, usize) {
+/// The first project, in file order, whose home repo is `origin`: its name and its other repos.
+/// Nothing without a factory or an origin.
+fn match_project(factory: Option<&Factory>, origin: Option<&str>) -> (Option<String>, Vec<String>) {
     let found = factory.zip(origin).and_then(|(factory, origin)| {
         factory.projects().iter().find(|project| {
             project
@@ -236,9 +232,8 @@ fn match_project(
                 .filter(|repo| !repo.home)
                 .map(|repo| repo.url.clone())
                 .collect(),
-            project.team.len(),
         ),
-        None => (None, Vec::new(), 0),
+        None => (None, Vec::new()),
     }
 }
 

@@ -11,7 +11,6 @@ import {
   Rail,
   RailTicket,
   stationName,
-  TerminalTail,
   TicketLog,
   TicketPaper,
   Timestamp,
@@ -167,32 +166,6 @@ export function OrderUpFixture() {
       >
         1 PR ready to taste · up 1h ago
       </OrderUp>
-    </div>
-  );
-}
-
-const ACTIONS = [
-  "Read site/src/pages/index.astro",
-  "Grep pricing",
-  "Edit site/src/components/Hero.astro",
-  "Bash pnpm --filter site test",
-  "Edit site/src/components/Pricing.astro",
-];
-
-/** A card's last three actions, and a station's numbered log while it cooks. */
-export function TerminalTailFixture() {
-  return (
-    <div className="grid max-w-4xl grid-cols-2 gap-4">
-      <TerminalTail
-        label="Last actions"
-        lines={ACTIONS.slice(-3).map((text, i) => ({ id: i, text }))}
-      />
-      <TerminalTail
-        label="Log"
-        numbered
-        live
-        lines={ACTIONS.map((text, i) => ({ id: i, text, failed: i === 3 }))}
-      />
     </div>
   );
 }

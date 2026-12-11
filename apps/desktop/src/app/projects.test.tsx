@@ -66,7 +66,6 @@ const inspection = (
   home_repo: "https://github.com/acme/alpha",
   linked_repos: [],
   project: null,
-  station_count: 0,
 });
 
 const failure = (status: number, code: string, message: string, details?: Json) =>
@@ -145,8 +144,8 @@ function mount(setup: Setup = {}, path = "/chat") {
       return Response.json({
         project: url.pathname.split("/")[3],
         session: SESSION,
-        cos_agent: "chief-of-staff",
-        cos_state: "idle",
+        agent: "fogon",
+        agent_state: "idle",
       });
     }
     if (/^\/v1\/chat\/[a-z-]+\/messages$/.test(url.pathname) && method === "GET") {

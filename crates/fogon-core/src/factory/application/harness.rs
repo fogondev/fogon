@@ -85,10 +85,8 @@ mod tests {
                     home: false,
                 },
             ],
-            agent_profile: Some("default".parse().expect("a name")),
+            agent_profile: "default".parse().expect("a name"),
             done_criteria: criteria.iter().map(|c| (*c).to_owned()).collect(),
-            team: Vec::new(),
-            integration_gate: crate::factory::domain::IntegrationGate::Ci,
             base_branch: "main".to_owned(),
         }
     }

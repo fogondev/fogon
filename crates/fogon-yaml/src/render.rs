@@ -71,38 +71,6 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
         ];
         put(&mut out, "    ", &fields);
     }
-    list_header(&mut out, "agents", draft.agents.len());
-    for agent in &draft.agents {
-        let _ = writeln!(out, "  - name: {}", quoted(&agent.name));
-        let fields = [
-            ("display_name", agent.display_name.as_deref()),
-            ("role", Some(agent.role.as_str())),
-            ("provider", Some(agent.provider.as_str())),
-            ("runtime", Some(agent.runtime.as_str())),
-            ("personality", agent.personality.as_deref()),
-            ("autonomy", agent.autonomy.as_deref()),
-            ("verbosity", agent.verbosity.as_deref()),
-            ("strictness", agent.strictness.as_deref()),
-        ];
-        put(&mut out, "    ", &fields);
-        if !agent.allow.is_empty() {
-            out.push_str("    allow:\n");
-            for entry in &agent.allow {
-                let fields = [
-                    ("command", entry.command.as_deref()),
-                    ("multica", entry.multica.as_deref()),
-                ];
-                let mut first = true;
-                for (key, value) in fields {
-                    if let Some(value) = value {
-                        let lead = if first { "      - " } else { "        " };
-                        first = false;
-                        let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
-                    }
-                }
-            }
-        }
-    }
     if !draft.agent_profiles.is_empty() {
         list_header(&mut out, "agent_profiles", draft.agent_profiles.len());
         for profile in &draft.agent_profiles {
@@ -124,6 +92,7 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
             }
         }
     }
+    allow(&mut out, draft);
     list_header(&mut out, "projects", draft.projects.len());
     for project in &draft.projects {
         project_entry(&mut out, project);
@@ -145,9 +114,6 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
             let _ = writeln!(out, "  - {}", quoted(command));
         }
     }
-    if let Some(routing) = &draft.routing {
-        let _ = writeln!(out, "routing: {}", quoted(routing));
-    }
     for (key, value) in [
         ("attribution", draft.attribution),
         ("telemetry", draft.telemetry),
@@ -157,6 +123,32 @@ pub fn render_factory(draft: &FactoryDraft) -> String {
         }
     }
     out
+}
+
+/// The `allow:` map: what the human allowed for each project's agent, project by project.
+fn allow(out: &mut String, draft: &FactoryDraft) {
+    let projects: Vec<_> = draft.allow.iter().filter(|p| !p.rules.is_empty()).collect();
+    if projects.is_empty() {
+        return;
+    }
+    out.push_str("allow:\n");
+    for project in projects {
+        let _ = writeln!(out, "  {}:", quoted(&project.project));
+        for entry in &project.rules {
+            let fields = [
+                ("command", entry.command.as_deref()),
+                ("multica", entry.multica.as_deref()),
+            ];
+            let mut first = true;
+            for (key, value) in fields {
+                if let Some(value) = value {
+                    let lead = if first { "    - " } else { "      " };
+                    first = false;
+                    let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
+                }
+            }
+        }
+    }
 }
 
 fn providers(out: &mut String, draft: &FactoryDraft) {
@@ -213,15 +205,6 @@ fn project_entry(out: &mut String, project: &ProjectDraft) {
         for criterion in &project.done_criteria {
             let _ = writeln!(out, "      - {}", quoted(criterion));
         }
-    }
-    if !project.team.is_empty() {
-        list_header(out, "    team", project.team.len());
-        for member in &project.team {
-            let _ = writeln!(out, "      - {}", quoted(member));
-        }
-    }
-    if let Some(gate) = &project.integration_gate {
-        let _ = writeln!(out, "    integration_gate: {}", quoted(gate));
     }
     if let Some(base) = &project.base_branch {
         let _ = writeln!(out, "    base_branch: {}", quoted(base));

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::workflow::domain::ci_gate::Review;
+use crate::check::domain::Review;
 
 /// What the reviews say, as far as REST can tell. `review_required` is never produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

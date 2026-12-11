@@ -7,8 +7,8 @@ mod common;
 
 use common::Harness;
 
-const EVERY_ROLE: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
-const WITH_GIT: [&str; 4] = ["architect", "developer", "devops", "ciso"];
+const EVERY_ROLE: [&str; 2] = ["fogon", "web"];
+const WITH_GIT: [&str; 2] = ["fogon", "web"];
 const QUOTING: &str = "redirection target needs quoting or expansion";
 const HEREDOC: &str = "here-document";
 const INLINE: &str = "inline interpreter";
@@ -18,16 +18,16 @@ fn harness() -> Harness {
 }
 
 #[track_caller]
-fn allowed(h: &Harness, role: &str, commands: &[&str]) {
+fn allowed(h: &Harness, station: &str, commands: &[&str]) {
     for command in commands {
-        h.bash_allowed(role, command);
+        h.bash_allowed(station, command);
     }
 }
 
 #[track_caller]
-fn blocked(h: &Harness, role: &str, commands: &[&str], reason: &str) {
+fn blocked(h: &Harness, station: &str, commands: &[&str], reason: &str) {
     for command in commands {
-        h.bash_blocked(role, command, reason);
+        h.bash_blocked(station, command, reason);
     }
 }
 
@@ -35,18 +35,18 @@ fn blocked(h: &Harness, role: &str, commands: &[&str], reason: &str) {
 fn ac1_the_commit_trailer_is_allowed() {
     let h = harness();
     let commit = "git commit -m \"feat: x\n\nCo-authored-by: fogondev-agent <365102578+fogondev-agent@users.noreply.github.com>\nCo-Authored-By: Claude <noreply@anthropic.com>\"";
-    for role in WITH_GIT {
-        h.bash_allowed(role, commit);
+    for station in WITH_GIT {
+        h.bash_allowed(station, commit);
     }
 }
 
 #[test]
 fn ac2_quoted_operators_are_text() {
     let h = harness();
-    for role in EVERY_ROLE {
+    for station in EVERY_ROLE {
         allowed(
             &h,
-            role,
+            station,
             &[
                 r#"grep -e "2>&1" f"#,
                 "grep -e '2>&1' f",
@@ -65,7 +65,7 @@ fn ac2_quoted_operators_are_text() {
 fn ac3_real_redirections_are_still_checked() {
     blocked(
         &harness(),
-        "developer",
+        "fogon",
         &[
             r#"echo "a" > Makefile"#,
             r#"echo "a">Makefile"#,
@@ -83,7 +83,7 @@ fn ac3_real_redirections_are_still_checked() {
 fn ac4_quoted_or_escaped_targets_are_refused() {
     blocked(
         &harness(),
-        "developer",
+        "fogon",
         &[
             r#"echo x >"Makefile""#,
             "echo x >'Makefile'",
@@ -96,7 +96,7 @@ fn ac4_quoted_or_escaped_targets_are_refused() {
     // The unterminated quote hides the `>`, and the segment is refused instead.
     blocked(
         &harness(),
-        "developer",
+        "fogon",
         &["echo 'a > Makefile"],
         "unparsable command",
     );
@@ -113,11 +113,11 @@ fn ac6_a_quoted_here_document_body_is_literal() {
         "cat > .fogon/tmp/h.md <<\"EOF\"",
         "cat > .fogon/tmp/h.md <<\\EOF",
     ] {
-        h.bash_allowed("architect", &format!("{open}\n{BODY}EOF\n{SEND}"));
+        h.bash_allowed("web", &format!("{open}\n{BODY}EOF\n{SEND}"));
     }
     let tabbed = format!("\t{}", BODY.replace('\n', "\n\t"));
     h.bash_allowed(
-        "architect",
+        "web",
         &format!("cat > .fogon/tmp/h.md <<-'EOF'\n{tabbed}\tEOF\n{SEND}"),
     );
 }
@@ -127,14 +127,14 @@ fn ac7_only_the_exact_delimiter_line_ends_the_body() {
     let h = harness();
     blocked(
         &h,
-        "architect",
+        "web",
         &["cat <<'EOF'\nEOFX\n EOF\nEOF\nsudo ls"],
         "privilege escalation",
     );
     // `<<` does not remove tabs.
     blocked(
         &h,
-        "architect",
+        "web",
         &["cat <<'EOF'\n\tEOF\nEOF\nsudo ls"],
         "privilege escalation",
     );
@@ -145,7 +145,7 @@ fn ac8_the_receiving_command_and_the_line_are_checked() {
     let h = harness();
     blocked(
         &h,
-        "architect",
+        "web",
         &[
             "sudo tee x <<'EOF'\nx\nEOF",
             "cat <<'EOF' && sudo ls\nx\nEOF",
@@ -154,9 +154,9 @@ fn ac8_the_receiving_command_and_the_line_are_checked() {
     );
     blocked(
         &h,
-        "architect",
+        "web",
         &["curl -d @- x <<'EOF'\nx\nEOF"],
-        "command not allowed for this role: curl",
+        "command not allowed for this agent: curl",
     );
 }
 
@@ -165,7 +165,7 @@ fn ac9_an_unquoted_body_still_expands() {
     let h = harness();
     allowed(
         &h,
-        "architect",
+        "web",
         &["cat > .fogon/tmp/x <<EOF\nplain text, it's > fine; a | b\nEOF"],
     );
     for (body, reason) in [
@@ -177,7 +177,7 @@ fn ac9_an_unquoted_body_still_expands() {
         ("$x[a]", "arithmetic in a command"),
         ("a \\", "unparsable command"),
     ] {
-        h.bash_blocked("architect", &format!("cat <<EOF\n{body}\nEOF"), reason);
+        h.bash_blocked("web", &format!("cat <<EOF\n{body}\nEOF"), reason);
     }
 }
 
@@ -185,7 +185,7 @@ fn ac9_an_unquoted_body_still_expands() {
 fn ac10_what_is_not_modelled_is_refused() {
     blocked(
         &harness(),
-        "architect",
+        "web",
         &[
             "cat <<'EOF'",
             "cat <<'EOF'\nx",
@@ -207,7 +207,7 @@ fn ac11_interpreters_do_not_get_a_here_document() {
     let h = harness();
     blocked(
         &h,
-        "developer",
+        "fogon",
         &[
             "node <<'EOF'\nconsole.log(1)\nEOF",
             "node <<EOF\nx\nEOF",
@@ -216,13 +216,13 @@ fn ac11_interpreters_do_not_get_a_here_document() {
         ],
         INLINE,
     );
-    for role in EVERY_ROLE {
-        h.bash_blocked(role, "bash <<'EOF'\nls\nEOF", INLINE);
+    for station in EVERY_ROLE {
+        h.bash_blocked(station, "bash <<'EOF'\nls\nEOF", INLINE);
     }
 }
 
 #[test]
 fn ac12_other_uses_of_the_operator_are_unchanged() {
     let h = harness();
-    allowed(&h, "developer", &["grep -c '<<' f", "cat <<< \"x\""]);
+    allowed(&h, "fogon", &["grep -c '<<' f", "cat <<< \"x\""]);
 }

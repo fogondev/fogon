@@ -8,7 +8,7 @@
 //! `ungraded`.
 //!
 //! The tool list below is every built-in tool of 2.1.332 that is known by name, plus the newer
-//! ones the CISO listed (N2). It could not be enumerated from the binary under the guard: the
+//! ones the security review listed (N2). It could not be enumerated from the binary under the guard: the
 //! `--tools ""` flag is what makes the list a second line and not the only one.
 
 use fogon_core::evals::application::{GraderReading, ProseGrader};

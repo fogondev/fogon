@@ -1,7 +1,7 @@
 //! `AC35c` (core part): the linked-PR filter and the fork rule.
 
 use super::*;
-use crate::workflow::domain::ci_gate::Pull;
+use crate::check::domain::Pull;
 
 fn row(provider: &str, owner: &str, name: &str, number: u64) -> LinkedRow {
     LinkedRow {

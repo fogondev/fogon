@@ -160,14 +160,14 @@ fn an_existing_path_is_never_touched() {
     let s = scene();
     let clone = s.run.join("kitchen");
     std::fs::create_dir(&clone).unwrap();
-    std::fs::write(clone.join("mine.txt"), "the role's work\n").unwrap();
+    std::fs::write(clone.join("mine.txt"), "the agent's work\n").unwrap();
     let out = prepare(&s, &["--repo", URL], &event(&s.run));
     assert_eq!(out.code, Some(0));
     assert!(!clone.join(".git").exists());
     assert!(!clone.join("README.md").exists());
     assert_eq!(
         std::fs::read_to_string(clone.join("mine.txt")).unwrap(),
-        "the role's work\n"
+        "the agent's work\n"
     );
     assert_eq!(out.stdout, "");
 }
@@ -219,7 +219,7 @@ fn a_bad_project_directory_never_fails_the_turn_and_clones_nothing() {
     assert!(!s.run.join("kitchen").exists());
 }
 
-/// CISO Q1: the role moves the session's cwd with `cd`, so the event's cwd never decides where
+/// CISO Q1: the agent moves the session's cwd with `cd`, so the event's cwd never decides where
 /// the clone goes; the session's project directory does.
 #[test]
 fn the_event_cwd_never_moves_the_clone() {

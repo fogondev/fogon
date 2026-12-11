@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::workflow::domain::ci_gate::Pull;
+use crate::check::domain::Pull;
 
 /// The most pull requests shown for one issue.
 pub const MAX_SHOWN: usize = 20;

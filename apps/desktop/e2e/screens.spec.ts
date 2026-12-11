@@ -574,16 +574,13 @@ test("captures the pass with pull requests and checks", async ({ page }) => {
       await expect(prs.getByText("Waitlist API: double opt-in endpoint")).toBeVisible();
     });
 
-    // The two decisions' dialogs, open: only opened and closed, nothing is sent.
+    // The decision's dialog, open: only opened and closed, nothing is sent.
     for (const theme of THEMES) {
       await page.emulateMedia({ colorScheme: theme });
       // Both widths always: at 820 the buttons are the pinned bar's, a different path from the aside's.
       for (const width of [1440, 820] as const) {
         await page.setViewportSize({ width, height: HEIGHT });
-        for (const [name, button] of [
-          ["pass-merge", "Merge"],
-          ["pass-send-back", "Send back"],
-        ] as const) {
+        for (const [name, button] of [["pass-merge", "Merge"]] as const) {
           await page
             .getByRole("region", { name: "Decision" })
             .getByRole("button", { name: button })

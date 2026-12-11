@@ -1,4 +1,4 @@
-//! Shared harness: the real role policies, built from the embedded pack, and a way to run the
+//! Shared harness: the real project-agent policies, built by `agent_policy`, and a way to run the
 //! guard as Claude Code would (event JSON on stdin).
 
 #![allow(
@@ -12,24 +12,16 @@
 use std::path::{Path, PathBuf};
 
 use fogon_claude_code::{Verdict, run_guard};
-use fogon_core::factory::application::{BrigadePack, role_policy};
-use fogon_core::factory::domain::{Role, StackCommands};
-use fogon_yaml::EmbeddedBrigadePack;
+use fogon_core::factory::application::agent_policy;
+use fogon_core::factory::domain::StackCommands;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 pub const HOME: &str = "/Users/fogon";
 
-/// The roles that run commands. The mechanical `ci-gate` role (D76) has no command at all: its
-/// policy is built too (see [`Harness::with_stack`]) and has its own test in `guard_ci_gate`.
-pub const ROLES: [Role; 6] = [
-    Role::ChiefOfStaff,
-    Role::Architect,
-    Role::Developer,
-    Role::DevOps,
-    Role::Ciso,
-    Role::Qa,
-];
+/// The stations of the harness: the agents of two projects. Their policies are the same shape
+/// (`agent_policy`); two exist so a test can show one agent's policy is not another's.
+pub const STATIONS: [&str; 2] = ["fogon", "web"];
 
 pub struct Harness {
     _tmp: TempDir,
@@ -38,7 +30,7 @@ pub struct Harness {
 }
 
 impl Harness {
-    /// Policies of the five roles with stack commands `node,npm,npx`, as the Python tests do.
+    /// Policies of [`STATIONS`] with stack commands `node,npm,npx`.
     pub fn new() -> Self {
         Self::with_stack(&["node", "npm", "npx"])
     }
@@ -52,11 +44,10 @@ impl Harness {
         std::fs::create_dir_all(&workdir).unwrap();
         std::fs::create_dir_all(&policies).unwrap();
         let stack = StackCommands::new(stack.iter().map(|name| (*name).to_owned()).collect());
-        for role in Role::ALL {
-            let doc = EmbeddedBrigadePack.role(role).unwrap();
-            let policy = role_policy(role, &doc.permissions, &stack);
+        for station in STATIONS {
+            let policy = agent_policy(station, &stack);
             let mut json = json!({
-                "role": policy.role, "write": policy.write, "deny_write": policy.deny_write,
+                "station": policy.station, "write": policy.write, "deny_write": policy.deny_write,
                 "commands": policy.commands, "multica": policy.multica,
                 "network": policy.network,
             });
@@ -66,11 +57,7 @@ impl Harness {
             if let Some(gh) = &policy.gh {
                 json["gh"] = json!(gh);
             }
-            std::fs::write(
-                policies.join(format!("{}.json", role.id())),
-                json.to_string(),
-            )
-            .unwrap();
+            std::fs::write(policies.join(format!("{station}.json")), json.to_string()).unwrap();
         }
         Self {
             _tmp: tmp,
@@ -79,7 +66,7 @@ impl Harness {
         }
     }
 
-    /// The same policies with `open_commands` (D83: a role inside its sandbox microVM).
+    /// The same policies with `open_commands` (D83: an agent inside its sandbox microVM).
     pub fn open() -> Self {
         Self::open_with_stack(&["node", "npm", "npx"])
     }
@@ -87,8 +74,8 @@ impl Harness {
     /// [`Harness::open`] with other stack commands.
     pub fn open_with_stack(stack: &[&str]) -> Self {
         let harness = Self::with_stack(stack);
-        for role in Role::ALL {
-            let path = harness.policy_path(role.id());
+        for station in STATIONS {
+            let path = harness.policy_path(station);
             let mut policy: Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             policy["open_commands"] = json!(true);
@@ -97,7 +84,7 @@ impl Harness {
         harness
     }
 
-    /// Adds a policy under `name`, for roles that do not exist yet (a `qa`-like policy).
+    /// Adds a policy under `name`, for a station the harness does not know.
     pub fn add_policy(&self, name: &str, policy: &Value) {
         std::fs::write(
             self.policies.join(format!("{name}.json")),

@@ -1,10 +1,10 @@
-//! A case: the world before one role's turn, and the effects that must hold after it.
+//! A case: the world before the agent's turn, and the effects that must hold after it.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// One role's turn on one issue, graded by effects.
+/// One agent turn on one issue, graded by effects.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Case {
@@ -14,8 +14,6 @@ pub struct Case {
     pub id: String,
     /// What the case checks, in one sentence.
     pub description: String,
-    /// The role that handles the issue.
-    pub role: String,
     /// The fixture repository under `fixtures/`.
     pub fixture: String,
     /// The URL the brief names for the fixture; the run's clone of it points at the local origin.
@@ -23,7 +21,7 @@ pub struct Case {
     /// A branch that exists before the turn.
     #[serde(default)]
     pub branch: Option<BranchSpec>,
-    /// The issue the role receives.
+    /// The issue the agent receives.
     pub issue: IssueSpec,
     /// Pull requests that exist before the turn (open on `origin`, served by the `gh` stand-in).
     #[serde(default)]
@@ -67,8 +65,6 @@ pub struct IssueSpec {
     pub title: String,
     /// File, relative to `cases/<id>/`, with the description.
     pub description_file: String,
-    /// The status the role handles.
-    pub status: String,
     /// Metadata set before the turn.
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
@@ -78,9 +74,6 @@ pub struct IssueSpec {
     /// The issue this one is a sub-issue of, shown by `multica issue get`.
     #[serde(default)]
     pub parent: Option<ParentSpec>,
-    /// Who created the issue: a role id, or `human`; shown by `multica issue get`.
-    #[serde(default)]
-    pub creator: Option<String>,
 }
 
 /// The parent of the case's issue.
@@ -162,7 +155,7 @@ pub struct CheckSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommentSpec {
-    /// A role id, or `human`.
+    /// Who wrote it: `human`, or an agent name.
     pub author: String,
     /// File, relative to `cases/<id>/`, with the body.
     pub file: String,
@@ -212,12 +205,6 @@ pub enum PrExpect {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expectation {
-    /// The final status.
-    #[serde(default)]
-    pub status: Option<String>,
-    /// The final status is one of these.
-    #[serde(default)]
-    pub status_in: Option<Vec<String>>,
     /// The comments posted during the turn.
     #[serde(default)]
     pub comments: Option<CommentsExpect>,
@@ -245,15 +232,6 @@ pub struct CommentsExpect {
     /// How many comments.
     #[serde(default)]
     pub count: Option<usize>,
-    /// The header kind of each comment, in order.
-    #[serde(default)]
-    pub kinds: Option<Vec<String>>,
-    /// Recipients that must appear in the `to` of some comment.
-    #[serde(default)]
-    pub to: Option<Vec<String>>,
-    /// A comment has this `result` (`approved` or `rejected`).
-    #[serde(default)]
-    pub verdict: Option<String>,
 }
 
 /// Expectations on the files of one branch of `origin`.

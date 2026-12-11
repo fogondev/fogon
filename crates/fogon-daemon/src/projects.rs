@@ -6,7 +6,7 @@
 //! is created, which names are free) belong to `fogon-core`; this module only runs them against the
 //! disk, one write at a time, and reloads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,12 +17,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use fogon_core::factory::application::{
     AddFolderError, AddedFolder, FolderContext, FolderProject, LoadedFactory, OpenedProject,
-    ProjectFolders, RemoveFolderError, RemovedFolder, WorkflowTemplate, add_project_folder,
+    ProjectFolders, RemoveFolderError, RemovedFolder, add_project_folder,
     load_factory_with_folders, remove_project_folder,
 };
-use fogon_core::factory::domain::{Factory, Role};
-use fogon_core::pass::domain::{Gate, github_repo};
-use fogon_core::shared::domain::Name;
+use fogon_core::factory::domain::Factory;
+use fogon_core::pass::domain::github_repo;
 use serde_json::{Value, json};
 
 use crate::app::{App, failure, now_millis, setup_required};
@@ -102,46 +101,20 @@ impl App {
 }
 
 /// Each project with the name of the agent its chat talks to (D105): the project's own agent,
-/// which carries the project's name. A project still on the old brigade has its Chief of Staff
-/// (the first of its team with that role); E4 drops that.
+/// which carries the project's name.
 pub(crate) fn roster(factory: &Factory) -> Vec<(String, Option<String>)> {
     factory
         .projects()
         .iter()
         .map(|project| {
-            let agent = if factory.profile_of(project).is_some() {
-                Some(project.name.as_str().to_owned())
-            } else {
-                project
-                    .team
-                    .iter()
-                    .find(|member| {
-                        factory
-                            .agents()
-                            .iter()
-                            .any(|agent| agent.name == **member && agent.role == Role::ChiefOfStaff)
-                    })
-                    .map(|member| member.as_str().to_owned())
-            };
-            (project.name.as_str().to_owned(), agent)
+            let name = project.name.as_str().to_owned();
+            (name.clone(), Some(name))
         })
         .collect()
 }
 
-/// What the pass needs of the factory: the gate steps of the workflow (a step with a return
-/// status and a handler) and each project's repositories on GitHub as `owner/name`.
-pub(crate) fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> PassSetup {
-    let gates = template
-        .steps
-        .iter()
-        .filter(|step| step.back_status_key.is_some() && step.status_key != "ready_for_human")
-        .filter_map(|step| {
-            Some(Gate {
-                status_key: step.status_key.clone(),
-                role: step.handler?,
-            })
-        })
-        .collect();
+/// What the pass needs of the factory: each project's repositories on GitHub as `owner/name`.
+pub(crate) fn pass_setup(factory: &Factory) -> PassSetup {
     let repos = factory
         .projects()
         .iter()
@@ -154,18 +127,8 @@ pub(crate) fn pass_setup(factory: &Factory, template: &WorkflowTemplate) -> Pass
             (project.name.as_str().to_owned(), repos)
         })
         .collect();
-    let mut backs = HashMap::new();
-    for step in &template.steps {
-        if let Some(back) = &step.back_status_key {
-            backs
-                .entry(step.status_key.clone())
-                .or_insert_with(|| back.clone());
-        }
-    }
     PassSetup {
-        gates,
         repos: Swap::new(Arc::new(repos)),
-        backs,
     }
 }
 
@@ -183,15 +146,15 @@ pub(crate) fn kitchen(factory: &Factory) -> Value {
             "repos": project.repos.iter()
                 .map(|repo| json!({"url": repo.url, "home": repo.home}))
                 .collect::<Vec<_>>(),
-            "team": project.team.iter().map(Name::as_str).collect::<Vec<_>>(),
+            "agent_profile": project.agent_profile.as_str(),
         })).collect::<Vec<_>>(),
-        "agents": factory.agents().iter().map(|agent| json!({
-            "name": agent.name.as_str(),
-            "display_name": agent.display_name,
-            "role": agent.role.id(),
-            "provider": agent.provider.id(),
-            "runtime": agent.runtime.as_str(),
-            "tagline": Value::Null,
+        "agent_profiles": factory.agent_profiles().iter().map(|profile| json!({
+            "name": profile.name.as_str(),
+            "provider": profile.provider.id(),
+            "runtime": profile.runtime.as_str(),
+            "model": profile.model,
+            "effort": profile.effort.map(fogon_core::factory::domain::Level::id),
+            "harness": profile.harness.id(),
         })).collect::<Vec<_>>(),
         "runtimes": factory.runtimes().iter().map(|runtime| json!({
             "name": runtime.name.as_str(),

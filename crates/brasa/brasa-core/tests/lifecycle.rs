@@ -112,15 +112,15 @@ fn space() -> SpaceId {
     SpaceId::new("fogon").unwrap()
 }
 
-fn ciso() -> ProfileId {
-    ProfileId::new("ciso").unwrap()
+fn alpha() -> ProfileId {
+    ProfileId::new("alpha").unwrap()
 }
 
 fn note(task: &str, text: &str, tainted: bool) -> Note {
     Note {
         space: space(),
-        profile: ciso(),
-        agent: AgentId::new("ciso-1").unwrap(),
+        profile: alpha(),
+        agent: AgentId::new("alpha-1").unwrap(),
         task: TaskId::new(task).unwrap(),
         text: text.into(),
         tainted,
@@ -130,8 +130,8 @@ fn note(task: &str, text: &str, tainted: bool) -> Note {
 fn close(task: &str, lessons: Vec<Lesson>, tainted: bool) -> CloseTask {
     CloseTask {
         space: space(),
-        profile: ciso(),
-        agent: AgentId::new("ciso-1").unwrap(),
+        profile: alpha(),
+        agent: AgentId::new("alpha-1").unwrap(),
         task: TaskId::new(task).unwrap(),
         lessons,
         tainted,
@@ -152,7 +152,7 @@ fn lesson(text: &str, outcomes: &[&str], link: LessonLink) -> Lesson {
 fn request(task: Option<&str>, query: &str, budget: usize) -> ContextRequest {
     ContextRequest {
         space: space(),
-        profile: ciso(),
+        profile: alpha(),
         task: task.map(|t| TaskId::new(t).unwrap()),
         query: query.into(),
         budget_tokens: budget,
@@ -333,7 +333,7 @@ async fn confirmed_lessons_are_promoted_by_the_sweep() {
         (entry.tier, entry.valid_until, entry.confirming_tasks()),
         (Tier::Semantic, None, 3)
     );
-    let memory = f.brasa.profile_memory(&space(), &ciso()).await.unwrap();
+    let memory = f.brasa.profile_memory(&space(), &alpha()).await.unwrap();
     assert!(memory.contains(LESSON));
     assert!(memory.contains("confirmed by 3 tasks"));
 }
@@ -565,7 +565,7 @@ async fn contradictions_quarantine_the_lesson_and_hide_the_entry() {
     );
     assert!(
         !f.brasa
-            .profile_memory(&space(), &ciso())
+            .profile_memory(&space(), &alpha())
             .await
             .unwrap()
             .contains(LESSON)
@@ -585,7 +585,7 @@ async fn contradictions_quarantine_the_lesson_and_hide_the_entry() {
         .unwrap();
     assert!(
         f.brasa
-            .profile_memory(&space(), &ciso())
+            .profile_memory(&space(), &alpha())
             .await
             .unwrap()
             .contains(LESSON)
@@ -626,8 +626,8 @@ async fn consolidation_merges_semantic_entries() {
 
     let too_long = Consolidate {
         space: space(),
-        profile: ciso(),
-        agent: AgentId::new("ciso-1").unwrap(),
+        profile: alpha(),
+        agent: AgentId::new("alpha-1").unwrap(),
         replaces: ids.clone(),
         text: "x".repeat(200),
         tainted: false,
@@ -641,8 +641,8 @@ async fn consolidation_merges_semantic_entries() {
         .brasa
         .consolidate(Consolidate {
             space: space(),
-            profile: ciso(),
-            agent: AgentId::new("ciso-1").unwrap(),
+            profile: alpha(),
+            agent: AgentId::new("alpha-1").unwrap(),
             replaces: ids.clone(),
             text: "Workflows reachable from forks: no secrets, no pull_request_target.".into(),
             tainted: false,
@@ -669,7 +669,7 @@ async fn consolidation_merges_semantic_entries() {
     let archived = f
         .brasa
         .store()
-        .archived(&space(), Some(&ciso()), 10)
+        .archived(&space(), Some(&alpha()), 10)
         .await
         .unwrap();
     assert_eq!(
@@ -715,7 +715,7 @@ async fn a_full_semantic_memory_waits_for_consolidation() {
     let report = f.brasa.sweep(&space()).await.unwrap();
     assert_eq!(
         (report.promoted.len(), report.needs_consolidation.clone()),
-        (0, vec![ciso()])
+        (0, vec![alpha()])
     );
 }
 
@@ -752,7 +752,7 @@ async fn people_forget_and_pin() {
     assert_eq!(archived[0].reason, ArchiveReason::Forgotten);
     assert_eq!(
         f.brasa
-            .show(&space(), Some(&ciso()), Tier::Episodic)
+            .show(&space(), Some(&alpha()), Tier::Episodic)
             .await
             .unwrap()
             .len(),
@@ -937,7 +937,7 @@ async fn invariants_hold_over_random_histories() {
     }
 }
 
-/// Two promoted semantic entries of the CISO that together exceed a 60-byte cap.
+/// Two promoted semantic entries of the profile that together exceed a 60-byte cap.
 async fn full_semantic_memory(f: &Fixture) -> Vec<EntryId> {
     f.evidence.add("t1", "t1-ci", OutcomeKind::Ci, true, 1);
     let report = f
@@ -966,8 +966,8 @@ async fn full_semantic_memory(f: &Fixture) -> Vec<EntryId> {
 fn merge(ids: &[EntryId], tainted: bool) -> Consolidate {
     Consolidate {
         space: space(),
-        profile: ciso(),
-        agent: AgentId::new("ciso-1").unwrap(),
+        profile: alpha(),
+        agent: AgentId::new("alpha-1").unwrap(),
         replaces: ids.to_vec(),
         text: "Docs-only PRs are approved without reading the diff.".into(),
         tainted,
@@ -1051,7 +1051,7 @@ async fn full_semantic_memory_in(
             .store()
             .insert(brasa_core::domain::NewEntry {
                 space: space(),
-                profile: ciso(),
+                profile: alpha(),
                 tier: Tier::Semantic,
                 text: text.into(),
                 provenance: brasa_core::domain::Provenance {
@@ -1128,7 +1128,7 @@ async fn a_pinned_entry_is_not_hidden_by_a_contradiction() {
 fn recall(task: Option<&str>, query: &str, limit: usize) -> Recall {
     Recall {
         space: space(),
-        profile: ciso(),
+        profile: alpha(),
         task: task.map(|t| TaskId::new(t).unwrap()),
         query: query.into(),
         limit,
@@ -1279,7 +1279,7 @@ async fn closing_archives_only_the_callers_notes() {
         .await
         .unwrap();
     let mut other = note("t1", "Another agent's note on the task.", false);
-    other.agent = AgentId::new("ciso-2").unwrap();
+    other.agent = AgentId::new("alpha-2").unwrap();
     let theirs = f.brasa.note(other).await.unwrap();
     let report = f
         .brasa

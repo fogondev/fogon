@@ -28,15 +28,15 @@ use std::time::Duration;
 
 use clap::Parser;
 use fogon_core::factory::application::{
-    BrigadePack, CredentialKey, Environment, FactorySourceError, LoadFactoryError, LoadedFactory,
+    CredentialKey, Environment, FactorySourceError, LoadFactoryError, LoadedFactory,
     load_factory_with_folders, resolve_token, sync_scope,
 };
-use fogon_core::factory::domain::{Factory, Timestamp};
-use fogon_core::metrics::domain::{CostRules, StageRules};
+use fogon_core::factory::domain::Factory;
+use fogon_core::metrics::domain::CostRules;
 use fogon_core::shared::domain::Secret;
 use fogon_multica::{MulticaOrchestrator, destination_of, normalize_base_url};
 use fogon_sqlite::{SqliteStateStore, resolve_state_path};
-use fogon_yaml::{DiskFolders, EmbeddedBrigadePack, YamlFactoryFile};
+use fogon_yaml::{DiskFolders, YamlFactoryFile};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -45,7 +45,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use crate::app::{App, CONTRACT_VERSION, router};
 use crate::approvals::AgentsSetup;
 use crate::connection::{Connection, remove};
-use crate::engine::{Engine, Routing};
+use crate::engine::{Engine, FactorySource};
 use crate::events::EventLog;
 use crate::projects::{Loaded, pass_setup, roster};
 use crate::swap::Swap;
@@ -222,22 +222,17 @@ fn engine(
         .map_err(|error| format!("orchestrator settings are invalid: {error}"))?;
     let scope = sync_scope(&orchestrator.destination(), settings.workspace())
         .map_err(|error| error.to_string())?;
-    let template = EmbeddedBrigadePack
-        .workflow_template()
-        .map_err(|error| error.to_string())?;
-    let stages = StageRules::from_template(&template, Timestamp(0));
     let costing = CostRules::from_factory(factory);
-    let setup = pass_setup(factory, &template);
-    let routing = Routing {
+    let setup = pass_setup(factory);
+    let source = FactorySource {
         factory: Swap::new(factory.clone()),
-        template,
         file: Some((file.to_path_buf(), agents)),
     };
     Ok(Engine::new(
         state,
         orchestrator,
         scope,
-        (stages, costing, roster(factory), setup, routing),
+        (costing, roster(factory), setup, source),
         events,
     ))
 }

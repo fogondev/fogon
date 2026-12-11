@@ -1,22 +1,20 @@
-//! Evals adapter: the suite directory (`evals/`), run records (JSON) and the role pack.
+//! Evals adapter: the suite directory (`evals/`), run records (JSON), the run workspaces and the
+//! eval container.
 //!
 //! Every file the suite refers to must stay inside the evals directory: no `..`, no absolute
 //! path, no symlink that leaves it. Files are read with a size cap.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use fogon_core::evals::application::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
-use fogon_core::evals::domain::{BrigadeView, Case, Rubric, RunRecord, ScriptedAgent, printable};
-use serde::Deserialize;
+use fogon_core::evals::domain::{Case, Rubric, RunRecord, printable};
 
 mod brief;
 mod container;
 mod env;
 mod grader;
 mod image;
-mod runner;
 mod sink;
 mod workspace;
 
@@ -25,7 +23,6 @@ pub use container::{CONTAINER_PATH, ContainerImage, ContainerRun, ContainerWorks
 pub use env::{AGENT_ENV_KEYS, RunDirs, agent_env};
 pub use grader::{FsGraderWorkspace, GRADER_CONFIG_DIR, GraderRun};
 pub use image::{DOCKERFILE, DOCKERIGNORE, image_context};
-pub use runner::ScriptedAgentRunner;
 pub use sink::FsRecordSink;
 pub use workspace::{FsWorkspace, RunDir};
 
@@ -244,25 +241,6 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
             .collect())
     }
 
-    fn scripted(&self) -> Result<Vec<String>, SuiteError> {
-        Ok(self
-            .files("scripted", "json")?
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect())
-    }
-
-    fn scripted_agent(&self, id: &str) -> Result<ScriptedAgent, String> {
-        let name = Path::new(id).file_name().and_then(|n| n.to_str());
-        if name != Some(id) || id.is_empty() {
-            return Err(format!("{} is not a case id", printable(id)));
-        }
-        let path = self.root.join("scripted").join(format!("{id}.json"));
-        let text = self.read_inside(&path)?;
-        serde_json::from_str(&text)
-            .map_err(|e| format!("invalid scripted agent: {}", printable(&e.to_string())))
-    }
-
     fn file_problems(&self, case: &Case) -> Vec<String> {
         let case_dir = self.root.join("cases").join(&case.id);
         let mut refs = vec![(
@@ -287,45 +265,4 @@ impl<P: CaseParser> SuiteSource for FsSuite<P> {
             })
             .collect()
     }
-}
-
-#[derive(Deserialize)]
-struct Workflow {
-    steps: Vec<Step>,
-}
-
-#[derive(Deserialize)]
-struct Step {
-    status_key: String,
-    #[serde(default)]
-    handler: Option<String>,
-}
-
-/// Reads the role pack (`<roles>/<role>/ROLE.md`) and the workflow template.
-///
-/// # Errors
-/// A one-line reason naming the path that cannot be read or parsed.
-pub fn read_brigade(roles: &Path, workflow: &Path) -> Result<BrigadeView, String> {
-    let entries =
-        std::fs::read_dir(roles).map_err(|e| format!("{}: {}", roles.display(), e.kind()))?;
-    let mut view = BrigadeView::default();
-    for entry in entries.flatten() {
-        if entry.path().join("ROLE.md").is_file()
-            && let Some(name) = entry.file_name().to_str()
-        {
-            view.roles.insert(name.to_owned());
-        }
-    }
-    let text = read_text(workflow).map_err(|e| format!("{}: {e}", workflow.display()))?;
-    let parsed: Workflow = serde_json::from_str(&text)
-        .map_err(|e| format!("{}: invalid workflow: {e}", workflow.display()))?;
-    let mut handled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for step in parsed.steps {
-        view.statuses.insert(step.status_key.clone());
-        if let Some(role) = step.handler {
-            handled.entry(role).or_default().insert(step.status_key);
-        }
-    }
-    view.handled = handled;
-    Ok(view)
 }

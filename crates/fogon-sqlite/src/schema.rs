@@ -228,6 +228,7 @@ pub(crate) enum MetricRuns {
     RecipeToggles,
     RoleRecipe,
     BrigadeRecipe,
+    Project,
 }
 
 #[derive(Iden, Clone, Copy)]

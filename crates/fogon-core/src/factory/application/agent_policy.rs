@@ -1,9 +1,29 @@
-//! The policy of a project's agent (D105): one policy for the one agent of a project, built from
-//! what the Developer and QA policies of the old brigade allowed.
+//! The policy of a project's agent (D105): one policy for the one agent of a project.
 
-use crate::factory::domain::StackCommands;
+use crate::factory::domain::{GitScope, StackCommands};
 
-use super::role_policy::RolePolicy;
+/// What the guard enforces for one project's agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentPolicy {
+    /// The station id: the project's name.
+    pub station: String,
+    /// Globs the agent may write.
+    pub write: Vec<String>,
+    /// Globs the agent may never write.
+    pub deny_write: Vec<String>,
+    /// Allowed commands: the agent's own, then the stack commands.
+    pub commands: Vec<String>,
+    /// The `multica` subcommand paths the agent may run.
+    pub multica: Vec<String>,
+    /// Whether the network tools are allowed.
+    pub network: bool,
+    /// `git` confined to the working directory (FOGO-74).
+    pub git_scope: Option<GitScope>,
+    /// The `gh` subcommands the agent may run; `None` leaves `gh` unrestricted.
+    pub gh: Option<Vec<String>>,
+    /// Whether the install adds the turn meter hook (E-002).
+    pub turn_meter: bool,
+}
 
 /// What the agent of a project may write: the repository, except the files that gate the work
 /// (CI, linters, the toolchain, the scripts the gates run). A change there goes through the
@@ -31,19 +51,10 @@ const DENY_WRITE: [&str; 20] = [
     "apps/desktop/src-tauri/deny.toml",
 ];
 
-/// The programs the agent may run before the project's stack commands: the union of the
-/// Developer's and QA's lists.
-const COMMANDS: [&str; 7] = [
-    "multica",
-    "git",
-    "gh",
-    "docker",
-    "make",
-    "fogon handoff",
-    "fogon qa run",
-];
+/// The programs the agent may run before the project's stack commands.
+const COMMANDS: [&str; 6] = ["multica", "git", "gh", "docker", "make", "fogon qa run"];
 
-/// The `multica` subcommand paths: the Developer's list, which contains QA's.
+/// The `multica` subcommand paths the agent may run.
 const MULTICA: [&str; 15] = [
     "version",
     "attachment download",
@@ -65,11 +76,11 @@ const MULTICA: [&str; 15] = [
 /// The policy of the agent of project `station`: its files, commands and the project's `stack`
 /// commands. The station id is the project's name; it names the agent's install directory.
 #[must_use]
-pub fn agent_policy(station: &str, stack: &StackCommands) -> RolePolicy {
+pub fn agent_policy(station: &str, stack: &StackCommands) -> AgentPolicy {
     let mut commands: Vec<String> = COMMANDS.map(str::to_owned).into();
     commands.extend(stack.names().iter().cloned());
-    RolePolicy {
-        role: station.to_owned(),
+    AgentPolicy {
+        station: station.to_owned(),
         write: vec!["**".to_owned()],
         deny_write: DENY_WRITE.map(str::to_owned).into(),
         commands,
@@ -88,7 +99,7 @@ mod tests {
     #[test]
     fn the_agent_writes_the_repository_but_not_the_files_that_gate_the_work() {
         let policy = agent_policy("shop", &StackCommands::default());
-        assert_eq!(policy.role, "shop");
+        assert_eq!(policy.station, "shop");
         assert_eq!(policy.write, ["**"]);
         for gate in [
             ".github/**",
@@ -115,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn commands_are_the_union_of_developer_and_qa_plus_the_stack() {
+    fn commands_are_the_base_list_plus_the_stack() {
         let policy = agent_policy("shop", &StackCommands::new(vec!["cargo".to_owned()]));
         for program in [
             "multica",
@@ -128,7 +139,7 @@ mod tests {
         ] {
             assert!(policy.commands.iter().any(|c| c == program), "{program}");
         }
-        assert_eq!(policy.gh, None, "gh is unrestricted, as for the Developer");
+        assert_eq!(policy.gh, None, "gh is unrestricted");
         assert!(policy.multica.iter().any(|c| c == "issue comment add"));
     }
 }

@@ -13,7 +13,7 @@ Regla general: **no reinventar patrones que ya funcionan**. Fogón se diferencia
 1. **Conversación primero, configuración después.** El usuario le dice al Chief of Staff lo que quiere en palabras. El Chief of Staff pide solo lo que le falta (un repo, un permiso, una decisión) en el mismo chat. Las pantallas de configuración existen, pero no son el camino principal.
 2. **Una conversación continua.** El Chief of Staff tiene un solo hilo visible con el usuario. Las ejecuciones internas, reintentos y subagentes son detalle de implementación y se muestran como tarjetas, no como chats nuevos.
 3. **Las tarjetas nunca bloquean.** Una pregunta, una aprobación o un plan propuesto es una tarjeta dentro del chat. El usuario puede seguir escribiendo; la tarjeta queda respondible hasta que alguien la conteste.
-4. **Un solo interlocutor, todo visible.** Solo el Chief of Staff habla con el humano (D15). Todo lo demás se puede mirar en modo solo lectura: The line, el historial de cada ticket y los mensajes entre agentes.
+4. **Un solo interlocutor, todo visible.** Solo el Chief of Staff habla con el humano (D15). Todo lo demás se puede mirar en modo solo lectura: Activity, el historial de cada ticket y lo que el agente hizo en cada corrida.
 5. **Revelación progresiva.** Cada pantalla muestra lo mínimo para la tarea común. Lo avanzado va detrás de una única sección "Advanced", sin subsecciones anidadas.
 6. **Los permisos crecen desde el uso.** Se arranca estricto. Las listas de permitidos y bloqueados se completan desde tarjetas de aprobación reales, no desde categorías adivinadas en un formulario.
 7. **La identidad es el único color.** La interfaz es neutra. El color se reserva para la identidad de cada rol y para el fuego (estado de la cocina). Ver la sección 8.
@@ -54,11 +54,10 @@ Durante el MVP, la URL y el token de Multica se piden en el paso 2 si el usuario
 
 ---
 
-## 4. La cocina (Service), The line y el pase
+## 4. La cocina (Service), Activity y el pase
 
 - **Service** es la vista de tablero: el riel de tickets en espera, las estaciones con su hornalla y el pase bajo la lámpara. El trabajo de los tickets vive acá, no en el chat. Si un agente necesita al usuario, lo pide el Chief of Staff con una tarjeta en el chat (mismo criterio que el ticket board de Rakazo).
-- **The line** es la vista en vivo de cada agente: ticket, estado, últimas acciones, archivos tocados y rama. Es solo lectura, con un botón para preguntarle al Chief of Staff sobre lo que se está viendo.
-- **Activity** (sidebar): lista de todas las ejecuciones con búsqueda por rol y filtros por estado y fecha, para encontrar una que falló o que espera al usuario. Es la misma idea que Activity en Rakazo, que reemplaza la lista habitual mientras está abierta.
+- **Activity** (sidebar): lista de todas las ejecuciones con búsqueda por proyecto y filtros por estado y fecha, para encontrar una que falló o que espera al usuario. Es la misma idea que Activity en Rakazo, que reemplaza la lista habitual mientras está abierta.
 - **El pase**: PRs vinculados con su CI, qué verificó cada estación, **Merge** / **Send back** con comentario, y las propuestas de memoria del ticket para aprobar o rechazar ahí mismo.
 
 ---
@@ -72,32 +71,27 @@ Rakazo resuelve esto con un modo global y tarjetas que van construyendo listas. 
   - **Auto:** un modelo de aprobación deja pasar lo que encaja con el ticket y pregunta el resto.
   - **Never ask:** solo frenan las reglas de bloqueo.
 - **Tarjeta de aprobación:** muestra exactamente qué quiere hacer el agente (`dev-back wants to run: pnpm add zod`). Acciones: **Allow once**, **Always allow for this station**, **Deny**.
-- **Las listas crecen desde las tarjetas.** Cada "Always allow" se guarda en los permisos de la estación (`.fogon/roles/<role>/`) y se aplica como configuración real del provider (D17). En la pantalla de la brigada se pueden pasar entradas de Allow a Block o quitarlas.
-- **Siempre preguntan, en cualquier modo salvo Never ask:** cambiar el `ROLE.md` de una estación, agregar una dependencia nueva, tocar secretos o variables de entorno, push a una rama protegida.
+- **Las listas crecen desde las tarjetas.** Cada "Always allow" se guarda en los permisos del proyecto y se aplica como configuración real del provider (D17). 
+- **Siempre preguntan, en cualquier modo salvo Never ask:** cambiar las skills o el perfil del agente, agregar una dependencia nueva, tocar secretos o variables de entorno, push a una rama protegida.
 - **Ejecuciones sin nadie mirando** (tickets que corren de noche): la tarjeta se publica igual y notifica. Si nadie responde en 30 minutos, la acción no se hace y el ticket pasa a `blocked`.
 
 ---
 
-## 6. Configuración de la brigada
+## 6. Configuración del proyecto
 
-Se abre haciendo clic en el nombre de un rol (en el chat, en The line o en Brigade).
+Se abre desde el proyecto (D98, D105): cada proyecto tiene un solo agente.
 
 Visible por defecto:
-- Nombre, avatar (variante de Ember del rol) y estación.
-- **How the brigade sees it:** una línea que describe para qué sirve la estación. El Chief of Staff la usa para decidir a quién asignar trabajo (equivale a "How other bots see it" en Rakazo).
-- **Personality:** texto libre y las tres perillas (D18).
-- **Memory:** lo aprendido, con autor y ticket (D13).
+- Nombre, repos y rama base.
+- **Done criteria:** qué significa "terminado" para este proyecto; el agente los lee y `fogon check` los verifica.
+- **Memory:** lo aprendido por el proyecto, con autor y ticket (D13).
 
 Bajo **Advanced** (una sola sección):
-- **Recipe** (`ROLE.md`) con **historial de versiones** y restaurar.
+- **Perfil de agente:** provider, modelo, runtime, esfuerzo y perfil de harness (`lean` o `guided`).
+- **Skills** que el agente puede cargar (seguridad, arquitectura, infra, frontend, backend, QA).
 - **Permissions:** las listas Allow/Block y la vista previa de la configuración generada para el provider.
-- **Provider, model y runtime.**
-- **Skills y subagentes.**
-- **Export / Import** del rol como paquete.
 
 Guardar abre un PR a `.fogon/` en el repo hogar (D28).
-
-Plantillas de roles: cada plantilla muestra **un ejemplo de lo que entrega** y **todo lo que agrega** (instrucciones, skills, permisos) antes de **Add station**. Agregar la misma plantilla dos veces abre la estación existente.
 
 ---
 
@@ -105,7 +99,7 @@ Plantillas de roles: cada plantilla muestra **un ejemplo de lo que entrega** y *
 
 - Se notifica solo cuando algo necesita al usuario: una tarjeta en el chat o un ticket en el pase. Por defecto: "When it finishes or needs input".
 - Ícono de barra de menú con el estado de Ember (brasas, cocinando, order up).
-- La app móvil (futuro) se conecta al `fogond` del usuario: chat con el Chief of Staff, el pase y aprobaciones. No edita la brigada.
+- La app móvil (futuro) se conecta al `fogond` del usuario: chat con el Chief of Staff, el pase y aprobaciones. No edita la configuración del proyecto.
 - Gateway de chat (futuro): mencionar al Chief of Staff desde Slack o Telegram, igual que Rakazo con sus canales.
 
 ---

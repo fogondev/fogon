@@ -18,12 +18,10 @@ import {
   List,
   ListColumns,
   ListRow,
-  MasterDetail,
   OutsideLink,
   Page,
   PageHeader,
   PathText,
-  ProfileHeader,
   Section,
   SidePanel,
   Skeleton,
@@ -35,10 +33,6 @@ import {
   stationName,
   stationStateLabel,
   stationStatus,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  Tag,
   Textarea,
 } from "@fogon/ui";
 import { GitPullRequest } from "lucide-react";
@@ -54,7 +48,6 @@ import {
   PassLampFixture,
   QuickReplyFixture,
   RailFixture,
-  TerminalTailFixture,
   TicketJourneyFixture,
   TicketLogFixture,
   TicketPaperFixture,
@@ -137,42 +130,6 @@ function RowChanged() {
 
 export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   "row-changed": () => <RowChanged />,
-  "master-detail": () => (
-    <div className="h-80 overflow-hidden rounded-card border border-line-divider">
-      <MasterDetail
-        title="Brigade"
-        description="4 stations"
-        label="Roster"
-        master={
-          <List label="Stations">
-            <ListRow title="Developer" description="claude-code" selected />
-            <ListRow title="QA" description="claude-code" />
-          </List>
-        }
-      >
-        <p className="p-6 text-body-sm text-ink-muted">The picked station's profile.</p>
-      </MasterDetail>
-    </div>
-  ),
-  "profile-header": () => (
-    <Tabs defaultValue="recipe">
-      <ProfileHeader
-        title="Developer"
-        titleAs="h2"
-        station="developer"
-        media={<StationAvatar station="developer" agent="developer" size="hero" />}
-        status={<StatusBadge status="cooking" />}
-        description="Implements a spec against its contract, with tests, on its own branch."
-        meta={<Tag>claude-code</Tag>}
-        tabs={
-          <TabsList variant="header" aria-label="Profile">
-            <TabsTrigger value="recipe">Recipe</TabsTrigger>
-            <TabsTrigger value="permissions">Permissions</TabsTrigger>
-          </TabsList>
-        }
-      />
-    </Tabs>
-  ),
   "page-footer": () => (
     <div className="grid grid-cols-2 gap-4">
       <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
@@ -531,7 +488,6 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
   "pass-lamp": () => <PassLampFixture />,
   "order-up": () => <OrderUpFixture />,
   "ticket-journey": () => <TicketJourneyFixture />,
-  "terminal-tail": () => <TerminalTailFixture />,
   bubble: () => <BubbleFixture />,
   "answer-option": () => <AnswerOptionFixture />,
   "quick-reply": () => <QuickReplyFixture />,

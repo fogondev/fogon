@@ -73,7 +73,7 @@ impl Host for Assigned {
 }
 
 fn identity() -> Identity {
-    Identity::new("fogon", "ciso", "ciso-1").unwrap()
+    Identity::new("fogon", "alpha", "alpha-1").unwrap()
 }
 
 type Client = RunningService<RoleClient, ()>;
@@ -181,7 +181,7 @@ async fn a_note_is_found_again_within_its_task() {
 #[tokio::test]
 async fn identity_and_taint_are_never_tool_input() {
     let (client, _) = trusted().await;
-    for extra in [json!({"profile": "architect"}), json!({"tainted": false})] {
+    for extra in [json!({"profile": "beta"}), json!({"tainted": false})] {
         let mut arguments = json!({"task": "fogon/FOGO-1", "text": "A note that claims more."});
         arguments
             .as_object_mut()

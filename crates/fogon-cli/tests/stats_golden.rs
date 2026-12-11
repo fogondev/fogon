@@ -7,21 +7,21 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test code may panic
 #![allow(clippy::too_many_arguments)]
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 
-use fogon_core::factory::domain::{RemoteId, Role, StateScope, Timestamp};
+use fogon_core::factory::domain::{RemoteId, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    Conversation, IssueBatch, IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun,
-    RunStatus, StatusChange, StatusKey, StoredRun, TokenCounts, UsageLine,
+    IssueBatch, IssueKey, IssueTitle, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus,
+    StatusChange, StatusKey, StoredRun, TokenCounts, UsageLine,
 };
+use fogon_core::shared::domain::Name;
 use fogon_sqlite::SqliteStateStore;
 
 const URL: &str = "http://127.0.0.1:9";
 const WORKSPACE: &str = "fogondev";
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
 const DEC_1: i64 = 1_796_083_200_000;
 const HOUR: i64 = 3_600_000;
 
@@ -30,32 +30,19 @@ fn remote(value: &str) -> RemoteId {
 }
 
 fn config() -> String {
-    let mut text = String::from(
-        "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagents:\n",
-    );
-    for role in ROLES {
-        let _ = write!(
-            text,
-            "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
-        );
-    }
-    text.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
-    for role in ROLES {
-        let _ = writeln!(text, "      - {role}");
-    }
-    text.push_str("human:\n  language: es\n");
-    text
+    "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n  - name: fogon\n    agent_profile: frontier\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\nhuman:\n  language: es\n"
+        .to_owned()
 }
 
-fn run(id: &str, key: &str, role: Option<Role>, day: i64, input: u64, model: &str) -> StoredRun {
+fn run(id: &str, key: &str, project: Option<&str>, day: i64, input: u64, model: &str) -> StoredRun {
     let at = Timestamp(DEC_1 + day * 24 * HOUR + 10 * HOUR);
     StoredRun {
         issue_key: IssueKey::new(key).unwrap(),
-        role,
+        project: project.map(|p| Name::from_str(p).unwrap()),
         run: RemoteRun {
             id: remote(id),
             issue: remote(&format!("issue-{key}")),
-            agent: role.map(|_| remote("agent-1")),
+            agent: project.map(|_| remote("agent-1")),
             status: RunStatus::new("completed").unwrap(),
             created_at: at,
             started_at: Some(at),
@@ -99,8 +86,6 @@ fn batch(key: &str, status: &str, runs: Vec<StoredRun>, changes: Vec<StatusChang
         runs,
         changes,
         timeline_truncated: key == "FOGO-2",
-        conversation: Conversation::default(),
-        run_messages: vec![],
         collected_at: updated,
     }
 }
@@ -109,23 +94,9 @@ async fn seed(path: &Path) {
     let store = SqliteStateStore::open(path).await.unwrap();
     let scope = StateScope::new(format!("multica:127.0.0.1:9/{WORKSPACE}")).unwrap();
     let first = vec![
-        run(
-            "r1",
-            "FOGO-1",
-            Some(Role::Developer),
-            2,
-            100,
-            "claude-sonnet-5-5",
-        ),
+        run("r1", "FOGO-1", Some("fogon"), 2, 100, "claude-sonnet-5-5"),
         run("r2", "FOGO-1", None, 3, 200, "claude-sonnet-5-5"),
-        run(
-            "r3",
-            "FOGO-1",
-            Some(Role::Architect),
-            3,
-            50,
-            "mystery-model",
-        ),
+        run("r3", "FOGO-1", Some("other"), 3, 50, "mystery-model"),
     ];
     let first_changes = vec![
         change("a1", 2, 8, "todo", "in_dev"),
@@ -136,7 +107,7 @@ async fn seed(path: &Path) {
     let second = vec![run(
         "r4",
         "FOGO-2",
-        Some(Role::Developer),
+        Some("fogon"),
         4,
         300,
         "claude-sonnet-5-5",
@@ -157,7 +128,6 @@ fn stats(dir: &Path, config: &Path, state: &Path) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_fogon"))
         .current_dir(dir)
         .args(["stats", "--no-collect", "--json"])
-        // An `until` in the past: open stages end there, not at the wall clock.
         .args(["--since", "2026-12-01", "--until", "2026-12-07"])
         .args(["--config", config.to_str().unwrap()])
         .args(["--state", state.to_str().unwrap()])

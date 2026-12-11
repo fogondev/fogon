@@ -1,4 +1,4 @@
-//! The eval container's installer (FOGO-84 R9): reads the role's permissions source that the host
+//! The eval container's installer (FOGO-84 R9): reads the station's permissions source that the host
 //! wrote under `config/permissions-source/` and writes the files `ClaudeInstallRenderer::expected`
 //! describes, byte for byte, so that the tamper check after the turn finds them unchanged (E9, N15).
 
@@ -7,7 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
-use fogon_core::factory::application::RolePolicy;
+use fogon_core::factory::application::AgentPolicy;
 use fogon_core::factory::domain::GitScope;
 use serde::{Deserialize, Serialize};
 
@@ -17,13 +17,13 @@ use crate::provider::CONTAINER_CONFIG_DIR;
 /// The most of a source file read: a policy is a few kilobytes.
 const MAX_SOURCE: u64 = 256 * 1024;
 
-/// What the host writes as the permissions source: the role's policy and every other input of the
+/// What the host writes as the permissions source: the agent's policy and every other input of the
 /// render (the attribution flag).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Source {
     attribution: bool,
-    role: String,
+    station: String,
     write: Vec<String>,
     deny_write: Vec<String>,
     commands: Vec<String>,
@@ -45,10 +45,10 @@ const fn is_off(value: &bool) -> bool {
 }
 
 impl Source {
-    pub(crate) fn new(policy: &RolePolicy, attribution: bool) -> Self {
+    pub(crate) fn new(policy: &AgentPolicy, attribution: bool) -> Self {
         Self {
             attribution,
-            role: policy.role.clone(),
+            station: policy.station.clone(),
             write: policy.write.clone(),
             deny_write: policy.deny_write.clone(),
             commands: policy.commands.clone(),
@@ -66,14 +66,14 @@ impl Source {
         text
     }
 
-    fn policy(self) -> Result<(RolePolicy, bool), String> {
+    fn policy(self) -> Result<(AgentPolicy, bool), String> {
         let git_scope = match self.git_scope {
             None => None,
             Some(value) => Some(GitScope::parse(&value).map_err(|_| "unknown git_scope")?),
         };
         Ok((
-            RolePolicy {
-                role: self.role,
+            AgentPolicy {
+                station: self.station,
                 write: self.write,
                 deny_write: self.deny_write,
                 commands: self.commands,
@@ -88,15 +88,15 @@ impl Source {
     }
 }
 
-/// A role id as a file name: no separator, no dot segment.
-fn plain_role(role: &str) -> bool {
-    !role.is_empty()
-        && role
+/// A station id as a file name: no separator, no dot segment.
+fn plain_station(station: &str) -> bool {
+    !station.is_empty()
+        && station
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The one regular, non-symlink file `<role>.json` of `dir` and the role it names.
+/// The one regular, non-symlink file `<station>.json` of `dir` and the station it names.
 ///
 /// # Errors
 /// A one-line reason when the directory does not hold exactly one such file.
@@ -107,36 +107,36 @@ pub fn read_source(dir: &Path) -> Result<(String, String), String> {
         let entry = entry.map_err(|_| missing())?;
         let kind = entry.file_type().map_err(|_| missing())?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let role = name.strip_suffix(".json").filter(|r| plain_role(r));
-        if found.is_some() || !kind.is_file() || role.is_none() {
+        let station = name.strip_suffix(".json").filter(|r| plain_station(r));
+        if found.is_some() || !kind.is_file() || station.is_none() {
             return Err(missing());
         }
-        found = Some((role.unwrap_or_default().to_owned(), entry.path()));
+        found = Some((station.unwrap_or_default().to_owned(), entry.path()));
     }
-    let (role, path) = found.ok_or_else(missing)?;
+    let (station, path) = found.ok_or_else(missing)?;
     let mut text = String::new();
     let file = fs::File::open(&path).map_err(|_| missing())?;
     std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_SOURCE), &mut text)
         .map_err(|_| missing())?;
-    Ok((role, text))
+    Ok((station, text))
 }
 
-/// Writes the files of `role` under `root` (the container's `/eval/config`, or a directory of a
+/// Writes the files of `station` under `root` (the container's `/eval/config`, or a directory of a
 /// test), rendered for the guard at `guard`.
 ///
 /// # Errors
-/// A one-line reason when the source is not valid, names another role, or a path of the install
+/// A one-line reason when the source is not valid, names another station, or a path of the install
 /// is a symlink or the wrong kind.
 pub fn install_from_source(
-    role: &str,
+    station: &str,
     source: &str,
     guard: &str,
     root: &Path,
 ) -> Result<(), String> {
     let source: Source = serde_json::from_str(source).map_err(|_| "invalid permissions source")?;
     let (policy, attribution) = source.policy()?;
-    if !plain_role(role) || policy.role != role {
-        return Err("the permissions source names another role".to_owned());
+    if !plain_station(station) || policy.station != station {
+        return Err("the permissions source names another station".to_owned());
     }
     for (relative, content) in rendered_files(&policy, guard, CONTAINER_CONFIG_DIR, attribution) {
         write_inside(root, &relative, &content)?;

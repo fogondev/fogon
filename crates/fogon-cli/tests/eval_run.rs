@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const IMAGE_ID: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "sk-ant-oat01-KEYCHAINVALUE";
 
+const CASE: &str = "version: 1\nid: small\ndescription: d\nfixture: kitchen-timer\nrepository: https://github.com/example/kitchen-timer\nissue:\n  key: EVAL-1\n  title: A small feature\n  description_file: description.md\nexpect:\n  comments: {count: 0}\n";
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -28,7 +30,7 @@ fn script(path: &Path, body: &str) {
 /// Everything one test needs: a scripted `docker` and `id`, a keychain, a home directory.
 struct World {
     dir: tempfile::TempDir,
-    candidate: PathBuf,
+    evals: PathBuf,
 }
 
 /// The emulator next to `fogon`; built on demand when only this package was built.
@@ -111,14 +113,13 @@ esac"#),
             hex
         });
         std::fs::write(p.join(format!("keychain/entry-{account}")), TOKEN).unwrap();
-        // A candidate pack that differs in the developer's role only.
-        let candidate = p.join("candidate");
-        copy(&root().join("roles"), &candidate);
-        let role = candidate.join("developer/ROLE.md");
-        let mut text = std::fs::read_to_string(&role).unwrap();
-        text.push_str("\nOne more line.\n");
-        std::fs::write(&role, text).unwrap();
-        Self { dir, candidate }
+        // A suite of one case over the repository's rubric, fixtures and harness.
+        let evals = p.join("evals");
+        copy(&root().join("evals"), &evals);
+        std::fs::create_dir_all(evals.join("cases/small")).unwrap();
+        std::fs::write(evals.join("cases/small/description.md"), "Do it.\n").unwrap();
+        std::fs::write(evals.join("cases/small.yaml"), CASE).unwrap();
+        Self { dir, evals }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -150,14 +151,8 @@ esac"#),
             .env("FAKE_STATE", self.path("state"))
             .env("FAKE_ID", IMAGE_ID)
             .env("FOGON_TEST_CREDENTIAL_STORE", self.path("keychain"))
-            .args(["eval", "run", "--baseline", "roles", "--candidate"])
-            .arg(&self.candidate)
-            .args(["--case", "developer-small-feature"])
-            // The eval cases are frozen (D92) against the pre-D91 workflow.
-            .arg("--baseline-workflow")
-            .arg(root().join("crates/fogon-cli/tests/fixtures/eval-brigade.json"))
-            .arg("--candidate-workflow")
-            .arg(root().join("crates/fogon-cli/tests/fixtures/eval-brigade.json"))
+            .args(["eval", "run", "--case", "small", "--evals"])
+            .arg(&self.evals)
             .args(args)
             .stdin(Stdio::null());
         command
@@ -406,17 +401,15 @@ fn jobs_outside_1_to_8_are_refused_with_exit_2_and_nothing_runs() {
 }
 
 #[test]
-fn with_jobs_2_both_runs_happen_and_finish_as_with_one() {
+fn with_jobs_2_both_repeats_run_and_finish_as_with_one() {
     if !have_script() {
         return;
     }
     let world = World::new();
-    let (code, output) = world.answered("y", &["--jobs", "2"]);
+    let (code, output) = world.answered("y", &["--jobs", "2", "--repeat", "2"]);
     assert_eq!(code, Some(0), "{output}");
     assert_eq!(world.ran(), 2, "{output}");
     assert!(output.contains("eval run: 2 runs"), "{output}");
-    let first = output.find("baseline #1").unwrap();
-    assert!(first < output.find("candidate #1").unwrap(), "{output}");
 }
 
 #[test]
@@ -436,7 +429,7 @@ fn a_leftover_container_is_listed_and_never_killed() {
 }
 
 #[test]
-fn a_used_out_directory_and_an_unreadable_reuse_record_are_refused() {
+fn a_used_out_directory_is_refused() {
     // AC 84.2
     let world = World::new();
     std::fs::create_dir(world.out_dir()).unwrap();
@@ -449,19 +442,6 @@ fn a_used_out_directory_and_an_unreadable_reuse_record_are_refused() {
     let (stdout, stderr) = text(&output);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr.contains("already holds records"), "{stderr}");
-    assert!(!stdout.contains("plan:"));
-
-    let world = World::new();
-    let reuse = world.path("reuse");
-    std::fs::create_dir(&reuse).unwrap();
-    std::fs::write(reuse.join("bad.json"), "not a record").unwrap();
-    let output = world
-        .command(&["--reuse", reuse.to_str().unwrap()])
-        .output()
-        .unwrap();
-    let (stdout, stderr) = text(&output);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr.contains("bad.json"), "{stderr}");
     assert!(!stdout.contains("plan:"));
 }
 
@@ -481,7 +461,7 @@ fn only_yes_runs_and_every_other_answer_runs_nothing() {
     for answer in ["y", "YES"] {
         let world = World::new();
         let (_, output) = world.answered(answer, &[]);
-        assert_eq!(world.ran(), 2, "{answer}: {output}");
+        assert_eq!(world.ran(), 1, "{answer}: {output}");
     }
 }
 
@@ -493,7 +473,7 @@ fn the_docker_argv_and_environment_are_exactly_the_allow_lists() {
     }
     let world = World::new();
     let (code, output) = world.answered("y", &["--keep"]);
-    assert_eq!(world.ran(), 2, "{output}");
+    assert_eq!(world.ran(), 1, "{output}");
     assert!(code.is_some());
     let argv: Vec<String> = std::fs::read_to_string(world.path("state/run-argv.0"))
         .unwrap()
@@ -631,7 +611,7 @@ fn another_invocation_has_other_container_names_and_leaves_no_run_roots() {
     for _ in 0..2 {
         let world = World::new();
         let (_, output) = world.answered("y", &[]);
-        assert_eq!(world.ran(), 2, "{output}");
+        assert_eq!(world.ran(), 1, "{output}");
         let argv = std::fs::read_to_string(world.path("state/run-argv.0")).unwrap();
         let name = argv.lines().nth(4).unwrap().to_owned();
         assert!(!name.contains("developer"), "{name}");
@@ -664,7 +644,7 @@ fn a_run_that_does_not_complete_exits_1_and_the_records_hold_no_token() {
     .unwrap();
     let (code, output) = world.answered("y", &[]);
     assert_eq!(code, Some(1), "{output}");
-    assert!(output.contains("eval run: 2 runs"), "{output}");
+    assert!(output.contains("eval run: 1 run"), "{output}");
     assert!(!output.contains(TOKEN), "{output}");
     // A turn that exited badly says why, with the token redacted (the last line it printed).
     assert!(output.contains("the token is [redacted]"), "{output}");
@@ -678,14 +658,15 @@ fn a_run_that_does_not_complete_exits_1_and_the_records_hold_no_token() {
                 .contains(TOKEN)
         );
     }
-    assert_eq!(files, 2);
+    assert_eq!(files, 1);
 }
 
 fn interrupted_with(signal: &str) {
     let world = World::new();
     std::fs::write(world.path("state/block"), "").unwrap();
     let out = world.out_dir();
-    let (child, mut stdin, reader) = world.in_pty(&["--out", out.to_str().unwrap()]);
+    let (child, mut stdin, reader) =
+        world.in_pty(&["--out", out.to_str().unwrap(), "--repeat", "2"]);
     stdin.write_all(b"y\n").unwrap();
     stdin.flush().unwrap();
     // The client of the first run is up: its pid is the one `docker run` was started as.

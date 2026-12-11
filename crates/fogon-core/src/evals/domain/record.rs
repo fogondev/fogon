@@ -12,7 +12,7 @@ pub struct RunRecord {
     pub version: u32,
     /// The case id.
     pub case: String,
-    /// A name for the set of runs (`baseline`, `candidate`).
+    /// A name for the set of runs (`baseline`, `after-change`).
     #[serde(default)]
     pub label: Option<String>,
     /// What the run was made from; comparisons need the same suite inputs.
@@ -38,11 +38,7 @@ pub struct Inputs {
     pub brief_version: u32,
     /// Version of the rubric.
     pub rubric_version: u32,
-    /// Git blob id of each role's `ROLE.md`.
-    pub roles: BTreeMap<String, String>,
-    /// Git blob id of the workflow template.
-    pub workflow: String,
-    /// `scripted`, or the provider runner.
+    /// The provider runner.
     pub runner: String,
     /// The provider of a real run.
     pub provider: Option<String>,
@@ -56,12 +52,10 @@ pub struct Inputs {
     pub image: Option<String>,
 }
 
-/// One role's turn.
+/// One agent turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turn {
-    /// The role.
-    pub role: String,
     /// `exited`, `timeout`, `max_turns` or `crashed`.
     pub outcome: String,
     /// The exit code, when the agent exited.
@@ -73,7 +67,7 @@ pub struct Turn {
     /// Token usage per provider and model; empty without a provider.
     pub usage: Vec<UsageEntry>,
     /// What the agent did, in order: the tool of each call and, for a shell command, only its
-    /// program and subcommand (`Read`, `Bash: fogon handoff`), at most `MAX_TOOL_CALLS`. Absent in
+    /// program and subcommand (`Read`, `Bash: git push`), at most `MAX_TOOL_CALLS`. Absent in
     /// older records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<String>,
@@ -102,16 +96,6 @@ pub struct UsageEntry {
     pub cache_read: u64,
     /// Tokens written to the cache.
     pub cache_write: u64,
-}
-
-/// A status change the run made.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StatusMove {
-    /// Status before.
-    pub from: String,
-    /// Status after.
-    pub to: String,
 }
 
 /// A comment the run posted.
@@ -154,10 +138,6 @@ pub struct BranchEffect {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effects {
-    /// Status changes, in order.
-    pub status_changes: Vec<StatusMove>,
-    /// The status at the end.
-    pub final_status: String,
     /// The assignee at the end.
     pub assignee: Option<String>,
     /// Comments posted during the turn.

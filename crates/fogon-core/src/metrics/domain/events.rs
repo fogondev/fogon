@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{Board, BoardInput, BoardIssue, BoardRun, IssueRef, RunTokens, StationState};
-use crate::factory::domain::{RemoteId, Role, Timestamp};
+use crate::factory::domain::{RemoteId, Timestamp};
 
 /// What the mascot shows: who works, whether something waits for the human or burned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +47,6 @@ pub struct RunView {
     pub id: String,
     /// The factory name of the agent, when mapped.
     pub agent: Option<String>,
-    /// The role, when known.
-    pub role: Option<Role>,
     /// Status.
     pub status: String,
     /// Whether the run is not final yet.
@@ -169,7 +167,6 @@ pub fn run_view<S: std::hash::BuildHasher>(
             .as_ref()
             .and_then(|agent| agents.get(agent))
             .map(|name| (*name).to_owned()),
-        role: run.role,
         status: run.status.as_str().to_owned(),
         in_flight: run.status.in_flight(),
         created_at: run.created_at,

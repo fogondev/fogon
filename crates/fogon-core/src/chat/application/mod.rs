@@ -3,9 +3,8 @@
 use async_trait::async_trait;
 
 use super::domain::{AgentRuntime, RemoteMessage};
-use crate::factory::application::{OrchestratorError, StateError};
+use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, StateScope};
-use crate::workflow::domain::Author;
 
 /// The chat session fogond keeps for a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,45 +164,4 @@ pub trait ChatPort: Send + Sync {
     /// # Errors
     /// [`ChatError`]; a partial or capped read is an error, never a short list.
     async fn workspace_runtimes(&self) -> Result<WorkspaceRuntimes, ChatError>;
-}
-
-/// A comment of an issue as the notes of the thread (part CH4) need it: with its id and the
-/// comment it answers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteComment {
-    /// The orchestrator's id of the comment.
-    pub id: RemoteId,
-    /// The comment this one replies to, when it is a reply.
-    pub parent: Option<RemoteId>,
-    /// Who wrote it, by account: the only authorship fogond trusts.
-    pub author: Author,
-    /// The body, as written: a header, then text.
-    pub content: String,
-    /// When it was written, epoch milliseconds.
-    pub at: i64,
-}
-
-/// The comment calls of the thread's notes, made with the human's token.
-#[async_trait]
-pub trait IssueNotes: Send + Sync {
-    /// Every comment of the issue, oldest first; the ones without an id are left out.
-    ///
-    /// # Errors
-    /// Any [`OrchestratorError`].
-    async fn thread_comments(
-        &self,
-        issue: &RemoteId,
-    ) -> Result<Vec<NoteComment>, OrchestratorError>;
-
-    /// Posts `text` as a reply under the comment `parent` of the issue and returns the comment
-    /// the orchestrator stored. An empty text or one over 64 KiB is refused before any call.
-    ///
-    /// # Errors
-    /// Any [`OrchestratorError`].
-    async fn reply(
-        &self,
-        issue: &RemoteId,
-        parent: &RemoteId,
-        text: &str,
-    ) -> Result<NoteComment, OrchestratorError>;
 }

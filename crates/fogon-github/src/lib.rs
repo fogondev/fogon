@@ -1,4 +1,4 @@
-//! GitHub adapter: implements the [`Forge`] port (the CI gate's reads and the pass's) with the
+//! GitHub adapter: implements the [`Forge`] port (the reads of `fogon check` and of the pass) with the
 //! `gh` CLI, coded against `.fogon/contracts/github.yaml` 1.3.0.
 //!
 //! Every operation is one `gh api --method GET <path>` run as a process with an argument vector
@@ -13,11 +13,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fogon_core::pass::application::{MergeError, PullMerger};
-use fogon_core::workflow::application::{Forge, ForgeError};
-use fogon_core::workflow::domain::ci_gate::{
+use fogon_core::check::application::{Forge, ForgeError};
+use fogon_core::check::domain::{
     Annotation, ChangedFile, CheckRun, Comparison, Pull, RequiredCheck, Review,
 };
+use fogon_core::pass::application::{MergeError, PullMerger};
 use serde::Deserialize;
 
 use run::{Call, Gh};

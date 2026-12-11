@@ -44,7 +44,7 @@ fn space() -> SpaceId {
 fn record(tier: Tier, text: &str) -> PortableEntry {
     PortableEntry {
         brasa: PORTABLE_VERSION,
-        profile: ProfileId::new("ciso").unwrap(),
+        profile: ProfileId::new("alpha").unwrap(),
         tier,
         text: text.to_owned(),
         pinned: false,
@@ -56,7 +56,7 @@ async fn insert(brasa: &Memory, tier: Tier, text: &str, tainted: bool) {
         .store()
         .insert(NewEntry {
             space: space(),
-            profile: ProfileId::new("ciso").unwrap(),
+            profile: ProfileId::new("alpha").unwrap(),
             tier,
             text: text.to_owned(),
             provenance: Provenance {

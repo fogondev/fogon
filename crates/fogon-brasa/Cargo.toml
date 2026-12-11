@@ -1,6 +1,6 @@
 [package]
 name = "fogon-brasa"
-description = "Fogón's side of Brasa: the run's host (task, taint) and gate outcomes, read from Multica (D66)."
+description = "Fogón's side of Brasa: the run's host (task, taint), read from Multica (D66)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

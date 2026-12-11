@@ -1,4 +1,4 @@
-//! Use cases of the evals context: `check_suite`, `grade_record`, `compare_records` and `run_case`,
+//! Use cases of the evals context: `check_suite`, `grade_record`, `judge_records`, `run_real` and `run_case`,
 //! through the `SuiteSource`, `CaseWorkspace`, `AgentRunner` and `RecordSink` ports.
 
 mod check;
@@ -16,15 +16,15 @@ mod setup;
 #[cfg(test)]
 mod setup_tests;
 
-pub use check::{CheckReport, check_suite, compare_records, grade_record};
+pub use check::{CheckReport, check_suite, grade_record};
 pub use judge::{
     GRADER_CALL_SECONDS, GraderReading, GraderWorkspace, JudgeError, JudgePorts, JudgeReport,
     JudgeRequest, ProseGrader, judge_records,
 };
-pub use ports::{CaseFile, CaseParser, InstallRenderer, RecordFile, SuiteError, SuiteSource};
+pub use ports::{CaseFile, CaseParser, RecordFile, SuiteError, SuiteSource};
 pub use real::{
     AgentInputs, AgentProvider, MAX_JOBS, MIN_FREE_BYTES, RealError, RealPorts, RealReport,
-    RealRequest, RealRunReport, RealWorkspace, RunSide, StopTiming, run_real,
+    RealRequest, RealRunReport, RealWorkspace, StopTiming, run_real,
 };
 pub use run::{AgentRunner, CaseWorkspace, Prepared, RecordSink, RunOptions, RunOutcome, run_case};
 pub use setup::{

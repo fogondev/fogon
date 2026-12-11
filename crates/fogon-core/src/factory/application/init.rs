@@ -80,7 +80,6 @@ pub fn default_draft(answers: &InitAnswers) -> FactoryDraft {
             .collect(),
         memory_repo: answers.memory_repo.clone(),
         telemetry: Some(answers.telemetry),
-        routing: None,
         ..FactoryDraft::default()
     }
 }
@@ -259,29 +258,22 @@ mod tests {
         let draft = default_draft(&answers());
         assert_eq!(draft.orchestrator.token, None);
         let factory = load_factory(&Draft(draft), &Vars(HashMap::new())).expect("valid");
-        assert_eq!(factory.agents().len(), 0);
         assert_eq!(factory.agent_profiles().len(), 1);
         assert_eq!(factory.projects().len(), 1);
         assert_eq!(
-            factory.projects()[0]
-                .agent_profile
-                .as_ref()
-                .map(crate::shared::domain::Name::as_str),
-            Some(DEFAULT_PROFILE)
+            factory.projects()[0].agent_profile.as_str(),
+            DEFAULT_PROFILE
         );
         assert_eq!(factory.telemetry(), Some(false));
     }
 
     #[test]
-    fn every_provider_gets_the_same_one_profile_and_no_team() {
+    fn every_provider_gets_the_same_one_profile() {
         for provider in ["claude-code", "codex"] {
             let mut other = answers();
             other.provider = provider.to_owned();
             let draft = default_draft(&other);
-            assert_eq!(draft.agents.len(), 0);
             assert_eq!(draft.agent_profiles[0].provider, provider);
-            assert_eq!(draft.projects[0].team.len(), 0);
-            assert_eq!(draft.projects[0].integration_gate, None);
         }
     }
 

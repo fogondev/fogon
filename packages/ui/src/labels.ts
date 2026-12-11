@@ -416,29 +416,6 @@ export function pullRequests(count: number): string {
   return `${count} pull request${count === 1 ? "" : "s"}`;
 }
 
-// The brigade: a station's personality, its memory and its permissions.
-
-/** A personality knob (`low`, `medium`, `high`); a knob the factory leaves unset is "Default". */
-export function levelLabel(level: string | null): string {
-  return level === null ? "Default" : words(level);
-}
-
-/** A memory entry's tier: "Semantic" (what it knows) or "Episodic" (what happened). */
-export function tierLabel(tier: string): string {
-  return words(tier);
-}
-
-const PERMISSION_SOURCES: Readonly<Record<string, string>> = {
-  role: "Role",
-  stack_commands: "Stack commands",
-  factory: "factory.yaml",
-};
-
-/** Where a permission rule comes from: the role's pack, the stack's commands, or factory.yaml. */
-export function permissionSourceLabel(source: string): string {
-  return PERMISSION_SOURCES[source] ?? words(source);
-}
-
 // Approvals: why a station's guard refused a command.
 
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {

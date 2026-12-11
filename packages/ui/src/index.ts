@@ -97,9 +97,6 @@ export {
   RailTicket,
   type RailTicketProps,
   roleInk,
-  type TerminalLine,
-  TerminalTail,
-  type TerminalTailProps,
   TicketLog,
   type TicketLogEntry,
   type TicketLogProps,
@@ -125,10 +122,8 @@ export {
   issueStatus,
   issueStatusLabel,
   type Labeled,
-  levelLabel,
   MISSING,
   mergeLabel,
-  permissionSourceLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -139,7 +134,6 @@ export {
   stationStateLabel,
   stationStatus,
   type TimeFormatOptions,
-  tierLabel,
   verdictLabel,
 } from "./labels.ts";
 export {
@@ -172,11 +166,9 @@ export {
   ListSkeleton,
   type ListSkeletonProps,
 } from "./list.tsx";
-export { MasterDetail, type MasterDetailProps } from "./master-detail.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
 export { PathText, type PathTextProps } from "./path-text.tsx";
-export { ProfileHeader, type ProfileHeaderProps } from "./profile-header.tsx";
 export {
   type DeltaTone,
   KeyValue,

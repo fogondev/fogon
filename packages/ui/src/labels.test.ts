@@ -12,9 +12,7 @@ import {
   githubProblem,
   issueStatus,
   issueStatusLabel,
-  levelLabel,
   mergeLabel,
-  permissionSourceLabel,
   prStateLabel,
   pullRequests,
   refusalReasonLabel,
@@ -23,7 +21,6 @@ import {
   stationCharacterState,
   stationName,
   stationStatus,
-  tierLabel,
   verdictLabel,
 } from "./labels.ts";
 
@@ -239,17 +236,6 @@ describe("pass labels", () => {
     expect(mergeLabel("nope")).toEqual({ label: "Unknown", status: "idle" });
     expect(pullRequests(1)).toBe("1 pull request");
     expect(pullRequests(2)).toBe("2 pull requests");
-  });
-});
-
-describe("brigade labels", () => {
-  it("names a personality level, a memory tier and a permission's source", () => {
-    expect(levelLabel(null)).toBe("Default");
-    expect(levelLabel("very_high")).toBe("Very high");
-    expect(tierLabel("semantic")).toBe("Semantic");
-    expect(permissionSourceLabel("factory")).toBe("factory.yaml");
-    expect(permissionSourceLabel("stack_commands")).toBe("Stack commands");
-    expect(permissionSourceLabel("team_policy")).toBe("Team policy");
   });
 });
 

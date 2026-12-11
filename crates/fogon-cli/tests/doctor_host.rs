@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,14 +16,22 @@ const DAEMON: &str = "00000000-0000-4000-8000-0000000000d1";
 const FAKE_OAUTH: &str = "fake-token-for-test";
 const EMAIL: &str = "agent@example.invalid";
 const SKIPPED: &str = "host checks: skipped (run 'fogon doctor --host <runtime>' on the runtime's machine as the agents' user)";
-const ROLES: [&str; 6] = [
-    "chief-of-staff",
-    "architect",
-    "developer",
-    "devops",
-    "ciso",
-    "qa",
-];
+/// The projects of the factory: one agent, and one station, each.
+const STATIONS: [&str; 3] = ["kitchen", "bakery", "pantry"];
+
+/// `pantry` is not logged in, `bakery` has a login of its own, `kitchen` only the environment's.
+const MIXED: &str = r#"{"version": 1, "rules": [
+  {"args": ["--version"], "stdout": "2.1.337 (Claude Code)\n", "exit": 0},
+  {"args": ["auth", "status"], "env": {"CLAUDE_CONFIG_DIR": {"suffix": "/stations/pantry/claude"}},
+   "stdout": "{\"loggedIn\": false, \"authMethod\": \"none\", \"email\": \"agent@example.invalid\"}\n", "exit": 1},
+  {"args": ["auth", "status"], "env": {"CLAUDE_CODE_OAUTH_TOKEN": {"unset": true},
+   "CLAUDE_CONFIG_DIR": {"suffix": "/stations/bakery/claude"}},
+   "stdout": "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"email\": \"agent@example.invalid\"}\n", "exit": 0},
+  {"args": ["auth", "status"], "env": {"CLAUDE_CODE_OAUTH_TOKEN": {"unset": true}},
+   "stdout": "{\"loggedIn\": false, \"authMethod\": \"none\", \"email\": \"agent@example.invalid\"}\n", "exit": 1},
+  {"args": ["auth", "status"],
+   "stdout": "{\"loggedIn\": true, \"authMethod\": \"oauth_token\", \"email\": \"agent@example.invalid\"}\n", "exit": 0}
+]}"#;
 
 fn emulator() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable");
@@ -51,7 +60,7 @@ struct World {
     dir: tempfile::TempDir,
     /// `claude` and its script live here, first in the PATH of the binary.
     bin: tempfile::TempDir,
-    /// The Fogón directory, with a config dir per role.
+    /// The Fogón directory, with a config dir per project agent.
     fogon_dir: tempfile::TempDir,
     /// The test keychain (dummy entries only); `calls.log` says what was asked of it.
     keychain: tempfile::TempDir,
@@ -76,32 +85,29 @@ impl World {
             fogon_dir: tempfile::tempdir().unwrap(),
             keychain: tempfile::tempdir().unwrap(),
         };
-        let mut agents = String::new();
-        for role in ROLES {
-            agents += &[
-                "  - name: ",
-                role,
-                "\n    role: ",
-                role,
-                "\n    provider: claude-code\n    runtime: local\n",
-            ]
-            .concat();
+        let mut projects = String::new();
+        for station in STATIONS {
+            writeln!(
+                projects,
+                "  - name: {station}\n    repos:\n      - url: https://github.com/acme/{station}\n        home: true\n    agent_profile: frontier"
+            )
+            .unwrap();
         }
         std::fs::write(
             world.dir.path().join("factory.yaml"),
             format!(
-                "orchestrator:\n  type: multica\n  url: ${{MULTICA_URL}}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: ${{MULTICA_WORKSPACE}}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagents:\n{agents}"
+                "orchestrator:\n  type: multica\n  url: ${{MULTICA_URL}}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: ${{MULTICA_WORKSPACE}}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n{projects}"
             ),
         )
         .unwrap();
         world.install_claude(script);
-        for role in ROLES {
+        for station in STATIONS {
             std::fs::create_dir_all(
                 world
                     .fogon_dir
                     .path()
-                    .join("roles")
-                    .join(role)
+                    .join("stations")
+                    .join(station)
                     .join("claude"),
             )
             .unwrap();
@@ -221,38 +227,38 @@ fn host_lines(run: &Run) -> Vec<&str> {
 }
 
 #[test]
-fn roles_that_share_the_environment_token_pass_and_say_so() {
+fn agents_that_share_the_environment_token_pass_and_say_so() {
     let world = World::new(&example("claude-brigade.json"));
     let run = world.host(&[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)]);
 
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
     let lines = host_lines(&run);
-    assert_eq!(lines.len(), 8, "{lines:?}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
     assert_eq!(lines[0], "ok   host claude-code CLI: 2.1.337 (Claude Code)");
-    // AC18: the `qa` role's login is checked like the other five.
-    for (line, role) in lines[1..7].iter().zip(ROLES) {
+    // Each project agent's login is checked.
+    for (line, station) in lines[1..4].iter().zip(STATIONS) {
         assert_eq!(
             *line,
             format!(
-                "ok   host login {role} (claude-code): logged in (oauth_token), from the environment; its config dir alone is not logged in"
+                "ok   host login {station} (claude-code): logged in (oauth_token), from the environment; its config dir alone is not logged in"
             )
         );
     }
-    assert!(lines[7].starts_with(
-        "ok   host logins (claude-code): all 6 roles log in with the same credential"
+    assert!(lines[4].starts_with(
+        "ok   host logins (claude-code): all 3 agents log in with the same credential"
     ));
     assert!(!run.stdout.contains(SKIPPED));
 
-    // AC 20: one --version, then per role probe 1 (token inherited) and probe 2 (cleared).
+    // AC 20: one --version, then per agent probe 1 (token inherited) and probe 2 (cleared).
     let log = world.invocations();
-    assert_eq!(log.len(), 13, "{log:?}");
+    assert_eq!(log.len(), 7, "{log:?}");
     assert_eq!(log[0]["args"], json!(["--version"]));
-    for (i, role) in ROLES.iter().enumerate() {
+    for (i, station) in STATIONS.iter().enumerate() {
         let dir = world
             .fogon_dir
             .path()
-            .join("roles")
-            .join(role)
+            .join("stations")
+            .join(station)
             .join("claude");
         assert_eq!(log[1 + 2 * i]["args"], json!(["auth", "status"]));
         assert_eq!(log[1 + 2 * i]["config_dir"], dir.to_str().unwrap());
@@ -263,40 +269,43 @@ fn roles_that_share_the_environment_token_pass_and_say_so() {
 }
 
 #[test]
-fn without_the_token_every_role_is_not_logged_in() {
+fn without_the_token_every_agent_is_not_logged_in() {
     let world = World::new(&example("claude-brigade.json"));
     let run = world.host(&[]);
 
     assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
     let lines = host_lines(&run);
-    assert_eq!(lines.len(), 7, "{lines:?}");
-    for (line, role) in lines[1..].iter().zip(ROLES) {
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (line, station) in lines[1..].iter().zip(STATIONS) {
         assert_eq!(
             *line,
-            format!("FAIL host login {role} (claude-code): not logged in (none)")
+            format!("FAIL host login {station} (claude-code): not logged in (none)")
         );
     }
     assert!(!run.stdout.contains("host logins"));
-    // No second probe for a role that is not logged in.
-    assert_eq!(world.invocations().len(), 1 + 6);
+    // No second probe for an agent that is not logged in.
+    assert_eq!(world.invocations().len(), 1 + 3);
 }
 
 #[test]
-fn a_role_with_its_own_login_and_a_role_that_is_not_logged_in_are_told_apart() {
-    let world = World::new(&example("claude-mixed.json"));
+fn an_agent_with_its_own_login_and_an_agent_that_is_not_logged_in_are_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("mixed.json");
+    std::fs::write(&script, MIXED).unwrap();
+    let world = World::new(&script);
     let run = world.host(&[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)]);
 
     assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
     let text = &run.stdout;
     assert!(
         text.contains(
-            "ok   host login developer (claude-code): logged in (oauth_token), its config dir alone is logged in too"
+            "ok   host login bakery (claude-code): logged in (oauth_token), its config dir alone is logged in too"
         ),
         "{text}"
     );
-    assert!(text.contains("FAIL host login ciso (claude-code): not logged in (none)"));
+    assert!(text.contains("FAIL host login pantry (claude-code): not logged in (none)"));
     assert!(text.contains(
-        "ok   host login architect (claude-code): logged in (oauth_token), from the environment"
+        "ok   host login kitchen (claude-code): logged in (oauth_token), from the environment"
     ));
     assert!(!text.contains("host logins"));
 }
@@ -392,7 +401,7 @@ fn host_checks_still_run_when_the_orchestrator_is_down() {
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL orchestrator connection"));
     assert!(!run.stdout.contains("runtime local"));
-    assert_eq!(host_lines(&run).len(), 8);
+    assert_eq!(host_lines(&run).len(), 5);
 }
 
 const ORCHESTRATOR_VARIABLES: [&str; 3] = ["MULTICA_URL", "MULTICA_API_TOKEN", "MULTICA_WORKSPACE"];
@@ -440,7 +449,7 @@ fn without_the_orchestrator_variables_the_host_checks_run_and_nothing_is_sent() 
     assert!(run.stdout.contains(
         "skip orchestrator connection: MULTICA_URL, MULTICA_API_TOKEN, MULTICA_WORKSPACE are not set (not needed for the host checks)"
     ), "{}", run.stdout);
-    assert_eq!(host_lines(&run).len(), 8, "{}", run.stdout);
+    assert_eq!(host_lines(&run).len(), 5, "{}", run.stdout);
     assert!(
         !run.stdout.lines().any(|l| l.starts_with("orchestrator:")),
         "{}",
@@ -487,7 +496,7 @@ fn without_a_token_line_and_an_empty_keychain_the_orchestrator_is_skipped() {
     );
     assert!(world.keychain_calls().contains("get"));
     assert_eq!(world.requests().len(), requests, "no request was sent");
-    assert_eq!(host_lines(&run).len(), 8);
+    assert_eq!(host_lines(&run).len(), 5);
 
     // The keychain that cannot be read is told apart.
     let run = world.host_without(
