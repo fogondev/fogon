@@ -52,6 +52,21 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 - [x] E9: final sweep (no role agents or mandatory delegation left in code, config or docs: what remains is history, review-finding labels and skill or perspective names), README, DESIGN and PROGRESS brought up to date, desktop captures reviewed, full suites green. Next: an independent verification of the whole feature and the PR to `develop`
 - [x] Closed 2026-12-11: D6, D46, D50, D65, D68, D72, D82 and D83 marked (#270); `card` left the ruleset; the role wording in `.gitignore`, `pnpm-workspace.yaml` and the runtime script fixed (#269). Open for Andrew: D51 (business model) still names roles and gates.
 
+### Multica exit (D116)
+
+Fogón gets its own orchestrator (control plane) and runtimes (execution plane, outbound connections), local or deployed, and Multica is removed. Design: `docs/DESIGN.md`, "Orquestador y runtimes" (D116 to D131); one branch and PR per stage against `feat/multica-exit`.
+
+- [x] R0: design: decisions D116 to D131, the section "Orquestador y runtimes" and the stage plan
+- [ ] R1: domain and store: tickets, messages, runs, run events, queue, leases (`fogon-core::work`, `WorkStore`, SQLite), `fogon-app`, `make arch` rules
+- [ ] R2: runtime and local mode: `RunExecutor`, `Launcher` (host, sbx), Claude Code `ProviderDriver`, in-process link
+- [ ] R3: HTTP API and remote runtime: `orchestrator.yaml`, server and client crates, tokens, `fogon orchestrator serve`, `fogon runtime serve`
+- [ ] R4: own prompt, agent tools in `fogon-mcp` through the runtime gateway, memory on the orchestrator, reduced hooks
+- [ ] R5: `fogond` and the desktop on the orchestrator: `ControlPlane` port, chat, Pass, activity, approvals, stats, push events
+- [ ] R6: config and onboarding: `factory.yaml`, `fogon init`, `login`, `doctor`, `sync` as apply
+- [ ] R7: deploy: orchestrator image and compose, `docker` launcher, Linux runtime, topology docs
+- [ ] R8: removal: `fogon-multica`, the emulator, contracts, `MULTICA_*`, docs (`git grep -i multica` empty)
+- [ ] R9: live cutover on the Mac, smoke chat to PR, local Multica daemon stopped
+
 > **Superseded by D98 (harness v2):** the brigade described below (roles, gates, presets, brigade evals) is replaced by one agent per project session; the notes stay as history.
 >
 > **Refocus (2026-12-10, D91, D92):** until v1, Fogón is built by Claude Code in a loop against `odd/tasks/desktop-v1.md`, not by the brigade. The v1 brigade is Chief of Staff, Developer and QA; the Architect comes back in v2. Evals and experiments are frozen.
