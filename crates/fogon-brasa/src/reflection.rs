@@ -53,12 +53,12 @@ pub enum Reflection {
 
 /// What the woken run is told to do.
 #[must_use]
-pub fn reflection_instruction(key: &str, profile: &str) -> String {
+pub fn reflection_instruction(key: &str, project: &str) -> String {
     format!(
         "{key} is ready for the human, so its gates have all spoken and Fogón woke you to reflect \
          on it (D71). Call `outcomes` with the task \
          {key}, then call `reflect` once with the task {key}: up to five short lessons that would \
-         help every future {profile}, each citing the outcome ids that back it. If no outcome \
+         help every future session on {project}, each citing the outcome ids that back it. If no outcome \
          taught anything, call `reflect` with no lessons; if `reflect` answers that your part \
          is already closed, you are done. Do nothing else: do not change the issue, its assignee \
          or the repository."
@@ -84,7 +84,7 @@ pub async fn schedule_reflection(host: &FogonHost) -> Result<Scheduled, String> 
     if waiting {
         return Ok(Scheduled::AlreadyWaiting);
     }
-    let instruction = reflection_instruction(&issue.key, host.identity().profile.as_str());
+    let instruction = reflection_instruction(&issue.key, host.identity().space.as_str());
     ports
         .wake_at_status(&issue.id, &run.agent_id, REFLECT_AT, &instruction)
         .await

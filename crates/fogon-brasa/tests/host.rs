@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use brasa_core::application::ports::EvidenceProvider;
 use brasa_core::domain::TaskId;
-use brasa_mcp::{Host, Identity};
-use fogon_brasa::{Connect, FogonHost, GateEvidence, RunAccess, RunSource, Runs};
+use brasa_mcp::Host;
+use fogon_brasa::{Connect, FogonHost, GateEvidence, RunAccess, RunSource, Runs, project_identity};
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
 use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
@@ -119,10 +119,7 @@ fn runs(fake: &Fake, run: Option<&'static str>) -> Runs {
 }
 
 fn host(fake: &Fake, run: Option<&'static str>) -> FogonHost {
-    FogonHost::new(
-        Identity::new("fogon", "ciso", "ciso").unwrap(),
-        runs(fake, run),
-    )
+    FogonHost::new(project_identity("fogon", "ciso").unwrap(), runs(fake, run))
 }
 
 fn fake(comments: Vec<ThreadComment>) -> Fake {
@@ -280,7 +277,7 @@ async fn an_agent_attachment_taints_only_when_its_role_reads_outside_text() {
     let evidence = fake(vec![attaching(AuthorKind::Agent, DEV)]);
     assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
     let outside: BTreeSet<String> = ["developer".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside(outside);
+    let networked = host(&evidence, Some("run-1")).reading_outside("ciso", outside);
     assert!(networked.tainted().await.unwrap());
 
     // An agent whose role cannot be read fails closed.
@@ -291,7 +288,7 @@ async fn an_agent_attachment_taints_only_when_its_role_reads_outside_text() {
     let plain = fake(vec![comment(AuthorKind::Agent, DEV, "No files.", 9)]);
     assert!(!host(&plain, Some("run-1")).tainted().await.unwrap());
     let other: BTreeSet<String> = ["qa".to_owned()].into();
-    let networked = host(&plain, Some("run-1")).reading_outside(other);
+    let networked = host(&plain, Some("run-1")).reading_outside("ciso", other);
     assert!(!networked.tainted().await.unwrap());
 }
 
@@ -306,7 +303,7 @@ async fn an_outside_reading_agent_taints_with_a_comment_too() {
         9,
     )]);
     let outside: BTreeSet<String> = ["developer".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside(outside);
+    let networked = host(&evidence, Some("run-1")).reading_outside("ciso", outside);
     assert!(networked.tainted().await.unwrap());
 }
 
@@ -317,7 +314,7 @@ async fn a_run_whose_own_role_reads_outside_text_is_tainted() {
     let evidence = fake(vec![]);
     assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
     let own: BTreeSet<String> = ["ciso".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside(own);
+    let networked = host(&evidence, Some("run-1")).reading_outside("ciso", own);
     assert!(networked.tainted().await.unwrap());
 }
 

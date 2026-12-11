@@ -9,7 +9,9 @@ use brasa_core::application::ports::SystemClock;
 use brasa_core::domain::{Policy, ProfileId};
 use brasa_mcp::{BrasaServer, Identity, Settings as ServerSettings};
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{Connect, EnvRun, FogonHost, GateEvidence, RunAccess, RunPorts, Runs};
+use fogon_brasa::{
+    Connect, EnvRun, FogonHost, GateEvidence, RunAccess, RunPorts, Runs, project_identity,
+};
 use fogon_multica::{MulticaOrchestrator, Timeouts};
 use rmcp::ServiceExt;
 
@@ -45,8 +47,10 @@ impl Failure {
 /// The validated command line.
 #[derive(Debug)]
 pub(crate) struct Settings {
-    /// Space, profile (the role, so the CISO's E3 check sees it) and agent.
+    /// Space (the project), the shared project profile and agent.
     pub(crate) identity: Identity,
+    /// The role of the agent, only for the outside-reading check (D67).
+    pub(crate) role: String,
     pub(crate) db: PathBuf,
     pub(crate) outside: BTreeSet<String>,
     pub(crate) budget: usize,
@@ -54,8 +58,9 @@ pub(crate) struct Settings {
 
 /// Checks every flag; nothing is read from the environment here.
 pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
-    let identity = Identity::new(&args.space, &args.role, &args.agent)
-        .map_err(|e| Failure::Usage(format!("--role, --agent or --space: {e}")))?;
+    let identity = project_identity(&args.project, &args.agent)
+        .map_err(|e| Failure::Usage(format!("--project or --agent: {e}")))?;
+    ProfileId::new(args.role.as_str()).map_err(|e| Failure::Usage(format!("--role: {e}")))?;
     let mut outside = BTreeSet::new();
     for role in &args.outside_roles {
         let role = ProfileId::new(role.as_str())
@@ -75,6 +80,7 @@ pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
     }
     Ok(Settings {
         identity,
+        role: args.role.clone(),
         db: args.db.clone(),
         outside,
         budget: usize::try_from(args.budget).unwrap_or(usize::MAX),
@@ -110,7 +116,8 @@ pub(crate) async fn compose(settings: Settings) -> Result<(Memory, FogonHost), F
         SystemClock,
         Policy::default(),
     );
-    let host = FogonHost::new(settings.identity, runs).reading_outside(settings.outside);
+    let host =
+        FogonHost::new(settings.identity, runs).reading_outside(&settings.role, settings.outside);
     Ok((memory, host))
 }
 
@@ -149,28 +156,41 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fogon_brasa::PROJECT_PROFILE;
 
-    fn args(role: &str, outside: &[&str]) -> ServeArgs {
+    fn args(project: &str, role: &str, outside: &[&str]) -> ServeArgs {
         ServeArgs {
+            project: project.to_owned(),
             role: role.to_owned(),
             agent: "arch-1".to_owned(),
             db: std::env::temp_dir().join("memory.db"),
-            space: "default".to_owned(),
             outside_roles: outside.iter().map(|r| (*r).to_owned()).collect(),
             budget: 6_000,
         }
     }
 
     #[test]
-    fn the_profile_is_the_role_and_outside_roles_are_kept() {
-        let settings = validate(&args("ciso", &["qa", "qa"])).unwrap();
-        assert_eq!(settings.identity.profile.as_str(), "ciso");
+    fn the_space_is_the_project_and_the_role_is_not_the_profile() {
+        let settings = validate(&args("fogon", "ciso", &["qa", "qa"])).unwrap();
+        assert_eq!(settings.identity.space.as_str(), "fogon");
+        assert_eq!(settings.identity.profile.as_str(), PROJECT_PROFILE);
         assert_eq!(settings.outside, BTreeSet::from(["qa".to_owned()]));
+        // Another role of the same project gets the same memory key.
+        let other = validate(&args("fogon", "architect", &[])).unwrap();
+        assert_eq!(other.identity.space, settings.identity.space);
+        assert_eq!(other.identity.profile, settings.identity.profile);
+        // Another project does not.
+        let third = validate(&args("other", "ciso", &[])).unwrap();
+        assert_ne!(third.identity.space, settings.identity.space);
     }
 
     #[test]
-    fn a_bad_role_is_a_usage_failure() {
-        let failure = validate(&args("Bad Role", &[])).unwrap_err();
-        assert_eq!(failure.exit_code(), 2);
+    fn a_bad_project_or_role_is_a_usage_failure() {
+        for bad in [
+            args("Bad Project", "ciso", &[]),
+            args("fogon", "Bad Role", &[]),
+        ] {
+            assert_eq!(validate(&bad).unwrap_err().exit_code(), 2);
+        }
     }
 }

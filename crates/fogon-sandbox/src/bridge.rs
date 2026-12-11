@@ -77,7 +77,7 @@ pub fn host_args(args: &[String], role: &str, db: &Path) -> Result<Vec<String>, 
             "--agent" | "--outside-role" if is_role_name(value) || is_agent_name(value) => {
                 out.extend([flag.clone(), value.clone()]);
             }
-            "--space" if is_agent_name(value) => out.extend([flag.clone(), value.clone()]),
+            "--project" if is_agent_name(value) => out.extend([flag.clone(), value.clone()]),
             "--budget" if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) => {
                 out.extend([flag.clone(), value.clone()]);
             }

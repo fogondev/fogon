@@ -3626,7 +3626,8 @@ use brasa_core::domain::{
 };
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    BrigadePack, Environment, MachinePaths, install_inputs, load_factory, station_config,
+    BrigadePack, Environment, MEMORY_PROFILE, MachinePaths, install_inputs, load_factory,
+    station_config,
 };
 use fogon_yaml::{EmbeddedBrigadePack, YamlFactoryFile};
 
@@ -3675,10 +3676,10 @@ impl Environment for Token {
     }
 }
 
-fn entry(profile: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
+fn entry(project: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
     NewEntry {
-        space: SpaceId::new("default").unwrap(),
-        profile: ProfileId::new(profile).unwrap(),
+        space: SpaceId::new(project).unwrap(),
+        profile: ProfileId::new(MEMORY_PROFILE).unwrap(),
         tier,
         text: text.to_owned(),
         provenance: Provenance {
@@ -3693,23 +3694,23 @@ fn entry(profile: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
     }
 }
 
-/// A closed Brasa database: the architect's entries and one of the developer's.
+/// A closed Brasa database: the entries of the project `demo` and one of another project.
 fn seed_memory(path: &Path) {
     let hidden = format!("title \u{202E}x\nbody {}", "y".repeat(3000));
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let store = brasa_sqlite::SqliteStore::open(path).await.unwrap();
         for new in [
             entry(
-                "architect",
+                "demo",
                 Tier::Semantic,
                 "first rule\nwith a second line",
                 100,
             ),
-            entry("architect", Tier::Semantic, "newer rule", 200),
-            entry("architect", Tier::Episodic, "an episode", 150),
-            entry("architect", Tier::Episodic, &hidden, 10),
-            entry("architect", Tier::Working, "a working note", 300),
-            entry("developer", Tier::Semantic, "developer rule", 400),
+            entry("demo", Tier::Semantic, "newer rule", 200),
+            entry("demo", Tier::Episodic, "an episode", 150),
+            entry("demo", Tier::Episodic, &hidden, 10),
+            entry("demo", Tier::Working, "a working note", 300),
+            entry("another-project", Tier::Semantic, "developer rule", 400),
         ] {
             store.insert(new).await.unwrap();
         }
@@ -3873,7 +3874,7 @@ fn ac34d_the_station_detail_is_what_install_would_generate() {
 }
 
 #[test]
-fn ac34e_the_memory_of_a_role_is_read_escaped_cut_and_never_changed() {
+fn ac34e_the_memory_of_the_project_is_read_escaped_cut_and_never_changed() {
     let brigade = Brigade::new(&brigade_factory());
     seed_memory(&brigade.memory());
     let before = snapshot(brigade.memory_dir.path());

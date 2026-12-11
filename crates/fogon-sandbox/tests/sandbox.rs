@@ -336,6 +336,8 @@ fn the_bridge_forces_the_role_and_the_host_database() {
     let db = Path::new("/Users/dev/.fogon/brasa/memory.db");
     let args = strings(&[
         "serve",
+        "--project",
+        "fogon",
         "--role",
         "developer",
         "--agent",
@@ -355,6 +357,8 @@ fn the_bridge_forces_the_role_and_the_host_database() {
             "developer",
             "--db",
             "/Users/dev/.fogon/brasa/memory.db",
+            "--project",
+            "fogon",
             "--agent",
             "developer",
             "--budget",
@@ -369,6 +373,8 @@ fn the_bridge_forces_the_role_and_the_host_database() {
         (strings(&["pack", "--exec", "sh"]), "--exec"),
         (strings(&["pack", "--budget", "1;rm"]), "--budget"),
         (strings(&["pack", "--agent"]), "needs a value"),
+        (strings(&["pack", "--project", "Bad Project"]), "--project"),
+        (strings(&["pack", "--space", "fogon"]), "--space"),
         (strings(&[]), "no command"),
     ] {
         let error = host_args(&bad, "developer", db).unwrap_err();
@@ -408,6 +414,8 @@ fn the_bridge_runs_the_host_command_and_streams_both_ways() {
         token: "tok-dev".to_owned(),
         args: strings(&[
             "pack",
+            "--project",
+            "fogon",
             "--role",
             "developer",
             "--agent",
@@ -428,7 +436,7 @@ fn the_bridge_runs_the_host_command_and_streams_both_ways() {
     let text = String::from_utf8(out).unwrap();
     assert_eq!(
         text,
-        "args: pack --role developer --db /host/memory.db --agent developer\ntask: t9 secret: none\nhook event\n"
+        "args: pack --role developer --db /host/memory.db --project fogon --agent developer\ntask: t9 secret: none\nhook event\n"
     );
 
     let stolen = Header {

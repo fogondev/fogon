@@ -896,13 +896,48 @@ fn install_inputs_take_everything_from_the_factory_and_the_flag_wins_for_the_sta
         Some("multica.example.com")
     );
     assert_eq!(options.repos, ["https://github.com/fogondev/fogon"]);
-    let agents = options.mcp.unwrap().agents;
+    let mcp = options.mcp.unwrap();
+    // Memory is the project's (harness v2, S2): the install names it, the role does not.
+    assert_eq!(mcp.project, "fogon");
+    let agents = mcp.agents;
     assert_eq!(agents["architect"], "architect");
     assert_eq!(agents["developer"], "dev");
 
     let flag = Some(StackCommands::new(vec!["node".into()]));
     let options = install_inputs(&factory, MachinePaths::placeholders(), flag).unwrap();
     assert_eq!(options.stack_commands.names(), ["node"]);
+}
+
+#[test]
+fn install_inputs_key_memory_by_the_one_project_and_refuse_several() {
+    use crate::factory::application::{MachinePaths, install_inputs};
+    let env = FakeEnv::standard();
+    // A factory with no project has no name to key memory by: it keeps the shared `default`.
+    let mut none = valid();
+    none.projects.clear();
+    let options = install_inputs(
+        &load(none, &env).unwrap(),
+        MachinePaths::placeholders(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(options.mcp.unwrap().project, "default");
+
+    let mut two = valid();
+    let mut second = two.projects[0].clone();
+    second.name = "other".into();
+    two.projects.push(second);
+    let error = install_inputs(
+        &load(two, &env).unwrap(),
+        MachinePaths::placeholders(),
+        None,
+    )
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("exactly one project") && text.contains("fogon, other"),
+        "{text}"
+    );
 }
 
 #[test]

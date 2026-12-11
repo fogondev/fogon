@@ -3,13 +3,28 @@
 use std::collections::{BTreeSet, HashMap};
 
 use async_trait::async_trait;
-use brasa_core::domain::TaskId;
+use brasa_core::domain::{IdError, TaskId};
 use brasa_mcp::{Host, HostError, Identity};
 use fogon_core::factory::domain::RemoteId;
 use fogon_core::workflow::application::IssueThreads;
 use fogon_core::workflow::domain::{AuthorKind, IssueThread};
 
 use crate::run::Runs;
+
+/// The one Brasa profile every agent of a project shares (harness v2, S2). Memory is the
+/// project's: the space names it, and no role or agent splits it, so the profile is the same
+/// fixed name for everyone.
+pub const PROJECT_PROFILE: &str = fogon_core::factory::application::MEMORY_PROFILE;
+
+/// The identity of `agent` working on `project`: space `<project>`, the shared
+/// [`PROJECT_PROFILE`]. Every session of a project gets the same space and profile, so they read
+/// and write the same memory.
+///
+/// # Errors
+/// When `project` or `agent` is not a valid Brasa identity.
+pub fn project_identity(project: &str, agent: &str) -> Result<Identity, IdError> {
+    Identity::new(project, PROJECT_PROFILE, agent)
+}
 
 /// The host of one agent: its identity is fixed when the server starts; the task and the taint
 /// are read from the current run on every call.
@@ -19,6 +34,8 @@ pub struct FogonHost {
     /// Roles that can read text from outside the workspace (D67): their agents' attachments
     /// taint the run.
     outside: BTreeSet<String>,
+    /// The role of the agent, only to tell whether it is one of `outside`: it is not a memory key.
+    role: String,
 }
 
 impl FogonHost {
@@ -29,6 +46,7 @@ impl FogonHost {
             identity,
             runs,
             outside: BTreeSet::new(),
+            role: String::new(),
         }
     }
 
@@ -36,7 +54,8 @@ impl FogonHost {
     /// `network: true` (D67). A comment or an attachment by one of their agents taints the run,
     /// and so does a run of one of these roles.
     #[must_use]
-    pub fn reading_outside(mut self, roles: BTreeSet<String>) -> Self {
+    pub fn reading_outside(mut self, own_role: &str, roles: BTreeSet<String>) -> Self {
+        own_role.clone_into(&mut self.role);
         self.outside = roles;
         self
     }
@@ -55,7 +74,7 @@ impl FogonHost {
 
     async fn is_tainted(&self) -> Result<bool, String> {
         // CISO E3: a run whose own role reads outside text may have read it itself.
-        if self.outside.contains(self.identity.profile.as_str()) {
+        if self.outside.contains(&self.role) {
             return Ok(true);
         }
         let (issue, threads) = self.runs.issue().await?;

@@ -82,6 +82,7 @@ impl Setup {
             mcp: Some(McpSettings {
                 server: self.guard.clone(),
                 memory: self.root.join("home/.fogon/brasa/memory.db"),
+                project: "fogon".to_owned(),
                 agents: BTreeMap::from([
                     ("architect".to_owned(), "arch".to_owned()),
                     ("developer".to_owned(), "dev".to_owned()),
@@ -594,6 +595,8 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
         server["args"],
         serde_json::json!([
             "serve",
+            "--project",
+            "fogon",
             "--role",
             "architect",
             "--agent",
@@ -605,7 +608,7 @@ fn install_writes_an_mcp_json_for_each_role_with_an_agent() {
         ])
     );
     assert_eq!(
-        json(&s.file("roles/developer/mcp.json"))["mcpServers"]["fogon-memory"]["args"][4],
+        json(&s.file("roles/developer/mcp.json"))["mcpServers"]["fogon-memory"]["args"][6],
         "dev"
     );
     // A role without an agent gets no file.
@@ -805,7 +808,7 @@ fn the_outside_roles_come_from_the_policies_with_network() {
         .map(|a| a.as_str().unwrap())
         .collect();
     assert_eq!(
-        args[9..],
+        args[11..],
         ["--outside-role", "devops", "--outside-role", "qa"]
     );
 }
@@ -892,7 +895,9 @@ fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
         );
         assert_eq!(
             hooks[1]["command"],
-            format!("{server} pack --role {role} --agent {agent} --db {db} --budget {budget}"),
+            format!(
+                "{server} pack --project fogon --role {role} --agent {agent} --db {db} --budget {budget}"
+            ),
             "{role}"
         );
         assert_eq!(hooks[1]["timeout"], 60, "{role}");
@@ -900,7 +905,9 @@ fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
         let stop = &settings["hooks"]["Stop"][0]["hooks"][0];
         assert_eq!(
             stop["command"],
-            format!("{server} reflected --role {role} --agent {agent} --db {db} --budget {budget}"),
+            format!(
+                "{server} reflected --project fogon --role {role} --agent {agent} --db {db} --budget {budget}"
+            ),
             "{role}"
         );
         assert_eq!(stop["timeout"], 60, "{role}");
@@ -908,7 +915,7 @@ fn every_role_with_an_agent_gets_its_context_pack_before_each_turn() {
         let args =
             json(&s.file(&format!("roles/{role}/mcp.json")))["mcpServers"]["fogon-memory"]["args"]
                 .clone();
-        assert_eq!(args[8], budget.to_string(), "{role}");
+        assert_eq!(args[10], budget.to_string(), "{role}");
     }
     // A role with no agent has no memory to push, and no reflection to check.
     let ciso = json(&s.file("roles/ciso/claude/settings.json"));

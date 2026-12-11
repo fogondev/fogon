@@ -11,7 +11,9 @@ use std::time::Duration;
 use brasa_core::domain::{ProfileId, SpaceId, Tier, is_hidden};
 use brasa_sqlite::{EntryRow, SqliteStore};
 use fogon_claude_code::FsPermissionsInstaller;
-use fogon_core::factory::application::{BrigadePack, MachinePaths, install_inputs, station_config};
+use fogon_core::factory::application::{
+    BrigadePack, MEMORY_PROFILE, MachinePaths, install_inputs, station_config,
+};
 use fogon_core::factory::domain::{Agent, Factory, Level};
 use fogon_core::shared::domain::format_rfc3339;
 use fogon_yaml::EmbeddedBrigadePack;
@@ -96,7 +98,9 @@ impl Brigade {
             .role(agent.role)
             .map_err(|_| StationError::Internal)?
             .instructions;
-        let (memory, memory_status) = read_memory(&self.memory, agent.role.id()).await;
+        // Memory is the project's (harness v2, S2): every agent of the install shows the same.
+        let project = options.mcp.as_ref().map_or("", |mcp| mcp.project.as_str());
+        let (memory, memory_status) = read_memory(&self.memory, project).await;
         let mut body = station(agent)?;
         let extra = json!({
             "personality": {
@@ -142,14 +146,14 @@ fn station(agent: &Agent) -> Result<Value, StationError> {
     }))
 }
 
-/// The role's semantic entries, then its episodic ones, newest first, and how the read went. The
+/// The project's semantic entries, then its episodic ones, newest first, and how the read went. The
 /// database is never created or changed; a failure is one line on stderr naming the path.
-async fn read_memory(path: &Path, profile: &str) -> (Vec<Value>, &'static str) {
+async fn read_memory(path: &Path, project: &str) -> (Vec<Value>, &'static str) {
     if matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
         return (Vec::new(), "missing");
     }
-    if let Ok(Ok(found)) = tokio::time::timeout(MEMORY_DEADLINE, entries(path, profile)).await {
+    if let Ok(Ok(found)) = tokio::time::timeout(MEMORY_DEADLINE, entries(path, project)).await {
         return (found, "available");
     }
     let _ = std::io::Write::write_all(
@@ -159,9 +163,9 @@ async fn read_memory(path: &Path, profile: &str) -> (Vec<Value>, &'static str) {
     (Vec::new(), "unreadable")
 }
 
-async fn entries(path: &Path, profile: &str) -> Result<Vec<Value>, ()> {
-    let space = SpaceId::new("default").map_err(|_| ())?;
-    let profile = ProfileId::new(profile).map_err(|_| ())?;
+async fn entries(path: &Path, project: &str) -> Result<Vec<Value>, ()> {
+    let space = SpaceId::new(project).map_err(|_| ())?;
+    let profile = ProfileId::new(MEMORY_PROFILE).map_err(|_| ())?;
     let store = SqliteStore::open_read_only(path).await.map_err(|_| ())?;
     let mut found = Vec::new();
     for tier in [Tier::Semantic, Tier::Episodic] {
@@ -281,10 +285,11 @@ projects:
         Brigade::new(Arc::new(factory), memory.to_path_buf())
     }
 
-    fn entry(profile: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
+    /// An entry of the project `project`: memory is the project's, whoever wrote it.
+    fn entry(project: &str, tier: Tier, text: &str, at: i64) -> NewEntry {
         NewEntry {
-            space: SpaceId::new("default").unwrap(),
-            profile: ProfileId::new(profile).unwrap(),
+            space: SpaceId::new(project).unwrap(),
+            profile: ProfileId::new(MEMORY_PROFILE).unwrap(),
             tier,
             text: text.to_owned(),
             provenance: Provenance {
@@ -303,11 +308,11 @@ projects:
         let store = SqliteStore::open(path).await.unwrap();
         let hidden = format!("t \u{202E}x\n{}", "y".repeat(3000));
         for new in [
-            entry("architect", Tier::Semantic, "old", 100),
-            entry("architect", Tier::Semantic, "new", 200),
-            entry("architect", Tier::Episodic, &hidden, 150),
-            entry("architect", Tier::Working, "note", 300),
-            entry("developer", Tier::Semantic, "other", 400),
+            entry("demo", Tier::Semantic, "old", 100),
+            entry("demo", Tier::Semantic, "new", 200),
+            entry("demo", Tier::Episodic, &hidden, 150),
+            entry("demo", Tier::Working, "note", 300),
+            entry("another-project", Tier::Semantic, "other", 400),
         ] {
             store.insert(new).await.unwrap();
         }

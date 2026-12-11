@@ -1,5 +1,6 @@
 //! The context pack Fogón pushes into every turn (D64, Brasa step 3): built for the run's own
-//! issue and the role's profile, within the role's budget, and never for another task.
+//! issue and the project's memory (harness v2, S2), within the budget, and never for another
+//! task or another project.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -11,8 +12,9 @@ use brasa_core::Brasa;
 use brasa_core::application::InMemoryStore;
 use brasa_core::application::ports::{NoEvidence, SystemClock};
 use brasa_core::domain::{PORTABLE_VERSION, Policy, PortableEntry, ProfileId, SpaceId, Tier};
-use brasa_mcp::Identity;
-use fogon_brasa::{Connect, FogonHost, RunAccess, RunSource, Runs, turn_pack};
+use fogon_brasa::{
+    Connect, FogonHost, PROJECT_PROFILE, RunAccess, RunSource, Runs, project_identity, turn_pack,
+};
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
 use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
@@ -116,23 +118,28 @@ impl IssueWakeups for Chat {
     }
 }
 
-fn chat_host(role: &str) -> FogonHost {
+fn chat_host(agent: &str) -> FogonHost {
     let connect: Connect = Arc::new(|_| Ok(Arc::new(Chat) as _));
     FogonHost::new(
-        Identity::new("default", role, role).unwrap(),
+        project_identity("fogon", agent).unwrap(),
         Runs::new(Arc::new(Run(true)), connect),
     )
 }
 
-fn host(role: &str, run: bool) -> FogonHost {
+fn host(agent: &str, run: bool) -> FogonHost {
+    project_host("fogon", agent, run)
+}
+
+fn project_host(project: &str, agent: &str, run: bool) -> FogonHost {
     let connect: Connect = Arc::new(|_| Ok(Arc::new(Issue) as _));
     FogonHost::new(
-        Identity::new("default", role, role).unwrap(),
+        project_identity(project, agent).unwrap(),
         Runs::new(Arc::new(Run(run)), connect),
     )
 }
 
-/// A memory with one rule for `developer` and one for `ciso`, imported by a person.
+/// A memory with one rule for the project `fogon` and one for the project `other`, imported by a
+/// person.
 async fn memory() -> Memory {
     let brasa = Brasa::new(
         InMemoryStore::default(),
@@ -140,29 +147,33 @@ async fn memory() -> Memory {
         SystemClock,
         Policy::default(),
     );
-    let rule = |profile: &str, text: &str| {
+    let rule = |text: &str| {
         (
             1,
             PortableEntry {
                 brasa: PORTABLE_VERSION,
-                profile: ProfileId::new(profile).unwrap(),
+                profile: ProfileId::new(PROJECT_PROFILE).unwrap(),
                 tier: Tier::Semantic,
                 text: text.to_owned(),
                 pinned: false,
             },
         )
     };
-    let records = vec![
-        rule("developer", "Run make check before every handoff."),
-        rule("ciso", "Check every bound in the spec against the code."),
-    ];
-    let space = SpaceId::new("default").unwrap();
-    brasa.import(&space, records, "test").await.unwrap();
+    for (project, text) in [
+        ("fogon", "Run make check before every handoff."),
+        ("other", "Check every bound in the spec against the code."),
+    ] {
+        let space = SpaceId::new(project).unwrap();
+        brasa
+            .import(&space, vec![rule(text)], "test")
+            .await
+            .unwrap();
+    }
     brasa
 }
 
 #[tokio::test]
-async fn the_pack_is_for_the_runs_issue_and_the_roles_own_memory() {
+async fn the_pack_is_for_the_runs_issue_and_the_projects_memory() {
     let memory = memory().await;
     let text = turn_pack(&memory, &host("developer", true), 4_000)
         .await
@@ -176,9 +187,9 @@ async fn the_pack_is_for_the_runs_issue_and_the_roles_own_memory() {
     assert!(!text.contains("Check every bound"), "{text}");
 }
 
-/// A chat turn of the Chief of Staff has no issue: it still gets its role's own memory.
+/// A chat turn has no issue: it still gets the project's memory.
 #[tokio::test]
-async fn a_turn_without_an_issue_gets_the_roles_own_memory() {
+async fn a_turn_without_an_issue_gets_the_projects_memory() {
     let memory = memory().await;
     let text = turn_pack(&memory, &chat_host("developer"), 4_000)
         .await
@@ -191,6 +202,33 @@ async fn a_turn_without_an_issue_gets_the_roles_own_memory() {
     assert!(!text.contains("Check every bound"), "{text}");
     assert!(text.contains("not on an issue"), "{text}");
     assert!(!text.contains("FOGO-"), "{text}");
+}
+
+/// S2: the memory is the project's, whoever asks: two agents of one project read the same rule,
+/// and a project never reads another's.
+#[tokio::test]
+async fn every_session_of_a_project_shares_its_memory_and_no_other_project_leaks_in() {
+    let memory = memory().await;
+    for agent in ["developer", "ciso", "session-2"] {
+        let text = turn_pack(&memory, &host(agent, true), 4_000).await.unwrap();
+        assert!(
+            text.contains("Run make check before every handoff."),
+            "{agent}: {text}"
+        );
+        assert!(!text.contains("Check every bound"), "{agent}: {text}");
+    }
+    let other = turn_pack(&memory, &project_host("other", "developer", true), 4_000)
+        .await
+        .unwrap();
+    assert!(other.contains("Check every bound"), "{other}");
+    assert!(!other.contains("make check"), "{other}");
+    let empty = turn_pack(&memory, &project_host("third", "developer", true), 4_000)
+        .await
+        .unwrap();
+    assert!(
+        !empty.contains("make check") && !empty.contains("Check every"),
+        "{empty}"
+    );
 }
 
 #[tokio::test]

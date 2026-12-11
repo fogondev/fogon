@@ -8,9 +8,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use brasa_core::application::ports::{EventQuery, MemoryStore as _};
+use brasa_core::domain::{EventKind, SpaceId};
+use brasa_sqlite::SqliteStore;
 use fogon_multica_emulator::{Emulator, Seed};
 use serde_json::{Value, json};
 
+/// The project the CISO's sessions belong to: the space its memory lives in.
+const PROJECT: &str = "fogon";
 const TOKEN: &str = "mul_placeholder_token";
 const WS_ID: &str = "00000000-0000-4000-8000-000000000001";
 const CISO: &str = "00000000-0000-4000-8000-00000000000e";
@@ -35,7 +40,16 @@ fn emulator() -> Emulator {
 fn fogon_mcp(command: &str, url: &str, run: &str, db: &Path) -> Command {
     let mut process = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
     process
-        .args([command, "--role", "ciso", "--agent", "ciso", "--db"])
+        .args([
+            command,
+            "--project",
+            PROJECT,
+            "--role",
+            "ciso",
+            "--agent",
+            "ciso",
+        ])
+        .arg("--db")
         .arg(db)
         .env_remove("MULTICA_TASK_ENV_FILE")
         .env("MULTICA_SERVER_URL", url)
@@ -133,6 +147,29 @@ fn set_status(emulator: &Emulator, status: &str) -> Vec<Value> {
     runs.into_iter().skip(before).collect()
 }
 
+/// How many `Closed` events the database holds in `space`.
+fn closes_in(db: &Path, space: &str) -> usize {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = SqliteStore::open_read_only(db).await.unwrap();
+        let events = store
+            .events(&EventQuery {
+                space: SpaceId::new(space).unwrap(),
+                entry: None,
+                task: None,
+                kinds: vec![EventKind::Closed],
+                limit: 1_000,
+            })
+            .await
+            .unwrap();
+        store.close().await;
+        events.len()
+    })
+}
+
 fn db() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("memory.db");
@@ -187,6 +224,10 @@ fn a_finished_issue_wakes_its_agent_once_and_the_run_ends_only_after_reflecting(
     let result = reflect(&url, &woken, &db);
     assert_ne!(result["isError"], true, "{result}");
     assert_eq!(stop(&url, &woken, &db, false), "");
+    // S2: the close landed in the project's space, and nowhere else.
+    assert_eq!(closes_in(&db, PROJECT), 1);
+    assert_eq!(closes_in(&db, "default"), 0);
+    assert_eq!(closes_in(&db, "ciso"), 0);
 
     // The human closes the issue: nothing more fires, nothing is left waiting.
     assert_eq!(set_status(&emulator, "done").len(), 0);
