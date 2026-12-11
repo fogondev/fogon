@@ -275,6 +275,11 @@ keeps each agent off the files it must not write (also when a command names them
 and off the git and GitHub actions that are the human's (`gh api` reads only). A script can still write what its own
 code names; the checks and the review catch that.
 
+## Orchestrator and runtimes: `fogon orchestrator`, `fogon runtime`
+
+Run the orchestrator as a server and connect runtimes from other machines (they only connect out). The commands
+and the three topologies are in [docs/usage/orchestrator-and-runtimes.md](docs/usage/orchestrator-and-runtimes.md).
+
 ## Development
 
 Requirements: [rustup](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`), Python 3 and Ruby

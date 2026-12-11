@@ -16,9 +16,14 @@ use fogon_core::work::runtime::{
     RuntimeLink, Signal, Workspace,
 };
 use fogon_launcher::{GitWorkspace, HostLauncher, SbxLauncher};
+use fogon_orchestrator_client::{
+    ConfigError, RegisterError, Registration, RuntimeClient, RuntimeSpec, Timeouts,
+};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval, sleep};
+
+use crate::SystemClock;
 
 /// How often a run checks its batch and its limit.
 const TICK: Duration = Duration::from_millis(250);
@@ -109,6 +114,39 @@ pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
         driver: Arc::new(ClaudeCodeDriver::new(setup.claude)),
         workspace: Arc::new(GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env)),
     }
+}
+
+/// Trades a registration token for a runtime: the orchestrator answers with the runtime's token,
+/// which the caller keeps (the keychain) and passes to [`build_remote_runtime`].
+///
+/// # Errors
+/// [`RegisterError`] for a URL that is not https (loopback http is fine), a refused token or a name
+/// that is taken.
+pub async fn register_runtime(
+    orchestrator: &str,
+    registration_token: &str,
+    spec: &RuntimeSpec,
+) -> Result<Registration, RegisterError> {
+    let (_, registration) =
+        RuntimeClient::register(orchestrator, registration_token, spec, Timeouts::default())
+            .await?;
+    Ok(registration)
+}
+
+/// Starts a runtime that works for a remote orchestrator: the same loop as local mode over the
+/// HTTP [`RuntimeLink`]. The runtime only ever calls out; it listens on no port.
+///
+/// # Errors
+/// [`ConfigError`] for a URL that is not https (loopback http is fine) or a token that cannot be
+/// sent.
+pub fn build_remote_runtime(
+    orchestrator: &str,
+    runtime_token: &str,
+    parts: RuntimeParts,
+    settings: RuntimeSettings,
+) -> Result<RuntimeHandle, ConfigError> {
+    let link = Arc::new(RuntimeClient::new(orchestrator, runtime_token)?);
+    Ok(start_runtime(link, parts, Arc::new(SystemClock), settings))
 }
 
 type Channels = Arc<Mutex<HashMap<RunId, mpsc::UnboundedSender<HeartbeatReply>>>>;
