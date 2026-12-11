@@ -157,7 +157,7 @@ pub struct Pr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProblemReport {
-    /// What is broken: one of [`crate::problem::KINDS`].
+    /// What is broken: one of the kinds of the real tool (`credential`, `missing_file`, ...).
     pub kind: String,
     /// One line: what is broken and where.
     pub summary: String,
