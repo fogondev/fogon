@@ -3766,6 +3766,112 @@ fn ac35_the_pass_lists_the_linked_pull_requests_in_order_and_the_board_counts_th
     });
 }
 
+fn check_of(daemon: &Daemon) -> Reply {
+    daemon.get("/v1/issues/FOGO-4/check", &[])
+}
+
+/// An open pull request of `example/demo` whose description is `description`, mergeable, with
+/// the given check runs (named `test`).
+fn described_pr(number: u32, description: &str, runs: &[Value]) -> Vec<Value> {
+    // Each pull request has its own head: the check runs are read per commit.
+    let sha = format!("{number:040x}");
+    let mut api = github_pr_at(number, false, "example/demo", runs, &sha);
+    api[0]["body"]["mergeable"] = json!(true);
+    api[0]["body"]["body"] = json!(description);
+    api
+}
+
+#[test]
+fn the_final_check_route_is_the_contracts() {
+    let expected: BTreeSet<(String, String)> =
+        std::iter::once(("GET".to_owned(), "/v1/issues/{key}/check".to_owned())).collect();
+    assert_eq!(contract_operations("E5"), expected);
+    let world = PassWorld::new(vec![], vec![]);
+    let daemon = world.start(&[]);
+    let reply = check_of(&daemon);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["verdicts"], json!([]));
+    let host = daemon.host();
+    let bare = daemon.send("GET", "/v1/issues/FOGO-4/check", &[("Host", &host)], b"");
+    assert_eq!(bare.status, 401);
+    let unknown = daemon.get("/v1/issues/FOGO-99/check", &[]);
+    assert_eq!(
+        (unknown.status, unknown.code().as_str()),
+        (404, "not_found")
+    );
+}
+
+#[test]
+fn the_final_check_serves_the_verdict_of_each_open_pull_request_and_keeps_it_for_a_window() {
+    let description = "Done.\n\n```criteria\n- ac: AC1\n  check: test\n```\n";
+    let mut api = described_pr(
+        7,
+        description,
+        &[check_run_of("completed", Some("success"))],
+    );
+    api.extend(described_pr(
+        9,
+        "no criteria here",
+        &[check_run_of("completed", Some("failure"))],
+    ));
+    let rows = vec![
+        home_row(9, "open"),
+        home_row(7, "open"),
+        home_row(8, "merged"),
+    ];
+    let world = PassWorld::new(rows, api);
+    let daemon = world.start(&[]);
+    let reply = check_of(&daemon);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let check = reply.json();
+    assert_eq!(check["github"], "available");
+    assert_eq!(check["issue"]["key"], "FOGO-4");
+    let verdicts = check["verdicts"].as_array().unwrap();
+    let numbers: Vec<u64> = verdicts
+        .iter()
+        .map(|v| v["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, [7, 9]);
+    let pass = &verdicts[0];
+    assert_eq!(pass["outcome"], "pass", "{pass}");
+    assert_eq!(pass["url"], "https://github.com/example/demo/pull/7");
+    assert_eq!(pass["mergeability"], "clean");
+    assert_eq!(
+        pass["checks"][0],
+        json!({"name": "test", "state": "passing"})
+    );
+    assert_eq!(pass["criteria"][0]["id"], "AC1");
+    assert_eq!(pass["criteria"][0]["result"], "passed");
+    let fail = &verdicts[1];
+    assert_eq!(fail["outcome"], "fail");
+    let issues: Vec<&str> = fail["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["issue"].as_str().unwrap())
+        .collect();
+    assert!(issues.contains(&"required check test failed"), "{issues:?}");
+    assert!(
+        issues.contains(&"the pull request description has no `criteria` block"),
+        "{issues:?}"
+    );
+    // The merged pull request is not judged; a second request inside the window reads nothing.
+    assert_eq!(world.reads_of("repos/example/demo/pulls/8"), 0);
+    let again = check_of(&daemon).json();
+    assert_eq!(again["verdicts"], check["verdicts"]);
+    assert_eq!(world.reads_of("repos/example/demo/pulls/7"), 1);
+}
+
+#[test]
+fn the_final_check_says_why_github_is_out_of_reach() {
+    let missing = PassWorld::build(vec![home_row(7, "open")], open_pr(7), (false, false));
+    let daemon = missing.start(&[]);
+    let check = check_of(&daemon).json();
+    assert_eq!(check["github"], "unavailable");
+    assert_eq!(check["github_reason"], "gh_missing");
+    assert_eq!(check["verdicts"], json!([]));
+}
+
 #[test]
 fn ac35c_only_pull_requests_of_the_linked_repository_are_shown_and_capped_at_20() {
     let mut rows: Vec<Value> = (1..=22).map(|n| home_row(n, "open")).collect();

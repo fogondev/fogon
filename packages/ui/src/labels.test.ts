@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   billingLabel,
+  checkStateLabel,
   ciLabel,
+  criterionLabel,
   formatAbsoluteTime,
   formatClockTime,
   formatCost,
@@ -12,6 +14,7 @@ import {
   githubProblem,
   issueStatus,
   issueStatusLabel,
+  mergeabilityLabel,
   mergeLabel,
   prStateLabel,
   pullRequests,
@@ -229,9 +232,24 @@ describe("pass labels", () => {
     expect(prStateLabel("draft")).toEqual({ label: "Not open", status: "idle" });
   });
 
-  it("names a gate's verdict and a merge's result, an unknown one as words", () => {
-    expect(verdictLabel("rejected")).toEqual({ label: "Rejected", status: "failed" });
-    expect(verdictLabel("something")).toEqual({ label: "Unclear", status: "waiting" });
+  it("names the final check's verdict, checks, criteria and conflict, and a merge's result", () => {
+    expect(verdictLabel("pass")).toEqual({ label: "Check passed", status: "done" });
+    expect(verdictLabel("fail")).toEqual({ label: "Needs a fix", status: "failed" });
+    expect(verdictLabel("pending")).toEqual({ label: "Check running", status: "cooking" });
+    expect(verdictLabel("something")).toEqual({ label: "Unclear", status: "idle" });
+    expect(checkStateLabel("failing")).toEqual({ label: "Failing", status: "failed" });
+    expect(checkStateLabel("missing")).toEqual({ label: "Not reported", status: "waiting" });
+    expect(checkStateLabel("odd")).toEqual({ label: "Unknown", status: "idle" });
+    expect(criterionLabel("passed")).toEqual({ label: "Passed", status: "done" });
+    expect(criterionLabel("not_run")).toEqual({ label: "You confirm", status: "waiting" });
+    expect(criterionLabel("invalid")).toEqual({ label: "No evidence", status: "failed" });
+    expect(criterionLabel("odd")).toEqual({ label: "Unknown", status: "idle" });
+    expect(mergeabilityLabel("conflict")).toEqual({
+      label: "Conflict with the base",
+      status: "failed",
+    });
+    expect(mergeabilityLabel("clean").status).toBe("done");
+    expect(mergeabilityLabel("odd")).toEqual({ label: "Unknown", status: "idle" });
     expect(mergeLabel("already_merged")).toEqual({ label: "Already merged", status: "done" });
     expect(mergeLabel("nope")).toEqual({ label: "Unknown", status: "idle" });
     expect(pullRequests(1)).toBe("1 pull request");

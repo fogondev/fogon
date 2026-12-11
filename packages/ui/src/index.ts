@@ -106,7 +106,9 @@ export {
 } from "./kitchen.tsx";
 export {
   billingLabel,
+  checkStateLabel,
   ciLabel,
+  criterionLabel,
   dayLabel,
   formatAbsoluteTime,
   formatClockTime,
@@ -123,6 +125,7 @@ export {
   issueStatusLabel,
   type Labeled,
   MISSING,
+  mergeabilityLabel,
   mergeLabel,
   prStateLabel,
   pullRequests,

@@ -32,6 +32,10 @@ async fn plant(path: &Path, statements: &[&str]) -> TestResult {
             .execute(&mut conn)
             .await?;
     }
+    // The dropped store may still hold pooled connections, so closing this one would not fold the WAL.
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut conn)
+        .await?;
     conn.close().await?;
     Ok(())
 }
@@ -118,6 +122,10 @@ async fn plant_hidden(path: &Path, row: &str) -> TestResult {
         .execute(&mut conn)
         .await?;
     sqlx::query("PRAGMA writable_schema = OFF")
+        .execute(&mut conn)
+        .await?;
+    // The dropped store may still hold pooled connections, so closing this one would not fold the WAL.
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
         .execute(&mut conn)
         .await?;
     conn.close().await?;

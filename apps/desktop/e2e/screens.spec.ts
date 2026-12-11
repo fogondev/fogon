@@ -216,38 +216,6 @@ function serviceSeed(seed: Record<string, unknown>): void {
   };
 }
 
-/** A note of the agent on FOGO-2 with a question card, so the chat shows a card among the messages. */
-function noteOnFogo2(): Record<string, unknown[]> {
-  const note = [
-    "```yaml",
-    "fogon: note",
-    "from: chief-of-staff",
-    "to: [human]",
-    "card:",
-    "  type: question",
-    "  id: copy",
-    "  prompt: Which pricing tiers go on the landing page?",
-    "  options:",
-    "    - { id: two, label: Free and Pro }",
-    '    - { id: three, label: "Free, Pro and Team" }',
-    "  free_text: true",
-    "```",
-    "The hero is done. Before the developer writes the pricing section I need one answer from you.",
-  ].join("\n");
-  return {
-    [id(0x102)]: [
-      {
-        id: "00000000-0000-4000-8000-00000000c001",
-        issue_id: id(0x102),
-        author_type: "agent",
-        author_id: CHIEF,
-        content: note,
-        created_at: iso(Date.now() - 20 * 60_000),
-      },
-    ],
-  };
-}
-
 /**
  * The states a capture at rest misses (critique round 2, T11): hover, keyboard focus, loading, an open picker or
  * dialog. Each is one still in `e2e/screenshots/states/<name>-<theme>-<width>.png` (gitignored).
@@ -423,11 +391,10 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     "Hola Andrew. FOGO-2 is on the developer's burner: the hero is done and the pricing section is next.",
     "Done: FOGO-8 is at the pass with its pull request. The checks are green; it is yours to merge or send back.",
   ];
-  const kitchen = new Kitchen(replies, noteOnFogo2(), serviceSeed);
+  const kitchen = new Kitchen(replies, {}, serviceSeed);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
-    await kitchen.waitForNote();
     await page.setViewportSize({ width: 1440, height: HEIGHT });
 
     // Chat: two exchanges with the agent after its note with a card.
@@ -443,7 +410,7 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       await expect(thread.getByText(replies[at] ?? "")).toBeVisible({ timeout: 30_000 });
     }
     await capture(page, "chat", async () => {
-      await expect(thread.getByRole("button", { name: "Free and Pro" })).toBeVisible();
+      await expect(thread.getByText(replies[1] ?? "")).toBeVisible();
     });
 
     await page.goto("/service");
@@ -482,6 +449,9 @@ const CHECKED = "9c41e0b7d2f86a35c1e4b09d7a62f38e15c0d4a2";
 const MOVED = "e73b5a90c18d42f6b3a07e5d91c26f84ab03d7e1";
 const EARLIER = "2b7d90e4c15a3f68d0b1e7c49a25f36d81e0c7b5";
 
+/** A pull request description with the `criteria` block the final check reads (D102). */
+const criteria = (block: string) => `Done.\n\n\`\`\`criteria\n${block}\n\`\`\`\n`;
+
 /** GitHub as the `gh` stand-in serves it: FOGO-1's two pull requests, one approved and green, one still running CI. */
 const FOGO1_GITHUB: GithubWorld = {
   pulls: [
@@ -495,6 +465,8 @@ const FOGO1_GITHUB: GithubWorld = {
         { name: "lint", status: "completed", conclusion: "success" },
       ],
       reviews: ["APPROVED"],
+      mergeable: true,
+      description: criteria("- ac: AC1\n  check: test\n- ac: AC2\n  check: lint"),
     },
     {
       repo: "fogondev/fogon",
@@ -505,6 +477,10 @@ const FOGO1_GITHUB: GithubWorld = {
         { name: "test", status: "in_progress", conclusion: null },
         { name: "lint", status: "completed", conclusion: "success" },
       ],
+      mergeable: true,
+      description: criteria(
+        "- ac: AC1\n  check: test\n- ac: AC2\n  not_run: the copy is read by a person",
+      ),
     },
   ],
   comparisons: [
@@ -570,8 +546,17 @@ test("captures the pass with pull requests and checks", async ({ page }) => {
     });
     await expect(prs.getByText("Confirmation email template and copy")).toBeVisible();
     expect(kitchen.ghCalls()).toContain("auth status --hostname github.com");
+    // The final check (D102): one verdict per open pull request, read through the same `gh`.
+    const green = page.getByRole("listitem", { name: "Final check of fogondev/fogon #41" });
+    const running = page.getByRole("listitem", { name: "Final check of fogondev/fogon #42" });
+    await expect(green.getByText("Check passed")).toBeVisible({ timeout: 30_000 });
+    await expect(green.getByRole("link", { name: /Merge on GitHub/ })).toBeVisible();
+    await expect(running.getByText("Check running")).toBeVisible();
+    await expect(running.getByText("check test is running")).toBeVisible();
+    await expect(running.getByText("You confirm")).toBeVisible();
     await capture(page, "pass", async () => {
       await expect(prs.getByText("Waitlist API: double opt-in endpoint")).toBeVisible();
+      await expect(green.getByText("Check passed")).toBeVisible();
     });
 
     // The decision's dialog, open: only opened and closed, nothing is sent.

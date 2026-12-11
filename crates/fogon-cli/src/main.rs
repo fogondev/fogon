@@ -3,6 +3,7 @@
 //! Driving adapter. In the MVP it runs the use cases of `fogon-core` in process (D41).
 
 mod build_info;
+mod check;
 mod config;
 mod doctor;
 mod doctor_host;
@@ -51,6 +52,28 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// The final check of a pull request (D102): the one verification, at the end.
+    ///
+    /// Judges the pull request of the current branch (or `--pr`) of the project in
+    /// `.fogon/project.yaml`: its required checks are green on the head, it has no conflict with
+    /// the base, and every criterion of the task (`AC1`, ...) and every default done criterion of
+    /// the project (`DC1`, ... in the order of `done_criteria`) maps to evidence: a test that
+    /// passed in a required check, a CI check that passed, or a `not_run` reason for the human.
+    /// The criteria are listed in a fenced `criteria` block of the pull request description:
+    ///
+    /// ```criteria
+    /// - ac: AC1
+    ///   test: fogon-core check::verdict::all_green
+    /// - ac: DC1
+    ///   check: lint
+    /// ```
+    ///
+    /// Prints a table, or the verdict as JSON with `--json`. With `--wait <SECONDS>` it reads
+    /// again every few seconds while checks are pending, up to that limit. Exit code 0 only when
+    /// everything passes, 1 when something fails, 3 when it is still pending, 4 when it could not
+    /// be checked (no `gh`, no project file, GitHub unreachable, no pull request), 2 on a usage
+    /// error.
+    Check(check::CheckArgs),
     /// Check that Fogón can work with Multica: it is reachable, accepts the credentials and
     /// reports its version.
     ///
@@ -451,7 +474,7 @@ fn main() -> ExitCode {
         Some(Command::Permissions(command)) => {
             return permissions_command(&mut out, &mut err, command, &config);
         }
-        Some(Command::Sandbox(_) | Command::TurnMeter) | None => {
+        Some(Command::Sandbox(_) | Command::TurnMeter | Command::Check(_)) | None => {
             return ExitCode::SUCCESS;
         }
         Some(Command::Stats(args)) => {
@@ -522,6 +545,7 @@ fn before_keychain(cli: &mut Cli, config: &Path, home: Option<&Path>) -> Option<
     let (out, err) = (&mut std::io::stdout(), &mut std::io::stderr());
     match cli.command.take() {
         Some(Command::Sandbox(args)) => Some(sandbox::run(out, err, args, config, home)),
+        Some(Command::Check(args)) => Some(check::run(out, err, &args)),
         Some(Command::TurnMeter) => Some(turn_meter::run(
             out,
             &mut std::io::stdin().lock(),

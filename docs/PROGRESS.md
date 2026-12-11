@@ -41,9 +41,9 @@ Fogón moves from a role brigade with gates to a lean harness: the project is th
 - [ ] E1: memory per project (Brasa `space=<project>`); `fogon-mcp` takes the project instead of the role
 - [ ] E2: `roles/*/ROLE.md` become `skills/<name>/SKILL.md` (security, architecture, infra, frontend, backend, qa); `SkillPack` replaces `BrigadePack`
 - [~] E3: one agent per project: `agent_profiles`/`agent_profile`/`done_criteria` in `factory.yaml`/`project.yaml`, the base prompt, SQLite (`agents.project`) and the Multica sync, the install per project agent, the chat to the project's agent, the bridge bound to the project (D106, D107). `Role` itself leaves the code in E4
-- [~] E4: delete workflow, gates, handoff, transitions, routing, the ci-gate agent, per-role permissions, `/brigade` and `/line`, per-role evals cases, the experiments flow. E4a (the role screens and their fogond API) done in #262 (D108)
+- [x] E4: delete workflow, gates, handoff, transitions, routing, the ci-gate agent, per-role permissions, `/brigade` and `/line`, per-role evals cases, the experiments flow. E4a (the role screens and their fogond API) done in #262 (D108)
 - [~] E4b: delete `roles/`, the per-role eval cases and records, `templates/workflow/`, `tools/workflow/`, the experiments flow (`docs/experiments/`, its workflow, scripts and `make experiment`), `.fogon/reviews/`, and the gallery-only UI components; `.fogon/project.yaml` takes the one-agent shape
-- [ ] E5: `fogon check`, the final deterministic check, shown on The Pass
+- [~] E5: `fogon check`, the final deterministic check, shown on The Pass
 - [ ] E6: turn meter with real limits and the `report_problem` MCP tool
 - [ ] E7: desktop: opening a chat means picking a project; perspectives; Activity per project
 - [ ] E8: harness profiles `lean`/`guided` per agent profile; evals per task instead of per role

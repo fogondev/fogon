@@ -28,6 +28,9 @@ pub struct Pull {
     pub mergeable_state: Option<String>,
     /// The title, as GitHub has it (untrusted text); `None` when absent.
     pub title: Option<String>,
+    /// The description, as GitHub has it (untrusted text); `None` when absent. `fogon check`
+    /// reads the `criteria` block from it.
+    pub body: Option<String>,
 }
 
 /// One review of a pull request, as far as the pass reads it.
@@ -229,7 +232,7 @@ fn duration_text(wait: Duration) -> String {
 }
 
 /// `(run id, job id)` from `https://github.com/<o>/<r>/actions/runs/<run>/job/<job>`.
-fn run_and_job(url: &str) -> Option<(u64, u64)> {
+pub(super) fn run_and_job(url: &str) -> Option<(u64, u64)> {
     let rest = url.split("/actions/runs/").nth(1)?;
     let (run, job) = rest.split_once("/job/")?;
     let number = |text: &str| {
@@ -239,8 +242,8 @@ fn run_and_job(url: &str) -> Option<(u64, u64)> {
     Some((number(run)?, number(job)?))
 }
 
-#[derive(PartialEq, Eq)]
-enum State {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum State {
     Passing,
     Failing,
     Pending,
@@ -431,14 +434,17 @@ fn fixed_findings(out: &mut Rejection, case: &Case<'_>, pull: &Pull) {
     }
 }
 
-fn from_source(run: &CheckRun, check: &RequiredCheck) -> bool {
+pub(super) fn from_source(run: &CheckRun, check: &RequiredCheck) -> bool {
     match check.integration_id {
         Some(id) => run.app_id == Some(id),
         None => run.app_slug.as_deref() == Some("github-actions"),
     }
 }
 
-fn classify<'a>(check: &RequiredCheck, runs: &'a [CheckRun]) -> (State, Option<&'a CheckRun>) {
+pub(super) fn classify<'a>(
+    check: &RequiredCheck,
+    runs: &'a [CheckRun],
+) -> (State, Option<&'a CheckRun>) {
     let current = runs
         .iter()
         .filter(|r| r.name == check.context && from_source(r, check))

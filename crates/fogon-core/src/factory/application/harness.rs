@@ -35,10 +35,14 @@ pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &Languag
     );
     if !project.done_criteria.is_empty() {
         out.push_str("\nUnless the task says otherwise, a task is done when:\n");
-        for criterion in &project.done_criteria {
-            let _ = writeln!(out, "- {criterion}");
+        for (index, criterion) in project.done_criteria.iter().enumerate() {
+            let _ = writeln!(out, "- DC{}: {criterion}", index + 1);
         }
     }
+    out.push_str("\n## Verification\n\n");
+    out.push_str(
+        "Verification happens once, at the end, not after every step. Before you report a task done, list its criteria (`AC1`, `AC2`, ... from the task, and each `DC<n>` above) under a ```criteria fence in the pull request description, each with its evidence: `test: <binary id> <test name>`, `check: <CI check name>` or `not_run: <reason>`. Then run `fogon check` and fix what it reports. If you cannot fix something, report exactly what is left and why.\n",
+    );
     out.push_str("\n## Skills\n\n");
     out.push_str(
         "You have skills for security, architecture, infrastructure, frontend, backend and QA. Load one when the task touches its area; leave it alone otherwise.\n",
@@ -58,7 +62,7 @@ pub fn base_prompt(project: &Project, profile: &AgentProfile, language: &Languag
     );
     out.push_str("\n## Code\n\n");
     out.push_str(
-        "Match the style and idiom of the code around your change. Open pull requests and leave the merge to the human.\n",
+        "Match the style and idiom of the code around your change. Open pull requests and leave the merge to the human: it is never yours.\n",
     );
     // The guided harness profile (D104) adds its structure here.
     if profile.harness == HarnessProfile::Guided {
@@ -122,7 +126,7 @@ mod tests {
         assert!(none.contains("say what \"done\" looks like"));
         assert!(!none.contains("a task is done when"));
         let some = render(&["CI is green", "docs updated"], HarnessProfile::Lean, "en");
-        assert!(some.contains("a task is done when:\n- CI is green\n- docs updated\n"));
+        assert!(some.contains("a task is done when:\n- DC1: CI is green\n- DC2: docs updated\n"));
     }
 
     #[test]
@@ -136,6 +140,8 @@ mod tests {
             "Spanish (es-AR)",
             "Match the style and idiom",
             "leave the merge to the human",
+            "run `fogon check` and fix what it reports",
+            "```criteria fence",
         ] {
             assert!(text.contains(needle), "missing: {needle}");
         }

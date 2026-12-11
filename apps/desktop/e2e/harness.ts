@@ -137,6 +137,10 @@ export interface GithubPull {
   }>;
   /** The reviews, oldest first, each by a different reviewer: `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`. */
   reviews?: string[];
+  /** The pull request's description: the final check reads its `criteria` block. */
+  description?: string;
+  /** What GitHub says of the merge: `null` while it computes it (the default). */
+  mergeable?: boolean | null;
 }
 
 /** A comparison of two commits (the pass's "changed after the checks"), as GitHub's compare answers it. */
@@ -164,8 +168,9 @@ export function githubAnswers(world: GithubWorld): Record<string, unknown> {
       title: pull.title,
       state: pull.state ?? "open",
       merged: pull.merged ?? false,
-      mergeable: null,
+      mergeable: pull.mergeable ?? null,
       mergeable_state: "clean",
+      body: pull.description ?? null,
       head: { ref: `fogon/pr-${pull.number}`, sha: pull.head, repo: { full_name: pull.repo } },
       base: { ref: "develop", sha: "0".repeat(40), repo: { full_name: pull.repo } },
     };
@@ -340,26 +345,6 @@ export class Kitchen {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error("the daemon never polled the chat session");
-  }
-
-  /** Waits until the daemon's thread of `project` holds a note of an issue (its first read of the comments is done). */
-  async waitForNote(project = "fogon"): Promise<void> {
-    const connection = JSON.parse(
-      readFileSync(join(this.home, ".fogon", "fogond.json"), "utf8"),
-    ) as { url: string; token: string };
-    for (let attempt = 0; attempt < 300; attempt += 1) {
-      const response = await fetch(`${connection.url}/v1/chat/${project}/messages`, {
-        headers: { Authorization: `Bearer ${connection.token}` },
-      });
-      if (response.status === 200) {
-        const thread = (await response.json()) as { messages: Array<{ source: string }> };
-        if (thread.messages.some((m) => m.source === "issue")) {
-          return;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error("the daemon never read the note of the issue");
   }
 
   /** The bodies of the comments the daemon posted to Multica, with the issue they went to. */

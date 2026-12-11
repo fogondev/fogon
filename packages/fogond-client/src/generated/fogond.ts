@@ -466,6 +466,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/issues/{key}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The final check of one issue (D102) - the verdict `fogon check` prints, for each open linked PR.
+         * @description The same use case as `fogon check`: the required checks of the PR head (or every check when the base requires
+         *     none), no conflict with the base, and every criterion of the PR description's `criteria` block plus each of
+         *     the project's default done criteria (`DC1`, ...) mapped to a test seen passing in a required check, a check
+         *     that passed, or a `not_run` reason. Read on demand through the human's `gh`, with the pass's limits: at most 2
+         *     reads at once, a verdict is kept for one window (60 s) per PR, at most 10 verdicts; merged and closed PRs are
+         *     skipped. Errors: `404 not_found`, `409 setup_required`, `502 orchestrator_unavailable`. A GitHub failure is
+         *     not an error: `github: unavailable` with its reason and `verdicts: []`. The app never merges from this answer:
+         *     it links to the PR on GitHub (the merge stays with the human, D40).
+         */
+        get: operations["getCheck"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/issues/{key}/merge": {
         parameters: {
             query?: never;
@@ -872,6 +899,53 @@ export interface components {
             prs: components["schemas"]["PullRequest"][];
             /** @description Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20. */
             prs_ignored: number;
+        };
+        Check: {
+            issue: components["schemas"]["IssueRef"];
+            /** @enum {string} */
+            github: "available" | "unavailable";
+            /**
+             * @description Same values as `Pass.github_reason`.
+             * @enum {string|null}
+             */
+            github_reason: "gh_missing" | "gh_signed_out" | "github_failed" | null;
+            /** @description One per open linked PR, ordered by `repo`, then `number`. Empty when `github` is `unavailable`. */
+            verdicts: components["schemas"]["Verdict"][];
+        };
+        /** @description The final verdict of one pull request (D102). `pass`: every required check passed on the head, no conflict, every criterion has evidence. `fail`: something is wrong (see `problems`). `pending`: nothing is wrong yet but something has not finished (see `waiting_on`). Text from GitHub (`title`, check names, the criteria texts) is untrusted. */
+        Verdict: {
+            /** @enum {string} */
+            outcome: "pass" | "fail" | "pending";
+            repo: string;
+            number: number;
+            url: string;
+            title: string | null;
+            head_sha: string;
+            checks: {
+                name: string;
+                /** @enum {string} */
+                state: "passing" | "failing" | "pending" | "missing";
+            }[];
+            /** @enum {string} */
+            mergeability: "clean" | "conflict" | "unknown";
+            criteria: {
+                /** @description `AC<n>` (the task) or `DC<n>` (a default done criterion). */
+                id: string;
+                /** @description The default done criterion's text (`DC<n>`) or null. */
+                text: string | null;
+                evidence: {
+                    /** @enum {string} */
+                    kind: "test" | "check" | "not_run";
+                    text: string;
+                } | null;
+                /** @enum {string} */
+                result: "passed" | "failed" | "missing" | "pending" | "unverified" | "not_run" | "invalid";
+            }[];
+            problems: {
+                issue: string;
+                fix: string;
+            }[];
+            waiting_on: string[];
         };
         MergeResult: {
             issue: string;
@@ -1753,6 +1827,30 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Pass"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description An issue key, such as `FOGO-85`. */
+                key: components["parameters"]["IssueKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Check"];
                 };
             };
             default: components["responses"]["Error"];

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, failure, now_millis, setup_required};
 use crate::engine::Engine;
-use crate::pass::PassSetup;
+use crate::pass::{Judged, PassSetup};
 use crate::swap::Swap;
 use fogon_yaml::{DiskFiles, DiskFolders, DiskProbe, PROJECT_TEMPLATES, YamlFactoryFile};
 
@@ -127,8 +127,20 @@ pub(crate) fn pass_setup(factory: &Factory) -> PassSetup {
             (project.name.as_str().to_owned(), repos)
         })
         .collect();
+    let judged = factory
+        .projects()
+        .iter()
+        .map(|project| {
+            let judged = Judged {
+                base: project.base_branch.clone(),
+                done_criteria: project.done_criteria.clone(),
+            };
+            (project.name.as_str().to_owned(), judged)
+        })
+        .collect();
     PassSetup {
         repos: Swap::new(Arc::new(repos)),
+        judged: Swap::new(Arc::new(judged)),
     }
 }
 
