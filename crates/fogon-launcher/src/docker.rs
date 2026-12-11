@@ -124,11 +124,23 @@ fn check_workspace(cwd: &Path, root: Option<&Path>) -> Result<String, String> {
     if cwd.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(format!("the run directory {text} has a `..` component"));
     }
+    let Some(root) = root else {
+        return Ok(text);
+    };
+    // A directory that exists is judged, and mounted, by its real path: a link inside the root
+    // that leads elsewhere would otherwise bind-mount that elsewhere into the container.
+    if let Ok(real) = cwd.canonicalize() {
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if !real.starts_with(&real_root) {
+            return Err(format!(
+                "the run directory {text} leads outside the runtime's root {}",
+                root.display()
+            ));
+        }
+        return check_workspace(&real, None);
+    }
     // The workspace may be reported through its canonical path (a link in the root's path).
-    if let Some(root) = root
-        && !cwd.starts_with(root)
-        && !root.canonicalize().is_ok_and(|real| cwd.starts_with(real))
-    {
+    if !cwd.starts_with(root) && !root.canonicalize().is_ok_and(|real| cwd.starts_with(real)) {
         return Err(format!(
             "the run directory {text} is outside the runtime's root {}",
             root.display()
