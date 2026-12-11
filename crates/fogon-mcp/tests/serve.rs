@@ -198,9 +198,102 @@ fn it_is_the_fogon_memory_server_with_brasas_tools() {
             "outcomes",
             "recall",
             "reflect",
-            "remember"
+            "remember",
+            "report_problem"
         ]
     );
+}
+
+/// The server for `project`, with the state database `state` for the problem reports.
+fn start_with_state(project: &str, db: &Path, state: &Path) -> Session {
+    let mut child = command(project, db)
+        .arg("--state-db")
+        .arg(state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("the server starts");
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut session = Session {
+        child,
+        stdin,
+        stdout,
+        next_id: 1,
+        hello: Value::Null,
+    };
+    session.hello = session.initialize();
+    session
+}
+
+fn problems_of(state: &Path) -> Vec<(String, String, u32)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        use fogon_core::problem::application::ProblemStore;
+        let store = fogon_sqlite::SqliteStateStore::open(state).await.unwrap();
+        store
+            .problems(None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.project, p.summary, p.count))
+            .collect()
+    })
+}
+
+#[test]
+fn report_problem_answers_a_fixed_text_stores_for_the_servers_project_and_groups_repeats() {
+    let (dir, db) = seeded();
+    let state = dir.path().join("state.db");
+    let mut session = start_with_state("fogon", &db, &state);
+    let tools = session.request("tools/list", &json!({}));
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "report_problem")
+        .expect("the tool is listed")
+        .clone();
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        description.contains("Never include secret values"),
+        "{description}"
+    );
+    let first = session.call(
+        "report_problem",
+        &json!({"kind": "credential", "summary": "GitHub token expired"}),
+    );
+    let again = session.call(
+        "report_problem",
+        &json!({"kind": "credential", "summary": "github token expired."}),
+    );
+    assert_eq!(text(&first), fogon_core::problem::domain::ACK);
+    assert_eq!(text(&first), text(&again));
+    assert_ne!(first["isError"], json!(true));
+    assert_eq!(
+        problems_of(&state),
+        [("fogon".to_owned(), "GitHub token expired".to_owned(), 2)]
+    );
+    // An argument that names another project is refused: the project is the server's.
+    let other = session.call(
+        "report_problem",
+        &json!({"kind": "other", "summary": "x", "project": "other"}),
+    );
+    assert_eq!(other["isError"], json!(true));
+    assert_eq!(problems_of(&state).len(), 1);
+}
+
+#[test]
+fn report_problem_without_a_state_database_says_nothing_was_kept() {
+    let (_dir, db) = seeded();
+    let mut session = Session::start("fogon", &db);
+    let result = session.call("report_problem", &json!({"kind": "other", "summary": "x"}));
+    assert_eq!(result["isError"], json!(true));
+    assert!(text(&result).contains("final message"), "{result}");
 }
 
 #[test]

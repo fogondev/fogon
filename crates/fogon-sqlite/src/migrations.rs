@@ -17,9 +17,9 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
     Agents, ApprovalCards, ChatSessions, MetricComments, MetricGuardRefusals, MetricIssues,
-    MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, ProjectMembers, Projects,
-    RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue, RoutingWatermark,
-    Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems, ProjectMembers,
+    Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
+    RoutingWatermark, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -170,6 +170,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_approval_cards(),
         add_agent_project(),
         drop_role_model(),
+        add_problems(),
     ]
 }
 
@@ -185,6 +186,54 @@ fn drop_from(
 
 fn drop_table(table: impl sea_query::IntoTableRef) -> SchemaStatement {
     SchemaStatement::DropTable(Box::new(Table::drop().table(table).if_exists().take()))
+}
+
+/// Migration 18: the problems the agents report in unattended runs (harness v2, D103): one row per
+/// open problem (project, kind and normalized summary) with how many reports it holds. Additive: no
+/// pre-migration backup, and a state database written by the previous build keeps working. No
+/// scope: a report names its project and nothing else the host knows.
+fn add_problems() -> Migration {
+    Migration {
+        version: 18,
+        name: "add_problems",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Problems::Table)
+                    .col(text_col(Problems::Id).primary_key())
+                    .col(text_col(Problems::Project))
+                    .col(text_col(Problems::Kind))
+                    .col(text_col(Problems::Summary))
+                    .col(text_col(Problems::Key))
+                    .col(null_text_col(Problems::Details))
+                    .col(null_text_col(Problems::Run))
+                    .col(big_col(Problems::Count))
+                    .col(big_col(Problems::FirstSeenAt))
+                    .col(big_col(Problems::LastSeenAt))
+                    .col(text_col(Problems::Status))
+                    .col(null_big_col(Problems::ResolvedAt))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_problems_group")
+                    .table(Problems::Table)
+                    .col(Problems::Project)
+                    .col(Problems::Kind)
+                    .col(Problems::Key)
+                    .col(Problems::Status)
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_problems_status")
+                    .table(Problems::Table)
+                    .col(Problems::Status)
+                    .col(Problems::LastSeenAt)
+                    .take(),
+            ),
+        ],
+    }
 }
 
 /// Migration 17: the role model leaves the state (harness v2, E4b). The role of an agent, of a run

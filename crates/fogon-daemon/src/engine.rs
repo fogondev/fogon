@@ -29,6 +29,7 @@ use crate::approvals::{AgentsSetup, Approvals};
 use crate::chat::Chat;
 use crate::events::EventLog;
 use crate::pass::{ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, Tuning};
+use crate::problems::Problems;
 use crate::projects::{pass_setup, roster};
 use crate::runs::{Live, Tracker, fetch};
 use crate::swap::Swap;
@@ -87,6 +88,8 @@ pub(crate) struct Engine {
     /// The approval cards: detection from the run messages and the decisions. `None` when the
     /// factory's file is not known.
     approvals: Option<Approvals>,
+    /// The problems the agents report (D103).
+    problems: Problems,
 }
 
 /// The factory and where its file is.
@@ -133,6 +136,7 @@ impl Engine {
                 agents,
             )
         });
+        let problems = Problems::new(store.clone(), events.clone());
         let chat = Arc::new(Chat::new(
             store.clone(),
             orchestrator.clone(),
@@ -152,6 +156,7 @@ impl Engine {
             pass,
             source,
             approvals,
+            problems,
         }
     }
 
@@ -212,6 +217,11 @@ impl Engine {
             destination,
             scope: &self.scope,
         }
+    }
+
+    /// The problems the agents report.
+    pub(crate) fn problems(&self) -> &Problems {
+        &self.problems
     }
 
     /// The approval cards.
@@ -326,6 +336,8 @@ impl Engine {
                 self.track_pass(&next, done).await;
             }
         }
+        // The reports come from another process and need nothing of the orchestrator.
+        self.problems.scan().await;
     }
 
     /// The pass's part of a successful cycle that is not the baseline: refreshes the pull requests

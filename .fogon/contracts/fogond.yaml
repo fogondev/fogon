@@ -73,6 +73,7 @@ tags:
   - name: writes
   - name: chat
   - name: approvals
+  - name: problems
   - name: events
 
 paths:
@@ -297,6 +298,57 @@ paths:
             schema: { type: object, additionalProperties: false, maxProperties: 0 }
       responses:
         "204": { description: Done. }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/problems:
+    get:
+      tags: [problems]
+      operationId: listProblems
+      x-fogon-part: D103
+      summary: >-
+        What the agents reported with `report_problem` in unattended runs (a broken credential, a missing file, a
+        tool that fails in silence). Open first, then the newest report; repeats of the same report are one problem
+        with a count.
+      parameters:
+        - name: project
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          description: Without it, open and resolved ones (at most 200).
+          schema: { type: string, enum: [open, resolved] }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [open, problems]
+                properties:
+                  open: { type: integer, minimum: 0, description: "How many open problems match `project`." }
+                  problems: { type: array, items: { $ref: "#/components/schemas/Problem" } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/problems/{id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/ProblemId"
+    post:
+      tags: [problems, writes]
+      operationId: resolveProblem
+      x-fogon-part: D103
+      summary: A person marks a problem as dealt with. A later report of the same thing opens a new problem.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, maxProperties: 0 }
+      responses:
+        "200":
+          description: Resolved (or already was).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/approvals:
@@ -990,6 +1042,11 @@ components:
   parameters:
     ApprovalCardId:
       name: card
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ProblemId:
+      name: id
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -1764,6 +1821,27 @@ components:
           type: [string, "null"]
           enum: [pending_install, installed, null]
 
+    Problem:
+      type: object
+      required: [type, id, project, kind, summary, details, run, count, first_seen_at, last_seen_at, status, resolved_at]
+      description: >-
+        One thing an agent reported as broken. The text came from an agent (secrets are redacted before it is
+        stored, which is defense in depth and not a guarantee): show it as plain text. Reports with the same
+        project, kind and normalized summary count as one while it is open.
+      properties:
+        type: { const: problem }
+        id: { type: string, format: uuid }
+        project: { type: string, description: "The project of the agent; decided by the host, never by the agent." }
+        kind: { type: string, enum: [credential, missing_file, tool_failure, environment, task_unclear, other] }
+        summary: { type: string, maxLength: 200, x-fogon-untrusted: true, description: "One line, of the first report." }
+        details: { type: [string, "null"], maxLength: 1000, x-fogon-untrusted: true }
+        run: { type: [string, "null"], description: "The run of the last report, when the host knew it." }
+        count: { type: integer, minimum: 1, description: "How many reports it holds." }
+        first_seen_at: { $ref: "#/components/schemas/Timestamp" }
+        last_seen_at: { $ref: "#/components/schemas/Timestamp" }
+        status: { type: string, enum: [open, resolved] }
+        resolved_at: { $ref: "#/components/schemas/NullableTimestamp" }
+
     EventId:
       type: string
       pattern: "^[0-9a-f]{8}-[0-9]{1,19}$"
@@ -1780,7 +1858,7 @@ components:
           enum: [hello, resync, issue.added, issue.status_changed, run.started, run.finished, station.changed,
                  kitchen.changed, pr.shipped, pass.changed, ticket.fired,
                  chat.message, chat.agent_state, chat.quick_actions, approval.created, approval.decided,
-                 collector.failed, collector.recovered]
+                 problem.created, problem.repeated, problem.resolved, collector.failed, collector.recovered]
         data:
           oneOf:
             - title: hello
@@ -1888,6 +1966,14 @@ components:
               required: [card]
               properties:
                 card: { $ref: "#/components/schemas/ApprovalCard" }
+            - title: problem.created / problem.repeated / problem.resolved
+              description: >-
+                An agent reported something new (`created`), reported an open problem again (`repeated`, the
+                `count` grew) or a person resolved one. The daemon learns of a report on its next collector cycle.
+              type: object
+              required: [problem]
+              properties:
+                problem: { $ref: "#/components/schemas/Problem" }
             - title: collector.failed
               type: object
               required: [message]

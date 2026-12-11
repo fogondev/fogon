@@ -11,6 +11,7 @@ mod engine;
 mod events;
 mod factory_file;
 mod pass;
+mod problems;
 mod projects;
 mod query;
 mod runs;

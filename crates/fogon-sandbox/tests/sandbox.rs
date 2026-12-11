@@ -356,18 +356,18 @@ fn the_bridge_forces_the_station_the_project_the_network_and_the_host_database()
         out
     };
     assert_eq!(
-        host_args(&args, "shop", "fogon", false, db).unwrap(),
+        host_args(&args, "shop", "fogon", false, (db, None)).unwrap(),
         expected(false)
     );
     // D67: the host's policy decides the taint, the sandbox cannot drop `--network`.
     assert_eq!(
-        host_args(&args, "shop", "fogon", true, db).unwrap(),
+        host_args(&args, "shop", "fogon", true, (db, None)).unwrap(),
         expected(true)
     );
     let mut with = args.clone();
     with.push("--network".to_owned());
     assert_eq!(
-        host_args(&with, "shop", "fogon", false, db).unwrap(),
+        host_args(&with, "shop", "fogon", false, (db, None)).unwrap(),
         expected(false),
         "a sandbox cannot add the flag the policy does not give"
     );
@@ -385,9 +385,36 @@ fn the_bridge_forces_the_station_the_project_the_network_and_the_host_database()
         (strings(&["pack", "--space", "fogon"]), "--space"),
         (strings(&[]), "no command"),
     ] {
-        let error = host_args(&bad, "shop", "fogon", false, db).unwrap_err();
+        let error = host_args(&bad, "shop", "fogon", false, (db, None)).unwrap_err();
         assert!(error.contains(part), "{bad:?} gave {error}");
     }
+}
+
+/// D103: `report_problem` runs on the host, so the bridge decides where its reports go and for
+/// which project; a sandbox that sends its own `--state-db` or names another project gets neither.
+#[test]
+fn the_bridge_forces_the_host_state_database_and_the_bound_project_for_problem_reports() {
+    let db = Path::new("/Users/dev/.fogon/brasa/memory.db");
+    let state = Path::new("/Users/dev/.fogon/state.db");
+    let sent = strings(&[
+        "serve",
+        "--project",
+        "fogon",
+        "--agent",
+        "shop",
+        "--db",
+        "/home/agent/memory.db",
+        "--state-db",
+        "/home/agent/state.db",
+    ]);
+    let args = host_args(&sent, "shop", "fogon", false, (db, Some(state))).unwrap();
+    let position = args.iter().position(|a| a == "--state-db").unwrap();
+    assert_eq!(args[position + 1], "/Users/dev/.fogon/state.db");
+    assert_eq!(args.iter().filter(|a| *a == "--state-db").count(), 1);
+    assert!(!args.iter().any(|a| a.contains("/home/agent")));
+    let other = strings(&["serve", "--project", "blog", "--state-db", "/x"]);
+    let error = host_args(&other, "shop", "fogon", false, (db, Some(state))).unwrap_err();
+    assert!(error.contains("not blog"), "{error}");
 }
 
 #[cfg(unix)]
@@ -411,6 +438,7 @@ fn the_bridge_runs_the_host_command_and_streams_both_ways() {
     let served = Arc::new(Bridge {
         mcp,
         db: PathBuf::from("/host/memory.db"),
+        state_db: None,
         tokens: BTreeMap::from([("tok-dev".to_owned(), "shop".to_owned())]),
         projects: BTreeMap::from([("shop".to_owned(), "fogon".to_owned())]),
         network: std::collections::BTreeSet::new(),
@@ -530,6 +558,7 @@ fn a_sandbox_cannot_read_the_memory_of_another_project() {
     let served = Arc::new(Bridge {
         mcp,
         db: PathBuf::from("/host/memory.db"),
+        state_db: None,
         tokens: BTreeMap::from([("tok-shop".to_owned(), "shop".to_owned())]),
         projects: BTreeMap::from([("shop".to_owned(), "shop".to_owned())]),
         network: std::collections::BTreeSet::new(),

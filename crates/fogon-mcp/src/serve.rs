@@ -13,6 +13,8 @@ use fogon_multica::{MulticaOrchestrator, Timeouts};
 use rmcp::ServiceExt;
 
 use crate::ServeArgs;
+use crate::problems::Reporter;
+use crate::server::FogonServer;
 
 /// The name agents and their MCP configuration know the server by.
 const SERVER_NAME: &str = "fogon-memory";
@@ -49,6 +51,9 @@ pub(crate) struct Settings {
     /// Whether the agent reads text from outside the workspace (D67): decided by its policy.
     pub(crate) network: bool,
     pub(crate) db: PathBuf,
+    /// The project's name (the space), for the problem reports.
+    pub(crate) project: String,
+    pub(crate) state_db: Option<PathBuf>,
     pub(crate) budget: usize,
 }
 
@@ -71,6 +76,8 @@ pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
         identity,
         network: args.network,
         db: args.db.clone(),
+        project: args.project.clone(),
+        state_db: args.state_db.clone(),
         budget: usize::try_from(args.budget).unwrap_or(usize::MAX),
     })
 }
@@ -114,6 +121,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
         let budget_tokens = settings.budget;
+        let reporter = Reporter::new(&settings.project, settings.state_db.clone());
         let (memory, host) = compose(settings).await?;
         let server = BrasaServer::new(
             Arc::new(memory),
@@ -123,6 +131,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<(), Failure> {
                 budget_tokens,
             },
         );
+        let server = FogonServer::new(server, reporter);
         let running = server
             .serve(rmcp::transport::stdio())
             .await
@@ -145,6 +154,7 @@ mod tests {
             project: project.to_owned(),
             agent: agent.to_owned(),
             db: std::env::temp_dir().join("memory.db"),
+            state_db: None,
             network,
             budget: 6_000,
         }
