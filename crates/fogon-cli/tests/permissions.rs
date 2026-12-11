@@ -138,7 +138,7 @@ fn check_without_an_install_names_the_missing_manifest() {
     );
 }
 
-const FACTORY_HEAD: &str = "orchestrator:\n  type: multica\n  url: https://multica.example.com\n  token: ${MULTICA_API_TOKEN}\n  workspace: ws\nproviders: [claude-code]\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n";
+const FACTORY_HEAD: &str = "orchestrator:\n  mode: remote\n  url: https://orchestrator.example.com\nproviders: [claude-code]\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n";
 
 /// A project with an agent, its home repository and `extra` lines after it.
 fn project_yaml(name: &str, extra: &str) -> String {
@@ -155,7 +155,6 @@ fn with_factory(home: &Path, tail: &str, args: &[&str]) -> Run {
         .args(["--config", config.to_str().unwrap(), "permissions"])
         .args(args)
         .env("HOME", home)
-        .env("MULTICA_API_TOKEN", "t")
         .env_remove("FOGON_MEMORY_PATH")
         .output()
         .unwrap();
@@ -280,7 +279,6 @@ fn the_memory_path_comes_from_the_flag_then_the_environment_then_the_default() {
         .args(["--config", config.to_str().unwrap(), "permissions"])
         .args(&args)
         .env("HOME", &home)
-        .env("MULTICA_API_TOKEN", "t")
         .env("FOGON_MEMORY_PATH", &from_env)
         .output()
         .unwrap();
@@ -320,10 +318,10 @@ fn a_memory_path_outside_the_fogon_directory_is_refused_and_nothing_is_written()
     }
 }
 
-/// The guard as the hook runs it, with the policy `install` wrote: the agent has no `multica` CLI
-/// any more, and what it may still run is unchanged.
+/// The guard as the hook runs it, with the policy `install` wrote: a command nobody listed is
+/// refused, and what the agent may run is unchanged.
 #[test]
-fn the_installed_guard_refuses_multica_and_allows_git() {
+fn the_installed_guard_refuses_an_unlisted_command_and_allows_git() {
     use std::io::Write;
     use std::process::Stdio;
 
@@ -357,17 +355,19 @@ fn the_installed_guard_refuses_multica_and_allows_git() {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     };
-    let (code, stderr) = hook("multica issue comment add X --content-file f");
+    let (code, stderr) = hook("fogon-unlisted-tool --flag");
     assert_eq!(code, Some(2));
     assert!(
-        stderr.contains("fogon policy (kitchen): command not allowed for this agent: multica"),
+        stderr.contains(
+            "fogon policy (kitchen): command not allowed for this agent: fogon-unlisted-tool"
+        ),
         "{stderr}"
     );
     let (code, stderr) = hook("git status");
     assert_eq!(code, Some(0), "{stderr}");
 }
 
-/// The sandbox lets `multica` reach the factory's orchestrator, and nothing else of the file.
+/// The sandbox lets the agent reach the factory's orchestrator, and nothing else of the file.
 #[test]
 fn the_sandbox_allows_the_factory_orchestrator_host() {
     let Some((_tmp, home, guard)) = setup() else {
@@ -382,7 +382,7 @@ fn the_sandbox_allows_the_factory_orchestrator_host() {
         .as_array()
         .unwrap();
     assert!(
-        domains.contains(&serde_json::json!("multica.example.com")),
+        domains.contains(&serde_json::json!("orchestrator.example.com")),
         "{domains:?}"
     );
     let check = with_factory(&home, &tail, &["check"]);

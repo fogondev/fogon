@@ -1,96 +1,81 @@
-//! `fogon doctor`: loads `factory.yaml`, wires the Multica adapter and the read-only state into
-//! the `run_doctor` use case and prints the report.
+//! `fogon doctor`: loads `factory.yaml`, gathers the facts (the orchestrator, the sandboxes of the
+//! projects, the provider CLIs of the host) and prints what `run_doctor` made of them.
 
 use std::io::Write;
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 
+use async_trait::async_trait;
 use fogon_core::factory::application::{
-    CheckStatus, DoctorReport, DoctorState, HostTarget, OrchestratorAccess, StateStore, run_doctor,
-    sync_scope,
+    CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe, RuntimeFact,
+    SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
 };
-use fogon_sqlite::{SqliteStateStore, resolve_state_path};
+use fogon_core::factory::domain::{Factory, LauncherKind, OrchestratorMode};
+use fogon_host_runtime::{DEFAULT_TIMEOUT, HostRuntime};
+use fogon_launcher::config::{DEFAULT_GATEWAY_PORT, SandboxConfig};
+use fogon_launcher::gateway_rules;
+use fogon_orchestrator_client::{UserClient, server_version};
 
-use crate::doctor_host::{self, HostArgs};
-use crate::sync::Setup;
+use crate::sync::{Setup, local_state_path};
 use crate::{config, say};
 
-/// Runs the command with the given streams; returns the exit code.
-/// What the evidence shows when requests go through `FOGON_MULTICA_SOCKET`, nothing otherwise.
-fn transport_note(orchestrator: &fogon_multica::MulticaOrchestrator) -> &'static str {
-    if orchestrator.over_unix_socket() {
-        " (via unix socket)"
-    } else {
-        ""
+/// The `sbx` program: `$FOGON_SBX` or the one on the PATH.
+fn sbx() -> Command {
+    let program = std::env::var("FOGON_SBX")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "sbx".to_owned());
+    Command::new(program)
+}
+
+/// The probe of a remote orchestrator, over the user client.
+struct RemoteProbe {
+    client: UserClient,
+    url: String,
+}
+
+#[async_trait]
+impl OrchestratorProbe for RemoteProbe {
+    async fn version(&self) -> Result<String, String> {
+        let found = server_version(&self.url)
+            .await
+            .map_err(|error| error.to_string())?;
+        // The version route needs no token: one that needs it proves the token too.
+        self.client
+            .check()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(found["version"].as_str().unwrap_or("unknown").to_owned())
+    }
+
+    async fn runtimes(&self) -> Result<Vec<RuntimeFact>, String> {
+        let runtimes = self
+            .client
+            .runtimes()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(runtimes
+            .into_iter()
+            .map(|runtime| RuntimeFact {
+                name: runtime.name,
+                online: runtime.online,
+                providers: runtime.providers,
+            })
+            .collect())
     }
 }
 
-pub(crate) fn run(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    setup: Setup<'_>,
-    host: Option<HostArgs>,
-) -> ExitCode {
+/// Runs the command with the given streams; returns the exit code.
+pub(crate) fn run(out: &mut dyn Write, err: &mut dyn Write, setup: Setup<'_>) -> ExitCode {
     let Setup {
         config: path,
         state,
         env,
         store,
     } = setup;
-    // With `--host` the orchestrator is optional: variables that are not set do not stop the load.
-    let loaded = if host.is_some() {
-        config::load_for_host(err, path, env)
-    } else {
-        config::load(err, path, env).map(|factory| (factory, Vec::new()))
-    };
-    let Some((factory, unset)) = loaded else {
+    let Some(factory) = config::load(err, path, env) else {
         return ExitCode::FAILURE;
     };
-    // A usage error comes before any request and any process.
-    let host = match host {
-        None => None,
-        Some(args) => {
-            let home = std::env::var("HOME").ok();
-            let search_path = std::env::var_os("PATH").unwrap_or_default();
-            match doctor_host::resolve(err, args, &factory, home.as_deref(), search_path) {
-                Some(host) => Some(host),
-                None => return ExitCode::from(2),
-            }
-        }
-    };
-    let attempt = if !unset.is_empty() {
-        // Nothing is built or read: the placeholders never leave this process.
-        let verb = if unset.len() == 1 { "is" } else { "are" };
-        config::Attempt::Skip(format!("{} {verb} not set", unset.join(", ")))
-    } else if host.is_some() {
-        config::connect_or_skip(err, path, &factory, store)
-    } else {
-        match config::connect(err, path, &factory, Some(store)) {
-            Some(connection) => config::Attempt::Connected(Box::new(connection)),
-            None => config::Attempt::Failed,
-        }
-    };
-    let connection = match attempt {
-        config::Attempt::Failed => return ExitCode::FAILURE,
-        config::Attempt::Skip(reason) => {
-            return skipped(out, err, &factory, host.as_ref(), &reason);
-        }
-        config::Attempt::Connected(connection) => connection,
-    };
-    let orchestrator = connection.orchestrator;
-    // The file chooses where the token goes: show the destination before any request.
-    say(
-        out,
-        &format!(
-            "orchestrator: {}{} (from {})",
-            orchestrator.destination(),
-            transport_note(&orchestrator),
-            path.display()
-        ),
-    );
-    if let Some(origin) = &connection.origin {
-        say(out, &format!("credentials: {}", origin.describe()));
-    }
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -98,61 +83,59 @@ pub(crate) fn run(
         say(err, "error: could not start the async runtime");
         return ExitCode::FAILURE;
     };
-    let report = runtime.block_on(async {
-        let doctor_state = read_state(
-            state,
-            &orchestrator.destination(),
-            factory.orchestrator().workspace(),
-        )
-        .await;
-        run_doctor(
-            OrchestratorAccess::Connect(&orchestrator),
-            &factory,
-            &doctor_state,
-            host_target(host.as_ref()).as_ref(),
-        )
-        .await
-    });
-    print_report(out, &report);
-    exit_code(&report)
-}
-
-fn host_target(host: Option<&doctor_host::Host>) -> Option<HostTarget<'_>> {
-    host.map(|host| HostTarget {
-        runtime: &host.runtime,
-        dir: &host.dir,
-        provider: &host.adapter,
-    })
-}
-
-/// The report of a run whose orchestrator check is skipped: no request, no state, no
-/// `orchestrator:` line; only the host checks run.
-fn skipped(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    factory: &fogon_core::factory::domain::Factory,
-    host: Option<&doctor_host::Host>,
-    reason: &str,
-) -> ExitCode {
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        say(err, "error: could not start the async runtime");
-        return ExitCode::FAILURE;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let report = match factory.orchestrator().mode() {
+        OrchestratorMode::Local => {
+            let state = match local_state_path(state) {
+                Ok(path) => path,
+                Err(error) => {
+                    say(err, &format!("error: {error}"));
+                    return ExitCode::FAILURE;
+                }
+            };
+            say(
+                out,
+                &format!(
+                    "orchestrator: local, inside fogond (from {})",
+                    path.display()
+                ),
+            );
+            let detail = format!("inside fogond, state {}", state.display());
+            local_report(&runtime, &factory, &detail, home.as_deref())
+        }
+        OrchestratorMode::Remote => {
+            let url = factory.orchestrator().url().unwrap_or_default();
+            let Some(remote) = config::connect(err, url, env, store) else {
+                return ExitCode::FAILURE;
+            };
+            // The file chooses where the token goes: show the destination before any request.
+            say(
+                out,
+                &format!(
+                    "orchestrator: {} (from {})",
+                    remote.destination,
+                    path.display()
+                ),
+            );
+            say(out, &format!("credentials: {}", remote.origin.describe()));
+            let base_url = fogon_orchestrator_client::normalize_base_url(url).unwrap_or_default();
+            let probe = RemoteProbe {
+                client: remote.client,
+                url: base_url,
+            };
+            runtime.block_on(run_doctor(
+                &factory,
+                &DoctorInputs {
+                    orchestrator: OrchestratorAccess::Connect(&probe),
+                    sandboxes: SandboxAccess::Skip(
+                        "a remote orchestrator's runtimes keep their own sandboxes",
+                    ),
+                    host: None,
+                },
+            ))
+        }
     };
-    let reason = format!("{reason} (not needed for the host checks)");
-    let report = runtime.block_on(run_doctor(
-        OrchestratorAccess::Skip(&reason),
-        factory,
-        &DoctorState::Missing,
-        host_target(host).as_ref(),
-    ));
     print_report(out, &report);
-    exit_code(&report)
-}
-
-fn exit_code(report: &DoctorReport) -> ExitCode {
     if report.is_healthy() {
         ExitCode::SUCCESS
     } else {
@@ -160,27 +143,120 @@ fn exit_code(report: &DoctorReport) -> ExitCode {
     }
 }
 
-/// What the state says about the runtimes, read without creating or changing anything.
-async fn read_state(arg: Option<PathBuf>, destination: &str, workspace: &str) -> DoctorState {
-    let path = match resolve_state_path(
-        arg,
-        std::env::var_os("FOGON_STATE_PATH"),
-        std::env::var_os("HOME").map(PathBuf::from),
-    ) {
-        Ok(path) => path,
-        Err(error) => return DoctorState::Unreadable(error.to_string()),
+fn local_report(
+    runtime: &tokio::runtime::Runtime,
+    factory: &Factory,
+    detail: &str,
+    home: Option<&Path>,
+) -> DoctorReport {
+    let (facts, skip) = if uses_sandboxes(factory) {
+        match sandbox_facts(factory, home) {
+            Ok(facts) => (facts, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        }
+    } else {
+        (
+            Vec::new(),
+            Some("the host launcher runs agents without a sandbox".to_owned()),
+        )
     };
-    let scope = match sync_scope(destination, workspace) {
-        Ok(scope) => scope,
-        Err(error) => return DoctorState::Unreadable(error.to_string()),
+    let host = (factory.orchestrator().runtime().launcher == LauncherKind::Host).then(|| {
+        let dir = home.map_or_else(|| PathBuf::from(".fogon"), |home| home.join(".fogon"));
+        HostRuntime::new(
+            std::env::var_os("PATH").unwrap_or_default(),
+            dir,
+            DEFAULT_TIMEOUT,
+        )
+    });
+    let sandboxes = match &skip {
+        Some(reason) => SandboxAccess::Skip(reason),
+        None => SandboxAccess::Facts(&facts),
     };
-    match SqliteStateStore::open_read_only(&path).await {
-        Ok(None) => DoctorState::Missing,
-        Ok(Some(store)) => match store.runtimes(&scope).await {
-            Ok(rows) => DoctorState::Known(rows),
-            Err(error) => DoctorState::Unreadable(error.to_string()),
+    runtime.block_on(run_doctor(
+        factory,
+        &DoctorInputs {
+            orchestrator: OrchestratorAccess::Local(detail),
+            sandboxes,
+            host: host
+                .as_ref()
+                .map(|host| host as &dyn fogon_core::factory::application::RuntimeProvider),
         },
-        Err(error) => DoctorState::Unreadable(error.to_string()),
+    ))
+}
+
+/// What `sbx` says about the sandbox of each project. `Err` (the reason) when `sbx` is not there
+/// or `sandbox.yaml` is not valid.
+fn sandbox_facts(factory: &Factory, home: Option<&Path>) -> Result<Vec<SandboxFact>, String> {
+    let home = home.ok_or("HOME is not set")?;
+    let file = home.join(".fogon").join("sandbox.yaml");
+    let settings =
+        SandboxConfig::load(&file, home).map_err(|error| format!("sandbox.yaml: {error}"))?;
+    let listing = sbx()
+        .arg("ls")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("sbx is not available: {error}"))?;
+    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+    let policy = sbx()
+        .args(["policy", "ls"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_or_else(
+            |_| String::new(),
+            |output| String::from_utf8_lossy(&output.stdout).into_owned(),
+        );
+    let rules = gateway_rules(DEFAULT_GATEWAY_PORT);
+    Ok(factory
+        .projects()
+        .iter()
+        .map(|project| {
+            let name = settings.sandbox_name(project.name.as_str());
+            let line = listing
+                .lines()
+                .find(|line| line.split_whitespace().next() == Some(name.as_str()));
+            let exists = line.is_some();
+            let running = line.is_some_and(|line| {
+                line.split_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("running"))
+            });
+            let claude = if running {
+                claude_version(&name)
+            } else {
+                Err("the sandbox is not running".to_owned())
+            };
+            let gateway_rule = exists
+                && rules.iter().all(|rule| {
+                    policy
+                        .lines()
+                        .any(|line| line.contains(name.as_str()) && line.contains(rule.as_str()))
+                });
+            SandboxFact {
+                project: project.name.as_str().to_owned(),
+                sandbox: exists.then_some(name),
+                running,
+                claude,
+                gateway_rule,
+            }
+        })
+        .collect())
+}
+
+/// `claude --version` inside the sandbox, the first line.
+fn claude_version(sandbox: &str) -> Result<String, String> {
+    let output = sbx()
+        .args(["exec", sandbox, "claude", "--version"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("sbx exec failed: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next().unwrap_or("").trim();
+    if output.status.success() && !first.is_empty() {
+        Ok(first.to_owned())
+    } else {
+        Err("claude does not answer inside the sandbox: run 'fogon sandbox build', then recreate it".to_owned())
     }
 }
 

@@ -1,17 +1,19 @@
-//! `fogon sync`, `fogon adopt` and `fogon forget`: wire the adapters into the sync use cases and
-//! print what they report.
+//! `fogon sync`: applies `factory.yaml` to the orchestrator (D134), the local one or a remote one,
+//! and prints the plan, its fingerprint and what was done.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fogon_app::open_local_config;
 use fogon_core::factory::application::{
-    AdoptTarget, Clock, CredentialStore, Environment, ForgetTarget, SyncContext, SyncError, adopt,
-    apply_sync, forget, plan_sync, sync_scope,
+    Clock, ConfigTarget, CredentialStore, Environment, SyncContext, SyncError, apply_sync,
+    plan_sync,
 };
-use fogon_core::factory::domain::Timestamp;
-use fogon_sqlite::{SqliteStateStore, resolve_state_path};
+use fogon_core::factory::domain::{Factory, OrchestratorMode, Timestamp};
+use fogon_orchestrator_client::RemoteControl;
+use fogon_sqlite::resolve_state_path;
 
 use crate::{config, say};
 
@@ -20,14 +22,7 @@ pub(crate) enum Action {
     /// `fogon sync`.
     Plan,
     /// `fogon sync --apply`.
-    Apply {
-        fingerprint: String,
-        confirm_deletes: bool,
-    },
-    /// `fogon adopt`.
-    Adopt(AdoptTarget),
-    /// `fogon forget`.
-    Forget(ForgetTarget),
+    Apply { fingerprint: String },
 }
 
 /// The system clock, as the `Clock` port.
@@ -50,38 +45,26 @@ pub(crate) struct Setup<'a> {
     pub(crate) store: &'a dyn CredentialStore,
 }
 
+/// The state database of the local orchestrator, as `fogond` resolves it: `--state`, else
+/// `$FOGON_STATE_PATH`, else `~/.fogon/state.db`.
+pub(crate) fn local_state_path(state: Option<PathBuf>) -> Result<PathBuf, String> {
+    resolve_state_path(
+        state,
+        std::env::var_os("FOGON_STATE_PATH"),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Runs the command; returns the exit code.
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
     setup: Setup<'_>,
-    action: Action,
+    action: &Action,
 ) -> ExitCode {
     let Some(factory) = config::load(err, setup.config, setup.env) else {
         return ExitCode::FAILURE;
-    };
-    let Some(connection) = config::connect(err, setup.config, &factory, Some(setup.store)) else {
-        return ExitCode::FAILURE;
-    };
-    let orchestrator = connection.orchestrator;
-    let destination = orchestrator.destination();
-    let scope = match sync_scope(&destination, factory.orchestrator().workspace()) {
-        Ok(scope) => scope,
-        Err(error) => {
-            say(err, &format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
-    };
-    let path = match resolve_state_path(
-        setup.state,
-        std::env::var_os("FOGON_STATE_PATH"),
-        std::env::var_os("HOME").map(PathBuf::from),
-    ) {
-        Ok(path) => path,
-        Err(error) => {
-            say(err, &format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -90,38 +73,66 @@ pub(crate) fn run(
         say(err, "error: could not start the async runtime");
         return ExitCode::FAILURE;
     };
-    runtime.block_on(async {
-        let store = match SqliteStateStore::open(&path).await {
-            Ok(store) => store,
-            Err(error) => {
-                say(err, &format!("error: {error}"));
-                return ExitCode::FAILURE;
-            }
-        };
-        let ctx = SyncContext {
-            factory: &factory,
-            state: &store,
-            orchestrator: &orchestrator,
-            destination: &destination,
-            scope: &scope,
-            skills: &fogon_yaml::EmbeddedSkillPack,
-        };
-        // The file chooses where the token goes: show the destination before any request.
-        if !matches!(action, Action::Forget(_)) {
-            say(out, &format!("contacting {destination}"));
+    match factory.orchestrator().mode() {
+        OrchestratorMode::Local => {
+            let path = match local_state_path(setup.state) {
+                Ok(path) => path,
+                Err(error) => {
+                    say(err, &format!("error: {error}"));
+                    return ExitCode::FAILURE;
+                }
+            };
+            runtime.block_on(async {
+                let target = match open_local_config(&path).await {
+                    Ok(target) => target,
+                    Err(error) => {
+                        say(err, &format!("error: {error}"));
+                        return ExitCode::FAILURE;
+                    }
+                };
+                // Local mode contacts nobody: say where the projects go.
+                say(
+                    out,
+                    &format!("applying to this machine ({})", path.display()),
+                );
+                execute((out, err), &factory, &target, "this machine", action).await
+            })
         }
-        execute(out, err, &ctx, action).await
-    })
+        OrchestratorMode::Remote => {
+            // `load` validated that a remote orchestrator has its URL.
+            let url = factory.orchestrator().url().unwrap_or_default();
+            let Some(remote) = config::connect(err, url, setup.env, setup.store) else {
+                return ExitCode::FAILURE;
+            };
+            // The file chooses where the token goes: show the destination before any request.
+            say(out, &format!("contacting {}", remote.destination));
+            let target = RemoteControl::new(remote.client);
+            runtime.block_on(execute(
+                (out, err),
+                &factory,
+                &target,
+                &remote.destination,
+                action,
+            ))
+        }
+    }
 }
 
 async fn execute(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    ctx: &SyncContext<'_>,
-    action: Action,
+    (out, err): (&mut dyn Write, &mut dyn Write),
+    factory: &Factory,
+    target: &dyn ConfigTarget,
+    destination: &str,
+    action: &Action,
 ) -> ExitCode {
+    let ctx = SyncContext {
+        factory,
+        target,
+        destination,
+        skills: &fogon_yaml::EmbeddedSkillPack,
+    };
     match action {
-        Action::Plan => match plan_sync(ctx).await {
+        Action::Plan => match plan_sync(&ctx).await {
             Ok(plan) => {
                 say(out, plan.render().trim_end());
                 if plan.blockers.is_empty() {
@@ -132,10 +143,7 @@ async fn execute(
             }
             Err(error) => fail(err, &error),
         },
-        Action::Apply {
-            fingerprint,
-            confirm_deletes,
-        } => match apply_sync(ctx, &fingerprint, confirm_deletes, &SystemClock).await {
+        Action::Apply { fingerprint } => match apply_sync(&ctx, fingerprint).await {
             Ok(report) => {
                 say(out, report.render().trim_end());
                 match &report.failure {
@@ -145,18 +153,6 @@ async fn execute(
             }
             Err(error) => fail(err, &error),
         },
-        Action::Adopt(target) => finish(out, err, adopt(ctx, &target, &SystemClock).await),
-        Action::Forget(target) => finish(out, err, forget(ctx, &target, &SystemClock).await),
-    }
-}
-
-fn finish(out: &mut dyn Write, err: &mut dyn Write, result: Result<String, SyncError>) -> ExitCode {
-    match result {
-        Ok(text) => {
-            say(out, &text);
-            ExitCode::SUCCESS
-        }
-        Err(error) => fail(err, &error),
     }
 }
 

@@ -1,5 +1,6 @@
-//! `fogon init`: the machine-level setup. Asks for the orchestrator, logs in, writes `factory.yaml`
-//! (never with a token), records the usage-data answer, then runs `fogon doctor`.
+//! `fogon init`: the machine-level setup. Asks for the orchestrator (local, or remote and its URL,
+//! with a login), writes `factory.yaml` (never with a token), records the usage-data answer, then
+//! runs `fogon doctor`.
 
 use std::io::{IsTerminal, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -9,19 +10,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
     CredentialKey, CredentialStore, Environment, FactoryFileAction, FactorySource,
-    FactorySourceError, InitAnswers, LiveRuntime, LoadFactoryError, Orchestrator, ProjectCandidate,
-    ProjectError, ProviderProbe, TELEMETRY_QUESTION, default_draft, default_provider,
-    derive_project, host_match, load_factory, machine_choices, plan_factory_file, telemetry_answer,
+    FactorySourceError, InitAnswers, LoadFactoryError, ProjectCandidate, ProjectError,
+    ProviderProbe, TELEMETRY_QUESTION, default_draft, default_provider, derive_project,
+    load_factory, plan_factory_file, telemetry_answer,
 };
-use fogon_core::factory::domain::{FactoryDraft, Provider};
+use fogon_core::factory::domain::{FactoryDraft, LauncherKind, OrchestratorMode};
 use fogon_core::shared::domain::{Name, Secret, check_repo_url};
-use fogon_multica::destination_of;
+use fogon_orchestrator_client::{UserClient, normalize_base_url};
 use fogon_yaml::{parse_factory, render_factory};
 
-use crate::login::{
-    LoginArgs, Prompter, Session, Target, check, interrupted, login, resolve_target, store_failed,
-    usage,
-};
+use crate::config::destination_of;
+use crate::login::{LoginArgs, Prompter, Session, check, interrupted, login, store_failed, usage};
 use crate::sync::Setup;
 use crate::{config, doctor, init_project, say};
 
@@ -35,16 +34,30 @@ pub(crate) enum YesNo {
     No,
 }
 
+/// Where the orchestrator runs, as a flag value.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ModeArg {
+    /// Inside `fogond` on this machine (the default).
+    Local,
+    /// A deployed orchestrator at `--url`.
+    Remote,
+}
+
 /// What `fogon init` was asked.
 #[derive(Debug, clap::Args)]
 pub(crate) struct InitArgs {
-    /// Base URL of Multica.
+    /// `local` (the default): the orchestrator runs inside `fogond` and needs no login; `remote`:
+    /// a deployed one at `--url`. `--url` alone means remote.
+    #[arg(long, value_enum)]
+    pub(crate) mode: Option<ModeArg>,
+    /// Base URL of a remote orchestrator.
     #[arg(long, value_name = "URL")]
     pub(crate) url: Option<String>,
-    /// Workspace slug.
-    #[arg(long, value_name = "SLUG")]
-    pub(crate) workspace: Option<String>,
-    /// Read the token from one line of standard input.
+    /// Local mode: `sbx` (one Docker Sandboxes microVM per project, the default) or `host` (a plain
+    /// process, for development).
+    #[arg(long, value_name = "LAUNCHER", value_parser = ["sbx", "host"])]
+    pub(crate) launcher: Option<String>,
+    /// Remote mode: read the token from one line of standard input.
     #[arg(long)]
     pub(crate) token_stdin: bool,
     /// Provider of the default agent profile.
@@ -54,12 +67,6 @@ pub(crate) struct InitArgs {
     /// A local clone to add as a project (repeatable).
     #[arg(long, value_name = "PATH")]
     pub(crate) project: Vec<PathBuf>,
-    /// Name of the runtime where the agents run.
-    #[arg(long, value_name = "NAME", default_value = "local")]
-    pub(crate) runtime: String,
-    /// Host name of this machine, as the Multica daemon registers it.
-    #[arg(long, value_name = "HOST")]
-    pub(crate) machine: Option<String>,
     /// Repository that holds the factory memory.
     #[arg(long, value_name = "URL")]
     pub(crate) memory_repo: Option<String>,
@@ -95,18 +102,8 @@ pub(crate) struct Place<'a> {
     pub(crate) explicit: bool,
     /// The state database, for the doctor.
     pub(crate) state: Option<PathBuf>,
-    /// The name of this machine, as the system reports it.
-    pub(crate) host: Option<String>,
     /// Looks at the agent CLIs of this machine.
     pub(crate) probe: &'a dyn ProviderProbe,
-}
-
-/// The name of this machine, from the `hostname` command; `None` when it cannot be read.
-pub(crate) fn system_host() -> Option<String> {
-    let output = std::process::Command::new("hostname").output().ok()?;
-    let name = String::from_utf8(output.stdout).ok()?;
-    let name = name.trim();
-    (output.status.success() && !name.is_empty()).then(|| name.to_owned())
 }
 
 /// An in-memory `factory.yaml`, to validate what was rendered.
@@ -199,16 +196,9 @@ impl Flow<'_, '_, '_> {
         self.cli_step();
         self.flag_projects()?;
         let known = self.known_telemetry(exists)?;
-        say(self.out, "2. Orchestrator and token");
-        let target = resolve_target(
-            self.err,
-            &mut self.session,
-            self.args.url.clone(),
-            self.args.workspace.clone(),
-        )?;
-        self.token_step(&target)?;
+        say(self.out, "2. Orchestrator");
+        let (mode, url, launcher) = self.orchestrator_step()?;
         say(self.out, "3. factory.yaml: one agent profile");
-        let machine = self.machine_step(&target, exists)?;
         let memory_repo = self.projects_step()?;
         say(self.out, "5. Usage data");
         let telemetry = match known {
@@ -228,13 +218,11 @@ impl Flow<'_, '_, '_> {
             self.args.consent.replace
         };
         let action = plan_factory_file(exists, replace, now);
-        let args = self.args;
         let answers = InitAnswers {
-            url: target.base_url,
-            workspace: target.workspace,
+            mode,
+            url,
+            launcher,
             provider: self.provider.clone(),
-            runtime: args.runtime.clone(),
-            machine,
             memory_repo,
             projects: self
                 .projects
@@ -244,7 +232,7 @@ impl Flow<'_, '_, '_> {
             telemetry,
         };
         self.write_step(&action, &answers)?;
-        self.finish()
+        self.finish(&answers)
     }
 
     /// Step 1: which agent CLIs this machine has. Informational: it never stops `init`.
@@ -417,111 +405,90 @@ impl Flow<'_, '_, '_> {
         Ok(memory)
     }
 
-    /// Step 4: the machine whose Multica runtime runs the agents. `--machine` wins; else it is
-    /// looked up among the workspace's runtimes: the one that is this host, or the one the person
-    /// picks. `None` when the file is going to be kept and needs no machine.
-    fn machine_step(&mut self, target: &Target, exists: bool) -> Result<Option<String>, ExitCode> {
-        if let Some(machine) = &self.args.machine {
-            return Ok(Some(machine.clone()));
-        }
-        let asking = self.session.prompter.is_some();
-        if exists && !self.args.consent.replace && !asking {
-            return Ok(None);
-        }
-        say(self.out, "   Machine:");
-        let Some(provider) = Provider::parse(&self.provider) else {
-            return Err(usage(self.err, "--provider is not a known provider"));
+    /// Step 2: local or remote. A remote orchestrator also needs its token; a local one needs no
+    /// login.
+    fn orchestrator_step(
+        &mut self,
+    ) -> Result<(OrchestratorMode, Option<String>, LauncherKind), ExitCode> {
+        let mode = match (self.args.mode, &self.args.url) {
+            (Some(ModeArg::Local), _) => OrchestratorMode::Local,
+            (Some(ModeArg::Remote), _) | (None, Some(_)) => OrchestratorMode::Remote,
+            (None, None) => self.ask_mode()?,
         };
-        let live = self.live_runtimes(target)?;
-        let choices = machine_choices(&live, provider);
-        if choices.is_empty() {
-            say(
-                self.err,
-                &format!(
-                    "error: Multica has no local {} runtime in this workspace: start its daemon on this machine, or pass --machine <HOST>",
-                    self.provider
-                ),
-            );
-            return Err(ExitCode::FAILURE);
-        }
-        let host = self.place.host.as_deref();
-        if let Some(index) = host.and_then(|host| host_match(&choices, host)) {
-            let machine = choices[index].machine.clone();
-            say(self.out, &format!("machine: {machine} (this host)"));
-            return Ok(Some(machine));
-        }
-        if !asking {
-            let names: Vec<&str> = choices.iter().map(|c| c.machine.as_str()).collect();
-            return Err(usage(
-                self.err,
-                &format!(
-                    "cannot tell which machine this is ({}): pass --machine <HOST>",
-                    names.join(", ")
-                ),
-            ));
-        }
-        for (number, choice) in choices.iter().enumerate() {
-            let state = if choice.online { "online" } else { "offline" };
+        if mode == OrchestratorMode::Local {
+            if self.args.url.is_some() {
+                return Err(usage(self.err, "--url needs --mode remote"));
+            }
+            let launcher = self.ask_launcher()?;
             say(
                 self.out,
                 &format!(
-                    "  {}) {}  ({}, {state})",
-                    number + 1,
-                    choice.machine,
-                    choice.runtime
+                    "orchestrator: local, launcher {} (no login is needed)",
+                    launcher.id()
                 ),
             );
+            return Ok((mode, None, launcher));
+        }
+        let raw = if let Some(url) = self.args.url.clone() {
+            url
+        } else {
+            let Some(prompter) = self.session.prompter.as_mut() else {
+                return Err(usage(
+                    self.err,
+                    "--url is required for a remote orchestrator",
+                ));
+            };
+            prompter
+                .line("Orchestrator URL: ")
+                .map_err(|_| interrupted(self.err))?
+                .trim()
+                .to_owned()
+        };
+        let base_url = normalize_base_url(&raw)
+            .map_err(|problem| usage(self.err, &format!("the URL is invalid: {problem}")))?;
+        self.token_step(&base_url)?;
+        Ok((mode, Some(base_url), LauncherKind::default()))
+    }
+
+    /// Local (the default) or remote, asked when there is a terminal.
+    fn ask_mode(&mut self) -> Result<OrchestratorMode, ExitCode> {
+        for _ in 0..MAX_TRIES {
+            let Some(prompter) = self.session.prompter.as_mut() else {
+                return Ok(OrchestratorMode::Local);
+            };
+            let answer = prompter
+                .line("Run the orchestrator on this machine (local) or use a remote one? [local] ")
+                .map_err(|_| interrupted(self.err))?;
+            match answer.trim().to_lowercase().as_str() {
+                "" | "local" => return Ok(OrchestratorMode::Local),
+                "remote" => return Ok(OrchestratorMode::Remote),
+                _ => say(self.err, "error: type local or remote"),
+            }
+        }
+        Err(usage(self.err, "no orchestrator mode was chosen"))
+    }
+
+    /// The local runtime's launcher: the flag, else asked with a terminal, else `sbx`.
+    fn ask_launcher(&mut self) -> Result<LauncherKind, ExitCode> {
+        if let Some(id) = &self.args.launcher {
+            return Ok(LauncherKind::parse(id).unwrap_or_default());
         }
         for _ in 0..MAX_TRIES {
             let Some(prompter) = self.session.prompter.as_mut() else {
-                return Err(interrupted(self.err));
+                return Ok(LauncherKind::default());
             };
             let answer = prompter
-                .line("Which machine runs the agents? [1] ")
+                .line("Isolate each project's agent in a Docker sandbox (sbx) or run it on the host (host)? [sbx] ")
                 .map_err(|_| interrupted(self.err))?;
-            let number = match answer.trim() {
-                "" => Some(1),
-                text => text.parse::<usize>().ok(),
-            };
-            if let Some(choice) = number.and_then(|number| choices.get(number.wrapping_sub(1))) {
-                return Ok(Some(choice.machine.clone()));
+            if answer.trim().is_empty() {
+                return Ok(LauncherKind::default());
             }
-            say(
-                self.err,
-                &format!(
-                    "error: that is not one of the machines listed: type a number from 1 to {}",
-                    choices.len()
-                ),
-            );
+            match LauncherKind::parse(&answer.trim().to_lowercase()) {
+                Some(kind) => return Ok(kind),
+                None => say(self.err, "error: type sbx or host"),
+            }
         }
-        Err(usage(self.err, "no machine was chosen"))
-    }
-
-    /// The runtimes of the workspace, asked with the stored token.
-    fn live_runtimes(&mut self, target: &Target) -> Result<Vec<LiveRuntime>, ExitCode> {
-        let key = CredentialKey::orchestrator(&target.base_url);
-        let name = self.session.store.name();
-        let secret = match self.session.store.get(&key) {
-            Ok(Some(secret)) => secret,
-            Ok(None) => return Err(interrupted(self.err)),
-            Err(reason) => {
-                return Err(store_failed(self.err, "read the token from", name, reason));
-            }
-        };
-        let adapter =
-            crate::config::orchestrator_for(&target.base_url, secret.expose(), &target.workspace)
-                .map_err(|_| ExitCode::FAILURE)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| {
-                say(self.err, "error: could not start the async runtime");
-                ExitCode::FAILURE
-            })?;
-        runtime.block_on(adapter.runtimes()).map_err(|error| {
-            say(self.err, &format!("error: {error}"));
-            ExitCode::FAILURE
-        })
+        Err(usage(self.err, "no launcher was chosen"))
     }
 
     /// The usage-data answer that needs no question, `None` when it must be asked. Without a
@@ -529,10 +496,7 @@ impl Flow<'_, '_, '_> {
     fn known_telemetry(&mut self, exists: bool) -> Result<Option<bool>, ExitCode> {
         let path = self.place.config;
         let stored = exists
-            .then(|| {
-                let env = config::WithoutToken(self.session.env);
-                config::load(&mut std::io::sink(), path, &env)
-            })
+            .then(|| config::load(&mut std::io::sink(), path, self.session.env))
             .flatten()
             .and_then(|factory| factory.telemetry());
         let flag = self
@@ -557,17 +521,17 @@ impl Flow<'_, '_, '_> {
         ask_yes(&mut **prompter, question, default).map_err(|()| interrupted(self.err))
     }
 
-    /// Step 2 after the target is known: reuse the stored token when Multica accepts it, else log
-    /// in.
-    fn token_step(&mut self, target: &Target) -> Result<(), ExitCode> {
+    /// A remote orchestrator's token: reuse the stored one when the orchestrator accepts it, else
+    /// log in.
+    fn token_step(&mut self, base_url: &str) -> Result<(), ExitCode> {
         let name = self.session.store.name();
-        let key = CredentialKey::orchestrator(&target.base_url);
+        let key = CredentialKey::orchestrator(base_url);
         match self.session.store.get(&key) {
             Err(reason) => {
                 return Err(store_failed(self.err, "read the token from", name, reason));
             }
             Ok(Some(secret)) => {
-                if self.stored_token_works(target, &secret) {
+                if self.stored_token_works(base_url, &secret) {
                     say(self.out, &format!("token already stored in {name}"));
                     return Ok(());
                 }
@@ -578,8 +542,7 @@ impl Flow<'_, '_, '_> {
             Ok(None) => {}
         }
         let login_args = LoginArgs {
-            url: Some(target.base_url.clone()),
-            workspace: Some(target.workspace.clone()),
+            url: Some(base_url.to_owned()),
             token_stdin: self.args.token_stdin,
             no_input: self.session.prompter.is_none(),
         };
@@ -589,22 +552,24 @@ impl Flow<'_, '_, '_> {
         }
     }
 
-    /// Checks the stored token with Multica, printing what it found.
-    fn stored_token_works(&mut self, target: &Target, secret: &Secret) -> bool {
-        let host = destination_of(&target.base_url);
-        say(self.out, &format!("orchestrator: {host}"));
-        let Ok(adapter) =
-            crate::config::orchestrator_for(&target.base_url, secret.expose(), &target.workspace)
-        else {
-            return false;
-        };
-        let Some(version) = check(self.err, &adapter) else {
-            return false;
-        };
-        let workspace = &target.workspace;
+    /// Checks the stored token with the orchestrator, printing what it found.
+    fn stored_token_works(&mut self, base_url: &str, secret: &Secret) -> bool {
         say(
             self.out,
-            &format!("ok   Multica {version}, workspace {workspace}"),
+            &format!("orchestrator: {}", destination_of(base_url)),
+        );
+        let Ok(client) = UserClient::new(base_url, secret.expose()) else {
+            return false;
+        };
+        if !check(self.err, &client) {
+            return false;
+        }
+        say(
+            self.out,
+            &format!(
+                "ok   orchestrator {} accepted the token",
+                destination_of(base_url)
+            ),
         );
         true
     }
@@ -654,27 +619,47 @@ impl Flow<'_, '_, '_> {
         })
     }
 
-    /// Step 7: the doctor on the written (or kept) file, then the next command.
-    fn finish(&mut self) -> Result<(), ExitCode> {
+    /// Step 7: the doctor on the written (or kept) file, then the next command. A local orchestrator
+    /// with sandboxes has none yet, so the doctor waits for `fogon sandbox up`.
+    fn finish(&mut self, answers: &InitAnswers) -> Result<(), ExitCode> {
         let path = self.place.config;
+        let flag = if self.place.explicit {
+            format!(" --config {}", path.display())
+        } else {
+            String::new()
+        };
         say(self.out, "7. Doctor");
-        if !self.args.skip_doctor {
+        let sandboxes_pending = answers.mode == OrchestratorMode::Local
+            && answers.launcher == LauncherKind::Sbx
+            && !answers.projects.is_empty();
+        if self.args.skip_doctor {
+            say(self.out, "skipped (--skip-doctor)");
+        } else if sandboxes_pending {
+            say(
+                self.out,
+                &format!(
+                    "skipped: the sandboxes do not exist yet; run 'fogon doctor{flag}' after 'fogon sandbox up'"
+                ),
+            );
+        } else {
             let setup = Setup {
                 config: path,
                 state: self.place.state.clone(),
                 env: self.session.env,
                 store: self.session.store,
             };
-            if doctor::run(self.out, self.err, setup, None) != ExitCode::SUCCESS {
+            if doctor::run(self.out, self.err, setup) != ExitCode::SUCCESS {
                 return Err(ExitCode::FAILURE);
             }
         }
-        let flag = if self.place.explicit {
-            format!(" --config {}", path.display())
+        if sandboxes_pending {
+            say(
+                self.out,
+                &format!("Next: fogon sandbox build, fogon sandbox up, fogon sync{flag}"),
+            );
         } else {
-            String::new()
-        };
-        say(self.out, &format!("Next: fogon sync{flag}"));
+            say(self.out, &format!("Next: fogon sync{flag}"));
+        }
         Ok(())
     }
 }
@@ -729,7 +714,7 @@ fn git_origin(path: &Path) -> Result<String, GitProblem> {
 fn rendered(env: &dyn Environment, answers: &InitAnswers) -> Result<String, Vec<String>> {
     let text = render_factory(&default_draft(answers));
     let draft = parse_factory("factory.yaml", &text).map_err(|error| vec![error.to_string()])?;
-    match load_factory(&Rendered(draft), &config::WithoutToken(env)) {
+    match load_factory(&Rendered(draft), env) {
         Ok(_) => Ok(text),
         Err(LoadFactoryError::Source(error)) => Err(vec![error.to_string()]),
         Err(LoadFactoryError::Invalid(issues)) => Err(issues
@@ -743,10 +728,8 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
     let path = path.display();
     match action {
         FactoryFileAction::Create => format!(
-            "  create   {path}   ({}, workspace {}; runtime {}; 1 agent profile; {} project{})",
-            destination_of(&answers.url),
-            answers.workspace,
-            answers.runtime,
+            "  create   {path}   ({}; 1 agent profile; {} project{})",
+            orchestrator_text(answers),
             answers.projects.len(),
             if answers.projects.len() == 1 { "" } else { "s" }
         ),
@@ -756,6 +739,16 @@ fn plan_line(action: &FactoryFileAction, path: &Path, answers: &InitAnswers) -> 
         FactoryFileAction::Replace { backup } => {
             format!("  replace  {path}   (the current file is kept as {backup})")
         }
+    }
+}
+
+/// What the plan says about the orchestrator.
+fn orchestrator_text(answers: &InitAnswers) -> String {
+    match (&answers.mode, &answers.url) {
+        (OrchestratorMode::Remote, Some(url)) => {
+            format!("remote orchestrator {}", destination_of(url))
+        }
+        _ => format!("local orchestrator, launcher {}", answers.launcher.id()),
     }
 }
 
@@ -811,366 +804,4 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
         .open(path)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
-
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    use fogon_core::factory::application::CredentialError;
-    use fogon_multica_emulator::{Emulator, Seed};
-
-    use super::*;
-
-    const TOKEN: &str = "mul_dummy_init_interactive_T0KEN";
-
-    #[derive(Default)]
-    struct MemoryStore(RefCell<HashMap<String, String>>);
-
-    impl CredentialStore for MemoryStore {
-        fn get(&self, key: &CredentialKey) -> Result<Option<Secret>, CredentialError> {
-            Ok(self.0.borrow().get(key.account()).map(Secret::new))
-        }
-
-        fn set(&self, key: &CredentialKey, secret: &Secret) -> Result<(), CredentialError> {
-            self.0
-                .borrow_mut()
-                .insert(key.account().to_owned(), secret.expose().to_owned());
-            Ok(())
-        }
-
-        fn delete(&self, key: &CredentialKey) -> Result<bool, CredentialError> {
-            Ok(self.0.borrow_mut().remove(key.account()).is_some())
-        }
-
-        fn name(&self) -> &'static str {
-            "the memory keychain"
-        }
-    }
-
-    struct Scripted {
-        answers: Vec<String>,
-        asked: Vec<String>,
-    }
-
-    impl Prompter for Scripted {
-        fn line(&mut self, question: &str) -> std::io::Result<String> {
-            self.asked.push(question.to_owned());
-            Ok(self.answers.remove(0))
-        }
-
-        fn secret(&mut self, question: &str) -> std::io::Result<String> {
-            self.asked.push(question.to_owned());
-            Ok(self.answers.remove(0))
-        }
-    }
-
-    struct NoClis;
-
-    impl ProviderProbe for NoClis {
-        fn probe(&self) -> Vec<fogon_core::factory::application::AgentCli> {
-            Vec::new()
-        }
-    }
-
-    struct NoEnvironment;
-
-    impl Environment for NoEnvironment {
-        fn var(&self, _name: &str) -> Option<String> {
-            None
-        }
-    }
-
-    fn args() -> InitArgs {
-        InitArgs {
-            url: None,
-            workspace: None,
-            token_stdin: false,
-            provider: None,
-            project: Vec::new(),
-            runtime: "local".to_owned(),
-            machine: None,
-            memory_repo: None,
-            telemetry: None,
-            consent: Consent {
-                replace: false,
-                yes: false,
-                no_input: false,
-            },
-            skip_doctor: false,
-        }
-    }
-
-    fn emulator() -> Emulator {
-        let seed = format!(
-            r#"{{"token": "{TOKEN}", "workspace": {{"id": "00000000-0000-4000-8000-000000000001", "slug": "acme"}},
-                "statuses": [{{"key": "todo"}}, {{"key": "done"}}, {{"key": "cancelled"}}],
-                "runtimes": [
-                  {{"id": "00000000-0000-4000-8000-0000000000a1", "daemon_id": "00000000-0000-4000-8000-0000000000d1",
-                    "name": "Claude (desktop)", "custom_name": null, "provider": "claude", "runtime_mode": "local", "status": "online"}},
-                  {{"id": "00000000-0000-4000-8000-0000000000a2", "daemon_id": "00000000-0000-4000-8000-0000000000d2",
-                    "name": "Claude (fogon-mac-mini)", "custom_name": null, "provider": "claude", "runtime_mode": "local", "status": "online"}}
-                ]}}"#
-        );
-        Emulator::start(Seed::from_json(&seed).unwrap()).unwrap()
-    }
-
-    /// Runs the interactive flow with the answers; returns the questions, the output and the file.
-    fn interactive(
-        existing: Option<&str>,
-        answers: &[&str],
-    ) -> (Vec<String>, String, Option<String>) {
-        let multica = emulator();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".fogon/factory.yaml");
-        if let Some(content) = existing {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, content.replace("<URL>", multica.url())).unwrap();
-        }
-        let mut prompter = Scripted {
-            answers: answers
-                .iter()
-                .map(|answer| (*answer).replace("<URL>", multica.url()))
-                .collect(),
-            asked: Vec::new(),
-        };
-        let store = MemoryStore::default();
-        let session = Session {
-            config: &path,
-            env: &NoEnvironment,
-            store: &store,
-            stdin: &mut || Ok(String::new()),
-            prompter: Some(&mut prompter),
-        };
-        let place = Place {
-            config: &path,
-            explicit: false,
-            state: Some(dir.path().join("state.db")),
-            host: Some("laptop".to_owned()),
-            probe: &NoClis,
-        };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = init(
-            (&mut out, &mut err),
-            session,
-            &place,
-            &args(),
-            1_796_553_900,
-        );
-        assert_eq!(code, ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&err));
-        (
-            prompter.asked,
-            String::from_utf8(out).unwrap(),
-            std::fs::read_to_string(&path).ok(),
-        )
-    }
-
-    #[test]
-    fn the_questions_come_in_order_and_enter_means_share_and_write() {
-        let answers = ["<URL>", "acme", TOKEN, "2", "", "", ""];
-        let (asked, shown, file) = interactive(None, &answers);
-        assert_eq!(asked.len(), 7, "{asked:?}");
-        assert_eq!(asked[0], "Multica URL: ");
-        assert_eq!(asked[1], "Multica workspace (slug): ");
-        assert!(asked[2].starts_with("Multica token for "), "{asked:?}");
-        assert_eq!(asked[3], "Which machine runs the agents? [1] ");
-        assert!(asked[4].starts_with("Add a project?"), "{asked:?}");
-        assert_eq!(asked[5], TELEMETRY_QUESTION);
-        assert_eq!(asked[6], "Write? [Y/n] ");
-        assert!(!shown.contains(TOKEN));
-        let file = file.expect("the file was written");
-        assert!(file.contains("telemetry: true"), "{file}");
-        assert!(!file.contains("token:"), "{file}");
-    }
-
-    #[test]
-    fn the_machine_is_picked_among_two_and_the_onboarding_ends_in_a_passing_doctor() {
-        let answers = ["<URL>", "acme", TOKEN, "2", "", "", ""];
-        let (_, shown, file) = interactive(None, &answers);
-        assert!(shown.contains("   Machine:"), "{shown}");
-        assert!(!shown.contains("4. Machine"), "{shown}");
-        assert!(
-            shown.contains("  1) desktop  (Claude (desktop), online)"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("  2) fogon-mac-mini  (Claude (fogon-mac-mini), online)"),
-            "{shown}"
-        );
-        assert!(file.unwrap().contains("machine: \"fogon-mac-mini\""));
-        assert!(
-            shown.contains("ok   runtime local (claude-code): \"Claude (fogon-mac-mini)\""),
-            "{shown}"
-        );
-        assert!(shown.ends_with("Next: fogon sync\n"), "{shown}");
-    }
-
-    /// A git clone whose `origin` is `url`, with `.fogon/` when `home`.
-    fn clone_of(url: &str, home: bool) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        for args in [vec!["init", "-q"], vec!["remote", "add", "origin", url]] {
-            let status = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-        if home {
-            std::fs::create_dir(dir.path().join(".fogon")).unwrap();
-        }
-        dir
-    }
-
-    #[test]
-    fn a_project_and_the_memory_repository_are_asked_after_the_machine() {
-        let clone = clone_of("https://github.com/acme/Web.git", true);
-        let path = clone.path().display().to_string();
-        let memory = "https://github.com/acme/memory";
-        let answers = ["<URL>", "acme", TOKEN, "2", &path, "", memory, "", ""];
-        let (asked, shown, file) = interactive(None, &answers);
-        assert!(asked[4].starts_with("Add a project?"), "{asked:?}");
-        assert!(asked[5].starts_with("Add a project?"), "{asked:?}");
-        assert!(asked[6].starts_with("Repository of the factory memory"));
-        assert_eq!(asked[7], TELEMETRY_QUESTION);
-        assert!(shown.contains("  project web (https://github.com/acme/Web.git)"));
-        assert!(shown.contains("1 agent profile; 1 project)"), "{shown}");
-        let file = file.unwrap();
-        assert!(file.contains("home: true"), "{file}");
-        assert!(file.contains(memory), "{file}");
-    }
-
-    #[test]
-    fn a_clone_without_fogon_is_offered_init_project_and_can_be_skipped() {
-        let clone = clone_of("https://github.com/acme/web", false);
-        let path = clone.path().display().to_string();
-        let answers = ["<URL>", "acme", TOKEN, "2", &path, "n", "", "", ""];
-        let (asked, shown, file) = interactive(None, &answers);
-        assert_eq!(asked[5], "Create a new Fogón project there? [Y/n] ");
-        assert!(shown.contains("it has no .fogon/"), "{shown}");
-        assert!(!file.unwrap().contains("home: true"));
-    }
-
-    #[test]
-    fn a_wrong_machine_answer_is_asked_again() {
-        let answers = ["<URL>", "acme", TOKEN, "y", "9", "2", "", "", ""];
-        let (asked, _, file) = interactive(None, &answers);
-        let machine_questions = asked
-            .iter()
-            .filter(|question| question.starts_with("Which machine"))
-            .count();
-        assert_eq!(machine_questions, 3, "{asked:?}");
-        assert!(file.unwrap().contains("machine: \"fogon-mac-mini\""));
-    }
-
-    #[test]
-    fn a_wrong_project_path_is_asked_again_with_the_reason() {
-        let clone = clone_of("git@github.com:acme/Web.git", true);
-        let path = clone.path().display().to_string();
-        let answers = ["<URL>", "acme", TOKEN, "2", "y", &path, "", "", "", ""];
-        let (asked, shown, file) = interactive(None, &answers);
-        let path_questions = asked
-            .iter()
-            .filter(|question| question.starts_with("Add a project?"))
-            .count();
-        assert_eq!(path_questions, 3, "{asked:?}");
-        assert!(shown.contains("  project web (https://github.com/acme/Web)"));
-        assert!(file.unwrap().contains("home: true"));
-    }
-
-    #[test]
-    fn three_wrong_project_paths_stop_init_with_a_usage_error() {
-        let multica = emulator();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".fogon/factory.yaml");
-        let mut prompter = Scripted {
-            answers: [multica.url(), "acme", TOKEN, "2", "y", "y", "y"]
-                .iter()
-                .map(|answer| (*answer).to_owned())
-                .collect(),
-            asked: Vec::new(),
-        };
-        let store = MemoryStore::default();
-        let session = Session {
-            config: &path,
-            env: &NoEnvironment,
-            store: &store,
-            stdin: &mut || Ok(String::new()),
-            prompter: Some(&mut prompter),
-        };
-        let place = Place {
-            config: &path,
-            explicit: false,
-            state: None,
-            host: Some("laptop".to_owned()),
-            probe: &NoClis,
-        };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = init((&mut out, &mut err), session, &place, &args(), 0);
-        assert_eq!(code, ExitCode::from(2));
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn an_invalid_memory_repository_is_asked_again() {
-        let clone = clone_of("https://github.com/acme/web", true);
-        let path = clone.path().display().to_string();
-        let memory = "https://github.com/acme/memory";
-        let answers = [
-            "<URL>",
-            "acme",
-            TOKEN,
-            "2",
-            &path,
-            "",
-            "git@github.com:a/b",
-            memory,
-            "",
-            "",
-        ];
-        let (asked, _, file) = interactive(None, &answers);
-        let memory_questions = asked
-            .iter()
-            .filter(|question| question.starts_with("Repository of the factory memory"))
-            .count();
-        assert_eq!(memory_questions, 2, "{asked:?}");
-        assert!(file.unwrap().contains(memory));
-    }
-
-    #[test]
-    fn a_taken_name_is_asked_again_when_there_is_a_terminal() {
-        let (a, b) = (
-            clone_of("https://github.com/acme/web", true),
-            clone_of("https://github.com/other/web", true),
-        );
-        let (pa, pb) = (
-            a.path().display().to_string(),
-            b.path().display().to_string(),
-        );
-        let answers = [
-            "<URL>", "acme", TOKEN, "2", &pa, &pb, "web-two", "", "", "", "",
-        ];
-        let (asked, _, file) = interactive(None, &answers);
-        assert!(asked.contains(&"Project name: ".to_owned()), "{asked:?}");
-        assert!(file.unwrap().contains("name: \"web-two\""));
-    }
-
-    #[test]
-    fn enter_on_replace_keeps_the_existing_file() {
-        let old = "# mine\norchestrator:\n  type: multica\n  url: <URL>\n  workspace: acme\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n";
-        // The existing file already says where Multica is, so only the token is asked first.
-        let answers = [TOKEN, "2", "", "", ""];
-        let (asked, shown, file) = interactive(Some(old), &answers);
-        assert!(
-            asked.contains(&"Replace it? [y/N] ".to_owned()),
-            "{asked:?}"
-        );
-        assert!(!asked.contains(&"Write? [Y/n] ".to_owned()), "{asked:?}");
-        assert!(shown.contains("keep "), "{shown}");
-        assert!(file.unwrap().starts_with("# mine\n"));
-    }
 }

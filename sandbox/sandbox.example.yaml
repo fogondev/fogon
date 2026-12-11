@@ -5,12 +5,9 @@ template: fogon-sandbox:dev                 # the image `fogon sandbox build` ma
 env_file: ~/.fogon/sandbox.env              # CLAUDE_CODE_OAUTH_TOKEN=... (from `claude setup-token`), mode 0600
 github_token_file: ~/.fogon/sandbox/secrets/github-token   # the agents' GitHub token, for the credential proxy
 workspaces: ~/.fogon/work                   # the runtime work directories, mounted read-write at the same path
-prefix: fogon-                              # sandbox name = prefix + station (fogon-shop, fogon-blog, ...)
+prefix: fogon-                              # sandbox name = prefix + project name (fogon-shop, fogon-blog, ...)
 memory: 4g                                  # memory limit of each microVM
 # cpus: 4                                   # example; unset leaves the Docker Sandboxes default
-bridge_port: 47820                          # host port of the memory bridge (Brasa stays on the host)
-multica_profile: fogon-sandbox              # the Multica CLI profile of the agents' daemon
-# daemon_id: 01a24465-...                   # example: MULTICA_DAEMON_ID, to keep the runtime the agents already use
 stack_commands: node,npm,npx,pnpm,cargo     # toolchain commands the agents' guard allows
 # git_name: fogondev-agent                  # example: `git config user.name` in every sandbox
 # git_email: agent@fogon.dev                # example: `git config user.email` in every sandbox
@@ -19,13 +16,8 @@ stack_commands: node,npm,npx,pnpm,cargo     # toolchain commands the agents' gua
 network: []                                 # example: [deb.debian.org:80]
 # Extra host paths mounted at the same path in every sandbox; add `:ro` for read-only.
 mounts: []                                  # example: [~/datasets:ro]
-# Variables the claude shim passes into a run besides MULTICA_*.
-pass_env: []
 
-# Multica agent name -> station, only for names that do not slug to their station.
-agents: {}
-
-# Per-station settings; unset keys fall back to the ones above.
+# Per-project settings; unset keys fall back to the ones above.
 stations: {}
 #  shop:                               # example
 #    memory: 8g

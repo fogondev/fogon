@@ -905,6 +905,7 @@ dependencies = [
 name = "fogon-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "brasa-cli",
  "clap",
  "fogon-app",
@@ -914,8 +915,6 @@ dependencies = [
  "fogon-host-runtime",
  "fogon-keyring",
  "fogon-launcher",
- "fogon-multica",
- "fogon-multica-emulator",
  "fogon-orchestrator-client",
  "fogon-sqlite",
  "fogon-yaml",
@@ -950,8 +949,6 @@ dependencies = [
  "fogon-host-runtime",
  "fogon-keyring",
  "fogon-launcher",
- "fogon-multica",
- "fogon-multica-emulator",
  "fogon-orchestrator-client",
  "fogon-sqlite",
  "fogon-yaml",

@@ -44,7 +44,7 @@ fn describes_itself_in_the_help() {
     let Run { code, stdout, .. } = run(&["--help"]);
     assert_eq!(code, Some(0));
     assert!(
-        stdout.contains("Fogón command line: init, sync, doctor and login."),
+        stdout.contains("Fogón command line: init, login, sync, doctor and project."),
         "help was: {stdout}"
     );
 }
