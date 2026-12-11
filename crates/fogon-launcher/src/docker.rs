@@ -66,6 +66,10 @@ pub struct DockerLauncher {
     pub home: PathBuf,
     /// Names of variables of this process to pass into the container (a provider credential).
     pub pass_env: Vec<String>,
+    /// The address `host.docker.internal` resolves to. `None`: `host-gateway`, which is the
+    /// gateway of docker0 (not of a custom `network`); the runtime sets the address the gateway
+    /// listens on (`--gateway-bind`, or the one found on the network) so both agree.
+    pub host_address: Option<std::net::IpAddr>,
 }
 
 impl DockerLauncher {
@@ -87,6 +91,7 @@ impl DockerLauncher {
             env_dir,
             home: home.to_path_buf(),
             pass_env: Vec::new(),
+            host_address: None,
         }
     }
 }
@@ -343,7 +348,10 @@ impl DockerLauncher {
         args.extend(pair("--memory", &self.memory));
         args.extend(pair("--memory-swap", &self.memory));
         args.extend(pair("--network", &self.network));
-        args.extend(pair("--add-host", &format!("{HOST_NAME}:host-gateway")));
+        let host = self
+            .host_address
+            .map_or_else(|| "host-gateway".to_owned(), |ip| ip.to_string());
+        args.extend(pair("--add-host", &format!("{HOST_NAME}:{host}")));
         // A `tmpfs` of the agent's own user, so a configured `--user` can write its home.
         let owner =
             self.user

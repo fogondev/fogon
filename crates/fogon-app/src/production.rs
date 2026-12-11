@@ -197,6 +197,12 @@ fn gateway_bind(
     discover: &dyn Fn(&DockerLauncher) -> Option<IpAddr>,
 ) -> Result<IpAddr, ProductionError> {
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    if setup.gateway_bind.is_some() && !matches!(setup.placement, Placement::Docker(_)) {
+        return Err(ProductionError(
+            "--gateway-bind applies to the docker launcher only: host and sbx runtimes listen on the loopback"
+                .to_owned(),
+        ));
+    }
     let bind = match (&setup.placement, setup.gateway_bind) {
         (_, Some(bind)) => bind,
         (Placement::Docker(docker), None) if setup.linux => discover(docker).ok_or_else(|| {
@@ -213,7 +219,20 @@ fn gateway_bind(
                 .to_owned(),
         ));
     }
+    if !is_private_address(bind) {
+        return Err(ProductionError(format!(
+            "the tool gateway cannot listen on {bind}: only a loopback or private address (10/8, 172.16/12, 192.168/16, fc00::/7) keeps it off the network"
+        )));
+    }
     Ok(bind)
+}
+
+/// Whether `ip` is a loopback or private (RFC 1918, unique local) address.
+fn is_private_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
 }
 
 /// The adapters and settings of the production runtime: the Claude Code driver with the profile's
@@ -252,7 +271,15 @@ pub fn production_runtime_with(
     let launcher = match &setup.placement {
         Placement::Host(host) => LauncherKind::Host(host.clone()),
         Placement::SbxFixed(sbx) => LauncherKind::Sbx((**sbx).clone()),
-        Placement::Docker(docker) => LauncherKind::Docker((**docker).clone()),
+        Placement::Docker(docker) => {
+            let mut docker = (**docker).clone();
+            // On Linux `host-gateway` is docker0's gateway: a custom network needs the address
+            // the gateway really listens on.
+            if setup.linux {
+                docker.host_address = Some(bind);
+            }
+            LauncherKind::Docker(docker)
+        }
         Placement::Sbx(config) => LauncherKind::SbxPerProject(ProjectSbxLauncher {
             base: SbxLauncher {
                 program: "sbx".to_owned(),
@@ -560,6 +587,37 @@ mod tests {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         );
         assert!(!setup.from_sandbox());
+    }
+
+    #[test]
+    fn the_gateway_bind_is_loopback_or_private_and_for_docker_only() {
+        let mut given = docker_setup(true);
+        for ok in ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.5", "fd00::1"] {
+            given.gateway_bind = Some(ok.parse().unwrap());
+            assert!(gateway_bind(&given, &|_| None).is_ok(), "{ok}");
+        }
+        for bad in ["8.8.8.8", "0.0.0.0", "100.64.0.1", "2001:db8::1"] {
+            given.gateway_bind = Some(bad.parse().unwrap());
+            assert!(gateway_bind(&given, &|_| None).is_err(), "{bad}");
+        }
+        // A bridge address that is public is refused too, when Docker reports it.
+        let setup = docker_setup(true);
+        assert!(gateway_bind(&setup, &|_| Some("8.8.8.8".parse().unwrap())).is_err());
+        // Host and sbx always listen on the loopback.
+        for placement in [sbx_setup().placement, Placement::Host(HostLauncher::default())] {
+            let mut other = ProductionSetup::new(home(), placement, 1);
+            other.gateway_bind = Some("10.0.0.5".parse().unwrap());
+            let error = gateway_bind(&other, &|_| None).unwrap_err();
+            assert!(error.0.contains("docker launcher only"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_docker_runtime_maps_the_host_name_to_the_address_the_gateway_listens_on() {
+        let setup = docker_setup(true);
+        let (parts, _) = production_runtime_with(&setup, &|_| Some("172.20.0.1".parse().unwrap()))
+            .unwrap();
+        assert_eq!(parts.gateway.as_ref().unwrap().bind, "172.20.0.1".parse::<IpAddr>().unwrap());
     }
 
     #[test]
