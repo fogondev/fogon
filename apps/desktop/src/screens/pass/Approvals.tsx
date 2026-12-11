@@ -167,10 +167,10 @@ function CardRow({
       body={
         <div className="flex flex-col gap-2">
           {decision?.kind === "denied" ? (
-            <p className="text-body-sm text-ink-muted">Nothing changes for the station.</p>
+            <p className="text-body text-ink-muted">Nothing changes for the station.</p>
           ) : decision?.kind === "allowed" ? (
             <div className="flex flex-col gap-2">
-              <p className="text-body-sm text-ink-muted">
+              <p className="text-body text-ink-muted">
                 Allowed from the station's next run, once this command runs on the host:
               </p>
               <div className="flex flex-wrap items-center gap-2">

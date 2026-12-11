@@ -53,11 +53,11 @@ const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
  * from `aria-current` (NavLink sets it), not from a className function: a tooltip trigger merges classes as strings.
  */
 const ROW =
-  "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
+  "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
 
 /** A kitchen row that goes nowhere while the kitchen is closed: quiet ink, no hover fill, the reason in a tooltip. */
 const ROW_OFF =
-  "flex h-8 cursor-default items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-quiet focus-visible:outline-offset-[-2px]";
+  "flex h-8 cursor-default items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body text-ink-quiet focus-visible:outline-offset-[-2px]";
 
 /** On the rail an item's name is its tooltip; expanded, the name is on screen and needs none. */
 function RailTip({

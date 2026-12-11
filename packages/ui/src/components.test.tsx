@@ -52,6 +52,21 @@ describe("AC8: sizes and variants", () => {
     expect(Object.keys(HEIGHTS)).toEqual([...CONTROL_SIZES]);
   });
 
+  it("reads a control at body size (14 px) from 28 px up, and one step down only at 24 px", () => {
+    const expected = {
+      xs: "text-body-sm",
+      sm: "text-body",
+      default: "text-body",
+      lg: "text-body",
+      xl: "text-body-lg",
+    };
+    for (const size of CONTROL_SIZES) {
+      const { unmount } = render(<Button size={size}>b</Button>);
+      expect(screen.getByRole("button").className.split(" ")).toContain(expected[size]);
+      unmount();
+    }
+  });
+
   it("renders every button variant, icon button, chip tone, card, skeleton and textarea", () => {
     render(
       <>

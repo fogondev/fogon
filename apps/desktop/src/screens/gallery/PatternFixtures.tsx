@@ -141,7 +141,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           header={<PageHeader title="The pass" />}
           footer={
             <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-              <p className="min-w-0 flex-1 text-body-sm text-ink-foreground">
+              <p className="min-w-0 flex-1 text-body text-ink-foreground">
                 Merges 2 pull requests at the heads shown.
               </p>
               <div className="flex shrink-0 gap-2">
@@ -179,7 +179,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
   ),
   "side-panel": () => (
     <div className="flex h-80 overflow-hidden rounded-card border border-surface-border bg-surface-background">
-      <div className="min-w-0 flex-1 p-4 text-body-sm text-ink-muted">
+      <div className="min-w-0 flex-1 p-4 text-body text-ink-muted">
         The list stays usable beside the panel.
       </div>
       <SidePanel
@@ -309,9 +309,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         Changed after the checks: the gates approved 9c41e0b
       </InlineWarning>
       <div className="flex flex-col gap-0.5">
-        <p className="text-body-sm text-ink-foreground">
-          Merges 2 pull requests at the heads shown.
-        </p>
+        <p className="text-body text-ink-foreground">Merges 2 pull requests at the heads shown.</p>
         <InlineWarning size="sm">1 of 2 changed after the checks</InlineWarning>
       </div>
     </div>
@@ -322,9 +320,9 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         as="li"
         label={dayLabel(minutesAgo(26 * 60), { now: NOW, timeZone: ZONE }) ?? ""}
       />
-      <li className="text-body-sm text-ink-muted">A message from yesterday.</li>
+      <li className="text-body text-ink-muted">A message from yesterday.</li>
       <DaySeparator as="li" label={dayLabel(minutesAgo(30), { now: NOW, timeZone: ZONE }) ?? ""} />
-      <li className="text-body-sm text-ink-muted">A message from today.</li>
+      <li className="text-body text-ink-muted">A message from today.</li>
     </ol>
   ),
   "hover-time": () => (
@@ -334,7 +332,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           key={text}
           className={`${HOVER_GROUP} flex items-baseline justify-between gap-3 rounded-control px-2 py-1 hover:bg-surface-raised/50`}
         >
-          <span className="text-body-sm text-ink-foreground">{text}</span>
+          <span className="text-body text-ink-foreground">{text}</span>
           {/* The second one is drawn as it shows on hover, for the capture. */}
           <HoverTime
             at={minutesAgo(10 - index)}
@@ -370,7 +368,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
     </div>
   ),
   "inline-code": () => (
-    <div className="flex max-w-md flex-col gap-2 text-body-sm text-ink-muted">
+    <div className="flex max-w-md flex-col gap-2 text-body text-ink-muted">
       <p>
         <InlineCode text="Run `gh auth login`, then try again." />
       </p>

@@ -88,7 +88,7 @@ function Frame({ media, title, description, children }: FrameProps) {
 function Command({ lead, code, copyLabel }: { lead: string; code: string; copyLabel: string }) {
   return (
     <div className="flex w-full max-w-sm flex-col gap-2 text-left">
-      <p className="text-body-sm text-ink-muted">{lead}</p>
+      <p className="text-body text-ink-muted">{lead}</p>
       <CodeSnippet code={code} copyLabel={copyLabel} />
     </div>
   );

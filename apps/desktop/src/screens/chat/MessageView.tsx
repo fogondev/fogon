@@ -42,7 +42,7 @@ function Body({
     <>
       {message.text === "" ? null : <AgentText text={message.text} />}
       {message.failure === null ? null : (
-        <p className="flex max-w-prose items-start gap-1.5 text-body-sm text-status-failed">
+        <p className="flex max-w-prose items-start gap-1.5 text-body text-status-failed">
           <CircleAlert aria-hidden size={16} strokeWidth={1.75} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
             The turn failed: <SafeText text={message.failure} />
@@ -106,7 +106,7 @@ export function MessageView({
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         {first ? (
-          <p className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-body-sm">
+          <p className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-body">
             <span className="font-medium text-ink-foreground">{AUTHORS[author]}</span>
             {note === null ? null : (
               <span className="flex min-w-0 items-baseline gap-1 text-ink-muted">

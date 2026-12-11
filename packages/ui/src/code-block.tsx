@@ -36,7 +36,7 @@ export function CodeBlock({
     <div className={cn("relative min-w-0", className)}>
       <pre
         className={cn(
-          "min-w-0 overflow-x-auto rounded-control border border-surface-border bg-surface-sidebar px-3 py-2 font-mono text-label leading-5 text-ink-foreground",
+          "min-w-0 overflow-x-auto rounded-control border border-surface-border bg-surface-sidebar px-3 py-2 font-mono text-body-sm leading-5 text-ink-foreground",
           wrap ? "whitespace-pre-wrap wrap-anywhere" : "whitespace-pre",
           height === "bounded" && "max-h-96 overflow-y-auto",
           copy && "pr-10",

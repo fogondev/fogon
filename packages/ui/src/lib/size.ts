@@ -31,10 +31,13 @@ export const MIN_HEIGHT: Record<ControlSize, string> = {
   xl: "min-h-[var(--fogon-control-height-xl)]",
 };
 
-/** Horizontal padding and type size that go with a height. */
+/**
+ * Horizontal padding and type size that go with a height: body text (14 px) from 28 px up, one step down only in
+ * the 24 px row controls (design/ui-design.md, "Type").
+ */
 export const PADDING: Record<ControlSize, string> = {
-  xs: "px-2 text-label",
-  sm: "px-3 text-body-sm",
+  xs: "px-2 text-body-sm",
+  sm: "px-3 text-body",
   default: "px-3 text-body",
   lg: "px-4 text-body",
   xl: "px-5 text-body-lg",

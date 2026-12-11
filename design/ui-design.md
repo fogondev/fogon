@@ -161,6 +161,18 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   are sans). Sizes come only from the scale (`caption`, `label`, `body-sm`, `body`, `body-lg`, `title`, `heading`,
   `display`); Tailwind's default sizes do not exist. Numbers that line up in columns or change in place use
   `tabular-nums`.
+- **Which size for what.** What the human reads is `body` (14 px); what describes it is one or two steps down.
+  The shared components already follow this; a screen that sets a size picks from this table.
+
+  | Role | Size | Examples |
+  | --- | --- | --- |
+  | Primary text | `body` (14) | a row's or table cell's title, sidebar items, controls from 28 px up, buttons, menu and select items, tabs, a message, the page's description, a dialog's body, a notice, a toast |
+  | Secondary text | `body-sm` (13) | a row's second line, a field's label, hint and error, a tooltip, a page section's description, a 24 px control, code and paths |
+  | Metadata | `label` (12) | times, counts, a table's column names, a list group's heading, small badges and chips, the line under a composer |
+  | Captions | `caption` (11) | only a true caption: a key in `Kbd`, a weekday over a month grid, a token's name in the gallery |
+  | Headings | `body-lg` (16), `title` (20) | a section heading and a dialog title; the page title |
+
+  Never below 12 px for anything the human needs to read, and never a size between the steps.
 - **Spacing** is a 4 px scale and Tailwind's steps are its names: 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12 (2–48 px).
   Use only these; tight inside a group, wider between groups.
 - **Control heights** are 24/28/32/36/48 and come only through a `size` prop (`xs`, `sm`, `default`, `lg`, `xl`).
@@ -179,7 +191,8 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   smoothing, in both themes.
 - **Status** has one vocabulary (`@fogon/ui-tokens/status`): Idle, Cooking, Waiting on you, Blocked, Failed, Done,
   each with one color. A screen maps its machine values to it and never invents a label or a color for a state.
-- **Icons** are Lucide at 16 px, stroke 1.75, and an icon-only button has an accessible name and a tooltip
+- **Icons** are Lucide at 16 px beside body text, 14 px inline in secondary text or metadata (never smaller),
+  stroke 1.75, and an icon-only button has an accessible name and a tooltip
   (`IconButton`'s `label` is both).
 - **Accessibility:** 4.5:1 text contrast, a visible focus ring, click targets of at least 32 px on the desktop and
   44 px on touch.

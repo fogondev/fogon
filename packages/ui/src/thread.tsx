@@ -53,7 +53,7 @@ export function HoverTime({ at, timeZone, className }: HoverTimeProps) {
       format="time"
       timeZone={timeZone}
       className={cn(
-        "text-caption text-ink-faint opacity-0 transition-opacity group-focus-within/hover:opacity-100 group-hover/hover:opacity-100",
+        "text-label text-ink-faint opacity-0 transition-opacity group-focus-within/hover:opacity-100 group-hover/hover:opacity-100",
         className,
       )}
     />

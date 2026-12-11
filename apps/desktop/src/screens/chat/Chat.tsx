@@ -280,7 +280,7 @@ export function Chat() {
         {thinking ? (
           <p
             role="status"
-            className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body-sm text-ink-muted"
+            className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body text-ink-muted"
           >
             <span className="flex justify-center">
               <Ember

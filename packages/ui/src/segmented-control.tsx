@@ -26,8 +26,8 @@ export interface SegmentedControlProps<Value extends string> {
 }
 
 const SIZE = {
-  sm: { root: "h-[var(--fogon-control-height-sm)]", item: "px-2.5 text-body-sm" },
-  default: { root: "h-[var(--fogon-control-height-default)]", item: "px-3 text-body-sm" },
+  sm: { root: "h-[var(--fogon-control-height-sm)]", item: "px-2.5 text-body" },
+  default: { root: "h-[var(--fogon-control-height-default)]", item: "px-3 text-body" },
 } as const;
 
 /**

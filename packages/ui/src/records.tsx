@@ -36,7 +36,7 @@ export function StatCard({ label, value, hint, delta, className }: StatCardProps
         className,
       )}
     >
-      <dt className="truncate text-label text-ink-muted">{label}</dt>
+      <dt className="truncate text-body-sm text-ink-muted">{label}</dt>
       <dd className="flex items-baseline gap-2 text-title font-semibold text-ink-foreground tabular-nums">
         {value}
         {delta !== undefined && (
@@ -75,7 +75,7 @@ export function KeyValue({ items, layout = "rows", className }: KeyValueProps) {
     <dl
       data-layout={layout}
       className={cn(
-        "min-w-0 text-body-sm",
+        "min-w-0 text-body",
         grid
           ? "grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-x-6 gap-y-4"
           : "grid grid-cols-[fit-content(14rem)_minmax(0,1fr)] gap-x-8 gap-y-3",
@@ -91,7 +91,7 @@ export function KeyValue({ items, layout = "rows", className }: KeyValueProps) {
           <dt className="min-w-0 text-ink-muted">
             {item.label}
             {item.hint !== undefined && (
-              <span className="block text-label text-ink-faint">{item.hint}</span>
+              <span className="block text-body-sm text-ink-faint">{item.hint}</span>
             )}
           </dt>
           <dd className="min-w-0 break-words text-ink-foreground">{item.value}</dd>
@@ -135,17 +135,17 @@ export function Timeline({ items, timeZone, className }: TimelineProps) {
           {index < items.length - 1 && (
             <span
               aria-hidden
-              className="absolute top-6 bottom-0 left-2.5 w-px -translate-x-1/2 bg-surface-border"
+              className="absolute top-7 bottom-0 left-3 w-px -translate-x-1/2 bg-surface-border"
             />
           )}
           <span
             aria-hidden
-            className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-surface-raised text-ink-muted ring-1 ring-surface-border ring-inset"
+            className="grid size-6 shrink-0 place-items-center rounded-full bg-surface-raised text-ink-muted ring-1 ring-surface-border ring-inset"
           >
             {item.icon ?? <span className="size-1.5 rounded-full bg-ink-faint" />}
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div className="flex min-w-0 items-baseline gap-2 text-body-sm">
+            <div className="flex min-w-0 items-baseline gap-2 text-body">
               <span className="min-w-0 flex-1 truncate text-ink-muted">
                 {item.actor !== undefined && (
                   <span className="font-medium text-ink-foreground">{item.actor} </span>

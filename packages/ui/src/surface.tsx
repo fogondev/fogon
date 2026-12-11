@@ -36,8 +36,8 @@ export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
 }
 
 const CHIP_SIZE = {
-  sm: "h-5 px-1.5 text-caption",
-  default: "h-6 px-2 text-label",
+  sm: "h-5 px-1.5 text-label",
+  default: "h-6 px-2 text-body-sm",
 } as const;
 
 /** A short label or filter. It never wraps inside itself and never shrinks (`claude-code` stays one word). */

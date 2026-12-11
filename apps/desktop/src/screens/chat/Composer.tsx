@@ -76,7 +76,7 @@ export function Composer({
       />
       <div className="flex items-center justify-between gap-3 py-2 pr-2 pl-4">
         {/* The key caps are nested <kbd>s, which the browser draws in monospace; they stay in the UI face. */}
-        <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-ink-faint">
+        <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-label text-ink-faint">
           <Kbd keys={["Enter"]} />
           <span>to send,</span>
           <Kbd keys={["Shift", "Enter"]} label="Shift Enter" />

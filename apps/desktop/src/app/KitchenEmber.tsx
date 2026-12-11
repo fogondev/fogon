@@ -52,7 +52,7 @@ export function KitchenEmber({ compact = false }: { compact?: boolean }) {
         <Ember state={state} face={open ? undefined : "sleepy"} size={24} label="" />
       </span>
       <span
-        className={compact ? "sr-only" : "min-w-0 truncate text-label text-ink-muted"}
+        className={compact ? "sr-only" : "min-w-0 truncate text-body-sm text-ink-muted"}
         role="status"
       >
         {text}

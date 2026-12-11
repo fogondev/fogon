@@ -57,7 +57,7 @@ export function Station({ card }: { card: LineCard }) {
             )}
             {branch === null ? null : (
               <span className="hidden shrink-0 items-center gap-1 font-mono text-label text-ink-faint @5xl:inline-flex">
-                <GitBranch aria-hidden size={12} strokeWidth={1.75} />
+                <GitBranch aria-hidden size={14} strokeWidth={1.75} />
                 {branch}
               </span>
             )}

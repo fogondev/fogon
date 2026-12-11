@@ -76,7 +76,7 @@ export function Menu({
                 key={item.label}
                 disabled={item.disabled}
                 onSelect={item.onSelect}
-                className="flex h-8 cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] px-2 text-body-sm outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
+                className="flex h-8 cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] px-2 text-body outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
               >
                 {item.icon !== undefined && (
                   <span className="flex shrink-0 text-ink-muted">{item.icon}</span>
