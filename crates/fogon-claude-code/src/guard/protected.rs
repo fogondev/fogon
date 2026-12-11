@@ -19,7 +19,8 @@ const LOCATIONS: [&[&str]; 6] = [
     &[".fogon"],
 ];
 /// File names of the token files.
-const TOKENS: [&str; 2] = ["claude-oauth-token", "github-token"];
+/// The run's MCP configuration (`fogon-run-mcp-<run>.json`) holds the run's secret.
+const TOKENS: [&str; 3] = ["claude-oauth-token", "github-token", "fogon-run-mcp-"];
 /// Commands whose words never open a file by name: an unknown value in them is skipped.
 const EXEMPT: [&str; 9] = [
     "echo", "printf", "test", "[", "true", "false", "kill", "sleep", "wait",
@@ -186,6 +187,17 @@ impl<'a> Protected<'a> {
         {
             return true;
         }
+        // The environment of a process holds credentials, and the command line of `claude` may
+        // hold the run's MCP configuration (inline, in a sandbox): `/proc/<pid>/environ` and
+        // `/proc/<pid>/cmdline` (and the per-thread copies) are never read.
+        if comps.first().map(String::as_str) == Some("proc")
+            && comps
+                .iter()
+                .skip(2)
+                .any(|c| c == "environ" || c == "cmdline")
+        {
+            return true;
+        }
         let generic = matches!(comps.first().map(String::as_str), Some("users" | "home"));
         let mut home_len = if generic && comps.len() >= 2 { 2 } else { 0 };
         for home in &self.homes {
@@ -349,6 +361,17 @@ impl<'a> Protected<'a> {
             if literal >= 4 && TOKENS.iter().any(|token| fnmatch(token, &folded)) {
                 return Err(credentials());
             }
+        }
+        // A glob path under `/proc/<pid>/` that can name `environ` (or `cmdline`) reads it on the systems that have
+        // `/proc`, and is refused on every system.
+        let normalized = normalize(&format!("/{}", comps.join("/")));
+        if normalized.first().map(String::as_str) == Some("proc")
+            && comps.iter().skip(2).any(|c| {
+                let folded = fold(c);
+                fnmatch("environ", &folded) || fnmatch("cmdline", &folded)
+            })
+        {
+            return Err(credentials());
         }
         self.expand(Path::new(&prefix), &comps[at..], bash)
     }

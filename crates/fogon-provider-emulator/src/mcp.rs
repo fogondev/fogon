@@ -14,9 +14,11 @@ use crate::McpCall;
 /// How long one answer of the server may take.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The server entry of the config: its command and arguments. The value of `--mcp-config` is
-/// inline JSON or the path of a file.
-fn server_of(args: &[String]) -> Result<(String, Vec<String>), String> {
+/// The server entry of the config: its command, arguments and `env`. The value of `--mcp-config`
+/// is inline JSON or the path of a file.
+type Server = (String, Vec<String>, Vec<(String, String)>);
+
+fn server_of(args: &[String]) -> Result<Server, String> {
     let at = args
         .iter()
         .position(|a| a == "--mcp-config")
@@ -46,7 +48,16 @@ fn server_of(args: &[String]) -> Result<(String, Vec<String>), String> {
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect()
         });
-    Ok((command, args))
+    // As the real provider does: the server's `env` is the server's own, never the agent's.
+    let env = server
+        .get("env")
+        .and_then(Value::as_object)
+        .map_or_default(|vars| {
+            vars.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+                .collect()
+        });
+    Ok((command, args, env))
 }
 
 struct Session {
@@ -87,9 +98,10 @@ pub(crate) fn call(args: &[String], calls: &[McpCall]) -> Vec<Value> {
 }
 
 fn exchange(args: &[String], calls: &[McpCall]) -> Result<Vec<Value>, String> {
-    let (command, server_args) = server_of(args)?;
+    let (command, server_args, server_env) = server_of(args)?;
     let mut child = Command::new(&command)
         .args(&server_args)
+        .envs(server_env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

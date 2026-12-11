@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "args_contain": [
+        "-p"
+      ],
+      "stdout": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"emulated-session-1\"}\n{\"type\":\"assistant\",\"message\":{\"id\":\"msg_emulated_1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Hello from the emulated agent in a container\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":9}},\"parent_tool_use_id\":null}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Hello from the emulated agent in a container\",\"session_id\":\"emulated-session-1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":9}}\n",
+      "exit": 0
+    }
+  ]
+}

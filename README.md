@@ -89,6 +89,8 @@ same code) is what gets installed. The install prints the factory file it used a
 
 Run the orchestrator as a server and connect runtimes from other machines (they only connect out). The commands
 and the three topologies are in [docs/usage/orchestrator-and-runtimes.md](docs/usage/orchestrator-and-runtimes.md).
+To put it on a server (image, compose, TLS, tokens, upgrades, backups, the `docker` launcher) follow
+[docs/usage/deploy.md](docs/usage/deploy.md).
 
 ## Development
 

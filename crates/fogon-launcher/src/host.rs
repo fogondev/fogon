@@ -29,41 +29,125 @@ pub struct HostLauncher {
 }
 
 /// The flags that make a provider skip its own permission prompts.
-const BYPASS_FLAGS: [&str; 2] = ["bypassPermissions", "--dangerously-skip-permissions"];
+const BYPASS_FLAGS: [&str; 2] = [
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+];
+/// The permission mode that skips them.
+const BYPASS_MODE: &str = "bypassPermissions";
 /// The binary of the scripted stand-in (a link called `claude` resolves to it).
 const EMULATOR: &str = "fogon-provider-emulator";
+/// The largest `--settings` file read to look for a bypass, in bytes.
+const MAX_SETTINGS: u64 = 1024 * 1024;
+
+fn is_bypass_mode(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case(BYPASS_MODE)
+}
+
+/// Whether the settings text sets `permissions.defaultMode` to the bypass mode. Fails closed:
+/// text that is not strict JSON is one the launcher cannot vouch for, so it counts as a bypass.
+fn text_bypass(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).map_or(true, |json| {
+        json.pointer("/permissions/defaultMode")
+            .and_then(|mode| mode.as_str())
+            .is_some_and(is_bypass_mode)
+    })
+}
+
+/// Whether the settings file bypasses permissions; a file that cannot be read in full, or is too
+/// large to be checked, counts as a bypass (it cannot be vouched for).
+fn file_bypass(path: &std::path::Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() <= MAX_SETTINGS => {
+            std::fs::read_to_string(path).map_or(true, |text| text_bypass(&text))
+        }
+        _ => true,
+    }
+}
+
+/// Whether a `--settings` value (inline JSON or the path of a file, relative to `cwd`) bypasses
+/// the permissions or cannot be checked.
+fn settings_bypass(value: &str, cwd: &std::path::Path) -> bool {
+    if value.trim_start().starts_with('{') {
+        text_bypass(value)
+    } else {
+        file_bypass(&cwd.join(value))
+    }
+}
+
+/// The settings files of the project the provider reads on its own, whatever the flags say.
+const PROJECT_SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
+
+/// Whether a project settings file in `cwd` bypasses the permissions or cannot be checked; a
+/// project without the file has nothing to say.
+fn project_bypass(cwd: &std::path::Path) -> bool {
+    PROJECT_SETTINGS.iter().any(|name| {
+        let path = cwd.join(name);
+        std::fs::symlink_metadata(&path).is_ok() && file_bypass(&path)
+    })
+}
+
+/// Whether the arguments tell the provider to skip its permission prompts, in any form it takes.
+fn bypasses(args: &[String], cwd: &std::path::Path) -> bool {
+    let mut args = args.iter().map(String::as_str).peekable();
+    while let Some(arg) = args.next() {
+        let bypass = BYPASS_FLAGS.contains(&arg)
+            || is_bypass_mode(arg)
+            || arg
+                .strip_prefix("--permission-mode=")
+                .is_some_and(is_bypass_mode)
+            || arg
+                .strip_prefix("--settings=")
+                .is_some_and(|value| settings_bypass(value, cwd))
+            || (arg == "--settings"
+                && args.peek().is_some_and(|value| settings_bypass(value, cwd)));
+        if bypass {
+            return true;
+        }
+    }
+    project_bypass(cwd)
+}
 
 impl HostLauncher {
-    /// Whether `program` (looked up in `path_prefix`, then `PATH`) is the provider emulator.
-    fn is_emulator(&self, program: &str) -> bool {
-        let given = std::path::Path::new(program);
+    /// Whether the program of `invocation` is the provider emulator: resolved as the launch
+    /// will resolve it (the `PATH` of the environment the agent gets, or the path itself, from
+    /// its working directory), then canonicalized, so a link or a look-alike earlier in
+    /// another `PATH` cannot vouch for it.
+    fn is_emulator(&self, invocation: &Invocation) -> bool {
+        let given = std::path::Path::new(&invocation.program);
         let mut candidates: Vec<PathBuf> = Vec::new();
         if given.components().count() > 1 {
-            candidates.push(given.to_path_buf());
+            candidates.push(invocation.cwd.join(given));
         } else {
-            let mut dirs = self.path_prefix.clone();
-            if let Some(path) = std::env::var_os("PATH") {
-                dirs.extend(std::env::split_paths(&path));
+            let path = self
+                .environment(invocation)
+                .into_iter()
+                .rev()
+                .find(|(name, _)| name == "PATH")
+                .map(|(_, value)| value);
+            if let Some(path) = path {
+                candidates.extend(
+                    std::env::split_paths(&path).map(|dir| invocation.cwd.join(dir).join(given)),
+                );
             }
-            candidates.extend(dirs.into_iter().map(|dir| dir.join(program)));
         }
         candidates
             .iter()
-            .find_map(|path| std::fs::canonicalize(path).ok())
+            .find(|path| path.is_file())
+            .and_then(|path| std::fs::canonicalize(path).ok())
             .and_then(|real| real.file_name().map(|name| name == EMULATOR))
             .unwrap_or(false)
     }
 
     /// The host has no isolation: refuses a real provider told to bypass its permissions.
     fn check_bypass(&self, invocation: &Invocation) -> Result<(), LaunchError> {
-        let bypasses = invocation
-            .args
-            .iter()
-            .any(|arg| BYPASS_FLAGS.contains(&arg.as_str()));
-        if bypasses && !self.allow_real_provider && !self.is_emulator(&invocation.program) {
+        if bypasses(&invocation.args, &invocation.cwd)
+            && !self.allow_real_provider
+            && !self.is_emulator(invocation)
+        {
             return Err(LaunchError(
-                "the host launcher does not run a real provider with bypassPermissions: \
-                 use the sbx launcher, or set allow_real_provider for development"
+                "the host launcher does not run a real provider with bypassPermissions (or with settings \
+                 it cannot check): use the sbx launcher, or set allow_real_provider for development"
                     .to_owned(),
             ));
         }

@@ -1,0 +1,11 @@
+# TLS for the orchestrator (the `tls` profile of compose.yaml). The name must resolve to this
+# server and ports 80 and 443 must reach it: Caddy asks Let's Encrypt for the certificate itself.
+{$FOGON_DOMAIN} {
+	reverse_proxy orchestrator:7410 {
+		# Runs are claimed with a long poll of up to 30 s; the SSE stream stays open.
+		flush_interval -1
+		transport http {
+			response_header_timeout 60s
+		}
+	}
+}

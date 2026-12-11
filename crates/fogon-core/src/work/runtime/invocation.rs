@@ -23,10 +23,23 @@ impl std::fmt::Debug for Invocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Invocation")
             .field("program", &self.program)
-            .field("args", &self.args)
+            .field(
+                "args",
+                &self.args.iter().map(|arg| shown(arg)).collect::<Vec<_>>(),
+            )
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("cwd", &self.cwd)
             .field("stdin_bytes", &self.stdin.as_ref().map(String::len))
             .finish()
+    }
+}
+
+/// An argument as a print may show it: inline JSON (a generated configuration) may carry a
+/// secret, so only its size is shown.
+fn shown(arg: &str) -> String {
+    if arg.trim_start().starts_with('{') {
+        format!("<json, {} bytes>", arg.len())
+    } else {
+        arg.to_owned()
     }
 }

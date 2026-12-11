@@ -18,7 +18,7 @@ use fogon_core::factory::application::CredentialStore;
 use fogon_core::shared::domain::Secret;
 use fogon_core::work::domain::HEARTBEAT_MS;
 use fogon_launcher::config::SandboxConfig;
-use fogon_launcher::{HostLauncher, SbxLauncher};
+use fogon_launcher::{DockerLauncher, HostLauncher, SbxLauncher};
 use fogon_orchestrator_client::{RuntimeSpec, server_version};
 use serde_json::{Value, json};
 
@@ -53,8 +53,9 @@ enum RuntimeCommand {
     ///
     /// Connects out to the registered orchestrator (or `--orchestrator`) with the token of the
     /// keychain; it opens no listening port. The agent is Claude Code, in `--launcher` `host` (a
-    /// plain process) or `sbx` (the project's Docker Sandbox, named by `--sandbox`).
-    Serve(ServeArgs),
+    /// plain process), `sbx` (the project's Docker Sandbox, named by `--sandbox`) or `docker` (one
+    /// hardened container per run from `--image`, for servers without KVM).
+    Serve(Box<ServeArgs>),
     /// Show what this machine is registered as and whether the orchestrator answers.
     ///
     /// Never prints a token. Exit code 0 when registered with its token in the keychain, 1
@@ -69,6 +70,8 @@ enum Launcher {
     Sbx,
     /// A plain process on this machine (the guard hook is the only control: development, tests).
     Host,
+    /// A hardened container of its own per run (servers without KVM), from `--image`.
+    Docker,
 }
 
 impl Launcher {
@@ -76,6 +79,7 @@ impl Launcher {
         match self {
             Self::Sbx => "sbx",
             Self::Host => "host",
+            Self::Docker => "docker",
         }
     }
 
@@ -83,6 +87,7 @@ impl Launcher {
         match name {
             "sbx" => Some(Self::Sbx),
             "host" => Some(Self::Host),
+            "docker" => Some(Self::Docker),
             _ => None,
         }
     }
@@ -134,7 +139,37 @@ struct ServeArgs {
     /// A variable of this process the agents inherit (a provider credential). Repeatable.
     #[arg(long = "pass-env", value_name = "NAME")]
     pass_env: Vec<String>,
+    /// The agent image, for `--launcher docker` (`deploy/agent.Dockerfile`).
+    #[arg(long, value_name = "IMAGE", default_value = DEFAULT_AGENT_IMAGE)]
+    image: String,
+    /// `--launcher docker`: the container runtime (`runsc` for gVisor).
+    #[arg(long, value_name = "NAME")]
+    docker_runtime: Option<String>,
+    /// `--launcher docker`: the network of the containers (default: Docker's bridge).
+    #[arg(long, value_name = "NAME", default_value = "bridge")]
+    docker_network: String,
+    /// `--launcher docker`: CPUs of each container.
+    #[arg(long, value_name = "N", default_value = "2")]
+    docker_cpus: String,
+    /// `--launcher docker`: memory of each container (`4g`).
+    #[arg(long, value_name = "SIZE", default_value = "4g")]
+    docker_memory: String,
+    /// `--launcher docker`: processes of each container.
+    #[arg(long, value_name = "N", default_value_t = 512, value_parser = clap::value_parser!(u32).range(16..=65536))]
+    docker_pids: u32,
+    /// `--launcher docker`: `UID` or `UID:GID` (digits) of the agent inside (default: the image's
+    /// own user).
+    #[arg(long, value_name = "UID[:GID]")]
+    docker_user: Option<String>,
+    /// `--launcher docker`: base name of the login volumes; each project mounts its own,
+    /// `<BASE>-<project>`, at `~/.claude`. `none` mounts no login (use `--pass-env
+    /// ANTHROPIC_API_KEY`).
+    #[arg(long, value_name = "BASE", default_value = "fogon-agent-login")]
+    docker_login_volume: String,
 }
+
+/// The agent image `fogon runtime serve --launcher docker` runs when `--image` is not given.
+const DEFAULT_AGENT_IMAGE: &str = "fogon-agent:latest";
 
 /// The non-secret record of a registration.
 struct Registered {
@@ -347,7 +382,7 @@ fn serve(
         Ok(token) => token,
         Err(message) => return failed(err, &message),
     };
-    let parts = match parts(args, home, launcher) {
+    let parts = match parts(args, home, launcher, &name) {
         Ok(parts) => parts,
         Err(message) => return usage(err, &message),
     };
@@ -368,6 +403,12 @@ fn serve(
         return failed(err, "cannot start the async runtime");
     };
     tokio.block_on(async {
+        if launcher == Launcher::Docker
+            && let Ok(docker) = docker(args, home, &name, &args_root(args, home))
+        {
+            // Containers a crashed runtime left running under dockerd (`--rm` ends with the client).
+            docker.reap().await;
+        }
         let handle = match build_remote_runtime(&url, token.expose(), parts, settings) {
             Ok(handle) => handle,
             Err(error) => return usage(err, &error.to_string()),
@@ -396,29 +437,69 @@ fn runtime_token(store: &dyn CredentialStore, name: &str, url: &str) -> Result<S
 }
 
 /// The adapters the agents run with: the launcher, Claude Code and the workspace root.
-fn parts(args: &ServeArgs, home: &Path, launcher: Launcher) -> Result<RuntimeParts, String> {
-    let root = args
-        .root
-        .clone()
-        .unwrap_or_else(|| home.join(".fogon").join("work"));
+fn parts(
+    args: &ServeArgs,
+    home: &Path,
+    launcher: Launcher,
+    name: &str,
+) -> Result<RuntimeParts, String> {
+    let root = args_root(args, home);
     let kind = match launcher {
         Launcher::Host => LauncherKind::Host(HostLauncher {
             pass_env: args.pass_env.clone(),
             ..HostLauncher::default()
         }),
         Launcher::Sbx => LauncherKind::Sbx(sbx(args, home)?),
+        // `LauncherKind` has no docker variant (it lives in fogon-app): the launcher is set
+        // on the parts below, so this one is never run.
+        Launcher::Docker => LauncherKind::Host(HostLauncher::default()),
     };
     let mut claude = ClaudeCodeConfig::default();
     if let Some(program) = &args.claude_program {
         program.clone_into(&mut claude.program);
     }
-    Ok(claude_code_parts(ClaudeCodeSetup {
-        root,
+    let mut parts = claude_code_parts(ClaudeCodeSetup {
+        root: root.clone(),
         repos: std::collections::BTreeMap::new(),
         launcher: kind,
         claude,
         git_env: Vec::new(),
-    }))
+    });
+    if launcher == Launcher::Docker {
+        let docker = Arc::new(docker(args, home, name, &root)?);
+        parts.launcher = docker;
+        // The agent's tools reach the runtime's gateway as `host.docker.internal`.
+        parts = parts.with_gateway(0, true);
+    }
+    Ok(parts)
+}
+
+fn args_root(args: &ServeArgs, home: &Path) -> PathBuf {
+    args.root
+        .clone()
+        .unwrap_or_else(|| home.join(".fogon").join("work"))
+}
+
+fn docker(
+    args: &ServeArgs,
+    home: &Path,
+    name: &str,
+    root: &Path,
+) -> Result<DockerLauncher, String> {
+    let mut launcher = DockerLauncher::new(&args.image, home.join(".fogon/run/exec-env"), home);
+    launcher.runtime_name = Some(name.to_owned());
+    launcher.workspace_root = Some(root.to_path_buf());
+    launcher.runtime.clone_from(&args.docker_runtime);
+    launcher.user.clone_from(&args.docker_user);
+    launcher.network.clone_from(&args.docker_network);
+    launcher.cpus.clone_from(&args.docker_cpus);
+    launcher.memory.clone_from(&args.docker_memory);
+    launcher.pids_limit = args.docker_pids;
+    launcher.pass_env.clone_from(&args.pass_env);
+    launcher.login_volume =
+        Some(args.docker_login_volume.clone()).filter(|volume| volume != "none");
+    launcher.validate()?;
+    Ok(launcher)
 }
 
 fn sbx(args: &ServeArgs, home: &Path) -> Result<SbxLauncher, String> {

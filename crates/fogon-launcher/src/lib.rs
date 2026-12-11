@@ -12,6 +12,7 @@
 
 pub mod bridge;
 pub mod config;
+pub mod docker;
 pub mod env_file;
 pub mod gateway;
 pub mod host;
@@ -20,6 +21,7 @@ pub mod sbx;
 pub mod shim;
 pub mod workspace;
 
+pub use docker::DockerLauncher;
 pub use gateway::Gateway;
 pub use host::HostLauncher;
 pub use sbx::{ProjectSbxLauncher, SbxLauncher, gateway_rules};
