@@ -110,7 +110,10 @@ fn no_platform_text_reaches_the_agent() {
         let pack = block_on(source(kind).pack(&ticket, &project, &[])).unwrap();
         for forbidden in ["CLAUDE.md", "platform skill", "multica"] {
             assert!(
-                !pack.system.to_lowercase().contains(&forbidden.to_lowercase()),
+                !pack
+                    .system
+                    .to_lowercase()
+                    .contains(&forbidden.to_lowercase()),
                 "{forbidden}"
             );
         }
@@ -143,14 +146,18 @@ fn the_memory_pack_goes_in_the_pack_and_a_broken_memory_never_stops_the_turn() {
     let (project, ticket) = work_project(&harness);
     let message = Message {
         author: Author::Human,
-        ..block_on(harness.plane.thread(&ticket.key, 0, 10)).unwrap().remove(0)
+        ..block_on(harness.plane.thread(&ticket.key, 0, 10))
+            .unwrap()
+            .remove(0)
     };
-    let with = source(HarnessProfile::Lean)
-        .with_memory(Arc::new(Packs(Ok(Some("the build needs node 22".to_owned())))));
+    let with = source(HarnessProfile::Lean).with_memory(Arc::new(Packs(Ok(Some(
+        "the build needs node 22".to_owned(),
+    )))));
     let pack = block_on(with.pack(&ticket, &project, &[message.clone()])).unwrap();
     assert_eq!(pack.memory.as_deref(), Some("the build needs node 22"));
-    let broken = source(HarnessProfile::Lean)
-        .with_memory(Arc::new(Packs(Err(WorkError::Unavailable("db".to_owned())))));
+    let broken = source(HarnessProfile::Lean).with_memory(Arc::new(Packs(Err(
+        WorkError::Unavailable("db".to_owned()),
+    ))));
     let pack = block_on(broken.pack(&ticket, &project, &[message])).unwrap();
     assert!(pack.memory.is_none());
 }

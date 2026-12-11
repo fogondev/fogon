@@ -56,6 +56,7 @@ fn rig_with(
                 refuse: refuse.map(str::to_owned),
             }),
             clock: harness.clock.clone(),
+            gateway: None,
         },
         ExecutorConfig::default(),
     );
@@ -444,6 +445,48 @@ fn a_lost_lease_kills_the_agent_at_once_and_reports_nothing() {
 }
 
 #[test]
+fn a_run_is_cut_at_120_percent_of_its_tokens() {
+    let rig = rig(
+        Harness::new(),
+        vec![Script::ok(&["usage:1200", "usage:1201"])],
+    );
+    post(&rig, "x", None);
+    let mut task = claim(&rig);
+    task.prompt.max_tokens = Some(1_000);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(
+        run.check_limit(),
+        Signal::Continue,
+        "exactly 120% is still inside"
+    );
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    let signal = run.check_limit();
+    assert_eq!(signal, Signal::Stop(StopReason::TokenLimit));
+    block_on(run.abort(signal).expect("an abort").run());
+    let Finish::Completed(closed) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    let failure = closed.failure.expect("failure");
+    assert_eq!(failure.code, "limit_exceeded");
+    assert!(failure.text.contains("tokens"), "{}", failure.text);
+}
+
+#[test]
+fn a_run_without_a_token_limit_is_never_cut_for_tokens() {
+    let rig = rig(Harness::new(), vec![Script::ok(&["usage:999999999"])]);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let line = block_on(run.next_line()).expect("a line");
+    run.accept(&line);
+    assert_eq!(run.check_limit(), Signal::Continue);
+}
+
+#[test]
 fn a_run_is_cut_at_120_percent_of_its_minutes() {
     let harness = Harness::with_profile(|profile| profile.limits_minutes = Some(10));
     let rig = rig(harness, vec![Script::ok(&["text:a"])]);
@@ -569,4 +612,159 @@ fn the_local_link_hides_runs_of_other_runtimes() {
     .expect_err("not held");
     assert!(matches!(error, WorkError::LeaseLost { .. }));
     let _ = DomainError::EmptyMessage;
+}
+
+/// A gateway that remembers which runs have an open secret.
+#[derive(Default)]
+struct RecordingGateway {
+    open: std::sync::Mutex<Vec<String>>,
+    ever: std::sync::Mutex<Vec<String>>,
+}
+
+impl ToolGateway for RecordingGateway {
+    fn open(&self, run: &RunId) -> ToolAccess {
+        self.open.lock().unwrap().push(run.to_string());
+        self.ever.lock().unwrap().push(run.to_string());
+        ToolAccess {
+            url: "http://127.0.0.1:1".to_owned(),
+            secret: "s3cret".to_owned(),
+        }
+    }
+
+    fn revoke(&self, run: &RunId) {
+        self.open
+            .lock()
+            .unwrap()
+            .retain(|id| *id != run.to_string());
+    }
+}
+
+#[test]
+fn the_secret_of_a_run_lives_exactly_as_long_as_the_run() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let launcher = Arc::new(ScriptedLauncher::new(vec![Script::ok(&["text:hi"])]));
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher,
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway.clone()),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    assert_eq!(gateway.open.lock().unwrap().len(), 1, "open while it runs");
+    let Finish::Completed(_) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    assert_eq!(gateway.open.lock().unwrap().len(), 1, "open until dropped");
+    drop(run);
+    assert!(
+        gateway.open.lock().unwrap().is_empty(),
+        "revoked with the run"
+    );
+    assert_eq!(gateway.ever.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_run_that_never_launched_leaves_no_secret_behind() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: Arc::new(ScriptedLauncher::new(vec![])),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway.clone()),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the launch has no script: the run must fail");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert!(gateway.open.lock().unwrap().is_empty());
+}
+
+struct Echo;
+
+#[async_trait]
+impl crate::work::application::ToolHost for Echo {
+    async fn call(&self, run: &Run, call: &ToolCall) -> ToolReply {
+        ToolReply {
+            content: format!("{}:{}:{}", run.id, call.tool, call.arguments),
+            is_error: false,
+        }
+    }
+}
+
+#[test]
+fn a_local_tool_call_reaches_the_tool_host_only_for_a_run_the_runtime_holds() {
+    let harness = Harness::new();
+    let waker = Arc::new(NoopQueueWaker);
+    let link =
+        LocalLink::new(harness.plane.clone(), "local", waker.clone()).with_tools(Arc::new(Echo));
+    let rig = rig_with(harness, vec![Script::ok(&[])], Arc::new(link.clone()), None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let call = ToolCall {
+        tool: "get_ticket".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let reply = block_on(link.tool(&task.run.id, &call)).expect("a reply");
+    assert_eq!(reply.content, format!("{}:get_ticket:{{}}", task.run.id));
+    // Another runtime's link does not hold the run.
+    let stranger =
+        LocalLink::new(rig.harness.plane.clone(), "other", waker).with_tools(Arc::new(Echo));
+    assert!(matches!(
+        block_on(stranger.tool(&task.run.id, &call)),
+        Err(WorkError::LeaseLost { .. })
+    ));
+}
+
+#[test]
+fn a_local_link_without_tools_answers_an_error_the_agent_can_read() {
+    let harness = Harness::new();
+    let link = LocalLink::new(harness.plane.clone(), "local", Arc::new(NoopQueueWaker));
+    let rig = rig_with(harness, vec![Script::ok(&[])], Arc::new(link.clone()), None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let reply = block_on(link.tool(
+        &task.run.id,
+        &ToolCall {
+            tool: "get_ticket".to_owned(),
+            arguments: "{}".to_owned(),
+        },
+    ))
+    .expect("a reply");
+    assert!(reply.is_error);
 }

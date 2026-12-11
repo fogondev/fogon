@@ -92,7 +92,7 @@ impl From<DomainError> for ApiError {
             DomainError::InvalidKey(_) => {
                 Self::new(StatusCode::BAD_REQUEST, "invalid_key", &message)
             }
-            DomainError::Unknown { .. } => Self::invalid(&message),
+            DomainError::Unknown { .. } | DomainError::Invalid(_) => Self::invalid(&message),
             DomainError::EmptyMessage => {
                 Self::new(StatusCode::BAD_REQUEST, "empty_message", &message)
             }

@@ -44,8 +44,11 @@ pub trait MemoryPacks: Send + Sync {
     ///
     /// # Errors
     /// [`WorkError`] when memory cannot be read (the turn goes on without it).
-    async fn pack(&self, ticket: &Ticket, new_messages: &[Message])
-    -> Result<Option<String>, WorkError>;
+    async fn pack(
+        &self,
+        ticket: &Ticket,
+        new_messages: &[Message],
+    ) -> Result<Option<String>, WorkError>;
 }
 
 /// The words a project with no rendered harness gets: the agent still knows its tools and its

@@ -20,14 +20,14 @@ pub use control_plane::{
     ProjectStats, RunTask, SweepReport, TicketOutcome,
 };
 pub use error::WorkError;
-pub use prompts::{
-    HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
-    task_name,
-};
 pub use ports::{
     Changes, Claimed, Clock, Committed, DomainEvent, EmptyPromptSource, EventBus, IdSource,
     NewTicket, NoTools, NoopEventBus, NoopQueueWaker, PromptPack, PromptSource, QueueWaker,
     TicketFilter, ToolHost, WorkStore,
+};
+pub use prompts::{
+    HarnessCatalog, HarnessPromptSource, MemoryPacks, RenderedHarness, StaticHarnessCatalog,
+    task_name,
 };
 
 #[cfg(test)]

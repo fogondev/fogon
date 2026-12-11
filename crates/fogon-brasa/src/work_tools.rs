@@ -1,0 +1,231 @@
+//! The work tools of the agent (D122): `get_ticket`, `deliver_result`, `report_problem`,
+//! `link_pr` and, through a port, the memory tools (D128). [`WorkTools`] is the [`ToolHost`] of
+//! the control plane: the HTTP adapter (or the local link) checks that the calling runtime holds
+//! the run and only then asks it.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use fogon_core::problem::domain::{ACK, NewProblem};
+use fogon_core::work::application::{ControlPlane, TicketOutcome, ToolHost};
+use fogon_core::work::domain::{Run, Ticket};
+use fogon_core::work::runtime::{ToolCall, ToolReply};
+
+/// The most messages of the thread `get_ticket` returns.
+const THREAD_MESSAGES: u32 = 20;
+
+/// The memory tools (Brasa, on the orchestrator's side). The space is the run's project, fixed by
+/// the host: a call never chooses it (D107).
+#[async_trait]
+pub trait MemoryTools: Send + Sync {
+    /// Answers `call` for `ticket`, or none when `call.tool` is not a memory tool.
+    async fn call(&self, ticket: &Ticket, call: &ToolCall) -> Option<ToolReply>;
+
+    /// What the agent learned in a finished turn, as a proposal for the project's memory.
+    ///
+    /// # Errors
+    /// A reason for the agent when the proposal could not be kept.
+    async fn propose(&self, ticket: &Ticket, reflection: &str) -> Result<(), String>;
+}
+
+/// The tools of the work, over the control plane.
+#[derive(Clone)]
+pub struct WorkTools {
+    plane: ControlPlane,
+    memory: Option<Arc<dyn MemoryTools>>,
+}
+
+fn ok(value: &Value) -> ToolReply {
+    ToolReply {
+        content: value.to_string(),
+        is_error: false,
+    }
+}
+
+fn error(message: &str) -> ToolReply {
+    ToolReply {
+        content: json!({ "error": message }).to_string(),
+        is_error: true,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deliver {
+    outcome: String,
+    summary: String,
+    #[serde(default)]
+    pull_requests: Vec<String>,
+    reflection: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Problem {
+    kind: String,
+    summary: String,
+    details: Option<String>,
+}
+
+impl WorkTools {
+    /// The tools over `plane`, without memory.
+    #[must_use]
+    pub fn new(plane: ControlPlane) -> Self {
+        Self {
+            plane,
+            memory: None,
+        }
+    }
+
+    /// Adds the memory tools.
+    #[must_use]
+    pub fn with_memory(mut self, memory: Arc<dyn MemoryTools>) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    async fn get_ticket(&self, run: &Run) -> ToolReply {
+        let ticket = match self.plane.ticket_by_id(&run.ticket).await {
+            Ok(ticket) => ticket,
+            Err(e) => return error(&e.to_string()),
+        };
+        let thread = self
+            .plane
+            .thread(&ticket.key, 0, THREAD_MESSAGES)
+            .await
+            .unwrap_or_default();
+        let messages: Vec<Value> = thread
+            .iter()
+            .map(|m| json!({ "seq": m.seq, "author": format!("{:?}", m.author).to_lowercase(), "text": m.text }))
+            .collect();
+        ok(&json!({
+            "key": ticket.key.to_string(),
+            "project": ticket.project,
+            "title": ticket.title,
+            "description": ticket.description,
+            "status": ticket.status.as_str(),
+            "pull_requests": ticket.result.as_ref().map(|r| r.pull_requests.clone()).unwrap_or_default(),
+            "messages": messages,
+        }))
+    }
+
+    async fn deliver(&self, run: &Run, arguments: &str) -> ToolReply {
+        let input: Deliver = match serde_json::from_str(arguments) {
+            Ok(input) => input,
+            Err(e) => return error(&format!("deliver_result: {e}")),
+        };
+        let outcome = match input.outcome.as_str() {
+            "done" => TicketOutcome::Done,
+            "review" => TicketOutcome::Review,
+            "blocked" => TicketOutcome::Blocked,
+            other => {
+                return error(&format!(
+                    "outcome must be done, review or blocked, not {other:?}"
+                ));
+            }
+        };
+        let ticket = match self
+            .plane
+            .deliver_result(run, outcome, &input.summary, &input.pull_requests)
+            .await
+        {
+            Ok(ticket) => ticket,
+            Err(e) => return error(&e.to_string()),
+        };
+        let mut proposed = false;
+        if let (Some(reflection), Some(memory)) = (
+            input.reflection.as_deref().filter(|r| !r.trim().is_empty()),
+            &self.memory,
+        ) {
+            match memory.propose(&ticket, reflection).await {
+                Ok(()) => proposed = true,
+                // The delivery stands; only the reflection is lost, and the agent is told.
+                Err(reason) => {
+                    return ok(&json!({
+                        "status": ticket.status.as_str(),
+                        "key": ticket.key.to_string(),
+                        "reflection": format!("not kept: {reason}"),
+                    }));
+                }
+            }
+        }
+        ok(&json!({
+            "status": ticket.status.as_str(),
+            "key": ticket.key.to_string(),
+            "reflection_proposed": proposed,
+        }))
+    }
+
+    async fn link(&self, run: &Run, arguments: &str) -> ToolReply {
+        let input: Link = match serde_json::from_str(arguments) {
+            Ok(input) => input,
+            Err(e) => return error(&format!("link_pr: {e}")),
+        };
+        match self.plane.link_pull_request(run, input.url.trim()).await {
+            Ok(ticket) => ok(&json!({
+                "key": ticket.key.to_string(),
+                "pull_requests": ticket.result.map(|r| r.pull_requests).unwrap_or_default(),
+            })),
+            Err(e) => error(&e.to_string()),
+        }
+    }
+
+    fn problem(project: &str, run: &Run, arguments: &str) -> ToolReply {
+        let input: Problem = match serde_json::from_str(arguments) {
+            Ok(input) => input,
+            Err(e) => return error(&format!("report_problem: {e}")),
+        };
+        match NewProblem::clean(
+            project,
+            &input.kind,
+            &input.summary,
+            input.details.as_deref(),
+            Some(run.id.as_str()),
+            0,
+        ) {
+            // The report itself reaches the stream as a `problem` event the runtime derives from
+            // this call: the orchestrator keeps it with the run's events.
+            Ok(_) => ToolReply {
+                content: ACK.to_owned(),
+                is_error: false,
+            },
+            Err(e) => error(&format!("report_problem: {e}")),
+        }
+    }
+}
+
+#[async_trait]
+impl ToolHost for WorkTools {
+    async fn call(&self, run: &Run, call: &ToolCall) -> ToolReply {
+        match call.tool.as_str() {
+            "get_ticket" => self.get_ticket(run).await,
+            "deliver_result" => self.deliver(run, &call.arguments).await,
+            "link_pr" => self.link(run, &call.arguments).await,
+            "report_problem" => {
+                let project = match self.plane.ticket_by_id(&run.ticket).await {
+                    Ok(ticket) => ticket.project,
+                    Err(e) => return error(&e.to_string()),
+                };
+                Self::problem(&project, run, &call.arguments)
+            }
+            _ => {
+                if let Some(memory) = &self.memory
+                    && let Ok(ticket) = self.plane.ticket_by_id(&run.ticket).await
+                    && let Some(reply) = memory.call(&ticket, call).await
+                {
+                    return reply;
+                }
+                error(&format!("unknown tool {}", call.tool.escape_default()))
+            }
+        }
+    }
+}
