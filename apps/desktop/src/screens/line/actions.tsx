@@ -1,6 +1,6 @@
 import { PathText } from "@fogon/ui";
 import { FilePen, FileText, Plug, Search, Terminal, Users } from "lucide-react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 /** What kind of step an action line is, from its template's verb. */
 export type ActionKind = "read" | "edit" | "run" | "search" | "helper" | "tool" | "other";
@@ -79,7 +79,7 @@ const ICONS: Partial<Record<ActionKind, typeof FileText>> = {
 };
 
 /** The Lucide icon of an action's kind; null for a line it does not know (the timeline draws a dot). */
-export function ActionIcon({ kind, size = 12 }: { kind: ActionKind; size?: number }) {
+export function ActionIcon({ kind, size = 14 }: { kind: ActionKind; size?: number }) {
   const Icon = ICONS[kind];
   return Icon === undefined ? null : <Icon aria-hidden size={size} strokeWidth={1.75} />;
 }
@@ -106,7 +106,7 @@ export function ActionSummary({ text, failed = false }: { text: string; failed?:
   const parts = actionParts(text);
   return (
     <span className="flex h-5 min-w-0 items-center gap-2 text-body-sm">
-      <span aria-hidden className="grid size-3 shrink-0 place-items-center text-ink-faint">
+      <span aria-hidden className="grid size-3.5 shrink-0 place-items-center text-ink-faint">
         <ActionIcon kind={parts.kind} />
       </span>
       <span
@@ -119,6 +119,50 @@ export function ActionSummary({ text, failed = false }: { text: string; failed?:
         {parts.verb}
       </span>
       <ActionObject parts={parts} />
+    </span>
+  );
+}
+
+/**
+ * A path that may wrap at its folders: a break is offered after every `/`, so a long path in a narrow well wraps as
+ * `site/src/components/` + `Pricing.astro`, never inside a name. Still plain text (D58).
+ */
+function PathBreaks({ text }: { text: string }) {
+  const parts = text.split("/");
+  return (
+    <>
+      {parts.map((part, at) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a segment is its position in the path.
+        <Fragment key={at}>
+          {part}
+          {at < parts.length - 1 ? (
+            <>
+              /<wbr />
+            </>
+          ) : null}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/**
+ * An action line as a terminal prints it (a card's tail, the Watching log): the verb, then its object in mono, on
+ * one line inside the well. Agent text stays plain text (D58).
+ */
+export function TerminalAction({ text, failed = false }: { text: string; failed?: boolean }) {
+  const parts = actionParts(text);
+  return (
+    <span className={failed ? "text-status-failed" : "text-ink-muted"}>
+      {parts.verb}
+      {parts.object === null ? null : (
+        <>
+          {" "}
+          <code className="font-mono text-ink-foreground">
+            <PathBreaks text={parts.object} />
+          </code>
+        </>
+      )}
     </span>
   );
 }

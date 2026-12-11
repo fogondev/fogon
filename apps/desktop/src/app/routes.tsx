@@ -13,18 +13,21 @@ import { isIssueKey, isName } from "./params.ts";
 import { RouteError } from "./RouteError.tsx";
 import { Shell } from "./Shell.tsx";
 
-/** Renders `children` only when the route parameter is valid; otherwise not-found. */
+/** Renders `children` only when the route parameter is valid (or absent, when `optional`); otherwise not-found. */
 function Guard({
   param,
   kind,
+  optional = false,
   children,
 }: {
   param: string;
   kind: "name" | "issue";
+  optional?: boolean;
   children: ReactNode;
 }) {
   const value = useParams()[param];
-  const valid = kind === "name" ? isName(value) : isIssueKey(value);
+  const valid =
+    (optional && value === undefined) || (kind === "name" ? isName(value) : isIssueKey(value));
   return valid ? children : <NotFound />;
 }
 
@@ -71,11 +74,12 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
           ),
         },
         { path: "activity", element: <Activity /> },
-        { path: "brigade", element: <Brigade /> },
         {
-          path: "brigade/:agent",
+          // One route for the roster and a picked station, so picking another one keeps the roster mounted
+          // (its focus, its scroll and its characters' motion) instead of rebuilding the screen.
+          path: "brigade/:agent?",
           element: (
-            <Guard param="agent" kind="name">
+            <Guard param="agent" kind="name" optional>
               <Brigade />
             </Guard>
           ),

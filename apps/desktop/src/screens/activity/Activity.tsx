@@ -74,7 +74,7 @@ const COLUMNS: DataTableColumn<ActivityRun>[] = [
     header: "Station",
     cell: (run) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={run.agent ?? "unmapped"} size="xs" />
+        <StationAvatar station={run.agent ?? "unmapped"} size="sm" />
         <span className={run.agent === null ? "text-ink-faint" : undefined}>
           {stationName(run.agent)}
         </span>

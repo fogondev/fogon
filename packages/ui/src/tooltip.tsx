@@ -28,7 +28,7 @@ export function Tooltip({ content, children, side = "top", defaultOpen }: Toolti
           side={side}
           sideOffset={6}
           className={cn(
-            "fogon-fade z-(--fogon-z-tooltip) rounded-control border border-surface-border bg-surface-raised px-2 py-1 text-label text-ink-foreground shadow-raised",
+            "fogon-fade z-(--fogon-z-tooltip) rounded-item border border-line-control bg-surface-raised px-2.5 py-1.5 text-body-sm text-ink-foreground shadow-raised",
           )}
         >
           {content}

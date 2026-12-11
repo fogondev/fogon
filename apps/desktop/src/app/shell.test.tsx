@@ -158,12 +158,16 @@ describe("the sidebar adapts to the window", () => {
     for (const link of within(sidebar()).getAllByRole("link")) {
       expect(link.getAttribute("class")).not.toContain("=>");
     }
-    expect(within(kitchen).getByRole("link", { name: "Service" }).className).toContain("h-8");
+    expect(within(kitchen).getByRole("link", { name: "Service" }).className).toContain(
+      "h-(--fogon-row-height)",
+    );
     expect(
       within(kitchen).getByRole("link", { name: "Service" }).getAttribute("aria-current"),
     ).toBe("page");
-    // The Ember keeps its caption for assistive technology.
-    expect(within(sidebar()).getByRole("link", { name: "Kitchen closed" })).toBeTruthy();
+    // The Ember keeps its two lines for assistive technology.
+    expect(
+      within(sidebar()).getByRole("link", { name: "Kitchen closed Looking for fogond" }),
+    ).toBeTruthy();
     // No item is left without a name.
     for (const item of within(sidebar()).getAllByRole("link")) {
       expect(item.textContent?.trim() || item.getAttribute("aria-label")).toBeTruthy();
@@ -407,9 +411,11 @@ describe("the sidebar while the kitchen is closed", () => {
         await user.tab();
       }
       expect(await screen.findByRole("tooltip", { name: reason })).toBeTruthy();
-      // The footer's "Kitchen closed" leads to the screen that says how to open it.
+      // The footer's "Kitchen closed" card says why and leads to the screen that says how to open it.
       expect(
-        within(sidebar()).getByRole("link", { name: "Kitchen closed" }).getAttribute("href"),
+        within(sidebar())
+          .getByRole("link", { name: `Kitchen closed ${reason}` })
+          .getAttribute("href"),
       ).toBe("/welcome");
     });
   }
@@ -437,5 +443,33 @@ describe("the sidebar's Open a folder row", () => {
     });
     const row = within(projects()).getByRole("button", { name: "Open a folder" });
     expect(row.className).toContain("justify-start");
+  });
+});
+
+describe("the zoom in the sidebar footer", () => {
+  it("names the level, zooms in from its menu, keeps the level and goes back to 100 %", async () => {
+    windowOf(1440);
+    renderAt("/service");
+    const user = userEvent.setup();
+    await user.click(within(sidebar()).getByRole("button", { name: "Zoom: 100%" }));
+    const menu = await screen.findByRole("menu", { name: "Zoom: 100%" });
+    expect(within(menu).getByRole("menuitem", { name: /Actual size/ })).toHaveProperty(
+      "dataset.disabled",
+      "",
+    );
+    await user.click(within(menu).getByRole("menuitem", { name: /Zoom in/ }));
+    expect(window.localStorage.getItem("fogon.ui.zoom")).toBe("1.1");
+    const zoomed = within(sidebar()).getByRole("button", { name: "Zoom: 110%" });
+    await user.click(zoomed);
+    await user.click(await screen.findByRole("menuitem", { name: /Actual size/ }));
+    expect(window.localStorage.getItem("fogon.ui.zoom")).toBe("1");
+    expect(within(sidebar()).getByRole("button", { name: "Zoom: 100%" })).toBeTruthy();
+  });
+
+  it("stays in the footer on the rail", () => {
+    windowOf(820);
+    renderAt("/service");
+    expect(mode()).toBe("rail");
+    expect(within(sidebar()).getByRole("button", { name: "Zoom: 100%" })).toBeTruthy();
   });
 });

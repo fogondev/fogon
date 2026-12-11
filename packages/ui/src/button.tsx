@@ -20,16 +20,19 @@ export const ConfirmScope = createContext(false);
 // Disabled keeps the ink readable (faint ink, at least 4.5:1 on the raised fill in both themes) instead of fading
 // the whole control: a faded primary is white on pale tan in the light theme.
 const BASE =
-  "inline-flex shrink-0 items-center justify-center gap-2 rounded-control border font-medium whitespace-nowrap transition-colors duration-150 disabled:pointer-events-none disabled:text-ink-faint";
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-control border whitespace-nowrap transition-colors duration-150 disabled:pointer-events-none disabled:text-ink-faint";
 
 /** The disabled look of the filled variants: the neutral fill and border. */
 const FILLED_DISABLED = "disabled:border-surface-border disabled:bg-surface-raised";
 
+// Andrew's buttons: the primary is Flame on Char at 700, the secondary an outline on the control line at 600, the
+// ghost quiet ink at 500. The outline takes the raised fill under the pointer.
 const STYLES: Record<ButtonVariant, string> = {
-  primary: `border-transparent bg-primary text-primary-foreground hover:opacity-90 ${FILLED_DISABLED}`,
-  secondary: `border-surface-border bg-surface-raised text-ink-foreground hover:bg-surface-border ${FILLED_DISABLED}`,
-  ghost: "border-transparent text-ink-muted hover:bg-surface-raised hover:text-ink-foreground",
-  destructive: `border-transparent bg-status-destructive text-primary-foreground hover:opacity-90 ${FILLED_DISABLED}`,
+  primary: `border-transparent bg-primary font-bold text-primary-foreground hover:opacity-90 ${FILLED_DISABLED}`,
+  secondary: `border-line-control bg-transparent font-semibold text-ink-foreground hover:border-ink-quiet hover:bg-surface-raised ${FILLED_DISABLED}`,
+  ghost:
+    "border-transparent font-medium text-ink-muted hover:bg-surface-raised hover:text-ink-foreground",
+  destructive: `border-transparent bg-status-destructive font-semibold text-primary-foreground hover:opacity-90 ${FILLED_DISABLED}`,
 };
 
 /** The class list of a button, with the destructive variant resolved against the confirm scope. */

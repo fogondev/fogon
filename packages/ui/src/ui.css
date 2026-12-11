@@ -226,3 +226,234 @@ html {
     animation-timing-function: steps(1, jump-none);
   }
 }
+
+/*
+ * The kitchen's pieces (kitchen.tsx; design/critique/reference-study.md, 5.5). Arrivals rise once (`rise`, a card
+ * coming in 6 px up); the lit burner's petals flicker out of phase (the flame tongues' curve); the pass lamp's light
+ * breathes (`lamp`); the bell of the first order up rings (`ring`); a cooking station's cursor blinks (`pulse`).
+ * Reduced motion: no loops, and arrivals only fade.
+ */
+@keyframes fogon-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fogon-petal {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  40% {
+    transform: scale(0.92, 1.16);
+  }
+  70% {
+    transform: scale(1.04, 0.9);
+  }
+}
+
+@keyframes fogon-lamp {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes fogon-bell-ring {
+  0%,
+  78%,
+  100% {
+    transform: rotate(0deg);
+  }
+  82% {
+    transform: rotate(14deg);
+  }
+  87% {
+    transform: rotate(-12deg);
+  }
+  92% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes fogon-cursor {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.fogon-rise {
+  animation: fogon-rise 0.5s var(--fogon-ease-out) both;
+}
+
+/*
+ * A ticket's journey (rail → burner → pass), only on a real change, never on a first render (`useArrivals`):
+ * fired, it drops onto its clip and swings once into its tilt; taken by a station, its key lands on the stove on a
+ * scrap of paper that settles and fades while the petals catch, one after another; up at the pass, the order rises
+ * under the lamp from further down than a plain arrival. Reduced motion: they only fade, the scrap never shows.
+ */
+@keyframes fogon-hang {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px) rotate(-3deg);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(1px) rotate(0.8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) rotate(0deg);
+  }
+}
+
+@keyframes fogon-land {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -22px) rotate(-8deg);
+  }
+  30% {
+    opacity: 1;
+    transform: translate(-50%, 0) rotate(-3deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(-50%, 0) rotate(-3deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 6px) rotate(-3deg) scale(0.92);
+  }
+}
+
+@keyframes fogon-ignite {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes fogon-rise-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fogon-hang {
+  transform-origin: 50% 0;
+  animation: fogon-hang 0.6s var(--fogon-ease-out) both;
+}
+
+.fogon-land {
+  animation: fogon-land 1.4s var(--fogon-ease-out) both;
+}
+
+/* The petals of a burner a ticket just landed on catch one after another, then flicker as before. */
+[data-landing] .fogon-petal-lit {
+  animation:
+    fogon-ignite 0.35s var(--fogon-ease-out) calc(0.25s + var(--fogon-petal, 0) * 0.05s) both,
+    fogon-petal 1.3s var(--fogon-ease-in-out) calc(var(--fogon-petal, 0) * -0.13s) infinite;
+}
+
+.fogon-rise-up {
+  animation: fogon-rise-up 0.6s var(--fogon-ease-out) both;
+}
+
+.fogon-petal-lit {
+  transform-box: fill-box;
+  transform-origin: 50% 90%;
+  animation: fogon-petal 1.3s var(--fogon-ease-in-out) infinite;
+  animation-delay: calc(var(--fogon-petal, 0) * -0.13s);
+}
+
+/* The rail while tickets hide past its end: its last 32 px fade out (the mask only reads alpha). */
+.fogon-rail-scroller[data-more="end"] {
+  mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+}
+
+.fogon-lamp-glow {
+  animation: fogon-lamp 2.8s var(--fogon-ease-in-out) infinite;
+}
+
+.fogon-bell-ring {
+  transform-origin: 50% 20%;
+  animation: fogon-bell-ring 2.4s var(--fogon-ease-in-out) infinite;
+}
+
+.fogon-cursor {
+  animation: fogon-cursor 1.2s steps(2, jump-none) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fogon-rise,
+  .fogon-hang,
+  .fogon-rise-up {
+    animation: fogon-fade-in var(--fogon-duration-slow) var(--fogon-ease-out) both;
+  }
+
+  .fogon-land {
+    animation: none;
+    display: none;
+  }
+
+  [data-landing] .fogon-petal-lit {
+    animation: none;
+  }
+
+  .fogon-petal-lit,
+  .fogon-lamp-glow,
+  .fogon-bell-ring,
+  .fogon-cursor {
+    animation: none;
+  }
+}
+
+/* Sparks rising off the hearth (the welcome screen): each drifts up and fades over 6 to 8 s, then starts again. */
+@keyframes fogon-spark {
+  0% {
+    opacity: 0;
+    transform: translateY(0);
+  }
+  15% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-160px);
+  }
+}
+
+.fogon-spark {
+  animation: fogon-spark var(--fogon-spark-duration, 7s) ease-out var(--fogon-spark-delay, 0s)
+    infinite both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fogon-spark {
+    animation: none;
+    opacity: 0;
+  }
+}

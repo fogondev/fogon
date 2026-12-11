@@ -66,14 +66,14 @@ export function DialogContent({
           }
         }}
         className={cn(
-          "fogon-dialog fixed top-1/2 left-1/2 z-(--fogon-z-dialog) w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-dialog border border-surface-border bg-surface-raised p-5 text-ink-foreground shadow-dialog",
+          "fogon-dialog fixed top-1/2 left-1/2 z-(--fogon-z-dialog) w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-dialog border border-line-control bg-surface-card p-6 text-ink-foreground shadow-dialog",
           className,
         )}
         {...props}
       >
         <ConfirmScope.Provider value={confirm}>
           <div className="flex items-start justify-between gap-4">
-            <Primitive.Title className="text-body-lg font-semibold">{title}</Primitive.Title>
+            <Primitive.Title className="text-body-lg leading-6 font-bold">{title}</Primitive.Title>
             <Primitive.Close asChild>
               <IconButton label="Close" size="sm">
                 <X aria-hidden size={16} strokeWidth={1.75} />
@@ -81,7 +81,7 @@ export function DialogContent({
             </Primitive.Close>
           </div>
           {description === undefined ? null : (
-            <Primitive.Description className="mt-1 text-body-sm text-ink-muted">
+            <Primitive.Description className="mt-1 text-body text-ink-muted">
               {description}
             </Primitive.Description>
           )}

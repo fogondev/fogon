@@ -20,11 +20,11 @@ export function CodeSnippet({ code, copyLabel = "Copy", onCopy, className }: Cod
   return (
     <div
       className={cn(
-        "flex h-(--fogon-control-height-default) min-w-0 max-w-full items-center gap-1 rounded-control border border-surface-border bg-surface-sidebar pr-0.5 pl-3",
+        "flex h-(--fogon-control-height-default) min-w-0 max-w-full items-center gap-1 rounded-control border border-surface-border bg-surface-well pr-0.5 pl-3",
         className,
       )}
     >
-      <code className="min-w-0 flex-1 truncate font-mono text-label text-ink-foreground select-all">
+      <code className="min-w-0 flex-1 truncate font-mono text-body-sm text-ink-foreground select-all">
         {code}
       </code>
       <CopyButton text={code} label={copyLabel} onCopy={onCopy} />

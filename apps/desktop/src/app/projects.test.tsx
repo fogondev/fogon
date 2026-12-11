@@ -531,20 +531,37 @@ describe("the sidebar footer: the kitchen's Ember", () => {
   });
 
   it.each([
-    [kitchen({}), "Kitchen is quiet"],
-    [kitchen({ agents_active: 2 }), "2 cooking"],
-    [kitchen({ agents_active: 1, waiting_at_pass: true }), "Waiting on you at the pass"],
-    [kitchen({ agents_active: 1, waiting_at_pass: true, task_blocked: true }), "A task is blocked"],
-  ])("says the kitchen's state and links to the line (%#)", async (state, text) => {
-    mount({ projects: [project("alpha")], kitchen: state }, "/chat/alpha");
-    const line = await screen.findByText(text);
-    expect(line.closest("a")?.getAttribute("href")).toBe("/line");
-  });
+    [kitchen({}), "Quiet", "Nothing on the burners"],
+    [kitchen({ agents_active: 1 }), "Cooking", "1 agent at work"],
+    [kitchen({ agents_active: 3 }), "Cooking", "3 agents at work"],
+    [
+      kitchen({ agents_active: 1, waiting_at_pass: true }),
+      "Order up",
+      "Waiting on you at the pass",
+    ],
+    [
+      kitchen({ agents_active: 1, waiting_at_pass: true, task_blocked: true }),
+      "Blocked",
+      "A task is blocked",
+    ],
+  ])(
+    "says the kitchen's state and its detail in the Ember card, and links to the line (%#)",
+    async (state, title, detail) => {
+      mount({ projects: [project("alpha")], kitchen: state }, "/chat/alpha");
+      const line = await screen.findByText(detail);
+      const card = line.closest("a") as HTMLElement;
+      expect(card.getAttribute("href")).toBe("/line");
+      expect(within(card).getByText(title)).toBeTruthy();
+      // The card holds the kitchen's Ember at 56 px, as Andrew's sidebar does.
+      expect(card.querySelector('svg[width="56"]')).toBeTruthy();
+      expect(card.hasAttribute("data-ember-card")).toBe(true);
+    },
+  );
 
   it("follows kitchen.changed without asking again", async () => {
     const { push } = mount({ projects: [project("alpha")] }, "/chat/alpha");
-    await screen.findByText("Kitchen is quiet");
+    await screen.findByText("Nothing on the burners");
     await push("kitchen.changed", kitchen({ agents_active: 3 }));
-    expect(await screen.findByText("3 cooking")).toBeTruthy();
+    expect(await screen.findByText("3 agents at work")).toBeTruthy();
   });
 });

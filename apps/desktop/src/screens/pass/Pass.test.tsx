@@ -6,9 +6,11 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrigadeCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
+import { passMoment } from "./Hero.tsx";
 
 const openUrl = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
@@ -169,7 +171,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <RouterProvider router={router} />
+          <BrigadeCharacters>
+            <RouterProvider router={router} />
+          </BrigadeCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,
@@ -204,11 +208,21 @@ describe("the pass screen", () => {
     expect(checks.getByText("Approved")).toBeTruthy();
     expect(checks.getByText(/QA · round 2/)).toBeTruthy();
     expect(checks.getByText(/aaaaaaa/)).toBeTruthy();
+    // The station that checked wears its verdict: approved is done (proud, gold).
+    const character = screen
+      .getByRole("list", { name: "What each station checked" })
+      .querySelector("svg[data-character]");
+    expect(character?.getAttribute("data-role")).toBe("qa");
+    expect(character?.getAttribute("data-state")).toBe("done");
   });
 
-  it("titles the page with the issue, with the way back to Service and the issue", async () => {
+  it("headlines the page with the issue in the hero, the bar keeping the way back and the status", async () => {
     mount();
-    expect(await screen.findByRole("heading", { level: 1, name: "Waitlist" })).toBeTruthy();
+    // One headline: the issue's key and title in the hero, never a second title in the bar.
+    const headline = await screen.findByRole("heading", { level: 1, name: "FOGO-7 Waitlist" });
+    expect(headline.closest("[data-pass-hero]")).not.toBeNull();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("banner").querySelector("h1")).toBeNull();
     const back = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
     expect(back.getByRole("link", { name: "Service" }).getAttribute("href")).toBe("/service");
     expect(back.getByRole("link", { name: "FOGO-7" }).getAttribute("href")).toBe(
@@ -483,6 +497,9 @@ describe("approval cards", () => {
     expect(screen.getByText(/it runs the repository's build scripts/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow always" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    // Deny and Allow always stay near the refusal they answer: the list holds the first of the two columns.
+    const list = screen.getByRole("list", { name: "Approval cards" });
+    expect(list.closest("[class*='@5xl:max-w-[calc(50%-0.375rem)]']")).not.toBeNull();
   });
 
   it("does not offer Allow always for a card that is not allowable", async () => {
@@ -609,5 +626,107 @@ describe("changed after the checks", () => {
       dialog.getByText("The history changed after the checks (the gates approved 44acd3e)"),
     ).toBeTruthy();
     expect(dialog.getAllByText(/after the checks/)).toHaveLength(1);
+  });
+});
+
+describe("the pass's moment", () => {
+  it("calls the order by what the pull requests say, and Ember wears it", () => {
+    const moment = (over: Obj = {}, issue: Obj = {}) =>
+      passMoment(pass(over, issue) as unknown as Parameters<typeof passMoment>[0]);
+    expect(moment()).toMatchObject({ call: "Order up: ready to taste", face: "happy" });
+    expect(moment({ prs: [pr(), pr({ number: 8 })] }).lede).toBe(
+      "2 pull requests linked. Merge them together.",
+    );
+    expect(moment({ prs: [pr({ ci: "pending" })] })).toMatchObject({
+      call: "Order up: CI is still running",
+      face: "curious",
+    });
+    expect(moment({ prs: [pr({ ci: "failing" })] })).toMatchObject({
+      call: "Order up: a check is failing",
+      face: "worried",
+    });
+    expect(moment({ prs: [pr({ state: "merged" })] }).call).toBe("Order up: nothing to merge yet");
+    expect(moment({ github: "unavailable", prs: [] }).call).toBe(
+      "Order up: GitHub is out of reach",
+    );
+    expect(moment({}, { status: "in_dev" })).toMatchObject({
+      call: "Not at the pass yet",
+      face: "focused",
+    });
+  });
+
+  it("puts the issue over the facts with the call as its status line, no kicker above it", async () => {
+    mount();
+    const hero = (await screen.findByText("Order up: ready to taste")).closest("[data-pass-hero]");
+    expect(hero?.textContent).toBe(
+      "FOGO-7 WaitlistOrder up: ready to taste 1 pull request linked.",
+    );
+    // The headline is the first text of the hero: nothing sits above it.
+    const heading = within(hero as HTMLElement).getByRole("heading", { level: 1 });
+    expect(heading.previousElementSibling).toBeNull();
+    const status = within(hero as HTMLElement).getByRole("status");
+    expect(heading.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.querySelector("[data-status-dot]")).not.toBeNull();
+    expect(hero?.querySelector("svg[data-ember]")).not.toBeNull();
+  });
+});
+
+describe("your call, beside the facts on a wide window", () => {
+  const saved = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = saved;
+  });
+
+  function windowOf(width: number) {
+    window.matchMedia = ((query: string) => {
+      const min = /min-width:\s*([\d.]+)px/.exec(query);
+      return {
+        matches: min !== null && width >= Number(min[1]),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }) as unknown as typeof window.matchMedia;
+  }
+
+  it("decides in a card at the top of the aside, Merge first, the same decisions", async () => {
+    windowOf(1440);
+    const user = userEvent.setup();
+    const { count } = mount();
+    const aside = await screen.findByRole("complementary", { name: "Your call" });
+    const decision = within(aside).getByRole("region", { name: "Decision" });
+    const [merge, back] = within(decision).getAllByRole("button");
+    expect(merge?.textContent).toBe("Merge");
+    expect(back?.textContent).toBe("Send back");
+    // One decision on the page: no pinned bar under the facts as well.
+    expect(screen.getAllByRole("region", { name: "Decision" })).toHaveLength(1);
+    await user.click(merge as HTMLElement);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(count("POST", "/merge")).toBe(0);
+  });
+
+  it("composes the facts and your call as one frame, the lists sharing two columns and their edges", async () => {
+    windowOf(2560);
+    mount();
+    const aside = await screen.findByRole("complementary", { name: "Your call" });
+    const main = screen.getByRole("main");
+    // A page about one issue: held at the focus measure, centred, with your call right beside the facts.
+    expect(main.dataset.pageWidth).toBe("focus");
+    const frame = main.querySelector("[data-page-frame]") as HTMLElement;
+    expect(frame.contains(aside)).toBe(true);
+    // PS-3: the pull requests and the checks share the same two columns, so they end on one right edge.
+    for (const name of ["Pull requests", "What each station checked"]) {
+      const list = screen.getByRole("list", { name });
+      expect(list.className).toContain("grid-cols-1");
+      expect(list.className).toContain("@5xl:grid-cols-2");
+    }
+  });
+
+  it("keeps Merge enabled while CI runs, as the bar does", async () => {
+    windowOf(1440);
+    mount({ pass: Response.json(pass({ prs: [pr({ ci: "pending" })] })) });
+    const aside = await screen.findByRole("complementary", { name: "Your call" });
+    const merge = within(aside).getByRole("button", { name: "Merge" }) as HTMLButtonElement;
+    expect(merge.disabled).toBe(false);
   });
 });

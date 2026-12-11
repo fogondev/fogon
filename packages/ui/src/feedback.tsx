@@ -19,7 +19,7 @@ export function InlineCode({ text }: InlineCodeProps) {
           <code
             // biome-ignore lint/suspicious/noArrayIndexKey: the parts are positional and never reorder.
             key={index}
-            className="rounded-[calc(var(--fogon-radius-control)-3px)] bg-surface-raised px-1 py-px font-mono text-label text-ink-foreground"
+            className="rounded-[calc(var(--fogon-radius-control)-3px)] bg-surface-raised px-1 py-px font-mono text-body-sm text-ink-foreground"
           >
             {part}
           </code>
@@ -63,7 +63,7 @@ export function Notice({
     <div
       role={tone === "failure" ? "alert" : "status"}
       className={cn(
-        "flex items-start gap-3 rounded-card border bg-surface-card p-3 text-body-sm",
+        "flex items-start gap-3 rounded-card border bg-surface-card p-3 text-body",
         tone === "failure" ? "border-status-failed" : "border-status-warning",
         className,
       )}
@@ -94,7 +94,7 @@ export type FieldErrorProps = HTMLAttributes<HTMLParagraphElement>;
 
 /** The error under its field, in words that say what to change. Link it with `aria-describedby`. */
 export function FieldError({ className, ...props }: FieldErrorProps) {
-  return <p className={cn("mt-1 text-label text-status-failed", className)} {...props} />;
+  return <p className={cn("mt-1 text-body-sm text-status-failed", className)} {...props} />;
 }
 
 /** Props of {@link FieldHint}. */
@@ -105,7 +105,7 @@ export type FieldHintProps = HTMLAttributes<HTMLParagraphElement>;
  * is why a disabled submit is disabled. Link it with `aria-describedby`; an error replaces it with a `FieldError`.
  */
 export function FieldHint({ className, ...props }: FieldHintProps) {
-  return <p className={cn("mt-1 text-label text-ink-faint", className)} {...props} />;
+  return <p className={cn("mt-1 text-body-sm text-ink-faint", className)} {...props} />;
 }
 
 /** Props of {@link EmptyState}. */
@@ -147,11 +147,11 @@ export function EmptyState({
       {...props}
     >
       {media !== undefined && <div className="mb-1 flex shrink-0 text-ink-faint">{media}</div>}
-      <p className={cn("font-medium text-ink-foreground", page ? "text-body-lg" : "text-body-sm")}>
+      <p className={cn("font-medium text-ink-foreground", page ? "text-body-lg" : "text-body")}>
         {title}
       </p>
       {description === undefined ? null : (
-        <p className={cn("max-w-sm text-ink-muted", page ? "text-body-sm" : "text-label")}>
+        <p className={cn("max-w-sm text-ink-muted", page ? "text-body" : "text-body-sm")}>
           {description}
         </p>
       )}

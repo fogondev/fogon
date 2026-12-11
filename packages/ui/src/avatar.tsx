@@ -1,64 +1,92 @@
+import { type RoleKey, stationRole } from "@fogon/ui-tokens/roles";
 import type { StatusKey } from "@fogon/ui-tokens/status";
 import {
-  ChefHat,
-  FlaskConical,
-  GitPullRequest,
-  Headset,
-  Laptop,
-  type LucideIcon,
-  PencilRuler,
-  ShieldCheck,
-  Wrench,
-} from "lucide-react";
-import type { HTMLAttributes } from "react";
+  type ComponentType,
+  createContext,
+  type HTMLAttributes,
+  type ReactNode,
+  useContext,
+} from "react";
 import { cn } from "./lib/cn.ts";
 import { StatusDot } from "./status.tsx";
 
-/** The avatar sizes: 20, 24, 28, 32 and 40 px. Nothing smaller: an avatar below 20 px stops reading. */
-export type AvatarSize = "xs" | "sm" | "default" | "lg" | "xl";
+/**
+ * The avatar sizes: 20, 24, 28, 32, 40, 56 and 104 px. Nothing smaller: an avatar below 20 px stops reading. `lg`
+ * (32 px) leads a two-line row, `sm` fits a table's row, `xs` sits inside a line of text, `2xl` a card header and
+ * `hero` (104 px) a profile header. The character inside drops detail as it shrinks (`characterDetail`).
+ */
+export type AvatarSize = "xs" | "sm" | "default" | "lg" | "xl" | "2xl" | "hero";
 
 /** Every size, smallest first (the gallery shows each). */
-export const AVATAR_SIZES: readonly AvatarSize[] = ["xs", "sm", "default", "lg", "xl"];
+export const AVATAR_SIZES: readonly AvatarSize[] = [
+  "xs",
+  "sm",
+  "default",
+  "lg",
+  "xl",
+  "2xl",
+  "hero",
+];
 
-const BOX: Record<AvatarSize, { box: string; icon: number; text: string }> = {
-  xs: { box: "size-5", icon: 12, text: "text-caption" },
-  sm: { box: "size-6", icon: 14, text: "text-caption" },
-  default: { box: "size-7", icon: 16, text: "text-label" },
-  lg: { box: "size-8", icon: 16, text: "text-label" },
-  xl: { box: "size-10", icon: 20, text: "text-body-sm" },
+/** Each size: the box, its px, the tile's radius (`size x 0.28`, as Andrew's profile tile) and the initials' text. */
+const BOX: Record<AvatarSize, { box: string; px: number; radius: string; text: string }> = {
+  xs: { box: "size-5", px: 20, radius: "rounded-[6px]", text: "text-label" },
+  sm: { box: "size-6", px: 24, radius: "rounded-[7px]", text: "text-label" },
+  default: { box: "size-7", px: 28, radius: "rounded-[8px]", text: "text-label" },
+  lg: { box: "size-8", px: 32, radius: "rounded-[9px]", text: "text-body-sm" },
+  xl: { box: "size-10", px: 40, radius: "rounded-[11px]", text: "text-body" },
+  "2xl": { box: "size-14", px: 56, radius: "rounded-[16px]", text: "text-body-lg" },
+  hero: { box: "size-26", px: 104, radius: "rounded-[29px]", text: "text-title" },
 };
 
-/** A station's look: its role color (fill, ring, ink) and its gear as a Lucide icon. */
-interface Look {
-  color: string;
-  icon: LucideIcon;
+/**
+ * The tile of each role: its colour at 10 % for the fill and 28 % for the edge, and the ink of the initials
+ * (`--fogon-color-role-*`, both themes). Static class names, so Tailwind finds them.
+ */
+const TILES: Readonly<Record<RoleKey, string>> = {
+  "chief-of-staff":
+    "bg-role-chief-of-staff/10 text-role-chief-of-staff ring-role-chief-of-staff/28",
+  developer: "bg-role-developer/10 text-role-developer ring-role-developer/28",
+  qa: "bg-role-qa/10 text-role-qa ring-role-qa/28",
+  "ci-gate": "bg-role-ci-gate/10 text-role-ci-gate ring-role-ci-gate/28",
+  architect: "bg-role-architect/10 text-role-architect ring-role-architect/28",
+  devops: "bg-role-devops/10 text-role-devops ring-role-devops/28",
+  ciso: "bg-role-ciso/10 text-role-ciso ring-role-ciso/28",
+  unknown: "bg-surface-raised text-ink-muted ring-surface-border",
+};
+
+/** How much a station's character moves: `calm` in rows, `lively` in a header, `still` not at all. */
+export type StationCharacterMotion = "lively" | "calm" | "still";
+
+/** What {@link StationAvatar} asks of the character it draws (`RoleCharacter` of `@fogon/brand` fits). */
+export interface StationCharacterProps {
+  station: string;
+  agent?: string;
+  state?: StatusKey;
+  /** The width and height in px. */
+  size: number;
+  motion?: StationCharacterMotion;
+  /** Always: the avatar carries the accessible name. */
+  decorative: true;
 }
 
-// The five role colors of the brand (`--fogon-color-role-*`, both themes); the gear follows `design/brand/brigade`.
-const LOOKS: Readonly<Record<string, Look>> = {
-  "chief-of-staff": {
-    color: "bg-role-chief-of-staff/15 text-role-chief-of-staff ring-role-chief-of-staff/30",
-    icon: Headset,
-  },
-  architect: {
-    color: "bg-role-architect/15 text-role-architect ring-role-architect/30",
-    icon: PencilRuler,
-  },
-  developer: {
-    color: "bg-role-developer/15 text-role-developer ring-role-developer/30",
-    icon: Laptop,
-  },
-  devops: { color: "bg-role-devops/15 text-role-devops ring-role-devops/30", icon: Wrench },
-  ciso: { color: "bg-role-ciso/15 text-role-ciso ring-role-ciso/30", icon: ShieldCheck },
-};
+/**
+ * The character slot. `@fogon/ui` sits below `@fogon/brand` in the package graph, so it cannot import the
+ * characters; the app fills the slot once with `RoleCharacter` (`app/App.tsx`). Without it the avatar shows the
+ * station's initials in its tile.
+ */
+const CharacterSlot = createContext<ComponentType<StationCharacterProps> | null>(null);
 
-const NEUTRAL = "bg-surface-raised text-ink-muted ring-surface-border";
-
-/** Stations outside the five keep the neutral color but still get a meaningful icon. */
-const EXTRA_ICONS: Readonly<Record<string, LucideIcon>> = {
-  qa: FlaskConical,
-  "ci-gate": GitPullRequest,
-};
+/** Gives every {@link StationAvatar} below it the brand's characters. */
+export function StationCharacterProvider({
+  character,
+  children,
+}: {
+  character: ComponentType<StationCharacterProps>;
+  children: ReactNode;
+}) {
+  return <CharacterSlot.Provider value={character}>{children}</CharacterSlot.Provider>;
+}
 
 /** Words an initial never stands for: `chief-of-staff` is "CS". */
 const SMALL_WORDS = new Set(["of", "the", "and"]);
@@ -74,11 +102,20 @@ function initials(station: string): string {
 
 /** Props of {@link StationAvatar}. */
 export interface StationAvatarProps extends Omit<HTMLAttributes<HTMLSpanElement>, "children"> {
-  /** The station's slug (`developer`, `chief-of-staff`, or a custom one). */
+  /** The station's role slug (`developer`, `chief-of-staff`, or a custom one). */
   station: string;
+  /** The agent's name: the CI gate is told apart by it (`ci-gate`, whose role is `devops`). */
+  agent?: string;
+  /** The station's state; the character shows it. Without one the station rests, awake. */
+  state?: StatusKey;
   size?: AvatarSize;
-  /** The role's gear as an icon (default), or the station's initials. */
-  variant?: "icon" | "initials";
+  /**
+   * `character` in its role's tile (the default), `bare` without the tile (burners, heroes), or the station's
+   * `initials`. `icon` is the old name of `character`.
+   */
+  variant?: "character" | "bare" | "initials" | "icon";
+  /** The character's motion budget; by default calm up to 40 px (rows) and lively from 56 px. */
+  motion?: StationCharacterMotion;
   /** A state dot on its corner. */
   status?: StatusKey;
   /** The accessible name, when the avatar stands alone; without it, it is decorative next to the name. */
@@ -86,41 +123,74 @@ export interface StationAvatarProps extends Omit<HTMLAttributes<HTMLSpanElement>
 }
 
 /**
- * A station's avatar in its role color, fixed size (never shrinks). The brand's Ember stays for the brand moments
- * (burners, the empty kitchen); rows, tables and chat authors use this.
+ * A station's avatar: its character (`@fogon/brand`, through {@link StationCharacterProvider}), in a tile of its
+ * role colour, fixed size (never shrinks).
+ * Rows (the burners, the line), tables, the pass's checks and chat authors use it; the brand's Ember stays for brand
+ * moments (empty states, Welcome, the sidebar footer).
  */
 export function StationAvatar({
   station,
+  agent,
+  state,
   size = "default",
-  variant = "icon",
+  variant = "character",
+  motion,
   status,
   label,
   className,
   ...props
 }: StationAvatarProps) {
-  const look = LOOKS[station];
-  const Icon = look?.icon ?? EXTRA_ICONS[station] ?? ChefHat;
+  const Character = useContext(CharacterSlot);
+  const role = stationRole(station, agent);
   const box = BOX[size];
+  const bare = variant === "bare";
+  if (station === "" || station === "unmapped") {
+    // A run no station took: an empty station's slot (a dashed tile with a dot), so no character suggests a
+    // station that is not there. Its name beside it says "No station".
+    return (
+      <span
+        data-station={station}
+        data-unattributed
+        {...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
+        className={cn(
+          "relative inline-grid shrink-0 place-items-center border border-dashed border-line-control",
+          box.box,
+          box.radius,
+          className,
+        )}
+        {...props}
+      >
+        <span className="size-1.5 rounded-full bg-ink-faint" />
+      </span>
+    );
+  }
   return (
     <span
       data-station={station}
       {...(label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
       className={cn(
-        "relative inline-grid shrink-0 place-items-center rounded-full font-semibold ring-1 ring-inset",
+        "relative inline-grid shrink-0 place-items-center font-semibold",
         box.box,
-        box.text,
-        look?.color ?? NEUTRAL,
+        box.radius,
+        bare ? null : ["ring-1 ring-inset", box.text, TILES[role]],
         className,
       )}
       {...props}
     >
-      {variant === "icon" ? (
-        <Icon aria-hidden size={box.icon} strokeWidth={1.75} />
-      ) : (
+      {variant === "initials" || Character === null ? (
         initials(station)
+      ) : (
+        <Character
+          station={station}
+          agent={agent}
+          state={state}
+          size={box.px}
+          motion={motion}
+          decorative
+        />
       )}
       {status !== undefined && (
-        // The cut-out keeps the dot apart from the avatar's ring.
+        // The cut-out keeps the dot apart from the avatar's edge.
         <span className="absolute -right-1 -bottom-1 grid place-items-center rounded-full bg-surface-background p-0.5">
           <StatusDot status={status} decorative />
         </span>
@@ -133,7 +203,7 @@ export function StationAvatar({
 export interface MonogramProps extends Omit<HTMLAttributes<HTMLSpanElement>, "children"> {
   /** The project's name; its first letter is drawn. */
   name: string;
-  size?: Exclude<AvatarSize, "xl">;
+  size?: Exclude<AvatarSize, "xl" | "2xl" | "hero">;
   /** The current project: filled with the primary color. */
   active?: boolean;
   /** The accessible name, when it stands alone; decorative next to the name by default. */

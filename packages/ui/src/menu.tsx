@@ -62,21 +62,21 @@ export function Menu({
           align={align}
           sideOffset={4}
           aria-label={label}
-          className="fogon-pop z-(--fogon-z-popover) min-w-44 rounded-control border border-surface-border bg-surface-raised p-1 text-ink-foreground shadow-overlay"
+          className="fogon-pop z-(--fogon-z-popover) min-w-48 rounded-control border border-line-control bg-surface-raised p-1 text-ink-foreground shadow-overlay"
         >
           {items.map((item, index) =>
             item.type === "separator" ? (
               <DropdownMenu.Separator
                 // biome-ignore lint/suspicious/noArrayIndexKey: separators have no identity.
                 key={index}
-                className="-mx-1 my-1 h-px bg-surface-border"
+                className="-mx-1 my-1 h-px bg-line-divider"
               />
             ) : (
               <DropdownMenu.Item
                 key={item.label}
                 disabled={item.disabled}
                 onSelect={item.onSelect}
-                className="flex h-8 cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] px-2 text-body-sm outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
+                className="flex h-(--fogon-control-height-default) cursor-default items-center gap-2.5 rounded-[calc(var(--fogon-radius-control)-4px)] px-2.5 text-body outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
               >
                 {item.icon !== undefined && (
                   <span className="flex shrink-0 text-ink-muted">{item.icon}</span>

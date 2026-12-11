@@ -1,5 +1,6 @@
 import type { components } from "@fogon/fogond-client";
 import {
+  AnswerOption,
   Button,
   Card,
   IssueLink,
@@ -86,7 +87,7 @@ function Frame({
 
 function Answered({ children }: { children: React.ReactNode }) {
   return (
-    <p className="flex items-start gap-1.5 text-body-sm text-ink-muted">
+    <p className="flex items-start gap-1.5 text-body text-ink-muted">
       <Check
         aria-hidden
         size={16}
@@ -127,15 +128,11 @@ function Options({
         <ul className={detailed ? "flex flex-col items-start gap-2" : "flex flex-wrap gap-2"}>
           {options.map((option) => (
             <li key={option.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-              <Button
-                size="sm"
-                disabled={disabled}
-                onClick={() => onAnswer(option.id, option.label)}
-              >
+              <AnswerOption disabled={disabled} onClick={() => onAnswer(option.id, option.label)}>
                 {option.label}
-              </Button>
+              </AnswerOption>
               {option.detail === undefined ? null : (
-                <span className="min-w-0 text-label text-ink-muted">
+                <span className="min-w-0 text-body-sm text-ink-muted">
                   <SafeText text={option.detail} />
                 </span>
               )}
@@ -144,7 +141,7 @@ function Options({
         </ul>
       ) : null}
       {freeText ? (
-        <p className="text-label text-ink-muted">Or answer in your own words below.</p>
+        <p className="text-body-sm text-ink-muted">Or answer in your own words below.</p>
       ) : null}
     </div>
   );
@@ -188,7 +185,7 @@ export function CardView({
           icon={CircleHelp}
           lead={
             <div className="flex min-w-0 flex-col gap-1">
-              <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-ink-muted">
+              <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-body-sm text-ink-muted">
                 <StationAvatar station={card.from_role} size="xs" />
                 <span>{stationName(card.from_role)} asks on</span>
                 <PassLink issueKey={card.issue} />
@@ -227,7 +224,7 @@ export function CardView({
             ))}
           </ol>
           {card.issues.length > 0 ? (
-            <p className="flex flex-wrap gap-x-3 gap-y-1 text-body-sm">
+            <p className="flex flex-wrap gap-x-3 gap-y-1 text-body">
               {card.issues.map((key) => (
                 <PassLink key={key} issueKey={key} />
               ))}
@@ -281,7 +278,7 @@ export function CardView({
             </p>
           }
         >
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-ink-muted">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-ink-muted">
             <StatusBadge size="sm" {...state} />
             {card.issue === null ? null : <PassLink issueKey={card.issue} />}
             <span className="tabular-nums">

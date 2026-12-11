@@ -2,8 +2,9 @@ import type { InputHTMLAttributes, ReactNode, Ref, TextareaHTMLAttributes } from
 import { cn } from "./lib/cn.ts";
 import { type ControlSize, HEIGHT, MIN_HEIGHT, PADDING } from "./lib/size.ts";
 
+// Andrew's fields: the control line on the page's own dark, so a field reads as a well on a card as on the page.
 const FIELD =
-  "w-full rounded-control border border-surface-border bg-surface-card text-ink-foreground placeholder:text-ink-faint transition-colors duration-150 hover:border-ink-quiet focus-visible:outline-offset-0 aria-[invalid=true]:border-status-failed disabled:cursor-not-allowed disabled:bg-surface-raised disabled:text-ink-faint";
+  "w-full rounded-control border border-line-control bg-surface-background text-ink-foreground placeholder:text-ink-faint transition-colors duration-150 hover:border-ink-quiet focus-visible:outline-offset-0 aria-[invalid=true]:border-status-failed disabled:cursor-not-allowed disabled:bg-surface-raised disabled:text-ink-faint";
 
 /** Props of {@link Input}. */
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
@@ -35,7 +36,7 @@ export function Input({
         FIELD,
         HEIGHT[size],
         PADDING[size],
-        leading !== undefined && "pl-8",
+        leading !== undefined && "pl-9",
         trailing !== undefined && "pr-8",
         className,
       )}
@@ -48,7 +49,7 @@ export function Input({
   return (
     <div data-input-field className={cn("relative flex w-full items-center", fieldClassName)}>
       {leading !== undefined && (
-        <span className="pointer-events-none absolute left-2.5 flex items-center text-ink-faint">
+        <span className="pointer-events-none absolute left-3 flex items-center text-ink-faint">
           {leading}
         </span>
       )}
@@ -73,7 +74,7 @@ export interface TextareaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaE
 export function Textarea({ size = "xl", className, ...props }: TextareaProps) {
   return (
     <textarea
-      className={cn(FIELD, MIN_HEIGHT[size], PADDING[size], "resize-none py-2", className)}
+      className={cn(FIELD, MIN_HEIGHT[size], PADDING[size], "resize-none py-3", className)}
       {...props}
     />
   );

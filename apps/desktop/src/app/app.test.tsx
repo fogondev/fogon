@@ -53,7 +53,8 @@ describe("routes", () => {
     ["/line/developer", "Developer"],
     ["/activity", "Activity"],
     ["/brigade", "Brigade"],
-    ["/brigade/architect", "Architect"],
+    // The roster holds the screen's title; the picked station is its profile's heading beside it.
+    ["/brigade/architect", "Brigade"],
     ["/pass/FOGO-152", "The pass"],
   ];
 
@@ -63,6 +64,11 @@ describe("routes", () => {
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy();
     });
   }
+
+  it("/brigade/architect opens that station's profile beside the roster", () => {
+    renderAt("/brigade/architect");
+    expect(screen.getByRole("heading", { level: 2, name: "Architect" })).toBeTruthy();
+  });
 
   it("renders not-found for an unknown route", () => {
     renderAt("/nope");
@@ -97,7 +103,7 @@ describe("/dev/gallery", () => {
     expect(within(gallery).getByText("#0E0B09")).toBeTruthy();
     expect(within(gallery).getByRole("heading", { name: "Type scale" })).toBeTruthy();
     expect(within(gallery).getByText("body · 14px")).toBeTruthy();
-    expect(within(gallery).getByText("default · 32px")).toBeTruthy();
+    expect(within(gallery).getByText("default · 36px")).toBeTruthy();
   });
 
   it("shows the light palette for ?theme=light and passes ?fixture through", async () => {

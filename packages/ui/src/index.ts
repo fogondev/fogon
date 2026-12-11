@@ -7,6 +7,9 @@ export {
   type MonogramProps,
   StationAvatar,
   type StationAvatarProps,
+  type StationCharacterMotion,
+  type StationCharacterProps,
+  StationCharacterProvider,
 } from "./avatar.tsx";
 export {
   Breadcrumb,
@@ -24,6 +27,14 @@ export {
   type IconButtonProps,
 } from "./button.tsx";
 export { useChangeFlash } from "./change-flash.ts";
+export {
+  AnswerOption,
+  type AnswerOptionProps,
+  Bubble,
+  type BubbleProps,
+  QuickReply,
+  type QuickReplyProps,
+} from "./chat.tsx";
 export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {
@@ -73,6 +84,30 @@ export { Input, type InputProps, Textarea, type TextareaProps } from "./input.ts
 export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
 export { Kbd, type KbdProps } from "./kbd.tsx";
 export {
+  Burner,
+  BurnerCard,
+  type BurnerCardProps,
+  type BurnerProps,
+  OrderUp,
+  type OrderUpProps,
+  PassLamp,
+  type PassLampProps,
+  Rail,
+  type RailProps,
+  RailTicket,
+  type RailTicketProps,
+  roleInk,
+  type TerminalLine,
+  TerminalTail,
+  type TerminalTailProps,
+  TicketLog,
+  type TicketLogEntry,
+  type TicketLogProps,
+  TicketPaper,
+  type TicketPaperProps,
+  useArrivals,
+} from "./kitchen.tsx";
+export {
   billingLabel,
   ciLabel,
   dayLabel,
@@ -99,6 +134,7 @@ export {
   refusalReasonLabel,
   reviewLabel,
   runStatus,
+  stationCharacterState,
   stationName,
   stationStateLabel,
   stationStatus,
@@ -109,6 +145,8 @@ export {
 export {
   Page,
   type PageAlign,
+  type PageAsideBelow,
+  type PageAsideFrom,
   PageHeader,
   type PageHeaderProps,
   type PageProps,
@@ -134,9 +172,11 @@ export {
   ListSkeleton,
   type ListSkeletonProps,
 } from "./list.tsx";
+export { MasterDetail, type MasterDetailProps } from "./master-detail.tsx";
 export { Menu, type MenuItem, type MenuProps } from "./menu.tsx";
 export { OutsideLink, type OutsideLinkProps } from "./outside-link.tsx";
 export { PathText, type PathTextProps } from "./path-text.tsx";
+export { ProfileHeader, type ProfileHeaderProps } from "./profile-header.tsx";
 export {
   type DeltaTone,
   KeyValue,
@@ -168,17 +208,24 @@ export {
   type StatusBadgeProps,
   StatusDot,
   type StatusDotProps,
+  StatusPill,
+  type StatusPillProps,
 } from "./status.tsx";
 export { Step, type StepProps, Steps, type StepsProps } from "./steps.tsx";
 export {
   Card,
   type CardPadding,
   type CardProps,
+  type CardVariant,
   CHIP_TONES,
   Chip,
   type ChipProps,
   type ChipTone,
   Skeleton,
+  TAG_TONES,
+  Tag,
+  type TagProps,
+  type TagTone,
 } from "./surface.tsx";
 export {
   Tabs,

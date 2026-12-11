@@ -2,6 +2,7 @@ import {
   AVATAR_SIZES,
   Button,
   billingLabel,
+  Card,
   CellValue,
   CodeSnippet,
   ciLabel,
@@ -83,6 +84,21 @@ export const GALLERY_STATIONS = [
   "ciso",
   "qa",
   "release-manager",
+] as const;
+
+/** A brigade of six in every state, for the list's motion budget. */
+const LIST_OF_SIX = [
+  {
+    agent: "chief-of-staff",
+    role: "chief-of-staff",
+    state: "waiting",
+    note: "Asks you about FOGO-4",
+  },
+  { agent: "developer", role: "developer", state: "cooking", note: "FOGO-2 · Landing hero" },
+  { agent: "qa", role: "qa", state: "idle", note: "Nothing on the burner" },
+  { agent: "ci-gate", role: "devops", state: "blocked", note: "FOGO-7 · waiting on a runner" },
+  { agent: "dev-back", role: "developer", state: "failed", note: "FOGO-9 · the run stopped" },
+  { agent: "reviewer", role: "qa", state: "done", note: "FOGO-1 · approved" },
 ] as const;
 
 /** Issues on the service board, as the gallery's rows show them. */
@@ -193,7 +209,7 @@ const RUN_COLUMNS: DataTableColumn<GalleryRun>[] = [
     header: "Station",
     cell: (run) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={run.station} size="xs" />
+        <StationAvatar station={run.station} size="sm" />
         {stationName(run.station)}
       </span>
     ),
@@ -241,7 +257,7 @@ function StationPicker() {
           key={station}
           value={station}
           title={stationName(station)}
-          leading={<StationAvatar station={station} size="xs" />}
+          leading={<StationAvatar station={station} size="sm" />}
           disabled={station === "devops"}
         />
       ))}
@@ -295,7 +311,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
   "status-dot": () => (
     <div className="flex flex-wrap items-center gap-5">
       {STATUS_KEYS.map((status) => (
-        <span key={status} className="inline-flex items-center gap-2 text-body-sm text-ink-muted">
+        <span key={status} className="inline-flex items-center gap-2 text-body text-ink-muted">
           <StatusDot status={status} decorative />
           {status}
         </span>
@@ -303,29 +319,53 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     </div>
   ),
   "station-avatar": () => (
-    <div className="flex flex-col gap-4">
-      {(["icon", "initials"] as const).map((variant) => (
+    <div className="flex flex-col gap-5">
+      {(["character", "initials"] as const).map((variant) => (
         <div key={variant} className="flex flex-wrap items-center gap-3">
           {GALLERY_STATIONS.map((station) => (
             <StationAvatar
               key={station}
               station={station}
               variant={variant}
+              size="lg"
               label={stationName(station)}
             />
           ))}
+          <StationAvatar
+            station="devops"
+            agent="ci-gate"
+            variant={variant}
+            size="lg"
+            label="CI gate"
+          />
         </div>
       ))}
       <div className="flex flex-wrap items-end gap-3">
         {AVATAR_SIZES.map((size) => (
-          <StationAvatar key={size} station="developer" size={size} status="cooking" />
+          <StationAvatar key={size} station="developer" size={size} state="cooking" />
         ))}
-        <StationAvatar station="chief-of-staff" size="lg" status="waiting" />
-        <StationAvatar station="ciso" size="lg" status="idle" />
+        <StationAvatar station="chief-of-staff" size="lg" state="waiting" status="waiting" />
+        <StationAvatar station="qa" size="hero" variant="bare" state="done" />
       </div>
+      {/* The motion budget in a list: six stations, and only the cooking and waiting ones move. */}
+      <Card padding="list" className="max-w-xl">
+        <List label="Six stations">
+          {LIST_OF_SIX.map((row) => (
+            <ListRow
+              key={row.agent}
+              leading={
+                <StationAvatar station={row.role} agent={row.agent} state={row.state} size="lg" />
+              }
+              title={stationName(row.agent)}
+              description={row.note}
+              trailing={<StatusBadge status={row.state} size="sm" />}
+            />
+          ))}
+        </List>
+      </Card>
       <ul className="flex max-w-xs flex-col gap-2">
         {GALLERY_STATIONS.slice(0, 5).map((station) => (
-          <li key={station} className="flex items-center gap-2 text-body-sm text-ink-foreground">
+          <li key={station} className="flex items-center gap-2 text-body text-ink-foreground">
             <StationAvatar station={station} size="xs" />
             {stationName(station)}
           </li>
@@ -343,7 +383,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     </div>
   ),
   "issue-link": () => (
-    <div className="flex max-w-sm flex-col gap-2 text-body-sm">
+    <div className="flex max-w-sm flex-col gap-2 text-body">
       <IssueLink issueKey="FOGO-2" title="Landing page hero and pricing copy" href="#issue" />
       <IssueLink
         issueKey="FOGO-153"
@@ -362,7 +402,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     </div>
   ),
   kbd: () => (
-    <div className="flex flex-wrap items-center gap-4 text-body-sm text-ink-muted">
+    <div className="flex flex-wrap items-center gap-4 text-body text-ink-muted">
       <span className="inline-flex items-center gap-2">
         Search <Kbd keys={["⌘", "K"]} label="Command K" />
       </span>
@@ -386,7 +426,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               key={issue.key}
               href={`#${issue.key}`}
               selected={index === 1}
-              leading={<StationAvatar station={issue.station} size="xs" />}
+              leading={<StationAvatar station={issue.station} size="sm" />}
               title={<IssueLink issueKey={issue.key} title={issue.title} />}
               trailing={<Timestamp at={minutesAgo(issue.waited)} now={NOW} timeZone={ZONE} />}
               actions={
@@ -402,7 +442,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
             <ListRow
               key={burner.station}
               href={`#${burner.station}`}
-              leading={<StationAvatar station={burner.station} size="sm" />}
+              leading={<StationAvatar station={burner.station} size="lg" />}
               title={stationName(burner.station)}
               description={
                 burner.issue === null
@@ -551,14 +591,14 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         {
           id: "1",
           at: minutesAgo(42),
-          icon: <MessageSquare size={12} strokeWidth={1.75} />,
+          icon: <MessageSquare size={14} strokeWidth={1.75} />,
           actor: stationName("chief-of-staff"),
           text: "handed FOGO-2 to the Developer",
         },
         {
           id: "2",
           at: minutesAgo(38),
-          icon: <GitBranch size={12} strokeWidth={1.75} />,
+          icon: <GitBranch size={14} strokeWidth={1.75} />,
           actor: stationName("developer"),
           text: "Created the branch",
           object: "fogon/FOGO-2",
@@ -566,7 +606,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         {
           id: "3",
           at: minutesAgo(31),
-          icon: <FilePen size={12} strokeWidth={1.75} />,
+          icon: <FilePen size={14} strokeWidth={1.75} />,
           actor: stationName("developer"),
           text: "Edited",
           object: "apps/site/src/components/landing/pricing/Hero.astro",
@@ -575,7 +615,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         {
           id: "4",
           at: minutesAgo(29),
-          icon: <Terminal size={12} strokeWidth={1.75} />,
+          icon: <Terminal size={14} strokeWidth={1.75} />,
           actor: stationName("developer"),
           text: "Ran",
           object: "pnpm --filter site test",

@@ -20,6 +20,7 @@ import {
   refusalReasonLabel,
   reviewLabel,
   runStatus,
+  stationCharacterState,
   stationName,
   stationStatus,
   tierLabel,
@@ -101,6 +102,17 @@ describe("station and run states", () => {
   });
 });
 
+describe("stationCharacterState", () => {
+  it("is the vocabulary's state, except that a listening or handed-off station rests awake", () => {
+    expect(stationCharacterState("cooking")).toBe("cooking");
+    expect(stationCharacterState("waiting_on_you")).toBe("waiting");
+    expect(stationCharacterState("idle")).toBe("idle");
+    expect(stationCharacterState("listening")).toBeUndefined();
+    expect(stationCharacterState("handed_off")).toBeUndefined();
+    expect(stationCharacterState("something_new")).toBe("idle");
+  });
+});
+
 describe("githubProblem", () => {
   it("says what is wrong and how to fix it, without the reason code", () => {
     expect(githubProblem("gh_signed_out")).toEqual({
@@ -141,6 +153,16 @@ describe("number formats", () => {
     expect(formatDuration(273_600)).toBe("3d 4h");
     expect(formatDuration(-1)).toBeNull();
     expect(formatDuration(null)).toBeNull();
+  });
+
+  it("says a wait coarsely: whole minutes up to an hour, no zero tail", () => {
+    expect(formatDuration(600, { coarse: true })).toBe("10m");
+    expect(formatDuration(744, { coarse: true })).toBe("12m");
+    expect(formatDuration(30, { coarse: true })).toBe("under 1m");
+    expect(formatDuration(7_200, { coarse: true })).toBe("2h");
+    expect(formatDuration(7_530, { coarse: true })).toBe("2h 5m");
+    expect(formatDuration(507_600, { coarse: true })).toBe("5d 21h");
+    expect(formatDuration(432_000, { coarse: true })).toBe("5d");
   });
 
   it("formats token counts compactly", () => {

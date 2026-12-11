@@ -208,7 +208,7 @@ const ROLE_COLUMNS: DataTableColumn<Row>[] = [
     header: "Role",
     cell: (r) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={text(r.role) ?? "unmapped"} size="xs" />
+        <StationAvatar station={text(r.role) ?? "unmapped"} size="sm" />
         {stationName(text(r.role))}
       </span>
     ),
@@ -372,7 +372,7 @@ function Document({ doc }: { doc: Doc }) {
             <InlineWarning size="sm">{`No price for: ${unpriced.join(", ")}`}</InlineWarning>
           )}
           {subscription.length === 0 ? null : (
-            <p className="text-label text-ink-muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</p>
+            <p className="text-body-sm text-ink-muted">{`Billed by subscription (tokens only): ${subscription.join(", ")}`}</p>
           )}
           {incomplete.length === 0 ? null : (
             <InlineWarning size="sm">{`Timelines cut short for: ${incomplete.join(", ")}`}</InlineWarning>

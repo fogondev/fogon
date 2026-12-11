@@ -249,7 +249,7 @@ export function DateRangePicker({
               >
                 <ChevronLeft aria-hidden size={16} strokeWidth={1.75} />
               </IconButton>
-              <p aria-hidden className="text-body-sm font-medium">
+              <p aria-hidden className="text-body font-medium">
                 {monthLabel}
               </p>
               <IconButton
@@ -329,7 +329,7 @@ export function DateRangePicker({
                 ))}
               </tbody>
             </table>
-            <p aria-live="polite" className="text-label text-ink-muted">
+            <p aria-live="polite" className="text-body-sm text-ink-muted">
               {pending !== null
                 ? `${formatDateRange({ since: pending, until: pending }, today)}: pick the other end`
                 : value.since === null && value.until === null

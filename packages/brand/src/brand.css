@@ -229,3 +229,374 @@
     animation: none;
   }
 }
+
+/*
+ * The brigade's characters (RoleCharacter, `.rc`): EmberStates' and EmberV2's keyframes and timings. The root's
+ * `data-state` picks the loops and `data-motion` the budget: `calm` for lists, `lively` for a hero, `still` for
+ * nothing. Only transform and opacity move. `--rc-phase` offsets each station so a row never moves in lockstep.
+ */
+/* Only the moving parts measure from their own box: a `transform` attribute (the pencil, the needle) keeps the
+   frame's coordinates. */
+.rc
+  :is(
+    .rc-fig,
+    .rc-t,
+    .rc-bd,
+    .rc-eye,
+    .rc-h,
+    .rc-sp,
+    .rc-burst,
+    .rc-smoke,
+    .rc-z,
+    .rc-drip,
+    .rc-needle
+  ) {
+  transform-box: fill-box;
+}
+
+.rc-fig,
+.rc-t,
+.rc-bd {
+  transform-origin: 50% 100%;
+}
+
+.rc-eye,
+.rc-h,
+.rc-smoke,
+.rc-burst {
+  transform-origin: 50% 50%;
+}
+
+.rc-needle {
+  transform-origin: 50% 100%;
+}
+
+/* The body's shape says the state even when nothing moves: embers sit low, ash has nearly gone out. */
+.rc[data-body="embers"] .rc-t {
+  transform: scale(0.94, 0.8);
+}
+.rc[data-body="ash"] .rc-t {
+  transform: scale(0.9, 0.62);
+}
+.rc:is([data-body="embers"], [data-body="ash"], [data-state="blocked"]) .rc-h {
+  transform: translateY(3px);
+}
+
+/* calm: the list budget. Only cooking and waiting loop; idle breathes, barely. */
+.rc[data-motion="calm"][data-state="cooking"] .rc-t {
+  animation: fe-tA 1.3s cubic-bezier(0.45, 0.05, 0.55, 0.95) var(--rc-phase, 0s) infinite;
+}
+.rc[data-motion="calm"][data-state="cooking"] .rc-t2 {
+  animation-name: fe-tB;
+  animation-duration: 1.05s;
+}
+.rc[data-motion="calm"][data-state="cooking"] .rc-t3 {
+  animation-name: fe-tC;
+  animation-duration: 1.6s;
+}
+.rc[data-motion="calm"][data-state="cooking"] .rc-sp {
+  animation: rc-spark 2.4s ease-out infinite;
+}
+.rc[data-motion="calm"]:is([data-state="cooking"], [data-state="waiting"]) .rc-eye {
+  animation: fe-bl 5s infinite;
+}
+.rc[data-motion="calm"][data-state="waiting"] .rc-fig {
+  animation: rc-bob-soft 1.8s ease-in-out var(--rc-phase, 0s) infinite;
+}
+.rc[data-motion="calm"][data-state="idle"] .rc-fig {
+  animation: rc-glow 3.2s ease-in-out var(--rc-phase, 0s) infinite;
+}
+
+/* lively: a hero or a profile tile, every loop of the state. */
+.rc[data-motion="lively"]:not([data-state="idle"], [data-state="failed"]) .rc-t {
+  animation: fe-tA 1.3s cubic-bezier(0.45, 0.05, 0.55, 0.95) var(--rc-phase, 0s) infinite;
+}
+.rc[data-motion="lively"]:not([data-state="idle"], [data-state="failed"]) .rc-t2 {
+  animation-name: fe-tB;
+  animation-duration: 1.05s;
+}
+.rc[data-motion="lively"]:not([data-state="idle"], [data-state="failed"]) .rc-t3 {
+  animation-name: fe-tC;
+  animation-duration: 1.6s;
+}
+.rc[data-motion="lively"]:not([data-state="idle"], [data-state="failed"], [data-state="done"])
+  .rc-eye {
+  animation: fe-bl 5s infinite;
+}
+.rc[data-motion="lively"]:is([data-state="waiting"], [data-state="done"], [data-state="resting"])
+  .rc-h {
+  animation: fe-hv 2.2s ease-in-out infinite;
+}
+.rc[data-motion="lively"][data-state] .rc-h.rc-h2 {
+  animation-delay: 0.6s;
+}
+
+/* cooking: the flame flickers, the hands type, sparks rise. */
+.rc[data-motion="lively"][data-state="cooking"] .rc-fig {
+  animation: rc-flick 0.9s ease-in-out var(--rc-phase, 0s) infinite;
+}
+.rc[data-motion="lively"][data-state="cooking"] .rc-h {
+  animation: fe-hv 1.1s ease-in-out infinite;
+}
+.rc[data-motion="lively"][data-state="cooking"] .rc-sp {
+  animation: rc-spark 1.2s ease-out infinite;
+}
+.rc[data-motion="lively"][data-state="cooking"] .rc-needle {
+  animation: rc-needle 1.6s ease-in-out infinite;
+}
+
+/* waiting on you: looks up, bobs, holds the ticket up. */
+.rc[data-motion="lively"][data-state="waiting"] .rc-fig {
+  animation: rc-bob 1.8s ease-in-out var(--rc-phase, 0s) infinite;
+}
+
+/* blocked: the flicker slows to 0.6x, a nervous shiver now and then, the sweat drop runs. */
+.rc[data-motion="lively"][data-state="blocked"] .rc-t {
+  animation-duration: 2.17s;
+}
+.rc[data-motion="lively"][data-state="blocked"] .rc-t2 {
+  animation-duration: 1.75s;
+}
+.rc[data-motion="lively"][data-state="blocked"] .rc-t3 {
+  animation-duration: 2.67s;
+}
+.rc[data-motion="lively"][data-state="blocked"] .rc-fig {
+  animation: rc-shiver 2.6s linear var(--rc-phase, 0s) infinite;
+}
+.rc[data-motion="lively"][data-state="blocked"] .rc-drip {
+  animation: rc-drip 2.4s ease-in infinite;
+}
+
+/* failed: a short shake when it goes out, then smoke. */
+.rc[data-motion="lively"][data-state="failed"] .rc-fig {
+  animation: rc-shake 0.4s linear 3;
+}
+.rc[data-motion="lively"][data-state="failed"] .rc-smoke {
+  animation: rc-smoke 2.4s ease-out infinite;
+}
+
+/* idle: embers that breathe, and the z z. */
+.rc[data-motion="lively"][data-state="idle"] .rc-fig {
+  animation: rc-breathe 3.2s ease-in-out var(--rc-phase, 0s) infinite;
+}
+.rc[data-motion="lively"][data-state="idle"] .rc-z {
+  animation: rc-zz 2.4s ease-in-out infinite;
+}
+
+/* done: four hops, a burst of sparks and a clap, then it settles (calm lists celebrate too: it is earned). */
+.rc[data-celebrate]:not([data-motion="still"]) .rc-fig {
+  animation: rc-hop 0.8s ease-in-out 4;
+}
+.rc[data-celebrate]:not([data-motion="still"]) .rc-burst {
+  animation: rc-burst 1.1s ease-out 3 both;
+}
+.rc.rc[data-celebrate]:not([data-motion="still"]) .rc-h1 {
+  animation: rc-clap-left 0.4s ease-in-out 8;
+}
+.rc.rc[data-celebrate]:not([data-motion="still"]) .rc-h2 {
+  animation: rc-clap-right 0.4s ease-in-out 8;
+}
+
+/* The CI gate is a machine: its hands never gesture and idle stands by, still. */
+.rc.rc.rc[data-role="ci-gate"] .rc-h,
+.rc.rc.rc[data-role="ci-gate"][data-state="idle"] .rc-fig {
+  animation: none;
+}
+
+/* Off screen, nothing runs (offscreen.ts sets the attribute); repeated classes outrank every state rule. */
+.rc.rc.rc.rc.rc[data-offscreen],
+.rc.rc.rc.rc.rc[data-offscreen] * {
+  animation-play-state: paused;
+}
+
+@keyframes rc-flick {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  30% {
+    transform: scale(1.03, 0.97) skewX(-2deg);
+  }
+  60% {
+    transform: scale(0.98, 1.03) skewX(2deg);
+  }
+}
+@keyframes rc-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+@keyframes rc-bob-soft {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@keyframes rc-hop {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  40% {
+    transform: translateY(-10px) scale(1.04, 0.98);
+  }
+}
+@keyframes rc-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(3px);
+  }
+}
+@keyframes rc-shiver {
+  0%,
+  84%,
+  100% {
+    transform: translateX(0);
+  }
+  87% {
+    transform: translateX(-1.5px);
+  }
+  90% {
+    transform: translateX(1.5px);
+  }
+  93% {
+    transform: translateX(-1px);
+  }
+  96% {
+    transform: translateX(1px);
+  }
+}
+@keyframes rc-breathe {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes rc-glow {
+  0%,
+  100% {
+    opacity: 0.82;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes rc-spark {
+  0% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-30px);
+    opacity: 0;
+  }
+}
+@keyframes rc-burst {
+  0% {
+    transform: translateY(0) scale(0.4);
+    opacity: 0;
+  }
+  20% {
+    transform: translateY(-4px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-26px) scale(0.6);
+    opacity: 0;
+  }
+}
+@keyframes rc-smoke {
+  0% {
+    transform: translateY(0) scale(0.6);
+    opacity: 0.7;
+  }
+  100% {
+    transform: translateY(-26px) scale(1.3);
+    opacity: 0;
+  }
+}
+@keyframes rc-zz {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.2;
+  }
+  50% {
+    transform: translateY(-6px);
+    opacity: 1;
+  }
+}
+@keyframes rc-drip {
+  0%,
+  20% {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  35% {
+    opacity: 1;
+  }
+  85% {
+    transform: translateY(7px);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(9px);
+    opacity: 0;
+  }
+}
+@keyframes rc-clap-left {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(7px) translateY(-6px);
+  }
+}
+@keyframes rc-clap-right {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(-7px) translateY(-6px);
+  }
+}
+@keyframes rc-needle {
+  0%,
+  100% {
+    transform: rotate(-9deg);
+  }
+  50% {
+    transform: rotate(9deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Repeated classes, like Ember's: more specific than every rule above. The face and colour still say the state. */
+  .rc.rc.rc.rc.rc.rc,
+  .rc.rc.rc.rc.rc.rc * {
+    animation: none;
+  }
+}

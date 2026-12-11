@@ -138,7 +138,7 @@ export function SyncFlow({ onClose, done }: { onClose: () => void; done?: ReactN
       {current.empty ? (
         <p className="text-ink-muted">Multica is up to date: there is nothing to sync.</p>
       ) : (
-        <ul aria-label="Sync plan" className="flex flex-col gap-1 text-body-sm">
+        <ul aria-label="Sync plan" className="flex flex-col gap-1 text-body">
           {current.changes.map((change) => (
             <li key={`${change.action}:${change.kind}:${change.target}`}>
               <span className="font-mono text-label text-ink-muted">

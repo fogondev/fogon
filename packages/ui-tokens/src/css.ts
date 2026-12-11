@@ -8,6 +8,8 @@ export interface Tokens {
   color: ColorGroup;
   font: Record<string, string>;
   "font-size": Record<string, number>;
+  /** Letter spacing of the kicker (mono caps section labels) and of the titles. */
+  tracking: Record<string, string>;
   "control-height": Record<string, number>;
   radius: Record<string, number>;
   /** The spacing base in px: Tailwind's `p-3` is three units. */
@@ -17,11 +19,13 @@ export interface Tokens {
   /** Page, sidebar, header, row and window sizes in px. */
   layout: Record<string, number>;
   /** Window widths in px where the layout changes. */
-  breakpoint: Record<"medium" | "rail" | "wide", number>;
+  breakpoint: Record<"medium" | "rail" | "wide" | "ultra", number>;
   /** The page's horizontal padding below `medium`, from `medium` and from `wide`, in px. */
   "page-gutter": Record<"narrow" | "medium" | "wide", number>;
   /** Box shadows for what floats above the page; cards stay flat. */
   elevation: Record<string, string>;
+  /** The brand glows (the pass's lamp, the Welcome hearth) as radial gradients; brand moments only. */
+  glow: Record<string, string>;
   /** Stacking layers, lowest first. */
   z: Record<string, number>;
   /** Easing curves of UI transitions. */
@@ -76,6 +80,7 @@ export function generateTokensCss(tokens: Tokens, light: LightPalette): string {
   const common = [
     ...rows("--fogon-font", tokens.font),
     ...rows("--fogon-font-size", tokens["font-size"], "px"),
+    ...rows("--fogon-tracking", tokens.tracking),
     ...rows("--fogon-control-height", tokens["control-height"], "px"),
     ...rows("--fogon-radius", tokens.radius, "px"),
     `  --fogon-space-unit: ${tokens["space-unit"]}px;`,
@@ -83,6 +88,7 @@ export function generateTokensCss(tokens: Tokens, light: LightPalette): string {
     ...Object.entries(tokens.layout).map(([key, value]) => `  --fogon-${key}: ${value}px;`),
     `  --fogon-page-gutter: ${tokens["page-gutter"].narrow}px;`,
     ...rows("--fogon-elevation", tokens.elevation),
+    ...rows("--fogon-glow", tokens.glow),
     ...rows("--fogon-z", tokens.z),
     ...rows("--fogon-ease", tokens.ease),
     ...rows("--fogon-duration", tokens.duration, "ms"),
@@ -98,6 +104,9 @@ export function generateTokensCss(tokens: Tokens, light: LightPalette): string {
       (key) => `  --text-${key}: var(--fogon-font-size-${key});`,
     ),
     ...Object.keys(tokens.font).map((key) => `  --font-${key}: var(--fogon-font-${key});`),
+    ...Object.keys(tokens.tracking).map(
+      (key) => `  --tracking-${key}: var(--fogon-tracking-${key});`,
+    ),
     "  --radius-*: initial;",
     ...Object.keys(tokens.radius).map((key) => `  --radius-${key}: var(--fogon-radius-${key});`),
     "  --spacing: var(--fogon-space-unit);",

@@ -36,7 +36,7 @@ export function Disclosure({
       onOpenChange={onOpenChange}
       className={cn("flex min-w-0 flex-col", className)}
     >
-      <Collapsible.Trigger className="group/disclosure -mx-1 inline-flex h-8 max-w-full items-center gap-1.5 self-start rounded-control px-1 text-body-sm font-medium text-ink-muted transition-colors hover:text-ink-foreground data-[state=open]:text-ink-foreground">
+      <Collapsible.Trigger className="group/disclosure -mx-1 inline-flex h-8 max-w-full items-center gap-1.5 self-start rounded-control px-1 text-body font-medium text-ink-muted transition-colors hover:text-ink-foreground data-[state=open]:text-ink-foreground">
         <ChevronRight
           aria-hidden
           size={16}

@@ -6,7 +6,8 @@ import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
 // into `e2e/screenshots/screens/<screen>-<theme>-<width>.png` (gitignored) for the design critique.
 
 const THEMES = ["dark", "light"] as const;
-const WIDTHS = [1440, 1100, 820] as const;
+/** Andrew's 32" ultrawide (2560), the reference boards' width (1440), the rail breakpoint (1100) and a narrow window. */
+const WIDTHS = [2560, 1440, 1100, 820] as const;
 const HEIGHT = 900;
 
 const CHIEF = "00000000-0000-4000-8000-00000000000a";
@@ -14,16 +15,22 @@ const DEVELOPER = "00000000-0000-4000-8000-00000000000c";
 const DEVOPS = "00000000-0000-4000-8000-00000000000d";
 const QA = "00000000-0000-4000-8000-00000000000f";
 const PROJECT = "00000000-0000-4000-8000-00000000001e";
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** Waits for the screen's own loading to end and the 150 ms transitions to settle, then captures it. */
-async function capture(page: Page, screen: string, ready: () => Promise<void>): Promise<void> {
+async function capture(
+  page: Page,
+  screen: string,
+  ready: () => Promise<void>,
+  widths: readonly number[] = WIDTHS,
+): Promise<void> {
   for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme });
-    for (const width of WIDTHS) {
+    for (const width of widths) {
       await page.setViewportSize({ width, height: HEIGHT });
       await ready();
       await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 });
@@ -168,9 +175,11 @@ function serviceSeed(seed: Record<string, unknown>): void {
     },
   ];
 
+  // Each action a few minutes after the previous one, the last one 2 minutes ago: the station page shows when.
   const tool = (run: string, seq: number, name: string, input: Record<string, unknown>) => ({
     task_id: run,
     seq,
+    created_at: iso(now - (12 - 2 * seq) * MINUTE),
     type: "tool_use",
     call_id: `c${seq}`,
     tool: name,
@@ -325,6 +334,67 @@ async function captureStates(page: Page): Promise<void> {
       }
     }
     await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // On the line, watching another station from its card: the board stays, the aside follows (T6 round 1).
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page.goto("/line");
+    const qa = page.getByRole("listitem", { name: "qa station" });
+    await qa.getByRole("link", { name: "QA", exact: true }).click();
+    await expect(
+      page
+        .getByRole("complementary", { name: "Watching" })
+        .getByRole("link", { name: "QA", exact: true }),
+    ).toBeVisible({
+      timeout: 30_000,
+    });
+    await page.mouse.move(1439, HEIGHT - 1);
+    await still(page, "line-watch-qa", theme, 1440);
+
+    // fogond answers, but the orchestrator behind it does not: each screen's error, worded, with its retry.
+    await page.route(/\/v1\/(service|line)(\?|$)/, (route) =>
+      route.fulfill({
+        status: 502,
+        json: { error: { code: "orchestrator_unavailable", message: "Multica did not answer" } },
+      }),
+    );
+    for (const [screen, path] of [
+      ["service", "/service"],
+      ["line", "/line"],
+    ] as const) {
+      for (const width of [1440, 820] as const) {
+        await page.setViewportSize({ width, height: HEIGHT });
+        await page.goto(path);
+        await expect(page.getByText("Multica did not answer").first()).toBeVisible({
+          timeout: 30_000,
+        });
+        await page.mouse.move(width - 1, HEIGHT - 1);
+        await still(page, `${screen}-error`, theme, width);
+      }
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // An empty kitchen: nothing on the rail, nothing at the pass, every burner off (the real answer, emptied).
+    await page.route(/\/v1\/service(\?|$)/, async (route) => {
+      const real = await route.fetch();
+      const body = (await real.json()) as Record<string, unknown>;
+      const burners = (body.burners as Array<Record<string, unknown>>).map((burner) => ({
+        ...burner,
+        state: "idle",
+        issue: null,
+        on_burner_seconds: null,
+      }));
+      await route.fulfill({ json: { ...body, rail: [], pass: [], burners } });
+    });
+    for (const width of [2560, 1440, 820] as const) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      await page.goto("/service");
+      await expect(page.getByText("Nothing is waiting at the pass")).toBeVisible({
+        timeout: 30_000,
+      });
+      await page.mouse.move(width - 1, HEIGHT - 1);
+      await still(page, "service-empty", theme, width);
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 }
 
@@ -425,8 +495,13 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       ).toBeVisible({ timeout: 30_000 });
     });
 
-    // From the board, as a human gets there: the header shows the state and the issue's title the board holds.
-    await page.getByRole("link", { name: "Developer", exact: true }).click();
+    // From the board, as a human gets there (the Watching title opens the whole log): the header shows the state
+    // and the issue's title the board holds. The capture ends at 820, where there is no Watching panel.
+    await page.setViewportSize({ width: 1440, height: HEIGHT });
+    await page
+      .getByRole("complementary", { name: "Watching" })
+      .getByRole("link", { name: "Developer", exact: true })
+      .click();
     await capture(page, "line-developer", async () => {
       await expect(page.getByRole("region", { name: "Station developer" })).toBeVisible({
         timeout: 30_000,
@@ -453,10 +528,14 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
       );
     });
 
-    await page.goto("/brigade/developer");
-    await capture(page, "brigade-developer", async () => {
-      await expect(page.getByRole("region", { name: "Personality" })).toBeVisible();
-    });
+    // The profile of a station, one capture per tab (the tab is in the address). From a 1500 px pane (2560) the
+    // recipe stays open beside the other tabs, so `?tab=recipe` shows the permissions there.
+    for (const tab of ["recipe", "permissions", "personality", "skills", "memory"] as const) {
+      await page.goto(`/brigade/developer?tab=${tab}`);
+      await capture(page, `brigade-developer-${tab}`, async () => {
+        await expect(page.getByRole("tabpanel")).toBeVisible({ timeout: 30_000 });
+      });
+    }
 
     await captureStates(page);
   } finally {

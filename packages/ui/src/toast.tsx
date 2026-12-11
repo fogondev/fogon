@@ -73,7 +73,7 @@ export function ToastProvider({ children, duration = 5000 }: ToastProviderProps)
               }
             }}
             className={cn(
-              "fogon-fade flex items-start gap-3 rounded-card border bg-surface-raised p-3 text-body-sm shadow-overlay",
+              "fogon-fade flex items-start gap-3 rounded-card border bg-surface-raised p-3 text-body shadow-overlay",
               entry.tone === "failure" ? "border-status-failed" : "border-surface-border",
             )}
           >

@@ -1,4 +1,4 @@
-/** The control sizes: 24, 28, 32, 36 and 48 px. Heights are set only through this prop, never by a class. */
+/** The control sizes: 24, 32, 36, 40 and 48 px. Heights are set only through this prop, never by a class. */
 export type ControlSize = "xs" | "sm" | "default" | "lg" | "xl";
 
 /** Every size, smallest first (the gallery shows each). */
@@ -31,11 +31,14 @@ export const MIN_HEIGHT: Record<ControlSize, string> = {
   xl: "min-h-[var(--fogon-control-height-xl)]",
 };
 
-/** Horizontal padding and type size that go with a height. */
+/**
+ * Horizontal padding and type size that go with a height: body text (14 px) from 32 px up, one step down only in
+ * the 24 px row controls, the reading size in the 48 px hero controls (design/ui-design.md, "Type").
+ */
 export const PADDING: Record<ControlSize, string> = {
-  xs: "px-2 text-label",
-  sm: "px-3 text-body-sm",
-  default: "px-3 text-body",
-  lg: "px-4 text-body",
-  xl: "px-5 text-body-lg",
+  xs: "px-2 text-body-sm",
+  sm: "px-3 text-body",
+  default: "px-4 text-body",
+  lg: "px-5 text-body",
+  xl: "px-6 text-body-lg",
 };

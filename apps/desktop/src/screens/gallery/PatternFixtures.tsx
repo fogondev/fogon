@@ -18,25 +18,47 @@ import {
   List,
   ListColumns,
   ListRow,
+  MasterDetail,
   OutsideLink,
   Page,
   PageHeader,
   PathText,
+  ProfileHeader,
+  Section,
   SidePanel,
   Skeleton,
   StationAvatar,
   StatusBadge,
+  StatusPill,
   Step,
   Steps,
   stationName,
   stationStateLabel,
   stationStatus,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Tag,
   Textarea,
 } from "@fogon/ui";
 import { GitPullRequest } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { openOutside } from "../../app/links.tsx";
 import { type FixtureContext, minutesAgo, NOW, ZONE } from "./DataFixtures.tsx";
+import {
+  AnswerOptionFixture,
+  BubbleFixture,
+  BurnerCardFixture,
+  BurnerFixture,
+  OrderUpFixture,
+  PassLampFixture,
+  QuickReplyFixture,
+  RailFixture,
+  TerminalTailFixture,
+  TicketJourneyFixture,
+  TicketLogFixture,
+  TicketPaperFixture,
+} from "./KitchenFixtures.tsx";
 
 const CONFIG = JSON.stringify(
   {
@@ -115,6 +137,42 @@ function RowChanged() {
 
 export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
   "row-changed": () => <RowChanged />,
+  "master-detail": () => (
+    <div className="h-80 overflow-hidden rounded-card border border-line-divider">
+      <MasterDetail
+        title="Brigade"
+        description="4 stations"
+        label="Roster"
+        master={
+          <List label="Stations">
+            <ListRow title="Developer" description="claude-code" selected />
+            <ListRow title="QA" description="claude-code" />
+          </List>
+        }
+      >
+        <p className="p-6 text-body-sm text-ink-muted">The picked station's profile.</p>
+      </MasterDetail>
+    </div>
+  ),
+  "profile-header": () => (
+    <Tabs defaultValue="recipe">
+      <ProfileHeader
+        title="Developer"
+        titleAs="h2"
+        station="developer"
+        media={<StationAvatar station="developer" agent="developer" size="hero" />}
+        status={<StatusBadge status="cooking" />}
+        description="Implements a spec against its contract, with tests, on its own branch."
+        meta={<Tag>claude-code</Tag>}
+        tabs={
+          <TabsList variant="header" aria-label="Profile">
+            <TabsTrigger value="recipe">Recipe</TabsTrigger>
+            <TabsTrigger value="permissions">Permissions</TabsTrigger>
+          </TabsList>
+        }
+      />
+    </Tabs>
+  ),
   "page-footer": () => (
     <div className="grid grid-cols-2 gap-4">
       <div className="h-72 overflow-hidden rounded-card border border-surface-border bg-surface-background">
@@ -126,7 +184,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           footer={
             <Textarea aria-label="Message" placeholder="Message the Chief of Staff" rows={2} />
           }
-          header={<PageHeader sticky title="Chief of Staff" />}
+          header={<PageHeader title="Chief of Staff" />}
         >
           <div className="flex flex-col gap-3">
             {[0, 1, 2, 3].map((line) => (
@@ -141,7 +199,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           header={<PageHeader title="The pass" />}
           footer={
             <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-              <p className="min-w-0 flex-1 text-body-sm text-ink-foreground">
+              <p className="min-w-0 flex-1 text-body text-ink-foreground">
                 Merges 2 pull requests at the heads shown.
               </p>
               <div className="flex shrink-0 gap-2">
@@ -154,6 +212,78 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           <Skeleton className="h-40 w-full" />
         </Page>
       </div>
+    </div>
+  ),
+  "page-aside": () => (
+    <div className="h-96 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <Page
+        as="div"
+        width="full"
+        header={
+          <PageHeader
+            title="Service"
+            status={<StatusPill status="cooking">Kitchen is hot · 2 burners on</StatusPill>}
+            actions={<Button size="lg">Talk to the Chief of Staff</Button>}
+          />
+        }
+        aside={
+          <Card variant="panel" className="flex flex-col gap-3">
+            <p className="text-body font-bold">Order up!</p>
+            <p className="text-body-sm text-ink-muted">FOGO-1 · Waitlist API</p>
+            <Button variant="primary" size="lg" className="w-full">
+              Taste it
+            </Button>
+          </Card>
+        }
+        asideLabel="The pass"
+      >
+        <Section title="The line" count={2}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(11.5rem,1fr))] gap-3">
+            <Card variant="panel" selected>
+              <Skeleton className="h-24 w-full" />
+            </Card>
+            <Card variant="panel">
+              <Skeleton className="h-24 w-full" />
+            </Card>
+          </div>
+        </Section>
+      </Page>
+    </div>
+  ),
+  "page-focus": () => (
+    <div className="h-96 overflow-hidden rounded-card border border-surface-border bg-surface-background">
+      <Page
+        as="div"
+        width="focus"
+        header={<PageHeader title="FOGO-1 Waitlist API" />}
+        aside={
+          <Section title="Your call">
+            <Card variant="panel" className="flex flex-col gap-3">
+              <p className="text-body-sm text-ink-muted">
+                Merges 2 pull requests at the heads shown.
+              </p>
+              <Button variant="primary" size="lg" className="w-full">
+                Merge
+              </Button>
+              <Button size="lg" className="w-full">
+                Send back
+              </Button>
+            </Card>
+          </Section>
+        }
+        asideLabel="Your call"
+      >
+        <Section title="Pull requests" count={2}>
+          <div className="grid grid-cols-2 gap-3">
+            <Card variant="panel">
+              <Skeleton className="h-20 w-full" />
+            </Card>
+            <Card variant="panel">
+              <Skeleton className="h-20 w-full" />
+            </Card>
+          </div>
+        </Section>
+      </Page>
     </div>
   ),
   "page-fill": () => (
@@ -172,6 +302,12 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
     <div className="flex max-w-2xl flex-col gap-4">
       <CodeBlock code={CONFIG} height="bounded" copy copyLabel="Copy the config" />
       <CodeBlock
+        lineNumbers
+        code={
+          "Read .fogon/contracts/auth.yaml\nEdit src/auth/google.ts\nRun pnpm test auth\n19 passing"
+        }
+      />
+      <CodeBlock
         wrap
         code="Run `pnpm --filter desktop e2e` before the pull request; a long line wraps in the chat's column instead of pushing it wider."
       />
@@ -179,7 +315,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
   ),
   "side-panel": () => (
     <div className="flex h-80 overflow-hidden rounded-card border border-surface-border bg-surface-background">
-      <div className="min-w-0 flex-1 p-4 text-body-sm text-ink-muted">
+      <div className="min-w-0 flex-1 p-4 text-body text-ink-muted">
         The list stays usable beside the panel.
       </div>
       <SidePanel
@@ -259,7 +395,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           <ListRow
             key={station}
             href={`#${station}`}
-            leading={<StationAvatar station={station} />}
+            leading={<StationAvatar station={station} size="lg" />}
             title={stationName(station)}
             description={station === "developer" ? "Writes the code" : "Guards the kitchen"}
             trailing={
@@ -309,9 +445,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         Changed after the checks: the gates approved 9c41e0b
       </InlineWarning>
       <div className="flex flex-col gap-0.5">
-        <p className="text-body-sm text-ink-foreground">
-          Merges 2 pull requests at the heads shown.
-        </p>
+        <p className="text-body text-ink-foreground">Merges 2 pull requests at the heads shown.</p>
         <InlineWarning size="sm">1 of 2 changed after the checks</InlineWarning>
       </div>
     </div>
@@ -322,9 +456,9 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
         as="li"
         label={dayLabel(minutesAgo(26 * 60), { now: NOW, timeZone: ZONE }) ?? ""}
       />
-      <li className="text-body-sm text-ink-muted">A message from yesterday.</li>
+      <li className="text-body text-ink-muted">A message from yesterday.</li>
       <DaySeparator as="li" label={dayLabel(minutesAgo(30), { now: NOW, timeZone: ZONE }) ?? ""} />
-      <li className="text-body-sm text-ink-muted">A message from today.</li>
+      <li className="text-body text-ink-muted">A message from today.</li>
     </ol>
   ),
   "hover-time": () => (
@@ -334,7 +468,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
           key={text}
           className={`${HOVER_GROUP} flex items-baseline justify-between gap-3 rounded-control px-2 py-1 hover:bg-surface-raised/50`}
         >
-          <span className="text-body-sm text-ink-foreground">{text}</span>
+          <span className="text-body text-ink-foreground">{text}</span>
           {/* The second one is drawn as it shows on hover, for the capture. */}
           <HoverTime
             at={minutesAgo(10 - index)}
@@ -370,7 +504,7 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
     </div>
   ),
   "inline-code": () => (
-    <div className="flex max-w-md flex-col gap-2 text-body-sm text-ink-muted">
+    <div className="flex max-w-md flex-col gap-2 text-body text-ink-muted">
       <p>
         <InlineCode text="Run `gh auth login`, then try again." />
       </p>
@@ -389,4 +523,16 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
       </OutsideLink>
     </div>
   ),
+  rail: () => <RailFixture />,
+  "ticket-paper": () => <TicketPaperFixture />,
+  "ticket-log": () => <TicketLogFixture />,
+  burner: () => <BurnerFixture />,
+  "burner-card": () => <BurnerCardFixture />,
+  "pass-lamp": () => <PassLampFixture />,
+  "order-up": () => <OrderUpFixture />,
+  "ticket-journey": () => <TicketJourneyFixture />,
+  "terminal-tail": () => <TerminalTailFixture />,
+  bubble: () => <BubbleFixture />,
+  "answer-option": () => <AnswerOptionFixture />,
+  "quick-reply": () => <QuickReplyFixture />,
 };

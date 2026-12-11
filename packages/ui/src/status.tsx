@@ -1,5 +1,5 @@
 import { STATUSES, type StatusKey, type StatusMeaning } from "@fogon/ui-tokens/status";
-import type { HTMLAttributes } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { cn } from "./lib/cn.ts";
 
 /** The classes of a status tone: its dot, the dot's ring, and the badge's tint. Written out so Tailwind sees them. */
@@ -130,6 +130,46 @@ export function StatusBadge({
     >
       <StatusDot status={status} decorative className="size-1.5" />
       {label ?? meaning.label}
+    </span>
+  );
+}
+
+/** The pill's fill and ink per state: the fire's tint for the kitchen at work, the state's tint otherwise. */
+const PILL_TONE: Record<StatusKey, string> = {
+  cooking: "bg-fire-tint text-fire-highlight",
+  waiting: "bg-fire-tint text-fire-highlight",
+  idle: "bg-surface-raised text-ink-muted",
+  blocked: "bg-status-warning/10 text-ink-foreground",
+  failed: "bg-status-failed/10 text-ink-foreground",
+  done: "bg-status-completed/10 text-ink-foreground",
+};
+
+/** Props of {@link StatusPill}. */
+export interface StatusPillProps extends Omit<HTMLAttributes<HTMLSpanElement>, "children"> {
+  status: StatusKey;
+  /** The live state in words, from real data ("Kitchen is hot · 4 burners on"). */
+  children: ReactNode;
+}
+
+/**
+ * A page's live state beside its title (`PageHeader`'s `status`): an 8 px dot that pulses while cooking and the
+ * state in words, on the fire's tint while the kitchen works. A polite live region: a change is announced.
+ */
+export function StatusPill({ status, className, children, ...props }: StatusPillProps) {
+  return (
+    <span
+      role="status"
+      data-status-pill
+      data-status={status}
+      className={cn(
+        "inline-flex h-7 max-w-full min-w-0 shrink items-center gap-2 rounded-chip px-3 text-body-sm font-medium whitespace-nowrap",
+        PILL_TONE[status],
+        className,
+      )}
+      {...props}
+    >
+      <StatusDot status={status} decorative />
+      <span className="truncate">{children}</span>
     </span>
   );
 }

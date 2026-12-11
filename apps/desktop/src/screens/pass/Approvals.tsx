@@ -138,7 +138,7 @@ function CardRow({
 
   return (
     <ListRow
-      leading={<StationAvatar station={card.role} size="sm" />}
+      leading={<StationAvatar station={card.role} size="lg" />}
       title={
         <span className="font-medium">
           {`${station} was refused `}
@@ -167,10 +167,10 @@ function CardRow({
       body={
         <div className="flex flex-col gap-2">
           {decision?.kind === "denied" ? (
-            <p className="text-body-sm text-ink-muted">Nothing changes for the station.</p>
+            <p className="text-body text-ink-muted">Nothing changes for the station.</p>
           ) : decision?.kind === "allowed" ? (
             <div className="flex flex-col gap-2">
-              <p className="text-body-sm text-ink-muted">
+              <p className="text-body text-ink-muted">
                 Allowed from the station's next run, once this command runs on the host:
               </p>
               <div className="flex flex-wrap items-center gap-2">
@@ -265,7 +265,9 @@ export function Approvals({ issue, ready }: { issue: string; ready: boolean }) {
       count={shown.size}
       description="Commands a station's guard refused on this issue."
     >
-      <Card padding="list">
+      {/* The first of the pass's two columns: Deny and Allow always stay near the refusal they answer, and the
+          card ends on the pull requests' and the checks' first edge. */}
+      <Card padding="list" className="@5xl:max-w-[calc(50%-0.375rem)]">
         <List label="Approval cards">
           {[...shown.values()].map((card) => (
             <CardRow key={card.id} card={card} decision={decisions[card.id]} onDecide={decide} />

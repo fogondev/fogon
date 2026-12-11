@@ -1,7 +1,18 @@
 import { STATUS_KEYS, STATUSES } from "@fogon/ui-tokens/status";
 import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import { IssueLink, Kbd, Monogram, StationAvatar, StatusBadge, StatusDot } from "./index.ts";
+import {
+  AVATAR_SIZES,
+  IssueLink,
+  Kbd,
+  Monogram,
+  StationAvatar,
+  type StationCharacterProps,
+  StationCharacterProvider,
+  StatusBadge,
+  StatusDot,
+} from "./index.ts";
 
 describe("StatusBadge", () => {
   it("shows the vocabulary's label for every status, with its dot", () => {
@@ -73,35 +84,145 @@ describe("StatusDot", () => {
   });
 });
 
+/** A stand-in for `RoleCharacter` (ui cannot import the brand): it shows what the avatar passed it. */
+function FakeCharacter(props: StationCharacterProps) {
+  return (
+    <svg
+      aria-hidden={props.decorative}
+      data-character=""
+      data-station={props.station}
+      data-agent={props.agent ?? ""}
+      data-state={props.state ?? "resting"}
+      data-motion={props.motion ?? ""}
+      width={props.size}
+      height={props.size}
+    />
+  );
+}
+
+function withCharacters(node: ReactNode) {
+  return render(
+    <StationCharacterProvider character={FakeCharacter}>{node}</StationCharacterProvider>,
+  );
+}
+
 describe("StationAvatar", () => {
-  it("wears the station's role color and icon", () => {
-    const { container } = render(<StationAvatar station="developer" />);
+  it("draws the station's character in a tile of its role colour", () => {
+    const { container } = withCharacters(<StationAvatar station="developer" />);
     const avatar = container.firstElementChild as HTMLElement;
-    expect(avatar.className).toContain("text-role-developer");
-    expect(avatar.querySelector("svg")).not.toBeNull();
+    expect(avatar.className).toContain("bg-role-developer/10");
+    expect(avatar.className).toContain("ring-role-developer/28");
+    const character = avatar.querySelector("svg[data-character]");
+    expect(character?.getAttribute("data-station")).toBe("developer");
+    // Decorative next to the name it sits beside: the tile and the character are both hidden.
     expect(avatar.getAttribute("aria-hidden")).toBe("true");
+    expect(character?.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("shows initials when asked, and a neutral color for a station outside the five", () => {
-    const { container } = render(<StationAvatar station="release-manager" variant="initials" />);
+  it("gives QA and the CI gate their own colour; the gate is found by its agent name", () => {
+    const qa = withCharacters(<StationAvatar station="qa" />).container
+      .firstElementChild as HTMLElement;
+    expect(qa.className).toContain("bg-role-qa/10");
+    const gate = withCharacters(<StationAvatar station="devops" agent="ci-gate" />).container
+      .firstElementChild as HTMLElement;
+    expect(gate.className).toContain("bg-role-ci-gate/10");
+    expect(gate.querySelector("svg")?.getAttribute("data-agent")).toBe("ci-gate");
+  });
+
+  it("passes the state and the motion budget to the character, and no state when it rests", () => {
+    const cooking = withCharacters(
+      <StationAvatar station="developer" state="cooking" motion="still" />,
+    ).container;
+    expect(cooking.querySelector("svg")?.getAttribute("data-state")).toBe("cooking");
+    expect(cooking.querySelector("svg")?.getAttribute("data-motion")).toBe("still");
+    const resting = withCharacters(<StationAvatar station="developer" />).container;
+    expect(resting.querySelector("svg")?.getAttribute("data-state")).toBe("resting");
+  });
+
+  it("draws a neutral mark, not a character, for a run no station took (SV-8)", () => {
+    for (const station of ["unmapped", ""]) {
+      const { container, unmount } = withCharacters(
+        <StationAvatar station={station} state="cooking" size="lg" />,
+      );
+      const avatar = container.firstElementChild as HTMLElement;
+      expect(avatar.querySelector("svg[data-character]")).toBeNull();
+      expect(avatar.hasAttribute("data-unattributed")).toBe(true);
+      expect(avatar.className).toContain("border-dashed");
+      expect(avatar.className).not.toContain("bg-role-");
+      expect(avatar.textContent).toBe("");
+      unmount();
+    }
+  });
+
+  it("shows the initials without a character slot, or when asked", () => {
+    const plain = render(<StationAvatar station="developer" />).container;
+    expect(plain.textContent).toBe("D");
+    expect(plain.querySelector("svg")).toBeNull();
+    const { container } = withCharacters(
+      <StationAvatar station="release-manager" variant="initials" />,
+    );
     const avatar = container.firstElementChild as HTMLElement;
     expect(avatar.textContent).toBe("RM");
-    const { container: chief } = render(
+    const { container: chief } = withCharacters(
       <StationAvatar station="chief-of-staff" variant="initials" />,
     );
     expect(chief.firstElementChild?.textContent).toBe("CS");
+  });
+
+  it("is neutral for a station outside the brigade", () => {
+    const unknown = withCharacters(<StationAvatar station="release-manager" />).container;
+    const avatar = unknown.firstElementChild as HTMLElement;
     expect(avatar.className).not.toContain("role-");
+    expect(avatar.className).toContain("bg-surface-raised");
+  });
+
+  it("bare draws the character without its tile", () => {
+    const { container } = withCharacters(<StationAvatar station="qa" size="hero" variant="bare" />);
+    const avatar = container.firstElementChild as HTMLElement;
+    expect(avatar.className).not.toContain("bg-role-qa");
+    expect(avatar.className).not.toContain("ring-1");
+    expect(avatar.querySelector("svg")?.getAttribute("width")).toBe("104");
   });
 
   it("never shrinks, and its smallest size is 20 px", () => {
-    const { container } = render(<StationAvatar station="ciso" size="xs" />);
+    const { container } = withCharacters(<StationAvatar station="developer" size="xs" />);
     const avatar = container.firstElementChild as HTMLElement;
     expect(avatar.className).toContain("shrink-0");
     expect(avatar.className).toContain("size-5");
   });
 
+  it("has seven sizes, from 20 px to the 104 px profile tile, and the character fills the tile", () => {
+    expect(AVATAR_SIZES).toEqual(["xs", "sm", "default", "lg", "xl", "2xl", "hero"]);
+    const sizes: Record<string, string> = {
+      xs: "20",
+      sm: "24",
+      default: "28",
+      lg: "32",
+      xl: "40",
+      "2xl": "56",
+      hero: "104",
+    };
+    for (const size of AVATAR_SIZES) {
+      const { container, unmount } = withCharacters(
+        <StationAvatar station="developer" size={size} />,
+      );
+      expect(container.querySelector("svg")?.getAttribute("width")).toBe(sizes[size]);
+      unmount();
+    }
+  });
+
+  it("rounds its tile like Andrew's profile tile: about 0.28 of its size", () => {
+    const tile = (size: "lg" | "hero") =>
+      (
+        withCharacters(<StationAvatar station="qa" size={size} />).container
+          .firstElementChild as HTMLElement
+      ).className;
+    expect(tile("lg")).toContain("rounded-[9px]");
+    expect(tile("hero")).toContain("rounded-[29px]");
+  });
+
   it("is a named image when it stands alone, with an optional status dot", () => {
-    render(<StationAvatar station="architect" label="Architect" status="cooking" />);
+    withCharacters(<StationAvatar station="architect" label="Architect" status="cooking" />);
     const avatar = screen.getByRole("img", { name: "Architect" });
     expect(avatar.querySelector("[data-status-dot]")).not.toBeNull();
   });
