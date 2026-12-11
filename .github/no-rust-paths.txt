@@ -1,0 +1,36 @@
+# Paths no Rust test, build or dependency check reads (D44 as amended by D97). A pull request whose every changed
+# file matches one of these skips the `coverage` and `deny` jobs of ci.yml; one file outside them runs everything.
+# Add a path only after checking that nothing under crates/, scripts/ or the Makefile reads it.
+# Not here on purpose: docs/DESIGN.md (a test reads its decision table), docs/experiments/*/roles/** (the
+# experiment overlays have tests), docs/experiments/brigade-inputs.txt (the experiments check reads it), and
+# apps/desktop/src-tauri/** (a Cargo workspace of its own; the desktop workflow's `crate` job checks it).
+
+# Documentation no check reads.
+README.md
+KICKOFF_PROMPT.md
+docs/PROGRESS.md
+docs/adr/**
+docs/phase0/**
+docs/phase1/**
+docs/research/**
+docs/usage/**
+docs/experiments/README.md
+docs/experiments/E-*.md
+docs/experiments/*/runs/**
+
+
+# The desktop web app and its packages: desktop.yml checks them (web-lint, web-test, web-e2e, ...).
+apps/desktop/src/**
+apps/desktop/e2e/**
+apps/desktop/README.md
+apps/desktop/index.html
+apps/desktop/package.json
+apps/desktop/playwright.config.ts
+apps/desktop/tsconfig.json
+apps/desktop/vite.config.ts
+packages/**
+design/**
+package.json
+pnpm-lock.yaml
+pnpm-workspace.yaml
+biome.json

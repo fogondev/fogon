@@ -1,5 +1,5 @@
 # Quality gates. CI runs the same targets, so `make check` locally is what CI checks.
-.PHONY: check fmt lint test coverage deny machete typos arch docs scripts artifacts mutants experiment
+.PHONY: check fmt lint test doctest coverage deny machete typos arch docs scripts artifacts mutants experiment
 
 COVERAGE_MIN ?= 80
 
@@ -11,8 +11,11 @@ fmt:
 lint:
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-test:
+test: doctest
 	cargo nextest run --workspace --all-features --locked
+
+# The doctests: llvm-cov does not run them, so CI's `lint` job runs this target when the Rust jobs run (D97).
+doctest:
 	cargo test --workspace --doc --locked
 
 coverage:

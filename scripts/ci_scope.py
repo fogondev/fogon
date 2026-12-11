@@ -1,6 +1,6 @@
-"""Decide whether a pull request needs the heavy CI jobs (test, coverage, deny).
+"""Decide whether a pull request needs the Rust CI jobs (coverage, deny).
 
-They are skipped only when every changed file matches .github/docs-only-paths.txt. Any doubt runs them: a file
+They are skipped only when every changed file matches .github/no-rust-paths.txt. Any doubt runs them: a file
 outside the list, an empty diff, or an error (the job fails, and it is a required check).
 
 Usage: git diff --name-only BASE...HEAD | python3 scripts/ci_scope.py   -> prints code=true or code=false
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from check_experiment import matches, parse_patterns
 
-LIST = Path(__file__).resolve().parent.parent / ".github" / "docs-only-paths.txt"
+LIST = Path(__file__).resolve().parent.parent / ".github" / "no-rust-paths.txt"
 
 
 def load_patterns(path: Path) -> list:
