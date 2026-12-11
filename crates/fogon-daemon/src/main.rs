@@ -447,10 +447,16 @@ async fn run(cli: Cli) -> Result<(), String> {
         doctor_lock: tokio::sync::Mutex::new(()),
         check_lock: tokio::sync::Mutex::new(()),
     });
-    let follower = engine.map(|engine| tokio::spawn(engine.follow()));
+    let tasks = engine.map(|engine| {
+        (
+            tokio::spawn(engine.clone().follow()),
+            tokio::spawn(engine.watch_problems()),
+        )
+    });
     let served = serve(listener, app, stop, stop_tx).await;
-    if let Some(follower) = follower {
+    if let Some((follower, problems)) = tasks {
         follower.abort();
+        problems.abort();
     }
     if let Some(node) = node {
         node.stop().await;

@@ -49,6 +49,8 @@ const RECONNECT: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// A run that ended is watched this long more (its last refusals and problems).
 const WATCH_AFTER_END: i64 = 2 * 60 * 1000;
+/// How often the problem table is read for reports that did not come as run events.
+const PROBLEMS_EVERY: Duration = Duration::from_secs(5);
 /// The stored answers of `fireTicket` writes kept.
 const FIRED_MAX: usize = 256;
 
@@ -215,6 +217,11 @@ impl Engine {
         self.dirty.store(true, Ordering::SeqCst);
         let (control, factory) = (self.control.clone(), factory.clone());
         tokio::spawn(async move { apply_projects(control.as_ref(), &factory).await });
+    }
+
+    /// Puts the factory's projects on the orchestrator now (what a reload does in the background).
+    pub(crate) async fn apply_factory(&self) {
+        apply_projects(self.control.as_ref(), &self.source.factory.get()).await;
     }
 
     /// The names of the projects the orchestrator knows.
@@ -426,6 +433,15 @@ impl Engine {
             }
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(RECONNECT_MAX);
+        }
+    }
+
+    /// Announces the problems that reached the state database from outside (the agent's own tool
+    /// writes there), every few seconds, until the task is dropped.
+    pub(crate) async fn watch_problems(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(PROBLEMS_EVERY).await;
+            self.problems.scan().await;
         }
     }
 
