@@ -237,6 +237,8 @@ describe("contrast (WCAG 4.5:1)", () => {
     "role-developer",
     "role-devops",
     "role-ciso",
+    "role-qa",
+    "role-ci-gate",
     "status-success",
     "status-warning",
     "status-destructive",

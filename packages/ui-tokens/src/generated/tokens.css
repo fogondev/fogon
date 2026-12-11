@@ -104,6 +104,8 @@
   --fogon-color-role-developer: #FF9A3D;
   --fogon-color-role-devops: #A9B4CC;
   --fogon-color-role-ciso: #6EE7B7;
+  --fogon-color-role-qa: #6EE7B7;
+  --fogon-color-role-ci-gate: #A9B4CC;
   --fogon-color-status-success: #6EE7B7;
   --fogon-color-status-warning: #FFD166;
   --fogon-color-status-destructive: #FF6B6B;
@@ -143,6 +145,8 @@
     --fogon-color-role-developer: #A64B00;
     --fogon-color-role-devops: #44526F;
     --fogon-color-role-ciso: #0B6F4D;
+    --fogon-color-role-qa: #0B6F4D;
+    --fogon-color-role-ci-gate: #44526F;
     --fogon-color-status-success: #0B6F4D;
     --fogon-color-status-warning: #7F5400;
     --fogon-color-status-destructive: #B42323;
@@ -182,6 +186,8 @@
   --fogon-color-role-developer: #A64B00;
   --fogon-color-role-devops: #44526F;
   --fogon-color-role-ciso: #0B6F4D;
+  --fogon-color-role-qa: #0B6F4D;
+  --fogon-color-role-ci-gate: #44526F;
   --fogon-color-status-success: #0B6F4D;
   --fogon-color-status-warning: #7F5400;
   --fogon-color-status-destructive: #B42323;
@@ -220,6 +226,8 @@
   --color-role-developer: var(--fogon-color-role-developer);
   --color-role-devops: var(--fogon-color-role-devops);
   --color-role-ciso: var(--fogon-color-role-ciso);
+  --color-role-qa: var(--fogon-color-role-qa);
+  --color-role-ci-gate: var(--fogon-color-role-ci-gate);
   --color-status-success: var(--fogon-color-status-success);
   --color-status-warning: var(--fogon-color-status-warning);
   --color-status-destructive: var(--fogon-color-status-destructive);
