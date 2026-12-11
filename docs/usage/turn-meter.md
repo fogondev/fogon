@@ -1,51 +1,49 @@
-# The turn meter
+# The turn meter (D103)
 
-Experiment E-002 (`docs/experiments/E-002-turn-meter.md`), behind the toggle `turn_meter` (off). With it, after
-every tool call the agent gets one line of context telling it how much it has spent:
-
-```text
-turn meter: tool call 12, 184,302 tokens so far, 3m 12s since the run started
-```
-
-An agent does not otherwise know its own cost or how long it has worked. The experiment asks whether seeing it makes
-runs cheaper without making them worse.
-
-## The toggle
-
-A role carries the toggle in the front matter of its `ROLE.md`:
+The project agent can see the real limits of its run. They go on its profile in `factory.yaml`:
 
 ```yaml
-toggles:
-  turn_meter: true
+agent_profiles:
+  - name: default
+    provider: claude-code
+    runtime: local
+    limits:
+      tokens: 400000   # tokens per task run
+      minutes: 60      # wall-clock minutes per run
+    pace: use_budget   # or finish_fast; default use_budget
 ```
 
-Absent or `false` means off, and then nothing changes: the role's `settings.json` is byte for byte what it was. A key
-other than `turn_meter` under `toggles` is an error (a typo never leaves a toggle silently off). `roles/` has it off
-for every role; the candidate pack of the card, `docs/experiments/E-002/roles/`, is `roles/` with it on, so
-`make experiment E=E-002` renders the hook only for the candidate side. The toggle is recorded in the run's recipe
-(`toggles: {"turn_meter": true}`), so `fogon stats --rates` groups runs by it.
+Either number can be left out. Budgets under 100,000 tokens or 5 minutes are refused with an error that says why: a
+budget that small is used up in a handful of calls and makes the agent stop early and write hand-offs nobody reads.
+Without `limits` there is no meter and no limits text: nothing changes.
+
+## What the agent sees
+
+Once, in its base prompt (`## Limits`): the numbers are real limits, not estimates, plus the pace. `use_budget` says
+to use what the task needs and spend it on checking the work; `finish_fast` says to stop as soon as the done
+criteria hold.
+
+After tool calls, one line from the meter, with used against limit and nothing about remaining context:
+
+```text
+turn meter: call 12 · tokens 41k of 400k · 12 min of 60
+```
+
+Cadence: the first call, every 10th call, and every call once either number is at 90 % of its limit (a line after
+every call is noise the agent learns to ignore). Past 100 %, the line adds ` · limit reached: wrap up now and say
+what is done and what is left`.
+
+## Enforced and advisory
+
+- **Advisory:** the prompt text, the pace hint and every meter line. The agent runs under Multica, which Fogón does
+  not control, so Fogón cannot kill a run from outside.
+- **Enforced (Claude Code only):** at 120 % of either limit the hook answers `{"continue": false, "stopReason": ...}`
+  and Claude Code ends the turn. It is a backstop, not the plan.
 
 ## How it works
 
-For a role with the toggle on, `fogon permissions install` (and the eval container's install) adds one hook to the
-role's `settings.json`:
-
-```json
-"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "<fogon> turn-meter", "timeout": 30}]}]
-```
-
-Claude Code runs `fogon turn-meter` after each tool call, outside the role's sandbox, with the hook event on stdin.
-The command reads the session transcript the event points to (`transcript_path`) and prints:
-
-```json
-{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "turn meter: tool call 12, ..."}}
-```
-
-- **Tool call**: the tool calls in the transcript so far, counted once each.
-- **Tokens**: input, output and both cache counters of every assistant message, a message counted once however many
-  lines it appears in (the same count `fogon eval run` records).
-- **Time**: since the first timestamp of the transcript. A session resumed from an older one counts from the older one.
-
-It never fails a turn. When the event, the transcript (missing, not a regular file, over 256 MiB) or a timestamp cannot
-be read, it prints nothing and exits 0. It reads the whole transcript on every call, which is milliseconds for a
-normal run.
+`fogon permissions install` adds a `PostToolUse` hook to the agent's `settings.json` only when the profile has
+limits; the command carries them (`<fogon> turn-meter --tokens 400000 --minutes 60`). It reads the transcript the
+event points to. Tokens are everything the transcript counts, cache reads included (the same count `fogon eval run`
+records); minutes run from the transcript's first timestamp. It never fails a turn: when the event or the transcript
+cannot be read it prints nothing and exits 0.

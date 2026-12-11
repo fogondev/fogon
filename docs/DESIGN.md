@@ -558,9 +558,9 @@ El trabajo se verifica al final, contra criterios de terminado claros, y no con 
 
 **Flujo de un PR:** el agente abre el PR como borrador al empezar a pushear (D35), corre `fogon check` y, si pasa, lo marca listo para el humano, con un resumen de qué se verificó. Si `fogon check` falla, el agente corrige y vuelve a correrlo; si no puede, lo dice en el chat o con `report_problem`. En Multica no hay estados propios de Fogón: se usan solo los fijos (D105).
 
-**Señales de recursos (D103):** el turn meter le muestra al agente, y al humano en la app, los tokens y el tiempo usados contra los límites reales de la corrida. El agente puede planificar alrededor de un límite que ve, y decide parar, acotar o pedir más antes de quedarse sin recursos.
+**Señales de recursos (D103):** el perfil del agente declara `limits` (tokens y minutos por corrida) y `pace` (`finish_fast` o `use_budget`). El prompt base lo dice una vez y el turn meter muestra lo usado contra el límite real ("tokens 41k of 400k · 12 min of 60"), sin cuenta regresiva de contexto, al primer llamado, cada 10 y en cada uno desde el 90 %. Es consejo, salvo en Claude Code, donde el hook corta la corrida al 120 % como respaldo (Fogón no controla las corridas de Multica). Ver `docs/usage/turn-meter.md`.
 
-**Corridas desatendidas (D103):** el agente tiene la herramienta MCP `report_problem` para avisar de una credencial rota, un archivo faltante o una tool que falla en silencio. El servidor responde con un acuse fijo, el reporte se guarda en SQLite, `fogond` lo sirve y la app lo muestra en la actividad del proyecto, de modo que ninguna corrida falla sin que el humano se entere.
+**Corridas desatendidas (D103):** el agente tiene la herramienta MCP `report_problem` para avisar de una credencial rota, un archivo faltante o una tool que falla en silencio. El servidor responde con un acuse fijo, el reporte se guarda en SQLite, `fogond` lo sirve (`/v1/problems`, eventos SSE) y la app lo muestra en Service, con un contador en la barra lateral. `fogon-mcp` escribe en la base de estado (`--state-db`) y `fogond` la lee en cada ciclo, porque el agente nunca llama a `fogond`; los reportes repetidos del mismo tipo y resumen se agrupan en un contador. Ver `docs/usage/report-problem.md`. De modo que ninguna corrida falla sin que el humano se entere.
 
 ## Seguridad
 
