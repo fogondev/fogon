@@ -143,6 +143,7 @@ export function OrderUpFixture() {
       <OrderUp
         title="Order up!"
         ringing
+        lit
         issue={<IssueLink issueKey="FOGO-1" title="Waitlist API with double opt-in" wrap />}
         onSelect={() => undefined}
         action={

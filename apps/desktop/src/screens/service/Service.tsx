@@ -449,6 +449,7 @@ export function Service() {
                   <OrderUp
                     title="Order up!"
                     ringing={index === 0}
+                    lit={index === 0}
                     arriving={upNow.has(issue.key)}
                     issue={
                       <IssueLink

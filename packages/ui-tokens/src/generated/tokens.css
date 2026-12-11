@@ -59,6 +59,8 @@
   --fogon-elevation-paper: 0 12px 24px color-mix(in srgb, var(--fogon-color-shadow) 70%, transparent);
   --fogon-glow-lamp: radial-gradient(closest-side, var(--fogon-color-glow-lamp), transparent 70%);
   --fogon-glow-hearth: radial-gradient(closest-side, var(--fogon-color-glow-hearth), color-mix(in srgb, var(--fogon-color-glow-hearth) 24%, transparent) 42%, transparent 70%);
+  --fogon-glow-beam: linear-gradient(to bottom, color-mix(in srgb, var(--fogon-color-glow-lamp) 70%, transparent), transparent);
+  --fogon-glow-pool: radial-gradient(ellipse 75% 100% at 50% 0%, color-mix(in srgb, var(--fogon-color-glow-lamp) 55%, transparent), transparent 72%);
   --fogon-z-base: 0;
   --fogon-z-sticky: 10;
   --fogon-z-rail-overlay: 20;

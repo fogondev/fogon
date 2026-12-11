@@ -627,8 +627,16 @@ export function PassLamp({ lit, className, ...props }: PassLampProps) {
       {...props}
     >
       {lit ? (
-        // 128 px tall from 8 px above the box: its centre is the bulb (56 px down), under the shade.
-        <div className="fogon-lamp-glow absolute -top-2 left-1/2 h-32 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
+        <>
+          {/* 128 px tall from 8 px above the box: its centre is the bulb (56 px down), under the shade. */}
+          <div className="fogon-lamp-glow absolute -top-2 left-1/2 h-32 w-72 -translate-x-1/2 bg-(image:--fogon-glow-lamp)" />
+          {/* The beam: from the bulb's mouth, widening down past the box to the first order, where it fades into
+              the pool the card wears (`OrderUp lit`). Light, not a shape: it fades out before its edges show. */}
+          <div
+            data-lamp-beam
+            className="fogon-lamp-glow pointer-events-none absolute top-14 left-1/2 h-28 w-72 -translate-x-1/2 bg-(image:--fogon-glow-beam) [clip-path:polygon(36%_0,64%_0,100%_100%,0_100%)] [mask-image:linear-gradient(to_bottom,black_30%,transparent)]"
+          />
+        </>
       ) : null}
       <svg aria-hidden="true" viewBox="0 0 220 80" className="relative h-20 w-55">
         <line x1="110" y1="0" x2="110" y2="26" className="stroke-line-control" strokeWidth="3" />
@@ -662,6 +670,11 @@ export interface OrderUpProps extends Omit<HTMLAttributes<HTMLElement>, "title">
   action?: ReactNode;
   /** The bell rings (the `ring` curve, 2.4 s) for the first order only; still under reduced motion. */
   ringing?: boolean;
+  /**
+   * Right under the lit lamp (the first order): the lamp's beam lands on its top edge as a warm pool of light, the
+   * same in both themes and under reduced motion (it does not move).
+   */
+  lit?: boolean;
   /** It just came up (see {@link useArrivals}): it rises in once. */
   arriving?: boolean;
   /** Opens the issue's detail: the issue is then a button. */
@@ -682,6 +695,7 @@ export function OrderUp({
   children,
   action,
   ringing = false,
+  lit = false,
   arriving = false,
   onSelect,
   selected = false,
@@ -692,9 +706,13 @@ export function OrderUp({
   return (
     <article
       data-order-up
+      data-lit={lit ? "true" : undefined}
       className={cn(
         "flex min-w-0 flex-col gap-3 rounded-panel border bg-surface-raised p-4",
         selected ? "border-primary" : "border-line-hot",
+        // The lamp's light on the card's top edge: a layer over its fill, under its content, still (it is light
+        // that has landed; the beam above it is what breathes).
+        lit && "bg-(image:--fogon-glow-pool) bg-size-[100%_9rem] bg-top bg-no-repeat",
         arriving && "fogon-rise",
         className,
       )}

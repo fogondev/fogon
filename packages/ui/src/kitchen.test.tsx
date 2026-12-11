@@ -201,6 +201,22 @@ describe("PassLamp and OrderUp", () => {
     expect(container.querySelector(".fogon-lamp-glow")).toBeNull();
   });
 
+  it("throws the lit lamp's beam down to the pass, and the pool it leaves on the order under it", () => {
+    const { container, rerender } = render(<PassLamp lit />);
+    expect(container.querySelector("[data-lamp-beam]")).not.toBeNull();
+    rerender(<PassLamp lit={false} />);
+    expect(container.querySelector("[data-lamp-beam]")).toBeNull();
+
+    rerender(<OrderUp title="Order up!" issue="FOGO-1" lit />);
+    const card = container.querySelector<HTMLElement>("[data-order-up]");
+    expect(card?.dataset.lit).toBe("true");
+    // The light that landed is a layer of the card itself, still: only the beam above it breathes.
+    expect(card?.className).toContain("bg-(image:--fogon-glow-pool)");
+    expect(card?.className).not.toContain("fogon-lamp-glow");
+    rerender(<OrderUp title="Order up!" issue="FOGO-8" />);
+    expect(container.querySelector("[data-order-up]")?.className).not.toContain("glow-pool");
+  });
+
   it("calls the order with its bell, the issue, a line about it and its action", async () => {
     const onSelect = vi.fn();
     render(
