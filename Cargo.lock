@@ -901,6 +901,7 @@ version = "0.1.0"
 dependencies = [
  "brasa-cli",
  "clap",
+ "fogon-app",
  "fogon-claude-code",
  "fogon-core",
  "fogon-github",
@@ -909,6 +910,7 @@ dependencies = [
  "fogon-launcher",
  "fogon-multica",
  "fogon-multica-emulator",
+ "fogon-orchestrator-client",
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",

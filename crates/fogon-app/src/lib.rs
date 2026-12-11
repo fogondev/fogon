@@ -5,15 +5,15 @@
 //! R1 wired the control plane over `SqliteWorkStore`, the system clock and UUID v7 ids. R2 adds the
 //! runtime side: `runtime` is the claim loop, the heartbeat and the per-run loop over a
 //! `RuntimeLink`, and `local` is the all-in-one `build_local` that joins the control plane and a
-//! runtime in memory. The HTTP server and client arrive with R3.
+//! runtime in memory. R3 adds the HTTP server (`orchestrator`) and the remote runtime (`build_remote_runtime`).
 
 mod local;
 mod runtime;
 
 pub use local::{LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over};
 pub use runtime::{
-    ClaudeCodeSetup, LauncherKind, RuntimeHandle, RuntimeParts, RuntimeSettings, claude_code_parts,
-    start_runtime,
+    ClaudeCodeSetup, LauncherKind, RuntimeHandle, RuntimeParts, RuntimeSettings,
+    build_remote_runtime, claude_code_parts, register_runtime, start_runtime,
 };
 
 mod orchestrator;
@@ -29,7 +29,10 @@ use fogon_core::work::application::{
 use fogon_sqlite::SqliteWorkStore;
 use uuid::Uuid;
 
-pub use orchestrator::{OrchestratorServer, SERVER_SWEEP_EVERY, build_orchestrator_server};
+pub use orchestrator::{
+    OrchestratorServer, SERVER_SWEEP_EVERY, ScaledClock, ServerTuning, build_orchestrator_server,
+    build_orchestrator_server_tuned,
+};
 
 /// The wall clock.
 #[derive(Debug, Clone, Copy, Default)]
