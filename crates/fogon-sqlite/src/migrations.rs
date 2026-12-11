@@ -1036,8 +1036,69 @@ pub(crate) async fn migrate(
         }
     }
 
-    for migration in known.iter().skip(applied.len()) {
+    let pending = known.iter().skip(applied.len());
+    // A database that already holds a schema is copied before a migration drops from it; a new
+    // one has nothing to lose.
+    if !applied.is_empty()
+        && let Some(dropping) = pending.clone().find(|m| m.drops())
+    {
+        backup_before(conn, dropping.version).await?;
+    }
+    for migration in pending {
         apply(conn, migration).await?;
+    }
+    Ok(())
+}
+
+impl Migration {
+    /// Whether the migration drops a table or a column: what no later migration can rebuild.
+    fn drops(&self) -> bool {
+        self.statements.iter().any(|statement| match statement {
+            SchemaStatement::DropTable(_) => true,
+            SchemaStatement::Alter(_) => {
+                statement.render(SqliteQueryBuilder).contains("DROP COLUMN")
+            }
+            _ => false,
+        })
+    }
+}
+
+/// Copies the database file to `<file>.before-v<version>.bak` once: an existing copy is never
+/// overwritten. The WAL is folded into the file first, so the copy alone is the database. The copy
+/// is private to the user (`0600`). When it cannot be made, the migration does not run.
+async fn backup_before(conn: &mut SqliteConnection, version: i64) -> Result<(), StateError> {
+    let failed = |what: String| {
+        StateError::Unavailable(format!(
+            "no backup before migration {version}: {}",
+            quote(&what)
+        ))
+    };
+    let row = sqlx::query("PRAGMA database_list")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| failed(e.to_string()))?
+        .into_iter()
+        .find(|row| sqlx::Row::get::<String, _>(row, "name") == "main");
+    let file: String = row.map_or_else(String::new, |row| sqlx::Row::get(&row, "file"));
+    if file.is_empty() {
+        return Ok(()); // an in-memory database has no file to copy
+    }
+    let mut target = std::ffi::OsString::from(&file);
+    target.push(format!(".before-v{version}.bak"));
+    let target = std::path::PathBuf::from(target);
+    if target.exists() {
+        return Ok(());
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    std::fs::copy(&file, &target).map_err(|e| failed(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| failed(e.to_string()))?;
     }
     Ok(())
 }

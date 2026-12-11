@@ -414,3 +414,78 @@ async fn columns_of(path: &Path, table: &str) -> Vec<String> {
         .map(|r| r.get::<String, _>(0))
         .collect()
 }
+
+/// The migration that drops copies the file first, once, and the copy is the v16 database.
+#[tokio::test]
+async fn a_dropping_migration_backs_the_file_up_once_and_the_copy_is_the_old_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = db_path(&dir);
+    let backup = dir.path().join("state.db.before-v17.bak");
+    {
+        let v16 = SqliteStateStore::open_with(&path, &migrations()[..16])
+            .await
+            .expect("open v16");
+        drop(v16);
+        let mut conn = raw(&path).await;
+        sqlx::query("INSERT INTO metric_issues (id, scope, remote_id, issue_key, remote_project_id, status, updated_at, last_activity_at, collected_at, timeline_truncated) VALUES ('i', 's', 'i1', 'FOGO-1', 'p1', 'in_dev', 1, 1, 1, 0)")
+            .execute(&mut conn)
+            .await
+            .expect("legacy row");
+        sqlx::query("INSERT INTO metric_runs (id, scope, remote_id, remote_issue_id, remote_agent_id, role, status, created_at, started_at) VALUES ('r', 's', 'run1', 'i1', 'a1', 'developer', 'completed', 100, 100)")
+            .execute(&mut conn)
+            .await
+            .expect("legacy run");
+    }
+    assert!(!backup.exists(), "no backup before the migration");
+
+    SqliteStateStore::open(&path).await.expect("migrate to v17");
+    assert!(backup.exists(), "the copy is next to the database");
+    let before = std::fs::read(&backup).expect("read the copy");
+
+    // The copy is the v16 database: the dropped tables and the legacy rows are in it.
+    let mut conn = raw(&backup).await;
+    let tables: Vec<String> = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .fetch_all(&mut conn)
+        .await
+        .expect("tables")
+        .iter()
+        .map(|row| row.get("name"))
+        .collect();
+    assert!(tables.contains(&"project_members".to_owned()), "{tables:?}");
+    assert!(tables.contains(&"metric_comments".to_owned()), "{tables:?}");
+    let role: String = sqlx::query("SELECT role FROM metric_runs WHERE id = 'r'")
+        .fetch_one(&mut conn)
+        .await
+        .expect("legacy run is in the copy")
+        .get("role");
+    assert_eq!(role, "developer");
+    drop(conn);
+    let before = {
+        let after_read = std::fs::read(&backup).expect("read the copy again");
+        assert_eq!(after_read.len(), before.len());
+        after_read
+    };
+
+    // A second open does not touch it, and the migrated database lost the role.
+    SqliteStateStore::open(&path).await.expect("second open");
+    assert_eq!(std::fs::read(&backup).expect("copy"), before);
+    let mut live = raw(&path).await;
+    let has_role =
+        sqlx::query("SELECT 1 FROM pragma_table_info('metric_runs') WHERE name = 'role'")
+            .fetch_optional(&mut live)
+            .await
+            .expect("pragma");
+    assert!(has_role.is_none());
+}
+
+/// A new database has nothing to lose: no copy.
+#[tokio::test]
+async fn a_new_database_is_not_backed_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    SqliteStateStore::open(&db_path(&dir)).await.expect("open");
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.contains(".bak")), "{names:?}");
+}
