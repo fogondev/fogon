@@ -33,6 +33,7 @@ fn invocation() -> Invocation {
         ]),
         cwd: PathBuf::from("/work/fogon/FOGO-3"),
         stdin: Some("prompt".to_owned()),
+        files: Vec::new(),
     }
 }
 
@@ -575,4 +576,25 @@ async fn a_missing_docker_is_a_launch_error() {
     let mut launcher = launcher(dir.path());
     launcher.program = "/nonexistent/docker".to_owned();
     assert!(launcher.launch(&tmp_invocation(dir.path())).await.is_err());
+}
+
+#[test]
+fn a_run_file_is_written_inside_the_container_and_its_content_is_only_in_the_env_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut invocation = tmp_invocation(dir.path());
+    invocation.files = vec![fogon_core::work::runtime::RunFile {
+        path: std::path::PathBuf::from("/tmp/fogon-run-files/mcp.json"),
+        content: "{\"secret\":\"S3CRET\"}".to_owned(),
+    }];
+    let plan = launcher(dir.path())
+        .plan(&invocation, &|_| None, "fallback")
+        .unwrap();
+    let text = plan.args.join(" ");
+    assert!(text.contains("sh -c umask 077;"), "{text}");
+    assert!(
+        text.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"),
+        "{text}"
+    );
+    assert!(!text.contains("S3CRET"), "no secret on the command line");
+    assert!(plan.env.names().contains(&"FOGON_FILE_0"));
 }

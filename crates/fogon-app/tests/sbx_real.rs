@@ -64,7 +64,7 @@ async fn a_real_turn_in_the_project_sandbox() {
     let settings_json = std::env::var("FOGON_SBX_GUARD_DIR").ok().map(|dir| {
         let policy = agent_policy("fogon", &StackCommands::new(Vec::new()));
         let path = PathBuf::from(&dir).join("policy.json");
-        std::fs::write(&path, agent_policy_file(&policy)).unwrap();
+        std::fs::write(&path, agent_policy_file(&policy, true)).unwrap();
         agent_settings(&policy, "/opt/fogon/bin/fogon", &path.display().to_string())
     });
     let parts = claude_code_parts(ClaudeCodeSetup {

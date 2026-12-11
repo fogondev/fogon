@@ -208,8 +208,9 @@ fn add_work_tables() -> Migration {
 
 /// Migration 22: what `fogon sync` applies to a project besides its key and provider (D133): the
 /// repositories, the model and effort of the agent, the token limit of a run and the system prompt
-/// rendered from the profile. Additive: five nullable columns, no pre-migration backup, and the
-/// previous build keeps working on the file (it never reads them).
+/// rendered from the profile. Additive: five nullable columns, no pre-migration backup. A build that
+/// does not know this migration refuses a file at version 22 (`NewerSchema`), so there is no going
+/// back to the previous build on the same file without restoring a copy.
 fn add_work_project_config() -> Migration {
     Migration {
         version: 22,

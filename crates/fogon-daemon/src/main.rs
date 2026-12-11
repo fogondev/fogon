@@ -256,7 +256,8 @@ fn production(
         // Only a sandbox's network rule needs a fixed port; a host process takes any free one.
         setup.gateway_port = 0;
     }
-    let (mut parts, mut settings) = production_runtime(&setup);
+    let (mut parts, mut settings) =
+        production_runtime(&setup).map_err(|error| error.to_string())?;
     if cli.launcher == "none" {
         parts.gateway = None;
         // No provider: nothing claims, the runs wait for a runtime that connects.

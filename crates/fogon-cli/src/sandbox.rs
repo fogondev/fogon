@@ -280,10 +280,11 @@ fn ensure_sandbox(
         if let Some(cpus) = settings.cpus {
             create.args(["--cpus", &cpus.to_string()]);
         }
-        create
-            .arg("claude")
-            .arg(&config.workspaces)
-            .args(&settings.mounts);
+        // Only this project's workspaces folder (`<root>/<project>`): the agent of one project
+        // cannot reach another's checkouts. The run directories under it keep their host paths.
+        let own = config.workspaces.join(project);
+        std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+        create.arg("claude").arg(&own).args(&settings.mounts);
         status_of(&mut create, "sbx create")?;
     }
     // The gateway of the runtime (D132), for this sandbox only, then the configured extras.

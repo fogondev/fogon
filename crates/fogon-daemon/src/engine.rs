@@ -161,6 +161,14 @@ impl ConfigTarget for ControlTarget {
     ) -> Result<(), WorkError> {
         self.0.apply_project(project).await
     }
+
+    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
+        let filter = fogon_core::work::application::TicketFilter {
+            project: Some(project.to_owned()),
+            status: None,
+        };
+        Ok(!self.0.tickets(&filter, 1).await?.is_empty())
+    }
 }
 
 /// The control port, the state and what they need to answer the board.
@@ -339,15 +347,30 @@ impl Engine {
 
     /// The doctor: the orchestrator (inside this process, or the remote one), its runtime and the
     /// sandboxes. Reads only.
-    pub(crate) async fn doctor(&self, factory: &Factory) -> DoctorReport {
+    pub(crate) async fn doctor(
+        &self,
+        factory: &Factory,
+        home: Option<&std::path::Path>,
+    ) -> DoctorReport {
         let orchestrator = match &self.reach.doctor {
             DoctorSource::Local => OrchestratorAccess::Local("inside fogond"),
             DoctorSource::Remote(probe) => OrchestratorAccess::Connect(probe.as_ref()),
         };
-        let sandboxes = if fogon_core::factory::application::uses_sandboxes(factory) {
-            SandboxAccess::Skip("the sandboxes are checked by `fogon doctor` on this machine")
+        // The same facts `fogon doctor` gathers (one implementation, in the launcher crate).
+        let (facts, skip) = if fogon_core::factory::application::uses_sandboxes(factory) {
+            match sandbox_facts(factory, home).await {
+                Ok(facts) => (facts, None),
+                Err(reason) => (Vec::new(), Some(reason)),
+            }
         } else {
-            SandboxAccess::Skip("the host launcher has no sandbox")
+            (
+                Vec::new(),
+                Some("the host launcher has no sandbox".to_owned()),
+            )
+        };
+        let sandboxes = match &skip {
+            Some(reason) => SandboxAccess::Skip(reason),
+            None => SandboxAccess::Facts(&facts),
         };
         run_doctor(
             factory,
@@ -975,6 +998,27 @@ fn board_json(board: &Board, collected_at: Option<Timestamp>) -> Value {
             "burned": board.today.burned,
         },
     })
+}
+
+/// What `sbx` says about the sandbox of each project, asked off the async threads.
+async fn sandbox_facts(
+    factory: &Factory,
+    home: Option<&std::path::Path>,
+) -> Result<Vec<fogon_core::factory::application::SandboxFact>, String> {
+    let home = home.ok_or("HOME is not set")?.to_path_buf();
+    let projects: Vec<String> = factory
+        .projects()
+        .iter()
+        .map(|project| project.name.as_str().to_owned())
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let file = home.join(".fogon").join("sandbox.yaml");
+        let settings = fogon_launcher::config::SandboxConfig::load(&file, &home)
+            .map_err(|error| format!("sandbox.yaml: {error}"))?;
+        fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
+    })
+    .await
+    .map_err(|error| format!("the sandbox check did not finish: {error}"))?
 }
 
 #[cfg(test)]

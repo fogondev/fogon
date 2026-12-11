@@ -97,7 +97,15 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
     let mut runtime = runtime_machine
         .command()
         .env("PATH", path)
-        .args(["runtime", "serve", "--image", "fogon-agent:fake", "--root"])
+        .args([
+            "runtime",
+            "serve",
+            "--image",
+            "fogon-agent:fake",
+            "--gateway-bind",
+            "127.0.0.1",
+            "--root",
+        ])
         .arg(dir.path().join("work"))
         .args(["--docker-memory", "1g", "--docker-pids", "99"])
         .stdout(Stdio::null())
@@ -146,7 +154,12 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
         "--memory 1g",
         "--pids-limit 99",
         "--add-host host.docker.internal:host-gateway",
-        "fogon-agent:fake claude",
+        // The run files (guard policy, tool configuration) are written inside the container
+        // first, then claude runs under the guard.
+        "fogon-agent:fake sh -c",
+        "exec \"$@\" fogon-run claude",
+        "--permission-mode bypassPermissions",
+        "--settings",
         // The login volume is the project's own; the container carries its runtime's label.
         "src=fogon-agent-login-fogon,dst=/home/agent/.claude",
         "--label dev.fogon.runtime=box",
@@ -208,7 +221,7 @@ async fn a_docker_user_or_login_volume_that_splits_an_option_list_is_refused_at_
     ] {
         let out = runtime_machine
             .command()
-            .args(["runtime", "serve", "--root"])
+            .args(["runtime", "serve", "--gateway-bind", "127.0.0.1", "--root"])
             .arg(dir.path().join("work"))
             .args(flags)
             .output()

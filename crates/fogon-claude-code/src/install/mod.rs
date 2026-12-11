@@ -48,10 +48,12 @@ pub fn agent_settings(policy: &AgentPolicy, guard: &str, policy_path: &str) -> S
     render::run_settings_json(policy, guard, policy_path)
 }
 
-/// The content of the policy file the guard reads for a run.
+/// The content of the policy file the guard reads for a run. `open_commands` (D83) is for an
+/// agent inside a microVM or a container, whose isolation is the boundary: any command runs, and
+/// the rest of the policy (protected files, `.git`, credentials) still holds.
 #[must_use]
-pub fn agent_policy_file(policy: &AgentPolicy) -> String {
-    render::run_policy_json(policy)
+pub fn agent_policy_file(policy: &AgentPolicy, open_commands: bool) -> String {
+    render::run_policy_json(policy, open_commands)
 }
 
 /// The installer that writes to the local filesystem.

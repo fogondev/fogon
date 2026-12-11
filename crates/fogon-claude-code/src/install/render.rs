@@ -361,8 +361,8 @@ pub(crate) fn run_settings_json(policy: &AgentPolicy, guard: &str, policy_path: 
 }
 
 /// The policy file a run's guard reads.
-pub(crate) fn run_policy_json(policy: &AgentPolicy) -> String {
-    policy_json(policy, false)
+pub(crate) fn run_policy_json(policy: &AgentPolicy, open_commands: bool) -> String {
+    policy_json(policy, open_commands)
 }
 
 /// The memory settings of an install, as recorded in the manifest.

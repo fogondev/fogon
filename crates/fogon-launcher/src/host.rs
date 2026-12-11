@@ -213,6 +213,12 @@ async fn signal_group(signal: &str, pgid: u32) {
 impl Launcher for HostLauncher {
     async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
         self.check_bypass(invocation)?;
+        if !invocation.files.is_empty() {
+            // The host has no inside to put files in: its driver writes them itself.
+            return Err(LaunchError(
+                "the host launcher takes no run files".to_owned(),
+            ));
+        }
         let mut command = Command::new(&invocation.program);
         command
             .args(&invocation.args)

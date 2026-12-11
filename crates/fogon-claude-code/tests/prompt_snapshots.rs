@@ -88,15 +88,18 @@ fn task(harness: HarnessProfile, session: Option<&str>) -> RunTask {
 }
 
 fn render(task: &RunTask) -> String {
-    let invocation = ClaudeCodeDriver::new(ClaudeCodeConfig::default())
-        .invocation(&Turn {
-            task,
-            workdir: Path::new("/work/fogon/FOGO-1"),
-            resume: task.session.as_deref(),
-            session_lost: false,
-            access: None,
-        })
-        .unwrap();
+    let invocation = ClaudeCodeDriver::new(ClaudeCodeConfig {
+        allow_unguarded: true,
+        ..ClaudeCodeConfig::default()
+    })
+    .invocation(&Turn {
+        task,
+        workdir: Path::new("/work/fogon/FOGO-1"),
+        resume: task.session.as_deref(),
+        session_lost: false,
+        access: None,
+    })
+    .unwrap();
     let system = invocation
         .args
         .windows(2)

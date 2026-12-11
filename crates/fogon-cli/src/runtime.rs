@@ -10,10 +10,9 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use fogon_app::{
-    ClaudeCodeSetup, LauncherKind, RuntimeParts, RuntimeSettings, build_remote_runtime,
-    claude_code_parts, register_runtime,
+    Placement, ProductionSetup, RuntimeParts, RuntimeSettings, build_remote_runtime,
+    production_runtime, register_runtime,
 };
-use fogon_claude_code::ClaudeCodeConfig;
 use fogon_core::factory::application::CredentialStore;
 use fogon_core::shared::domain::Secret;
 use fogon_core::work::domain::HEARTBEAT_MS;
@@ -133,7 +132,7 @@ struct ServeArgs {
     /// The sandbox of the project, for `--launcher sbx` (for example `fogon-fogon`).
     #[arg(long, value_name = "NAME")]
     sandbox: Option<String>,
-    /// Where the runs' workspaces live (default `~/.fogon/work`).
+    /// The runtime's root: the workspaces live under `<DIR>/work` (default `~/.fogon`).
     #[arg(long, value_name = "DIR")]
     root: Option<PathBuf>,
     /// A variable of this process the agents inherit (a provider credential). Repeatable.
@@ -166,6 +165,11 @@ struct ServeArgs {
     /// ANTHROPIC_API_KEY`).
     #[arg(long, value_name = "BASE", default_value = "fogon-agent-login")]
     docker_login_volume: String,
+    /// The address the tool gateway listens on. For `--launcher docker` on Linux it defaults to the
+    /// gateway of Docker's bridge (found with `docker network inspect`); never `0.0.0.0`. Other
+    /// launchers and macOS listen on the loopback.
+    #[arg(long, value_name = "ADDRESS")]
+    gateway_bind: Option<std::net::IpAddr>,
 }
 
 /// The agent image `fogon runtime serve --launcher docker` runs when `--image` is not given.
@@ -436,7 +440,9 @@ fn runtime_token(store: &dyn CredentialStore, name: &str, url: &str) -> Result<S
     }
 }
 
-/// The adapters the agents run with: the launcher, Claude Code and the workspace root.
+/// The adapters the agents run with, built by the same production builder `fogond` uses: the
+/// launcher, Claude Code with the guard hook and the tool configuration, the workspace and the
+/// per-run tool gateway.
 fn parts(
     args: &ServeArgs,
     home: &Path,
@@ -444,40 +450,28 @@ fn parts(
     name: &str,
 ) -> Result<RuntimeParts, String> {
     let root = args_root(args, home);
-    let kind = match launcher {
-        Launcher::Host => LauncherKind::Host(HostLauncher {
+    let placement = match launcher {
+        Launcher::Host => Placement::Host(HostLauncher {
             pass_env: args.pass_env.clone(),
             ..HostLauncher::default()
         }),
-        Launcher::Sbx => LauncherKind::Sbx(sbx(args, home)?),
-        // `LauncherKind` has no docker variant (it lives in fogon-app): the launcher is set
-        // on the parts below, so this one is never run.
-        Launcher::Docker => LauncherKind::Host(HostLauncher::default()),
+        Launcher::Sbx => Placement::SbxFixed(Box::new(sbx(args, home)?)),
+        Launcher::Docker => Placement::Docker(Box::new(docker(args, home, name, &root)?)),
     };
-    let mut claude = ClaudeCodeConfig::default();
+    let mut setup = ProductionSetup::new(home.to_path_buf(), placement, 1);
+    name.clone_into(&mut setup.name);
+    setup.root = Some(root);
+    setup.gateway_port = 0;
+    setup.gateway_bind = args.gateway_bind;
     if let Some(program) = &args.claude_program {
-        program.clone_into(&mut claude.program);
+        program.clone_into(&mut setup.claude.program);
     }
-    let mut parts = claude_code_parts(ClaudeCodeSetup {
-        root: root.clone(),
-        repos: std::collections::BTreeMap::new(),
-        launcher: kind,
-        claude,
-        git_env: Vec::new(),
-    });
-    if launcher == Launcher::Docker {
-        let docker = Arc::new(docker(args, home, name, &root)?);
-        parts.launcher = docker;
-        // The agent's tools reach the runtime's gateway as `host.docker.internal`.
-        parts = parts.with_gateway(0, true);
-    }
+    let (parts, _) = production_runtime(&setup).map_err(|error| error.to_string())?;
     Ok(parts)
 }
 
 fn args_root(args: &ServeArgs, home: &Path) -> PathBuf {
-    args.root
-        .clone()
-        .unwrap_or_else(|| home.join(".fogon").join("work"))
+    args.root.clone().unwrap_or_else(|| home.join(".fogon"))
 }
 
 fn docker(

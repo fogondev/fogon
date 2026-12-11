@@ -30,6 +30,7 @@ fn invocation(dir: &Path) -> Invocation {
         ]),
         cwd: dir.join("workspaces/work/fogon/FOGO-3"),
         stdin: Some("prompt".to_owned()),
+        files: Vec::new(),
     }
 }
 
@@ -190,5 +191,58 @@ fn the_gateway_rule_names_both_loopback_hosts_and_the_port_only() {
     assert_eq!(
         gateway_rules(47_900),
         ["localhost:47900", "host.docker.internal:47900"]
+    );
+}
+
+fn with_files(dir: &Path) -> Invocation {
+    let mut invocation = invocation(dir);
+    invocation.args = vec![
+        "--mcp-config".to_owned(),
+        "/tmp/fogon-run-files/mcp.json".to_owned(),
+    ];
+    invocation.files = vec![fogon_core::work::runtime::RunFile {
+        path: PathBuf::from("/tmp/fogon-run-files/mcp.json"),
+        content: "{\"secret\":\"S3CRET\"}".to_owned(),
+    }];
+    invocation
+}
+
+#[test]
+fn a_run_file_is_written_inside_the_sandbox_and_its_content_is_only_in_the_env_file() {
+    let dir = PathBuf::from("/h");
+    let plan = launcher(&dir)
+        .plan(&with_files(&dir), None, &|_| None, "fallback")
+        .unwrap();
+    let text = plan.args.join(" ");
+    assert!(
+        text.contains("base64 -d > '/tmp/fogon-run-files/mcp.json'"),
+        "{text}"
+    );
+    assert!(text.contains("chmod 700 '/tmp/fogon-run-files'"), "{text}");
+    assert!(!text.contains("S3CRET"), "no secret on the command line");
+    assert!(plan.env.names().contains(&"FOGON_FILE_0"));
+    assert!(!format!("{plan:?}").contains("S3CRET"));
+}
+
+#[test]
+fn a_project_named_work_keeps_its_own_sandbox_name() {
+    use fogon_launcher::ProjectSbxLauncher;
+    let mut base = launcher(Path::new("/h"));
+    base.workspaces = PathBuf::from("/h/.fogon/work");
+    let per_project = ProjectSbxLauncher {
+        base,
+        prefix: "fogon-".to_owned(),
+    };
+    assert_eq!(
+        per_project
+            .sandbox_of(Path::new("/h/.fogon/work/work/WORK-1"))
+            .unwrap(),
+        "fogon-work"
+    );
+    assert_eq!(
+        per_project
+            .sandbox_of(Path::new("/h/.fogon/work/shop/SHOP-1"))
+            .unwrap(),
+        "fogon-shop"
     );
 }

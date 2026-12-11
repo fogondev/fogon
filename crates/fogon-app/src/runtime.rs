@@ -15,7 +15,9 @@ use fogon_core::work::runtime::{
     ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
     RuntimeLink, Signal, ToolGateway, Workspace,
 };
-use fogon_launcher::{Gateway, GitWorkspace, HostLauncher, ProjectSbxLauncher, SbxLauncher};
+use fogon_launcher::{
+    DockerLauncher, Gateway, GitWorkspace, HostLauncher, ProjectSbxLauncher, SbxLauncher,
+};
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, Registration, RuntimeClient, RuntimeSpec, Timeouts,
 };
@@ -86,7 +88,11 @@ pub struct RuntimeParts {
 /// Where the runtime's tool gateway listens and how the agent reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayPlan {
-    /// The TCP port on the loopback of the host (`0`: any free one).
+    /// The address it listens on: the loopback of the host, or (docker on Linux, where a
+    /// container reaches the host through the bridge) the bridge's gateway address. Never the
+    /// unspecified address.
+    pub bind: std::net::IpAddr,
+    /// The TCP port (`0`: any free one).
     pub port: u16,
     /// Whether the agent runs in the sbx microVM, which reaches the host as
     /// `host.docker.internal`; else the agent shares the host and uses `127.0.0.1`.
@@ -109,8 +115,27 @@ impl RuntimeParts {
     /// The same parts with a tool gateway on the loopback `port` (`0`: any free one).
     /// `from_sandbox` is true when the agent runs in the sbx microVM.
     #[must_use]
-    pub fn with_gateway(mut self, port: u16, from_sandbox: bool) -> Self {
-        self.gateway = Some(GatewayPlan { port, from_sandbox });
+    pub fn with_gateway(self, port: u16, from_sandbox: bool) -> Self {
+        self.with_gateway_bind(
+            port,
+            from_sandbox,
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        )
+    }
+
+    /// The same parts with a tool gateway on `bind`.
+    #[must_use]
+    pub fn with_gateway_bind(
+        mut self,
+        port: u16,
+        from_sandbox: bool,
+        bind: std::net::IpAddr,
+    ) -> Self {
+        self.gateway = Some(GatewayPlan {
+            bind,
+            port,
+            from_sandbox,
+        });
         self
     }
 }
@@ -124,6 +149,8 @@ pub enum LauncherKind {
     Sbx(SbxLauncher),
     /// One microVM per project (D82): the run goes to the sandbox of its project.
     SbxPerProject(ProjectSbxLauncher),
+    /// One hardened container per run (servers without KVM).
+    Docker(DockerLauncher),
 }
 
 /// What it takes to run Claude Code for a project set.
@@ -148,6 +175,7 @@ pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
         LauncherKind::Host(host) => Arc::new(host),
         LauncherKind::Sbx(sbx) => Arc::new(sbx),
         LauncherKind::SbxPerProject(sbx) => Arc::new(sbx),
+        LauncherKind::Docker(docker) => Arc::new(docker),
     };
     let workspace = GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env);
     RuntimeParts {
@@ -362,7 +390,7 @@ pub fn start_runtime(
     };
     // The gateway is the runtime's: it listens on the loopback only and goes down with it.
     let gateway = parts.gateway.and_then(|plan| {
-        let bind = std::net::SocketAddr::from(([127, 0, 0, 1], plan.port));
+        let bind = std::net::SocketAddr::new(plan.bind, plan.port);
         match Gateway::start_now(link.clone(), bind, plan.advertise()) {
             Ok(gateway) => Some(Arc::new(gateway)),
             Err(error) => {
@@ -659,6 +687,7 @@ mod tests {
         let base = ClaudeCodeConfig {
             model: Some("sonnet".to_owned()),
             effort: Some("low".to_owned()),
+            allow_unguarded: true,
             ..ClaudeCodeConfig::default()
         };
         let args = args(&ProfileDriver::new(base), &task);
@@ -672,6 +701,7 @@ mod tests {
         let task = claimed(&harness).await;
         let base = ClaudeCodeConfig {
             model: Some("sonnet".to_owned()),
+            allow_unguarded: true,
             ..ClaudeCodeConfig::default()
         };
         let args = args(&ProfileDriver::new(base), &task);

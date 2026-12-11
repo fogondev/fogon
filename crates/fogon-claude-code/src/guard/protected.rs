@@ -20,7 +20,14 @@ const LOCATIONS: [&[&str]; 6] = [
 ];
 /// File names of the token files.
 /// The run's MCP configuration (`fogon-run-mcp-<run>.json`) holds the run's secret.
-const TOKENS: [&str; 3] = ["claude-oauth-token", "github-token", "fogon-run-mcp-"];
+/// The run's guard policy (`fogon-run-policy-<run>.json`) is as protected: an agent that could
+/// rewrite it would rewrite its own rules.
+const TOKENS: [&str; 4] = [
+    "claude-oauth-token",
+    "github-token",
+    "fogon-run-mcp-",
+    "fogon-run-policy-",
+];
 /// Commands whose words never open a file by name: an unknown value in them is skipped.
 const EXEMPT: [&str; 9] = [
     "echo", "printf", "test", "[", "true", "false", "kill", "sleep", "wait",

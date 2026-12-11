@@ -90,9 +90,27 @@ fn emulator() -> PathBuf {
     })
 }
 
+/// The system clock plus an offset the test moves: a limit is crossed by moving time, not by
+/// waiting for it, so a loaded machine cannot make the test slow or flaky.
+#[derive(Default)]
+struct SteppedClock(std::sync::atomic::AtomicI64);
+
+impl SteppedClock {
+    fn advance(&self, ms: i64) {
+        self.0.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl fogon_core::work::application::Clock for SteppedClock {
+    fn now_ms(&self) -> i64 {
+        SystemClock.now_ms() + self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 struct Scene {
     dir: tempfile::TempDir,
     node: LocalNode,
+    clock: Arc<SteppedClock>,
 }
 
 impl Scene {
@@ -165,13 +183,15 @@ async fn scene(rules: &[Value], options: Options) -> Scene {
                 .unwrap_or_else(|| bin.join("claude"))
                 .display()
                 .to_string(),
+            allow_unguarded: true,
             ..ClaudeCodeConfig::default()
         },
         git_env: Vec::new(),
     });
+    let clock = Arc::new(SteppedClock::default());
     let node = build_local_over(
         Arc::new(InMemoryWorkStore::default()),
-        Arc::new(SystemClock),
+        clock.clone(),
         parts,
         settings,
     );
@@ -185,7 +205,7 @@ async fn scene(rules: &[Value], options: Options) -> Scene {
         ))
         .await
         .unwrap();
-    Scene { dir, node }
+    Scene { dir, node, clock }
 }
 
 async fn post(scene: &Scene, message: &str, ticket: Option<&str>) {
@@ -368,7 +388,7 @@ async fn a_cancel_stops_the_agent_and_cancels_the_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_past_its_limit_is_cut_and_fails_with_limit_exceeded() {
     let slow = json!({"args_contain":["-p"],"sleep_ms":30_000,"stdout":init("s"),"exit":0});
-    // One minute at 1% is 600 ms.
+    // One minute at 1% is 600 ms of the runtime's clock, which the test moves.
     let scene = scene(
         &[slow],
         Options {
@@ -379,9 +399,17 @@ async fn a_run_past_its_limit_is_cut_and_fails_with_limit_exceeded() {
     )
     .await;
     post(&scene, "Take your time", None).await;
-    let began = Instant::now();
+    // Time moves until the run is cut (the check ticks every 250 ms of real time); each step is
+    // far below the 60 s lease, so nothing else expires.
+    eventually("the run to be cut by its limit", || async {
+        scene.clock.advance(500);
+        runs(&scene)
+            .await
+            .first()
+            .is_some_and(|r| r.status == RunStatus::Failed)
+    })
+    .await;
     let run = wait_run(&scene, 0, RunStatus::Failed).await;
-    assert!(began.elapsed() < Duration::from_secs(15));
     assert_eq!(run.failure.unwrap().code, "limit_exceeded");
     assert_eq!(ticket_status(&scene).await, TicketStatus::Blocked);
     scene.node.stop().await;

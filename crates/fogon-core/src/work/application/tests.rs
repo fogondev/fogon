@@ -868,13 +868,19 @@ fn a_claim_skips_a_run_whose_ticket_cannot_take_it() {
     );
 }
 
-/// A clock that, once armed, lets a heartbeat of the same runtime commit at the n-th reading: the
-/// instant between a use case reading a run and writing it back.
+/// What the racing clock does at the reading it fires on.
+type Race = std::sync::Arc<dyn Fn(&ControlPlane) + Send + Sync>;
+
+/// A clock that, once armed, lets another writer commit at the n-th reading (or at every
+/// reading): the instant between a use case reading a run and writing it back.
 struct RacingClock {
     plane: std::sync::OnceLock<ControlPlane>,
     reads: std::sync::atomic::AtomicUsize,
     fire_at: std::sync::atomic::AtomicUsize,
+    every: std::sync::atomic::AtomicBool,
     inside: std::sync::atomic::AtomicBool,
+    now: std::sync::atomic::AtomicI64,
+    race: std::sync::Mutex<Option<Race>>,
 }
 
 impl Clock for RacingClock {
@@ -882,60 +888,221 @@ impl Clock for RacingClock {
         use std::sync::atomic::Ordering::SeqCst;
         if !self.inside.load(SeqCst) {
             let at = self.fire_at.load(SeqCst);
-            if at != 0 && self.reads.fetch_add(1, SeqCst) + 1 == at {
+            let read = self.reads.fetch_add(1, SeqCst) + 1;
+            if at != 0 && (read == at || (self.every.load(SeqCst) && read >= at)) {
                 self.inside.store(true, SeqCst);
-                if let Some(plane) = self.plane.get() {
-                    block_on(plane.heartbeat("rt")).expect("the racing heartbeat");
+                let race = self.race.lock().expect("lock").clone();
+                if let (Some(plane), Some(race)) = (self.plane.get(), race) {
+                    race(plane);
                 }
                 self.inside.store(false, SeqCst);
             }
         }
-        1_000_000
+        self.now.load(SeqCst)
+    }
+}
+
+/// A plane over the racing clock, with the bus to look at, a project and one claimed run held by
+/// `rt`. Reads start counting again after the claim.
+struct Racing {
+    clock: std::sync::Arc<RacingClock>,
+    plane: ControlPlane,
+    bus: std::sync::Arc<crate::work::testing::RecordingBus>,
+    run: RunId,
+    ticket: TicketKey,
+}
+
+fn heartbeat_race() -> Race {
+    std::sync::Arc::new(|plane: &ControlPlane| {
+        block_on(plane.heartbeat("rt")).expect("the racing heartbeat");
+    })
+}
+
+impl Racing {
+    fn new() -> Self {
+        let clock = std::sync::Arc::new(RacingClock {
+            plane: std::sync::OnceLock::new(),
+            reads: 0.into(),
+            fire_at: 0.into(),
+            every: false.into(),
+            inside: false.into(),
+            now: 1_000_000.into(),
+            race: std::sync::Mutex::new(Some(heartbeat_race())),
+        });
+        let bus = std::sync::Arc::new(crate::work::testing::RecordingBus::default());
+        let plane = ControlPlane::new(Ports {
+            store: std::sync::Arc::new(crate::work::testing::InMemoryWorkStore::default()),
+            clock: clock.clone(),
+            ids: std::sync::Arc::new(crate::work::testing::SequentialIds::default()),
+            bus: bus.clone(),
+            waker: std::sync::Arc::new(crate::work::testing::CountingWaker::default()),
+            prompts: std::sync::Arc::new(EmptyPromptSource),
+        });
+        let _ = clock.plane.set(plane.clone());
+        block_on(plane.apply_project(Project::new(
+            "fogon",
+            KeyPrefix::new("FOGO").expect("prefix"),
+            AgentProfile::new("claude-code"),
+        )))
+        .expect("project");
+        block_on(plane.post_message(PostMessage {
+            project: "fogon".to_owned(),
+            ticket: None,
+            text: "go".to_owned(),
+            submission_id: None,
+            origin: Origin::Chat,
+        }))
+        .expect("post");
+        let task = block_on(plane.claim_once(&claim("rt")))
+            .expect("claim")
+            .expect("task");
+        Self {
+            clock,
+            plane,
+            bus,
+            run: task.run.id,
+            ticket: task.ticket.key,
+        }
+    }
+
+    /// Fires the race at the `at`-th reading from now (every reading from there when `every`).
+    fn arm(&self, at: usize, every: bool) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.clock.reads.store(0, SeqCst);
+        self.clock.every.store(every, SeqCst);
+        self.clock.fire_at.store(at, SeqCst);
+    }
+
+    fn disarm(&self) {
+        self.clock
+            .fire_at
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn start(&self) {
+        block_on(self.plane.start(&self.run, "rt")).expect("start");
+    }
+
+    fn published(&self) -> Vec<DomainEvent> {
+        self.bus.events()
     }
 }
 
 #[test]
 fn a_heartbeat_that_commits_between_the_read_and_the_write_of_a_run_does_not_fail_the_use_case() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let clock = std::sync::Arc::new(RacingClock {
-        plane: std::sync::OnceLock::new(),
-        reads: 0.into(),
-        fire_at: 0.into(),
-        inside: false.into(),
-    });
-    let store = std::sync::Arc::new(crate::work::testing::InMemoryWorkStore::default());
-    let plane = ControlPlane::new(Ports {
-        store,
-        clock: clock.clone(),
-        ids: std::sync::Arc::new(crate::work::testing::SequentialIds::default()),
-        bus: std::sync::Arc::new(crate::work::testing::RecordingBus::default()),
-        waker: std::sync::Arc::new(crate::work::testing::CountingWaker::default()),
-        prompts: std::sync::Arc::new(EmptyPromptSource),
-    });
-    let _ = clock.plane.set(plane.clone());
-    block_on(plane.apply_project(Project::new(
-        "fogon",
-        KeyPrefix::new("FOGO").expect("prefix"),
-        AgentProfile::new("claude-code"),
-    )))
-    .expect("project");
-    block_on(plane.post_message(PostMessage {
-        project: "fogon".to_owned(),
-        ticket: None,
-        text: "go".to_owned(),
-        submission_id: None,
-        origin: Origin::Chat,
-    }))
-    .expect("post");
-    let task = block_on(plane.claim_once(&claim("rt")))
-        .expect("claim")
-        .expect("task");
-
+    let racing = Racing::new();
     // The heartbeat of the runtime lands after `start` read the run and before it wrote it.
-    clock.reads.store(0, SeqCst);
-    clock.fire_at.store(2, SeqCst);
-    let started = block_on(plane.start(&task.run.id, "rt"));
-    clock.fire_at.store(0, SeqCst);
+    racing.arm(2, false);
+    let started = block_on(racing.plane.start(&racing.run, "rt"));
+    racing.disarm();
     assert!(started.is_ok(), "start lost the race: {started:?}");
     assert_eq!(started.expect("started").status, RunStatus::Running);
+}
+
+#[test]
+fn events_appended_across_a_race_are_stored_once_and_acked_up_to_the_last() {
+    let racing = Racing::new();
+    racing.start();
+    let batch = [
+        text_event(&racing.run.to_string(), 1),
+        text_event(&racing.run.to_string(), 2),
+        text_event(&racing.run.to_string(), 3),
+    ];
+    // The heartbeat commits between the read of the run and the write of the batch.
+    racing.arm(2, false);
+    let ack = block_on(racing.plane.append_events(&racing.run, "rt", &batch));
+    racing.disarm();
+    let ack = ack.expect("the retry stores the batch");
+    assert_eq!(ack.acked_seq, 3);
+    let stored = block_on(racing.plane.run_events(&racing.run, 0, 100)).expect("events");
+    let seqs: Vec<u64> = stored.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [1, 2, 3], "each event once, in order");
+}
+
+#[test]
+fn a_run_completed_across_a_race_finishes_once_and_moves_its_ticket_once() {
+    let racing = Racing::new();
+    racing.start();
+    let before = racing.published().len();
+    racing.arm(2, false);
+    let closed = block_on(
+        racing
+            .plane
+            .complete(&racing.run, "rt", Completion::succeeded()),
+    );
+    racing.disarm();
+    assert_eq!(
+        closed.expect("the retry closes the run").status,
+        RunStatus::Succeeded
+    );
+    let published = racing.published();
+    let finished = published[before..]
+        .iter()
+        .filter(|e| matches!(e, DomainEvent::RunFinished { .. }))
+        .count();
+    let moved: Vec<_> = published[before..]
+        .iter()
+        .filter(|e| matches!(e, DomainEvent::TicketStatusChanged { .. }))
+        .collect();
+    assert_eq!(finished, 1, "one RunFinished: {published:?}");
+    assert_eq!(moved.len(), 1, "one ticket transition: {moved:?}");
+    let ticket = block_on(racing.plane.ticket(&racing.ticket)).expect("ticket");
+    assert_eq!(ticket.status, TicketStatus::InReview);
+}
+
+#[test]
+fn a_run_the_sweep_lost_during_the_race_cannot_be_completed() {
+    let racing = Racing::new();
+    racing.start();
+    // What lands between the read and the write is the sweep, a minute and more later: the run
+    // is `lost`, so the retry must find the lease gone instead of closing it.
+    let clock = racing.clock.clone();
+    *racing.clock.race.lock().expect("lock") =
+        Some(std::sync::Arc::new(move |plane: &ControlPlane| {
+            clock
+                .now
+                .fetch_add(10 * 60_000, std::sync::atomic::Ordering::SeqCst);
+            block_on(plane.sweep_leases()).expect("the sweep");
+        }));
+    let before = racing.published().len();
+    racing.arm(2, false);
+    let result = block_on(
+        racing
+            .plane
+            .complete(&racing.run, "rt", Completion::succeeded()),
+    );
+    racing.disarm();
+    assert!(
+        matches!(result, Err(WorkError::LeaseLost { .. })),
+        "{result:?}"
+    );
+    let run = block_on(racing.plane.run(&racing.run)).expect("run");
+    assert_eq!(run.status, RunStatus::Lost);
+    let finished = racing.published()[before..]
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                DomainEvent::RunFinished {
+                    status: RunStatus::Succeeded,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(finished, 0, "a lost run is never announced as succeeded");
+}
+
+#[test]
+fn a_store_that_always_conflicts_is_tried_five_times_and_the_error_comes_out() {
+    let racing = Racing::new();
+    let before = racing.published().len();
+    // Two readings per attempt of `start`, and another writer wins every attempt.
+    racing.arm(2, true);
+    let result = block_on(racing.plane.start(&racing.run, "rt"));
+    let reads = racing.clock.reads.load(std::sync::atomic::Ordering::SeqCst);
+    racing.disarm();
+    assert!(matches!(result, Err(WorkError::Conflict(_))), "{result:?}");
+    assert_eq!(reads, 5 * 2, "five attempts, no more");
+    assert_eq!(racing.published().len(), before, "nothing was announced");
 }

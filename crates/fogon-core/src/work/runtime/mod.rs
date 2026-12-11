@@ -33,7 +33,7 @@ pub use executor::{
     Abort, ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal,
     StopReason, ToolGateway,
 };
-pub use invocation::Invocation;
+pub use invocation::{Invocation, RunFile};
 pub use launcher::{Canceller, LaunchError, Launcher, Process, ProcessExit};
 pub use link::{RuntimeLink, ToolCall, ToolReply};
 pub use local_link::{CLAIM_WAIT_MS, LocalLink};

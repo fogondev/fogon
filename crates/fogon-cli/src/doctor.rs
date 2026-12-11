@@ -3,7 +3,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 use async_trait::async_trait;
 use fogon_core::factory::application::{
@@ -12,21 +12,11 @@ use fogon_core::factory::application::{
 };
 use fogon_core::factory::domain::{Factory, LauncherKind, OrchestratorMode};
 use fogon_host_runtime::{DEFAULT_TIMEOUT, HostRuntime};
-use fogon_launcher::config::{DEFAULT_GATEWAY_PORT, SandboxConfig};
-use fogon_launcher::gateway_rules;
+use fogon_launcher::config::SandboxConfig;
 use fogon_orchestrator_client::{UserClient, server_version};
 
 use crate::sync::{Setup, local_state_path};
 use crate::{config, say};
-
-/// The `sbx` program: `$FOGON_SBX` or the one on the PATH.
-fn sbx() -> Command {
-    let program = std::env::var("FOGON_SBX")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "sbx".to_owned());
-    Command::new(program)
-}
 
 /// The probe of a remote orchestrator, over the user client.
 struct RemoteProbe {
@@ -184,80 +174,19 @@ fn local_report(
     ))
 }
 
-/// What `sbx` says about the sandbox of each project. `Err` (the reason) when `sbx` is not there
-/// or `sandbox.yaml` is not valid.
+/// What `sbx` says about the sandbox of each project (the launcher crate asks; `fogond`'s doctor
+/// uses the same code). `Err` (the reason) when `sbx` is not there or `sandbox.yaml` is not valid.
 fn sandbox_facts(factory: &Factory, home: Option<&Path>) -> Result<Vec<SandboxFact>, String> {
     let home = home.ok_or("HOME is not set")?;
     let file = home.join(".fogon").join("sandbox.yaml");
     let settings =
         SandboxConfig::load(&file, home).map_err(|error| format!("sandbox.yaml: {error}"))?;
-    let listing = sbx()
-        .arg("ls")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|error| format!("sbx is not available: {error}"))?;
-    let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
-    let policy = sbx()
-        .args(["policy", "ls"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_or_else(
-            |_| String::new(),
-            |output| String::from_utf8_lossy(&output.stdout).into_owned(),
-        );
-    let rules = gateway_rules(DEFAULT_GATEWAY_PORT);
-    Ok(factory
+    let projects: Vec<String> = factory
         .projects()
         .iter()
-        .map(|project| {
-            let name = settings.sandbox_name(project.name.as_str());
-            let line = listing
-                .lines()
-                .find(|line| line.split_whitespace().next() == Some(name.as_str()));
-            let exists = line.is_some();
-            let running = line.is_some_and(|line| {
-                line.split_whitespace()
-                    .any(|word| word.eq_ignore_ascii_case("running"))
-            });
-            let claude = if running {
-                claude_version(&name)
-            } else {
-                Err("the sandbox is not running".to_owned())
-            };
-            let gateway_rule = exists
-                && rules.iter().all(|rule| {
-                    policy
-                        .lines()
-                        .any(|line| line.contains(name.as_str()) && line.contains(rule.as_str()))
-                });
-            SandboxFact {
-                project: project.name.as_str().to_owned(),
-                sandbox: exists.then_some(name),
-                running,
-                claude,
-                gateway_rule,
-            }
-        })
-        .collect())
-}
-
-/// `claude --version` inside the sandbox, the first line.
-fn claude_version(sandbox: &str) -> Result<String, String> {
-    let output = sbx()
-        .args(["exec", sandbox, "claude", "--version"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|error| format!("sbx exec failed: {error}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let first = text.lines().next().unwrap_or("").trim();
-    if output.status.success() && !first.is_empty() {
-        Ok(first.to_owned())
-    } else {
-        Err("claude does not answer inside the sandbox: run 'fogon sandbox build', then recreate it".to_owned())
-    }
+        .map(|project| project.name.as_str().to_owned())
+        .collect();
+    fogon_launcher::sandbox_facts::sandbox_facts(&settings, &projects)
 }
 
 fn print_report(out: &mut dyn Write, report: &DoctorReport) {

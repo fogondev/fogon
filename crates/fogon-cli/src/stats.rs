@@ -9,12 +9,13 @@ use std::process::ExitCode;
 use fogon_app::open_local_config;
 use fogon_core::chat::control::ControlApi;
 use fogon_core::factory::application::Clock;
-use fogon_core::factory::domain::OrchestratorMode;
+use fogon_core::factory::domain::{OrchestratorMode, Timestamp};
+use fogon_core::metrics::application::{Group, StatsDocument, UsageReport};
+use fogon_core::metrics::domain::{Cost, IssueKey, TokenCounts, UsageTotal};
 use fogon_core::shared::domain::{format_rfc3339, parse_date, parse_rfc3339};
 use fogon_core::work::application::{TicketFilter, WorkError};
 use fogon_core::work::domain::{Run, TicketStatus};
 use fogon_orchestrator_client::RemoteControl;
-use serde_json::json;
 
 use crate::sync::{Setup, SystemClock, local_state_path};
 use crate::{config, say};
@@ -360,37 +361,64 @@ fn render_text(period: &Period, usage: &Usage) -> String {
     text
 }
 
-fn counts_json(counts: Counts) -> serde_json::Value {
-    json!({
-        "runs": counts.runs,
-        "input": counts.input,
-        "output": counts.output,
-        "cache_read": counts.cache_read,
-        "cache_write": counts.cache_write,
-        "total": counts.total(),
-    })
-}
-
-/// The `fogon.stats/v3` object, on one line.
+/// The `fogon.stats/v2` document, on one line: the one `GET /v1/stats` serves (one definition,
+/// `StatsDocument` in `fogon-core`). The runs of the orchestrator carry no model or price, so
+/// those parts are empty and the collection is `skipped`.
 fn render_json(period: &Period, usage: &Usage) -> String {
-    let group = |key: &str, groups: &BTreeMap<String, Counts>| {
-        sorted(groups)
+    let tokens = |c: Counts| TokenCounts {
+        input: c.input,
+        output: c.output,
+        cache_read: c.cache_read,
+        cache_write: c.cache_write,
+    };
+    let group = |counts: Counts| (counts.runs, tokens(counts), counts.total());
+    let groups = |source: &BTreeMap<String, Counts>| {
+        sorted(source)
             .into_iter()
             .map(|(name, counts)| {
-                let mut value = counts_json(counts);
-                value[key] = json!(name);
-                value
+                let (runs, tokens, total_tokens) = group(counts);
+                (name.clone(), runs, tokens, total_tokens)
             })
             .collect::<Vec<_>>()
     };
-    json!({
-        "schema": "fogon.stats/v3",
-        "period": {"since": show(period.since), "until": show(period.until)},
-        "total": counts_json(usage.total),
-        "by_project": group("project", &usage.by_project),
-        "by_ticket": group("ticket", &usage.by_ticket),
-    })
-    .to_string()
+    let report = UsageReport {
+        total: UsageTotal {
+            runs: usage.total.runs,
+            tokens: tokens(usage.total),
+        },
+        total_cost: Cost::default(),
+        by_project: groups(&usage.by_project)
+            .into_iter()
+            .map(|(key, runs, tokens, total_tokens)| Group {
+                key,
+                runs,
+                tokens,
+                total_tokens,
+                cost: Cost::default(),
+            })
+            .collect(),
+        by_model: Vec::new(),
+        by_issue: groups(&usage.by_ticket)
+            .into_iter()
+            .filter_map(|(key, runs, tokens, total_tokens)| {
+                Some(Group {
+                    key: IssueKey::new(key).ok()?,
+                    runs,
+                    tokens,
+                    total_tokens,
+                    cost: Cost::default(),
+                })
+            })
+            .collect(),
+        unpriced_models: Vec::new(),
+        subscription_providers: Vec::new(),
+    };
+    let document = StatsDocument::new(
+        (Timestamp(period.since), Timestamp(period.until)),
+        None,
+        &report,
+    );
+    serde_json::to_string(&document).unwrap_or_default()
 }
 
 #[cfg(test)]

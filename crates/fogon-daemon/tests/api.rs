@@ -715,3 +715,47 @@ fn the_doctor_and_the_setup_read_say_the_orchestrator_is_local_and_never_ask_for
     assert_eq!(orchestrator["status"], "passed");
     assert_eq!(orchestrator["detail"], "inside fogond");
 }
+
+/// `fogond`'s doctor gathers the sandbox facts `fogon doctor` does (same code): the sandbox of the
+/// project, `claude` inside it and the gateway rule.
+#[test]
+fn the_doctor_reports_the_sandbox_of_each_project_like_the_cli() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let factory = common::FACTORY.replace("launcher: host", "launcher: sbx");
+    std::fs::write(home.factory(), factory).unwrap();
+    let sbx = home.dir.path().join("sbx");
+    std::fs::write(
+        &sbx,
+        r#"#!/bin/sh
+case "$1" in
+  ls) printf 'NAME AGENT STATUS\nfogon-demo claude running\n' ;;
+  policy) printf 'fogon-demo allow localhost:47830\nfogon-demo allow host.docker.internal:47830\n' ;;
+  exec) echo '2.1.0 (Claude Code)' ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&sbx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = home.start_with_env(&[], &[("FOGON_SBX", sbx.to_str().unwrap())]);
+    let doctor = daemon.get("/v1/doctor", &[]);
+    assert_eq!(doctor.status, 200, "{}", doctor.body);
+    let report = doctor.json();
+    let names: Vec<String> = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["status"] == "passed")
+        .map(|c| c["name"].as_str().unwrap().to_owned())
+        .collect();
+    for expected in [
+        "sandbox demo",
+        "claude in sandbox demo",
+        "gateway rule demo",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "{expected} in {names:?}"
+        );
+    }
+}

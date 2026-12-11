@@ -81,6 +81,7 @@ fn sh(scene: &Scene, name: &str, script: &str, stdin: Option<&str>) -> Invocatio
         ]),
         cwd,
         stdin: stdin.map(str::to_owned),
+        files: Vec::new(),
     }
 }
 

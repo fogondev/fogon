@@ -24,9 +24,9 @@ Examples, with the answers of the real Claude Code 2.1.337 (`claude auth status`
 - `examples/claude-mixed.json`: `fogon` has a login of its own, `web` is not logged in even with the token, the
   others log in with the token.
 
-`examples/demo.sh` runs `fogon doctor --host local` against the Multica emulator and these scripts:
+`examples/demo.sh` runs `fogon doctor` (local runtime with the host launcher) against these scripts:
 
 ```sh
-cargo build -p fogon-cli -p fogon-multica-emulator -p fogon-provider-emulator
+cargo build -p fogon-cli -p fogon-provider-emulator
 crates/fogon-provider-emulator/examples/demo.sh
 ```

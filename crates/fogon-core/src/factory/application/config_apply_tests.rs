@@ -44,6 +44,8 @@ struct Fake {
     projects: Mutex<Vec<WorkProject>>,
     fail_on: Mutex<Option<String>>,
     writes: Mutex<Vec<String>>,
+    /// Projects that already have tickets.
+    with_tickets: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -61,6 +63,15 @@ impl ConfigTarget for Fake {
         projects.retain(|existing| existing.name != project.name);
         projects.push(project);
         Ok(())
+    }
+
+    async fn has_tickets(&self, project: &str) -> Result<bool, WorkError> {
+        Ok(self
+            .with_tickets
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == project))
     }
 }
 
@@ -321,4 +332,38 @@ async fn the_text_of_the_plan_names_the_destination_the_counts_and_the_apply_com
         text.contains(&format!("fogon sync --apply {}", plan.fingerprint)),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_key_prefix_change_on_a_project_with_tickets_is_a_blocker_of_the_plan() {
+    let (first, fake) = (factory(draft()), Fake::default());
+    let plan = plan_sync(&ctx(&first, &fake)).await.unwrap();
+    apply_sync(&ctx(&first, &fake), &plan.fingerprint)
+        .await
+        .unwrap();
+    fake.with_tickets.lock().unwrap().push("web".to_owned());
+
+    let mut changed = draft();
+    changed.projects[1].key_prefix = Some("SITE".into());
+    changed.agent_profiles[0].model = Some("sonnet".into());
+    let second = factory(changed);
+    let plan = plan_sync(&ctx(&second, &fake)).await.unwrap();
+    assert_eq!(plan.blockers.len(), 1, "{plan:?}");
+    assert!(
+        plan.blockers[0].contains("project web has tickets")
+            && plan.blockers[0].contains("from WEB to SITE"),
+        "{}",
+        plan.blockers[0]
+    );
+    // The blocked project is not planned as an update that would fail halfway through.
+    assert!(
+        plan.changes.iter().all(|change| change.subject != "web"),
+        "{:?}",
+        plan.changes
+    );
+    // Without tickets the same change is an ordinary update.
+    fake.with_tickets.lock().unwrap().clear();
+    let plan = plan_sync(&ctx(&second, &fake)).await.unwrap();
+    assert!(plan.blockers.is_empty(), "{plan:?}");
+    assert!(plan.changes.iter().any(|change| change.subject == "web"));
 }
