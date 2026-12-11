@@ -1,36 +1,9 @@
-//! What a role may do: the parsed `permissions` header of its `ROLE.md`.
+//! What an agent may do: the command lists and the rules the human allowed.
 
 use crate::shared::domain::{
     MulticaClass, ProgramClass, classify_multica, classify_program, is_multica_words,
     is_program_name,
 };
-
-/// The `permissions` header of a role document.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RolePermissions {
-    /// Globs the role may read. Parsed, but the guard does not use it.
-    pub read: Vec<String>,
-    /// Globs the role may write.
-    pub write: Vec<String>,
-    /// Globs the role may never write, even when `write` matches.
-    pub deny_write: Vec<String>,
-    /// Commands the role may run on top of the safe helpers.
-    pub commands: Vec<String>,
-    /// The `multica` subcommands the role may run (FOGO-79).
-    pub multica: MulticaCommands,
-    /// Whether the project's stack commands are added to `commands`.
-    pub stack_commands: bool,
-    /// Whether the network tools are allowed.
-    pub network: bool,
-    /// Confines `git` to the role's working directory (FOGO-74, behavior 11).
-    pub git_scope: Option<GitScope>,
-    /// The `gh` subcommands the role may run; `None` leaves `gh` as it is.
-    pub gh: Option<GhCommands>,
-    /// The `turn_meter` toggle (E-002): the install adds the `PostToolUse` hook that tells the
-    /// agent its turn number, tokens and time. Not a permission; it rides here because this is
-    /// what an install is built from. Off unless the document's `toggles` turns it on.
-    pub turn_meter: bool,
-}
 
 /// Where a role's `git` may reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +24,7 @@ impl GitScope {
         }
     }
 
-    /// The value as written in `ROLE.md` and `policy.json`.
+    /// The value as written in `policy.json`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

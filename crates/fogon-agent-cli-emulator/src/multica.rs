@@ -1,4 +1,4 @@
-//! The `multica` stand-in: the subset of the agent-facing CLI that the brigade roles use.
+//! The `multica` stand-in: the subset of the agent-facing CLI that project agents use.
 
 use std::fmt::Write as _;
 use std::path::Path;

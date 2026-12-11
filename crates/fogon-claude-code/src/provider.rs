@@ -10,22 +10,22 @@
 
 use std::collections::BTreeMap;
 
-use fogon_core::evals::application::{AgentProvider, InstallRenderer};
+use fogon_core::evals::application::AgentProvider;
 use fogon_core::evals::domain::{StreamEvent, ToolCall, tool_label};
-use fogon_core::factory::application::RolePolicy;
+use fogon_core::factory::application::AgentPolicy;
 use fogon_core::metrics::domain::TokenCounts;
 use serde_json::Value;
 
 use crate::container_install::Source;
 use crate::install::rendered_files;
 
-/// Where the container's installer writes the roles' files (the run root's `config/`).
+/// Where the container's installer writes the stations' files (the run root's `config/`).
 pub const CONTAINER_CONFIG_DIR: &str = "/eval/config";
 
-/// The `CLAUDE_CONFIG_DIR` of a role inside the container.
+/// The `CLAUDE_CONFIG_DIR` of a station inside the container.
 #[must_use]
-pub fn config_dir_of(role: &str) -> String {
-    format!("{CONTAINER_CONFIG_DIR}/roles/{role}/claude")
+pub fn config_dir_of(station: &str) -> String {
+    format!("{CONTAINER_CONFIG_DIR}/stations/{station}/claude")
 }
 
 /// A tripwire, not a lock (N12): the agent's own `claude` is refused by the guard's command list
@@ -172,10 +172,10 @@ fn counts(usage: &Value) -> Option<TokenCounts> {
 }
 
 /// Renders, on the host, what `fogon permissions install` writes inside the container for each
-/// role (E9, N15), from the same role policies the container installs from.
+/// station (E9, N15), from the same policies the container installs from.
 #[derive(Debug, Clone)]
 pub struct ClaudeInstallRenderer {
-    policies: BTreeMap<String, RolePolicy>,
+    policies: BTreeMap<String, AgentPolicy>,
     guard: String,
     attribution: bool,
 }
@@ -183,30 +183,39 @@ pub struct ClaudeInstallRenderer {
 impl ClaudeInstallRenderer {
     /// A renderer for `policies`, with the guard at `guard` (the image's `/opt/fogon/bin/fogon`).
     #[must_use]
-    pub fn new(policies: Vec<RolePolicy>, guard: &str, attribution: bool) -> Self {
+    pub fn new(policies: Vec<AgentPolicy>, guard: &str, attribution: bool) -> Self {
         Self {
-            policies: policies.into_iter().map(|p| (p.role.clone(), p)).collect(),
+            policies: policies
+                .into_iter()
+                .map(|p| (p.station.clone(), p))
+                .collect(),
             guard: guard.to_owned(),
             attribution,
         }
     }
 
-    fn policy(&self, role: &str) -> Result<&RolePolicy, String> {
+    fn policy(&self, station: &str) -> Result<&AgentPolicy, String> {
         self.policies
-            .get(role)
-            .ok_or_else(|| format!("no permissions for the role {role}"))
-    }
-}
-
-impl InstallRenderer for ClaudeInstallRenderer {
-    fn source(&self, role: &str) -> Result<String, String> {
-        // The policy and the attribution flag: every input of the container's render.
-        Ok(Source::new(self.policy(role)?, self.attribution).to_json())
+            .get(station)
+            .ok_or_else(|| format!("no permissions for the station {station}"))
     }
 
-    fn expected(&self, role: &str) -> Result<Vec<(String, String)>, String> {
+    /// The permissions source of `station`: the policy and the attribution flag, every input of
+    /// the container's render.
+    ///
+    /// # Errors
+    /// When the renderer has no policy for `station`.
+    pub fn source(&self, station: &str) -> Result<String, String> {
+        Ok(Source::new(self.policy(station)?, self.attribution).to_json())
+    }
+
+    /// The files the container's installer writes for `station`, with their exact content.
+    ///
+    /// # Errors
+    /// When the renderer has no policy for `station`.
+    pub fn expected(&self, station: &str) -> Result<Vec<(String, String)>, String> {
         Ok(rendered_files(
-            self.policy(role)?,
+            self.policy(station)?,
             &self.guard,
             CONTAINER_CONFIG_DIR,
             self.attribution,

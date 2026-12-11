@@ -17,8 +17,8 @@ use fogon_brasa::{
 };
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::RemoteId;
-use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
-use fogon_core::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread};
+use fogon_core::issue_thread::application::IssueThreads;
+use fogon_core::issue_thread::domain::{Author, AuthorKind, IssueRef, IssueThread};
 
 type Memory = Brasa<InMemoryStore, NoEvidence, SystemClock>;
 
@@ -41,10 +41,6 @@ impl IssueThreads for Issue {
             comments: Vec::new(),
             truncated: false,
         })
-    }
-
-    async fn agent_role(&self, _: &RemoteId) -> Result<Option<String>, OrchestratorError> {
-        Ok(None)
     }
 }
 
@@ -88,32 +84,6 @@ impl IssueThreads for Chat {
     }
 
     async fn thread(&self, _: &RemoteId) -> Result<IssueThread, OrchestratorError> {
-        Err(OrchestratorError::NotFound)
-    }
-
-    async fn agent_role(&self, _: &RemoteId) -> Result<Option<String>, OrchestratorError> {
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl IssueWakeups for Chat {
-    async fn waits_for_status(
-        &self,
-        _: &RemoteId,
-        _: &RemoteId,
-        _: &str,
-    ) -> Result<bool, OrchestratorError> {
-        Err(OrchestratorError::NotFound)
-    }
-
-    async fn wake_at_status(
-        &self,
-        _: &RemoteId,
-        _: &RemoteId,
-        _: &str,
-        _: &str,
-    ) -> Result<(), OrchestratorError> {
         Err(OrchestratorError::NotFound)
     }
 }
@@ -209,7 +179,7 @@ async fn a_turn_without_an_issue_gets_the_projects_memory() {
 #[tokio::test]
 async fn every_session_of_a_project_shares_its_memory_and_no_other_project_leaks_in() {
     let memory = memory().await;
-    for agent in ["developer", "ciso", "session-2"] {
+    for agent in ["fogon", "alpha", "session-2"] {
         let text = turn_pack(&memory, &host(agent, true), 4_000).await.unwrap();
         assert!(
             text.contains("Run make check before every handoff."),
@@ -251,26 +221,4 @@ async fn a_rule_that_does_not_fit_the_budget_becomes_a_pointer() {
         "{text}"
     );
     assert!(text.contains("Not included"), "{text}");
-}
-
-#[async_trait]
-impl IssueWakeups for Issue {
-    async fn waits_for_status(
-        &self,
-        _: &RemoteId,
-        _: &RemoteId,
-        _: &str,
-    ) -> Result<bool, OrchestratorError> {
-        Ok(true)
-    }
-
-    async fn wake_at_status(
-        &self,
-        _: &RemoteId,
-        _: &RemoteId,
-        _: &str,
-        _: &str,
-    ) -> Result<(), OrchestratorError> {
-        Ok(())
-    }
 }

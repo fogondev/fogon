@@ -30,7 +30,6 @@ pub fn redact(record: &mut RunRecord, secrets: &[String]) {
     }
     scrub(&mut record.case);
     for turn in &mut record.turns {
-        scrub(&mut turn.role);
         scrub(&mut turn.outcome);
         turn.reason.iter_mut().for_each(scrub);
         scrub_all(&mut turn.tool_calls);
@@ -46,11 +45,6 @@ fn redact_effects(
     scrub: &dyn Fn(&mut String),
     scrub_all: &dyn Fn(&mut Vec<String>),
 ) {
-    for change in &mut effects.status_changes {
-        scrub(&mut change.from);
-        scrub(&mut change.to);
-    }
-    scrub(&mut effects.final_status);
     effects.assignee.iter_mut().for_each(scrub);
     for comment in &mut effects.comments {
         scrub(&mut comment.author);
@@ -88,7 +82,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::evals::domain::{CommentEffect, Inputs, PrEffect, StatusMove, Turn};
+    use crate::evals::domain::{CommentEffect, Inputs, PrEffect, Turn};
 
     fn record(text: &str) -> RunRecord {
         let t = || text.to_owned();
@@ -101,16 +95,13 @@ mod tests {
                 fixture_tree: "t".into(),
                 brief_version: 1,
                 rubric_version: 1,
-                roles: BTreeMap::new(),
-                workflow: "w".into(),
-                runner: "scripted".into(),
+                runner: "claude".into(),
                 provider: None,
                 provider_version: None,
                 model: None,
                 image: None,
             },
             turns: vec![Turn {
-                role: t(),
                 outcome: t(),
                 exit_code: Some(0),
                 duration_ms: 1,
@@ -121,8 +112,6 @@ mod tests {
                 reason: Some(t()),
             }],
             effects: Effects {
-                status_changes: vec![StatusMove { from: t(), to: t() }],
-                final_status: t(),
                 assignee: Some(t()),
                 comments: vec![CommentEffect {
                     author: t(),
@@ -171,11 +160,8 @@ mod tests {
         let mut found = record("s3cret");
         redact(&mut found, &["s3cret".to_owned()]);
         let json = serde_json::to_string(&serde_json::json!({
-            "label": found.label, "case": found.case, "turns": found.turns[0].role,
-            "outcome": found.turns[0].outcome, "reason": found.turns[0].reason,
+            "label": found.label, "case": found.case, "outcome": found.turns[0].outcome, "reason": found.turns[0].reason,
             "tool_calls": found.turns[0].tool_calls, "effects": {
-                "status": found.effects.status_changes[0].from,
-                "final": found.effects.final_status,
                 "assignee": found.effects.assignee,
                 "comment": found.effects.comments[0].body,
                 "author": found.effects.comments[0].author,

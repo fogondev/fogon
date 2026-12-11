@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::collect::CollectSummary;
-use super::report::{Group, Stage, UsageReport};
+use super::report::{Group, UsageReport};
 use crate::factory::domain::Timestamp;
-use crate::metrics::domain::{HUMAN_WAIT_STAGE, ModelId, StageTime};
+use crate::metrics::domain::ModelId;
 use crate::shared::domain::format_rfc3339;
 
 /// One value of a row of the document.
@@ -32,17 +32,14 @@ fn row<const N: usize>(cells: [(&'static str, Cell); N]) -> Row {
     cells.into_iter().collect()
 }
 
-/// The `fogon.stats/v1` document: what `fogon stats --json` prints and `GET /v1/stats` serves.
+/// The `fogon.stats/v2` document: what `fogon stats --json` prints and `GET /v1/stats` serves.
 /// Its fields are declared in sorted order, which is the order they are written in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatsDocument {
     by_issue: Vec<Row>,
     by_model: Vec<Row>,
-    by_role: Vec<Row>,
-    by_stage: Vec<Row>,
+    by_project: Vec<Row>,
     collection: Row,
-    human_wait: Row,
-    incomplete_timelines: Vec<String>,
     period: Row,
     schema: &'static str,
     subscription_providers: Vec<String>,
@@ -65,27 +62,6 @@ fn group_row<K>(group: &Group<K>, head: Vec<(&'static str, Cell)>) -> Row {
     row.insert("cache_write_tokens", Cell::Number(group.tokens.cache_write));
     row.insert("total_tokens", Cell::Number(group.total_tokens));
     row
-}
-
-fn time_row(stage: &str, time: &StageTime) -> Row {
-    row([
-        ("stage", Cell::Text(stage.to_owned())),
-        ("seconds", Cell::Number(time.millis / 1000)),
-        ("issues", Cell::Number(time.issues)),
-        (
-            "median_seconds",
-            time.median_millis.map(|m| m / 1000).into(),
-        ),
-        ("open", Cell::Number(time.open)),
-    ])
-}
-
-fn stage_row(stage: &Stage) -> Row {
-    let mut head = time_row(&stage.name, &stage.time);
-    head.insert("rejections", stage.rejections.into());
-    let counters = group_row(&stage.usage, Vec::new());
-    head.extend(counters);
-    head
 }
 
 fn show(millis: i64) -> String {
@@ -140,24 +116,17 @@ impl StatsDocument {
                     group_row(g, head)
                 })
                 .collect(),
-            by_role: report
-                .by_role
+            by_project: report
+                .by_project
                 .iter()
-                .map(|g| group_row(g, vec![("role", text(&g.key))]))
+                .map(|g| group_row(g, vec![("project", text(&g.key))]))
                 .collect(),
-            by_stage: report.by_stage.iter().map(stage_row).collect(),
             collection: counters(collection),
-            human_wait: time_row(HUMAN_WAIT_STAGE, &report.human_wait),
-            incomplete_timelines: report
-                .incomplete_timelines
-                .iter()
-                .map(|key| key.as_str().to_owned())
-                .collect(),
             period: row([
                 ("since", Cell::Text(show(period.0.0))),
                 ("until", Cell::Text(show(period.1.0))),
             ]),
-            schema: "fogon.stats/v1",
+            schema: "fogon.stats/v2",
             subscription_providers: report.subscription_providers.clone(),
             total: row([
                 ("runs", Cell::Number(report.total.runs)),

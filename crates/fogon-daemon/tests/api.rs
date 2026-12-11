@@ -28,27 +28,17 @@ runtimes:
   - name: local
     type: host
     machine: mac-mini
-agents:
-  - name: chief-of-staff
-    display_name: Chief
-    role: chief-of-staff
+agent_profiles:
+  - name: frontier
     provider: claude-code
     runtime: local
-  - name: developer
-    role: developer
-    provider: claude-code
-    runtime: local
-    personality: private text that must not be served
-  - name: ci-gate
-    role: ci-gate
-    provider: claude-code
-    runtime: local
+    model: opus
 projects:
   - name: demo
     repos:
       - url: https://github.com/example/demo
         home: true
-    team: [chief-of-staff, developer, ci-gate]
+    agent_profile: frontier
 ";
 
 /// A home directory, a keychain and a factory file for one daemon.
@@ -743,7 +733,7 @@ fn health_reports_the_daemon() {
 }
 
 #[test]
-fn kitchen_lists_the_factory_in_file_order_without_personality() {
+fn kitchen_lists_the_factory_in_file_order() {
     let home = Home::new();
     let daemon = home.start(&[]);
     let reply = daemon.get("/v1/kitchen", &[]);
@@ -756,18 +746,12 @@ fn kitchen_lists_the_factory_in_file_order_without_personality() {
     assert_eq!(body["orchestrator"]["workspace"], "fogondev");
     assert_eq!(body["projects"][0]["name"], "demo");
     assert_eq!(body["projects"][0]["repos"][0]["home"], true);
-    assert_eq!(body["projects"][0]["team"][1], "developer");
-    let names: Vec<&str> = body["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["chief-of-staff", "developer", "ci-gate"]);
-    assert_eq!(body["agents"][0]["display_name"], "Chief");
-    assert_eq!(body["agents"][1]["role"], "developer");
+    assert_eq!(body["projects"][0]["agent_profile"], "frontier");
+    assert_eq!(body["agent_profiles"][0]["name"], "frontier");
+    assert_eq!(body["agent_profiles"][0]["provider"], "claude-code");
+    assert_eq!(body["agent_profiles"][0]["model"], "opus");
+    assert_eq!(body["agent_profiles"][0]["harness"], "lean");
     assert_eq!(body["runtimes"][0]["machine"], "mac-mini");
-    assert!(!reply.body.contains("personality") && !reply.body.contains("private text"));
     assert!(!reply.body.contains("token"));
 }
 
@@ -867,7 +851,7 @@ fn the_routes_of_part_c1_are_the_contracts() {
 
 use fogon_core::factory::application::{StateStore, sync_scope};
 use fogon_core::factory::domain::{
-    NewAgent, NewProject, NewRuntime, Provider, RemoteId, Role, RuntimeKind,
+    NewAgent, NewProject, NewRuntime, Provider, RemoteId, RuntimeKind,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339};
 use fogon_multica_emulator::{Emulator, Seed};
@@ -947,7 +931,7 @@ fn board_seed(now: i64) -> Value {
         "runtimes": [{"id": uid(0xa1), "daemon_id": uid(0xd1), "name": "Claude (m1)", "provider": "claude",
             "runtime_mode": "local", "status": "online"}],
         "agents": [
-            {"id": uid(0xa), "name": "Chief", "runtime_id": uid(0xa1)},
+            {"id": uid(0xa), "name": "demo", "runtime_id": uid(0xa1)},
             {"id": uid(0xc), "name": "Dev", "runtime_id": uid(0xa1)},
         ],
         "workflows": [{"id": uid(0x14), "name": "demo flow", "is_default": false, "steps": []}],
@@ -962,7 +946,7 @@ fn board_seed(now: i64) -> Value {
             issue(7, "in_dev", now - 2 * HOUR, "Sent back", now),
         ],
         "task_runs": {
-            uid(0x103): [{"id": uid(0x203), "issue_id": uid(0x103), "agent_id": uid(0xc), "status": "running",
+            uid(0x103): [{"id": uid(0x203), "issue_id": uid(0x103), "agent_id": uid(0xa), "status": "running",
                 "created_at": at(now - 2 * MINUTE), "started_at": at(now - 90 * SECOND)}],
         },
         "timelines": timelines,
@@ -974,8 +958,8 @@ fn sync_state(home: &Home, url: &str) {
     sync_state_with(home, url, &[]);
 }
 
-/// `sync_state` plus more agents (name, role, seeded id) in the project's state.
-fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, Role, u32)]) {
+/// `sync_state` plus more agents of no project (name, seeded id) in the state.
+fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, u32)]) {
     let path = home.dir.path().join(".fogon/state.db");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -998,20 +982,17 @@ fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, Role, u32)]) 
             )
             .await
             .unwrap();
-        let agents = [
-            ("chief-of-staff", Role::ChiefOfStaff, 0xa),
-            ("developer", Role::Developer, 0xc),
-        ]
-        .into_iter()
-        .chain(extra.iter().copied());
-        for (agent, role, id) in agents {
+        // The project's own agent (D105), and an agent of no project.
+        let agents = [("demo", Some(name("demo")), 0xa), ("developer", None, 0xc)]
+            .into_iter()
+            .chain(extra.iter().map(|(agent, id)| (*agent, None, *id)));
+        for (agent, project, id) in agents {
             store
                 .insert_agent(
                     &scope,
                     NewAgent {
                         name: name(agent),
-                        role: Some(role),
-                        project: None,
+                        project,
                         provider: Provider::ClaudeCode,
                         runtime: local.id.clone(),
                         remote_id: remote(uid(id)),
@@ -1026,7 +1007,6 @@ fn sync_state_with(home: &Home, url: &str, extra: &[(&'static str, Role, u32)]) 
                 NewProject {
                     name: name("demo"),
                     home_repo: "https://github.com/example/demo".into(),
-                    team: vec![],
                     remote_id: remote(uid(0x1e)),
                 },
             )
@@ -1103,16 +1083,12 @@ fn ac16_ac20_the_service_board_matches_the_seeded_timeline() {
     assert!(!board.to_string().contains('\u{202e}'));
 
     let burners = board["burners"].as_array().unwrap();
-    assert_eq!(burners.len(), 2);
-    assert_eq!(burners[0]["agent"], "chief-of-staff");
-    assert_eq!(burners[0]["role"], "chief-of-staff");
-    assert_eq!(burners[0]["state"], "idle");
-    assert_eq!(burners[0]["issue"], Value::Null);
-    assert_eq!(burners[0]["on_burner_seconds"], Value::Null);
-    assert_eq!(burners[1]["agent"], "developer");
-    assert_eq!(burners[1]["state"], "cooking");
-    assert_eq!(burners[1]["issue"]["key"], "FOGO-3");
-    assert!(burners[1]["on_burner_seconds"].as_i64().unwrap() >= 90);
+    assert_eq!(burners.len(), 1);
+    assert_eq!(burners[0]["agent"], "demo");
+    assert_eq!(burners[0]["project"], "demo");
+    assert_eq!(burners[0]["state"], "cooking");
+    assert_eq!(burners[0]["issue"]["key"], "FOGO-3");
+    assert!(burners[0]["on_burner_seconds"].as_i64().unwrap() >= 90);
 
     let pass = board["pass"].as_array().unwrap();
     assert_eq!(pass.len(), 1);
@@ -1120,10 +1096,7 @@ fn ac16_ac20_the_service_board_matches_the_seeded_timeline() {
     assert_eq!(pass[0]["pr_count"], 0);
     assert!(pass[0]["waiting_seconds"].as_i64().unwrap() >= 600);
 
-    assert_eq!(
-        board["today"],
-        json!({"served": 1, "sent_back": 1, "burned": 1})
-    );
+    assert_eq!(board["today"], json!({"served": 1, "burned": 1}));
 
     // A project filter, an unknown project, and a request without the token.
     // The two reads can straddle a second or a collection: only the clock-derived fields may differ.
@@ -1381,7 +1354,6 @@ fn check_payload(kind: &str, data: &Value) {
                 &[
                     "id",
                     "agent",
-                    "role",
                     "status",
                     "in_flight",
                     "created_at",
@@ -1427,7 +1399,7 @@ fn check_block(block: &Block) {
 }
 
 /// The seeded board, then what changes in it: FOGO-2 goes to `in_dev`, the developer's run ends
-/// and the chief starts one.
+/// and the agent starts one.
 fn change_the_board(emulator: &Emulator, now: i64) {
     emulator.with_state(|state| change_board_state(state, now));
 }
@@ -1451,7 +1423,7 @@ fn change_board_state(state: &mut Value, now: i64) {
         runs[&uid(0x103)][0]["completed_at"] = json!(at(now + 30 * SECOND));
         runs.insert(
             uid(0x102),
-            json!([{"id": uid(0x202), "issue_id": uid(0x102), "agent_id": uid(0xa),
+            json!([{"id": uid(0x202), "issue_id": uid(0x102), "agent_id": uid(0xc),
                 "status": "running", "created_at": at(now + 10 * SECOND),
                 "started_at": at(now + 20 * SECOND)}]),
         );
@@ -1474,8 +1446,7 @@ fn ac22_ac23_ac26_the_stream_follows_the_board_and_resumes_exactly() {
     assert_eq!(
         state.json(),
         json!({"agents_active": 1, "waiting_at_pass": true, "task_blocked": true,
-            "stations": [{"agent": "chief-of-staff", "state": "idle"},
-                         {"agent": "developer", "state": "cooking"}]})
+            "stations": [{"agent": "demo", "state": "cooking"}]})
     );
 
     // AC22: `hello` first; the first cycle emitted nothing.
@@ -1796,12 +1767,9 @@ fn ac52_the_chat_is_refused_until_no_runtime_is_the_humans() {
         );
         assert_eq!(reply.json()["error"]["message"], message);
     }
-    // CH4: an answer to an issue note and a chat card answer are refused the same way, before
-    // any lookup of the note.
-    for body in [
-        r#"{"text":"yes","in_reply_to":"issue:0000","choice":"yes"}"#,
-        r#"{"text":"yes","in_reply_to":"chat:0000","choice":"yes"}"#,
-    ] {
+    // A chat card answer is refused before any lookup of the card.
+    {
+        let body = r#"{"text":"yes","in_reply_to":"chat:0000","choice":"yes"}"#;
         let reply = daemon.post_with(
             "/v1/chat/demo/messages",
             body,
@@ -1830,8 +1798,8 @@ fn ac53_the_session_is_created_once_and_the_thread_pages_from_the_newest() {
     assert_eq!(daemon.get("/v1/chat/nope", &[]).status, 404);
     let before = daemon.get("/v1/chat/demo", &[]).json();
     assert_eq!(before["session"], Value::Null);
-    assert_eq!(before["cos_agent"], "chief-of-staff");
-    assert_eq!(before["cos_state"], "idle");
+    assert_eq!(before["agent"], "demo");
+    assert_eq!(before["agent_state"], "idle");
     let empty = daemon.get("/v1/chat/demo/messages", &[]).json();
     assert_eq!(empty["next_cursor"], Value::Null);
 
@@ -1962,7 +1930,7 @@ fn emu(emulator: &Emulator, method: &str, path: &str, body: &Value) -> (u16, Val
 }
 
 /// The seed of the chat tests: `owner` owns the runtime; with `messages` the project's session
-/// already exists (and `chat_home` stores it in fogond's state); `scripts` is the Chief of Staff's.
+/// already exists (and `chat_home` stores it in fogond's state); `scripts` is the project's agent's.
 fn chat_seed_with(
     owner: Option<&str>,
     messages: Option<Vec<Value>>,
@@ -2085,7 +2053,6 @@ fn check_message(message: &Value) {
         "id",
         "at",
         "source",
-        "issue",
         "author",
         "text",
         "card",
@@ -2099,17 +2066,14 @@ fn check_message(message: &Value) {
     }
     let id = message["id"].as_str().unwrap();
     let (kind, rest) = id.split_once(':').unwrap();
-    assert!(["chat", "issue", "fogond"].contains(&kind), "{id}");
+    assert!(["chat", "fogond"].contains(&kind), "{id}");
     assert!(!rest.is_empty() && rest.len() <= 64, "{id}");
     assert!(
         rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
         "{id}"
     );
     assert_eq!(message["source"], kind);
-    assert!(
-        ["human", "chief_of_staff", "fogond", "other"]
-            .contains(&message["author"].as_str().unwrap())
-    );
+    assert!(["human", "agent", "fogond", "other"].contains(&message["author"].as_str().unwrap()));
     assert!(message["at"].as_str().unwrap().ends_with('Z'));
     let chips = message["quick_actions"].as_array().unwrap();
     assert!(chips.len() <= 6);
@@ -2128,8 +2092,8 @@ fn check_chat_frame(block: &Block) {
     assert_eq!(data["project"], "demo");
     match kind {
         "chat.message" => check_message(&data["message"]),
-        "chat.cos_state" => {
-            assert!(["thinking", "idle"].contains(&data["cos_state"].as_str().unwrap()));
+        "chat.agent_state" => {
+            assert!(["thinking", "idle"].contains(&data["agent_state"].as_str().unwrap()));
         }
         "chat.quick_actions" => {
             assert!(data["message_id"].as_str().unwrap().starts_with("chat:"));
@@ -2240,33 +2204,6 @@ fn ac52_an_unreachable_orchestrator_is_a_502_and_nothing_is_stored() {
 }
 
 #[test]
-fn ac52_a_project_without_a_chief_of_staff_cannot_open_a_chat() {
-    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), None, None)).unwrap();
-    let home = Home::new();
-    let factory = FACTORY
-        .replace("https://multica.example.invalid", emulator.url())
-        .replace(
-            "team: [chief-of-staff, developer, ci-gate]",
-            "team: [developer, ci-gate]",
-        );
-    fs::write(home.factory(), factory).unwrap();
-    sync_state(&home, emulator.url());
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the chat to be allowed", || daemon.refused().is_null());
-    assert_eq!(
-        daemon.get("/v1/chat/demo", &[]).json()["cos_agent"],
-        Value::Null
-    );
-    let reply = daemon.post("/v1/chat/demo/session", "{}");
-    assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
-    assert!(
-        emulator.state()["chat_sessions"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
-    );
-}
-
-#[test]
 fn ac52b_a_refused_chat_makes_no_chat_call_and_the_guard_fails_closed() {
     // A runtime owned by the human.
     let emulator =
@@ -2348,7 +2285,7 @@ fn ac53_a_long_thread_pages_each_message_once_and_cursors_belong_to_their_projec
     ))
     .unwrap();
     let home = Home::new();
-    let other = "  - name: other\n    repos:\n      - url: https://github.com/example/other\n        home: true\n    team: [chief-of-staff, developer, ci-gate]\n";
+    let other = "  - name: other\n    repos:\n      - url: https://github.com/example/other\n        home: true\n    agent_profile: frontier\n";
     fs::write(
         home.factory(),
         format!(
@@ -2454,7 +2391,7 @@ fn ac53_a_long_thread_pages_each_message_once_and_cursors_belong_to_their_projec
     );
 }
 
-/// One turn of the scripted Chief of Staff, held running until the daemon sees it thinking, then
+/// One turn of the scripted project's agent, held running until the daemon sees it thinking, then
 /// finished: waits for the human message, the reply and the return to idle on the stream.
 fn turn(
     emulator: &Emulator,
@@ -2477,12 +2414,12 @@ fn turn(
         &format!("/api/chat/sessions/{session}/pending-task"),
         &json!({}),
     );
-    let before = chat_kinds(seen, "chat.cos_state").len();
+    let before = chat_kinds(seen, "chat.agent_state").len();
     gather(sse, seen, "thinking", |s| {
-        chat_kinds(s, "chat.cos_state")
+        chat_kinds(s, "chat.agent_state")
             .iter()
             .skip(before)
-            .any(|d| d["cos_state"] == "thinking")
+            .any(|d| d["agent_state"] == "thinking")
     });
     let finish = format!("/_emulator/chat/sessions/{session}/finish");
     assert_eq!(emu(emulator, "POST", &finish, &json!({})).0, 200);
@@ -2492,22 +2429,22 @@ fn turn(
             .iter()
             .any(|d| d["message"]["text"] == reply)
     });
-    // AC54: while the Chief of Staff is thinking the poller is fast: the reply shows within 4 s.
+    // AC54: while the project's agent is thinking the poller is fast: the reply shows within 4 s.
     assert!(
         finished.elapsed() < Duration::from_secs(4),
         "the reply took {:?}",
         finished.elapsed()
     );
     gather(sse, seen, "idle", |s| {
-        chat_kinds(s, "chat.cos_state")
+        chat_kinds(s, "chat.agent_state")
             .last()
-            .is_some_and(|d| d["cos_state"] == "idle")
+            .is_some_and(|d| d["agent_state"] == "idle")
     });
 }
 
 #[test]
 #[allow(clippy::too_many_lines)] // one scenario, read top to bottom
-fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
+fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_agent() {
     let secrets = fixture_secrets();
     let failure = format!(
         "boom {} {} {} {}\nnext line",
@@ -2569,7 +2506,7 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
             .starts_with("fogond:")
     );
 
-    // Two turns of the scripted Chief of Staff, each held running until the daemon sees it.
+    // Two turns of the scripted project's agent, each held running until the daemon sees it.
     turn(&emulator, &mut sse, &mut seen, ("one", 1), "first reply");
     turn(&emulator, &mut sse, &mut seen, ("two", 2), "second reply");
 
@@ -2607,7 +2544,7 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
             .clone()
     };
     assert_eq!(find("one")["author"], "human");
-    assert_eq!(find("first reply")["author"], "chief_of_staff");
+    assert_eq!(find("first reply")["author"], "agent");
     assert_eq!(find("first reply")["source"], "chat");
     assert_eq!(
         find("first reply")["quick_actions"],
@@ -2618,9 +2555,9 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
         line.contains("[redacted]") && !line.contains('\n'),
         "{line}"
     );
-    let states: Vec<String> = chat_kinds(&seen, "chat.cos_state")
+    let states: Vec<String> = chat_kinds(&seen, "chat.agent_state")
         .iter()
-        .map(|d| d["cos_state"].as_str().unwrap().to_owned())
+        .map(|d| d["agent_state"].as_str().unwrap().to_owned())
         .collect();
     assert!(
         states.windows(2).all(|w| w[0] != w[1]),
@@ -2668,14 +2605,14 @@ fn ac53b_ac54_ac54b_ac55b_the_poller_follows_the_scripted_chief_of_staff() {
 }
 
 #[test]
-fn ac53_a_session_held_with_another_agent_has_no_chief_of_staff_author() {
+fn ac53_a_session_held_with_another_agent_has_no_agent_author() {
     let emulator = Emulator::start(chat_seed_with(
         Some(OTHER_OWNER),
         Some(old_messages(4)),
         None,
     ))
     .unwrap();
-    // Multica holds the session with the developer, not with the project's Chief of Staff.
+    // Multica holds the session with the developer, not with the project's project's agent.
     emulator.with_state(|state| state["chat_sessions"][0]["agent_id"] = json!(uid(0xc)));
     let home = chat_home(&emulator, true);
     let daemon = home.start(&["--poll-interval", "5"]);
@@ -2699,10 +2636,9 @@ fn ac53_a_session_held_with_another_agent_has_no_chief_of_staff_author() {
 
 use fogon_core::shared::domain::parse_rfc3339;
 
-const KEYS_OF_A_RUN: [&str; 8] = [
+const KEYS_OF_A_RUN: [&str; 7] = [
     "id",
     "agent",
-    "role",
     "status",
     "in_flight",
     "created_at",
@@ -2855,15 +2791,15 @@ fn ac27_activity_lists_the_runs_newest_first_with_filters_and_paging() {
         .iter()
         .for_each(check_activity_run);
     let runs = body["runs"].as_array().unwrap();
-    assert_eq!(runs[0]["description"], "developer on FOGO-3");
+    assert_eq!(runs[0]["description"], "demo on FOGO-3");
     assert_eq!(runs[0]["activity_status"], "running");
-    assert_eq!(runs[1]["description"], "unmapped on FOGO-6");
+    assert_eq!(runs[1]["description"], "demo on FOGO-6");
     assert_eq!(runs[1]["agent"], Value::Null);
     assert_eq!(runs[1]["activity_status"], "completed");
     assert_eq!(runs[2]["activity_status"], "waiting_on_you");
     assert_eq!(runs[2]["duration_seconds"], 540);
     assert_eq!(runs[2]["issue"]["project"], "demo");
-    assert_eq!(runs[3]["description"], "chief-of-staff on FOGO-5");
+    assert_eq!(runs[3]["description"], "demo on FOGO-5");
     assert_eq!(runs[3]["activity_status"], "waiting_on_you");
     // The earlier run of the issue at the pass is not the one that handed it over.
     assert_eq!(runs[4]["activity_status"], "completed");
@@ -2875,8 +2811,9 @@ fn ac27_activity_lists_the_runs_newest_first_with_filters_and_paging() {
     };
     assert_eq!(
         ids("/v1/activity?agent=developer"),
-        [uid(0x203), uid(0x204), uid(0x214)]
+        [uid(0x204), uid(0x214)]
     );
+    assert_eq!(ids("/v1/activity?agent=demo"), [uid(0x203), uid(0x205)]);
     assert_eq!(ids("/v1/activity?issue=FOGO-5"), [uid(0x205)]);
     assert_eq!(
         ids("/v1/activity?status=waiting_on_you"),
@@ -2959,59 +2896,6 @@ fn ac27d_a_bad_parameter_is_a_400_that_never_echoes_it() {
     assert_eq!(none.json(), json!({"runs": [], "next_cursor": null}));
 }
 
-#[test]
-fn s6_the_collector_stores_the_recipe_of_a_run_from_its_file() {
-    let now = now_millis();
-    let emulator =
-        Emulator::start(Seed::from_json(&activity_seed(now).to_string()).unwrap()).unwrap();
-    let home = board_home(&emulator);
-    // What the shim writes on the host before a turn: the run 0x203 ran under commit `abc1234`.
-    let dir = home.dir.path().join(".fogon/run/recipes");
-    fs::create_dir_all(&dir).unwrap();
-    let run = uid(0x203);
-    let recipe = json!({"schema": "fogon.recipe/v1", "run_id": run, "role": "developer",
-        "started_at": at(now), "fogon_commit": "abc1234", "fogon_version": "0.1.0",
-        "role_md_sha256": null, "policy_sha256": null, "model": "sonnet", "toggles": {}});
-    fs::write(dir.join(format!("{run}.json")), recipe.to_string()).unwrap();
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the first collection", || {
-        !collector(&daemon)["last_success_at"].is_null()
-    });
-    drop(daemon);
-
-    let output = Command::new(fogon_binary())
-        .args([
-            "stats",
-            "--no-collect",
-            "--rates",
-            "--json",
-            "--since",
-            "7d",
-        ])
-        .arg("--config")
-        .arg(home.factory())
-        .arg("--state")
-        .arg(home.dir.path().join(".fogon/state.db"))
-        .env("HOME", home.dir.path())
-        .env("TZ", "UTC")
-        .env("FOGON_TEST_CREDENTIAL_STORE", home.keychain.path())
-        .env_remove("MULTICA_API_TOKEN")
-        .env_remove("FOGON_STATE_PATH")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", stderr(&output));
-    let rates: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let groups = rates["groups"].as_array().unwrap();
-    let known: Vec<_> = groups.iter().filter(|g| g["recipe"] != "unknown").collect();
-    assert_eq!(known.len(), 1, "{rates}");
-    assert_eq!(known[0]["fogon_commit"], "abc1234");
-    assert_eq!(known[0]["runs"], 1);
-    assert!(
-        groups.iter().any(|g| g["recipe"] == "unknown"),
-        "the other runs have no recipe: {rates}"
-    );
-}
-
 /// The `fogon` binary of `fogon-cli`, built next to `fogond` by a workspace test run.
 fn fogon_binary() -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_fogond")).with_file_name("fogon");
@@ -3031,7 +2915,7 @@ fn ac28_stats_equals_the_cli_document_but_for_the_collection() {
     let reply = daemon.get(&format!("/v1/stats?since={since}&until={until}"), &[]);
     assert_eq!(reply.status, 200, "{}", reply.body);
     let mut served = reply.json();
-    assert_eq!(served["schema"], "fogon.stats/v1");
+    assert_eq!(served["schema"], "fogon.stats/v2");
     assert_eq!(served["collection"]["skipped"], false);
     assert!(served["total"]["runs"].as_u64().unwrap() >= 4);
 
@@ -3430,12 +3314,6 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
     let plain = root.join("plain");
     fs::create_dir(&plain).unwrap();
     let daemon = home.start(&[]);
-    // The stations of the project are its team in the fixture.
-    let team = FACTORY
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("team: ["))
-        .unwrap();
-    let station_count = team.split(',').count();
 
     let reply = daemon.inspect(hosted.to_str().unwrap());
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -3448,18 +3326,13 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
             "home_repo": "https://github.com/example/demo.git",
             "linked_repos": ["https://github.com/example/demo-web"],
             "project": "demo",
-            "station_count": station_count,
         })
     );
     let unknown = daemon.inspect(other.to_str().unwrap()).json();
     assert_eq!(unknown["home_repo"], "git@github.com:someone/else.git");
     assert_eq!(
-        (
-            &unknown["project"],
-            &unknown["linked_repos"],
-            &unknown["station_count"]
-        ),
-        (&Value::Null, &json!([]), &json!(0))
+        (&unknown["project"], &unknown["linked_repos"]),
+        (&Value::Null, &json!([]))
     );
     let bare = daemon.inspect(plain.to_str().unwrap()).json();
     assert_eq!(bare["git_root"], false);
@@ -3476,12 +3349,8 @@ fn ac40_ac40c_the_inspect_reads_a_folder_and_never_a_credential() {
     assert_eq!(setup["git_root"], true);
     assert_eq!(setup["home_repo"], "https://github.com/example/demo.git");
     assert_eq!(
-        (
-            &setup["project"],
-            &setup["linked_repos"],
-            &setup["station_count"]
-        ),
-        (&Value::Null, &json!([]), &json!(0))
+        (&setup["project"], &setup["linked_repos"]),
+        (&Value::Null, &json!([]))
     );
 }
 
@@ -3674,9 +3543,6 @@ fn the_routes_of_part_c8_are_the_contracts() {
 
 const PASS_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const PASS_ISSUE: u32 = 0x104;
-const DEVOPS: u32 = 0xd0;
-const CISO: u32 = 0xc1;
-const QA: u32 = 0xc2;
 
 fn gh_stand_in() -> PathBuf {
     let beside = Path::new(env!("CARGO_BIN_EXE_fogond"))
@@ -3734,17 +3600,6 @@ fn github_pr_at(number: u32, merged: bool, from: &str, runs: &[Value], sha: &str
     ]
 }
 
-/// An open, passing pull request #7 whose head is `sha`.
-fn open_pr_at(sha: &str) -> Vec<Value> {
-    github_pr_at(
-        7,
-        false,
-        "example/demo",
-        &[check_run_of("completed", Some("success"))],
-        sha,
-    )
-}
-
 fn open_pr(number: u32) -> Vec<Value> {
     github_pr(
         number,
@@ -3752,15 +3607,6 @@ fn open_pr(number: u32) -> Vec<Value> {
         "example/demo",
         &[check_run_of("completed", Some("success"))],
     )
-}
-
-fn verdict_comment(n: u32, author: (&str, u32), body: &str) -> Value {
-    let (author_type, author_id) = author;
-    json!({"id": uid(0x900 + n), "issue_id": uid(PASS_ISSUE), "author_type": author_type,
-        "author_id": uid(author_id),
-        "created_at": at(now_millis() - 5 * MINUTE + i64::from(n) * SECOND),
-        "attachments": [],
-        "content": format!("```yaml\nfogon: verdict\n{body}\n```\nText")})
 }
 
 /// One world: a Multica emulator with FOGO-4 at the pass, a home, a `gh` stand-in directory.
@@ -3771,27 +3617,22 @@ struct PassWorld {
 }
 
 impl PassWorld {
-    /// `rows`: what Multica links to FOGO-4; `api`: what GitHub answers; `comments`: FOGO-4's thread.
+    /// `rows`: what Multica links to FOGO-4; `api`: what GitHub answers.
     #[allow(clippy::needless_pass_by_value)] // call sites build the lists inline
-    fn new(rows: Vec<Value>, api: Vec<Value>, comments: Vec<Value>) -> Self {
-        Self::build(rows, api, comments, (true, false))
+    fn new(rows: Vec<Value>, api: Vec<Value>) -> Self {
+        Self::build(rows, api, (true, false))
     }
 
     /// `gh`: (installed, signed out).
     #[allow(clippy::needless_pass_by_value)] // call sites build the lists inline
-    fn build(rows: Vec<Value>, api: Vec<Value>, comments: Vec<Value>, gh: (bool, bool)) -> Self {
+    fn build(rows: Vec<Value>, api: Vec<Value>, gh: (bool, bool)) -> Self {
         let mut seed = board_seed(now_millis());
         seed["pull_requests"] = json!({uid(PASS_ISSUE): rows});
-        seed["comments"] = json!({uid(PASS_ISSUE): comments});
         let emulator = Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap();
         let home = Home::new();
         let factory = FACTORY.replace("https://multica.example.invalid", emulator.url());
         fs::write(home.factory(), factory).unwrap();
-        sync_state_with(
-            &home,
-            emulator.url(),
-            &[("devops", Role::DevOps, DEVOPS), ("ciso", Role::Ciso, CISO)],
-        );
+        sync_state(&home, emulator.url());
         let bin = tempfile::tempdir().unwrap();
         if gh.0 {
             std::os::unix::fs::symlink(gh_stand_in(), bin.path().join("gh")).unwrap();
@@ -3887,7 +3728,7 @@ fn the_routes_of_part_c7_are_the_contracts() {
         std::iter::once(("GET".to_owned(), "/v1/issues/{key}/pass".to_owned())).collect();
     assert_eq!(contract_operations("C7"), expected);
     assert_eq!(contract_version(), "2.0.0");
-    let world = PassWorld::new(vec![], vec![], vec![]);
+    let world = PassWorld::new(vec![], vec![]);
     let daemon = world.start(&[]);
     assert_eq!(pass_of(&daemon).status, 200);
     let host = daemon.host();
@@ -3904,7 +3745,7 @@ fn the_routes_of_part_c7_are_the_contracts() {
 fn ac35_the_pass_lists_the_linked_pull_requests_in_order_and_the_board_counts_them() {
     let mut api = open_pr(7);
     api.extend(open_pr(9));
-    let world = PassWorld::new(vec![home_row(9, "open"), home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(9, "open"), home_row(7, "open")], api);
     let daemon = world.start(&[]);
     let reply = pass_of(&daemon);
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -3942,7 +3783,7 @@ fn ac35c_only_pull_requests_of_the_linked_repository_are_shown_and_capped_at_20(
     for n in 2..=22 {
         api.extend(open_pr(n));
     }
-    let world = PassWorld::new(rows, api, vec![]);
+    let world = PassWorld::new(rows, api);
     let daemon = world.start(&[]);
     let reply = pass_of(&daemon);
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -3959,7 +3800,7 @@ fn ac35c_only_pull_requests_of_the_linked_repository_are_shown_and_capped_at_20(
 #[test]
 fn ac35c_an_issue_with_only_forks_has_no_pull_requests_and_ships_nothing() {
     let api = github_pr(7, true, "attacker/demo", &[]);
-    let world = PassWorld::new(vec![home_row(7, "merged")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "merged")], api);
     let daemon = world.start(&[]);
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
@@ -3979,7 +3820,7 @@ fn ac35d_a_changed_check_run_announces_pass_changed_once() {
         "body": {"total_count": 1, "check_runs": [check_run_of("in_progress", None)]}}));
     api.push(json!({"path": runs, "visible_after_calls": 1,
         "body": {"total_count": 1, "check_runs": [check_run_of("completed", Some("success"))]}}));
-    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open")], api);
     let daemon = world.start(&[("FOGON_TEST_PASS_WINDOW_MS", "3000")]);
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
@@ -3996,7 +3837,7 @@ fn ac35e_a_cycle_reads_at_most_ten_pull_requests_per_window_and_none_twice() {
         api.extend(open_pr(n));
     }
     let rows = (1..=12).map(|n| home_row(n, "open")).collect();
-    let world = PassWorld::new(rows, api, vec![]);
+    let world = PassWorld::new(rows, api);
     let daemon = world.start(&[]);
     // Several cycles of the 5 s poll, all inside the 60 s window.
     std::thread::sleep(Duration::from_secs(16));
@@ -4012,209 +3853,8 @@ fn ac35e_a_cycle_reads_at_most_ten_pull_requests_per_window_and_none_twice() {
 }
 
 #[test]
-fn ac36_the_checks_are_the_verdicts_of_the_gate_stations_only() {
-    let header = |task: &str, result: &str| {
-        format!(
-            "gate: integration\ntask: {task}\nresult: {result}\nhead: {PASS_SHA}\ntransition: integration -> ready_for_human"
-        )
-    };
-    let comments = vec![
-        verdict_comment(1, ("agent", DEVOPS), &header("FOGO-4", "rejected")),
-        verdict_comment(2, ("agent", DEVOPS), &header("FOGO-4", "approved")),
-        // The wrong role (the developer), a member, another task.
-        verdict_comment(3, ("agent", 0xc), &header("FOGO-4", "rejected")),
-        verdict_comment(4, ("member", DEVOPS), &header("FOGO-4", "rejected")),
-        verdict_comment(5, ("agent", DEVOPS), &header("FOGO-5", "rejected")),
-    ];
-    let world = PassWorld::new(vec![], vec![], comments);
-    let daemon = world.start(&[]);
-    let pass = pass_of(&daemon).json();
-    assert_eq!(pass["checks_truncated"], false);
-    let checks = pass["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 1, "{pass}");
-    let check = &checks[0];
-    assert_eq!(check["gate"], "integration");
-    assert_eq!(check["verdict"], "approved");
-    assert_eq!(check["pass"], 2);
-    assert_eq!(check["head"], PASS_SHA);
-    assert_eq!(check["station"], "devops");
-    assert!(!pass.to_string().contains("Text"));
-}
-
-// ---- The pass says when the head moved after the checks -----------------------------------------
-
-/// The commit the gates approved, 40 characters.
-const CHECKED_SHA: &str = "44acd3e9876543210fedcba9876543210fedcba9";
-
-fn compare_path(base: &str, head: &str) -> String {
-    format!("repos/example/demo/compare/{base}...{head}?per_page=1")
-}
-
-/// One approving verdict of the integration gate that names `head`.
-fn verdict_at(head: &str) -> Vec<Value> {
-    vec![verdict_comment(
-        1,
-        ("agent", DEVOPS),
-        &format!(
-            "gate: integration\ntask: FOGO-4\nresult: approved\nhead: {head}\ntransition: integration -> ready_for_human"
-        ),
-    )]
-}
-
-fn since_checks_of(world: &PassWorld) -> (Value, Value) {
-    let daemon = world.start(&[]);
-    let reply = pass_of(&daemon);
-    assert_eq!(reply.status, 200, "{}", reply.body);
-    let pass = reply.json();
-    (pass["prs"][0]["since_checks"].clone(), pass)
-}
-
-#[test]
-fn since_checks_is_null_when_the_pull_request_is_at_the_checked_commit() {
-    for checked in [PASS_SHA, &PASS_SHA[..7]] {
-        let world = PassWorld::new(
-            vec![home_row(7, "open")],
-            open_pr_at(PASS_SHA),
-            verdict_at(checked),
-        );
-        let (since, pass) = since_checks_of(&world);
-        assert_eq!(since, Value::Null, "{pass}");
-        assert!(
-            pass["prs"][0]
-                .as_object()
-                .unwrap()
-                .contains_key("since_checks")
-        );
-        // The rest of the pull request is what it was, and nothing was compared.
-        let pr = &pass["prs"][0];
-        assert_eq!(pr["head_sha"], PASS_SHA);
-        assert_eq!(pr["ci"], "passing");
-        assert_eq!(pr["state"], "open");
-        assert_eq!(pr["review_decision"], Value::Null);
-        assert_eq!(pr["number"], 7);
-        assert_eq!(world.reads_of(&compare_path(checked, PASS_SHA)), 0);
-    }
-}
-
-#[test]
-fn since_checks_lists_the_files_changed_after_the_checked_commit() {
-    let mut api = open_pr_at(PASS_SHA);
-    api.push(
-        json!({"path": compare_path(CHECKED_SHA, PASS_SHA), "body": {
-        "status": "ahead",
-        "files": [{"filename": "src/z.rs"}, {"filename": ".fogon/reviews/FOGO-193-qa.md"},
-            {"filename": "bad\u{202e}name.md"}]}}),
-    );
-    let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
-    let (since, pass) = since_checks_of(&world);
-    assert_eq!(since["head"], CHECKED_SHA, "{pass}");
-    assert_eq!(since["status"], "ahead");
-    assert_eq!(
-        since["files"],
-        json!([
-            ".fogon/reviews/FOGO-193-qa.md",
-            "bad<U+202E>name.md",
-            "src/z.rs"
-        ])
-    );
-    assert_eq!(since["files_truncated"], false);
-    assert_eq!(pass["prs"][0]["head_sha"], PASS_SHA);
-}
-
-#[test]
-fn since_checks_cuts_a_long_list_at_50_files_sorted() {
-    let files: Vec<Value> = (0..60)
-        .rev()
-        .map(|n| json!({"filename": format!("f{n:02}.rs")}))
-        .collect();
-    let mut api = open_pr_at(PASS_SHA);
-    api.push(json!({"path": compare_path(CHECKED_SHA, PASS_SHA),
-        "body": {"status": "ahead", "files": files}}));
-    let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
-    let (since, _) = since_checks_of(&world);
-    let listed = since["files"].as_array().unwrap();
-    assert_eq!(listed.len(), 50);
-    assert_eq!(listed[0], "f00.rs");
-    assert_eq!(listed[49], "f49.rs");
-    assert_eq!(since["files_truncated"], true);
-}
-
-#[test]
-fn since_checks_says_diverged_when_the_history_was_rewritten() {
-    for status in ["diverged", "behind"] {
-        let mut api = open_pr_at(PASS_SHA);
-        api.push(
-            json!({"path": compare_path(CHECKED_SHA, PASS_SHA), "body": {
-            "status": status, "files": [{"filename": "a.rs"}]}}),
-        );
-        let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
-        let (since, pass) = since_checks_of(&world);
-        assert_eq!(since["status"], "diverged", "{pass}");
-        assert_eq!(since["head"], CHECKED_SHA);
-        assert_eq!(since["files_truncated"], false);
-    }
-}
-
-#[test]
-fn since_checks_is_unknown_when_the_comparison_fails_and_never_shows_gh_text() {
-    // No entry for the compare path: `gh` answers 404; a 422 is the same.
-    let missing = PassWorld::new(
-        vec![home_row(7, "open")],
-        open_pr_at(PASS_SHA),
-        verdict_at(CHECKED_SHA),
-    );
-    let (since, pass) = since_checks_of(&missing);
-    assert_eq!(since["status"], "unknown", "{pass}");
-    assert_eq!(since["head"], CHECKED_SHA);
-    assert_eq!(since["files"], json!([]));
-    assert_eq!(since["files_truncated"], false);
-    assert_eq!(pass["github"], "available");
-    let mut api = open_pr_at(PASS_SHA);
-    api.push(json!({"path": compare_path(CHECKED_SHA, PASS_SHA), "status": 422, "body": {}}));
-    let failing = PassWorld::new(vec![home_row(7, "open")], api, verdict_at(CHECKED_SHA));
-    let (since, pass) = since_checks_of(&failing);
-    assert_eq!(since["status"], "unknown", "{pass}");
-    assert!(!pass.to_string().contains("HTTP"));
-}
-
-#[test]
-fn since_checks_is_null_without_a_verdict_head_and_nothing_is_compared() {
-    let world = PassWorld::new(vec![home_row(7, "open")], open_pr_at(PASS_SHA), vec![]);
-    let (since, pass) = since_checks_of(&world);
-    assert_eq!(since, Value::Null, "{pass}");
-    assert!(
-        pass["prs"][0]
-            .as_object()
-            .unwrap()
-            .contains_key("since_checks")
-    );
-    assert!(
-        world
-            .calls()
-            .iter()
-            .all(|args| !args.iter().any(|arg| arg.contains("/compare/")))
-    );
-}
-
-#[test]
-fn since_checks_reads_a_short_checked_head_as_written() {
-    let mut api = open_pr_at(PASS_SHA);
-    api.push(json!({"path": compare_path("44acd3e", PASS_SHA),
-        "body": {"status": "ahead", "files": [{"filename": "a.rs"}]}}));
-    let world = PassWorld::new(vec![home_row(7, "open")], api, verdict_at("44acd3e"));
-    let (since, pass) = since_checks_of(&world);
-    assert_eq!(since["head"], "44acd3e", "{pass}");
-    assert_eq!(since["files"], json!(["a.rs"]));
-}
-
-#[test]
 fn ac38_without_gh_or_signed_out_the_pass_says_why_and_asks_gh_once_per_window() {
-    let missing = PassWorld::build(
-        vec![home_row(7, "open")],
-        open_pr(7),
-        vec![],
-        (false, false),
-    );
+    let missing = PassWorld::build(vec![home_row(7, "open")], open_pr(7), (false, false));
     let daemon = missing.start(&[]);
     let pass = pass_of(&daemon).json();
     assert_eq!(pass["github"], "unavailable");
@@ -4222,7 +3862,7 @@ fn ac38_without_gh_or_signed_out_the_pass_says_why_and_asks_gh_once_per_window()
     assert_eq!(numbers(&pass), Vec::<u64>::new());
     drop(daemon);
 
-    let out = PassWorld::build(vec![home_row(7, "open")], open_pr(7), vec![], (true, true));
+    let out = PassWorld::build(vec![home_row(7, "open")], open_pr(7), (true, true));
     let daemon = out.start(&[]);
     for _ in 0..3 {
         let pass = pass_of(&daemon).json();
@@ -4243,7 +3883,7 @@ fn ac38_a_failed_read_stops_the_request_and_leaks_nothing() {
     let mut api = open_pr(8);
     api.push(json!({"path": "repos/example/demo/pulls/7", "status": 500,
         "body": format!("boom {TOKEN_FIXTURE}")}));
-    let world = PassWorld::new(vec![home_row(7, "open"), home_row(8, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open"), home_row(8, "open")], api);
     let daemon = world.start(&[]);
     let reply = pass_of(&daemon);
     assert_eq!(reply.status, 200, "{}", reply.body);
@@ -4262,7 +3902,7 @@ fn ac38_a_failed_read_stops_the_request_and_leaks_nothing() {
 #[test]
 fn ac38b_a_merged_pull_request_of_the_repository_ships_once_when_the_issue_is_done() {
     let api = github_pr(7, true, "example/demo", &[]);
-    let world = PassWorld::new(vec![home_row(7, "merged")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "merged")], api);
     let daemon = world.start(&[]);
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
@@ -4278,7 +3918,7 @@ fn ac38b_a_merged_pull_request_of_the_repository_ships_once_when_the_issue_is_do
 
 #[test]
 fn ac38b_a_pull_request_still_open_never_ships_even_when_multica_says_merged() {
-    let world = PassWorld::new(vec![home_row(7, "merged")], open_pr(7), vec![]);
+    let world = PassWorld::new(vec![home_row(7, "merged")], open_pr(7));
     let daemon = world.start(&[]);
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
@@ -4290,7 +3930,7 @@ fn ac38b_a_pull_request_still_open_never_ships_even_when_multica_says_merged() {
 fn ac38c_a_busy_pass_gives_502_while_the_daemon_keeps_answering() {
     let mut api = open_pr(7);
     api[0]["delay_ms"] = json!(4000);
-    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open")], api);
     let daemon = world.start(&[
         ("FOGON_TEST_PASS_SLOT_WAIT_MS", "500"),
         ("FOGON_TEST_PASS_WINDOW_MS", "1"),
@@ -4314,7 +3954,7 @@ fn ac38c_a_busy_pass_gives_502_while_the_daemon_keeps_answering() {
 fn ac38c_the_github_deadline_ends_a_slow_request_as_github_failed() {
     let mut api = open_pr(7);
     api[0]["delay_ms"] = json!(30_000);
-    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open")], api);
     let daemon = world.start(&[("FOGON_TEST_PASS_DEADLINE_MS", "1000")]);
     let started = Instant::now();
     let reply = pass_of(&daemon);
@@ -4329,410 +3969,7 @@ fn ac38c_the_github_deadline_ends_a_slow_request_as_github_failed() {
 
 // ---- FOGO-174: the routing's move check, against the Multica emulator ----
 
-/// Issue 8: three moves the check must judge. Issue 9: a handoff edited after the move. Issue 10:
-/// the same handoff edited before it. Every issue has a run that ended after the routing starts, so
-/// the collector queues it.
-fn routing_seed(now: i64) -> Value {
-    let mut seed = board_seed(now);
-    let later = now + HOUR;
-    let issue_id = |n: u32| uid(0x100 + n);
-    let mover = |n: u32, serial: u32, (from, to): (&str, &str), who: (&str, u32), when: i64| {
-        json!({"id": uid(0x400 + serial), "type": "activity", "action": "status_changed",
-            "created_at": at(when), "details": {"from": from, "to": to}, "issue": n,
-            "actor_type": who.0, "actor_id": uid(who.1)})
-    };
-    let handoff = |n: u32, updated: i64, revision: u32| {
-        json!({"id": uid(0x900 + n), "issue_id": issue_id(n), "author_type": "agent",
-            "author_id": uid(0xc), "created_at": at(later - 5 * MINUTE), "attachments": [],
-            "updated_at": at(updated), "revision": revision,
-            "content": format!("```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: FOGO-{n}\ntransition: in_dev -> integration\n```\nText")})
-    };
-    for n in 8..=10 {
-        seed["issues"].as_array_mut().unwrap().push(issue(
-            n,
-            "integration",
-            now - 2 * HOUR,
-            "Moved",
-            now,
-        ));
-        seed["task_runs"][issue_id(n)] = json!([{"id": uid(0x200 + n), "issue_id": issue_id(n),
-            "agent_id": uid(0xc), "status": "completed", "created_at": at(now - MINUTE),
-            "started_at": at(now - MINUTE), "completed_at": at(later)}]);
-    }
-    let timelines = seed["timelines"].as_object_mut().unwrap();
-    let entry = |entries: Vec<Value>| json!({"entries": entries});
-    timelines.insert(
-        issue_id(8),
-        entry(vec![
-            mover(8, 10, ("in_dev", "done"), ("agent", 0xc), now - HOUR),
-            mover(8, 11, ("in_dev", "security_review"), ("agent", 0xc), later),
-            mover(8, 12, ("in_dev", "done"), ("member", 0xc0), later + SECOND),
-            mover(
-                8,
-                13,
-                ("blocked", "done"),
-                ("agent", 0x99),
-                later + 2 * SECOND,
-            ),
-            // Code of the run's own agent that outlived the run (AC25e).
-            mover(
-                8,
-                14,
-                ("in_dev", "integration"),
-                ("agent", 0xc),
-                later + 3 * SECOND,
-            ),
-        ]),
-    );
-    for n in [9, 10] {
-        timelines.insert(
-            issue_id(n),
-            entry(vec![mover(
-                n,
-                20 + n,
-                ("in_dev", "integration"),
-                ("agent", 0xc),
-                later,
-            )]),
-        );
-    }
-    seed["comments"] = json!({
-        issue_id(9): [handoff(9, later + HOUR, 2)],
-        issue_id(10): [handoff(10, later - 5 * MINUTE, 1)],
-    });
-    seed
-}
-
-/// The `routing_move` rows of the daemon's state: (activity id, outcome, rule), by activity id.
-fn routing_rows(home: &Home) -> Vec<(String, String, Option<String>)> {
-    use sqlx::sqlite::SqliteConnectOptions;
-    use sqlx::{ConnectOptions, Row};
-    let path = home.dir.path().join(".fogon/state.db");
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let Ok(mut conn) = SqliteConnectOptions::new()
-                .filename(&path)
-                .read_only(true)
-                .connect()
-                .await
-            else {
-                return Vec::new();
-            };
-            sqlx::query("SELECT activity_id, outcome, rule FROM routing_move ORDER BY activity_id")
-                .fetch_all(&mut conn)
-                .await
-                .map_or_default(|rows| {
-                    rows.iter()
-                        .map(|row| (row.get(0), row.get(1), row.get(2)))
-                        .collect()
-                })
-        })
-}
-
-/// `AC32c` (N15): the pull request merge of an issue that was at The Pass, seen after a `blocked`,
-/// is recorded `system` and Multica gets no write.
-#[test]
-fn ac32c_the_merge_from_blocked_is_a_system_move_and_posts_nothing() {
-    let now = now_millis();
-    let mut seed = routing_seed(now);
-    let later = now + HOUR;
-    seed["issues"]
-        .as_array_mut()
-        .unwrap()
-        .push(issue(11, "done", now - 2 * HOUR, "Merged", now));
-    seed["task_runs"][uid(0x100 + 11)] = json!([{"id": uid(0x200 + 11), "issue_id": uid(0x100 + 11),
-        "agent_id": uid(0xc), "status": "completed", "created_at": at(now - MINUTE),
-        "started_at": at(now - MINUTE), "completed_at": at(later)}]);
-    seed["timelines"].as_object_mut().unwrap().insert(
-        uid(0x100 + 11),
-        json!({"entries": [
-            {"id": uid(0x400 + 60), "type": "activity", "action": "status_changed",
-             "created_at": at(later), "details": {"from": "ready_for_human", "to": "blocked"},
-             "issue": 11, "actor_type": "agent", "actor_id": uid(0xe)},
-            // The server's own move: a type and no actor id.
-            {"id": uid(0x400 + 61), "type": "activity", "action": "status_changed",
-             "created_at": at(later + SECOND), "details": {"from": "blocked", "to": "done"},
-             "issue": 11, "actor_type": "system"}]}),
-    );
-    let emulator = Emulator::start(Seed::from_json(&seed.to_string()).unwrap()).unwrap();
-    let home = Home::new();
-    fs::write(
-        home.factory(),
-        FACTORY.replace("https://multica.example.invalid", emulator.url()),
-    )
-    .unwrap();
-    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the move check rows", || {
-        routing_rows(&home)
-            .iter()
-            .any(|row| row.0 == uid(0x400 + 61))
-    });
-    for _ in 0..2 {
-        let before = collector(&daemon)["last_success_at"].clone();
-        wait_for("another cycle", || {
-            collector(&daemon)["last_success_at"] != before
-        });
-    }
-    let rows = routing_rows(&home);
-    let outcome = |serial: u32| {
-        rows.iter()
-            .find(|row| row.0 == uid(0x400 + serial))
-            .map(|row| row.1.as_str())
-    };
-    assert_eq!(outcome(60), Some("allowed"), "{rows:?}");
-    assert_eq!(outcome(61), Some("system"), "{rows:?}");
-    let issue_writes: Vec<Value> = requests(&emulator)
-        .into_iter()
-        .filter(|r| r["method"] != "GET" && path_has(r, &uid(0x100 + 11)))
-        .collect();
-    assert!(issue_writes.is_empty(), "{issue_writes:?}");
-}
-
-/// AC33: with `routing: off` the daemon records no row and writes nothing to Multica.
-#[test]
-fn ac33_routing_off_records_nothing_and_writes_nothing() {
-    let emulator =
-        Emulator::start(Seed::from_json(&routing_seed(now_millis()).to_string()).unwrap()).unwrap();
-    let home = Home::new();
-    let factory = FACTORY.replace("https://multica.example.invalid", emulator.url());
-    fs::write(home.factory(), format!("{factory}routing: off\n")).unwrap();
-    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
-    let daemon = home.start(&["--poll-interval", "5"]);
-    for _ in 0..3 {
-        let seen = collector(&daemon)["last_success_at"].clone();
-        wait_for("a cycle", || collector(&daemon)["last_success_at"] != seen);
-    }
-    assert_eq!(routing_rows(&home), Vec::new());
-    assert_eq!(run_rows(&home), Vec::new());
-    let writes: Vec<Value> = requests(&emulator)
-        .into_iter()
-        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
-        .collect();
-    assert!(writes.is_empty(), "{writes:?}");
-}
-
-#[test]
-fn ac25_the_move_check_judges_every_agent_move_and_never_writes() {
-    let emulator =
-        Emulator::start(Seed::from_json(&routing_seed(now_millis()).to_string()).unwrap()).unwrap();
-    let home = Home::new();
-    fs::write(
-        home.factory(),
-        FACTORY.replace("https://multica.example.invalid", emulator.url()),
-    )
-    .unwrap();
-    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the move check rows", || routing_rows(&home).len() >= 6);
-    // Two more cycles: still one row per activity, and nothing was written to Multica.
-    for _ in 0..2 {
-        let seen = collector(&daemon)["last_success_at"].clone();
-        wait_for("another cycle", || {
-            collector(&daemon)["last_success_at"] != seen
-        });
-    }
-    let rows = routing_rows(&home);
-    let outcome = |serial: u32| {
-        rows.iter()
-            .find(|row| row.0 == uid(0x400 + serial))
-            .map(|row| (row.1.as_str(), row.2.as_deref()))
-    };
-    assert_eq!(rows.len(), 6, "{rows:?}");
-    // AC25: no handoff for `in_dev -> security_review`. The move before the watermark has no row.
-    assert_eq!(outcome(10), None);
-    assert_eq!(outcome(11).map(|row| row.0), Some("illegal_move"));
-    assert_eq!(outcome(12), Some(("member", None)));
-    // AC25d: an agent of no brigade role.
-    assert_eq!(outcome(13), Some(("illegal_move", Some("unknown actor"))));
-    // AC25e: a move by the run's own agent after the run ended is checked like any other.
-    assert_eq!(outcome(14).map(|row| row.0), Some("illegal_move"));
-    // AC25i: the handoff edited after the move does not count; edited before it does.
-    assert_eq!(outcome(29).map(|row| row.0), Some("illegal_move"));
-    assert_eq!(outcome(30).map(|row| row.0), Some("allowed"));
-    // AC25g: the move check itself only reads. The only writes that reach Multica are the hand-over
-    // of an `illegal_move` row to the Chief of Staff (FOGO-177): the routing note, the resume
-    // status, `blocked` and the assignment; never a status set back.
-    let writes: Vec<Value> = requests(&emulator)
-        .into_iter()
-        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
-        .collect();
-    let handover = |r: &Value| {
-        let body = r["body"].as_str().unwrap_or_default();
-        match r["method"].as_str() {
-            Some("POST") => body.contains("from: fogond (router)") && body.contains("move: "),
-            _ => {
-                path_has(r, "/metadata/fogon_resume_status")
-                    || body == "{\"status\":\"blocked\"}"
-                    || body.contains("\"assignee_type\":\"agent\"")
-            }
-        }
-    };
-    assert!(writes.iter().all(handover), "{writes:?}");
-    assert!(writes.len() <= 8, "{writes:?}");
-}
-
-/// The `routing` rows (run id, outcome) of the state database.
-fn run_rows(home: &Home) -> Vec<(String, String)> {
-    use sqlx::sqlite::SqliteConnectOptions;
-    use sqlx::{ConnectOptions, Row};
-    let path = home.dir.path().join(".fogon/state.db");
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let Ok(mut conn) = SqliteConnectOptions::new()
-                .filename(&path)
-                .read_only(true)
-                .connect()
-                .await
-            else {
-                return Vec::new();
-            };
-            sqlx::query("SELECT run_id, outcome FROM routing ORDER BY run_id")
-                .fetch_all(&mut conn)
-                .await
-                .map_or_default(|rows| rows.iter().map(|r| (r.get(0), r.get(1))).collect())
-        })
-}
-
-#[test]
-fn ac21_a_handoff_the_run_did_not_apply_is_applied_once_and_recorded() {
-    let now = now_millis();
-    let later = now + HOUR;
-    let mut world = board_seed(now);
-    world["issues"].as_array_mut().unwrap().push(issue(
-        8,
-        "in_dev",
-        now - 2 * HOUR,
-        "Handed off",
-        now,
-    ));
-    world["task_runs"][uid(0x108)] = json!([{"id": uid(0x208), "issue_id": uid(0x108),
-        "agent_id": uid(0xc), "status": "completed", "created_at": at(now - MINUTE),
-        "started_at": at(now - MINUTE), "completed_at": at(later)}]);
-    world["timelines"][uid(0x108)] = json!({"entries": []});
-    world["comments"] = json!({uid(0x108): [{"id": uid(0x908), "issue_id": uid(0x108),
-        "author_type": "agent", "author_id": uid(0xc), "created_at": at(later - 5 * MINUTE),
-        "attachments": [], "updated_at": at(later - 5 * MINUTE), "revision": 1,
-        "content": "```yaml\nfogon: handoff\nfrom: Developer (developer)\nto: [ci-gate]\ntask: FOGO-8\ntransition: in_dev -> integration\n```\nText"}]});
-    let emulator = Emulator::start(Seed::from_json(&world.to_string()).unwrap()).unwrap();
-    let home = Home::new();
-    fs::write(
-        home.factory(),
-        FACTORY.replace("https://multica.example.invalid", emulator.url()),
-    )
-    .unwrap();
-    sync_state_with(&home, emulator.url(), &[("ci-gate", Role::CiGate, 0xe)]);
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the run row", || {
-        run_rows(&home)
-            .iter()
-            .any(|row| row.0 == uid(0x208) && row.1 == "applied_forward")
-    });
-    // Two more cycles: the run is decided once, the move is made once.
-    for _ in 0..2 {
-        let seen = collector(&daemon)["last_success_at"].clone();
-        wait_for("another cycle", || {
-            collector(&daemon)["last_success_at"] != seen
-        });
-    }
-    let moves: Vec<Value> = requests(&emulator)
-        .into_iter()
-        .filter(|r| r["method"] == "PUT" && !path_has(r, "/_emulator"))
-        .collect();
-    assert_eq!(moves.len(), 1, "{moves:?}");
-    assert!(path_has(&moves[0], &uid(0x108)));
-    assert!(moves[0]["body"].to_string().contains("integration"));
-}
-
-#[test]
-fn ac23_a_third_rejection_blocks_the_issue_once_and_hands_it_to_the_chief_of_staff() {
-    let now = now_millis();
-    let later = now + HOUR;
-    let mut world = board_seed(now);
-    world["statuses"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"key": "qa_review", "name": "qa_review", "category": "started"}));
-    world["agents"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": uid(QA), "name": "QA", "runtime_id": uid(0xa1)}));
-    world["issues"].as_array_mut().unwrap().push(issue(
-        8,
-        "qa_review",
-        now - 2 * HOUR,
-        "Rejected",
-        now,
-    ));
-    world["task_runs"][uid(0x108)] = json!([{"id": uid(0x208), "issue_id": uid(0x108),
-        "agent_id": uid(QA), "status": "completed", "created_at": at(now - MINUTE),
-        "started_at": at(now - MINUTE), "completed_at": at(later)}]);
-    world["timelines"][uid(0x108)] = json!({"entries": []});
-    let verdict = |n: u32, when: i64| {
-        json!({"id": uid(0x900 + n), "issue_id": uid(0x108), "author_type": "agent",
-        "author_id": uid(QA), "created_at": at(when), "attachments": [],
-        "updated_at": at(when), "revision": 1,
-        "content": "```yaml\nfogon: verdict\nfrom: QA (qa)\ntask: FOGO-8\ngate: qa_review\nresult: rejected\ntransition: qa_review -> in_dev\n```\nText"})
-    };
-    world["comments"] = json!({uid(0x108): [
-        verdict(1, later - 30 * MINUTE),
-        verdict(2, later - 20 * MINUTE),
-        verdict(3, later - 5 * MINUTE),
-    ]});
-    let emulator = Emulator::start(Seed::from_json(&world.to_string()).unwrap()).unwrap();
-    let home = Home::new();
-    fs::write(
-        home.factory(),
-        FACTORY
-            .replace("https://multica.example.invalid", emulator.url())
-            .replace(
-                "projects:",
-                "  - name: qa\n    role: qa\n    provider: claude-code\n    runtime: local\nprojects:",
-            ),
-    )
-    .unwrap();
-    sync_state_with(
-        &home,
-        emulator.url(),
-        &[("ci-gate", Role::CiGate, 0xe), ("qa", Role::Qa, QA)],
-    );
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the run row", || {
-        run_rows(&home)
-            .iter()
-            .any(|row| row.0 == uid(0x208) && row.1 == "limit_blocked")
-    });
-    for _ in 0..2 {
-        let seen = collector(&daemon)["last_success_at"].clone();
-        wait_for("another cycle", || {
-            collector(&daemon)["last_success_at"] != seen
-        });
-    }
-    let writes: Vec<Value> = requests(&emulator)
-        .into_iter()
-        .filter(|r| r["method"] != "GET" && !path_has(r, "/_emulator"))
-        .collect();
-    let seen: Vec<String> = writes
-        .iter()
-        .map(|r| format!("{} {}", r["method"], r["path"]))
-        .collect();
-    assert_eq!(writes.len(), 5, "{seen:?}");
-    assert!(path_has(&writes[0], "/comments"), "{seen:?}");
-    assert!(writes[0]["body"].to_string().contains("run: "));
-    assert!(path_has(&writes[1], "fogon_rejects_qa_review"));
-    assert!(path_has(&writes[2], "fogon_resume_status"));
-    assert!(writes[2]["body"].to_string().contains("in_dev"));
-    assert!(writes[3]["body"].to_string().contains("blocked"));
-    assert!(writes[4]["body"].to_string().contains(&uid(0xa)));
-}
-
-// ---- Part CH2: sending to the Chief of Staff ----
+// ---- Part CH2: sending to the project's agent ----
 
 impl Daemon {
     /// `POST` with extra headers (an `Idempotency-Key`).
@@ -4777,7 +4014,7 @@ fn the_routes_of_part_ch2_are_the_contracts() {
 }
 
 /// A human who starts the conversation and writes at once: the poller has no baseline for the
-/// new session yet, and the Chief of Staff's reply must still reach the stream.
+/// new session yet, and the project's agent's reply must still reach the stream.
 #[test]
 fn ac56_a_send_on_a_session_the_poller_has_not_seen_still_streams_the_reply() {
     let scripts = json!([{"content": "reply one"}]);
@@ -4793,19 +4030,19 @@ fn ac56_a_send_on_a_session_the_poller_has_not_seen_still_streams_the_reply() {
     assert!(session.status < 300, "{} {}", session.status, session.body);
     let sent = daemon.post_with(
         "/v1/chat/demo/messages",
-        r#"{"text":"hola Chief"}"#,
+        r#"{"text":"hola"}"#,
         &[("Idempotency-Key", "key-early")],
     );
     assert_eq!(sent.status, 201, "{}", sent.body);
-    // The Chief of Staff answers before the poller's first look at the new session.
+    // The project's agent answers before the poller's first look at the new session.
     let id = session.json()["session"]["id"].as_str().unwrap().to_owned();
     let finish = format!("/_emulator/chat/sessions/{id}/finish");
     assert_eq!(emu(&emulator, "POST", &finish, &json!({})).0, 200);
 
     gather(&mut sse, &mut seen, "thinking and the reply", |s| {
-        chat_kinds(s, "chat.cos_state")
+        chat_kinds(s, "chat.agent_state")
             .iter()
-            .any(|d| d["cos_state"] == "thinking")
+            .any(|d| d["agent_state"] == "thinking")
             && chat_kinds(s, "chat.message")
                 .iter()
                 .any(|d| d["message"]["text"] == "reply one")
@@ -4830,18 +4067,14 @@ fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() 
     let mut seen = sse.settle(Duration::from_millis(800));
 
     let path = "/v1/chat/demo/messages";
-    let sent = daemon.post_with(
-        path,
-        r#"{"text":"hola Chief"}"#,
-        &[("Idempotency-Key", "key-1")],
-    );
+    let sent = daemon.post_with(path, r#"{"text":"hola"}"#, &[("Idempotency-Key", "key-1")]);
     assert_eq!(sent.status, 201, "{}", sent.body);
     let message = sent.json();
     check_message(&message);
     assert!(message["id"].as_str().unwrap().starts_with("chat:"));
     assert_eq!(message["author"], "human");
     assert_eq!(message["source"], "chat");
-    assert_eq!(message["text"], "hola Chief");
+    assert_eq!(message["text"], "hola");
     assert_eq!(message["card"], Value::Null);
 
     // Multica got one send: fogond's header then the text, a UUID that is a function of the key.
@@ -4850,7 +4083,7 @@ fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() 
     let body: Value = serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap();
     assert_eq!(
         body["content"],
-        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nhola Chief"
+        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nhola"
     );
     assert_eq!(body["steer"], false);
     assert_eq!(
@@ -4861,7 +4094,7 @@ fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() 
     // The same key and payload again: the stored answer, nothing new in Multica.
     let again = daemon.post_with(
         path,
-        r#"{ "text": "hola Chief" }"#,
+        r#"{ "text": "hola" }"#,
         &[("Idempotency-Key", "key-1")],
     );
     assert_eq!((again.status, again.json()), (201, message.clone()));
@@ -4880,9 +4113,9 @@ fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() 
         chat_kinds(s, "chat.message")
             .iter()
             .any(|d| d["message"]["id"] == message["id"])
-            && chat_kinds(s, "chat.cos_state")
+            && chat_kinds(s, "chat.agent_state")
                 .iter()
-                .any(|d| d["cos_state"] == "thinking")
+                .any(|d| d["agent_state"] == "thinking")
     });
     let human_events = chat_kinds(&seen, "chat.message")
         .iter()
@@ -4890,11 +4123,11 @@ fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() 
         .count();
     assert_eq!(human_events, 1, "once, however many polls see it");
     assert_eq!(
-        daemon.get("/v1/chat/demo", &[]).json()["cos_state"],
+        daemon.get("/v1/chat/demo", &[]).json()["agent_state"],
         "thinking"
     );
 
-    // AC56: the scripted Chief of Staff answers; the fast poll shows the reply within 4 s.
+    // AC56: the scripted project's agent answers; the fast poll shows the reply within 4 s.
     let finish = format!("/_emulator/chat/sessions/{}/finish", uid(CHAT_SESSION));
     assert_eq!(emu(&emulator, "POST", &finish, &json!({})).0, 200);
     let finished = Instant::now();
@@ -4915,7 +4148,7 @@ fn ac56_ac58_a_message_reaches_the_session_once_and_the_reply_comes_back_fast() 
         .iter()
         .map(|m| m["text"].as_str().unwrap())
         .collect();
-    assert_eq!(texts, ["message 2", "hola Chief", "reply one"]);
+    assert_eq!(texts, ["message 2", "hola", "reply one"]);
     for frame in seen
         .iter()
         .filter(|b| b.event.as_deref().is_some_and(|e| e.starts_with("chat.")))
@@ -5100,405 +4333,6 @@ fn ac56_a_session_gone_in_multica_is_session_missing() {
     assert!(daemon.get("/v1/chat/demo", &[]).json()["session"].is_null());
 }
 
-// ---- Part CH4: the Chief of Staff's notes on issues and the answers to cards --------------------
-
-const NOTE_ISSUE: u32 = 0x103; // FOGO-3, "Cooking"
-const CHIEF: u32 = 0xa;
-const DEV: u32 = 0xc;
-
-/// A comment of the Chief of Staff's header kind: `to`, then an optional question card, then text.
-fn note_content(to: &str, card: Option<&str>, text: &str) -> String {
-    let card = card.map_or_else(String::new, |id| {
-        format!(
-            "card:\n  type: question\n  id: {id}\n  prompt: Ship it?\n  options:\n    - id: ship\n      label: Ship\n    - id: hold\n      label: Hold\n  free_text: true\n"
-        )
-    });
-    format!("```yaml\nfogon: note\nfrom: chief-of-staff\nto: {to}\n{card}```\n{text}")
-}
-
-fn issue_comment(n: u32, author: u32, content: &str, when: i64) -> Value {
-    json!({"id": uid(0xc000 + n), "issue_id": uid(NOTE_ISSUE), "author_type": "agent",
-        "author_id": uid(author), "content": content, "created_at": at(when), "parent_id": null})
-}
-
-/// Adds comments to FOGO-3 in the emulator and moves the issue's markers, as a new comment does.
-fn comment_on_the_issue(emulator: &Emulator, comments: Vec<Value>, marker: i64) {
-    emulator.with_state(|state| {
-        let key = uid(NOTE_ISSUE);
-        let list = state["comments"][key.as_str()]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        state["comments"][key.as_str()] = json!([list, comments].concat());
-        for issue in state["issues"].as_array_mut().unwrap() {
-            if issue["identifier"] == "FOGO-3" {
-                issue["updated_at"] = json!(at(marker));
-                issue["last_activity_at"] = json!(at(marker));
-            }
-        }
-    });
-}
-
-/// The comments the emulator took by POST, with their JSON bodies.
-fn posted_comments(emulator: &Emulator) -> Vec<Value> {
-    let tail = format!("/api/issues/{}/comments", uid(NOTE_ISSUE));
-    requests(emulator)
-        .into_iter()
-        .filter(|r| r["method"] == "POST" && r["path"] == tail.as_str())
-        .map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
-        .collect()
-}
-
-/// A daemon whose FOGO-3 already holds the notes of `before`, with or without a chat session.
-fn note_world(session: bool, before: Vec<Value>, notes: usize) -> (Emulator, Daemon, Home) {
-    let messages = session.then(|| old_messages(2));
-    let emulator = Emulator::start(chat_seed_with(Some(OTHER_OWNER), messages, None)).unwrap();
-    comment_on_the_issue(&emulator, before, now_millis());
-    let home = chat_home(&emulator, session);
-    let daemon = home.start(&["--poll-interval", "5"]);
-    wait_for("the chat to be allowed", || daemon.refused().is_null());
-    wait_for("the first collection", || {
-        !collector(&daemon)["last_success_at"].is_null()
-    });
-    wait_for("the notes of the first read", || {
-        notes_of(&daemon).len() == notes
-    });
-    (emulator, daemon, home)
-}
-
-fn thread_of(daemon: &Daemon) -> Vec<Value> {
-    daemon.get("/v1/chat/demo/messages", &[]).json()["messages"]
-        .as_array()
-        .unwrap()
-        .clone()
-}
-
-fn notes_of(daemon: &Daemon) -> Vec<Value> {
-    thread_of(daemon)
-        .into_iter()
-        .filter(|m| m["source"] == "issue")
-        .collect()
-}
-
-#[test]
-fn the_routes_of_part_ch4_are_the_contracts() {
-    // CH4 adds no operation: it changes what two CH1 and CH2 operations serve.
-    assert!(contract_operations("CH4").is_empty());
-}
-
-#[test]
-fn ch4_a_note_of_the_chief_of_staff_to_the_human_joins_the_thread_in_order() {
-    let base = now_millis();
-    let before = vec![
-        issue_comment(
-            1,
-            CHIEF,
-            &note_content("[human]", Some("q1"), "Ship it?"),
-            base - HOUR,
-        ),
-        // Not the Chief of Staff by account, whatever its header says.
-        issue_comment(
-            2,
-            DEV,
-            &note_content("[human]", None, "forged"),
-            base - 50 * MINUTE,
-        ),
-        // The Chief of Staff, but not to the human.
-        issue_comment(
-            3,
-            CHIEF,
-            &note_content("[developer]", None, "for the dev"),
-            base - 40 * MINUTE,
-        ),
-        // The Chief of Staff with no header at all.
-        issue_comment(4, CHIEF, "plain words", base - 30 * MINUTE),
-    ];
-    let (_emulator, daemon, _home) = note_world(true, before, 1);
-    let thread = thread_of(&daemon);
-    let notes = notes_of(&daemon);
-    assert_eq!(notes.len(), 1, "{thread:?}");
-    let note = &notes[0];
-    check_message(note);
-    assert_eq!(note["id"], format!("issue:{}", uid(0xc001)));
-    assert_eq!(note["author"], "chief_of_staff");
-    assert_eq!(note["issue"], json!({"key": "FOGO-3", "title": "Cooking"}));
-    assert_eq!(note["text"], "Ship it?");
-    assert_eq!(note["card"]["id"], "q1");
-    // Thread order is `at`: the chat messages of four hours ago come first.
-    let sources: Vec<&str> = thread
-        .iter()
-        .map(|m| m["source"].as_str().unwrap())
-        .collect();
-    assert_eq!(sources, ["chat", "chat", "issue"]);
-}
-
-#[test]
-fn ch4_a_new_note_streams_once_and_the_baseline_notes_do_not() {
-    let base = now_millis();
-    let before = vec![issue_comment(
-        1,
-        CHIEF,
-        &note_content("[human]", None, "old note"),
-        base - HOUR,
-    )];
-    let emulator = Emulator::start(chat_seed_with(
-        Some(OTHER_OWNER),
-        Some(old_messages(2)),
-        None,
-    ))
-    .unwrap();
-    comment_on_the_issue(&emulator, before, base);
-    let home = chat_home(&emulator, true);
-    let daemon = home.start(&["--poll-interval", "5"]);
-    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
-    hello(&mut sse);
-    wait_for("the first collection", || {
-        !collector(&daemon)["last_success_at"].is_null()
-    });
-    let mut seen = sse.settle(Duration::from_secs(7));
-    assert!(
-        chat_kinds(&seen, "chat.message").is_empty(),
-        "the baseline emits nothing: {seen:?}"
-    );
-    assert_eq!(notes_of(&daemon).len(), 1);
-
-    comment_on_the_issue(
-        &emulator,
-        vec![issue_comment(
-            2,
-            CHIEF,
-            &note_content("[human]", None, "fresh note"),
-            base + SECOND,
-        )],
-        base + MINUTE,
-    );
-    gather(&mut sse, &mut seen, "the fresh note", |s| {
-        chat_kinds(s, "chat.message")
-            .iter()
-            .any(|d| d["message"]["text"] == "fresh note")
-    });
-    seen.extend(sse.settle(Duration::from_secs(11)));
-    let events: Vec<Value> = chat_kinds(&seen, "chat.message")
-        .into_iter()
-        .filter(|d| d["message"]["source"] == "issue")
-        .collect();
-    assert_eq!(
-        events.len(),
-        1,
-        "once, however many cycles see it: {events:?}"
-    );
-    assert_eq!(events[0]["project"], "demo");
-    assert_eq!(events[0]["message"]["id"], format!("issue:{}", uid(0xc002)));
-    check_chat_frame(
-        seen.iter()
-            .find(|b| b.event.as_deref() == Some("chat.message"))
-            .unwrap(),
-    );
-    assert_eq!(notes_of(&daemon).len(), 2);
-}
-
-#[test]
-fn ch4_answering_a_note_comments_under_it_without_a_session_and_the_card_shows_the_answer() {
-    let base = now_millis();
-    let note = issue_comment(
-        1,
-        CHIEF,
-        &note_content("[human]", Some("q1"), "Ship it?"),
-        base - HOUR,
-    );
-    let (emulator, daemon, _home) = note_world(false, vec![note], 1);
-    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
-    hello(&mut sse);
-    let note_id = format!("issue:{}", uid(0xc001));
-    let body = json!({"in_reply_to": note_id, "choice": "ship", "text": "go ahead"}).to_string();
-    let reply = daemon.post_with(
-        "/v1/chat/demo/messages",
-        &body,
-        &[("Idempotency-Key", "k-1")],
-    );
-    assert_eq!(reply.status, 201, "{}", reply.body);
-    let message = reply.json();
-    check_message(&message);
-    assert_eq!(message["source"], "issue");
-    assert_eq!(message["author"], "human");
-    assert_eq!(message["in_reply_to"], note_id);
-    assert_eq!(message["issue"]["key"], "FOGO-3");
-    assert_eq!(message["text"], "go ahead");
-
-    // One comment, under the Chief of Staff's, with fogond's header; nothing for a session.
-    let posts = posted_comments(&emulator);
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0]["parent_id"], uid(0xc001));
-    assert_eq!(
-        posts[0]["content"],
-        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\nreply_to: q1\nchoice: ship\n```\ngo ahead"
-    );
-    assert_eq!(sent_to_the_session(&emulator).len(), 0);
-
-    // The card shows the answer, the stream carries the human's message and the Chief of Staff
-    // does not start thinking.
-    let note = &notes_of(&daemon)[0];
-    assert_eq!(
-        note["answer"],
-        json!({"choice": "ship", "text": "go ahead"})
-    );
-    let mut seen = Vec::new();
-    gather(&mut sse, &mut seen, "the human's reply", |s| {
-        chat_kinds(s, "chat.message")
-            .iter()
-            .any(|d| d["message"]["id"] == message["id"])
-    });
-    seen.extend(sse.settle(Duration::from_secs(1)));
-    assert!(chat_kinds(&seen, "chat.cos_state").is_empty(), "{seen:?}");
-    assert_eq!(daemon.get("/v1/chat/demo", &[]).json()["cos_state"], "idle");
-
-    // The same key and body again: the stored answer, no second comment. Another body: conflict.
-    let again = daemon.post_with(
-        "/v1/chat/demo/messages",
-        &body,
-        &[("Idempotency-Key", "k-1")],
-    );
-    assert_eq!((again.status, again.json()), (201, message));
-    assert_eq!(posted_comments(&emulator).len(), 1);
-    let other = json!({"in_reply_to": note_id, "choice": "hold", "text": "go ahead"}).to_string();
-    let conflict = daemon.post_with(
-        "/v1/chat/demo/messages",
-        &other,
-        &[("Idempotency-Key", "k-1")],
-    );
-    assert_eq!(
-        (conflict.status, conflict.code().as_str()),
-        (409, "conflict")
-    );
-    assert_eq!(posted_comments(&emulator).len(), 1);
-}
-
-#[test]
-fn ch4_a_reply_to_a_note_that_cannot_be_answered_is_refused_before_any_comment() {
-    let base = now_millis();
-    let before = vec![
-        issue_comment(
-            1,
-            CHIEF,
-            &note_content("[human]", Some("q1"), "Ship it?"),
-            base - HOUR,
-        ),
-        issue_comment(
-            2,
-            CHIEF,
-            &note_content("[human]", None, "just so you know"),
-            base - 50 * MINUTE,
-        ),
-    ];
-    let (emulator, daemon, _home) = note_world(true, before, 2);
-    let path = "/v1/chat/demo/messages";
-    let note = format!("issue:{}", uid(0xc001));
-    let plain = format!("issue:{}", uid(0xc002));
-    // `steer` is for session messages only.
-    let steer = daemon.post(
-        path,
-        &json!({"in_reply_to": note, "text": "x", "steer": true}).to_string(),
-    );
-    assert_eq!((steer.status, steer.code().as_str()), (400, "invalid_body"));
-    // A note the thread does not hold.
-    let lost = daemon.post(
-        path,
-        &json!({"in_reply_to": "issue:nope", "text": "x"}).to_string(),
-    );
-    assert_eq!((lost.status, lost.code().as_str()), (404, "not_found"));
-    // An option the card does not have, and a choice on a note with no card.
-    let bad = daemon.post(
-        path,
-        &json!({"in_reply_to": note, "choice": "maybe"}).to_string(),
-    );
-    assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_body"));
-    let no_card = daemon.post(
-        path,
-        &json!({"in_reply_to": plain, "choice": "ship"}).to_string(),
-    );
-    assert_eq!(
-        (no_card.status, no_card.code().as_str()),
-        (400, "invalid_body")
-    );
-    assert_eq!(posted_comments(&emulator).len(), 0);
-    assert_eq!(sent_to_the_session(&emulator).len(), 0);
-    // A note with no card takes a plain text reply: no `reply_to` in its header.
-    let ok = daemon.post(
-        path,
-        &json!({"in_reply_to": plain, "text": "noted"}).to_string(),
-    );
-    assert_eq!(ok.status, 201, "{}", ok.body);
-    let posts = posted_comments(&emulator);
-    assert_eq!(posts[0]["parent_id"], uid(0xc002));
-    assert_eq!(
-        posts[0]["content"],
-        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nnoted"
-    );
-}
-
-/// A Chief of Staff message of the session with a question card.
-fn card_message() -> Value {
-    let content = note_content("[human]", Some("q1"), "Ship it?");
-    json!({"id": uid(0xb100), "role": "assistant", "content": content,
-        "created_at": at(now_millis() - 3 * HOUR)})
-}
-
-#[test]
-fn ch4_an_answer_to_a_chat_card_writes_reply_to_and_choice_in_the_session_message() {
-    let mut messages = old_messages(2);
-    messages.push(card_message());
-    let emulator =
-        Emulator::start(chat_seed_with(Some(OTHER_OWNER), Some(messages), None)).unwrap();
-    let home = chat_home(&emulator, true);
-    let daemon = home.start(&["--poll-interval", "60"]);
-    the_chat_is_ready(&emulator, &daemon);
-    let card_id = format!("chat:{}", uid(0xb100));
-    let thread = thread_of(&daemon);
-    assert_eq!(thread.last().unwrap()["card"]["id"], "q1");
-    assert_eq!(thread.last().unwrap()["answer"], Value::Null);
-
-    let body = json!({"in_reply_to": card_id, "choice": "ship", "text": "go"}).to_string();
-    let reply = daemon.post_with(
-        "/v1/chat/demo/messages",
-        &body,
-        &[("Idempotency-Key", "k-9")],
-    );
-    assert_eq!(reply.status, 201, "{}", reply.body);
-    let message = reply.json();
-    assert_eq!(
-        (message["source"].as_str(), message["in_reply_to"].as_str()),
-        (Some("chat"), Some(card_id.as_str()))
-    );
-    let posts = sent_to_the_session(&emulator);
-    assert_eq!(posts.len(), 1);
-    let sent: Value = serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        sent["content"],
-        "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\nreply_to: q1\nchoice: ship\n```\ngo"
-    );
-    // The thread shows the answer on the card, and the idempotency key covers the card fields.
-    let thread = thread_of(&daemon);
-    let card = thread.iter().find(|m| m["id"] == card_id).unwrap();
-    assert_eq!(card["answer"], json!({"choice": "ship", "text": "go"}));
-    let other = json!({"in_reply_to": card_id, "choice": "hold", "text": "go"}).to_string();
-    let conflict = daemon.post_with(
-        "/v1/chat/demo/messages",
-        &other,
-        &[("Idempotency-Key", "k-9")],
-    );
-    assert_eq!(
-        (conflict.status, conflict.code().as_str()),
-        (409, "conflict")
-    );
-    // An option the card does not have is refused and nothing more is sent.
-    let bad = daemon.post(
-        "/v1/chat/demo/messages",
-        &json!({"in_reply_to": card_id, "choice": "maybe"}).to_string(),
-    );
-    assert_eq!((bad.status, bad.code().as_str()), (400, "invalid_body"));
-    assert_eq!(sent_to_the_session(&emulator).len(), 1);
-}
-
 #[test]
 fn ch4_a_plain_send_still_writes_the_bare_header_and_makes_the_chief_think() {
     let emulator = Emulator::start(chat_seed_with(
@@ -5519,10 +4353,9 @@ fn ch4_a_plain_send_still_writes_the_bare_header_and_makes_the_chief_think() {
         "```yaml\nfogon: note\nfrom: human\nto: [chief-of-staff]\n```\nhello"
     );
     assert_eq!(
-        daemon.get("/v1/chat/demo", &[]).json()["cos_state"],
+        daemon.get("/v1/chat/demo", &[]).json()["agent_state"],
         "thinking"
     );
-    assert_eq!(posted_comments(&emulator).len(), 0);
 }
 
 // ---- Parts W2 and W4 (FOGO-103, FOGO-105): send back and merge ----------------------------------
@@ -5619,10 +4452,6 @@ fn sent_body(request: &Value) -> Value {
     serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
 }
 
-fn send_back_body(expected: &str, comment: &str) -> String {
-    json!({"expected_status": expected, "comment": comment}).to_string()
-}
-
 fn merge_body(expected: &str, prs: &[(u32, &str)]) -> String {
     let prs: Vec<Value> = prs
         .iter()
@@ -5633,29 +4462,26 @@ fn merge_body(expected: &str, prs: &[(u32, &str)]) -> String {
     json!({"expected_status": expected, "prs": prs}).to_string()
 }
 
-const SEND_BACK: &str = "/v1/issues/FOGO-4/send-back";
 const MERGE: &str = "/v1/issues/FOGO-4/merge";
 
 fn two_open_prs() -> PassWorld {
     let mut api = open_pr(7);
     api.extend(open_pr(9));
-    let world = PassWorld::new(vec![home_row(9, "open"), home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(9, "open"), home_row(7, "open")], api);
     world.with_merging_gh(&[]);
     world
 }
 
 #[test]
-fn the_routes_of_parts_w2_and_w4_are_the_contracts() {
-    let w2: BTreeSet<(String, String)> =
-        std::iter::once(("POST".to_owned(), "/v1/issues/{key}/send-back".to_owned())).collect();
+fn the_routes_of_part_w4_are_the_contracts() {
     let w4: BTreeSet<(String, String)> =
         std::iter::once(("POST".to_owned(), "/v1/issues/{key}/merge".to_owned())).collect();
-    assert_eq!(contract_operations("W2"), w2);
     assert_eq!(contract_operations("W4"), w4);
     let world = two_open_prs();
     let daemon = world.start(&[]);
     let host = daemon.host();
-    for path in [SEND_BACK, MERGE] {
+    {
+        let path = MERGE;
         let bare = daemon.send(
             "POST",
             path,
@@ -5665,12 +4491,9 @@ fn the_routes_of_parts_w2_and_w4_are_the_contracts() {
         assert_eq!(bare.status, 401, "{path}");
         assert_eq!(daemon.post(path, "{}").status, 400, "{path}");
     }
-    for path in ["/v1/issues/FOGO-99/send-back", "/v1/issues/FOGO-99/merge"] {
-        let body = if path.ends_with("merge") {
-            merge_body("ready_for_human", &[(7, PASS_SHA)])
-        } else {
-            send_back_body("ready_for_human", "x")
-        };
+    {
+        let path = "/v1/issues/FOGO-99/merge";
+        let body = merge_body("ready_for_human", &[(7, PASS_SHA)]);
         let unknown = daemon.post(path, &body);
         assert_eq!(
             (unknown.status, unknown.code().as_str()),
@@ -5678,130 +4501,6 @@ fn the_routes_of_parts_w2_and_w4_are_the_contracts() {
         );
     }
     assert!(world.writes().is_empty() && world.merges().is_empty());
-}
-
-#[test]
-fn ac43_a_send_back_posts_the_humans_comment_then_moves_the_issue_to_the_return_status() {
-    let world = two_open_prs();
-    let daemon = world.start(&[]);
-    let mut sse = Sse::open(&daemon, "/v1/events", &[]);
-    hello(&mut sse);
-    let reply = daemon.post(
-        SEND_BACK,
-        &send_back_body("ready_for_human", "Fix the title, please"),
-    );
-    assert_eq!(reply.status, 200, "{}", reply.body);
-    assert_eq!(
-        reply.json(),
-        json!({"issue": "FOGO-4", "from": "ready_for_human", "to": "integration"})
-    );
-    let writes = world.writes();
-    assert_eq!(writes.len(), 2, "{writes:?}");
-    assert!(writes[0]["method"] == "POST" && path_has(&writes[0], "/comments"));
-    let content = sent_body(&writes[0])["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(
-        content.starts_with("```yaml\nfogon: verdict\nfrom: human\n"),
-        "{content}"
-    );
-    assert!(content.contains("verdict: rejected\n"), "{content}");
-    assert!(content.ends_with("```\nFix the title, please"), "{content}");
-    assert!(writes[1]["method"] == "PUT" && path_has(&writes[1], &uid(PASS_ISSUE)));
-    assert_eq!(sent_body(&writes[1]), json!({"status": "integration"}));
-    let sent = event_of(&mut sse, "issue.sent_back", Duration::from_secs(5)).expect("sent_back");
-    assert_eq!(sent["issue"]["key"], "FOGO-4");
-    assert_eq!(
-        (sent["from"].as_str(), sent["to"].as_str()),
-        (Some("ready_for_human"), Some("integration"))
-    );
-    assert_eq!(world.merges().len(), 0);
-}
-
-#[test]
-fn ac44_a_stale_status_or_a_step_without_a_return_status_posts_nothing() {
-    let world = two_open_prs();
-    let daemon = world.start(&[]);
-    let stale = daemon.post(SEND_BACK, &send_back_body("in_dev", "no"));
-    assert_eq!((stale.status, stale.code().as_str()), (409, "conflict"));
-    assert_eq!(
-        stale.json()["error"]["details"]["status"],
-        "ready_for_human"
-    );
-    world.finish("blocked");
-    let no_card = daemon.post(SEND_BACK, &send_back_body("blocked", "no"));
-    assert_eq!(
-        (no_card.status, no_card.code().as_str()),
-        (409, "not_allowed")
-    );
-    assert_eq!(world.writes().len(), 0, "{:?}", world.writes());
-}
-
-#[test]
-fn ac44_bad_send_backs_are_400_and_change_nothing() {
-    let world = two_open_prs();
-    let daemon = world.start(&[]);
-    let long = "é".repeat(4_001);
-    for comment in ["", "  \n", long.as_str()] {
-        let reply = daemon.post(SEND_BACK, &send_back_body("ready_for_human", comment));
-        assert_eq!(
-            (reply.status, reply.code().as_str()),
-            (400, "invalid_comment")
-        );
-    }
-    let edge = "é".repeat(4_000);
-    assert_eq!(
-        daemon
-            .post(SEND_BACK, &send_back_body("ready_for_human", &edge))
-            .status,
-        200
-    );
-    let world = two_open_prs();
-    let daemon = world.start(&[]);
-    for body in [
-        "not json".to_owned(),
-        "{}".to_owned(),
-        json!({"comment": "x"}).to_string(),
-        json!({"expected_status": "ready_for_human"}).to_string(),
-        json!({"expected_status": "ready_for_human", "comment": "x", "to": "done"}).to_string(),
-        json!({"expected_status": 3, "comment": "x"}).to_string(),
-        json!({"expected_status": "Ready For Human", "comment": "x"}).to_string(),
-        json!({"expected_status": "ready_for_human", "comment": 7}).to_string(),
-    ] {
-        let reply = daemon.post(SEND_BACK, &body);
-        assert_eq!(
-            (reply.status, reply.code().as_str()),
-            (400, "invalid_body"),
-            "{body}"
-        );
-    }
-    let bad_key = daemon.post_with(
-        SEND_BACK,
-        &send_back_body("ready_for_human", "x"),
-        &[("Idempotency-Key", "not a key!")],
-    );
-    assert_eq!(
-        (bad_key.status, bad_key.code().as_str()),
-        (400, "invalid_body")
-    );
-    assert_eq!(world.writes().len(), 0);
-}
-
-#[test]
-fn ac43_a_repeated_idempotency_key_sends_back_once() {
-    let world = two_open_prs();
-    let daemon = world.start(&[]);
-    let body = send_back_body("ready_for_human", "once");
-    let key = [("Idempotency-Key", "send-back-1")];
-    let first = daemon.post_with(SEND_BACK, &body, &key);
-    let second = daemon.post_with(SEND_BACK, &body, &key);
-    assert_eq!((first.status, second.status), (200, 200));
-    assert_eq!(first.body, second.body);
-    assert_eq!(world.writes().len(), 2);
-    let other = daemon.post_with(SEND_BACK, &send_back_body("ready_for_human", "twice"), &key);
-    assert_eq!((other.status, other.code().as_str()), (409, "conflict"));
-    assert_eq!(world.writes().len(), 2);
 }
 
 #[test]
@@ -5888,7 +4587,7 @@ fn ac48_when_the_second_merge_fails_the_first_stays_merged_and_the_issue_does_no
         home_row(9, "open"),
         home_row(11, "open"),
     ];
-    let world = PassWorld::new(rows, api, vec![]);
+    let world = PassWorld::new(rows, api);
     world.with_merging_gh(&[9]);
     let daemon = world.start(&[]);
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
@@ -5920,11 +4619,7 @@ fn ac48_when_the_second_merge_fails_the_first_stays_merged_and_the_issue_does_no
 fn ac47_a_pull_request_merged_already_counts_as_merged() {
     let mut api = github_pr(7, true, "example/demo", &[]);
     api.extend(open_pr(9));
-    let world = PassWorld::new(
-        vec![home_row(7, "merged"), home_row(9, "open")],
-        api,
-        vec![],
-    );
+    let world = PassWorld::new(vec![home_row(7, "merged"), home_row(9, "open")], api);
     world.with_merging_gh(&[]);
     let daemon = world.start(&[]);
     let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
@@ -6014,7 +4709,7 @@ fn ac47_a_repeated_idempotency_key_merges_once() {
 #[test]
 fn ac47_without_gh_or_signed_out_a_merge_is_502_and_merges_nothing() {
     for gh in [(false, false), (true, true)] {
-        let world = PassWorld::build(vec![home_row(7, "open")], open_pr(7), vec![], gh);
+        let world = PassWorld::build(vec![home_row(7, "open")], open_pr(7), gh);
         if gh.0 {
             world.with_merging_gh(&[]);
         }
@@ -6038,7 +4733,7 @@ fn ac47_a_fork_is_never_merged_even_when_the_request_names_it() {
         &[check_run_of("completed", Some("success"))],
     );
     api.extend(open_pr(9));
-    let world = PassWorld::new(vec![home_row(7, "open"), home_row(9, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open"), home_row(9, "open")], api);
     world.with_merging_gh(&[]);
     let daemon = world.start(&[]);
     let named = daemon.post(
@@ -6119,11 +4814,7 @@ fn ac48_a_closed_pull_request_is_failed_without_asking_gh_to_merge_it() {
     );
     closed[0]["body"]["state"] = json!("closed");
     api.extend(closed);
-    let world = PassWorld::new(
-        vec![home_row(7, "open"), home_row(9, "closed")],
-        api,
-        vec![],
-    );
+    let world = PassWorld::new(vec![home_row(7, "open"), home_row(9, "closed")], api);
     world.with_merging_gh(&[]);
     let daemon = world.start(&[]);
     let body = merge_body("ready_for_human", &[(7, PASS_SHA), (9, PASS_SHA)]);
@@ -6141,7 +4832,7 @@ fn ac48_a_closed_pull_request_is_failed_without_asking_gh_to_merge_it() {
 fn ac48_a_pull_request_of_the_repository_linked_to_another_issue_is_never_merged() {
     let mut api = open_pr(7);
     api.extend(open_pr(11));
-    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open")], api);
     world.with_merging_gh(&[]);
     let daemon = world.start(&[]);
     let reply = daemon.post(
@@ -6157,7 +4848,7 @@ fn ac47_gh_gets_exactly_the_head_the_human_sent() {
     let other = "fedcba9876543210fedcba9876543210fedcba98";
     let mut api = open_pr(7);
     api[0]["body"]["head"]["sha"] = json!(other);
-    let world = PassWorld::new(vec![home_row(7, "open")], api, vec![]);
+    let world = PassWorld::new(vec![home_row(7, "open")], api);
     world.with_merging_gh(&[]);
     let daemon = world.start(&[]);
     let reply = daemon.post(MERGE, &merge_body("ready_for_human", &[(7, other)]));
@@ -6181,10 +4872,10 @@ const AGENTS_FLAGS: [&str; 6] = [
     "5",
 ];
 const DEV_HOOK: &str =
-    "/agents/bin/fogon-guard guard --policy /agents/.fogon/roles/developer/policy.json";
+    "/agents/bin/fogon-guard guard --policy /agents/.fogon/stations/demo/policy.json";
 
 fn refusal_line(role: &str, reason: &str) -> String {
-    let hook = DEV_HOOK.replace("developer", role);
+    let hook = DEV_HOOK.replace("demo", role);
     format!("PreToolUse:Bash hook error: [{hook}]: fogon policy ({role}): {reason}\n")
 }
 
@@ -6265,27 +4956,31 @@ fn ap1_only_the_guards_own_line_for_the_station_becomes_a_card() {
     let mut sse = Sse::open(&daemon, "/v1/events", &[]);
     hello(&mut sse);
 
-    let reason = "command not allowed for this role: pnpm";
+    let reason = "command not allowed for this agent: pnpm";
     let mut messages = Vec::new();
     // None of these is a card: another role's line, text that merely contains the line, a subject
     // the command does not name, a wrong hook, a line with extra text, and a command that the
     // guard allows (so its evaluator would not refuse it).
-    messages.extend(bash_pair(10, "pnpm add zod", &refusal_line("ciso", reason)));
+    messages.extend(bash_pair(
+        10,
+        "pnpm add zod",
+        &refusal_line("other", reason),
+    ));
     messages.extend(bash_pair(
         12,
         "pnpm add zod",
-        &format!("echo: {}", refusal_line("developer", reason)),
+        &format!("echo: {}", refusal_line("demo", reason)),
     ));
-    messages.extend(bash_pair(14, "ls", &refusal_line("developer", reason)));
+    messages.extend(bash_pair(14, "ls", &refusal_line("demo", reason)));
     messages.extend(bash_pair(
         16,
         "pnpm add zod",
-        &refusal_line("developer", reason).replace("/agents/bin", "/other/bin"),
+        &refusal_line("demo", reason).replace("/agents/bin", "/other/bin"),
     ));
     messages.extend(bash_pair(
         18,
         "pnpm add zod",
-        &format!("{}more", refusal_line("developer", reason).trim_end()),
+        &format!("{}more", refusal_line("demo", reason).trim_end()),
     ));
     messages.extend(bash_pair(20, "ls", "plain output"));
     push_messages(&emulator, messages);
@@ -6298,16 +4993,11 @@ fn ap1_only_the_guards_own_line_for_the_station_becomes_a_card() {
     // The real one.
     push_messages(
         &emulator,
-        bash_pair(
-            30,
-            "cd . && pnpm add zod",
-            &refusal_line("developer", reason),
-        ),
+        bash_pair(30, "cd . && pnpm add zod", &refusal_line("demo", reason)),
     );
     let card = first_card(&daemon);
     assert_eq!(card["type"], "approval");
-    assert_eq!(card["station"], "developer");
-    assert_eq!(card["role"], "developer");
+    assert_eq!(card["station"], "demo");
     assert_eq!(card["issue"], "FOGO-3");
     assert_eq!(card["kind"], "command");
     assert_eq!(card["subject"], "pnpm");
@@ -6332,7 +5022,7 @@ fn ap1_only_the_guards_own_line_for_the_station_becomes_a_card() {
     // The same refusal again, the same day: one card, counted.
     push_messages(
         &emulator,
-        bash_pair(40, "pnpm install", &refusal_line("developer", reason)),
+        bash_pair(40, "pnpm install", &refusal_line("demo", reason)),
     );
     wait_for("the count", || daemon.approvals("open")[0]["count"] == 2);
     assert_eq!(daemon.approvals("open").len(), 1);
@@ -6344,10 +5034,10 @@ fn ap1_only_the_guards_own_line_for_the_station_becomes_a_card() {
 #[test]
 fn ap1_a_card_survives_a_restart_and_a_reread_does_not_count_again() {
     let (emulator, home) = approval_world();
-    let reason = "command not allowed for this role: pnpm";
+    let reason = "command not allowed for this agent: pnpm";
     push_messages(
         &emulator,
-        bash_pair(30, "pnpm add zod", &refusal_line("developer", reason)),
+        bash_pair(30, "pnpm add zod", &refusal_line("demo", reason)),
     );
     let first = {
         let daemon = home.start(&AGENTS_FLAGS);
@@ -6371,7 +5061,7 @@ fn card_with_pnpm(emulator: &Emulator, daemon: &Daemon) -> Value {
         bash_pair(
             30,
             "pnpm add zod",
-            &refusal_line("developer", "command not allowed for this role: pnpm"),
+            &refusal_line("demo", "command not allowed for this agent: pnpm"),
         ),
     );
     first_card(daemon)
@@ -6388,7 +5078,7 @@ fn ap2_allow_adds_exactly_the_cards_rule_for_its_station_and_is_idempotent() {
 
     // The request cannot widen the rule or name another station.
     for body in [
-        r#"{"station":"developer","command":"bash"}"#,
+        r#"{"station":"demo","command":"bash"}"#,
         r#"{"command":"bash"}"#,
         "{}",
         "[]",
@@ -6401,11 +5091,11 @@ fn ap2_allow_adds_exactly_the_cards_rule_for_its_station_and_is_idempotent() {
             "{body}"
         );
     }
-    let other = daemon.approval_post(&path, Some("k-1"), r#"{"station":"chief-of-staff"}"#);
+    let other = daemon.approval_post(&path, Some("k-1"), r#"{"station":"other"}"#);
     assert_eq!((other.status, other.code().as_str()), (409, "not_allowed"));
     assert_eq!(fs::read_to_string(home.factory()).unwrap(), before);
 
-    let first = daemon.approval_post(&path, Some("k-1"), r#"{"station":"developer"}"#);
+    let first = daemon.approval_post(&path, Some("k-1"), r#"{"station":"demo"}"#);
     assert_eq!(first.status, 200, "{}", first.body);
     let body = first.json();
     assert_eq!(body["rule"], json!({"command": "pnpm"}));
@@ -6420,15 +5110,15 @@ fn ap2_allow_adds_exactly_the_cards_rule_for_its_station_and_is_idempotent() {
 
     let after = fs::read_to_string(home.factory()).unwrap();
     let draft = fogon_yaml::parse_factory("t", &after).unwrap();
-    let developer = draft.agents.iter().find(|a| a.name == "developer").unwrap();
-    assert_eq!(developer.allow.len(), 1);
-    assert_eq!(developer.allow[0].command.as_deref(), Some("pnpm"));
+    let developer = draft.allow.iter().find(|a| a.project == "demo").unwrap();
+    assert_eq!(developer.rules.len(), 1);
+    assert_eq!(developer.rules[0].command.as_deref(), Some("pnpm"));
     assert!(
         draft
-            .agents
+            .allow
             .iter()
-            .filter(|a| a.name != "developer")
-            .all(|a| a.allow.is_empty())
+            .filter(|a| a.project != "demo")
+            .all(|a| a.rules.is_empty())
     );
     let backups: Vec<PathBuf> = fs::read_dir(home.dir.path())
         .unwrap()
@@ -6445,11 +5135,11 @@ fn ap2_allow_adds_exactly_the_cards_rule_for_its_station_and_is_idempotent() {
     );
 
     // The same key answers the same, and writes nothing new.
-    let again = daemon.approval_post(&path, Some("k-1"), r#"{"station":"developer"}"#);
+    let again = daemon.approval_post(&path, Some("k-1"), r#"{"station":"demo"}"#);
     assert_eq!((again.status, again.json()), (200, body));
     assert_eq!(fs::read_to_string(home.factory()).unwrap(), after);
     // Another key finds the card decided.
-    let decided = daemon.approval_post(&path, Some("k-2"), r#"{"station":"developer"}"#);
+    let decided = daemon.approval_post(&path, Some("k-2"), r#"{"station":"demo"}"#);
     assert_eq!(
         (decided.status, decided.code().as_str()),
         (409, "not_allowed")
@@ -6476,7 +5166,7 @@ fn ap2_a_refusal_that_cannot_be_allowed_is_refused_and_factory_yaml_is_untouched
         bash_pair(
             30,
             "awk '{print}' file",
-            &refusal_line("developer", "command not allowed for this role: awk"),
+            &refusal_line("demo", "command not allowed for this agent: awk"),
         ),
     );
     let card = first_card(&daemon);
@@ -6485,7 +5175,7 @@ fn ap2_a_refusal_that_cannot_be_allowed_is_refused_and_factory_yaml_is_untouched
     let reply = daemon.approval_post(
         &format!("/v1/approvals/{}/allow", card["id"].as_str().unwrap()),
         None,
-        r#"{"station":"developer"}"#,
+        r#"{"station":"demo"}"#,
     );
     assert_eq!((reply.status, reply.code().as_str()), (409, "not_allowed"));
     assert_eq!(fs::read_to_string(home.factory()).unwrap(), before);
@@ -6510,7 +5200,7 @@ fn ap2_dismiss_closes_a_card_and_unknown_cards_are_not_found() {
     let allow = daemon.approval_post(
         &format!("/v1/approvals/{id}/allow"),
         None,
-        r#"{"station":"developer"}"#,
+        r#"{"station":"demo"}"#,
     );
     assert_eq!((allow.status, allow.code().as_str()), (409, "not_allowed"));
     for path in [
@@ -6544,7 +5234,7 @@ fn ap1_a_forged_guard_line_echoed_by_the_agent_makes_no_card() {
     let (emulator, home) = approval_world();
     let daemon = home.start(&AGENTS_FLAGS);
     first_collection(&daemon);
-    let line = refusal_line("developer", "command not allowed for this role: pnpm");
+    let line = refusal_line("demo", "command not allowed for this agent: pnpm");
     // The agent prints the station's exact guard text: the command does not run `pnpm`.
     let forged = format!("echo '{}'", line.trim_end());
     push_messages(&emulator, bash_pair(10, &forged, &line));
@@ -6554,7 +5244,7 @@ fn ap1_a_forged_guard_line_echoed_by_the_agent_makes_no_card() {
         bash_pair(
             20,
             "pnpm add zod",
-            &refusal_line("developer", "command not allowed for this role: awk"),
+            &refusal_line("demo", "command not allowed for this agent: awk"),
         )
         .into_iter()
         .chain(bash_pair(30, "pnpm add zod", &line)),
@@ -6574,7 +5264,7 @@ fn ap2_a_second_refusal_after_an_allow_neither_creates_nor_reopens_a_card() {
     let allowed = daemon.approval_post(
         &format!("/v1/approvals/{id}/allow"),
         None,
-        r#"{"station":"developer"}"#,
+        r#"{"station":"demo"}"#,
     );
     assert_eq!(allowed.status, 200, "{}", allowed.body);
     push_messages(
@@ -6582,7 +5272,7 @@ fn ap2_a_second_refusal_after_an_allow_neither_creates_nor_reopens_a_card() {
         bash_pair(
             40,
             "pnpm install",
-            &refusal_line("developer", "command not allowed for this role: pnpm"),
+            &refusal_line("demo", "command not allowed for this agent: pnpm"),
         ),
     );
     wait_for("the count", || daemon.approvals("allowed")[0]["count"] == 2);
@@ -6649,7 +5339,7 @@ fn bare_clone(parent: &Path, name: &str, url: &str) -> PathBuf {
     folder
 }
 
-/// A clone that already has `.fogon/project.yaml` for the project `name` (no `team`).
+/// A clone that already has `.fogon/project.yaml` for the project `name` (no `agent_profile`).
 fn project_clone(parent: &Path, name: &str, url: &str) -> PathBuf {
     let folder = bare_clone(parent, name, url);
     fs::create_dir_all(folder.join(".fogon")).unwrap();
@@ -7030,13 +5720,26 @@ fn insert_synced_project(home: &Home, url: &str, name: &str, id: u32) {
     runtime.block_on(async {
         let store = SqliteStateStore::open(&path).await.unwrap();
         let scope = sync_scope(url.trim_start_matches("http://"), "fogondev").unwrap();
+        let runtime_id = store.runtimes(&scope).await.unwrap()[0].id.clone();
+        store
+            .insert_agent(
+                &scope,
+                NewAgent {
+                    name: name.parse::<Name>().unwrap(),
+                    project: Some(name.parse::<Name>().unwrap()),
+                    provider: Provider::ClaudeCode,
+                    runtime: runtime_id,
+                    remote_id: RemoteId::new(uid(id + 0x100)).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
         store
             .insert_project(
                 &scope,
                 NewProject {
                     name: name.parse::<Name>().unwrap(),
                     home_repo: format!("https://github.com/acme/{name}"),
-                    team: vec![],
                     remote_id: RemoteId::new(uid(id)).unwrap(),
                 },
             )
@@ -7067,13 +5770,12 @@ fn pj1_s7_a_project_added_while_running_has_its_chat_and_the_stream_says_so() {
     let kitchen = daemon.get("/v1/kitchen", &[]).json();
     assert_eq!(kitchen["projects"][1]["name"], "shop");
     assert_eq!(
-        kitchen["projects"][1]["team"],
-        json!(["chief-of-staff", "developer", "ci-gate"]),
-        "a folder project without a team has every agent"
+        kitchen["projects"][1]["agent_profile"], "frontier",
+        "a folder project without a profile gets the first one"
     );
     let chat = daemon.get("/v1/chat/shop", &[]);
     assert_eq!(chat.status, 200, "{}", chat.body);
-    assert_eq!(chat.json()["cos_agent"], "chief-of-staff");
+    assert_eq!(chat.json()["agent"], "shop");
     assert_eq!(chat.json()["session"], Value::Null);
     // Not synced yet: the chat's own rule, not an unknown project.
     let session = daemon.post("/v1/chat/shop/session", "{}");
@@ -7112,10 +5814,10 @@ fn pj1_s7_a_project_added_while_running_has_its_chat_and_the_stream_says_so() {
 fn pj1_a_folder_the_factory_cannot_load_is_refused_and_not_registered() {
     let (home, root) = inspect_home();
     let bad = project_clone(&root, "bad", "https://github.com/acme/bad");
-    // A team member that the factory does not have.
+    // An agent profile that the factory does not have.
     fs::write(
         bad.join(".fogon/project.yaml"),
-        "schema: 1\nname: bad\nrepos: [{url: 'https://github.com/acme/bad', home: true}]\nteam: [ghost]\n",
+        "schema: 1\nname: bad\nrepos: [{url: 'https://github.com/acme/bad', home: true}]\nagent_profile: ghost\n",
     )
     .unwrap();
     let daemon = home.start(&[]);
@@ -7811,7 +6513,6 @@ fn two_project_world() -> (Emulator, Home) {
                     &scope,
                     NewAgent {
                         name: name(project),
-                        role: None,
                         project: Some(name(project)),
                         provider: Provider::ClaudeCode,
                         runtime: local.id.clone(),
@@ -7826,7 +6527,6 @@ fn two_project_world() -> (Emulator, Home) {
                     NewProject {
                         name: name(project),
                         home_repo: format!("https://github.com/example/{project}"),
-                        team: vec![],
                         remote_id: remote(uid(project_id)),
                     },
                 )
@@ -7844,9 +6544,9 @@ fn the_chat_of_each_project_goes_to_that_projects_own_agent() {
     wait_for("the chat to be allowed", || daemon.refused().is_null());
 
     let demo = daemon.get("/v1/chat/demo", &[]).json();
-    assert_eq!(demo["cos_agent"], "demo", "{demo}");
+    assert_eq!(demo["agent"], "demo", "{demo}");
     let other = daemon.get("/v1/chat/other", &[]).json();
-    assert_eq!(other["cos_agent"], "other", "{other}");
+    assert_eq!(other["agent"], "other", "{other}");
     for project in ["demo", "other"] {
         let created = daemon.post(&format!("/v1/chat/{project}/session"), "{}");
         assert_eq!(created.status, 200, "{}", created.body);

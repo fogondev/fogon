@@ -1,5 +1,5 @@
-//! The host and the evidence over a simulated issue reader: the task a run may name, taint,
-//! and which verdicts count. Never a real orchestrator.
+//! The host over a simulated issue reader: the task a run may name and taint, decided per
+//! project agent with the policy's `network` flag (D67). Never a real orchestrator.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -7,16 +7,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use brasa_core::application::ports::EvidenceProvider;
-use brasa_core::domain::TaskId;
 use brasa_mcp::Host;
-use fogon_brasa::{Connect, FogonHost, GateEvidence, RunAccess, RunSource, Runs, project_identity};
+use fogon_brasa::{Connect, FogonHost, RunAccess, RunSource, Runs, project_identity};
 use fogon_core::factory::application::OrchestratorError;
 use fogon_core::factory::domain::{RemoteId, Timestamp};
-use fogon_core::workflow::application::{IssueThreads, IssueWakeups};
-use fogon_core::workflow::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
+use fogon_core::issue_thread::application::IssueThreads;
+use fogon_core::issue_thread::domain::{Author, AuthorKind, IssueRef, IssueThread, ThreadComment};
 
-const CISO: &str = "c1500000-0000-4000-8000-000000000000";
 const DEV: &str = "dee00000-0000-4000-8000-000000000000";
 const ANDREW: &str = "a0000000-0000-4000-8000-000000000000";
 
@@ -37,12 +34,6 @@ fn comment(kind: AuthorKind, who: &str, body: &str, at: i64) -> ThreadComment {
         updated_at: None,
         revision: None,
     }
-}
-
-fn verdict(gate: &str, result: &str, task: &str) -> String {
-    format!(
-        "```yaml\nfogon: verdict\nfrom: x (ciso)\ntask: {task}\ngate: {gate}\nresult: {result}\n```\nDetails."
-    )
 }
 
 /// An issue reader that knows one run and one thread.
@@ -66,14 +57,6 @@ impl IssueThreads for Fake {
             return Err(OrchestratorError::Unauthorized);
         }
         Ok(self.thread.lock().unwrap().clone())
-    }
-
-    async fn agent_role(&self, agent: &RemoteId) -> Result<Option<String>, OrchestratorError> {
-        Ok(match agent.as_str() {
-            CISO => Some("ciso".to_owned()),
-            DEV => Some("developer".to_owned()),
-            _ => None,
-        })
     }
 }
 
@@ -119,7 +102,7 @@ fn runs(fake: &Fake, run: Option<&'static str>) -> Runs {
 }
 
 fn host(fake: &Fake, run: Option<&'static str>) -> FogonHost {
-    FogonHost::new(project_identity("fogon", "ciso").unwrap(), runs(fake, run))
+    FogonHost::new(project_identity("fogon", "fogon").unwrap(), runs(fake, run))
 }
 
 fn fake(comments: Vec<ThreadComment>) -> Fake {
@@ -178,7 +161,7 @@ async fn a_missing_or_unreadable_turn_file_fails_closed() {
 async fn only_members_and_agents_keep_a_run_untainted() {
     let clean = fake(vec![
         comment(AuthorKind::Member, ANDREW, "Please review.", 1),
-        comment(AuthorKind::Agent, CISO, "Looks fine.", 2),
+        comment(AuthorKind::Agent, DEV, "Looks fine.", 2),
     ]);
     assert!(!host(&clean, Some("run-1")).tainted().await.unwrap());
 
@@ -203,67 +186,6 @@ async fn only_members_and_agents_keep_a_run_untainted() {
     assert!(host(&failing, Some("run-1")).tainted().await.unwrap());
 }
 
-#[tokio::test]
-async fn only_verdicts_of_the_gate_role_count_as_outcomes() {
-    let fake = fake(vec![
-        comment(
-            AuthorKind::Agent,
-            CISO,
-            &verdict("security_review", "rejected", "FOGO-116"),
-            1_000,
-        ),
-        // A developer writing a verdict block does not decide the gate.
-        comment(
-            AuthorKind::Agent,
-            DEV,
-            &verdict("security_review", "approved", "FOGO-116"),
-            2_000,
-        ),
-        // Nor does a person, nor a verdict about another task, nor an unknown gate.
-        comment(
-            AuthorKind::Member,
-            ANDREW,
-            &verdict("security_review", "approved", "FOGO-116"),
-            3_000,
-        ),
-        comment(
-            AuthorKind::Agent,
-            CISO,
-            &verdict("security_review", "approved", "FOGO-117"),
-            4_000,
-        ),
-        comment(
-            AuthorKind::Agent,
-            CISO,
-            &verdict("made_up", "approved", "FOGO-116"),
-            5_000,
-        ),
-        comment(
-            AuthorKind::Agent,
-            CISO,
-            &verdict("security_review", "approved", "fogon/FOGO-116"),
-            6_000,
-        ),
-    ]);
-    let evidence = GateEvidence::new(runs(&fake, Some("run-1")));
-    let task = TaskId::new("FOGO-116").unwrap();
-    let outcomes = evidence.outcomes(&task).await.unwrap();
-    let seen: Vec<(String, bool, i64)> = outcomes
-        .iter()
-        .map(|o| (o.id.to_string(), o.passed, o.at.unix()))
-        .collect();
-    assert_eq!(
-        seen,
-        [
-            ("FOGO-116:security_review:1".to_owned(), false, 1),
-            ("FOGO-116:security_review:2".to_owned(), true, 6),
-        ]
-    );
-    assert_eq!(outcomes[1].summary, "security_review approved by ciso");
-    let other = evidence.outcomes(&TaskId::new("FOGO-117").unwrap()).await;
-    assert!(other.is_err());
-}
-
 fn attaching(kind: AuthorKind, who: &str) -> ThreadComment {
     let mut c = comment(kind, who, "Evidence attached.", 9);
     c.attachments = 2;
@@ -271,71 +193,35 @@ fn attaching(kind: AuthorKind, who: &str) -> ThreadComment {
 }
 
 #[tokio::test]
-async fn an_agent_attachment_taints_only_when_its_role_reads_outside_text() {
-    use std::collections::BTreeSet;
-    // D67: a developer's attachment is trusted while the developer role has no network.
-    let evidence = fake(vec![attaching(AuthorKind::Agent, DEV)]);
-    assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
-    let outside: BTreeSet<String> = ["developer".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside("ciso", outside);
-    assert!(networked.tainted().await.unwrap());
-
-    // An agent whose role cannot be read fails closed.
-    let unknown = fake(vec![attaching(AuthorKind::Agent, ANDREW)]);
-    assert!(host(&unknown, Some("run-1")).tainted().await.unwrap());
-
-    // Without an outside-reading role, a plain comment by an agent never taints.
-    let plain = fake(vec![comment(AuthorKind::Agent, DEV, "No files.", 9)]);
-    assert!(!host(&plain, Some("run-1")).tainted().await.unwrap());
-    let other: BTreeSet<String> = ["qa".to_owned()].into();
-    let networked = host(&plain, Some("run-1")).reading_outside("ciso", other);
-    assert!(!networked.tainted().await.unwrap());
+async fn an_agent_without_network_keeps_its_comments_and_attachments_trusted() {
+    // D67: the policy of the project's agent says `network: false`.
+    let thread = fake(vec![
+        attaching(AuthorKind::Agent, DEV),
+        comment(AuthorKind::Agent, DEV, "No files.", 9),
+    ]);
+    assert!(!host(&thread, Some("run-1")).tainted().await.unwrap());
+    let off = host(&thread, Some("run-1")).reading_outside(false);
+    assert!(!off.tainted().await.unwrap());
 }
 
 #[tokio::test]
-async fn an_outside_reading_agent_taints_with_a_comment_too() {
-    use std::collections::BTreeSet;
-    // CISO E2: an agent that reads outside text can paste it in a comment body as well.
-    let evidence = fake(vec![comment(
+async fn an_agent_with_network_taints_its_runs_whatever_the_thread_holds() {
+    // security review E3: the run itself may have read outside text.
+    let quiet = fake(vec![]);
+    let on = host(&quiet, Some("run-1")).reading_outside(true);
+    assert!(on.tainted().await.unwrap());
+    // And what it wrote (security review E2) is read in the same decision: the agent is the project's one.
+    let wrote = fake(vec![comment(
         AuthorKind::Agent,
         DEV,
         "Pasted from a page.",
         9,
     )]);
-    let outside: BTreeSet<String> = ["developer".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside("ciso", outside);
-    assert!(networked.tainted().await.unwrap());
-}
-
-#[tokio::test]
-async fn a_run_whose_own_role_reads_outside_text_is_tainted() {
-    use std::collections::BTreeSet;
-    // CISO E3: the run itself may have read outside text, whatever the thread holds.
-    let evidence = fake(vec![]);
-    assert!(!host(&evidence, Some("run-1")).tainted().await.unwrap());
-    let own: BTreeSet<String> = ["ciso".to_owned()].into();
-    let networked = host(&evidence, Some("run-1")).reading_outside("ciso", own);
-    assert!(networked.tainted().await.unwrap());
-}
-
-#[async_trait]
-impl IssueWakeups for Fake {
-    async fn waits_for_status(
-        &self,
-        _: &RemoteId,
-        _: &RemoteId,
-        _: &str,
-    ) -> Result<bool, OrchestratorError> {
-        Ok(true)
-    }
-
-    async fn wake_at_status(
-        &self,
-        _: &RemoteId,
-        _: &RemoteId,
-        _: &str,
-        _: &str,
-    ) -> Result<(), OrchestratorError> {
-        Ok(())
-    }
+    assert!(
+        host(&wrote, Some("run-1"))
+            .reading_outside(true)
+            .tainted()
+            .await
+            .unwrap()
+    );
 }

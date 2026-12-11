@@ -7,9 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{MAX_TOOL_CALLS, UsageEntry};
 use crate::metrics::domain::TokenCounts;
 
-/// The most tokens one invocation may spend, both sides and every repeat (all four counters, cache
-/// reads included). A constant: raising it is a human decision (ADR 0011; D86 raised it from 5M so
-/// that one experiment, every case on both sides three times, fits one invocation).
+/// The most tokens one invocation may spend, every repeat (all four counters, cache
+/// reads included). A constant: raising it is a human decision (ADR 0011; D86 raised it from 5M).
 pub const EVAL_TOKEN_CAP: u64 = 50_000_000;
 /// What a run is planned at when its case has no `budget.tokens`: twice what a real run spent
 /// (about 195,000 tokens, D86).
@@ -56,7 +55,7 @@ pub enum StreamEvent {
 pub struct ToolCall {
     /// The provider's id for the call.
     pub id: String,
-    /// What the record keeps of it (`Read`, `Bash: fogon handoff`).
+    /// What the record keeps of it (`Read`, `Bash: git push`).
     pub label: String,
 }
 
@@ -279,9 +278,9 @@ mod tests {
     fn tool_calls_are_kept_in_order_and_once() {
         let mut meter = TurnMeter::new("claude");
         meter.feed(calling("a", &[("t1", "Read")]));
-        meter.feed(calling("a", &[("t2", "Bash: fogon handoff")]));
-        meter.feed(calling("a", &[("t2", "Bash: fogon handoff")]));
-        assert_eq!(meter.tool_calls(), ["Read", "Bash: fogon handoff"]);
+        meter.feed(calling("a", &[("t2", "Bash: git push")]));
+        meter.feed(calling("a", &[("t2", "Bash: git push")]));
+        assert_eq!(meter.tool_calls(), ["Read", "Bash: git push"]);
         assert_eq!(meter.tool_calls_omitted(), 0);
     }
 

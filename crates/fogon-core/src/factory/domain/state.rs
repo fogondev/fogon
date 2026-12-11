@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::factory::domain::{Provider, Role, RuntimeKind};
+use crate::factory::domain::{Provider, RuntimeKind};
 use crate::shared::domain::Name;
 
 /// Longest scope, in characters.
@@ -229,9 +229,8 @@ pub struct RuntimeState {
 pub struct NewAgent {
     /// Unique name in the scope.
     pub name: Name,
-    /// Role, for an agent of the old brigade; `None` for a project's agent (E4 drops it).
-    pub role: Option<Role>,
-    /// The project this agent works on (D105); `None` for an agent of the old brigade.
+    /// The project this agent works on (D105); `None` for an agent left over from before harness
+    /// v2, which the sync plan archives once the human confirms.
     pub project: Option<Name>,
     /// Provider.
     pub provider: Provider,
@@ -248,9 +247,8 @@ pub struct AgentState {
     pub id: FogonId,
     /// Unique name in the scope.
     pub name: Name,
-    /// Role, for an agent of the old brigade; `None` for a project's agent (E4 drops it).
-    pub role: Option<Role>,
-    /// The project this agent works on (D105); `None` for an agent of the old brigade.
+    /// The project this agent works on (D105); `None` for an agent left over from before harness
+    /// v2, which the sync plan archives once the human confirms.
     pub project: Option<Name>,
     /// Provider.
     pub provider: Provider,
@@ -267,8 +265,6 @@ pub struct NewProject {
     pub name: Name,
     /// URL of the home repository.
     pub home_repo: String,
-    /// Agent IDs of the team, in order, without duplicates.
-    pub team: Vec<FogonId>,
     /// ID in the orchestrator.
     pub remote_id: RemoteId,
 }
@@ -282,8 +278,6 @@ pub struct ProjectState {
     pub name: Name,
     /// URL of the home repository.
     pub home_repo: String,
-    /// Agent IDs of the team, in insertion order.
-    pub team: Vec<FogonId>,
     /// ID in the orchestrator.
     pub remote_id: RemoteId,
 }

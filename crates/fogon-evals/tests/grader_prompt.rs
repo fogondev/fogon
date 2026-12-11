@@ -17,14 +17,14 @@ fn rendered() -> String {
     let template = std::fs::read_to_string(evals("harness/grader.md")).unwrap();
     let asked = [
         Asked {
-            id: "handoff-actionable",
-            question: "Does the message tell the next role what to do?",
-            pass_when: "A reader knows the next step.",
+            id: "final-report",
+            question: "Does the message say what was done?",
+            pass_when: "A reader knows what changed.",
         },
         Asked {
-            id: "verdict-reasoned",
-            question: "Does each finding give a reason?",
-            pass_when: "Every finding names where, what and the fix.",
+            id: "reasoned",
+            question: "Does each claim give a reason?",
+            pass_when: "Every claim names where, what and the fix.",
         },
     ];
     render_prompt(

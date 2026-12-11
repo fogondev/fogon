@@ -6,9 +6,9 @@ use super::plan::safe;
 use super::test_support::{FakeOrchestrator, FakeState};
 use super::*;
 use crate::factory::domain::{
-    AgentDraft, AgentProfileDraft, ChangeAction, EntityKind, Factory, FactoryDraft, HumanDraft,
-    NewAgent, NewProject, NewRegistryRepo, NewRuntime, OrchestratorDraft, ProjectDraft, Provider,
-    RemoteId, RepoDraft, Role, RuntimeDraft, RuntimeKind, StateScope, Timestamp,
+    AgentProfileDraft, ChangeAction, EntityKind, Factory, FactoryDraft, HumanDraft, NewAgent,
+    NewProject, NewRegistryRepo, NewRuntime, OrchestratorDraft, ProjectDraft, Provider, RemoteId,
+    RepoDraft, RuntimeDraft, RuntimeKind, StateScope, Timestamp,
 };
 use crate::shared::domain::Name;
 
@@ -38,16 +38,6 @@ pub(super) struct Source(pub(super) FactoryDraft);
 impl FactorySource for Source {
     fn load(&self) -> Result<FactoryDraft, FactorySourceError> {
         Ok(self.0.clone())
-    }
-}
-
-pub(super) fn agent_draft(name: &str, role: &str) -> AgentDraft {
-    AgentDraft {
-        name: name.into(),
-        role: role.into(),
-        provider: "claude-code".into(),
-        runtime: "local".into(),
-        ..AgentDraft::default()
     }
 }
 
@@ -86,7 +76,7 @@ pub(super) fn draft() -> FactoryDraft {
             kind: Some("host".into()),
             machine: Some("m1".into()),
         }],
-        agents: vec![],
+        allow: vec![],
         agent_profiles: vec![AgentProfileDraft {
             name: "frontier".into(),
             provider: "claude-code".into(),
@@ -103,27 +93,7 @@ pub(super) fn draft() -> FactoryDraft {
         attribution: None,
         stack_commands: None,
         telemetry: None,
-        routing: None,
     }
-}
-
-/// The factory of the old brigade: five role agents on a team, no profile (E4 deletes it).
-pub(super) fn brigade_draft() -> FactoryDraft {
-    let mut d = draft();
-    d.agent_profiles.clear();
-    d.agents = vec![
-        agent_draft("chief-of-staff", "chief-of-staff"),
-        agent_draft("architect", "architect"),
-        agent_draft("developer", "developer"),
-        agent_draft("devops", "devops"),
-        agent_draft("ciso", "ciso"),
-    ];
-    d.projects[0].agent_profile = None;
-    d.projects[0].team = ["chief-of-staff", "architect", "developer", "devops", "ciso"]
-        .map(String::from)
-        .to_vec();
-    d.projects[0].integration_gate = Some("devops".into());
-    d
 }
 
 /// `draft()` with a second project, `web`, that uses the same profile.
@@ -296,7 +266,6 @@ impl World {
                             &self.scope,
                             NewAgent {
                                 name: agent.name.clone(),
-                                role: None,
                                 project: Some(agent.project.clone()),
                                 provider: agent.provider,
                                 runtime: runtime_row.clone().unwrap().id,
@@ -333,7 +302,6 @@ impl World {
                             NewProject {
                                 name: project.name.clone(),
                                 home_repo: project.home_repo.clone(),
-                                team: Vec::new(),
                                 remote_id: id,
                             },
                         )
@@ -763,29 +731,24 @@ pub(super) async fn brigade_world() -> World {
         )
         .await
         .unwrap();
-    let mut team = Vec::new();
-    for (index, role) in [Role::ChiefOfStaff, Role::Developer]
-        .into_iter()
-        .enumerate()
-    {
-        let remote = rid(&format!("old-{}", role.id()));
+    for role in ["chief-of-staff", "developer"] {
+        let remote = rid(&format!("old-{role}"));
         world.live(|w| {
             w.agents.push(LiveAgent {
                 id: remote.clone(),
-                name: role.id().into(),
+                name: role.into(),
                 description: String::new(),
                 instructions: String::new(),
                 runtime_id: rid("rt-1"),
                 model: None,
             });
         });
-        let row = world
+        world
             .state
             .insert_agent(
                 &world.scope,
                 NewAgent {
-                    name: name(role.id()),
-                    role: Some(role),
+                    name: name(role),
                     project: None,
                     provider: Provider::ClaudeCode,
                     runtime: rt.id.clone(),
@@ -794,8 +757,6 @@ pub(super) async fn brigade_world() -> World {
             )
             .await
             .unwrap();
-        assert!(index < 2);
-        team.push(row.id);
     }
     world.live(|w| {
         w.workflows.push(LiveWorkflow {
@@ -832,7 +793,6 @@ pub(super) async fn brigade_world() -> World {
             NewProject {
                 name: name("fogon"),
                 home_repo: FOGON.into(),
-                team,
                 remote_id: rid("project-fogon"),
             },
         )
@@ -874,10 +834,7 @@ async fn the_old_brigade_is_planned_as_deletes_the_human_confirms_and_the_projec
         .unwrap();
     assert_eq!(project.action, PlanAction::Update);
     let fields: Vec<&str> = project.fields.iter().map(|f| f.name.as_str()).collect();
-    assert!(
-        fields.contains(&"workflow") && fields.contains(&"team"),
-        "{fields:?}"
-    );
+    assert!(fields.contains(&"workflow"), "{fields:?}");
     // Nothing archives them without the human: the plan has deletes to confirm.
     assert_eq!(plan.delete_count(), 3);
     // The plan text lists them, so the human reads what they confirm.
@@ -909,7 +866,6 @@ async fn a_project_agent_named_like_a_tracked_brigade_agent_is_a_blocker() {
             &world.scope,
             NewAgent {
                 name: name("fogon"),
-                role: Some(Role::Developer),
                 project: None,
                 provider: Provider::ClaudeCode,
                 runtime: rt.id,

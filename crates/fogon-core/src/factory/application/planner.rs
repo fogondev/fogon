@@ -644,7 +644,6 @@ impl<'a> Planner<'a> {
                     .iter()
                     .find(|repo| repo.home)
                     .map_or_else(String::new, |repo| repo.url.clone()),
-                team: Vec::new(),
                 repos: repos.clone(),
                 repos_to_add,
                 title: project.name.to_string(),
@@ -675,10 +674,7 @@ impl<'a> Planner<'a> {
             .collect();
         let bound = live.workflow_id.as_ref() == Some(&default.id);
         let rebind = (!bound).then_some(default.name.as_str());
-        let mut fields = self.project_fields(project, live, rebind, &to_add);
-        if let Some(detail) = self.team_difference(project) {
-            fields.push(field("team", detail));
-        }
+        let fields = self.project_fields(project, live, rebind, &to_add);
         if !fields.is_empty() {
             let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
             let reason = format!("{} differ", names.join(", "));
@@ -726,47 +722,6 @@ impl<'a> Planner<'a> {
             remote_id: None,
             data,
         });
-    }
-
-    /// How the team the state holds for `project` differs from `factory.yaml`'s (`+ added`,
-    /// `- removed`, or `reordered`); `None` when they match. Multica keeps no team, so this is
-    /// state only; apply writes it before any agent is archived.
-    fn team_difference(&self, project: &Project) -> Option<String> {
-        let row = self
-            .known
-            .projects
-            .iter()
-            .find(|row| row.name == project.name)?;
-        let tracked: Vec<String> = row
-            .team
-            .iter()
-            .map(|id| {
-                self.known
-                    .agents
-                    .iter()
-                    .find(|agent| &agent.id == id)
-                    .map_or_else(|| id.to_string(), |agent| agent.name.to_string())
-            })
-            .collect();
-        let wanted: Vec<String> = project.team.iter().map(ToString::to_string).collect();
-        if tracked == wanted {
-            return None;
-        }
-        let mut parts: Vec<String> = wanted
-            .iter()
-            .filter(|name| !tracked.contains(name))
-            .map(|name| format!("+ {name}"))
-            .collect();
-        parts.extend(
-            tracked
-                .iter()
-                .filter(|name| !wanted.contains(name))
-                .map(|name| format!("- {name}")),
-        );
-        if parts.is_empty() {
-            parts.push("reordered".to_owned());
-        }
-        Some(parts.join(", "))
     }
 
     /// The owned fields of `live` that differ. `rebind` is the name of the workflow the project

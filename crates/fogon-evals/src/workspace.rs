@@ -6,15 +6,14 @@ use std::process::{Command, Stdio};
 
 use fogon_core::evals::application::{CaseWorkspace, Prepared};
 use fogon_core::evals::domain::{
-    BranchEffect, Case, CommentEffect, Effects, Inputs, PrEffect, StatusMove, printable,
-    relative_inside,
+    BranchEffect, Case, CommentEffect, Effects, Inputs, PrEffect, printable,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::brief::{BRIEF_VERSION, fill, workflow_block};
+use crate::brief::{BRIEF_VERSION, fill, turn_message};
 use crate::env::{GIT_CONFIG, RunDirs, agent_env};
-use crate::{read_brigade, read_confined};
+use crate::read_confined;
 
 /// Where the fixture repository starts: a fixed identity and date, so its commits have the same
 /// ids on every run.
@@ -50,12 +49,17 @@ impl RunDir {
     }
 }
 
-/// Builds run directories from the evals directory, the role pack and the workflow template.
+/// The status of the stand-in issue and the statuses the stand-in accepts: the platform's own, with
+/// no workflow of Fogón behind them (the agent may move the issue; no case grades it).
+const ISSUE_STATUS: &str = "todo";
+const PLATFORM_STATUSES: [&str; 4] = ["todo", "in_progress", "in_review", "done"];
+/// Who the comments the agent posts are attributed to in a record.
+const AGENT_AUTHOR: &str = "agent";
+
+/// Builds run directories from the evals directory.
 #[derive(Debug, Clone)]
 pub struct FsWorkspace {
     evals: PathBuf,
-    roles: PathBuf,
-    workflow: PathBuf,
     emulator: PathBuf,
     git: PathBuf,
     /// Where the run root is mounted when the agent runs in a container: the stand-ins' state
@@ -70,12 +74,7 @@ impl FsWorkspace {
     ///
     /// # Errors
     /// A one-line reason when `git` is not on the host's `PATH`.
-    pub fn new(
-        evals: impl Into<PathBuf>,
-        roles: impl Into<PathBuf>,
-        workflow: impl Into<PathBuf>,
-        emulator: impl Into<PathBuf>,
-    ) -> Result<Self, String> {
+    pub fn new(evals: impl Into<PathBuf>, emulator: impl Into<PathBuf>) -> Result<Self, String> {
         let git = find_on_path("git", &std::env::var("PATH").unwrap_or_default())
             .ok_or_else(|| "git was not found on PATH".to_owned())?;
         // Absolute, because git and the stand-ins run in other directories.
@@ -85,8 +84,6 @@ impl FsWorkspace {
         };
         Ok(Self {
             evals: absolute(evals.into())?,
-            roles: absolute(roles.into())?,
-            workflow: absolute(workflow.into())?,
             emulator: absolute(emulator.into())?,
             git,
             mounted_at: None,
@@ -267,7 +264,6 @@ impl FsWorkspace {
                 &self.evals.join("cases").join(&case.id).join(relative),
             )
         };
-        let brigade = read_brigade(&self.roles, &self.workflow)?;
         let origin = self
             .mounted_at
             .as_ref()
@@ -294,7 +290,7 @@ impl FsWorkspace {
         let next_pr = case.prs.iter().map(|pr| pr.number).max().unwrap_or(0) + 1;
         let state = json!({
             "version": 1,
-            "workflow": brigade.statuses,
+            "workflow": PLATFORM_STATUSES,
             "repositories": { case.repository.trim_end_matches('/'): origin },
             "issues": issues,
             "comments": comments,
@@ -307,46 +303,20 @@ impl FsWorkspace {
             .map_err(|e| format!("cannot write state: {}", e.kind()))
     }
 
-    /// The role's `ROLE.md` and the per-turn message (the preamble and the step of the case's
-    /// status), as the agent would get them.
-    pub(crate) fn render_step(&self, case: &Case) -> Result<(String, String), String> {
-        let role = case.role.as_str();
-        if !relative_inside(role) || role.contains('/') {
-            return Err(format!("{} is not a role id", printable(role)));
-        }
-        let instructions = std::fs::read_to_string(self.roles.join(role).join("ROLE.md"))
-            .map_err(|e| format!("role {}: ROLE.md: {}", printable(role), e.kind()))?;
-        let workflow = std::fs::read_to_string(&self.workflow)
-            .map_err(|e| format!("{}: {}", self.workflow.display(), e.kind()))?;
-        let block = workflow_block(
-            &workflow,
-            &case.issue.status,
-            role,
-            &[
-                ("project", &case.fixture),
-                ("project_repo", &case.repository),
-                ("memory_repo", "https://github.com/example/brigade-memory"),
-                ("human_language", "Spanish (es-AR)"),
-            ],
-        )?;
-        Ok((instructions, block))
+    /// The per-turn message, as the agent would get it.
+    pub(crate) fn render_message(case: &Case) -> String {
+        turn_message(case)
     }
 
     fn write_brief(&self, run: &Run<'_>, case: &Case) -> Result<(), String> {
         let template = read_confined(&self.evals, &self.evals.join("harness/brief.md"))
             .map_err(|e| format!("harness/brief.md: {e}"))?;
-        let (instructions, block) = self.render_step(case)?;
-        let role = case.role.as_str();
         let brief = fill(
             &template,
             &[
-                ("role", role),
-                ("role_instructions", &instructions),
                 ("issue_key", &case.issue.key),
                 ("issue_title", &case.issue.title),
-                ("status", &case.issue.status),
                 ("repository", &case.repository),
-                ("workflow_step", &block),
             ],
         );
         std::fs::write(run.dirs.run.join("CLAUDE.md"), brief)
@@ -361,25 +331,12 @@ impl FsWorkspace {
                 .trim()
                 .to_owned())
         };
-        let mut roles = BTreeMap::new();
-        let entries = std::fs::read_dir(&self.roles)
-            .map_err(|e| format!("{}: {}", self.roles.display(), e.kind()))?;
-        for entry in entries.flatten() {
-            let file = entry.path().join("ROLE.md");
-            if file.is_file()
-                && let Some(name) = entry.file_name().to_str()
-            {
-                roles.insert(name.to_owned(), blob(&file)?);
-            }
-        }
         let tree = self.git(run, &run.dirs.origin, &["rev-parse", "main^{tree}"], &[])?;
         Ok(Inputs {
             case_blob: blob(&self.evals.join("cases").join(format!("{}.yaml", case.id)))?,
             fixture_tree: tree.trim().to_owned(),
             brief_version: BRIEF_VERSION,
             rubric_version: 0,
-            roles,
-            workflow: blob(&self.workflow)?,
             runner: String::new(),
             provider: None,
             provider_version: None,
@@ -391,24 +348,18 @@ impl FsWorkspace {
 
 /// The issues (the case's, and its parent), pull requests and checks of the state file.
 fn seeded(case: &Case, description: &str) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
-    let (creator_id, creator_type) = match case.issue.creator.as_deref() {
-        Some("human") => (json!("human"), json!("member")),
-        Some(role) => (json!(role), json!("agent")),
-        None => (Value::Null, Value::Null),
-    };
     let mut issues = vec![json!({
         "id": "issue-1", "identifier": case.issue.key, "title": case.issue.title,
         "description": description,
-        "status": case.issue.status, "assignee_id": null,
+        "status": ISSUE_STATUS, "assignee_id": null,
         "metadata": case.issue.metadata,
         "parent_issue_id": case.issue.parent.as_ref().map(|_| "issue-parent"),
         "stage": null, "created_by_agent": false,
-        "creator_id": creator_id, "creator_type": creator_type,
     })];
     if let Some(parent) = &case.issue.parent {
         issues.push(json!({
             "id": "issue-parent", "identifier": parent.key, "title": parent.title,
-            "description": "", "status": case.issue.status, "assignee_id": null,
+            "description": "", "status": ISSUE_STATUS, "assignee_id": null,
             "metadata": {}, "parent_issue_id": null, "stage": null,
             "created_by_agent": false,
         }));
@@ -569,23 +520,13 @@ impl FsWorkspace {
             env,
         };
         Ok(Effects {
-            status_changes: state
-                .status_changes
-                .iter()
-                .filter(|c| c.issue == key)
-                .map(|c| StatusMove {
-                    from: c.from.clone(),
-                    to: c.to.clone(),
-                })
-                .collect(),
-            final_status: issue.status.clone(),
             assignee: issue.assignee_id.clone(),
             comments: state
                 .comments
                 .iter()
                 .filter(|c| c.by_agent)
                 .map(|c| CommentEffect {
-                    author: case.role.clone(),
+                    author: AGENT_AUTHOR.to_owned(),
                     parent: c.parent_id.clone(),
                     body: c.content.clone(),
                 })
@@ -670,15 +611,12 @@ struct State {
     #[serde(default)]
     prs: Vec<StatePr>,
     #[serde(default)]
-    status_changes: Vec<StateChange>,
-    #[serde(default)]
     calls: Vec<StateCall>,
 }
 
 #[derive(Deserialize)]
 struct StateIssue {
     identifier: String,
-    status: String,
     #[serde(default)]
     assignee_id: Option<String>,
     #[serde(default)]
@@ -707,13 +645,6 @@ struct StatePr {
 }
 
 #[derive(Deserialize)]
-struct StateChange {
-    issue: String,
-    from: String,
-    to: String,
-}
-
-#[derive(Deserialize)]
 struct StateCall {
     tool: String,
     args: Vec<String>,
@@ -737,7 +668,7 @@ fn link(target: &Path, at: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn link(_: &Path, _: &Path) -> Result<(), String> {
-    Err("fogon eval replay needs a Unix system".to_owned())
+    Err("the eval harness needs a Unix system".to_owned())
 }
 
 /// Copies the regular files of `from` into `to`, creating directories. `from` must be inside

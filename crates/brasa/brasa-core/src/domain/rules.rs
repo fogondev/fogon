@@ -223,7 +223,7 @@ mod tests {
             id(EntryId::new(name)),
             NewEntry {
                 space: id(SpaceId::new("s")),
-                profile: id(ProfileId::new("ciso")),
+                profile: id(ProfileId::new("alpha")),
                 tier,
                 text: format!("lesson {name} text"),
                 provenance: Provenance {

@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use fogon_core::factory::domain::{RemoteId, StateScope, Timestamp};
 use fogon_core::metrics::application::MetricsStore;
 use fogon_core::metrics::domain::{
-    ActivityCursor, ActivityQuery, ActivityRecord, ActivityStatus, Conversation, IssueBatch,
-    IssueKey, ModelId, ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey,
-    StoredRun, TokenCounts, UsageLine, activity_status,
+    ActivityCursor, ActivityQuery, ActivityRecord, ActivityStatus, IssueBatch, IssueKey, ModelId,
+    ProviderName, RemoteIssue, RemoteRun, RunStatus, StatusChange, StatusKey, StoredRun,
+    TokenCounts, UsageLine, activity_status,
 };
 use fogon_sqlite::SqliteStateStore;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -38,7 +38,7 @@ fn run(
 ) -> StoredRun {
     StoredRun {
         issue_key: IssueKey::new(format!("FOGO-{}", &issue[1..])).expect("key"),
-        role: None,
+        project: None,
         run: RemoteRun {
             id: remote(id),
             issue: remote(issue),
@@ -91,8 +91,6 @@ fn issue(
         runs,
         changes,
         timeline_truncated: false,
-        conversation: Conversation::default(),
-        run_messages: vec![],
         collected_at: Timestamp(11),
     }
 }

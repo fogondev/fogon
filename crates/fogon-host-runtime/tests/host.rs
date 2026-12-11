@@ -11,9 +11,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fogon_core::factory::application::{
-    ForeignOwner, LoginSource, LoginState, ProviderState, RoleLogin, RuntimeProvider,
+    AgentLogin, ForeignOwner, LoginSource, LoginState, ProviderState, RuntimeProvider,
 };
-use fogon_core::factory::domain::{Provider, Role};
+use fogon_core::factory::domain::Provider;
+
+/// Five stations, each a project's agent.
+const STATIONS: [&str; 5] = ["fogon", "web", "shop", "api", "docs"];
 use fogon_host_runtime::HostRuntime;
 
 fn emulator() -> PathBuf {
@@ -37,7 +40,7 @@ struct Fixture {
 
 impl Fixture {
     /// A `claude` that answers from `rules` (the emulator's rule list), logging every call, and a
-    /// Fogón directory with a dir for every role.
+    /// Fogón directory with a dir for every station.
     fn new(rules: &str) -> Self {
         let fixture = Self {
             bin: tempfile::tempdir().unwrap(),
@@ -53,8 +56,8 @@ impl Fixture {
             script,
         )
         .unwrap();
-        for role in Role::ALL {
-            std::fs::create_dir_all(fixture.role_dir(role)).unwrap();
+        for station in STATIONS {
+            std::fs::create_dir_all(fixture.station_dir(station)).unwrap();
         }
         fixture
     }
@@ -63,8 +66,12 @@ impl Fixture {
         self.bin.path().join("log.jsonl")
     }
 
-    fn role_dir(&self, role: Role) -> PathBuf {
-        self.dir.path().join("roles").join(role.id()).join("claude")
+    fn station_dir(&self, station: &'static str) -> PathBuf {
+        self.dir
+            .path()
+            .join("stations")
+            .join(station)
+            .join("claude")
     }
 
     fn host(&self, timeout: Duration) -> HostRuntime {
@@ -91,15 +98,15 @@ const LOGGED_IN: &str = r#""stdout":"{\"loggedIn\": true, \"authMethod\": \"oaut
 const NOT_LOGGED_IN: &str =
     r#""stdout":"{\"loggedIn\": false, \"authMethod\": \"none\"}\n","exit":1"#;
 
-fn login(role: Role) -> RoleLogin {
-    RoleLogin {
-        role,
+fn login(station: &'static str) -> AgentLogin {
+    AgentLogin {
+        station: station.to_owned(),
         provider: Provider::ClaudeCode,
     }
 }
 
-fn state_of(host: &HostRuntime, role: Role) -> LoginState {
-    host.check_logins(&[login(role)]).remove(0).state
+fn state_of(host: &HostRuntime, station: &'static str) -> LoginState {
+    host.check_logins(&[login(station)]).remove(0).state
 }
 
 fn version_of(host: &HostRuntime) -> ProviderState {
@@ -150,10 +157,10 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
     let host = fixture.host(FIVE);
 
     assert!(matches!(version_of(&host), ProviderState::Installed { .. }));
-    let logins: Vec<RoleLogin> = Role::ALL.map(login).to_vec();
+    let logins: Vec<AgentLogin> = STATIONS.map(login).to_vec();
     let statuses = host.check_logins(&logins);
 
-    assert_eq!(statuses.len(), Role::ALL.len());
+    assert_eq!(statuses.len(), STATIONS.len());
     for status in &statuses {
         assert!(
             matches!(
@@ -165,10 +172,10 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
         );
     }
     let log = fixture.invocations();
-    assert_eq!(log.len(), 1 + 2 * Role::ALL.len());
+    assert_eq!(log.len(), 1 + 2 * STATIONS.len());
     assert_eq!(log[0]["args"], serde_json::json!(["--version"]));
-    for (i, role) in Role::ALL.into_iter().enumerate() {
-        let dir = fixture.role_dir(role);
+    for (i, role) in STATIONS.into_iter().enumerate() {
+        let dir = fixture.station_dir(role);
         for probe in [&log[1 + 2 * i], &log[2 + 2 * i]] {
             assert_eq!(probe["args"], serde_json::json!(["auth", "status"]));
             assert_eq!(probe["config_dir"], dir.to_str().unwrap());
@@ -180,7 +187,7 @@ fn each_role_is_probed_with_its_dir_then_with_a_cleared_environment() {
 fn a_config_dir_that_is_logged_in_alone_is_reported() {
     let fixture = Fixture::new(&format!(r#"{{"args":["auth","status"],{LOGGED_IN}}}"#));
     assert!(matches!(
-        state_of(&fixture.host(FIVE), Role::Developer),
+        state_of(&fixture.host(FIVE), "shop"),
         LoginState::LoggedIn {
             source: LoginSource::ConfigDir,
             ..
@@ -191,7 +198,7 @@ fn a_config_dir_that_is_logged_in_alone_is_reported() {
 #[test]
 fn not_logged_in_skips_the_second_probe() {
     let fixture = Fixture::new(&format!(r#"{{"args":["auth","status"],{NOT_LOGGED_IN}}}"#));
-    let LoginState::NotLoggedIn { method } = state_of(&fixture.host(FIVE), Role::Ciso) else {
+    let LoginState::NotLoggedIn { method } = state_of(&fixture.host(FIVE), "docs") else {
         panic!("expected not logged in");
     };
     assert_eq!(method.as_str(), "none");
@@ -199,25 +206,25 @@ fn not_logged_in_skips_the_second_probe() {
 }
 
 #[test]
-fn a_bad_role_dir_is_reported_and_never_probed() {
+fn a_bad_station_dir_is_reported_and_never_probed() {
     let fixture = Fixture::new(&environment_login_rules());
-    let roles = fixture.dir.path().join("roles");
-    std::fs::remove_dir(fixture.role_dir(Role::ChiefOfStaff)).unwrap();
-    std::fs::remove_dir(fixture.role_dir(Role::Architect)).unwrap();
-    std::fs::write(roles.join("architect/claude"), "a file").unwrap();
-    std::fs::remove_dir(fixture.role_dir(Role::Developer)).unwrap();
+    let roles = fixture.dir.path().join("stations");
+    std::fs::remove_dir(fixture.station_dir("fogon")).unwrap();
+    std::fs::remove_dir(fixture.station_dir("web")).unwrap();
+    std::fs::write(roles.join("web/claude"), "a file").unwrap();
+    std::fs::remove_dir(fixture.station_dir("shop")).unwrap();
     let real = fixture.dir.path().join("elsewhere");
     std::fs::create_dir_all(&real).unwrap();
-    std::os::unix::fs::symlink(&real, roles.join("developer/claude")).unwrap();
+    std::os::unix::fs::symlink(&real, roles.join("shop/claude")).unwrap();
     let host = fixture.host(SECOND);
 
     let reason = |role| match state_of(&host, role) {
         LoginState::NoConfigDir(reason) => reason,
         other => panic!("{other:?}"),
     };
-    assert_eq!(reason(Role::ChiefOfStaff), "missing");
-    assert_eq!(reason(Role::Architect), "not a directory");
-    assert_eq!(reason(Role::Developer), "is a symlink");
+    assert_eq!(reason("fogon"), "missing");
+    assert_eq!(reason("web"), "not a directory");
+    assert_eq!(reason("shop"), "is a symlink");
     assert_eq!(fixture.invocations(), Vec::<serde_json::Value>::new());
 }
 
@@ -234,10 +241,7 @@ fn a_probe_that_sleeps_past_the_timeout_is_killed() {
         version_of(&host),
         ProviderState::Failed("timed out after 300 ms".into())
     );
-    assert_eq!(
-        state_of(&host, Role::Developer),
-        failed("timed out after 300 ms")
-    );
+    assert_eq!(state_of(&host, "shop"), failed("timed out after 300 ms"));
     assert!(
         start.elapsed() < Duration::from_secs(4),
         "killed, not waited for"
@@ -250,7 +254,7 @@ fn a_second_probe_that_times_out_leaves_the_login_passed_with_an_unknown_source(
         r#"{{"args":["auth","status"],"env":{{"CARGO_MANIFEST_DIR":{{"unset":true}}}},"sleep_ms":5000,"exit":0}},
         {{"args":["auth","status"],{LOGGED_IN}}}"#
     ));
-    let state = state_of(&fixture.host(Duration::from_millis(500)), Role::DevOps);
+    let state = state_of(&fixture.host(Duration::from_millis(500)), "api");
     assert!(matches!(
         state,
         LoginState::LoggedIn { source: LoginSource::Unknown(reason), .. }
@@ -279,10 +283,7 @@ fn answers_that_contradict_or_are_not_json_are_failures() {
         ),
     ] {
         let fixture = Fixture::new(&format!(r#"{{"args":["auth","status"],{rule}}}"#));
-        assert_eq!(
-            state_of(&fixture.host(SECOND), Role::Ciso),
-            failed(expected)
-        );
+        assert_eq!(state_of(&fixture.host(SECOND), "docs"), failed(expected));
     }
 }
 
@@ -303,7 +304,7 @@ fn huge_and_hostile_output_is_bounded_and_sanitized() {
     assert!(version.ends_with('…'));
     assert!(!version.chars().any(char::is_control));
     assert!(matches!(
-        state_of(&host, Role::Ciso),
+        state_of(&host, "docs"),
         LoginState::Failed(reason) if reason.starts_with("unrecognized output")
     ));
 
@@ -324,8 +325,8 @@ fn another_provider_is_never_spawned() {
     let host = fixture.host(SECOND);
     let status = host.status(&[Provider::Codex, Provider::Gemini]);
     assert!(status.iter().all(|s| s.state == ProviderState::Unsupported));
-    let other = host.check_logins(&[RoleLogin {
-        role: Role::Developer,
+    let other = host.check_logins(&[AgentLogin {
+        station: "shop".to_owned(),
         provider: Provider::Codex,
     }]);
     assert_eq!(other[0].state, LoginState::Unsupported);
@@ -340,10 +341,7 @@ fn logins_without_a_cli_fail_instead_of_guessing() {
         empty.path().to_owned(),
         SECOND,
     );
-    assert_eq!(
-        state_of(&host, Role::Developer),
-        failed("claude not found in PATH")
-    );
+    assert_eq!(state_of(&host, "shop"), failed("claude not found in PATH"));
 }
 
 fn owner_of_file(path: &std::path::Path) -> u32 {
@@ -351,19 +349,19 @@ fn owner_of_file(path: &std::path::Path) -> u32 {
     std::fs::metadata(path).unwrap().uid()
 }
 
-fn foreign_of(host: &HostRuntime, role: Role) -> Option<ForeignOwner> {
-    host.check_logins(&[login(role)]).remove(0).foreign_owner
+fn foreign_of(host: &HostRuntime, station: &'static str) -> Option<ForeignOwner> {
+    host.check_logins(&[login(station)]).remove(0).foreign_owner
 }
 
 #[test]
-fn a_role_dir_of_another_user_is_reported_with_both_user_ids() {
+fn a_station_dir_of_another_user_is_reported_with_both_user_ids() {
     let fixture = Fixture::new(&environment_login_rules());
-    let owner = owner_of_file(&fixture.role_dir(Role::Developer));
+    let owner = owner_of_file(&fixture.station_dir("shop"));
     let other = owner.wrapping_add(1);
 
     let host = fixture.host(FIVE).with_current_uid(Some(other));
     assert_eq!(
-        foreign_of(&host, Role::Developer),
+        foreign_of(&host, "shop"),
         Some(ForeignOwner {
             owner,
             current: other
@@ -371,24 +369,24 @@ fn a_role_dir_of_another_user_is_reported_with_both_user_ids() {
     );
     // The login itself is not touched by it.
     assert!(matches!(
-        state_of(&host, Role::Developer),
+        state_of(&host, "shop"),
         LoginState::LoggedIn { .. }
     ));
 
     let same = fixture.host(FIVE).with_current_uid(Some(owner));
-    assert_eq!(foreign_of(&same, Role::Developer), None);
+    assert_eq!(foreign_of(&same, "shop"), None);
     let unknown = fixture.host(FIVE).with_current_uid(None);
-    assert_eq!(foreign_of(&unknown, Role::Developer), None);
+    assert_eq!(foreign_of(&unknown, "shop"), None);
 }
 
 #[test]
-fn a_role_dir_that_is_missing_or_a_symlink_has_no_owner_hint() {
+fn a_station_dir_that_is_missing_or_a_symlink_has_no_owner_hint() {
     let fixture = Fixture::new(&environment_login_rules());
     let host = fixture.host(FIVE).with_current_uid(Some(u32::MAX));
-    std::fs::remove_dir(fixture.role_dir(Role::Ciso)).unwrap();
-    assert_eq!(foreign_of(&host, Role::Ciso), None);
-    std::os::unix::fs::symlink(fixture.dir.path(), fixture.role_dir(Role::Ciso)).unwrap();
-    assert_eq!(foreign_of(&host, Role::Ciso), None);
+    std::fs::remove_dir(fixture.station_dir("docs")).unwrap();
+    assert_eq!(foreign_of(&host, "docs"), None);
+    std::os::unix::fs::symlink(fixture.dir.path(), fixture.station_dir("docs")).unwrap();
+    assert_eq!(foreign_of(&host, "docs"), None);
 }
 
 #[test]
@@ -398,4 +396,23 @@ fn the_default_source_of_the_current_user_is_usr_bin_id() {
     std::fs::write(&file, "x").unwrap();
     let host = fixture.host(FIVE);
     assert_eq!(host.current_uid(), Some(owner_of_file(&file)));
+}
+
+#[test]
+fn a_station_name_that_is_a_path_is_refused_and_never_probed() {
+    let fixture = Fixture::new(&format!("{{{VERSION}}}"));
+    let host = fixture.host(FIVE);
+    let status = host
+        .check_logins(&[AgentLogin {
+            station: "../escape".to_owned(),
+            provider: Provider::ClaudeCode,
+        }])
+        .remove(0);
+    assert_eq!(status.station, "../escape");
+    assert!(
+        matches!(status.state, LoginState::Failed(_)),
+        "{:?}",
+        status.state
+    );
+    assert_eq!(fixture.invocations(), Vec::<serde_json::Value>::new());
 }

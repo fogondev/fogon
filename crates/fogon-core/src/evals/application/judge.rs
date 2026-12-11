@@ -11,7 +11,7 @@ use super::{ContainerEngine, Terminal};
 use crate::evals::domain::{
     Asked, ContainerSpec, Criterion, CriterionKind, EVAL_TOKEN_CAP, GRADER_PROMPT_VERSION,
     Judgment, JudgmentGrader, MAX_MESSAGE_CHARS, RunRecord, StreamEvent, TurnMeter, UsageEntry,
-    Verdict, call_estimate, clean_reason, criterion_applies, printable, render_prompt,
+    Verdict, call_estimate, clean_reason, printable, render_prompt,
 };
 use crate::shared::domain::Secret;
 
@@ -149,11 +149,7 @@ fn plan(request: &JudgeRequest<'_>) -> Vec<Call> {
     let mut calls = Vec::new();
     for (record, (_, run)) in request.records.iter().enumerate() {
         for (message, comment) in run.effects.comments.iter().enumerate() {
-            let criteria: Vec<usize> = judges
-                .iter()
-                .filter(|(_, c)| criterion_applies(c, &run.effects, message))
-                .map(|(i, _)| *i)
-                .collect();
+            let criteria: Vec<usize> = judges.iter().map(|(i, _)| *i).collect();
             if criteria.is_empty() {
                 continue;
             }

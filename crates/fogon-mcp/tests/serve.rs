@@ -70,15 +70,15 @@ struct Session {
 
 /// The server, with no Multica run in its environment: every run is untrusted (D66).
 fn command(project: &str, db: &Path) -> Command {
-    command_as(project, "architect", db)
+    command_as(project, "fogon-1", db)
 }
 
-/// The same, for an agent of the role `role`.
-fn command_as(project: &str, role: &str, db: &Path) -> Command {
+/// The same, for the agent named `agent`.
+fn command_as(project: &str, agent: &str, db: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon-mcp"));
     command
-        .args(["serve", "--project", project, "--role", role])
-        .args(["--agent", "arch-1", "--db"])
+        .args(["serve", "--project", project])
+        .args(["--agent", agent, "--db"])
         .arg(db);
     for key in [
         "MULTICA_TASK_ENV_FILE",
@@ -96,11 +96,11 @@ fn command_as(project: &str, role: &str, db: &Path) -> Command {
 
 impl Session {
     fn start(project: &str, db: &Path) -> Self {
-        Self::start_as(project, "architect", db)
+        Self::start_as(project, "fogon-1", db)
     }
 
-    fn start_as(project: &str, role: &str, db: &Path) -> Self {
-        let mut child = command_as(project, role, db)
+    fn start_as(project: &str, agent: &str, db: &Path) -> Self {
+        let mut child = command_as(project, agent, db)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -219,16 +219,16 @@ fn a_project_sees_its_own_rules_and_never_another_projects() {
     );
 }
 
-/// S2: the role is not the memory key; every session of the project reads the same rules.
+/// S2: the agent is not the memory key; every session of the project reads the same rules.
 #[test]
-fn every_role_of_a_project_reads_the_same_rules() {
+fn every_session_of_a_project_reads_the_same_rules() {
     let (_dir, db) = seeded();
-    for role in ["architect", "ciso", "developer"] {
-        let mut session = Session::start_as("fogon", role, &db);
+    for agent in ["fogon-1", "fogon-2", "session-3"] {
+        let mut session = Session::start_as("fogon", agent, &db);
         let found = session.call("recall", &json!({"query": "review findings estimate"}));
         assert!(
             text(&found).contains("Count carried review findings"),
-            "{role}: {found}"
+            "{agent}: {found}"
         );
     }
     let mut other = Session::start("other", &db);
@@ -267,11 +267,7 @@ fn a_missing_database_is_created_private() {
 fn bad_flags_exit_2_with_one_stderr_line_and_nothing_on_stdout() {
     let (dir, db) = seeded();
     let missing = dir.path().join("no-such-dir").join("memory.db");
-    let cases: [(&str, &[&str], &Path); 3] = [
-        ("Bad Project", &[], &db),
-        ("fogon", &["--outside-role", "Bad Role"], &db),
-        ("fogon", &[], &missing),
-    ];
+    let cases: [(&str, &[&str], &Path); 2] = [("Bad Project", &[], &db), ("fogon", &[], &missing)];
     for (project, extra, path) in cases {
         let output = command(project, path)
             .args(extra)
@@ -345,7 +341,7 @@ fn pack(args: &[&str]) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // The hook may exit before it reads stdin (no run, bad role), so a broken pipe is not a failure.
+    // The hook may exit before it reads stdin (no run, bad flags), so a broken pipe is not a failure.
     if let Err(error) = child
         .stdin
         .take()
@@ -357,40 +353,20 @@ fn pack(args: &[&str]) -> std::process::Output {
     child.wait_with_output().unwrap()
 }
 
-/// The turn hook (D64) never blocks the role's turn: without a run, with a bad role and with a
+/// The turn hook (D64) never blocks the agent's turn: without a run, with a bad project and with a
 /// budget out of range it prints nothing on stdout, one line on stderr, and exits 0.
 #[test]
 fn the_pack_hook_never_fails_the_turn() {
     let (_dir, db) = seeded();
     let db = db.to_str().unwrap();
     for args in [
+        vec!["--project", "fogon", "--agent", "fogon", "--db", db],
+        vec!["--project", "Bad Project", "--agent", "fogon", "--db", db],
         vec![
             "--project",
             "fogon",
-            "--role",
-            "developer",
             "--agent",
-            "developer",
-            "--db",
-            db,
-        ],
-        vec![
-            "--project",
-            "Bad Project",
-            "--role",
-            "developer",
-            "--agent",
-            "developer",
-            "--db",
-            db,
-        ],
-        vec![
-            "--project",
             "fogon",
-            "--role",
-            "developer",
-            "--agent",
-            "developer",
             "--db",
             db,
             "--budget",
@@ -451,30 +427,12 @@ fn reflected(args: &[&str], event: &str) -> std::process::Output {
 fn the_reflection_hook_never_traps_a_run() {
     let (_dir, db) = seeded();
     let db = db.to_str().unwrap();
-    let good = [
-        "--project",
-        "fogon",
-        "--role",
-        "developer",
-        "--agent",
-        "developer",
-        "--db",
-        db,
-    ];
+    let good = ["--project", "fogon", "--agent", "fogon", "--db", db];
     let fresh = r#"{"hook_event_name":"Stop","stop_hook_active":false}"#;
     for (args, event, stderr_lines) in [
         (good.to_vec(), fresh, 1),
         (
-            vec![
-                "--project",
-                "Bad Project",
-                "--role",
-                "developer",
-                "--agent",
-                "d",
-                "--db",
-                db,
-            ],
+            vec!["--project", "Bad Project", "--agent", "d", "--db", db],
             fresh,
             1,
         ),

@@ -1,4 +1,4 @@
-//! `fogon eval run`: real provider turns in the eval container, baseline against candidate
+//! `fogon eval run`: real provider turns in the eval container
 //! (FOGO-59 Part E3b-3, `.fogon/specs/FOGO-84.md`). It is the wiring of the pieces the earlier parts
 //! built: the refusals in order, the signal thread, the `/dev/tty` confirmation, and the summary.
 
@@ -10,21 +10,17 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fogon_claude_code::{ClaudeCodeProvider, ClaudeInstallRenderer};
+use fogon_claude_code::ClaudeCodeProvider;
 use fogon_core::evals::application::{
     ContainerEngine, EngineStatus, MAX_JOBS, RealPorts, RealReport, RealRequest, RunOptions,
-    RunSide, StopTiming, SuiteSource, Terminal, compare_records, eval_credential_key, run_real,
+    StopTiming, SuiteSource, Terminal, eval_credential_key, grade_record, run_real,
 };
 use fogon_core::evals::domain::{
-    Case, EVAL_IMAGE, MIN_EVAL_CLI_VERSION, RunRecord, cli_version_is_enough, printable,
-    refuse_agent_context,
+    Case, EVAL_IMAGE, MIN_EVAL_CLI_VERSION, cli_version_is_enough, printable, refuse_agent_context,
 };
-use fogon_core::factory::application::{CredentialStore, role_policy};
-use fogon_core::factory::domain::{Role, StackCommands};
+use fogon_core::factory::application::CredentialStore;
 use fogon_core::metrics::domain::CostRules;
-use fogon_evals::{
-    ContainerImage, ContainerWorkspace, FsRecordSink, FsSuite, FsWorkspace, read_records,
-};
+use fogon_evals::{ContainerImage, ContainerWorkspace, FsRecordSink, FsSuite, FsWorkspace};
 use fogon_yaml::YamlCaseParser;
 
 use crate::eval_setup::{ProcessHost, engine, id, tag_of};
@@ -33,30 +29,10 @@ use crate::say;
 /// What `fogon eval run` was asked.
 #[derive(Debug, clap::Args)]
 pub(crate) struct RunArgs {
-    /// The role pack before the change.
-    #[arg(long, value_name = "DIR")]
-    baseline: PathBuf,
-    /// The role pack with the change.
-    #[arg(long, value_name = "DIR")]
-    candidate: PathBuf,
-    /// The workflow template of the baseline.
-    #[arg(
-        long,
-        value_name = "FILE",
-        default_value = "templates/workflow/brigade.json"
-    )]
-    baseline_workflow: PathBuf,
-    /// The workflow template of the candidate.
-    #[arg(
-        long,
-        value_name = "FILE",
-        default_value = "templates/workflow/brigade.json"
-    )]
-    candidate_workflow: PathBuf,
-    /// A case to run (repeatable); every case whose inputs changed when absent.
+    /// A case to run (repeatable); every case when absent.
     #[arg(long = "case", value_name = "ID")]
     cases: Vec<String>,
-    /// Runs per case and side.
+    /// Runs per case.
     #[arg(long, value_name = "K", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     repeat: u32,
     /// Runs in flight at once (1 to 8). Runs start in plan order and are reported in plan order;
@@ -66,9 +42,6 @@ pub(crate) struct RunArgs {
     /// takes a little longer under load.
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_JOBS)))]
     jobs: u32,
-    /// A directory of baseline records to reuse when their inputs match.
-    #[arg(long, value_name = "DIR")]
-    reuse: Option<PathBuf>,
     /// The evals directory.
     #[arg(long, value_name = "DIR", default_value = "evals")]
     evals: PathBuf,
@@ -186,46 +159,12 @@ pub(crate) fn watch_signals(
         .unwrap_or_else(|_| Err(std::io::Error::other("the signal thread ended")))
 }
 
-/// The role policies of a role pack directory, for the host-side render of what the container
-/// installs. A role without a `ROLE.md` has none and cannot be a case's role.
-fn policies_of(roles: &Path) -> Result<Vec<fogon_core::factory::application::RolePolicy>, String> {
-    // The stack of the fixtures the cases run `cargo` on.
-    let stack = StackCommands::new(vec!["cargo".to_owned()]);
-    let mut policies = Vec::new();
-    for role in Role::ALL {
-        let Ok(text) = std::fs::read_to_string(roles.join(role.id()).join("ROLE.md")) else {
-            continue;
-        };
-        let doc = fogon_yaml::role_doc(role, &text).map_err(|e| e.to_string())?;
-        policies.push(role_policy(role, &doc.permissions, &stack));
-    }
-    Ok(policies)
-}
-
-/// The model of each role of a role pack directory: `defaults.model` of its `ROLE.md`. A role
-/// without one has none, and runs on the provider's default.
-fn models_of(roles: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut models = std::collections::BTreeMap::new();
-    for role in Role::ALL {
-        let Ok(text) = std::fs::read_to_string(roles.join(role.id()).join("ROLE.md")) else {
-            continue;
-        };
-        if let Some(model) = fogon_yaml::role_model(role, &text).map_err(|e| e.to_string())? {
-            models.insert(role.id().to_owned(), model);
-        }
-    }
-    Ok(models)
-}
-
-/// Where the image's guard is, as the container sees it.
-const CONTAINER_GUARD: &str = "/opt/fogon/bin/fogon";
-
 /// Creates `path` and the directories above it that are missing, each with mode 700.
 pub(crate) fn private_dirs(path: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
-/// `fogon eval run`: exit code 0, 1 when a pair regressed or a run did not complete, 2 when
+/// `fogon eval run`: exit code 0, 1 when a run failed its grade or did not complete, 2 when
 /// refused or interrupted.
 pub(crate) fn run(
     out: &mut dyn Write,
@@ -329,7 +268,6 @@ struct Inputs {
     cases: Vec<Case>,
     rubric_version: u32,
     out_dir: PathBuf,
-    reuse: Vec<RunRecord>,
 }
 
 fn read_inputs(
@@ -366,16 +304,11 @@ fn read_inputs(
             printable(&out_dir.to_string_lossy())
         ));
     }
-    let reuse = match &args.reuse {
-        None => Vec::new(),
-        Some(dir) => read_records(dir)?,
-    };
     Ok(Inputs {
         rules,
         cases,
         rubric_version,
         out_dir,
-        reuse,
     })
 }
 
@@ -393,7 +326,6 @@ fn run_inner(
         cases,
         rubric_version,
         out_dir,
-        reuse,
     } = read_inputs(args, &suite, &run_id)?;
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     // Colima shares the home directory with its VM, the system temporary directory it does not.
@@ -403,18 +335,8 @@ fn run_inner(
         id("-g").and_then(|v| v.parse().ok()).unwrap_or(0),
     );
     let emulator = crate::eval::emulator()?;
-    let side = |roles: &Path,
-                workflow: &Path|
-     -> Result<ContainerWorkspace<ClaudeInstallRenderer>, String> {
-        let inner = FsWorkspace::new(&args.evals, roles, workflow, &emulator)?.runs_under(&base);
-        let renderer = ClaudeInstallRenderer::new(policies_of(roles)?, CONTAINER_GUARD, true);
-        Ok(
-            ContainerWorkspace::new(inner, renderer, image.clone(), user)
-                .with_role_models(models_of(roles)?),
-        )
-    };
-    let baseline = side(&args.baseline, &args.baseline_workflow)?;
-    let candidate = side(&args.candidate, &args.candidate_workflow)?;
+    let inner = FsWorkspace::new(&args.evals, &emulator)?.runs_under(&base);
+    let workspace = ContainerWorkspace::new(inner, image.clone(), user);
 
     private_dirs(&base).map_err(|e| format!("cannot create {}: {}", base.display(), e.kind()))?;
     let interrupt = Arc::new(AtomicBool::new(false));
@@ -434,7 +356,6 @@ fn run_inner(
         cases: &cases,
         only: &args.cases,
         repeat: args.repeat,
-        reuse: &reuse,
         options: RunOptions {
             rubric_version,
             keep: args.keep,
@@ -449,8 +370,7 @@ fn run_inner(
     };
     let result = run_real(
         RealPorts {
-            baseline: &baseline,
-            candidate: &candidate,
+            workspace: &workspace,
             engine: &docker,
             provider: &ClaudeCodeProvider,
             sink: &sink,
@@ -467,13 +387,13 @@ fn run_inner(
     summarize(out, &suite, &rules, &report, &out_dir)
 }
 
-/// What replaces the comparison when no run reached the model.
-fn no_comparison_line(runs: usize) -> String {
+/// What replaces the grades when no run reached the model.
+fn no_grades_line(runs: usize) -> String {
     let noun = if runs == 1 { "run" } else { "runs" };
-    format!("{runs} {noun} failed before the model answered; no comparison")
+    format!("{runs} {noun} failed before the model answered; nothing to grade")
 }
 
-/// Step 4: the comparison of this invocation's records, what was not run, the totals; the exit code.
+/// Step 4: the grade of each record of this invocation, what was not run, the totals; the exit code.
 fn summarize(
     out: &mut dyn Write,
     suite: &FsSuite<YamlCaseParser>,
@@ -481,39 +401,30 @@ fn summarize(
     report: &RealReport,
     out_dir: &Path,
 ) -> Result<ExitCode, String> {
-    if report.nothing_to_evaluate {
-        return Ok(ExitCode::SUCCESS);
-    }
-    let mut baseline: Vec<RunRecord> = report.reused.clone();
-    let mut candidate: Vec<RunRecord> = Vec::new();
-    for run in &report.runs {
-        match run.side {
-            RunSide::Baseline => baseline.push(run.record.clone()),
-            RunSide::Candidate => candidate.push(run.record.clone()),
-        }
-    }
-    let mut regressed = false;
+    let mut failed = false;
     let early = report
         .runs
         .iter()
         .filter(|run| run.failed_before_model())
         .count();
     if early > 0 && early == report.runs.len() {
-        // `pass 0/1 -> 0/1` would read as a result; no turn reached the model (exit code 1 below).
-        say(out, &no_comparison_line(early));
-    } else if !report.runs.is_empty() {
+        // A grade of a run that never reached the model would read as a result.
+        say(out, &no_grades_line(early));
+    } else {
         if early > 0 {
             say(
                 out,
                 &format!(
-                    "warning: {early} of {} runs failed before the model answered; the comparison counts them as failures",
+                    "warning: {early} of {} runs failed before the model answered; they count as failures",
                     report.runs.len()
                 ),
             );
         }
-        let comparison = compare_records(suite, baseline, candidate, rules)?;
-        regressed = comparison.regressions > 0;
-        crate::eval::print_comparison(out, &comparison);
+        for run in &report.runs {
+            let grade = grade_record(suite, &run.record, rules)?;
+            failed |= !grade.passed;
+            crate::eval::print_grade(out, &grade);
+        }
     }
     for line in &report.not_run {
         say(out, &printable(line));
@@ -534,7 +445,7 @@ fn summarize(
     Ok(if report.interrupted {
         ExitCode::from(2)
     } else {
-        ExitCode::from(u8::from(regressed || incomplete))
+        ExitCode::from(u8::from(failed || incomplete || early > 0))
     })
 }
 
@@ -543,14 +454,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_line_without_a_comparison_names_the_failed_runs() {
+    fn the_line_without_grades_names_the_failed_runs() {
         assert_eq!(
-            no_comparison_line(2),
-            "2 runs failed before the model answered; no comparison"
+            no_grades_line(2),
+            "2 runs failed before the model answered; nothing to grade"
         );
         assert_eq!(
-            no_comparison_line(1),
-            "1 run failed before the model answered; no comparison"
+            no_grades_line(1),
+            "1 run failed before the model answered; nothing to grade"
         );
     }
 

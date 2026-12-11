@@ -1,4 +1,4 @@
-use crate::factory::domain::{Provider, Role};
+use crate::factory::domain::Provider;
 
 /// A place where agents run, seen from the machine itself (D7, D29).
 ///
@@ -7,8 +7,8 @@ use crate::factory::domain::{Provider, Role};
 pub trait RuntimeProvider: Send + Sync {
     /// Whether the CLI of each provider is installed, and its version.
     fn status(&self, providers: &[Provider]) -> Vec<ProviderStatus>;
-    /// Whether each role is logged in to its provider, in the environment the agents run in.
-    fn check_logins(&self, logins: &[RoleLogin]) -> Vec<LoginStatus>;
+    /// Whether each project's agent is logged in to its provider, in the environment the agents run in.
+    fn check_logins(&self, logins: &[AgentLogin]) -> Vec<LoginStatus>;
 }
 
 /// Whether the CLI of one provider is installed.
@@ -37,10 +37,10 @@ pub enum ProviderState {
 }
 
 /// A role whose login is to be checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RoleLogin {
-    /// The role.
-    pub role: Role,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLogin {
+    /// The station: the project's name.
+    pub station: String,
     /// The provider its agents use.
     pub provider: Provider,
 }
@@ -48,8 +48,8 @@ pub struct RoleLogin {
 /// The login of one role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginStatus {
-    /// The role.
-    pub role: Role,
+    /// The station: the project's name.
+    pub station: String,
     /// The provider.
     pub provider: Provider,
     /// What the probe found.

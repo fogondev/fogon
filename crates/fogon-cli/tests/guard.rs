@@ -41,7 +41,7 @@ fn guard(args: &[&str], stdin: &[u8]) -> Run {
 fn policy(dir: &tempfile::TempDir) -> String {
     let path = dir.path().join("policy.json");
     let text = json!({
-        "role": "developer", "write": ["**"], "deny_write": ["Makefile"],
+        "station": "developer", "write": ["**"], "deny_write": ["Makefile"],
         "commands": ["git"], "network": false,
     });
     std::fs::write(&path, text.to_string()).unwrap();
@@ -74,7 +74,7 @@ fn a_blocked_call_exits_two_with_one_line_on_stderr() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "fogon policy (developer): command not allowed for this role: curl\n"
+        "fogon policy (developer): command not allowed for this agent: curl\n"
     );
 }
 

@@ -5,12 +5,9 @@ use std::fmt;
 
 mod activity;
 mod board;
-mod conversation;
 mod cost;
 mod events;
-mod guard;
-mod recipe;
-mod stages;
+mod timeline;
 
 pub use crate::factory::domain::{Billing, Price};
 pub use activity::{
@@ -21,23 +18,12 @@ pub use board::{
     Board, BoardInput, BoardIssue, BoardRun, Burner, IssueRef, IssueTitle, PassItem, RailItem,
     RunTokens, StationState, Today, build_board, station_state,
 };
-pub use conversation::{
-    Actor, ActorKind, ChangeActor, Conversation, HeaderState, MessageShape, RemoteComment,
-    StoredComment, read_comment_shape,
-};
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
 pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff, run_view};
-pub use guard::{
-    GuardRefusal, MAX_REASON, MessageEntry, RunMessages, StoredRunMessages, normalize_rule,
-    read_guard_refusal,
-};
-pub use recipe::{InvalidRecipe, Recipe, StoredRecipe, UNKNOWN_RECIPE};
-pub use stages::{
-    Gate, HUMAN_WAIT_STAGE, IssueTimeline, StageRules, StageTime, StatusChange, Timeline,
-    UNKNOWN_STAGE, rejections, stage_at, stage_times,
-};
+pub use timeline::{IssueTimeline, StatusChange, Timeline};
 
-use crate::factory::domain::{RemoteId, Role, Timestamp};
+use crate::factory::domain::{RemoteId, Timestamp};
+use crate::shared::domain::Name;
 
 /// Why a text is not a valid metrics value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -245,22 +231,18 @@ pub struct RemoteRun {
     pub usage: Vec<UsageLine>,
 }
 
-/// A run as the state keeps it: the remote run plus the role of its agent.
+/// A run as the state keeps it: the remote run plus the project of its agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredRun {
     /// The run.
     pub run: RemoteRun,
     /// The key of the run's issue.
     pub issue_key: IssueKey,
-    /// Role of the agent; `None` is reported as `unmapped`.
-    pub role: Option<Role>,
+    /// Project of the agent; `None` is reported as `unmapped`.
+    pub project: Option<Name>,
 }
 
 /// What the store remembers about an issue between collections.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts, each a reason to fetch the issue again"
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueCursor {
     /// ID in the orchestrator.
@@ -273,12 +255,6 @@ pub struct IssueCursor {
     pub has_in_flight_run: bool,
     /// Whether a title is stored (issues collected before the title migration have none).
     pub has_title: bool,
-    /// Whether the actors and comments were collected (issues collected before they were have
-    /// none, and are fetched once more).
-    pub has_conversation: bool,
-    /// Whether a stored run of the issue that is no longer in flight has no stored messages
-    /// (runs collected before the messages were are read once more).
-    pub has_uncollected_messages: bool,
 }
 
 /// One issue's data, stored in one transaction.
@@ -288,16 +264,12 @@ pub struct IssueBatch {
     pub project: RemoteId,
     /// The issue, with the markers to remember.
     pub issue: RemoteIssue,
-    /// Every run of the issue, roles resolved.
+    /// Every run of the issue, projects resolved.
     pub runs: Vec<StoredRun>,
     /// Every status change of the issue.
     pub changes: Vec<StatusChange>,
     /// Whether the orchestrator cut the issue's activity log.
     pub timeline_truncated: bool,
-    /// Who made each status change and who wrote each comment.
-    pub conversation: Conversation,
-    /// The counts and guard refusals of the runs whose messages were read in this collection.
-    pub run_messages: Vec<RunMessages>,
     /// When the collection ran.
     pub collected_at: Timestamp,
 }
@@ -311,8 +283,6 @@ pub struct StoreOutcome {
     pub runs_updated: u64,
     /// Status changes that were not stored before.
     pub changes_added: u64,
-    /// Comments that were not stored before.
-    pub comments_added: u64,
 }
 
 /// Runs and tokens of a period.

@@ -22,7 +22,6 @@ fn project(id: &str, name: &str) -> ProjectState {
         id: fogon_id(1),
         name: Name::from_str(name).expect("name"),
         home_repo: "https://github.com/fogondev/fogon".into(),
-        team: Vec::new(),
         remote_id: remote(id),
     }
 }
@@ -31,8 +30,7 @@ fn agent(name: &str) -> AgentState {
     AgentState {
         id: fogon_id(2),
         name: Name::from_str(name).expect("name"),
-        role: Some(Role::Developer),
-        project: None,
+        project: Some(Name::from_str("fogon").expect("name")),
         provider: Provider::ClaudeCode,
         runtime: fogon_id(3),
         remote_id: remote(name),
@@ -42,7 +40,6 @@ fn agent(name: &str) -> AgentState {
 fn run(id: &str, who: &str, state: &str, created: i64) -> BoardRun {
     BoardRun {
         id: remote(id),
-        role: Some(Role::Developer),
         tokens: RunTokens::counted(1, 2, 3, 4),
         agent: Some(remote(who)),
         status: RunStatus::new(state).expect("run status"),
@@ -72,7 +69,6 @@ fn snapshot(issues: &[BoardIssue]) -> Snapshot {
         agents: &agents,
         issues,
         timelines: &[],
-        gates: &[],
         now: NOW,
         day: (Timestamp(0), Timestamp(NOW.0 + 1)),
         project: None,

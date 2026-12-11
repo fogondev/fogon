@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use fogon_core::factory::application::StateError;
-use fogon_core::factory::domain::{Role, StateScope, Timestamp};
+use fogon_core::factory::domain::{StateScope, Timestamp};
 use fogon_core::metrics::domain::{
     ActivityIssue, ActivityQuery, ActivityRecord, ActivityStatus, BoardIssue, BoardRun,
     CLOSED_STATUSES, IssueKey, IssueTimeline, IssueTitle, RunStatus, RunTokens, StatusChange,
@@ -94,9 +94,6 @@ fn board_run(
     let status = text(row, "status")?;
     Ok(BoardRun {
         id: read_remote(&text(row, "remote_id")?)?,
-        role: opt_text(row, "role")?
-            .map(|id| Role::parse(&id).ok_or_else(|| corrupt("role", &id, "unknown")))
-            .transpose()?,
         tokens: tokens.remove(&text(row, "id")?).unwrap_or_default(),
         agent: opt_text(row, "remote_agent_id")?
             .map(|id| read_remote(&id))
@@ -132,7 +129,7 @@ fn status_clause(status: ActivityStatus) -> String {
 /// one is a fixed fragment or the `?` of a list.
 fn page_statement(scope: &StateScope, query: &ActivityQuery) -> (String, Vec<Arg>) {
     let mut sql = format!(
-        "SELECT r.id, r.remote_id, r.role, r.remote_issue_id, r.remote_agent_id, r.status, \
+        "SELECT r.id, r.remote_id, r.remote_issue_id, r.remote_agent_id, r.status, \
          r.created_at, r.started_at, r.completed_at, i.issue_key, i.title, \
          i.status AS issue_status, i.remote_project_id, {LATEST_OF_ISSUE} AS latest \
          FROM metric_runs r JOIN metric_issues i \

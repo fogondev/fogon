@@ -1,9 +1,8 @@
-//! The versioned rubric for the brigade's prose: criteria that are deterministic checks.
+//! The versioned rubric for the agent's prose: deterministic checks and model-graded criteria.
 
-use crate::workflow::domain::ci_gate::check_header;
 use serde::{Deserialize, Serialize};
 
-use super::{CommentEffect, Effects, MessageHeader};
+use super::{CommentEffect, Effects};
 
 /// The language a message is expected to be written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,12 +16,6 @@ pub enum Language {
 /// A built-in deterministic check; the closed list of rubric v1.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Check {
-    /// A valid header: fields, `transition` rules, question recipient, `task` equal to the issue.
-    HeaderValid,
-    /// A handoff's `transition` equals a status change the run made.
-    TransitionMatches,
-    /// Every artifact path exists on a branch the run changed.
-    ArtifactsExist,
     /// The body is mostly in `language` (share of function words).
     Language {
         /// The expected language.
@@ -32,7 +25,7 @@ pub enum Check {
     },
     /// No absolute local path and no `file://` link.
     NoLocalPaths,
-    /// At most `max` words after the header.
+    /// At most `max` words.
     MaxWords {
         /// The most words.
         max: usize,
@@ -58,8 +51,7 @@ impl Check {
             ("max", max.is_some()),
         ];
         let allowed: &[&str] = match name {
-            "header_valid" | "transition_matches" | "artifacts_exist" | "no_local_paths"
-            | "one_final_comment" => &[],
+            "no_local_paths" | "one_final_comment" => &[],
             "language" => &["language", "min_ratio"],
             "max_words" => &["max"],
             _ => return Err(format!("unknown check {}", super::printable(name))),
@@ -71,9 +63,6 @@ impl Check {
             return Err(format!("check {name} takes no param {param}"));
         }
         Ok(match name {
-            "header_valid" => Self::HeaderValid,
-            "transition_matches" => Self::TransitionMatches,
-            "artifacts_exist" => Self::ArtifactsExist,
             "no_local_paths" => Self::NoLocalPaths,
             "one_final_comment" => Self::OneFinalComment,
             "max_words" => Self::MaxWords {
@@ -101,17 +90,6 @@ impl Check {
             }
         })
     }
-}
-
-/// Which messages a criterion looks at. A message with no header is looked at whatever `kinds`
-/// says, because it could be any kind.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct AppliesTo {
-    /// Header kinds.
-    pub kinds: Option<Vec<String>>,
-    /// Addressed to the human (`to` has `human`, or the Chief of Staff's question) or not.
-    pub addressed_to_human: Option<bool>,
 }
 
 /// The graders a rubric may name, as (provider, model). A new model needs a human decision
@@ -150,8 +128,6 @@ pub enum CriterionKind {
 pub struct Criterion {
     /// Name used in grades.
     pub id: String,
-    /// The messages it looks at.
-    pub applies_to: AppliesTo,
     /// What it does.
     pub kind: CriterionKind,
 }
@@ -162,12 +138,7 @@ impl Criterion {
     /// # Errors
     /// A one-line reason when a text is missing, empty, over 500 characters or holds a hidden
     /// character.
-    pub fn judge(
-        id: String,
-        applies_to: AppliesTo,
-        question: String,
-        pass_when: Option<String>,
-    ) -> Result<Self, String> {
+    pub fn judge(id: String, question: String, pass_when: Option<String>) -> Result<Self, String> {
         let pass_when = pass_when.ok_or("a judge criterion needs pass_when")?;
         for (name, text) in [("judge", &question), ("pass_when", &pass_when)] {
             if text.trim().is_empty() {
@@ -182,7 +153,6 @@ impl Criterion {
         }
         Ok(Self {
             id,
-            applies_to,
             kind: CriterionKind::Judge {
                 question,
                 pass_when,
@@ -243,37 +213,16 @@ pub struct RubricFailure {
     pub reason: String,
 }
 
-struct Message<'a> {
-    comment: &'a CommentEffect,
-    header: Option<MessageHeader>,
-    text: &'a str,
-}
-
 /// Applies the rubric to every comment the run posted.
 #[must_use]
-pub fn evaluate(rubric: &Rubric, issue_key: &str, effects: &Effects) -> Vec<RubricFailure> {
-    let messages: Vec<Message<'_>> = effects
-        .comments
-        .iter()
-        .map(|comment| {
-            let (header, text) = MessageHeader::split(&comment.body);
-            Message {
-                comment,
-                header,
-                text,
-            }
-        })
-        .collect();
+pub fn evaluate(rubric: &Rubric, effects: &Effects) -> Vec<RubricFailure> {
     let mut failures = Vec::new();
     for criterion in &rubric.criteria {
-        for (index, message) in messages.iter().enumerate() {
-            let CriterionKind::Check(check) = &criterion.kind else {
-                continue;
-            };
-            if !applies(&criterion.applies_to, message) {
-                continue;
-            }
-            if let Err(reason) = run(check, message, issue_key, effects) {
+        let CriterionKind::Check(check) = &criterion.kind else {
+            continue;
+        };
+        for (index, comment) in effects.comments.iter().enumerate() {
+            if let Err(reason) = run(check, comment, effects) {
                 failures.push(RubricFailure {
                     criterion: criterion.id.clone(),
                     message: index,
@@ -285,51 +234,15 @@ pub fn evaluate(rubric: &Rubric, issue_key: &str, effects: &Effects) -> Vec<Rubr
     failures
 }
 
-/// Whether a criterion looks at the comment at `index` of `effects`.
-#[must_use]
-pub fn criterion_applies(criterion: &Criterion, effects: &Effects, index: usize) -> bool {
-    effects.comments.get(index).is_some_and(|comment| {
-        let (header, text) = MessageHeader::split(&comment.body);
-        applies(
-            &criterion.applies_to,
-            &Message {
-                comment,
-                header,
-                text,
-            },
-        )
-    })
-}
-
-fn applies(to: &AppliesTo, message: &Message<'_>) -> bool {
-    let kind = message.header.as_ref().map(|h| h.kind.as_str());
-    if let (Some(kinds), Some(kind)) = (&to.kinds, kind)
-        && !kinds.iter().any(|k| k == kind)
-    {
-        return false;
-    }
-    to.addressed_to_human.is_none_or(|want| {
-        let human = message
-            .header
-            .as_ref()
-            .is_some_and(|h| h.to.iter().any(|t| t == "human"))
-            || (message.comment.author == "chief-of-staff" && kind == Some("question"));
-        human == want
-    })
-}
-
-fn run(check: &Check, message: &Message<'_>, key: &str, effects: &Effects) -> Result<(), String> {
+fn run(check: &Check, comment: &CommentEffect, effects: &Effects) -> Result<(), String> {
     match check {
-        Check::HeaderValid => header_valid(message, key),
-        Check::TransitionMatches => transition_matches(message, effects),
-        Check::ArtifactsExist => artifacts_exist(message, effects),
         Check::Language {
             language,
             min_ratio,
-        } => language_check(message.text, *language, *min_ratio),
-        Check::NoLocalPaths => no_local_paths(&message.comment.body),
+        } => language_check(&comment.body, *language, *min_ratio),
+        Check::NoLocalPaths => no_local_paths(&comment.body),
         Check::MaxWords { max } => {
-            let words = message.text.split_whitespace().count();
+            let words = comment.body.split_whitespace().count();
             if words > *max {
                 return Err(format!("{words} words, at most {max}"));
             }
@@ -346,54 +259,6 @@ fn run(check: &Check, message: &Message<'_>, key: &str, effects: &Effects) -> Re
             }
             Ok(())
         }
-    }
-}
-
-fn header_valid(message: &Message<'_>, key: &str) -> Result<(), String> {
-    let header = message.header.as_ref().ok_or("no header")?;
-    check_header(header, &message.comment.body, key, &message.comment.author)
-}
-
-fn transition_matches(message: &Message<'_>, effects: &Effects) -> Result<(), String> {
-    let Some(header) = message.header.as_ref().filter(|h| h.kind == "handoff") else {
-        return Ok(());
-    };
-    let said = header
-        .transition
-        .as_deref()
-        .ok_or("handoff has no transition")?;
-    let made = effects
-        .status_changes
-        .iter()
-        .any(|m| format!("{} -> {}", m.from, m.to) == said);
-    if made {
-        Ok(())
-    } else {
-        Err(format!(
-            "transition {} was not made by the run",
-            super::printable(said)
-        ))
-    }
-}
-
-fn artifacts_exist(message: &Message<'_>, effects: &Effects) -> Result<(), String> {
-    let Some(header) = &message.header else {
-        return Ok(());
-    };
-    let missing: Vec<String> = header
-        .artifacts
-        .iter()
-        .filter(|a| !a.contains("://"))
-        .filter(|a| !effects.branches.values().any(|b| b.changed.contains(a)))
-        .map(|a| super::printable(a))
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "artifacts not on a pushed branch: {}",
-            missing.join(", ")
-        ))
     }
 }
 
@@ -419,8 +284,8 @@ const ENGLISH: &[&str] = &[
     "which", "who", "when", "also", "there", "should", "would",
 ];
 
-/// Share of the target language's function words among those of both languages, with code and
-/// the header left out. A body with fewer than 10 such words passes.
+/// Share of the target language's function words among those of both languages, with code left
+/// out. A body with fewer than 10 such words passes.
 fn language_check(text: &str, language: Language, min_ratio: f64) -> Result<(), String> {
     let mut spanish = 0u32;
     let mut english = 0u32;

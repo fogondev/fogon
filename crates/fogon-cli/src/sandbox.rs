@@ -1,7 +1,7 @@
-//! `fogon sandbox`: the brigade's Docker Sandboxes runtime (D82).
+//! `fogon sandbox`: the agents' Docker Sandboxes runtime (D82).
 //!
-//! `build` makes the template, `up` creates one sandbox per role and installs the roles' settings
-//! inside, `serve` runs the memory bridge and the brigade's Multica daemon with this command's
+//! `build` makes the template, `up` creates one sandbox per project agent and installs the agents' settings
+//! inside, `serve` runs the memory bridge and the Multica daemon with this command's
 //! `exec` as its `claude`. `relay` is the `fogon-mcp` the sandboxes run.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,15 +14,12 @@ use std::time::Duration;
 
 use fogon_sandbox::bridge::{self, Bridge, Header};
 use fogon_sandbox::config::SandboxConfig;
-use fogon_sandbox::recipe;
 use fogon_sandbox::shim::{self, ExecPlan, GUEST_FOGON, Run};
 
 use crate::say;
 
-use crate::build_info;
 mod commit;
 mod env_file;
-mod recipe_file;
 
 /// `fogon sandbox` and its options.
 #[derive(Debug, clap::Args)]
@@ -59,14 +56,14 @@ enum SandboxCommand {
         #[arg(long, default_value = ".")]
         context: PathBuf,
     },
-    /// Create (or update) one sandbox per role and install the roles' settings inside.
+    /// Create (or update) one sandbox per station and install the stations' settings inside.
     ///
-    /// Without roles, every role of `factory.yaml`. Safe to run again: it only creates what is
+    /// Without stations, every station of `factory.yaml`. Safe to run again: it only creates what is
     /// missing and reinstalls the settings. The sandboxes are left stopped: each starts with its
-    /// role's first turn.
+    /// station's first turn.
     Up {
-        /// Only these roles (for example `developer devops`).
-        roles: Vec<String>,
+        /// Only these stations (project names).
+        stations: Vec<String>,
     },
     /// Show the template, the token file, the bridge and the sandboxes.
     Status,
@@ -75,10 +72,10 @@ enum SandboxCommand {
         /// Delete the sandboxes and everything installed in them.
         #[arg(long)]
         remove: bool,
-        /// Only these roles.
-        roles: Vec<String>,
+        /// Only these stations.
+        stations: Vec<String>,
     },
-    /// Run the memory bridge and the brigade's Multica daemon, in the foreground.
+    /// Run the memory bridge and the Multica daemon, in the foreground.
     Serve,
     /// Run only the memory bridge, in the foreground.
     Bridge,
@@ -87,7 +84,7 @@ enum SandboxCommand {
         #[command(subcommand)]
         action: ServiceAction,
     },
-    /// The `claude` the Multica daemon starts: runs the turn inside the role's sandbox.
+    /// The `claude` the Multica daemon starts: runs the turn inside the agent's sandbox.
     #[command(hide = true)]
     Exec {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -147,9 +144,11 @@ pub(crate) fn run(
         SandboxCommand::Exec { args } => return exec(out, err, &config, &args, home),
         SandboxCommand::Relay { .. } => unreachable!("handled above"),
         SandboxCommand::Build { context } => build(out, &config, &context, home),
-        SandboxCommand::Up { roles } => up(out, &config, factory_file, roles, home),
+        SandboxCommand::Up { stations } => up(out, &config, factory_file, stations, home),
         SandboxCommand::Status => status(out, &config, &file, home),
-        SandboxCommand::Down { remove, roles } => down(out, &config, factory_file, roles, remove),
+        SandboxCommand::Down { remove, stations } => {
+            down(out, &config, factory_file, stations, remove)
+        }
         SandboxCommand::Serve => serve(out, &config, home, true),
         SandboxCommand::Bridge => serve(out, &config, home, false),
         SandboxCommand::Service { action } => match action {
@@ -207,14 +206,14 @@ fn build(
         .args(["build", "-f"])
         .arg(&dockerfile)
         .args(["-t", &config.template]);
-    // The roles' multica CLI matches the host's daemon; without one, the Dockerfile's default.
+    // The stations' multica CLI matches the host's daemon; without one, the Dockerfile's default.
     let multica = Command::new(program("FOGON_MULTICA", "multica"))
         .arg("version")
         .output()
         .ok()
         .and_then(|o| multica_version(&String::from_utf8_lossy(&o.stdout)));
     if let Some(version) = &multica {
-        say(out, &format!("multica CLI for the roles: {version}"));
+        say(out, &format!("multica CLI for the stations: {version}"));
         docker_build.args(["--build-arg", &format!("MULTICA_VERSION={version}")]);
     }
     status_of(docker_build.arg(context), "docker build")?;
@@ -261,7 +260,7 @@ fn build(
 // ---------------------------------------------------------------------------------------------
 // up
 
-fn factory_roles(
+fn factory_stations(
     factory_file: &Path,
 ) -> Result<(fogon_core::factory::domain::Factory, Vec<String>), String> {
     let env = crate::ProcessEnvironment;
@@ -271,13 +270,8 @@ fn factory_roles(
             crate::config::Failure::Issues(lines) => lines.join("; "),
         })?;
     // The agent of each project has a sandbox of its own, named like the project (D105).
-    let roles: BTreeSet<String> = factory
-        .agents()
-        .iter()
-        .map(|agent| agent.role.id().to_owned())
-        .chain(project_stations(&factory))
-        .collect();
-    Ok((factory, roles.into_iter().collect()))
+    let stations: BTreeSet<String> = project_stations(&factory).into_iter().collect();
+    Ok((factory, stations.into_iter().collect()))
 }
 
 /// The stations of the projects that have an agent: the project's name.
@@ -291,54 +285,39 @@ fn project_stations(factory: &fogon_core::factory::domain::Factory) -> Vec<Strin
 }
 
 /// The project each station's memory is, decided by the host and kept in `bridge-projects.json`
-/// (D105): a project's agent has its project; a role of the old brigade has the factory's only
-/// project, or the shared `default` space. The bridge never takes it from the sandbox.
-fn bound_projects(
-    factory: &fogon_core::factory::domain::Factory,
-    stations: &[String],
-) -> BTreeMap<String, String> {
-    let own = project_stations(factory);
-    let shared = match factory.projects() {
-        [one] => one.name.as_str().to_owned(),
-        _ => fogon_core::factory::application::DEFAULT_MEMORY_PROJECT.to_owned(),
-    };
+/// (D105): the agent's own project, which is its station id. The bridge never takes it from the
+/// sandbox.
+fn bound_projects(stations: &[String]) -> BTreeMap<String, String> {
     stations
         .iter()
-        .map(|station| {
-            let project = if own.contains(station) {
-                station.clone()
-            } else {
-                shared.clone()
-            };
-            (station.clone(), project)
-        })
+        .map(|station| (station.clone(), station.clone()))
         .collect()
 }
 
-fn chosen_roles(factory_file: &Path, roles: Vec<String>) -> Result<Vec<String>, String> {
-    if roles.is_empty() {
-        return factory_roles(factory_file).map(|(_, roles)| roles);
+fn chosen_stations(factory_file: &Path, stations: Vec<String>) -> Result<Vec<String>, String> {
+    if stations.is_empty() {
+        return factory_stations(factory_file).map(|(_, stations)| stations);
     }
-    for role in &roles {
-        if !fogon_sandbox::config::is_role_name(role) {
-            return Err(format!("{role:?} is not a role name"));
+    for station in &stations {
+        if !fogon_sandbox::config::is_station_name(station) {
+            return Err(format!("{station:?} is not a project name"));
         }
     }
-    Ok(roles)
+    Ok(stations)
 }
 
 fn up(
     out: &mut dyn Write,
     config: &SandboxConfig,
     factory_file: &Path,
-    roles: Vec<String>,
+    stations: Vec<String>,
     home: &Path,
 ) -> Result<(), String> {
-    let (factory, all) = factory_roles(factory_file)?;
-    let roles = if roles.is_empty() {
+    let (factory, all) = factory_stations(factory_file)?;
+    let stations = if stations.is_empty() {
         all
     } else {
-        chosen_roles(factory_file, roles)?
+        chosen_stations(factory_file, stations)?
     };
     if !config.workspaces.is_dir() {
         std::fs::create_dir_all(&config.workspaces)
@@ -358,13 +337,15 @@ fn up(
     let tokens_file = dir.join("bridge.json");
     let mut tokens = read_tokens(&tokens_file);
     let seed = Seed::new(&factory, factory_file, home)?;
-    for role in &roles {
-        let name = config.sandbox_name(role);
+    for station in &stations {
+        let name = config.sandbox_name(station);
         say(out, &format!("== {name}"));
-        ensure_sandbox(out, config, role, &name)?;
-        let token = tokens.entry(role.clone()).or_insert_with(new_token).clone();
+        ensure_sandbox(out, config, station, &name)?;
+        let token = tokens
+            .entry(station.clone())
+            .or_insert_with(new_token)
+            .clone();
         seed.install(out, config, &name, &token)?;
-        record_policy(out, home, role, &name);
         // Stopped until its first turn: `sbx exec` starts it again in about a second.
         let _ = sbx()
             .args(["stop", &name])
@@ -379,7 +360,7 @@ fn up(
     // The project of each station, bound here by the host (D105), added to what earlier runs bound.
     let projects_file = dir.join("bridge-projects.json");
     let mut projects = read_tokens(&projects_file);
-    projects.extend(bound_projects(&factory, &roles));
+    projects.extend(bound_projects(&stations));
     write_private(
         &projects_file,
         &serde_json::to_string_pretty(&projects).map_err(|e| e.to_string())?,
@@ -399,10 +380,10 @@ fn up(
 fn ensure_sandbox(
     out: &mut dyn Write,
     config: &SandboxConfig,
-    role: &str,
+    station: &str,
     name: &str,
 ) -> Result<(), String> {
-    let settings = config.role(role);
+    let settings = config.station(station);
     let exists = sbx()
         .args(["inspect", name])
         .stdout(Stdio::null())
@@ -460,7 +441,7 @@ fn ensure_sandbox(
     Ok(())
 }
 
-/// Hands the brigade's GitHub token to the sandbox's credential proxy, through stdin.
+/// Hands the agents' GitHub token to the sandbox's credential proxy, through stdin.
 fn github_secret(out: &mut dyn Write, config: &SandboxConfig, name: &str) -> Result<(), String> {
     let Ok(token) = std::fs::read(&config.github_token_file) else {
         say(
@@ -508,24 +489,6 @@ fn github_secret(out: &mut dyn Write, config: &SandboxConfig, name: &str) -> Res
         Err(format!(
             "sbx secret set github --sandbox {name} failed: {why}"
         ))
-    }
-}
-
-/// Records, on the host, the hash of the `policy.json` this sandbox now holds: the recipe of every
-/// later turn of the role names it (D85). The file is read from the sandbox the turn runs in,
-/// the only place the exact bytes exist. A failure only means the recipes say `null`.
-fn record_policy(out: &mut dyn Write, home: &Path, role: &str, name: &str) {
-    let path = format!("{GUEST_FOGON}/roles/{role}/policy.json");
-    let recorded = output_of(
-        sbx().args(["exec", name, "cat", &path]),
-        "reading policy.json from the sandbox",
-    )
-    .and_then(|text| recipe_file::record_policy(home, role, text.as_bytes()));
-    if let Err(error) = recorded {
-        say(
-            out,
-            &format!("warning: the recipe of {role} will not name its policy.json: {error}"),
-        );
     }
 }
 
@@ -618,7 +581,7 @@ impl Seed {
             "sh",
             "-c",
             &format!(
-                "cd {GUEST_FOGON} && mkdir -p brasa && fogon permissions install --no-os-sandbox --open-commands --config seed/factory.yaml --state seed/state.db --stack-commands '{}'",
+                "cd {GUEST_FOGON} && mkdir -p brasa && fogon permissions install --no-os-sandbox --open-commands --config seed/factory.yaml --stack-commands '{}'",
                 config.stack_commands.replace('\'', "")
             ),
         ]);
@@ -725,7 +688,7 @@ fn write_wrapper(dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let path = bin.join("claude");
     let text = format!(
-        "#!/bin/sh\n# Written by `fogon sandbox up`: runs each brigade turn inside the role's sandbox.\nexec '{}' sandbox exec \"$@\"\n",
+        "#!/bin/sh\n# Written by `fogon sandbox up`: runs each agent turn inside the agent's sandbox.\nexec '{}' sandbox exec \"$@\"\n",
         exe.display().to_string().replace('\'', "'\\''")
     );
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -812,20 +775,20 @@ fn down(
     out: &mut dyn Write,
     config: &SandboxConfig,
     factory_file: &Path,
-    roles: Vec<String>,
+    stations: Vec<String>,
     remove: bool,
 ) -> Result<(), String> {
-    let roles = if roles.is_empty() {
+    let stations = if stations.is_empty() {
         let names = output_of(sbx().args(["ls", "-q"]), "sbx ls")?;
         names
             .lines()
             .filter_map(|name| name.trim().strip_prefix(&config.prefix).map(str::to_owned))
             .collect()
     } else {
-        chosen_roles(factory_file, roles)?
+        chosen_stations(factory_file, stations)?
     };
-    for role in roles {
-        let name = config.sandbox_name(&role);
+    for station in stations {
+        let name = config.sandbox_name(&station);
         let verb = if remove {
             ["rm", "-f"].as_slice()
         } else {
@@ -998,7 +961,7 @@ async fn stop_daemon(
 fn start_bridge(config: &SandboxConfig, home: &Path) -> Result<PathBuf, String> {
     let tokens: BTreeMap<String, String> = read_tokens(&state_dir(home).join("bridge.json"))
         .into_iter()
-        .map(|(role, token)| (token, role))
+        .map(|(station, token)| (token, station))
         .collect();
     if tokens.is_empty() {
         return Err("no bridge tokens: run `fogon sandbox up` first".to_owned());
@@ -1030,6 +993,8 @@ fn start_bridge(config: &SandboxConfig, home: &Path) -> Result<PathBuf, String> 
         db: db.clone(),
         tokens,
         projects: read_tokens(&state_dir(home).join("bridge-projects.json")),
+        // A project agent's policy never lets it read outside text (D67), so no station here.
+        network: BTreeSet::new(),
         base_env,
     });
     let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|line: &str| {
@@ -1121,62 +1086,12 @@ fn exec(
             return ExitCode::FAILURE;
         }
     };
-    write_recipe(err, home, &plan, &env, args);
     match run_turn(&plan, &env_dir, home) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             say(err, &format!("fogon sandbox exec: {error}"));
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Writes the recipe of the run on the host, before the turn starts (D85). Best effort: a recipe
-/// that cannot be written is said on stderr and never stops the turn. `ROLE.md` is the one
-/// compiled into this binary (what `fogon sync` gives the agent); `policy.json` is the hash
-/// `fogon sandbox up` recorded for the role's sandbox. No environment value goes in.
-fn write_recipe(
-    err: &mut dyn Write,
-    home: &Path,
-    plan: &ExecPlan,
-    env: &BTreeMap<String, String>,
-    args: &[String],
-) {
-    use fogon_core::factory::application::BrigadePack;
-    let doc = fogon_core::factory::domain::Role::parse(&plan.role)
-        .and_then(|role| fogon_yaml::EmbeddedBrigadePack.role(role).ok());
-    let role_md_sha256 = doc
-        .as_ref()
-        .map(|doc| recipe::sha256_hex(doc.instructions.as_bytes()));
-    // The toggles the role's document turns on (E-001): `{}` while the pack has none.
-    let toggles = doc.as_ref().map_or_else(serde_json::Map::new, |doc| {
-        fogon_yaml::role_toggles(doc)
-            .into_iter()
-            .map(|(name, on)| (name.to_owned(), serde_json::Value::Bool(on)))
-            .collect()
-    });
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-        .unwrap_or_default();
-    let id = recipe::recipe_id(env, std::process::id());
-    let recipe = recipe::Recipe {
-        run_id: id.clone(),
-        role: plan.role.clone(),
-        started_at: fogon_core::shared::domain::format_rfc3339(millis).unwrap_or_default(),
-        fogon_commit: build_info::COMMIT.to_owned(),
-        fogon_version: build_info::PKG_VERSION.to_owned(),
-        role_md_sha256,
-        policy_sha256: recipe_file::policy_hash(home, &plan.role),
-        model: recipe::model_of(args),
-        toggles,
-    };
-    if let Err(error) = recipe_file::write(home, &id, &recipe.to_json()) {
-        say(
-            err,
-            &format!("fogon sandbox exec: the recipe was not written: {error}"),
-        );
     }
 }
 
@@ -1233,7 +1148,7 @@ async fn cancel(
 }
 
 fn relay(err: &mut dyn Write, args: &[String], home: Option<&Path>) -> ExitCode {
-    // A hook must never block the role's turn: `pack` and `reflected` exit 0 on failure.
+    // A hook must never block the station's turn: `pack` and `reflected` exit 0 on failure.
     let hook = matches!(args.first().map(String::as_str), Some("pack" | "reflected"));
     let fail = |err: &mut dyn Write, message: &str| {
         say(err, &format!("fogon-mcp (sandbox relay): {message}"));

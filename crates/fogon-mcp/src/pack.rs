@@ -1,6 +1,6 @@
-//! `fogon-mcp pack`: the hook Claude Code runs before every turn of a role (D64, Brasa step 3).
-//! It prints the run's context pack, which Claude Code adds to the role's context. It runs
-//! outside the role's sandbox, so it can read Brasa's database, which the sandbox hides; it
+//! `fogon-mcp pack`: the hook Claude Code runs before every turn of an agent (D64, Brasa step 3).
+//! It prints the run's context pack, which Claude Code adds to the agent's context. It runs
+//! outside the agent's sandbox, so it can read Brasa's database, which the sandbox hides; it
 //! reads the run's issue with the run's own credential, like the server (D66).
 //!
 //! It never fails the turn: every problem is one line on stderr, nothing on stdout, and exit 0.
@@ -33,8 +33,7 @@ pub(crate) fn run(args: &ServeArgs, stdin: &mut dyn Read) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The pack, then the run's reflection wakeup (D71): a wakeup that cannot be registered is one
-/// stderr line and never costs the turn its pack.
+/// The pack of the current run.
 fn pack(args: &ServeArgs) -> Result<String, Failure> {
     let settings = validate(args)?;
     let budget = settings.budget;
@@ -45,15 +44,8 @@ fn pack(args: &ServeArgs) -> Result<String, Failure> {
         .map_err(|e| Failure::Runtime(format!("runtime: {e}")))?;
     runtime.block_on(async {
         let (memory, host) = compose(settings).await?;
-        let pack = fogon_brasa::turn_pack(&memory, &host, budget)
+        fogon_brasa::turn_pack(&memory, &host, budget)
             .await
-            .map_err(Failure::Runtime)?;
-        if let Err(reason) = fogon_brasa::schedule_reflection(&host).await {
-            let _ = writeln!(
-                std::io::stderr(),
-                "fogon-mcp pack: {reason}; no reflection wakeup"
-            );
-        }
-        Ok(pack)
+            .map_err(Failure::Runtime)
     })
 }

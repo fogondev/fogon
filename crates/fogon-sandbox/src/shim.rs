@@ -1,14 +1,14 @@
-//! The `claude` the Multica daemon starts (D82): the same command line, run inside the role's
+//! The `claude` the Multica daemon starts (D82): the same command line, run inside the agent's
 //! sandbox with `sbx exec`. Pure: the caller does the I/O.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::config::{SandboxConfig, is_role_name};
+use crate::config::{SandboxConfig, is_station_name};
 
 /// The agent's home inside a sandbox (the kit's user).
 pub const GUEST_HOME: &str = "/home/agent";
-/// Where `fogon sandbox up` installs the roles' settings inside a sandbox.
+/// Where `fogon sandbox up` installs the stations' settings inside a sandbox.
 pub const GUEST_FOGON: &str = "/home/agent/.fogon";
 
 /// The Linux multica CLI of the template; the daemon's `MULTICA_CLI_PATH` names the host's.
@@ -24,8 +24,8 @@ const PASSED_PREFIXES: [&str; 1] = ["MULTICA_"];
 /// What to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecPlan {
-    /// The role whose sandbox runs the turn.
-    pub role: String,
+    /// The station whose sandbox runs the turn.
+    pub station: String,
     /// The sandbox.
     pub sandbox: String,
     /// Arguments for `sbx` (without the program name).
@@ -90,22 +90,22 @@ impl std::fmt::Display for ShimError {
 
 impl std::error::Error for ShimError {}
 
-/// The role of a run: the `roles/<role>/claude` of `CLAUDE_CONFIG_DIR` when the agent has one,
+/// The station of a run: the `stations/<station>/claude` of `CLAUDE_CONFIG_DIR` when the agent has one,
 /// else the agent's name (`MULTICA_AGENT_NAME`).
 #[must_use]
-pub fn role_of_run(config: &SandboxConfig, env: &BTreeMap<String, String>) -> Option<String> {
+pub fn station_of_run(config: &SandboxConfig, env: &BTreeMap<String, String>) -> Option<String> {
     if let Some(dir) = env.get("CLAUDE_CONFIG_DIR") {
         let parts: Vec<&str> = dir.trim_end_matches('/').rsplit('/').take(3).collect();
-        if let [last, role, roles] = parts.as_slice()
+        if let [last, station, stations] = parts.as_slice()
             && *last == "claude"
-            && *roles == "roles"
-            && is_role_name(role)
+            && *stations == "stations"
+            && is_station_name(station)
         {
-            return Some((*role).to_owned());
+            return Some((*station).to_owned());
         }
     }
     env.get("MULTICA_AGENT_NAME")
-        .and_then(|name| config.role_of_agent(name))
+        .and_then(|name| config.station_of_agent(name))
 }
 
 /// One turn as the daemon started it.
@@ -130,7 +130,7 @@ pub struct Run<'a> {
 /// The plan for one turn.
 ///
 /// # Errors
-/// [`ShimError`] when the run has no role, or its directory is outside the mounted workspaces.
+/// [`ShimError`] when the run has no station, or its directory is outside the mounted workspaces.
 pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError> {
     let Run {
         env,
@@ -141,8 +141,8 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         env_dir,
         sandbox_env,
     } = *run;
-    let role = role_of_run(config, env).ok_or_else(|| {
-        ShimError("no role for this run: set CLAUDE_CONFIG_DIR=.../roles/<role>/claude or MULTICA_AGENT_NAME".to_owned())
+    let station = station_of_run(config, env).ok_or_else(|| {
+        ShimError("no station for this run: set CLAUDE_CONFIG_DIR=.../stations/<station>/claude or MULTICA_AGENT_NAME".to_owned())
     })?;
     if !cwd.starts_with(&config.workspaces) {
         return Err(ShimError(format!(
@@ -151,7 +151,7 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
             config.workspaces.display()
         )));
     }
-    let sandbox = config.sandbox_name(&role);
+    let sandbox = config.sandbox_name(&station);
     let run_id = run_id(env, pid);
     let mut sbx = vec![
         "exec".to_owned(),
@@ -159,7 +159,7 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         "-w".to_owned(),
         cwd.display().to_string(),
     ];
-    let lines = run_env(config, env, &role, &run_id, sandbox_env)?;
+    let lines = run_env(config, env, &station, &run_id, sandbox_env)?;
     let env_file = env_dir.join(format!("{run_id}.env"));
     sbx.push("--env-file".to_owned());
     sbx.push(env_file.display().to_string());
@@ -177,9 +177,9 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
         ]
         .map(str::to_owned),
     );
-    sbx.extend(claude_args(&role, args, read_settings));
+    sbx.extend(claude_args(&station, args, read_settings));
     Ok(ExecPlan {
-        role,
+        station,
         sandbox,
         sbx_args: sbx,
         run_id,
@@ -193,7 +193,7 @@ pub fn plan(config: &SandboxConfig, run: &Run<'_>) -> Result<ExecPlan, ShimError
 fn run_env(
     config: &SandboxConfig,
     env: &BTreeMap<String, String>,
-    role: &str,
+    station: &str,
     run_id: &str,
     sandbox_env: Option<&str>,
 ) -> Result<Vec<String>, ShimError> {
@@ -210,7 +210,7 @@ fn run_env(
     }
     pairs.push((
         "CLAUDE_CONFIG_DIR".to_owned(),
-        format!("{GUEST_FOGON}/roles/{role}/claude"),
+        format!("{GUEST_FOGON}/stations/{station}/claude"),
     ));
     pairs.push(("MULTICA_CLI_PATH".to_owned(), GUEST_MULTICA.to_owned()));
     pairs.push((
@@ -256,11 +256,11 @@ pub fn kill_args(plan: &ExecPlan, grace_secs: u32) -> Vec<String> {
     ]
 }
 
-/// The command line for `claude` inside the sandbox: the role's memory server (for its project) replaces the
-/// daemon's `--mcp-config` (a host file), and a host `--settings` file goes inline. A role the
+/// The command line for `claude` inside the sandbox: the agent's memory server (for its project) replaces the
+/// daemon's `--mcp-config` (a host file), and a host `--settings` file goes inline. A station the
 /// daemon gives no `--mcp-config` (the CI gate) has no `mcp.json` in its sandbox and gets none.
 fn claude_args(
-    role: &str,
+    station: &str,
     args: &[String],
     read_settings: &dyn Fn(&Path) -> Option<String>,
 ) -> Vec<String> {
@@ -287,7 +287,7 @@ fn claude_args(
     }
     if mcp {
         out.push("--mcp-config".to_owned());
-        out.push(format!("{GUEST_FOGON}/roles/{role}/mcp.json"));
+        out.push(format!("{GUEST_FOGON}/stations/{station}/mcp.json"));
     }
     out
 }

@@ -73,11 +73,6 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(factory.orchestrator().workspace(), "fogondev");
     assert_eq!(factory.providers().len(), 1);
     assert_eq!(factory.runtimes().len(), 1);
-    assert_eq!(
-        factory.agents().len(),
-        0,
-        "a project has one agent, not a role team"
-    );
     assert_eq!(factory.agent_profiles().len(), 1);
     let profile = &factory.agent_profiles()[0];
     assert_eq!(profile.name.as_str(), "default");
@@ -86,15 +81,8 @@ fn the_documented_example_loads_into_the_expected_factory() {
     assert_eq!(project.name.as_str(), "my-project");
     assert_eq!(project.repos.len(), 1);
     assert!(project.repos[0].home);
-    assert_eq!(
-        project
-            .agent_profile
-            .as_ref()
-            .map(fogon_core::shared::domain::Name::as_str),
-        Some("default")
-    );
+    assert_eq!(project.agent_profile.as_str(), "default");
     assert_eq!(project.done_criteria.len(), 2);
-    assert_eq!(project.team.len(), 0);
     assert_eq!(project.base_branch, "develop");
     assert_eq!(factory.human().language.as_str(), "en");
     assert!(!format!("{factory:?}").contains(TOKEN));
@@ -103,7 +91,6 @@ fn the_documented_example_loads_into_the_expected_factory() {
 #[test]
 fn a_minimal_file_loads_with_defaults() {
     let factory = load_all(HEADER).unwrap();
-    assert_eq!(factory.agents().len(), 0);
     assert_eq!(factory.human().language.as_str(), "en");
 }
 
@@ -135,13 +122,17 @@ fn an_unknown_field_is_named_at_every_level() {
         ),
         (
             format!(
-                "{HEADER}agents:\n  - name: a\n    role: r\n    provider: p\n    runtime: l\n    runtme: x\n"
+                "{HEADER}allow:
+  a:
+    - command: git
+      colour: x
+"
             ),
-            "runtme",
+            "colour",
         ),
         (
-            format!("{HEADER}projects:\n  - name: a\n    repos: []\n    teem: []\n"),
-            "teem",
+            format!("{HEADER}projects:\n  - name: a\n    repos: []\n    team: []\n"),
+            "team",
         ),
         (
             format!(
@@ -174,7 +165,6 @@ fn the_token_is_optional_in_the_file() {
 
 #[test]
 fn a_missing_required_field_is_named() {
-    let agent = "name: a\n    role: r\n    provider: p\n    runtime: l\n";
     let cases = [
         ("providers: []\n".to_owned(), "orchestrator"),
         (HEADER.replace("  url: ${MULTICA_URL}\n", ""), "url"),
@@ -183,34 +173,6 @@ fn a_missing_required_field_is_named() {
             "workspace",
         ),
         (HEADER.replace("  type: multica\n", ""), "type"),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("name: a\n    ", "")
-            ),
-            "name",
-        ),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("    role: r\n", "")
-            ),
-            "role",
-        ),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("    provider: p\n", "")
-            ),
-            "provider",
-        ),
-        (
-            format!(
-                "{HEADER}agents:\n  - {}",
-                agent.replace("    runtime: l\n", "")
-            ),
-            "runtime",
-        ),
         (format!("{HEADER}projects:\n  - repos: []\n"), "name"),
         (format!("{HEADER}projects:\n  - name: a\n"), "repos"),
         (
@@ -230,7 +192,7 @@ fn a_missing_required_field_is_named() {
 #[test]
 fn values_of_the_wrong_type_name_the_expected_type_only() {
     for text in [
-        format!("{HEADER}agents: distinctive-scalar\n"),
+        format!("{HEADER}allow: distinctive-scalar\n"),
         format!("{HEADER}providers:\n  k: distinctive-map\n"),
         format!(
             "{HEADER}projects:\n  - name: a\n    repos:\n      - url: u\n        home: distinctive-bool\n"
@@ -438,7 +400,13 @@ fn a_billion_laughs_file_fails_fast() {
 #[test]
 fn the_sync_keys_load_from_a_file() {
     let text = format!(
-        "{HEADER}memory:\n  repo: https://github.com/fogondev/brigade-memory\nproviders: [claude-code]\nruntimes:\n  - name: local\n    machine: fogon-mac-mini\nagents:\n  - name: chief\n    display_name: Chief of Staff\n    role: chief-of-staff\n    provider: claude-code\n    runtime: local\n"
+        "{HEADER}memory:
+  repo: https://github.com/fogondev/brigade-memory
+providers: [claude-code]
+runtimes:
+  - name: local
+    machine: fogon-mac-mini
+"
     );
     let factory = load_all(&text).unwrap();
     assert_eq!(
@@ -449,10 +417,33 @@ fn the_sync_keys_load_from_a_file() {
         factory.runtimes()[0].machine.as_deref(),
         Some("fogon-mac-mini")
     );
-    assert_eq!(
-        factory.agents()[0].display_name.as_deref(),
-        Some("Chief of Staff")
+}
+
+#[test]
+fn the_allow_map_of_a_project_loads_and_a_bad_entry_is_rejected() {
+    let ok = format!(
+        "{}allow:
+  shop:
+    - command: pnpm
+    - multica: issue comment add
+",
+        project_with(
+            "    agent_profile: frontier
+"
+        )
     );
+    let factory = load_all(&ok).unwrap();
+    let shop = "shop".parse::<fogon_core::shared::domain::Name>().unwrap();
+    assert_eq!(factory.allow_of(&shop).len(), 2);
+    let draft = parse(&ok).unwrap();
+    assert_eq!(draft.allow[0].project, "shop");
+    assert_eq!(draft.allow[0].rules[0].command.as_deref(), Some("pnpm"));
+    assert_eq!(
+        draft.allow[0].rules[1].multica.as_deref(),
+        Some("issue comment add")
+    );
+    let bad = ok.replace("command: pnpm", "command: not a program");
+    assert!(load_all(&bad).is_err());
 }
 
 #[test]
@@ -608,8 +599,7 @@ fn a_project_whose_profile_does_not_exist_is_rejected_naming_the_declared_ones()
 
 #[test]
 fn a_project_without_a_profile_is_rejected_when_there_are_several() {
-    // With two profiles and no choice, the load does not guess: the project stays on the old
-    // brigade path and fails its checks.
+    // With two profiles and no choice, the load does not guess.
     assert!(load_all(&project_with("")).is_err());
 }
 
@@ -644,14 +634,7 @@ fn a_profile_with_a_bad_model_or_effort_or_harness_is_rejected() {
 }
 
 #[test]
-fn a_team_next_to_an_agent_profile_is_rejected() {
+fn a_team_is_an_unknown_field_now() {
     let text = project_with("    agent_profile: frontier\n    team: [dev]\n");
-    assert!(load_all(&text).is_err());
-}
-
-#[test]
-fn a_project_named_like_an_old_role_is_rejected_when_it_has_a_profile() {
-    let text =
-        project_with("    agent_profile: frontier\n").replace("name: shop", "name: developer");
     assert!(load_all(&text).is_err());
 }

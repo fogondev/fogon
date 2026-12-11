@@ -1,6 +1,6 @@
 [package]
 name = "fogon-claude-code"
-description = "Claude Code provider adapter: turns ROLE.md permissions into Claude Code settings and the guard hook."
+description = "Claude Code provider adapter: turns the project agent policy into Claude Code settings and the guard hook."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

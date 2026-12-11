@@ -19,7 +19,7 @@ const GIT: &str = "/usr/bin/git";
 /// The only `PATH` git gets.
 const PATH: &str = "/usr/bin:/bin";
 /// The only variables git inherits besides the fixed ones: the agent sandbox reaches the network
-/// only through its proxy, so without them git cannot reach GitHub from a role's turn.
+/// only through its proxy, so without them git cannot reach GitHub from an agent's turn.
 const PROXY_VARS: [&str; 8] = [
     "HTTP_PROXY",
     "HTTPS_PROXY",

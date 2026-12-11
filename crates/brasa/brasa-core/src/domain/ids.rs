@@ -166,9 +166,9 @@ mod tests {
 
     #[test]
     fn slugs_accept_and_refuse() {
-        assert!(ProfileId::new("ciso").is_ok());
-        assert!(ProfileId::new("chief-of-staff").is_ok());
-        for bad in ["", "CISO", "-x", "a b", "a/b", &"a".repeat(65)] {
+        assert!(ProfileId::new("alpha").is_ok());
+        assert!(ProfileId::new("some-profile").is_ok());
+        for bad in ["", "UPPER", "-x", "a b", "a/b", &"a".repeat(65)] {
             assert!(ProfileId::new(bad).is_err(), "{bad:?}");
         }
     }

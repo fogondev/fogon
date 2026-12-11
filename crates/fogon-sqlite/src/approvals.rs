@@ -14,10 +14,9 @@ use crate::db::{driver_error, exec, fetch, int, opt_int, opt_text, text};
 use crate::schema::ApprovalCards;
 use crate::store::{SqliteStateStore, corrupt};
 
-const COLUMNS: [ApprovalCards; 13] = [
+const COLUMNS: [ApprovalCards; 12] = [
     ApprovalCards::Id,
     ApprovalCards::Station,
-    ApprovalCards::Role,
     ApprovalCards::Issue,
     ApprovalCards::Run,
     ApprovalCards::Kind,
@@ -36,7 +35,6 @@ fn card_of(row: &SqliteRow) -> Result<StoredCard, StateError> {
     Ok(StoredCard {
         id: text(row, "id")?,
         station: text(row, "station")?,
-        role: text(row, "role")?,
         issue: opt_text(row, "issue")?,
         run: text(row, "run")?,
         kind: Kind::parse(&kind).ok_or_else(|| corrupt("approval kind", &kind, "unknown"))?,
@@ -131,7 +129,6 @@ impl ApprovalStore for SqliteStateStore {
             .values_panic([
                 id.as_str().into(),
                 refusal.station.as_str().into(),
-                refusal.role.as_str().into(),
                 refusal.issue.as_deref().into(),
                 refusal.run.as_str().into(),
                 refusal.kind.id().into(),
@@ -150,7 +147,6 @@ impl ApprovalStore for SqliteStateStore {
             card: StoredCard {
                 id,
                 station: refusal.station.clone(),
-                role: refusal.role.clone(),
                 issue: refusal.issue.clone(),
                 run: refusal.run.clone(),
                 kind: refusal.kind,

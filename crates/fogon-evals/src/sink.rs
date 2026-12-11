@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use fogon_core::evals::application::RecordSink;
 use fogon_core::evals::domain::{RunRecord, relative_inside};
 
-/// Stores each record as `<out>/<case>.<runner>.json`, atomically. A record with a label (a real
+/// Stores each record as `<out>/<case>.<runner>.json` (`<case>.<runner>.<n>.json` for a repeat), atomically. A record with a label (a real
 /// run's side) is stored as `<out>/<case>.<label>.<n>.json`, `n` counting from 1 per case and
 /// label in this sink, so the runs of both sides and every repeat keep their own file.
 #[derive(Debug)]
@@ -27,10 +27,20 @@ impl FsRecordSink {
     }
 
     fn file_name(&self, record: &RunRecord) -> String {
-        let Some(label) = &record.label else {
-            return format!("{}.{}.json", record.case, record.inputs.runner);
-        };
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(label) = &record.label else {
+            // Repeats of one case keep their own file: the first is `<case>.<runner>.json`, the
+            // next ones `<case>.<runner>.<n>.json`.
+            let seen = counts
+                .entry(format!("{}.{}", record.case, record.inputs.runner))
+                .or_default();
+            *seen += 1;
+            return if *seen == 1 {
+                format!("{}.{}.json", record.case, record.inputs.runner)
+            } else {
+                format!("{}.{}.{seen}.json", record.case, record.inputs.runner)
+            };
+        };
         let seen = counts
             .entry(format!("{}.{label}", record.case))
             .or_default();

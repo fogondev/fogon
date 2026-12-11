@@ -1,10 +1,10 @@
 //! `fogon prepare-run`: the `UserPromptSubmit` hook of the agents (D70). Claude Code runs it
-//! outside the role's sandbox before every turn; it clones each project repository the run
-//! directory lacks, so the role never has to write `.git/config` or `.git/hooks`, which its
+//! outside the agent's sandbox before every turn; it clones each project repository the run
+//! directory lacks, so the agent never has to write `.git/config` or `.git/hooks`, which its
 //! sandbox protects.
 //!
 //! The run directory is the session's project directory (`CLAUDE_PROJECT_DIR`), never the
-//! event's `cwd`, which the role moves with `cd` (CISO Q1); it must be canonical, so no symlink
+//! event's `cwd`, which the agent moves with `cd` (CISO Q1); it must be canonical, so no symlink
 //! leads it elsewhere. Each clone is built in a private staging directory the sandbox cannot
 //! reach and moved into the run directory with one `rename`, so no link planted meanwhile can
 //! steer where git writes. It never runs git on a path that already exists, and never fails
@@ -32,7 +32,7 @@ pub(crate) struct Place<'a> {
 
 /// Reads (and ignores) the hook event on `stdin`, then clones every missing repository of
 /// `repos` into the project directory, reporting each clone on `out` (Claude Code adds it to
-/// the role's context).
+/// the agent's context).
 pub(crate) fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -150,7 +150,7 @@ fn clone_name(url: &str) -> Result<&str, String> {
 /// never follows a link that took the target's place.
 fn prepare(dir: &Path, staging: &Path, url: &str) -> Result<Option<PathBuf>, String> {
     let target = dir.join(clone_name(url)?);
-    // `symlink_metadata`: a dangling link is something the role put there, too.
+    // `symlink_metadata`: a dangling link is something the agent put there, too.
     if std::fs::symlink_metadata(&target).is_ok() {
         return Ok(None);
     }

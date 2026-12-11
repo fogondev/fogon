@@ -1,4 +1,4 @@
-//! `multica`: only the subcommands the role's `ROLE.md` lists, and never an override flag (FOGO-79).
+//! `multica`: only the subcommands the agent's policy lists, and never an override flag (FOGO-79).
 
 use fogon_core::factory::domain::GRANTABLE_MULTICA;
 
@@ -21,7 +21,7 @@ fn is_flag(word: &str, flag: &str) -> bool {
 /// the CLI writes where the guard cannot see, so the command is refused.
 const DESTINATION: &str = "--output-dir";
 
-/// `attachment download` writes a file, so its destination must lie inside the role's write globs
+/// `attachment download` writes a file, so its destination must lie inside the agent's write globs
 /// with no symlink on the way (FOGO-74, revision 6, F4).
 fn check_download(args: &[String], policy: &Policy, ctx: &Context, moved: bool) -> Check {
     let mut destinations = Vec::new();
@@ -72,12 +72,11 @@ fn check_download(args: &[String], policy: &Policy, ctx: &Context, moved: bool) 
     Ok(())
 }
 
-/// Blocks a `multica` call whose subcommand the role may not run. `args` are the words after
+/// Blocks a `multica` call whose subcommand the agent may not run. `args` are the words after
 /// `multica`, after quote removal.
 pub(super) fn check_multica(
     args: &[String],
     (policy, ctx, moved): (&Policy, &Context, bool),
-    posts: bool,
 ) -> Check {
     if args
         .iter()
@@ -95,7 +94,7 @@ pub(super) fn check_multica(
             "multica: files outside the working directory are not allowed",
         ));
     }
-    // The guard cannot confirm that a file read by the CLI lies inside the role's read globs (FOGO-111).
+    // The guard cannot confirm that a file read by the CLI lies inside the agent's read globs (FOGO-111).
     if args.first().map(String::as_str) == Some("chat")
         && args.get(1).map(String::as_str) == Some("wakeup")
         && args.iter().any(|word| is_flag(word, "--instruction-file"))
@@ -126,23 +125,11 @@ pub(super) fn check_multica(
             .find(|w| matches!(w.as_str(), "link" | "unlink"))
     {
         return Err(Blocked::new(format!(
-            "multica subcommand not allowed for this role: issue pull-requests {write}"
+            "multica subcommand not allowed for this agent: issue pull-requests {write}"
         )));
     }
     if allowed && path.starts_with(&["attachment", "download"]) {
         return check_download(args, policy, ctx, moved);
-    }
-    if allowed && path.starts_with(&["issue", "status"]) {
-        return super::workflow::check_status(args, policy, ctx, posts);
-    }
-    if allowed && path.starts_with(&["issue", "update"]) {
-        return super::workflow::check_update(args, policy, ctx, posts);
-    }
-    if allowed && path.starts_with(&["issue", "metadata", "set"]) {
-        return super::workflow::check_metadata_set(args, policy, ctx);
-    }
-    if allowed && path.starts_with(&["issue", "create"]) {
-        return super::workflow::check_create(args, policy);
     }
     if allowed {
         return Ok(());
@@ -153,6 +140,6 @@ pub(super) fn check_multica(
         path.join(" ").chars().take(60).collect()
     };
     Err(Blocked::new(format!(
-        "multica subcommand not allowed for this role: {shown}"
+        "multica subcommand not allowed for this agent: {shown}"
     )))
 }

@@ -1,5 +1,5 @@
 //! The `--host` side of `fogon doctor`: which runtime to look at from this machine, and where
-//! the role config dirs are.
+//! the agents config dirs are.
 
 use std::ffi::OsString;
 use std::io::Write;

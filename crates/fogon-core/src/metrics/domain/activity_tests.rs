@@ -8,7 +8,6 @@ const UUID: &str = "01a253e9-f3b4-7042-a50c-6c74af0994f7";
 fn run(status: &str, started: Option<i64>, completed: Option<i64>) -> BoardRun {
     BoardRun {
         id: RemoteId::new("r1").expect("id"),
-        role: None,
         tokens: RunTokens::default(),
         agent: None,
         status: RunStatus::new(status).expect("status"),

@@ -5,15 +5,14 @@
 
 mod common;
 
-use common::{Harness, ROLES};
+use common::{Harness, STATIONS};
 use fogon_claude_code::{
     ClaudeCodeProvider, ClaudeInstallRenderer, config_dir_of, install_from_source, read_source,
 };
-use fogon_core::evals::application::{AgentProvider, InstallRenderer};
+use fogon_core::evals::application::AgentProvider;
 use fogon_core::evals::domain::{StreamEvent, TurnMeter};
-use fogon_core::factory::application::{BrigadePack, role_policy};
+use fogon_core::factory::application::agent_policy;
 use fogon_core::factory::domain::StackCommands;
-use fogon_yaml::EmbeddedBrigadePack;
 use serde_json::{Value, json};
 
 const SCRIPT: &str = "../fogon-provider-emulator/examples/claude-turn.json";
@@ -65,10 +64,7 @@ fn a_message_that_looks_like_a_flag_stays_a_message() {
 
 #[test]
 fn the_claude_config_dir_of_a_role_is_under_the_container_config() {
-    assert_eq!(
-        config_dir_of("developer"),
-        "/eval/config/roles/developer/claude"
-    );
+    assert_eq!(config_dir_of("fogon"), "/eval/config/stations/fogon/claude");
 }
 
 #[test]
@@ -165,42 +161,39 @@ fn a_line_that_is_not_the_format_is_unparsed() {
 
 fn renderer() -> ClaudeInstallRenderer {
     let stack = StackCommands::new(vec!["cargo".to_owned()]);
-    let policies = ROLES
+    let policies = STATIONS
         .iter()
-        .map(|role| {
-            let doc = EmbeddedBrigadePack.role(*role).unwrap();
-            role_policy(*role, &doc.permissions, &stack)
-        })
+        .map(|station| agent_policy(station, &stack))
         .collect();
     ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", true)
 }
 
 #[test]
-fn the_rendered_install_carries_the_roles_guard_policy() {
+fn the_rendered_install_carries_the_stations_guard_policy() {
     let renderer = renderer();
-    let files = renderer.expected("developer").unwrap();
+    let files = renderer.expected("fogon").unwrap();
     let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(
         paths,
         [
-            "roles/developer/policy.json",
-            "roles/developer/claude/settings.json"
+            "stations/fogon/policy.json",
+            "stations/fogon/claude/settings.json"
         ]
     );
     let settings: Value = serde_json::from_str(&files[1].1).unwrap();
     assert_eq!(
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        "/opt/fogon/bin/fogon guard --policy /eval/config/roles/developer/policy.json"
+        "/opt/fogon/bin/fogon guard --policy /eval/config/stations/fogon/policy.json"
     );
     // D75: the container is the boundary; Claude Code's own OS sandbox is off in it.
     assert_eq!(settings["sandbox"]["enabled"], false);
     assert_eq!(settings["sandbox"]["failIfUnavailable"], false);
     // The permissions source carries the policy the guard reads, and the attribution flag.
-    let source: Value = serde_json::from_str(&renderer.source("developer").unwrap()).unwrap();
+    let source: Value = serde_json::from_str(&renderer.source("fogon").unwrap()).unwrap();
     assert_eq!(source["attribution"], true);
     let policy: Value = serde_json::from_str(&files[0].1).unwrap();
     for key in [
-        "role",
+        "station",
         "write",
         "deny_write",
         "commands",
@@ -209,7 +202,7 @@ fn the_rendered_install_carries_the_roles_guard_policy() {
     ] {
         assert_eq!(source[key], policy[key], "{key}");
     }
-    assert_eq!(policy["role"], "developer");
+    assert_eq!(policy["station"], "fogon");
     assert!(
         policy["commands"]
             .as_array()
@@ -220,91 +213,90 @@ fn the_rendered_install_carries_the_roles_guard_policy() {
     assert!(renderer.source("nobody").is_err());
 }
 
-fn installed_matches_expected(renderer: &ClaudeInstallRenderer, role: &str) {
+fn installed_matches_expected(renderer: &ClaudeInstallRenderer, station: &str) {
     let tmp = tempfile::tempdir().unwrap();
-    let source = renderer.source(role).unwrap();
-    install_from_source(role, &source, "/opt/fogon/bin/fogon", tmp.path()).unwrap();
-    for (path, content) in renderer.expected(role).unwrap() {
+    let source = renderer.source(station).unwrap();
+    install_from_source(station, &source, "/opt/fogon/bin/fogon", tmp.path()).unwrap();
+    for (path, content) in renderer.expected(station).unwrap() {
         let on_disk = std::fs::read_to_string(tmp.path().join(&path)).unwrap();
-        assert_eq!(on_disk, content, "{role}: {path}");
+        assert_eq!(on_disk, content, "{station}: {path}");
     }
 }
 
 #[test]
 fn the_container_install_writes_exactly_what_the_host_rendered() {
-    // AC 84.6: for every role, with and without the attribution flag, and for a candidate policy.
+    // AC 84.6: for every agent, with and without the attribution flag, and for a candidate policy.
     let stack = StackCommands::new(vec!["cargo".to_owned()]);
     for attribution in [true, false] {
-        let policies: Vec<_> = ROLES
+        let policies: Vec<_> = STATIONS
             .iter()
-            .map(|role| {
-                let doc = EmbeddedBrigadePack.role(*role).unwrap();
-                let mut policy = role_policy(*role, &doc.permissions, &stack);
+            .map(|station| {
+                let mut policy = agent_policy(station, &stack);
                 policy.commands.push("one-more-command".to_owned());
                 policy
             })
             .collect();
         let renderer = ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", attribution);
-        for role in ROLES {
-            installed_matches_expected(&renderer, role.id());
+        for station in STATIONS {
+            installed_matches_expected(&renderer, station);
         }
     }
-    for role in ROLES {
-        installed_matches_expected(&renderer(), role.id());
+    for station in STATIONS {
+        installed_matches_expected(&renderer(), station);
     }
 }
 
 #[test]
 fn the_container_install_refuses_a_source_of_another_role_or_a_symlink() {
     let renderer = renderer();
-    let source = renderer.source("developer").unwrap();
+    let source = renderer.source("fogon").unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let wrong = install_from_source("architect", &source, "/opt/fogon/bin/fogon", tmp.path());
+    let wrong = install_from_source("web", &source, "/opt/fogon/bin/fogon", tmp.path());
     assert!(wrong.is_err());
-    let invalid = install_from_source("developer", "{}", "/opt/fogon/bin/fogon", tmp.path());
+    let invalid = install_from_source("fogon", "{}", "/opt/fogon/bin/fogon", tmp.path());
     assert!(invalid.is_err());
     // A planted symlink where a directory goes is never followed.
     let elsewhere = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), tmp.path().join("roles")).unwrap();
-    let linked = install_from_source("developer", &source, "/opt/fogon/bin/fogon", tmp.path());
+    std::os::unix::fs::symlink(elsewhere.path(), tmp.path().join("stations")).unwrap();
+    let linked = install_from_source("fogon", &source, "/opt/fogon/bin/fogon", tmp.path());
     assert!(linked.is_err());
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn the_source_directory_must_hold_exactly_one_regular_role_file() {
-    let source = renderer().source("developer").unwrap();
+    let source = renderer().source("fogon").unwrap();
     let tmp = tempfile::tempdir().unwrap();
     assert!(read_source(tmp.path()).is_err(), "none");
-    std::fs::write(tmp.path().join("developer.json"), &source).unwrap();
+    std::fs::write(tmp.path().join("fogon.json"), &source).unwrap();
     assert_eq!(
         read_source(tmp.path()).unwrap(),
-        ("developer".to_owned(), source.clone())
+        ("fogon".to_owned(), source.clone())
     );
-    std::fs::write(tmp.path().join("architect.json"), &source).unwrap();
+    std::fs::write(tmp.path().join("web.json"), &source).unwrap();
     assert!(read_source(tmp.path()).is_err(), "two");
     let linked = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(
-        tmp.path().join("developer.json"),
-        linked.path().join("developer.json"),
+        tmp.path().join("fogon.json"),
+        linked.path().join("fogon.json"),
     )
     .unwrap();
     assert!(read_source(linked.path()).is_err(), "symlink");
     let odd = tempfile::tempdir().unwrap();
     std::fs::write(odd.path().join("..json"), &source).unwrap();
-    assert!(read_source(odd.path()).is_err(), "not a role id");
+    assert!(read_source(odd.path()).is_err(), "not an agent id");
 }
 
 #[test]
 fn the_installed_policy_denies_claude_in_bash() {
     let harness = Harness::new();
-    for role in ["developer", "architect", "devops"] {
+    for station in ["fogon", "web", "web"] {
         for command in ["claude -p x", "/usr/local/bin/claude -p x"] {
-            harness.bash_blocked(role, command, "");
+            harness.bash_blocked(station, command, "");
         }
     }
     // The installed policy is the rendered one: the guard reads exactly it.
-    let rendered = renderer().expected("developer").unwrap()[0].1.clone();
+    let rendered = renderer().expected("fogon").unwrap()[0].1.clone();
     let policy: Value = serde_json::from_str(&rendered).unwrap();
     assert!(
         !policy["commands"]
@@ -375,20 +367,13 @@ fn a_result_without_turns_has_none_and_a_message_without_content_has_no_calls() 
 #[test]
 fn the_turn_meter_is_rendered_only_for_a_policy_with_the_toggle_on() {
     let stack = StackCommands::new(vec!["cargo".to_owned()]);
-    let doc = EmbeddedBrigadePack
-        .role(fogon_core::factory::domain::Role::Developer)
-        .unwrap();
     let policy = |on: bool| {
-        let mut policy = role_policy(
-            fogon_core::factory::domain::Role::Developer,
-            &doc.permissions,
-            &stack,
-        );
+        let mut policy = agent_policy("fogon", &stack);
         policy.turn_meter = on;
         policy
     };
     let settings = |renderer: &ClaudeInstallRenderer| {
-        let files = renderer.expected("developer").unwrap();
+        let files = renderer.expected("fogon").unwrap();
         files
             .into_iter()
             .find(|(path, _)| path.ends_with("settings.json"))
@@ -400,12 +385,12 @@ fn the_turn_meter_is_rendered_only_for_a_policy_with_the_toggle_on() {
     assert!(!settings(&off).contains("PostToolUse"));
     assert!(settings(&on).contains("/opt/fogon/bin/fogon turn-meter"));
     // The source the host stages is unchanged when off, and the container writes what is expected.
-    assert!(!off.source("developer").unwrap().contains("turn_meter"));
-    let source = on.source("developer").unwrap();
+    assert!(!off.source("fogon").unwrap().contains("turn_meter"));
+    let source = on.source("fogon").unwrap();
     assert!(source.contains("\"turn_meter\": true"));
     let tmp = tempfile::tempdir().unwrap();
-    install_from_source("developer", &source, "/opt/fogon/bin/fogon", tmp.path()).unwrap();
-    for (relative, content) in on.expected("developer").unwrap() {
+    install_from_source("fogon", &source, "/opt/fogon/bin/fogon", tmp.path()).unwrap();
+    for (relative, content) in on.expected("fogon").unwrap() {
         assert_eq!(
             std::fs::read_to_string(tmp.path().join(&relative)).unwrap(),
             content,

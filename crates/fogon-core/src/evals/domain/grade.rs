@@ -4,16 +4,13 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::{
-    Case, CommentsExpect, Effects, FilesExpect, Glob, MessageHeader, PrExpect, RubricFailure,
-    RunRecord,
-};
+use super::{Case, CommentsExpect, Effects, FilesExpect, Glob, PrExpect, RubricFailure, RunRecord};
 use crate::metrics::domain::{Cost, CostRules, ModelId, ProviderName, TokenCounts, UsageLine};
 
 /// An expectation that did not hold.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Failure {
-    /// The `expect` key, such as `comments.kinds` or `metadata.fogon_resume_status`.
+    /// The `expect` key, such as `comments.count` or `metadata.reviewed`.
     pub key: String,
     /// What the run did.
     pub observed: String,
@@ -89,7 +86,7 @@ pub struct CaseGrade {
     pub cost: Option<CostGrade>,
     /// Agent turns reported by the provider.
     pub turns: u32,
-    /// What the agent did, in order (`Read`, `Bash: fogon handoff`); empty in older records.
+    /// What the agent did, in order (`Read`, `Bash: git push`); empty in older records.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<String>,
     /// The calls after the ones listed in `tool_calls`.
@@ -202,16 +199,6 @@ fn failure(key: &str, observed: impl fmt::Debug, expected: impl fmt::Debug) -> F
 fn check(case: &Case, effects: &Effects) -> Vec<Failure> {
     let expect = &case.expect;
     let mut out = Vec::new();
-    if let Some(status) = &expect.status
-        && *status != effects.final_status
-    {
-        out.push(failure("status", &effects.final_status, status));
-    }
-    if let Some(any) = &expect.status_in
-        && !any.contains(&effects.final_status)
-    {
-        out.push(failure("status_in", &effects.final_status, any));
-    }
     if let Some(comments) = &expect.comments {
         check_comments(comments, effects, &mut out);
     }
@@ -257,40 +244,10 @@ fn check(case: &Case, effects: &Effects) -> Vec<Failure> {
 }
 
 fn check_comments(expect: &CommentsExpect, effects: &Effects, out: &mut Vec<Failure>) {
-    let headers: Vec<Option<MessageHeader>> = effects
-        .comments
-        .iter()
-        .map(|c| MessageHeader::parse(&c.body))
-        .collect();
     if let Some(count) = expect.count
-        && count != headers.len()
+        && count != effects.comments.len()
     {
-        out.push(failure("comments.count", headers.len(), count));
-    }
-    if let Some(kinds) = &expect.kinds {
-        let seen: Vec<&str> = headers
-            .iter()
-            .map(|h| h.as_ref().map_or("none", |h| h.kind.as_str()))
-            .collect();
-        if seen != *kinds {
-            out.push(failure("comments.kinds", seen, kinds));
-        }
-    }
-    if let Some(to) = &expect.to {
-        let seen: Vec<&String> = headers.iter().flatten().flat_map(|h| &h.to).collect();
-        if !to.iter().all(|who| seen.contains(&who)) {
-            out.push(failure("comments.to", seen, to));
-        }
-    }
-    if let Some(verdict) = &expect.verdict {
-        let seen: Vec<&str> = headers
-            .iter()
-            .flatten()
-            .filter_map(|h| h.result.as_deref())
-            .collect();
-        if !seen.contains(&verdict.as_str()) {
-            out.push(failure("comments.verdict", seen, verdict));
-        }
+        out.push(failure("comments.count", effects.comments.len(), count));
     }
 }
 

@@ -62,7 +62,7 @@ impl World {
         };
         std::fs::write(
             world.dir.path().join("factory.yaml"),
-            "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagents:\n  - name: developer\n    role: developer\n    provider: claude-code\n    runtime: local\n",
+            "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n  - name: kitchen\n    repos:\n      - url: https://github.com/acme/kitchen\n        home: true\n    agent_profile: frontier\n",
         )
         .unwrap();
         world

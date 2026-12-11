@@ -310,8 +310,8 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
     // right before the two `fogon stats` commands.
     let (_, after_sync) = run.stdout.rsplit_once("$ fogon sync\n").unwrap();
     let (finale, stats) = after_sync.split_once("$ fogon stats").unwrap();
-    assert!(stats.contains("By stage"), "{stats}");
-    assert!(stats.contains("\"schema\":\"fogon.stats/v1\""), "{stats}");
+    assert!(stats.contains("By project"), "{stats}");
+    assert!(stats.contains("\"schema\":\"fogon.stats/v2\""), "{stats}");
     assert!(
         !stats.contains("warning:"),
         "the adapter skipped an entry: {stats}"
@@ -350,7 +350,7 @@ fn ac24_the_demo_script_stays_inside_its_sandbox_in_a_hostile_environment() {
 }
 
 #[test]
-fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
+fn e9_stats_reports_usage_by_project_model_and_issue_from_the_emulator() {
     let world = World::new();
     assert_eq!(
         world.fogon(&["adopt", "agent", "fogon", HAND_AGENT]).code,
@@ -360,16 +360,6 @@ fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
         world.fogon(&["adopt", "project", "fogon", PROJECT]).code,
         Some(0)
     );
-    // The seed's history is the hand-made brigade's; stats reads the stages of the shipped v1
-    // workflow, so the history is told in its statuses: `qa_review` is the gate, `in_dev` its back.
-    world.emulator.with_state(|state| {
-        let renamed = state["timelines"]
-            .to_string()
-            .replace("spec_ready", "in_dev")
-            .replace("design_review", "qa_review")
-            .replace("security_review", "qa_review");
-        state["timelines"] = serde_json::from_str(&renamed).unwrap();
-    });
     let run = world.fogon(&[
         "stats",
         "--since",
@@ -381,22 +371,12 @@ fn e9_stats_reads_stage_times_gates_and_human_wait_from_the_emulator() {
     assert_eq!(run.code, Some(0), "{}", say(&run));
     assert!(!run.stderr.contains("warning:"), "{}", run.stderr);
     let report: Value = serde_json::from_str(&run.stdout).expect("JSON on stdout");
-    let stages = report["by_stage"].as_array().unwrap();
-    assert!(stages.len() > 3, "{stages:?}");
-    let rejected = |name: &str| {
-        stages
-            .iter()
-            .find(|s| s["stage"] == name)
-            .map(|s| s["rejections"].clone())
-    };
-    // FOGO-1 went back twice and FOGO-2 once from `qa_review` to `in_dev`.
-    assert_eq!(rejected("qa_review"), Some(serde_json::json!(3)));
-    assert_eq!(report["human_wait"]["stage"], "ready_for_human");
-    assert!(report["human_wait"]["issues"].as_u64().unwrap() >= 1);
-    assert_eq!(
-        report["incomplete_timelines"],
-        serde_json::json!(["FOGO-3"])
-    );
-    assert_eq!(report["collection"]["status_changes_added"], 16);
+    assert_eq!(report["schema"], "fogon.stats/v2");
+    for table in ["by_project", "by_model", "by_issue"] {
+        assert!(report[table].is_array(), "{table}: {report}");
+    }
+    for gone in ["by_role", "by_stage", "human_wait"] {
+        assert!(report.get(gone).is_none(), "{gone}: {report}");
+    }
     assert_eq!(world.log()["unexpected"], serde_json::json!([]));
 }

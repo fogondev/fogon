@@ -2,7 +2,7 @@
 //! and, for the confirmation, a pseudo-terminal from `script(1)`. No engine, no provider, no tokens
 //! (AC 53).
 //!
-//! The binary refuses to run as the brigade's own OS account (`fogon`), as the product must; the
+//! The binary refuses to run as the harness's own OS account (`fogon`), as the product must; the
 //! tests give it a stand-in `id` first on `PATH`, which changes nothing else.
 #![cfg(all(unix, feature = "test-credential-store"))]
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test code may panic
@@ -38,7 +38,35 @@ fn stream(answer: &str) -> String {
     )
 }
 
-const ANSWER: &str = r#"{"verdicts":[{"criterion":"handoff-actionable","verdict":"pass","reason":"names the next step"}]}"#;
+const ANSWER: &str = r#"{"verdicts":[{"criterion":"final-report","verdict":"pass","reason":"names the next step"}]}"#;
+
+const CASE: &str = "version: 1\nid: small\ndescription: d\nfixture: kitchen-timer\nrepository: https://github.com/example/kitchen-timer\nissue:\n  key: EVAL-1\n  title: A small feature\n  description_file: description.md\nexpect:\n  comments: {count: 1}\n";
+
+/// A real-run record of the case `small`, with one comment to judge.
+fn record() -> String {
+    let value = serde_json::json!({
+        "version": 1, "case": "small", "label": "real",
+        "inputs": {
+            "case_blob": "x", "fixture_tree": "y", "brief_version": 2, "rubric_version": 3,
+            "runner": "claude", "provider": null, "provider_version": null, "model": null
+        },
+        "turns": [{
+            "outcome": "exited", "exit_code": 0, "duration_ms": 10, "num_turns": 1,
+            "usage": [{
+                "provider": "claude-code", "model": "claude-sonnet-5-5",
+                "input": 1000, "output": 100, "cache_read": 0, "cache_write": 0
+            }]
+        }],
+        "effects": {
+            "assignee": null,
+            "comments": [{"author": "agent", "parent": null, "body": "Hecho: la rama tiene el cambio y no queda nada pendiente."}],
+            "metadata": {}, "created_issues": [], "prs": [], "branches": {},
+            "unsupported_calls": [], "collect_error": null
+        },
+        "judgments": []
+    });
+    serde_json::to_string_pretty(&value).unwrap()
+}
 
 struct World {
     dir: tempfile::TempDir,
@@ -93,12 +121,21 @@ esac"#),
             hex
         });
         std::fs::write(p.join(format!("keychain/entry-{account}")), TOKEN).unwrap();
-        // A real-run record: a committed hand-made one, with its runner changed.
-        let text =
-            std::fs::read_to_string(root().join("evals/records/real-architect-handoff.pass.json"))
-                .unwrap()
-                .replace("\"runner\": \"scripted\"", "\"runner\": \"claude\"");
-        std::fs::write(p.join("records/real.json"), text).unwrap();
+        // A small suite and a real-run record of its case.
+        let evals = p.join("evals");
+        std::fs::create_dir_all(evals.join("cases/small")).unwrap();
+        std::fs::create_dir_all(evals.join("fixtures/kitchen-timer")).unwrap();
+        std::fs::write(evals.join("cases/small.yaml"), CASE).unwrap();
+        std::fs::write(evals.join("cases/small/description.md"), "Do it.\n").unwrap();
+        std::fs::write(evals.join("fixtures/kitchen-timer/README.md"), "f\n").unwrap();
+        std::fs::copy(root().join("evals/rubric.yaml"), evals.join("rubric.yaml")).unwrap();
+        std::fs::create_dir_all(evals.join("harness")).unwrap();
+        std::fs::copy(
+            root().join("evals/harness/grader.md"),
+            evals.join("harness/grader.md"),
+        )
+        .unwrap();
+        std::fs::write(p.join("records/real.json"), record()).unwrap();
         Self { dir }
     }
 
@@ -131,7 +168,8 @@ esac"#),
             .env("FAKE_STATE", self.path("state"))
             .env("FAKE_ID", IMAGE_ID)
             .env("FOGON_TEST_CREDENTIAL_STORE", self.path("keychain"))
-            .args(["eval", "grade", "--judge"])
+            .args(["eval", "grade", "--judge", "--evals"])
+            .arg(self.path("evals"))
             .arg(self.path("records/real.json"))
             .args(args)
             .stdin(Stdio::null());
@@ -302,7 +340,7 @@ fn a_scripted_or_an_already_judged_record_is_refused_with_no_engine_call() {
     let world = World::new();
     let judged = std::fs::read_to_string(world.path("records/real.json"))
         .unwrap()
-        .replace("\"judgments\": []", "\"judgments\": [{\"message\":0,\"criterion\":\"c\",\"verdict\":\"pass\",\"reason\":\"\",\"grader\":{\"provider\":\"p\",\"model\":\"m\",\"cli_version\":\"1\",\"image\":\"i\"},\"rubric_version\":2,\"grader_prompt_version\":1,\"call\":1,\"usage\":[]}]");
+        .replace("\"judgments\": []", "\"judgments\": [{\"message\":0,\"criterion\":\"c\",\"verdict\":\"pass\",\"reason\":\"\",\"grader\":{\"provider\":\"p\",\"model\":\"m\",\"cli_version\":\"1\",\"image\":\"i\"},\"rubric_version\":3,\"grader_prompt_version\":1,\"call\":1,\"usage\":[]}]");
     std::fs::write(world.path("records/real.json"), judged).unwrap();
     let (code, _, stderr) = run(&world, &[]);
     assert_eq!(code, Some(2));
@@ -362,7 +400,7 @@ fn only_yes_runs_and_the_grader_gets_only_its_own_mount() {
         "{output}"
     );
     assert!(
-        output.contains("judge handoff-actionable message 0: pass"),
+        output.contains("judge final-report message 0: pass"),
         "{output}"
     );
     assert!(

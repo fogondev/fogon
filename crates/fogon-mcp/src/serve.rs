@@ -1,17 +1,14 @@
 //! Start-up of `fogon-mcp serve`: validate the flags, compose Brasa, then speak MCP on stdio.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use brasa_core::Brasa;
-use brasa_core::application::ports::SystemClock;
-use brasa_core::domain::{Policy, ProfileId};
+use brasa_core::application::ports::{NoEvidence, SystemClock};
+use brasa_core::domain::Policy;
 use brasa_mcp::{BrasaServer, Identity, Settings as ServerSettings};
 use brasa_sqlite::SqliteStore;
-use fogon_brasa::{
-    Connect, EnvRun, FogonHost, GateEvidence, RunAccess, RunPorts, Runs, project_identity,
-};
+use fogon_brasa::{Connect, EnvRun, FogonHost, RunAccess, RunPorts, Runs, project_identity};
 use fogon_multica::{MulticaOrchestrator, Timeouts};
 use rmcp::ServiceExt;
 
@@ -49,10 +46,9 @@ impl Failure {
 pub(crate) struct Settings {
     /// Space (the project), the shared project profile and agent.
     pub(crate) identity: Identity,
-    /// The role of the agent, only for the outside-reading check (D67).
-    pub(crate) role: String,
+    /// Whether the agent reads text from outside the workspace (D67): decided by its policy.
+    pub(crate) network: bool,
     pub(crate) db: PathBuf,
-    pub(crate) outside: BTreeSet<String>,
     pub(crate) budget: usize,
 }
 
@@ -60,13 +56,6 @@ pub(crate) struct Settings {
 pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
     let identity = project_identity(&args.project, &args.agent)
         .map_err(|e| Failure::Usage(format!("--project or --agent: {e}")))?;
-    ProfileId::new(args.role.as_str()).map_err(|e| Failure::Usage(format!("--role: {e}")))?;
-    let mut outside = BTreeSet::new();
-    for role in &args.outside_roles {
-        let role = ProfileId::new(role.as_str())
-            .map_err(|e| Failure::Usage(format!("--outside-role {role}: {e}")))?;
-        outside.insert(role.as_str().to_owned());
-    }
     let parent = args
         .db
         .parent()
@@ -80,9 +69,8 @@ pub(crate) fn validate(args: &ServeArgs) -> Result<Settings, Failure> {
     }
     Ok(Settings {
         identity,
-        role: args.role.clone(),
+        network: args.network,
         db: args.db.clone(),
-        outside,
         budget: usize::try_from(args.budget).unwrap_or(usize::MAX),
     })
 }
@@ -102,22 +90,16 @@ fn connect() -> Connect {
 }
 
 /// Brasa as Fogón composes it for one agent.
-pub(crate) type Memory = Brasa<SqliteStore, GateEvidence, SystemClock>;
+pub(crate) type Memory = Brasa<SqliteStore, NoEvidence, SystemClock>;
 
-/// Brasa over the database, with gate verdicts as evidence, and the host of the agent's runs.
+/// Brasa over the database, with no evidence of outcomes yet, and the host of the agent's runs.
 pub(crate) async fn compose(settings: Settings) -> Result<(Memory, FogonHost), Failure> {
     let store = SqliteStore::open(&settings.db)
         .await
         .map_err(|e| Failure::Runtime(format!("{}: {e}", settings.db.display())))?;
     let runs = Runs::new(Arc::new(EnvRun), connect());
-    let memory = Brasa::new(
-        store,
-        GateEvidence::new(runs.clone()),
-        SystemClock,
-        Policy::default(),
-    );
-    let host =
-        FogonHost::new(settings.identity, runs).reading_outside(&settings.role, settings.outside);
+    let memory = Brasa::new(store, NoEvidence, SystemClock, Policy::default());
+    let host = FogonHost::new(settings.identity, runs).reading_outside(settings.network);
     Ok((memory, host))
 }
 
@@ -158,37 +140,36 @@ mod tests {
     use super::*;
     use fogon_brasa::PROJECT_PROFILE;
 
-    fn args(project: &str, role: &str, outside: &[&str]) -> ServeArgs {
+    fn args(project: &str, agent: &str, network: bool) -> ServeArgs {
         ServeArgs {
             project: project.to_owned(),
-            role: role.to_owned(),
-            agent: "arch-1".to_owned(),
+            agent: agent.to_owned(),
             db: std::env::temp_dir().join("memory.db"),
-            outside_roles: outside.iter().map(|r| (*r).to_owned()).collect(),
+            network,
             budget: 6_000,
         }
     }
 
     #[test]
-    fn the_space_is_the_project_and_the_role_is_not_the_profile() {
-        let settings = validate(&args("fogon", "ciso", &["qa", "qa"])).unwrap();
-        assert_eq!(settings.identity.space.as_str(), "fogon");
-        assert_eq!(settings.identity.profile.as_str(), PROJECT_PROFILE);
-        assert_eq!(settings.outside, BTreeSet::from(["qa".to_owned()]));
-        // Another role of the same project gets the same memory key.
-        let other = validate(&args("fogon", "architect", &[])).unwrap();
-        assert_eq!(other.identity.space, settings.identity.space);
-        assert_eq!(other.identity.profile, settings.identity.profile);
-        // Another project does not.
-        let third = validate(&args("other", "ciso", &[])).unwrap();
-        assert_ne!(third.identity.space, settings.identity.space);
+    fn the_space_is_the_project_and_the_network_flag_comes_from_the_policy() {
+        let off = validate(&args("fogon", "fogon", false)).unwrap();
+        assert_eq!(off.identity.space.as_str(), "fogon");
+        assert_eq!(off.identity.profile.as_str(), PROJECT_PROFILE);
+        assert!(!off.network);
+        // D67: a project agent whose policy has network is the one that reads outside text.
+        let on = validate(&args("fogon", "fogon", true)).unwrap();
+        assert!(on.network);
+        assert_eq!(on.identity.space, off.identity.space);
+        // Another project does not share the memory key.
+        let third = validate(&args("other", "other", false)).unwrap();
+        assert_ne!(third.identity.space, off.identity.space);
     }
 
     #[test]
-    fn a_bad_project_or_role_is_a_usage_failure() {
+    fn a_bad_project_or_agent_is_a_usage_failure() {
         for bad in [
-            args("Bad Project", "ciso", &[]),
-            args("fogon", "Bad Role", &[]),
+            args("Bad Project", "fogon", false),
+            args("fogon", "Bad Agent", false),
         ] {
             assert_eq!(validate(&bad).unwrap_err().exit_code(), 2);
         }

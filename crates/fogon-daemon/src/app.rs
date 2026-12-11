@@ -33,7 +33,7 @@ use crate::approvals::{Approvals, Failure as ApprovalFailure};
 use crate::chat::{Chat, ChatFailure, SendInvalid, SendRequest, idempotency_key};
 use crate::engine::{Engine, ServiceError};
 use crate::events::EventLog;
-use crate::pass::{ActionFailure, MergeRequest, PassFailure, SendBackRequest};
+use crate::pass::{ActionFailure, MergeRequest, PassFailure};
 use crate::projects::{self, Loaded};
 use crate::query::{self, Pairs};
 use crate::setup;
@@ -106,7 +106,6 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
         .route("/v1/issues/{key}/pass", get(pass))
-        .route("/v1/issues/{key}/send-back", post(send_back))
         .route("/v1/issues/{key}/merge", post(merge))
         .route("/v1/events", get(events))
         .route("/v1/doctor", get(setup::doctor))
@@ -244,11 +243,6 @@ fn action_answer(result: Result<(u16, Value), ActionFailure>) -> Response {
         Err(ActionFailure::InvalidBody(why)) => {
             failure(StatusCode::BAD_REQUEST, "invalid_body", why)
         }
-        Err(ActionFailure::InvalidComment) => failure(
-            StatusCode::BAD_REQUEST,
-            "invalid_comment",
-            "the comment must be 1 to 4,000 characters",
-        ),
         Err(ActionFailure::Conflict { message, status }) => {
             let details = status.map(|status| json!({"status": status}));
             let body =
@@ -263,26 +257,6 @@ fn action_answer(result: Result<(u16, Value), ActionFailure>) -> Response {
             failure(StatusCode::BAD_GATEWAY, "github_unavailable", why)
         }
         Err(ActionFailure::State) => unreadable(),
-    }
-}
-
-/// `POST /v1/issues/{key}/send-back`: the human's comment, and the issue back one step.
-async fn send_back(
-    State(app): State<Arc<App>>,
-    Path(key): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let Some(engine) = &app.engine else {
-        return setup_required();
-    };
-    let idempotency = match write_key(&headers) {
-        Ok(key) => key,
-        Err(response) => return response,
-    };
-    match SendBackRequest::parse(&body) {
-        Ok(request) => action_answer(engine.send_back(&key, request, idempotency).await),
-        Err(error) => action_answer(Err(error)),
     }
 }
 

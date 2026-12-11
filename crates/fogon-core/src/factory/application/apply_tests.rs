@@ -102,7 +102,6 @@ async fn apply_creates_one_agent_per_project_and_a_second_sync_has_nothing_to_do
             ("web".to_owned(), Some("web".to_owned()))
         ]
     );
-    assert!(agents.iter().all(|a| a.role.is_none()));
     assert_eq!(world.state.projects(scope).await.unwrap().len(), 2);
     assert!(world.state.workflows(scope).await.unwrap().is_empty());
     assert_eq!(world.state.registry_repos(scope).await.unwrap().len(), 4);
@@ -532,7 +531,6 @@ async fn adopting_the_handmade_agent_and_project_writes_nothing_and_shows_only_u
         .unwrap()
         .unwrap();
     assert_eq!(row.project, Some(name("fogon")));
-    assert_eq!(row.role, None);
 
     let report = apply(&world, &plan.fingerprint, false).await.unwrap();
     assert_eq!(report.failure, None);

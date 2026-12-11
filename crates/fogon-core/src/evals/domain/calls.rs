@@ -99,10 +99,7 @@ mod tests {
             "Bash: multica issue comment add"
         );
         assert_eq!(bash("gh pr view 12"), "Bash: gh pr view");
-        assert_eq!(
-            bash("fogon handoff --status in_review"),
-            "Bash: fogon handoff"
-        );
+        assert_eq!(bash("fogon check --json"), "Bash: fogon check");
         assert_eq!(bash("git commit -m 'a secret message'"), "Bash: git commit");
         assert_eq!(bash("cargo test | tee out.txt"), "Bash: cargo test");
         assert_eq!(bash("make test && git push"), "Bash: make test");

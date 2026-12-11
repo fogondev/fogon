@@ -41,21 +41,17 @@ pub(crate) struct ServeArgs {
     /// project (harness v2, S2).
     #[arg(long)]
     pub(crate) project: String,
-    /// Role of the agent (for example `architect`). Not a memory key: it only tells whether the
-    /// agent reads text from outside the workspace (D67, `--outside-role`).
-    #[arg(long)]
-    pub(crate) role: String,
     /// Name of the agent that started this server.
     #[arg(long)]
     pub(crate) agent: String,
     /// Brasa's database; created (mode 0600) when missing. Its directory must exist.
     #[arg(long)]
     pub(crate) db: PathBuf,
-    /// A role whose agents can read text from outside the workspace (D67); repeat for each.
-    /// `fogon permissions install` derives them from the installed role packs.
-    #[arg(long = "outside-role")]
-    pub(crate) outside_roles: Vec<String>,
-    /// Tokens a context pack may use; `fogon permissions install` sets it per role.
+    /// The agent's policy lets it read text from outside the workspace (`network: true`, D67):
+    /// its runs count as tainted. `fogon permissions install` sets it from the agent's policy.
+    #[arg(long)]
+    pub(crate) network: bool,
+    /// Tokens a context pack may use; `fogon permissions install` sets it.
     #[arg(long, default_value_t = 6_000, value_parser = clap::value_parser!(u32).range(100..=100_000))]
     pub(crate) budget: u32,
 }

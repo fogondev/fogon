@@ -1,19 +1,12 @@
-//! `fogon eval check` and `fogon eval grade` as a user runs them, on the committed suite and on
-//! broken copies of it. Nothing here spends tokens or touches the network.
+//! `fogon eval check` and `fogon eval grade` as a user runs them, on a small suite built here and
+//! on broken copies of it. Nothing here spends tokens or touches the network.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
-
-const ROLES: [&str; 5] = ["chief-of-staff", "architect", "developer", "devops", "ciso"];
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn path_str(path: &Path) -> &str {
     path.to_str().unwrap()
@@ -30,41 +23,64 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn check(evals: &Path) -> (Option<i32>, String, String) {
-    let roles = root().join("roles");
-    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval-brigade.json");
-    let out = fogon(&[
-        "eval",
-        "check",
-        "--evals",
-        path_str(evals),
-        "--roles",
-        path_str(&roles),
-        "--workflow",
-        path_str(&workflow),
-    ]);
-    (out.status.code(), text(&out.stdout), text(&out.stderr))
+fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
+const CASE: &str = "version: 1\nid: small\ndescription: d\nfixture: kitchen-timer\nrepository: https://github.com/example/kitchen-timer\nissue:\n  key: EVAL-1\n  title: A small feature\n  description_file: description.md\nexpect:\n  comments: {count: 1}\n";
+
+const RUBRIC: &str = "version: 1\nchangelog:\n  - \"1: first\"\ngrader: {provider: claude-code, model: claude-sonnet-5-5}\ncriteria:\n  - id: no-local-paths\n    check: no_local_paths\n  - id: max-words\n    check: max_words\n    params: {max: 50}\n  - id: stands-alone\n    judge: \"Does the comment stand alone?\"\n    pass_when: \"A reader needs no other context.\"\n";
+
+/// A record of the case `small` whose one comment is `body`.
+fn record(case: &str, body: &str) -> String {
+    serde_json::json!({
+        "version": 1,
+        "case": case,
+        "label": "hand-made",
+        "inputs": {
+            "case_blob": "x", "fixture_tree": "y", "brief_version": 2, "rubric_version": 1,
+            "runner": "hand-made", "provider": null, "provider_version": null, "model": null
+        },
+        "turns": [{
+            "outcome": "exited", "exit_code": 0, "duration_ms": 10, "num_turns": 1,
+            "usage": [{
+                "provider": "claude-code", "model": "claude-sonnet-5-5",
+                "input": 120_000, "output": 4_000, "cache_read": 0, "cache_write": 0
+            }]
+        }],
+        "effects": {
+            "assignee": null,
+            "comments": [{"author": "agent", "parent": null, "body": body}],
+            "metadata": {}, "created_issues": [], "prs": [], "branches": {},
+            "unsupported_calls": [], "collect_error": null
         }
-    }
+    })
+    .to_string()
 }
 
-/// A writable copy of the committed suite.
-fn suite_copy() -> (tempfile::TempDir, PathBuf) {
+/// A suite with one case, its fixture, a rubric and two records.
+fn suite() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let evals = dir.path().join("evals");
-    copy_dir(&root().join("evals"), &evals);
+    write(&evals.join("cases/small.yaml"), CASE);
+    write(&evals.join("cases/small/description.md"), "Do it.\n");
+    write(&evals.join("fixtures/kitchen-timer/README.md"), "fixture\n");
+    write(&evals.join("rubric.yaml"), RUBRIC);
+    write(
+        &evals.join("records/small.pass.json"),
+        &record("small", "Hecho en la rama."),
+    );
+    write(
+        &evals.join("records/small.fail.json"),
+        &record("small", "see /Users/someone/work"),
+    );
     (dir, evals)
+}
+
+fn check(evals: &Path) -> (Option<i32>, String, String) {
+    let out = fogon(&["eval", "check", "--evals", path_str(evals)]);
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
 
 fn edit(path: &Path, from: &str, to: &str) {
@@ -75,64 +91,44 @@ fn edit(path: &Path, from: &str, to: &str) {
 
 /// Breaks a copy of the suite and returns what `check` says.
 fn broken(mutate: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
-    let (_dir, evals) = suite_copy();
+    let (_dir, evals) = suite();
     mutate(&evals);
     check(&evals)
 }
 
 #[test]
-fn ac1_the_committed_suite_is_valid() {
-    let (code, out, err) = check(&root().join("evals"));
+fn the_suite_is_valid() {
+    let (_dir, evals) = suite();
+    let (code, out, err) = check(&evals);
     assert_eq!(code, Some(0), "{err}");
-    assert_eq!(
-        out,
-        "evals: ok (18 cases, rubric v2, 41 records, 18 scripted)\n"
-    );
+    assert_eq!(out, "evals: ok (1 cases, rubric v1, 2 records)\n");
 }
 
 /// `(what is broken, text to find in the case file, replacement, what check must say)`.
-const CASE_EDITS: [(&str, &str, &str, &str); 8] = [
+const CASE_EDITS: [(&str, &str, &str, &str); 5] = [
     (
         "unknown field",
-        "role: chief-of-staff",
-        "role: chief-of-staff\nsurprise: 1",
-        "cases/cos-new-request: ",
+        "id: small",
+        "id: small\nsurprise: 1",
+        "cases/small: ",
+    ),
+    (
+        "a role is not part of a case any more",
+        "id: small",
+        "id: small\nrole: developer",
+        "cases/small: ",
     ),
     (
         "id differs",
-        "id: cos-new-request",
+        "id: small",
         "id: other",
         "id other differs from the file name",
     ),
     (
         "dot dot",
         "description_file: description.md",
-        "description_file: ../cos-new-request/description.md",
+        "description_file: ../small/description.md",
         "is not a relative path inside the suite",
-    ),
-    (
-        "absolute path",
-        "description_file: description.md",
-        "description_file: /etc/hosts",
-        "is not a relative path inside the suite",
-    ),
-    (
-        "role missing",
-        "role: chief-of-staff",
-        "role: cook",
-        "role cook is not in the role pack",
-    ),
-    (
-        "status not handled",
-        "status: todo",
-        "status: in_dev",
-        "role chief-of-staff does not handle status in_dev",
-    ),
-    (
-        "expected status unknown",
-        "status: spec_ready",
-        "status: nowhere",
-        "status nowhere is not in the workflow",
     ),
     (
         "unknown fixture",
@@ -143,11 +139,9 @@ const CASE_EDITS: [(&str, &str, &str, &str); 8] = [
 ];
 
 #[test]
-fn ac2_each_problem_in_a_case_is_reported_with_exit_1() {
+fn each_problem_in_a_case_is_reported_with_exit_1() {
     for (name, from, to, expected) in CASE_EDITS {
-        let (code, out, err) = broken(|evals| {
-            edit(&evals.join("cases/cos-new-request.yaml"), from, to);
-        });
+        let (code, out, err) = broken(|evals| edit(&evals.join("cases/small.yaml"), from, to));
         assert_eq!(code, Some(1), "{name}: {out}{err}");
         assert!(err.contains(expected), "{name}: {err}");
         assert_eq!(out, "", "{name}");
@@ -155,9 +149,9 @@ fn ac2_each_problem_in_a_case_is_reported_with_exit_1() {
 }
 
 #[test]
-fn ac2_a_missing_file_and_a_bad_record_are_reported() {
+fn a_missing_file_and_a_bad_record_are_reported() {
     let (code, _out, err) = broken(|evals| {
-        std::fs::remove_file(evals.join("cases/cos-new-request/description.md")).unwrap();
+        std::fs::remove_file(evals.join("cases/small/description.md")).unwrap();
     });
     assert_eq!(code, Some(1));
     assert!(
@@ -166,16 +160,15 @@ fn ac2_a_missing_file_and_a_bad_record_are_reported() {
     );
 
     let (code, _out, err) = broken(|evals| {
-        let record = evals.join("records/cos-new-request.pass.json");
         edit(
-            &record,
-            "\"case\": \"cos-new-request\"",
-            "\"case\": \"ghost\"",
+            &evals.join("records/small.pass.json"),
+            "\"case\":\"small\"",
+            "\"case\":\"ghost\"",
         );
     });
     assert_eq!(code, Some(1));
     assert!(
-        err.contains("records/cos-new-request.pass: names the missing case ghost"),
+        err.contains("records/small.pass: names the missing case ghost"),
         "{err}"
     );
 
@@ -186,13 +179,25 @@ fn ac2_a_missing_file_and_a_bad_record_are_reported() {
     assert!(err.contains("records/bad: invalid record"), "{err}");
 }
 
+#[test]
+fn the_header_criteria_of_the_old_rubric_are_refused() {
+    let (code, _out, err) = broken(|evals| {
+        edit(
+            &evals.join("rubric.yaml"),
+            "check: max_words",
+            "check: header_valid",
+        );
+    });
+    assert_ne!(code, Some(0), "{err}");
+}
+
 #[cfg(unix)]
 #[test]
-fn ac2_a_symlink_leaving_the_suite_is_reported() {
-    let (dir, evals) = suite_copy();
+fn a_symlink_leaving_the_suite_is_reported() {
+    let (dir, evals) = suite();
     let outside = dir.path().join("secret.md");
     std::fs::write(&outside, "outside").unwrap();
-    let file = evals.join("cases/cos-new-request/description.md");
+    let file = evals.join("cases/small/description.md");
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&outside, &file).unwrap();
     let (code, _out, err) = check(&evals);
@@ -213,47 +218,11 @@ fn an_unreadable_directory_is_exit_2() {
     );
 }
 
-fn records() -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(root().join("evals/records"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    found.sort();
-    found
-}
-
-#[test]
-fn ac5_ac6_every_committed_record_grades_to_its_golden() {
-    let evals = root().join("evals");
-    assert_eq!(records().len(), 41);
-    for record in records() {
-        let name = record.file_name().unwrap().to_str().unwrap().to_owned();
-        let out = fogon(&[
-            "eval",
-            "grade",
-            "--json",
-            "--evals",
-            path_str(&evals),
-            path_str(&record),
-        ]);
-        let golden = std::fs::read_to_string(evals.join("expected").join(&name)).unwrap();
-        let expected: Value = serde_json::from_str(&golden).unwrap();
-        let mut got: Value = serde_json::from_slice(&out.stdout).unwrap();
-        for grade in got.as_array_mut().unwrap() {
-            grade["duration_ms"] = 0.into();
-        }
-        assert_eq!(got, expected, "{name}");
-        let passes = name.ends_with(".pass.json");
-        assert_eq!(out.status.code(), Some(i32::from(!passes)), "{name}");
-        assert_eq!(expected[0]["passed"], passes, "{name}");
-    }
-}
-
 #[test]
 fn grade_prints_a_readable_report_and_exit_1_when_any_fails() {
-    let evals = root().join("evals");
-    let pass = evals.join("records/cos-new-request.pass.json");
-    let fail = evals.join("records/developer-small-feature.fail.json");
+    let (_dir, evals) = suite();
+    let pass = evals.join("records/small.pass.json");
+    let fail = evals.join("records/small.fail.json");
     let out = fogon(&[
         "eval",
         "grade",
@@ -264,28 +233,38 @@ fn grade_prints_a_readable_report_and_exit_1_when_any_fails() {
     ]);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
-    assert!(
-        stdout.contains("PASS cos-new-request [hand-made]"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("cost: $0.510000 (estimated)"), "{stdout}");
-    assert!(stdout.contains("FAIL developer-small-feature"), "{stdout}");
-    assert!(
-        stdout.contains("  status: observed \"in_dev\", expected \"integration\""),
-        "{stdout}"
-    );
+    assert!(stdout.contains("PASS small [hand-made]"), "{stdout}");
+    assert!(stdout.contains("FAIL small [hand-made]"), "{stdout}");
+    assert!(stdout.contains("rubric no-local-paths"), "{stdout}");
 }
 
 #[test]
-fn ac6_an_invalid_or_unreadable_record_is_exit_2() {
+fn grade_json_has_one_grade_per_record() {
+    let (_dir, evals) = suite();
+    let pass = evals.join("records/small.pass.json");
+    let out = fogon(&[
+        "eval",
+        "grade",
+        "--json",
+        "--evals",
+        path_str(&evals),
+        path_str(&pass),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let grades: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(grades[0]["case"], "small");
+    assert_eq!(grades[0]["passed"], true);
+    assert_eq!(grades[0]["tokens"]["input"], 120_000);
+}
+
+#[test]
+fn an_invalid_or_unreadable_record_is_exit_2() {
     let dir = tempfile::tempdir().unwrap();
-    let evals = root().join("evals");
+    let (_suite, evals) = suite();
     let bad = dir.path().join("bad.json");
     std::fs::write(&bad, "{\"version\": 1}").unwrap();
     let ghost = dir.path().join("ghost.json");
-    let pass = std::fs::read_to_string(evals.join("records/cos-new-request.pass.json")).unwrap();
-    let renamed = pass.replace("\"case\": \"cos-new-request\"", "\"case\": \"ghost\"");
-    std::fs::write(&ghost, renamed).unwrap();
+    std::fs::write(&ghost, record("ghost", "x")).unwrap();
     for record in [bad, ghost, dir.path().join("missing.json")] {
         let out = fogon(&[
             "eval",
@@ -305,46 +284,9 @@ fn ac6_an_invalid_or_unreadable_record_is_exit_2() {
 }
 
 #[test]
-fn ac7_a_subscription_provider_shows_tokens_only() {
-    let dir = tempfile::tempdir().unwrap();
-    let factory = dir.path().join("factory.yaml");
-    let mut yaml = String::from(
-        "orchestrator:\n  type: multica\n  url: https://multica.example.test\n  token: ${MULTICA_API_TOKEN}\n  workspace: ws\nproviders:\n  - id: claude-code\n    billing: subscription\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagents:\n",
-    );
-    for role in ROLES {
-        write!(
-            yaml,
-            "  - name: {role}\n    role: {role}\n    provider: claude-code\n    runtime: local\n"
-        )
-        .unwrap();
+fn the_removed_subcommands_are_gone() {
+    for sub in ["compare", "replay"] {
+        let out = fogon(&["eval", sub]);
+        assert_eq!(out.status.code(), Some(2), "{sub}");
     }
-    yaml.push_str("projects:\n  - name: fogon\n    integration_gate: devops\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\n    team:\n");
-    for role in ROLES {
-        writeln!(yaml, "      - {role}").unwrap();
-    }
-    yaml.push_str("human:\n  language: es\n");
-    std::fs::write(&factory, yaml).unwrap();
-    let evals = root().join("evals");
-    let record = evals.join("records/cos-new-request.pass.json");
-    let out = Command::new(env!("CARGO_BIN_EXE_fogon"))
-        .args([
-            "eval",
-            "grade",
-            "--json",
-            "--evals",
-            path_str(&evals),
-            "--factory",
-            path_str(&factory),
-            path_str(&record),
-        ])
-        .env("MULTICA_API_TOKEN", "mul_not_a_real_token")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let grades: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        grades[0]["cost"],
-        serde_json::json!({"micro_usd": null, "basis": "tokens only"})
-    );
-    assert_eq!(grades[0]["tokens"]["input"], 120_000);
 }

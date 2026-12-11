@@ -117,8 +117,6 @@ pub struct ProjectChange {
     pub name: Name,
     /// URL of the home repository.
     pub home_repo: String,
-    /// Team agent names of the old brigade: always empty for a project with its own agent.
-    pub team: Vec<Name>,
     /// Every URL the project should have as `github_repo` resources.
     pub repos: Vec<String>,
     /// The URLs to attach.

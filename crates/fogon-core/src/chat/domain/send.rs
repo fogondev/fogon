@@ -7,7 +7,7 @@ pub const MAX_SEND_TEXT: usize = 8_000;
 
 /// The content of a human message: fogond's header, then the text. The header is written here,
 /// never taken from the request; a text that itself starts with `fogon:` or a fenced block stays
-/// text after it (the Chief of Staff role treats only the first header).
+/// text after it (the agent treats only the first header).
 ///
 /// An answer to a card adds `reply_to` (the card's id) and `choice` (an option id); both come
 /// validated as ids by the caller, so neither can carry a line break.

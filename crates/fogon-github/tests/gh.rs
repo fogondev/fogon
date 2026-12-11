@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fogon_core::workflow::application::Forge;
+use fogon_core::check::application::Forge;
 use fogon_github::{GhError, GhForge};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

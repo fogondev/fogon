@@ -7,36 +7,28 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fogon_core::factory::application::{
     ApplyReport, Clock, DoctorReport, DoctorState, OrchestratorAccess, StateStore, SyncContext,
-    SyncError, SyncPlan, WorkflowTemplate, apply_sync, plan_sync, run_doctor, workflow_policy,
+    SyncError, SyncPlan, apply_sync, plan_sync, run_doctor,
 };
-use fogon_core::factory::domain::{Factory, RemoteId, Role, StateScope, Timestamp};
+use fogon_core::factory::domain::{Factory, StateScope, Timestamp};
 use fogon_core::metrics::application::{
     ActivityContext, ActivityFilter, ActivityRun, BoardContext, CollectContext, CollectSummary,
-    MetricsError, ReportRules, StatsDocument, activity_page, collect_usage, service_board,
-    service_snapshot, usage_report,
+    MetricsError, StatsDocument, activity_page, collect_usage, service_board, service_snapshot,
+    usage_report,
 };
 use fogon_core::metrics::domain::{
     Board, Burner, CostRules, EventPayload, IssueRef, KitchenState, PassItem, RailItem, RunView,
-    Snapshot, StageRules, diff,
+    Snapshot, diff,
 };
 use fogon_core::shared::domain::{Name, format_rfc3339, quote};
-use fogon_core::workflow::application::{
-    Candidate, MoveCheckCycle, RunCycle, RunPorts, check_moves, route_runs,
-};
-use fogon_core::workflow::domain::transitions::WorkflowPolicy;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
 use serde_json::{Value, json};
 use tokio::time::{MissedTickBehavior, interval};
 
-use fogon_sandbox::recipe_files::RecipeFiles;
-
 use crate::approvals::{AgentsSetup, Approvals};
 use crate::chat::Chat;
 use crate::events::EventLog;
-use crate::pass::{
-    ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, SendBackRequest, Tuning,
-};
+use crate::pass::{ActionFailure, MergeRequest, PassFailure, PassHub, PassSetup, Round, Tuning};
 use crate::projects::{pass_setup, roster};
 use crate::runs::{Live, Tracker, fetch};
 use crate::swap::Swap;
@@ -81,8 +73,6 @@ pub(crate) struct Engine {
     store: SqliteStateStore,
     orchestrator: Arc<MulticaOrchestrator>,
     scope: StateScope,
-    /// The workflow's stages and gates; `now` is replaced per request.
-    stages: StageRules,
     /// Prices and billing of the factory, built once at start.
     costing: CostRules,
     events: Arc<EventLog>,
@@ -90,37 +80,30 @@ pub(crate) struct Engine {
     /// The work directory of each run in flight, for the approval cards.
     tracker: Mutex<Tracker>,
     chat: Arc<Chat>,
-    /// The pass: linked pull requests, GitHub facts and what the gates checked.
+    /// The pass: linked pull requests and GitHub facts.
     pass: PassHub,
-    /// What the routing builds the workflow tables from.
-    routing: Routing,
+    /// The factory and where `factory.yaml` is.
+    source: FactorySource,
     /// The approval cards: detection from the run messages and the decisions. `None` when the
     /// factory's file is not known.
     approvals: Option<Approvals>,
-    /// Runs the routing looked at and skipped last cycle: they go after the rest (N1). Kept in
-    /// memory: after a restart the order starts again from the oldest run.
-    deferred: Mutex<HashSet<String>>,
-    /// The human's member id, read once (`getCurrentUser`) and kept: the author of routing notes.
-    human: Mutex<Option<RemoteId>>,
 }
 
-/// The factory and the workflow template: with the synced state, the tables of the routing.
-pub(crate) struct Routing {
+/// The factory and where its file is.
+pub(crate) struct FactorySource {
     /// Replaced when a project is added or removed.
     pub(crate) factory: Swap<Factory>,
-    pub(crate) template: WorkflowTemplate,
     /// Where `factory.yaml` is (the approval cards change it) and the agents' machine.
     pub(crate) file: Option<(std::path::PathBuf, AgentsSetup)>,
 }
 
-/// What the engine is built from besides the store, the orchestrator and the scope: the stage
-/// rules, the costing, the chat roster, the pass setup and the routing's inputs.
+/// What the engine is built from besides the store, the orchestrator and the scope: the costing,
+/// the chat roster, the pass setup and the factory.
 pub(crate) type EngineParts = (
-    StageRules,
     CostRules,
     Vec<(String, Option<String>)>,
     PassSetup,
-    Routing,
+    FactorySource,
 );
 
 impl Engine {
@@ -128,21 +111,16 @@ impl Engine {
         store: SqliteStateStore,
         orchestrator: MulticaOrchestrator,
         scope: StateScope,
-        (stages, costing, roster, setup, routing): EngineParts,
+        (costing, roster, setup, source): EngineParts,
         events: Arc<EventLog>,
     ) -> Self {
         let orchestrator = Arc::new(orchestrator);
         let pass = PassHub::new(
-            (
-                orchestrator.clone(),
-                store.clone(),
-                scope.clone(),
-                events.clone(),
-            ),
+            (orchestrator.clone(), events.clone()),
             setup,
             Tuning::from_env(),
         );
-        let approvals = routing.file.as_ref().map(|(path, agents)| {
+        let approvals = source.file.as_ref().map(|(path, agents)| {
             Approvals::new(
                 (
                     store.clone(),
@@ -150,7 +128,7 @@ impl Engine {
                     scope.clone(),
                     events.clone(),
                 ),
-                (*routing.factory.get()).clone(),
+                (*source.factory.get()).clone(),
                 path.clone(),
                 agents,
             )
@@ -166,33 +144,28 @@ impl Engine {
             store,
             orchestrator,
             scope,
-            stages,
             costing,
             events,
             status: Mutex::new(Status::default()),
             tracker: Mutex::new(Tracker::default()),
             chat,
             pass,
-            routing,
+            source,
             approvals,
-            deferred: Mutex::new(HashSet::new()),
-            human: Mutex::new(None),
         }
     }
 
-    /// The chat of the Chief of Staff.
+    /// The chat with the project's agent.
     pub(crate) fn chat(&self) -> &Arc<Chat> {
         &self.chat
     }
 
-    /// Puts a reloaded factory in front of everything the engine read from it: the routing's
-    /// tables, the chat roster and the pass's repositories. The orchestrator, the state and the
+    /// Puts a reloaded factory in front of everything the engine read from it: the chat roster and the pass's repositories. The orchestrator, the state and the
     /// workflow do not change with a project.
     pub(crate) fn reload(&self, factory: &Arc<Factory>) {
-        self.routing.factory.set(factory.clone());
+        self.source.factory.set(factory.clone());
         self.chat.reload(roster(factory));
-        self.pass
-            .reload_repos(pass_setup(factory, &self.routing.template).repos.get());
+        self.pass.reload_repos(pass_setup(factory).repos.get());
     }
 
     /// The names of the projects the state holds a Multica id for.
@@ -257,7 +230,6 @@ impl Engine {
             state: &self.store,
             store: &self.store,
             scope: &self.scope,
-            gates: &self.stages.gates,
             now,
             day: local_day(now).await,
         }
@@ -295,12 +267,9 @@ impl Engine {
     /// `collector.recovered`; every success after the first appends the diff of the snapshot
     /// against the last one (the first only sets the baseline).
     async fn cycle(&self) {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let recipes = RecipeFiles::of_home(home.as_deref());
         let ctx = CollectContext {
             state: &self.store,
             source: &*self.orchestrator,
-            recipes: &recipes,
             store: &self.store,
             scope: &self.scope,
             clock: &SystemClock,
@@ -325,23 +294,21 @@ impl Engine {
                     let previous = status.snapshot.replace(next.clone());
                     let baseline = previous.is_none();
                     let mut done = Vec::new();
-                    let mut moved = Vec::new();
                     if let Some(previous) = previous {
                         for payload in diff(&previous, &next) {
                             if let Some(issue) = reached_the_pass(&payload) {
                                 self.chat.notice(issue, SystemClock.now());
                             }
-                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload {
-                                moved.push(issue.key.clone());
-                                if issue.status == "done" {
-                                    done.push(issue.clone());
-                                }
+                            if let EventPayload::IssueStatusChanged { issue, .. } = &payload
+                                && issue.status == "done"
+                            {
+                                done.push(issue.clone());
                             }
                             let (kind, data) = payload_json(&payload);
                             self.events.append(kind, &data);
                         }
                     }
-                    Some((next, baseline, done, moved))
+                    Some((next, baseline, done))
                 }
                 Err(message) => {
                     if !std::mem::replace(&mut status.failing, true) {
@@ -353,139 +320,12 @@ impl Engine {
                 }
             }
         };
-        if let Some((next, baseline, done, moved)) = tracked {
+        if let Some((next, baseline, done)) = tracked {
             self.track(&next, baseline).await;
-            self.chat.scan_notes(&next).await;
             if !baseline {
-                self.check_moves(&next, &moved).await;
                 self.track_pass(&next, done).await;
             }
         }
-    }
-
-    /// The routing's move check (FOGO-174), after a successful cycle that is not the baseline:
-    /// queues the issues of the runs that ended and of the status changes, then reads and checks
-    /// the oldest queued ones. It only reads Multica. A failed read or a state failure is one line
-    /// in the collector's `last_error`, never a `collector.failed` event.
-    async fn check_moves(&self, snapshot: &Snapshot, moved: &[String]) {
-        // `routing: off` (factory.yaml) records nothing and writes nothing.
-        let factory = self.routing.factory.get();
-        if !factory.routing() {
-            return;
-        }
-        let (Ok(agents), Ok(projects)) = (
-            self.store.agents(&self.scope).await,
-            self.store.projects(&self.scope).await,
-        ) else {
-            return self.routing_failed("the routing state could not be read".to_owned());
-        };
-        // Without a synced state there are no tables: nothing to check yet.
-        let Ok(Some(policy)) =
-            workflow_policy(&factory, &self.routing.template, &agents, &projects)
-        else {
-            return;
-        };
-        let finished: Vec<_> = snapshot
-            .runs()
-            .filter_map(|(run, id, issue)| Some((id.clone(), issue.key.clone(), run.completed_at?)))
-            .collect();
-        let changed: Vec<_> = snapshot
-            .issues()
-            .filter(|(issue, _)| moved.contains(&issue.key))
-            .map(|(issue, id)| (id.clone(), issue.key.clone()))
-            .collect();
-        let cycle = MoveCheckCycle {
-            scope: &self.scope,
-            policy: &policy,
-            now: SystemClock.now(),
-            finished: &finished,
-            changed: &changed,
-        };
-        let Ok(mut lines) = check_moves(&*self.orchestrator, &self.store, &cycle).await else {
-            return self.routing_failed("the routing state could not be written".to_owned());
-        };
-        match self.route_runs(snapshot, &policy).await {
-            Ok(more) => lines.extend(more),
-            Err(()) => lines.push("the routing state could not be written".to_owned()),
-        }
-        if let Some(first) = lines.first() {
-            let more = lines.len() - 1;
-            let line = if more == 0 {
-                first.clone()
-            } else {
-                format!("{first} (and {more} more)")
-            };
-            self.routing_failed(line);
-        }
-    }
-
-    /// The run routing (FOGO-186), right after the move check of the same cycle.
-    async fn route_runs(
-        &self,
-        snapshot: &Snapshot,
-        policy: &WorkflowPolicy,
-    ) -> Result<Vec<String>, ()> {
-        let candidates: Vec<Candidate> = snapshot
-            .runs()
-            .filter(|(run, _, _)| !run.in_flight)
-            .filter_map(|(run, issue_id, issue)| {
-                Some(Candidate {
-                    run: RemoteId::new(run.id.clone()).ok()?,
-                    issue: issue_id.clone(),
-                    key: issue.key.clone(),
-                    completed: run.completed_at?,
-                })
-            })
-            .collect();
-        let deferred = self
-            .deferred
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let human = self.human().await;
-        let cycle = RunCycle {
-            scope: &self.scope,
-            policy,
-            now: SystemClock.now(),
-            candidates: &candidates,
-            deferred: &deferred,
-            human: human.as_ref(),
-        };
-        let ports = RunPorts {
-            source: &*self.orchestrator,
-            runs: &*self.orchestrator,
-            writes: &*self.orchestrator,
-            queue: &self.store,
-            rows: &self.store,
-        };
-        let report = route_runs(&ports, &cycle).await.map_err(drop)?;
-        *self.deferred.lock().unwrap_or_else(PoisonError::into_inner) = report.skipped;
-        Ok(report.lines)
-    }
-
-    /// The human's member id: read once, and again next cycle only while it is unknown.
-    async fn human(&self) -> Option<RemoteId> {
-        let known = self
-            .human
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if known.is_some() {
-            return known;
-        }
-        let read = self.orchestrator.current_user().await.ok();
-        self.human
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone_from(&read);
-        read
-    }
-
-    fn routing_failed(&self, line: String) {
-        self.status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .last_error = Some(line);
     }
 
     /// The pass's part of a successful cycle that is not the baseline: refreshes the pull requests
@@ -512,21 +352,6 @@ impl Engine {
             .await
             .map_err(|_| PassFailure::State)?;
         self.pass.pass(&snapshot, key).await
-    }
-
-    /// `POST /v1/issues/{key}/send-back`.
-    pub(crate) async fn send_back(
-        &self,
-        key: &str,
-        request: SendBackRequest,
-        idempotency: Option<&str>,
-    ) -> Result<(u16, Value), ActionFailure> {
-        let snapshot = service_snapshot(&self.context().await)
-            .await
-            .map_err(|_| ActionFailure::State)?;
-        self.pass
-            .send_back(&snapshot, key, request, idempotency)
-            .await
     }
 
     /// `POST /v1/issues/{key}/merge`.
@@ -622,23 +447,14 @@ impl Engine {
         }))
     }
 
-    /// The body of `GET /v1/stats` for `[since, until)`: the `fogon.stats/v1` document, with the
+    /// The body of `GET /v1/stats` for `[since, until)`: the `fogon.stats/v2` document, with the
     /// collection of the last successful cycle.
     pub(crate) async fn stats(
         &self,
         since: Timestamp,
         until: Timestamp,
     ) -> Result<StatsDocument, ServiceError> {
-        let now = SystemClock.now();
-        let stages = StageRules {
-            now,
-            ..self.stages.clone()
-        };
-        let rules = ReportRules {
-            costing: &self.costing,
-            stages: &stages,
-        };
-        let report = usage_report(&self.store, &self.scope, since, until, &rules)
+        let report = usage_report(&self.store, &self.scope, since, until, &self.costing)
             .await
             .map_err(|_| ServiceError::State)?;
         let collection = self
@@ -747,7 +563,7 @@ fn rail_json(item: &RailItem) -> Value {
 fn burner_json(burner: &Burner) -> Value {
     json!({
         "agent": burner.agent,
-        "role": burner.role.id(),
+        "project": burner.project,
         "state": burner.state.id(),
         "issue": burner.issue.as_ref().map(issue_json),
         "on_burner_seconds": burner.on_burner_seconds,
@@ -778,7 +594,6 @@ fn run_json(run: &RunView) -> Value {
     json!({
         "id": run.id,
         "agent": run.agent,
-        "role": run.role.map(Role::id),
         "status": run.status,
         "in_flight": run.in_flight,
         "created_at": rfc3339(run.created_at),
@@ -851,7 +666,6 @@ fn board_json(board: &Board, collected_at: Option<Timestamp>) -> Value {
         "pass": board.pass.iter().map(pass_json).collect::<Vec<_>>(),
         "today": {
             "served": board.today.served,
-            "sent_back": board.today.sent_back,
             "burned": board.today.burned,
         },
     })

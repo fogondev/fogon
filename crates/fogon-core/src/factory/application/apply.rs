@@ -389,7 +389,6 @@ impl<'a> Applier<'a> {
                 let row = AgentState {
                     id: id.clone(),
                     name: agent.name.clone(),
-                    role: None,
                     project: Some(agent.project.clone()),
                     provider: agent.provider,
                     runtime: runtime.id,
@@ -402,7 +401,6 @@ impl<'a> Applier<'a> {
             None => {
                 let new = NewAgent {
                     name: agent.name.clone(),
-                    role: None,
                     project: Some(agent.project.clone()),
                     provider: agent.provider,
                     runtime: runtime.id,
@@ -427,28 +425,15 @@ impl<'a> Applier<'a> {
         Ok(())
     }
 
-    async fn team_ids(&self, project: &ProjectChange) -> Result<Vec<FogonId>, SyncError> {
-        let mut ids = Vec::new();
-        for name in &project.team {
-            let row = self.ctx.state.agent(self.ctx.scope, name).await?;
-            ids.push(
-                row.ok_or_else(|| internal("a team agent without a state row"))?
-                    .id,
-            );
-        }
-        Ok(ids)
-    }
-
     async fn project(
         &mut self,
         change: &PlannedChange,
         project: &ProjectChange,
     ) -> Result<(), SyncError> {
-        let team = self.team_ids(project).await?;
         if change.action == PlanAction::Create {
-            self.create_project(change, project, team).await
+            self.create_project(change, project).await
         } else {
-            self.update_project(change, project, team).await
+            self.update_project(change, project).await
         }
     }
 
@@ -456,7 +441,6 @@ impl<'a> Applier<'a> {
         &mut self,
         change: &PlannedChange,
         project: &ProjectChange,
-        team: Vec<FogonId>,
     ) -> Result<(), SyncError> {
         let state = self.ctx.state;
         let scope = self.ctx.scope;
@@ -471,7 +455,6 @@ impl<'a> Applier<'a> {
                 id: id.clone(),
                 name: project.name.clone(),
                 home_repo: project.home_repo.clone(),
-                team,
                 remote_id: remote.clone(),
             };
             state.update_project(scope, row).await?;
@@ -480,7 +463,6 @@ impl<'a> Applier<'a> {
             let new = NewProject {
                 name: project.name.clone(),
                 home_repo: project.home_repo.clone(),
-                team,
                 remote_id: remote.clone(),
             };
             state.insert_project(scope, new).await?.id
@@ -499,7 +481,6 @@ impl<'a> Applier<'a> {
         &mut self,
         change: &PlannedChange,
         project: &ProjectChange,
-        team: Vec<FogonId>,
     ) -> Result<(), SyncError> {
         let state = self.ctx.state;
         let scope = self.ctx.scope;
@@ -523,10 +504,9 @@ impl<'a> Applier<'a> {
         }
         let row = state.project(scope, &project.name).await?;
         if let Some(row) = row
-            && (row.team != team || row.home_repo != project.home_repo)
+            && row.home_repo != project.home_repo
         {
             let updated = ProjectState {
-                team,
                 home_repo: project.home_repo.clone(),
                 ..row
             };

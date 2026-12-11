@@ -7,7 +7,7 @@ use std::str::FromStr;
 use fogon_core::factory::application::{StateError, StateStore};
 use fogon_core::factory::domain::{
     ChangeAction, EntityKind, NewAgent, NewProject, NewRuntime, NewSyncRun, Provider, RemoteId,
-    Role, RuntimeKind, StateScope, SyncChange, SyncOutcome, Timestamp,
+    RuntimeKind, StateScope, SyncChange, SyncOutcome, Timestamp,
 };
 use fogon_core::shared::domain::Name;
 use fogon_sqlite::SqliteStateStore;
@@ -239,7 +239,7 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
     plant(
         &path,
         &[
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (17, 'future', 0)",
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (18, 'future', 0)",
             "CREATE TABLE future_things (id TEXT)",
         ],
     )
@@ -252,8 +252,8 @@ async fn ac8_a_newer_fogon_file_with_an_unknown_table_is_newer_schema() -> TestR
     assert_eq!(
         error,
         StateError::NewerSchema {
-            found: 17,
-            supported: 16
+            found: 18,
+            supported: 17
         }
     );
     assert_eq!(std::fs::read(&path)?, before);
@@ -306,7 +306,6 @@ async fn ac9_metacharacters_round_trip_exactly() -> TestResult {
                 &scope,
                 NewAgent {
                     name: Name::from_str(&n)?,
-                    role: Some(Role::Developer),
                     project: None,
                     provider: Provider::ClaudeCode,
                     runtime: runtime.id.clone(),
@@ -320,7 +319,6 @@ async fn ac9_metacharacters_round_trip_exactly() -> TestResult {
                 NewProject {
                     name: Name::from_str(&n)?,
                     home_repo: format!("https://example.com/{value}"),
-                    team: vec![agent.id.clone()],
                     remote_id: RemoteId::new(format!("pr-{value}"))?,
                 },
             )

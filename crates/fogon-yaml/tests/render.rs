@@ -3,8 +3,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
 use fogon_core::factory::domain::{
-    AgentDraft, AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectDraft,
-    RepoDraft, RuntimeDraft,
+    AllowDraft, FactoryDraft, HumanDraft, OrchestratorDraft, PriceDraft, ProjectAllowDraft,
+    ProjectDraft, RepoDraft, RuntimeDraft,
 };
 use fogon_yaml::{parse_factory, render_factory};
 
@@ -46,17 +46,9 @@ fn draft(text: &str) -> FactoryDraft {
             kind: Some("host".to_owned()),
             machine: Some(text.to_owned()),
         }],
-        agents: vec![AgentDraft {
-            name: text.to_owned(),
-            display_name: Some(text.to_owned()),
-            role: text.to_owned(),
-            provider: text.to_owned(),
-            runtime: text.to_owned(),
-            personality: Some(text.to_owned()),
-            autonomy: Some(text.to_owned()),
-            verbosity: None,
-            strictness: Some(text.to_owned()),
-            allow: vec![
+        allow: vec![ProjectAllowDraft {
+            project: text.to_owned(),
+            rules: vec![
                 AllowDraft {
                     command: Some(text.to_owned()),
                     multica: None,
@@ -82,8 +74,6 @@ fn draft(text: &str) -> FactoryDraft {
             ],
             agent_profile: None,
             done_criteria: Vec::new(),
-            team: vec![text.to_owned()],
-            integration_gate: Some(text.to_owned()),
             base_branch: Some(text.to_owned()),
         }],
         human: Some(HumanDraft {
@@ -93,7 +83,6 @@ fn draft(text: &str) -> FactoryDraft {
         attribution: Some(false),
         stack_commands: Some(vec![text.to_owned()]),
         telemetry: Some(true),
-        routing: None,
     }
 }
 
@@ -134,5 +123,5 @@ fn empty_lists_and_sections_round_trip() {
     let back = parse_factory("rendered", &render_factory(&original)).unwrap();
     assert_eq!(back.orchestrator, original.orchestrator);
     assert_eq!(back.human, original.human);
-    assert!(back.agents.is_empty() && back.projects.is_empty());
+    assert!(back.allow.is_empty() && back.projects.is_empty());
 }

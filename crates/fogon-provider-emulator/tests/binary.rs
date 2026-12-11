@@ -221,7 +221,7 @@ fn example_scripts_answer_like_the_real_cli() {
     let brigade = examples.join("claude-brigade.json");
     let o = run(BIN, Some(&brigade), &["--version"], &[]);
     assert_eq!(text(&o.stdout), "2.1.337 (Claude Code)\n");
-    let dir = [("CLAUDE_CONFIG_DIR", "/t/roles/ciso/claude")];
+    let dir = [("CLAUDE_CONFIG_DIR", "/t/stations/ciso/claude")];
     let with_token = [dir[0], ("CLAUDE_CODE_OAUTH_TOKEN", "t")];
     let o = run(BIN, Some(&brigade), &["auth", "status"], &with_token);
     assert_eq!(o.status.code(), Some(0));
@@ -232,7 +232,7 @@ fn example_scripts_answer_like_the_real_cli() {
 
     let mixed = examples.join("claude-mixed.json");
     let status = |role: &str, token: bool| {
-        let config = format!("/t/roles/{role}/claude");
+        let config = format!("/t/stations/{role}/claude");
         let mut envs = vec![("CLAUDE_CONFIG_DIR", config.as_str())];
         if token {
             envs.push(("CLAUDE_CODE_OAUTH_TOKEN", "t"));

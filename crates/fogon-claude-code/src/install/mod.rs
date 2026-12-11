@@ -1,4 +1,4 @@
-//! Installs the roles' permission files into a `.fogon` directory and checks them for drift.
+//! Installs the project agents' permission files into a `.fogon` directory and checks them for drift.
 //!
 //! It never runs a program, never switches users and never follows a symlink inside the
 //! directory it writes. The person who owns the agent user runs it as that user.
@@ -12,26 +12,25 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use fogon_core::factory::application::{
-    CiGateProject, CiGateSettings, Drift, InstallOptions, InstallReport, McpSettings,
-    PermissionsError, PermissionsInstaller, ProjectAgent, RenderedFile, RolePolicy,
+    AgentPolicy, Drift, InstallOptions, InstallReport, McpSettings, PermissionsError,
+    PermissionsInstaller, ProjectAgent, RenderedFile,
 };
 use fogon_core::factory::domain::{AllowRule, StackCommands};
-use fogon_core::shared::domain::valid_branch;
 
 use self::render::{
-    AllowRecord, CI_GATE_ROLE, CiGateRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks,
-    ProjectAgentRecord, hook_command, mcp_json, policy_json, runs_qa, settings_json,
+    AllowRecord, MANIFEST_FORMAT, Manifest, McpRecord, MemoryHooks, ProjectAgentRecord,
+    hook_command, mcp_json, policy_json, settings_json,
 };
 
 /// Largest manifest or generated file read back, in bytes.
 const MAX_READ: u64 = 64 * 1024;
 const MANIFEST: &str = "permissions.json";
 
-/// The command of the `PreToolUse` hook of `role`, exactly as the generated `settings.json` holds
+/// The command of the `PreToolUse` hook of the agent of `station`, exactly as the generated `settings.json` holds
 /// it, which Claude Code names in brackets in the hook's error text (the approval cards match it).
 #[must_use]
-pub fn guard_hook_command(guard: &str, dir: &str, role: &str) -> String {
-    hook_command(guard, dir, role)
+pub fn guard_hook_command(guard: &str, dir: &str, station: &str) -> String {
+    hook_command(guard, dir, station)
 }
 
 /// The installer that writes to the local filesystem.
@@ -111,7 +110,7 @@ struct Layout {
 /// The files of `fogon permissions install`: Claude Code's OS sandbox on (D68) unless the
 /// options turn it off for a microVM (D82).
 fn layout(
-    policies: &[RolePolicy],
+    policies: &[AgentPolicy],
     guard: &str,
     dirs: (&Path, &str),
     options: &InstallOptions,
@@ -120,39 +119,32 @@ fn layout(
 }
 
 fn layout_with(
-    policies: &[RolePolicy],
+    policies: &[AgentPolicy],
     guard: &str,
     (dir, dir_text): (&Path, &str),
     options: &InstallOptions,
     os_sandbox: bool,
 ) -> Layout {
     let mcp = options.mcp.as_ref();
-    let mut outside: Vec<&str> = policies
-        .iter()
-        .filter(|policy| policy.network)
-        .map(|policy| policy.role.as_str())
-        .collect();
-    outside.sort_unstable();
-    let mut dirs = vec![dir.to_path_buf(), dir.join("roles")];
+    let mut dirs = vec![dir.to_path_buf(), dir.join("stations")];
     let mut files = Vec::new();
     for policy in policies {
-        let role_dir = dir.join("roles").join(&policy.role);
-        let claude = role_dir.join("claude");
+        let station_dir = dir.join("stations").join(&policy.station);
+        let claude = station_dir.join("claude");
         files.push((
-            role_dir.join("policy.json"),
-            policy_json(policy, options.open_commands, options.workflow.as_ref()),
+            station_dir.join("policy.json"),
+            policy_json(policy, options.open_commands),
         ));
-        // The mechanical gate has no memory and no MCP server (CISO N3).
-        let memory = mcp
-            .filter(|_| policy.role != CI_GATE_ROLE)
-            .and_then(|mcp| Some((mcp, mcp.agents.get(&policy.role)?)));
-        if let Some((mcp, agent)) = memory {
+        // The agent's memory is its project's (D105): a station with no project has none.
+        let memory = mcp.and_then(|mcp| Some((mcp, mcp.project_of(&policy.station)?)));
+        if let Some((mcp, project)) = memory {
             files.push((
-                role_dir.join("mcp.json"),
-                mcp_json(&policy.role, agent, mcp, &outside),
+                station_dir.join("mcp.json"),
+                mcp_json(&policy.station, project, mcp, policy.network),
             ));
         }
-        let hooks = memory.map(|(mcp, agent)| MemoryHooks::new(&policy.role, agent, mcp, &outside));
+        let hooks = memory
+            .map(|(mcp, project)| MemoryHooks::new(&policy.station, project, mcp, policy.network));
         files.push((
             claude.join("settings.json"),
             settings_json(
@@ -163,24 +155,24 @@ fn layout_with(
                 hooks.as_ref(),
             ),
         ));
-        dirs.push(role_dir);
+        dirs.push(station_dir);
         dirs.push(claude);
     }
     // QA's sandbox may bind sockets here and nowhere else (ADR 0016). The install makes it, outside
     // every sandbox, so the runner finds a private directory of this user and never has to create it.
-    if policies.iter().any(|policy| runs_qa(policy, options)) {
+    if !policies.is_empty() {
         dirs.push(dir.join("run"));
         dirs.push(dir.join("run").join("qa-sockets"));
     }
     Layout { dirs, files }
 }
 
-/// The files an install of one role writes under `dir` inside the eval container, as paths
+/// The files an install of one agent writes under `dir` inside the eval container, as paths
 /// relative to `dir` with their exact content, without touching the filesystem. Equal to what
 /// `fogon permissions install` renders (D68) except that Claude Code's OS sandbox is off (D75):
 /// the eval container is the boundary, and the sandbox needs namespaces it forbids.
 pub(crate) fn rendered_files(
-    policy: &RolePolicy,
+    policy: &AgentPolicy,
     guard: &str,
     dir: &str,
     attribution: bool,
@@ -198,9 +190,6 @@ pub(crate) fn rendered_files(
         attribution,
         mcp: None,
         orchestrator_host: None,
-        repos: Vec::new(),
-        ci_gate: None,
-        workflow: None,
         allow: BTreeMap::new(),
     };
     let policies = std::slice::from_ref(policy);
@@ -351,48 +340,17 @@ fn plain_repo_url(url: &str) -> bool {
     })
 }
 
-/// A word the hook's command line carries unquoted.
-fn plain_word(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
-}
-
-/// The `ci-gate` hook's inputs, refused unless the command line can carry them as they are (D76).
-fn check_ci_gate(gate: &CiGateSettings) -> Result<(), PermissionsError> {
-    plain_path(&gate.gh, "gh")?;
-    if !plain_word(&gate.chief_of_staff) {
-        return Err(refused(
-            "the Chief of Staff's id has characters that need quoting",
-        ));
-    }
-    for project in &gate.projects {
-        if !plain_word(&project.id)
-            || !plain_repo_url(&project.url)
-            || !plain_word(&project.base)
-            || !valid_branch(&project.base)
-        {
-            return Err(refused(format!(
-                "the CI gate's project {} has a value the hook cannot carry",
-                project.id
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Refuses the whole install when the options hold an allowed rule that can never be allowed
-/// (CISO F2): the core checked the factory already, the installer does not trust its caller.
+/// (security review F2): the core checked the factory already, the installer does not trust its caller.
 fn check_allowed(options: &InstallOptions) -> Result<(), PermissionsError> {
     let lines: Vec<String> = options
         .allow
         .iter()
-        .flat_map(|(role, rules)| {
+        .flat_map(|(station, rules)| {
             rules.iter().filter_map(move |rule| {
                 rule.check().err().map(|why| {
                     format!(
-                        "role {role}: allow {} refused: {why}",
+                        "agent {station}: allow {} refused: {why}",
                         fogon_core::shared::domain::quote(&rule.describe())
                     )
                 })
@@ -411,7 +369,7 @@ fn allow_record(options: &InstallOptions) -> BTreeMap<String, Vec<AllowRecord>> 
         .allow
         .iter()
         .filter(|(_, rules)| !rules.is_empty())
-        .map(|(role, rules)| {
+        .map(|(station, rules)| {
             let records = rules
                 .iter()
                 .map(|rule| match rule {
@@ -425,7 +383,7 @@ fn allow_record(options: &InstallOptions) -> BTreeMap<String, Vec<AllowRecord>> 
                     },
                 })
                 .collect();
-            (role.clone(), records)
+            (station.clone(), records)
         })
         .collect()
 }
@@ -433,7 +391,7 @@ fn allow_record(options: &InstallOptions) -> BTreeMap<String, Vec<AllowRecord>> 
 fn allow_of(records: BTreeMap<String, Vec<AllowRecord>>) -> BTreeMap<String, Vec<AllowRule>> {
     records
         .into_iter()
-        .map(|(role, records)| {
+        .map(|(station, records)| {
             let rules = records
                 .into_iter()
                 .filter_map(|record| match (record.command, record.multica) {
@@ -442,28 +400,15 @@ fn allow_of(records: BTreeMap<String, Vec<AllowRecord>>) -> BTreeMap<String, Vec
                     _ => None,
                 })
                 .collect();
-            (role, rules)
+            (station, rules)
         })
         .collect()
-}
-
-/// What the manifest records of the CI gate hook.
-fn ci_gate_record(gate: &CiGateSettings) -> CiGateRecord {
-    CiGateRecord {
-        gh: gate.gh.display().to_string(),
-        chief_of_staff: gate.chief_of_staff.clone(),
-        projects: gate
-            .projects
-            .iter()
-            .map(|p| (p.id.clone(), p.url.clone(), p.base.clone()))
-            .collect(),
-    }
 }
 
 impl PermissionsInstaller for FsPermissionsInstaller {
     fn install(
         &self,
-        policies: &[RolePolicy],
+        policies: &[AgentPolicy],
         options: &InstallOptions,
     ) -> Result<InstallReport, PermissionsError> {
         let dir_text = plain_path(&options.dir, "--dir")?;
@@ -473,8 +418,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
                 "guard path is not canonical: {guard_text}"
             )));
         }
-        let project_repos = options.project_agents.iter().flat_map(|a| &a.repos);
-        for url in options.repos.iter().chain(project_repos) {
+        for url in options.project_agents.iter().flat_map(|a| &a.repos) {
             if !plain_repo_url(url) {
                 return Err(refused(format!(
                     "repository is not a plain https:// URL: {url}"
@@ -484,9 +428,6 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         if let Some(mcp) = &options.mcp {
             plain_path(&mcp.server, "--mcp-server")?;
             plain_path(&mcp.memory, "--memory")?;
-        }
-        if let Some(gate) = &options.ci_gate {
-            check_ci_gate(gate)?;
         }
         check_allowed(options)?;
         let layout = layout(policies, guard_text, (&options.dir, dir_text), options);
@@ -531,7 +472,7 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         Ok(InstallReport {
             written,
             hook_command: policies.first().map_or_else(String::new, |policy| {
-                hook_command(guard_text, dir_text, &policy.role)
+                hook_command(guard_text, dir_text, &policy.station)
             }),
         })
     }
@@ -555,31 +496,18 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             allow_group_writable_guard: manifest.allow_group_writable_guard,
             attribution: manifest.attribution,
             mcp: manifest.mcp.map(|mcp| McpSettings {
-                projects: mcp.projects,
                 server: PathBuf::from(mcp.server),
                 memory: PathBuf::from(mcp.memory),
-                project: mcp.project,
-                agents: mcp.agents,
+                projects: mcp.projects,
             }),
             orchestrator_host: manifest.orchestrator_host,
-            repos: manifest.repos,
-            ci_gate: manifest.ci_gate.map(|gate| CiGateSettings {
-                gh: PathBuf::from(gate.gh),
-                chief_of_staff: gate.chief_of_staff,
-                projects: gate
-                    .projects
-                    .into_iter()
-                    .map(|(id, url, base)| CiGateProject { id, url, base })
-                    .collect(),
-            }),
-            workflow: manifest.workflow,
             allow: allow_of(manifest.allow),
         })
     }
 
     fn check(
         &self,
-        policies: &[RolePolicy],
+        policies: &[AgentPolicy],
         options: &InstallOptions,
     ) -> Result<Vec<Drift>, PermissionsError> {
         let dir_text = plain_path(&options.dir, "--dir")?;
@@ -592,12 +520,12 @@ impl PermissionsInstaller for FsPermissionsInstaller {
             Err(error) => return Err(error),
         };
         let mut problems = Vec::new();
-        let expected_roles: Vec<&str> = policies.iter().map(|p| p.role.as_str()).collect();
-        if manifest.roles != expected_roles {
+        let expected: Vec<&str> = policies.iter().map(|p| p.station.as_str()).collect();
+        if manifest.stations != expected {
             problems.push(format!(
-                "roles: installed {}, expected {}",
-                manifest.roles.join(","),
-                expected_roles.join(",")
+                "stations: installed {}, expected {}",
+                manifest.stations.join(","),
+                expected.join(",")
             ));
         }
         if manifest.dir != dir_text {
@@ -620,19 +548,19 @@ impl PermissionsInstaller for FsPermissionsInstaller {
         Ok(problems.into_iter().map(Drift).collect())
     }
 
-    fn render(&self, policies: &[RolePolicy], options: &InstallOptions) -> Vec<RenderedFile> {
+    fn render(&self, policies: &[AgentPolicy], options: &InstallOptions) -> Vec<RenderedFile> {
         let dir_text = options.dir.to_string_lossy();
         let guard_text = options.guard.to_string_lossy();
-        let roles = options.dir.join("roles");
+        let stations = options.dir.join("stations");
         layout(policies, &guard_text, (&options.dir, &dir_text), options)
             .files
             .into_iter()
             .filter_map(|(path, content)| {
-                let relative = path.strip_prefix(&roles).ok()?;
-                let role = relative.components().next()?.as_os_str().to_str()?;
+                let relative = path.strip_prefix(&stations).ok()?;
+                let station = relative.components().next()?.as_os_str().to_str()?;
                 let name = path.file_name()?.to_str()?;
                 Some(RenderedFile {
-                    role: role.to_owned(),
+                    station: station.to_owned(),
                     name: name.to_owned(),
                     content,
                 })
@@ -673,7 +601,7 @@ fn check_file(path: &Path, want: &str, problems: &mut Vec<String>) {
 
 /// What an install records, so `check` can render the same files again.
 fn manifest_of(
-    policies: &[RolePolicy],
+    policies: &[AgentPolicy],
     options: &InstallOptions,
     (guard_text, dir_text): (&str, &str),
 ) -> Manifest {
@@ -685,18 +613,16 @@ fn manifest_of(
         stack_commands: options.stack_commands.names().to_vec(),
         allow_group_writable_guard: options.allow_group_writable_guard,
         attribution: options.attribution,
-        roles: policies.iter().map(|policy| policy.role.clone()).collect(),
+        stations: policies
+            .iter()
+            .map(|policy| policy.station.clone())
+            .collect(),
         mcp: options.mcp.as_ref().map(|mcp| McpRecord {
             server: mcp.server.display().to_string(),
             memory: mcp.memory.display().to_string(),
-            project: mcp.project.clone(),
-            agents: mcp.agents.clone(),
             projects: mcp.projects.clone(),
         }),
         orchestrator_host: options.orchestrator_host.clone(),
-        repos: options.repos.clone(),
-        ci_gate: options.ci_gate.as_ref().map(ci_gate_record),
-        workflow: options.workflow.clone(),
         allow: allow_record(options),
         project_agents: options
             .project_agents

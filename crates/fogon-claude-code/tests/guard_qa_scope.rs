@@ -1,7 +1,7 @@
 //! FOGO-74 (acceptance criteria 31, 32, 33 and 38): `git_scope: workdir`, the `gh` list, writes
 //! into the system temp directory and the confined `multica attachment download`.
 //!
-//! No role document uses `git_scope` or `gh` yet, so the tests add a `qa`-shaped policy.
+//! The project agent's policy has no `git_scope` or `gh` restriction, so the tests add a `qa`-shaped policy.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -31,11 +31,11 @@ fn scene() -> Scene {
     h.add_policy(
         "qa",
         &json!({
-            "role": "qa",
+            "station": "qa",
             "write": [".fogon/tmp/**", ".fogon/reviews/**"],
             "deny_write": [],
             "commands": ["multica", "git", "gh", "cargo"],
-            "multica": ["version", "issue get", "issue comment add"],
+            "multica": ["version", "attachment download", "issue get", "issue comment add"],
             "network": false,
             "git_scope": "workdir",
             "gh": ["pr view", "pr diff", "pr checks", "pr list", "run view", "run list"],
@@ -46,19 +46,19 @@ fn scene() -> Scene {
 }
 
 impl Scene {
-    fn run(&self, role: &str, command: &str) -> Verdict {
+    fn run(&self, station: &str, command: &str) -> Verdict {
         self.h
-            .run_in(&self.repo, role, "Bash", &json!({ "command": command }))
+            .run_in(&self.repo, station, "Bash", &json!({ "command": command }))
     }
 
     #[track_caller]
-    fn allowed(&self, role: &str, command: &str) {
-        assert_eq!(self.run(role, command), Verdict::Allow, "{command}");
+    fn allowed(&self, station: &str, command: &str) {
+        assert_eq!(self.run(station, command), Verdict::Allow, "{command}");
     }
 
     #[track_caller]
-    fn blocked(&self, role: &str, command: &str, reason: &str) {
-        match self.run(role, command) {
+    fn blocked(&self, station: &str, command: &str, reason: &str) {
+        match self.run(station, command) {
             Verdict::Allow => panic!("{command} should be blocked"),
             Verdict::Block { reason: got, .. } => {
                 assert!(got.contains(reason), "{command}: {got}");
@@ -228,7 +228,7 @@ fn ac31_without_the_key_git_is_as_before() {
         format!("git log --output={t}/a"),
         "git stash".to_owned(),
     ] {
-        s.allowed("developer", &command);
+        s.allowed("fogon", &command);
     }
 }
 
@@ -255,10 +255,10 @@ fn ac32_gh_follows_its_list() {
         "gh pr",
         "gh",
     ] {
-        s.blocked("qa", command, "gh subcommand not allowed for this role");
+        s.blocked("qa", command, "gh subcommand not allowed for this agent");
     }
     // Without the key `gh` is as before; the old rules still apply with it.
-    s.allowed("developer", "gh pr create --draft");
+    s.allowed("fogon", "gh pr create --draft");
     s.blocked("qa", "gh pr merge 58", "merging");
 }
 
@@ -299,15 +299,19 @@ fn download(dest: &str) -> String {
 fn ac38_the_destination_must_be_inside_the_write_globs() {
     let s = scene();
     let t = &s.t;
-    for role in ["ciso", "developer"] {
-        s.h.run_in(&s.h.workdir, role, "Bash", &json!({"command": "true"}));
+    for station in ["qa"] {
+        s.h.run_in(&s.h.workdir, station, "Bash", &json!({"command": "true"}));
         for command in [
             download(".fogon/tmp/qa-import"),
             "multica attachment download ID --output-dir=.fogon/tmp/qa-import".to_owned(),
         ] {
-            let verdict =
-                s.h.run_in(&s.h.workdir, role, "Bash", &json!({ "command": command }));
-            assert_eq!(verdict, Verdict::Allow, "{role}: {command}");
+            let verdict = s.h.run_in(
+                &s.h.workdir,
+                station,
+                "Bash",
+                &json!({ "command": command }),
+            );
+            assert_eq!(verdict, Verdict::Allow, "{station}: {command}");
         }
         for dest in [
             "/tmp/x",
@@ -320,17 +324,17 @@ fn ac38_the_destination_must_be_inside_the_write_globs() {
         ] {
             let verdict = s.h.run_in(
                 &s.h.workdir,
-                role,
+                station,
                 "Bash",
                 &json!({ "command": download(dest) }),
             );
-            assert_ne!(verdict, Verdict::Allow, "{role}: {dest}");
+            assert_ne!(verdict, Verdict::Allow, "{station}: {dest}");
         }
     }
-    // The Developer's globs include `crates/`, the CISO's do not.
+    // The write globs of the `qa` policy do not include `crates/`.
     let verdict = s.h.run_in(
         &s.h.workdir,
-        "ciso",
+        "qa",
         "Bash",
         &json!({ "command": download("crates/x") }),
     );
@@ -342,7 +346,7 @@ fn ac38_a_symlink_in_the_destination_and_a_missing_option_are_refused() {
     let s = scene();
     std::fs::create_dir_all(s.h.workdir.join(".fogon/tmp")).unwrap();
     std::os::unix::fs::symlink(&s.t, s.h.workdir.join(".fogon/tmp/l")).unwrap();
-    for role in ["ciso", "developer"] {
+    for station in ["qa"] {
         for command in [
             download(".fogon/tmp/l/x"),
             "multica attachment download ID".to_owned(),
@@ -357,19 +361,14 @@ fn ac38_a_symlink_in_the_destination_and_a_missing_option_are_refused() {
             "multica attachment list ID".to_owned(),
             "multica attachment upload F".to_owned(),
         ] {
-            let verdict =
-                s.h.run_in(&s.h.workdir, role, "Bash", &json!({ "command": command }));
-            assert_ne!(verdict, Verdict::Allow, "{role}: {command}");
+            let verdict = s.h.run_in(
+                &s.h.workdir,
+                station,
+                "Bash",
+                &json!({ "command": command }),
+            );
+            assert_ne!(verdict, Verdict::Allow, "{station}: {command}");
         }
-    }
-    for role in ["qa", "devops", "architect"] {
-        let verdict = s.h.run_in(
-            &s.h.workdir,
-            role,
-            "Bash",
-            &json!({ "command": download(".fogon/tmp/qa-import") }),
-        );
-        assert_ne!(verdict, Verdict::Allow, "{role}");
     }
 }
 
@@ -380,7 +379,7 @@ fn a_directory_change_earlier_on_the_line_is_not_ignored_with_any_separator() {
     let s = scene();
     let t = &s.t;
     for sep in [" && ", "; ", " || ", " | ", "\n", "\n\n"] {
-        for role in ["ciso", "developer"] {
+        for station in ["qa"] {
             for dest in [
                 "-o .fogon/tmp/qa-import",
                 "--output-dir .fogon/tmp/qa-import",
@@ -388,9 +387,13 @@ fn a_directory_change_earlier_on_the_line_is_not_ignored_with_any_separator() {
                 "-o .fogon/reviews",
             ] {
                 let command = format!("cd {t}{sep}multica attachment download abc {dest}");
-                let verdict =
-                    s.h.run_in(&s.h.workdir, role, "Bash", &json!({ "command": command }));
-                assert_ne!(verdict, Verdict::Allow, "{role}: {command:?}");
+                let verdict = s.h.run_in(
+                    &s.h.workdir,
+                    station,
+                    "Bash",
+                    &json!({ "command": command }),
+                );
+                assert_ne!(verdict, Verdict::Allow, "{station}: {command:?}");
             }
         }
         for git in ["git status", "git -C . status", "git fetch origin"] {
@@ -404,7 +407,7 @@ fn a_directory_change_earlier_on_the_line_is_not_ignored_with_any_separator() {
         "multica attachment download abc -o .fogon/tmp/qa-import",
     ] {
         let verdict =
-            s.h.run_in(&s.h.workdir, "ciso", "Bash", &json!({ "command": command }));
+            s.h.run_in(&s.h.workdir, "qa", "Bash", &json!({ "command": command }));
         assert_eq!(verdict, Verdict::Allow, "{command}");
     }
 }
