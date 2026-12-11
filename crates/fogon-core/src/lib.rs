@@ -11,9 +11,9 @@
 //! - [`factory`]: configuration as code (agents, roles, runtimes, projects), `sync` and `doctor`.
 //! - [`mod@line`]: the action lines of the stations, summarized from run messages, never raw (FOGO-92).
 //! - [`metrics`]: token usage of the agents' runs, collected from the orchestrator (D48, D50).
-//! - [`pass`]: an issue's pull requests as GitHub sees them and what each gate checked (FOGO-94).
+//! - [`pass`]: an issue's pull requests as GitHub sees them (FOGO-94).
 //! - [`qa`]: the QA runner's scenarios and the confinement of their inputs (D53).
-//! - [`workflow`]: gates, tasks and the structured messages between agents (D16).
+//! - [`check`]: the deterministic checks of a pull request (required checks, criteria, verdict table).
 //! - [`shared`]: value objects used by more than one context.
 
 pub mod approval;
