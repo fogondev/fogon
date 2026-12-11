@@ -159,9 +159,7 @@ async fn a_runtime_with_the_docker_launcher_runs_the_agent_in_a_hardened_contain
         "fogon-agent:fake sh -c",
         "exec \"$@\" fogon-run claude",
         "--permission-mode bypassPermissions",
-        "/opt/fogon/bin/fogon",
-        "guard",
-        "/tmp/fogon-run-files/fogon-run-policy-",
+        "--settings",
         // The login volume is the project's own; the container carries its runtime's label.
         "src=fogon-agent-login-fogon,dst=/home/agent/.claude",
         "--label dev.fogon.runtime=box",
