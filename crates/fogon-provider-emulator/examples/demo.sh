@@ -54,9 +54,7 @@ esac
 # The fake `claude`: a symlink to the provider emulator, with its script next to it.
 mkdir "$work/bin" "$work/fogon-dir"
 ln -s "$provider_bin" "$work/bin/claude"
-for role in chief-of-staff architect developer devops ciso qa; do
-    mkdir -p "$work/fogon-dir/stations/$role/claude"
-done
+mkdir -p "$work/fogon-dir/stations/demo/claude"
 
 FOGON_EMULATOR_TOKEN=mul_placeholder_token
 fake_token=fake-token-for-demo

@@ -9,17 +9,17 @@ use fogon_core::factory::application::StateError;
 use fogon_core::shared::domain::quote;
 use sea_query::{
     ColumnDef, ForeignKey, ForeignKeyAction, Index, IndexCreateStatement, InsertStatement, Order,
-    Query, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table, TableAlterStatement,
-    TableCreateStatement, TableDropStatement,
+    Query, QueryBuilder, SchemaBuilder, SelectStatement, SqliteQueryBuilder, Table,
+    TableAlterStatement, TableCreateStatement, TableDropStatement,
 };
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 use crate::db::{driver_error, exec, fetch, int, text};
 use crate::schema::{
-    Agents, ApprovalCards, ChatSessions, MetricComments, MetricGuardRefusals, MetricIssues,
-    MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems, ProjectMembers,
-    Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
-    RoutingWatermark, Runtimes, SchemaMigrations, SyncChanges, SyncRuns, Workflows,
+    Agents, ApprovalCards, ChatSessions, ChatTasks, Chats, MetricComments, MetricGuardRefusals,
+    MetricIssues, MetricRunMessages, MetricRuns, MetricStatusChanges, MetricUsage, Problems,
+    ProjectMembers, Projects, RegistryRepos, Routing, RoutingEscalation, RoutingMove, RoutingQueue,
+    RoutingWatermark, Runtimes, SchemaMigrations, SkillLoads, SyncChanges, SyncRuns, Workflows,
 };
 
 /// One schema statement of a migration.
@@ -32,6 +32,8 @@ pub(crate) enum SchemaStatement {
     Alter(Box<TableAlterStatement>),
     /// `DROP TABLE`.
     DropTable(Box<TableDropStatement>),
+    /// `INSERT … SELECT`: rows a migration carries from one table to another.
+    Copy(Box<InsertStatement>),
 }
 
 /// Wraps a `CREATE INDEX` (boxed, like tables, to keep the enum small).
@@ -46,12 +48,13 @@ pub(crate) fn create_table(statement: TableCreateStatement) -> SchemaStatement {
 
 impl SchemaStatement {
     /// Renders the statement for a dialect.
-    pub(crate) fn render(&self, builder: impl SchemaBuilder) -> String {
+    pub(crate) fn render(&self, builder: impl SchemaBuilder + QueryBuilder) -> String {
         match self {
             Self::Table(statement) => statement.to_string(builder),
             Self::Index(statement) => statement.to_string(builder),
             Self::Alter(statement) => statement.to_string(builder),
             Self::DropTable(statement) => statement.to_string(builder),
+            Self::Copy(statement) => statement.to_string(builder),
         }
     }
 }
@@ -67,7 +70,7 @@ impl SchemaStatement {
                 .get_index_spec()
                 .get_name()
                 .map(ToString::to_string),
-            Self::Alter(_) | Self::DropTable(_) => None,
+            Self::Alter(_) | Self::DropTable(_) | Self::Copy(_) => None,
         }
     }
 }
@@ -171,6 +174,7 @@ pub(crate) fn migrations() -> Vec<Migration> {
         add_agent_project(),
         drop_role_model(),
         add_problems(),
+        add_project_chats(),
     ]
 }
 
@@ -186,6 +190,111 @@ fn drop_from(
 
 fn drop_table(table: impl sea_query::IntoTableRef) -> SchemaStatement {
     SchemaStatement::DropTable(Box::new(Table::drop().table(table).if_exists().take()))
+}
+
+/// Migration 19: a project has several chats (harness v2, E7, D105): one row per orchestrator chat
+/// session in `chats` (the old table held one per project, and its primary key cannot change), the
+/// tasks of each chat, and the skills the agents load, by task. Additive: the old table stays
+/// where it is, its rows are copied, no pre-migration backup, and the previous build keeps
+/// working on the file (it reads the old table). A load names its project and task and nothing
+/// else the host knows; the task is tied to its chat by fogond when the orchestrator names it.
+fn add_project_chats() -> Migration {
+    Migration {
+        version: 19,
+        name: "add_project_chats",
+        statements: vec![
+            create_table(
+                Table::create()
+                    .table(Chats::Table)
+                    .col(text_col(Chats::Scope))
+                    .col(text_col(Chats::Project))
+                    .col(text_col(Chats::RemoteSessionId))
+                    .col(text_col(Chats::AgentId))
+                    .col(big_col(Chats::CreatedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(Chats::Scope)
+                            .col(Chats::RemoteSessionId),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_chats_project")
+                    .table(Chats::Table)
+                    .col(Chats::Scope)
+                    .col(Chats::Project)
+                    .col(Chats::CreatedAt)
+                    .take(),
+            ),
+            copy_chat_sessions(),
+            create_table(
+                Table::create()
+                    .table(ChatTasks::Table)
+                    .col(text_col(ChatTasks::Scope))
+                    .col(text_col(ChatTasks::RemoteSessionId))
+                    .col(text_col(ChatTasks::TaskId))
+                    .primary_key(Index::create().col(ChatTasks::Scope).col(ChatTasks::TaskId))
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_chat_tasks_session")
+                    .table(ChatTasks::Table)
+                    .col(ChatTasks::Scope)
+                    .col(ChatTasks::RemoteSessionId)
+                    .take(),
+            ),
+            create_table(
+                Table::create()
+                    .table(SkillLoads::Table)
+                    .col(text_col(SkillLoads::Project))
+                    .col(text_col(SkillLoads::Task))
+                    .col(text_col(SkillLoads::Skill))
+                    .col(big_col(SkillLoads::LoadedAt))
+                    .primary_key(
+                        Index::create()
+                            .col(SkillLoads::Project)
+                            .col(SkillLoads::Task)
+                            .col(SkillLoads::Skill),
+                    )
+                    .take(),
+            ),
+            create_index(
+                Index::create()
+                    .name("idx_skill_loads_task")
+                    .table(SkillLoads::Table)
+                    .col(SkillLoads::Task)
+                    .take(),
+            ),
+        ],
+    }
+}
+
+/// `INSERT INTO chats SELECT … FROM chat_sessions`: what each project had before migration 19.
+fn copy_chat_sessions() -> SchemaStatement {
+    let mut copy = Query::insert();
+    copy.into_table(Chats::Table).columns([
+        Chats::Scope,
+        Chats::Project,
+        Chats::RemoteSessionId,
+        Chats::AgentId,
+        Chats::CreatedAt,
+    ]);
+    let select = Query::select()
+        .columns([
+            ChatSessions::Scope,
+            ChatSessions::Project,
+            ChatSessions::RemoteSessionId,
+            ChatSessions::CosAgentId,
+            ChatSessions::CreatedAt,
+        ])
+        .from(ChatSessions::Table)
+        .take();
+    // Fails only when the two column lists differ in length; the migration test copies a row.
+    let built = copy.select_from(select).map(|_| ());
+    debug_assert!(built.is_ok(), "five columns in, five columns out");
+    SchemaStatement::Copy(Box::new(copy))
 }
 
 /// Migration 18: the problems the agents report in unattended runs (harness v2, D103): one row per

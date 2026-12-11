@@ -1,12 +1,14 @@
-//! The chat with the project's agent (part CH1): the poller that finds new messages, the state it
-//! keeps per project (in memory only), the thread the routes serve and fogond's `order_up` notices.
+//! The chats with the project's agent (part CH1, D105): a project has as many as were opened, each one
+//! Multica chat session. The poller finds new messages, the state it keeps per chat (in memory only),
+//! the thread the routes serve, the skills the agent loaded in each chat (its perspectives) and
+//! fogond's `order_up` notices.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fogon_core::chat::application::{
-    ChatError, ChatPort, ChatSessionStore, CosState, Page, PageToken, SessionInfo, StoredSession,
+    AgentState, ChatError, ChatPort, ChatSessionStore, Page, PageToken, SessionInfo, StoredSession,
 };
 use fogon_core::chat::domain::{
     Author, ChatMessage, Context, Key, MAX_SEND_TEXT, Raw, RemoteMessage, RemoteRole, Source,
@@ -16,6 +18,7 @@ use fogon_core::chat::domain::{
 use fogon_core::factory::application::StateStore;
 use fogon_core::factory::domain::{RemoteId, StateScope, Timestamp};
 use fogon_core::metrics::domain::IssueRef;
+use fogon_core::perspective::application::SkillStore;
 use fogon_core::shared::domain::format_rfc3339;
 use fogon_multica::MulticaOrchestrator;
 use fogon_sqlite::SqliteStateStore;
@@ -54,7 +57,9 @@ pub(crate) enum ChatFailure {
     State,
     /// `400 invalid_query`.
     InvalidQuery,
-    /// `409 session_missing`: the project has no live chat session.
+    /// `404 not_found`: the project has no such chat.
+    NoChat,
+    /// `409 session_missing`: the chat's session is gone in the orchestrator.
     SessionMissing,
     /// `409 conflict`, with the fixed text to show.
     Conflict(String),
@@ -198,36 +203,40 @@ struct Stored {
     at: Instant,
 }
 
-/// The project's chat state, in memory.
+/// One chat's state, in memory, by the id of its session.
 #[derive(Default)]
-struct Project {
-    /// The session id the poller last found gone.
-    gone: Option<String>,
-    /// The session the baseline was taken for.
-    baselined_for: Option<String>,
-    /// A send on a session without a baseline yet: the session and the human's message id. The
-    /// baseline that follows emits what came after that message (the reply), not swallow it.
-    sent_before_baseline: Option<(String, String)>,
+struct ChatState {
+    /// Whether the poller found the session gone.
+    gone: bool,
+    /// Whether the baseline was taken (what is there when the poller first reads is not news).
+    baselined: bool,
+    /// A send before the baseline: the human's message id. The baseline that follows emits what
+    /// came after that message (the reply), not swallow it.
+    sent_before_baseline: Option<String>,
     seen: VecDeque<String>,
     seen_set: HashSet<String>,
-    cos_state: Option<CosState>,
-    newest_cos: Option<String>,
+    agent_state: Option<AgentState>,
+    newest_agent: Option<String>,
     chips: Vec<String>,
     fast_until: Option<Instant>,
     last_poll: Option<Instant>,
-    /// The notices, with the card of each (`order_up`).
-    notices: VecDeque<(ChatMessage, Value)>,
+    /// The skills the agent was last known to have loaded in this chat; `None` before the first
+    /// read, whose skills are not news (a client reads them with the chat).
+    skills: Option<Vec<String>>,
 }
 
 struct Cursor {
-    project: String,
+    chat: String,
     token: Option<PageToken>,
     lower: Option<Key>,
 }
 
 #[derive(Default)]
 struct Shared {
-    projects: HashMap<String, Project>,
+    chats: HashMap<String, ChatState>,
+    /// The notices of each project, with the card of each (`order_up`): every chat of the project
+    /// shows them.
+    notices: HashMap<String, VecDeque<(ChatMessage, Value)>>,
     /// The last verdict of the N3 guard; `None` before the first successful check.
     verdict: Option<Verdict>,
     /// The token's user from the last successful check.
@@ -241,7 +250,7 @@ struct Shared {
     cursor_next: u64,
     notice_next: u64,
     notified: VecDeque<String>,
-    /// The stored answers of sends, by (project, `Idempotency-Key`), oldest first.
+    /// The stored answers of sends, by (chat, `Idempotency-Key`), oldest first.
     sent: VecDeque<((String, String), Stored)>,
 }
 
@@ -268,10 +277,10 @@ fn read_header(block: &str) -> Result<Raw, ()> {
     fogon_yaml::read_header(block).map_err(|_| ())
 }
 
-fn cos_label(state: CosState) -> &'static str {
+fn state_label(state: AgentState) -> &'static str {
     match state {
-        CosState::Thinking => "thinking",
-        CosState::Idle => "idle",
+        AgentState::Thinking => "thinking",
+        AgentState::Idle => "idle",
     }
 }
 
@@ -344,12 +353,12 @@ impl Chat {
     /// The ids of the project's agent (its own) and of
     /// the project, when both are synced.
     async fn remote_ids(&self, project: &str) -> Result<Option<(RemoteId, RemoteId)>, ChatFailure> {
-        let Some(cos) = self
+        let Some(agent_name) = self
             .roster
             .get()
             .iter()
             .find(|(name, _)| name == project)
-            .and_then(|(_, cos)| cos.clone())
+            .and_then(|(_, agent)| agent.clone())
         else {
             return Ok(None);
         };
@@ -365,7 +374,8 @@ impl Chat {
             .map_err(|_| ChatFailure::State)?;
         // The project's own agent (D105).
         let agent = agents.iter().find(|a| {
-            a.name.as_str() == cos && a.project.as_ref().is_some_and(|p| p.as_str() == project)
+            a.name.as_str() == agent_name
+                && a.project.as_ref().is_some_and(|p| p.as_str() == project)
         });
         let project = projects.iter().find(|p| p.name.as_str() == project);
         Ok(agent
@@ -373,66 +383,99 @@ impl Chat {
             .map(|(a, p)| (a.remote_id.clone(), p.remote_id.clone())))
     }
 
-    async fn stored(&self, project: &str) -> Result<Option<StoredSession>, ChatFailure> {
+    /// The sessions stored for `project`, oldest first.
+    async fn stored_of(&self, project: &str) -> Result<Vec<StoredSession>, ChatFailure> {
         let all = self
             .store
             .chat_sessions(&self.scope)
             .await
             .map_err(|_| ChatFailure::State)?;
-        Ok(all.into_iter().find(|s| s.project == project))
+        Ok(all.into_iter().filter(|s| s.project == project).collect())
     }
 
-    fn is_gone(&self, project: &str, session: &StoredSession) -> bool {
+    /// The chat `chat` of `project`, gone or not; `NoChat` when the project has none by that id.
+    async fn stored(&self, project: &str, chat: &str) -> Result<StoredSession, ChatFailure> {
+        self.stored_of(project)
+            .await?
+            .into_iter()
+            .find(|s| s.session.as_str() == chat)
+            .ok_or(ChatFailure::NoChat)
+    }
+
+    fn is_gone(&self, session: &StoredSession) -> bool {
         self.lock()
-            .projects
-            .get(project)
-            .and_then(|p| p.gone.as_deref())
-            == Some(session.session.as_str())
+            .chats
+            .get(session.session.as_str())
+            .is_some_and(|c| c.gone)
     }
 
-    /// `GET /v1/chat/{project}`: no upstream call.
+    /// The chat as the routes show it: its id, when it began, whether the agent is in a turn and
+    /// the skills the agent loaded in it.
+    async fn render_chat(&self, session: &StoredSession) -> Result<Value, ChatFailure> {
+        let state = self
+            .lock()
+            .chats
+            .get(session.session.as_str())
+            .and_then(|c| c.agent_state)
+            .unwrap_or(AgentState::Idle);
+        let perspectives = self
+            .store
+            .chat_skills(&self.scope, &session.session)
+            .await
+            .map_err(|_| ChatFailure::State)?;
+        Ok(json!({
+            "id": session.session.as_str(),
+            "created_at": format_rfc3339(session.created_at),
+            "agent_state": state_label(state),
+            "perspectives": perspectives,
+        }))
+    }
+
+    /// `GET /v1/chat/{project}`: the project's agent and its live chats, the newest first. No
+    /// upstream call.
     pub(crate) async fn get(&self, project: &str) -> Result<Value, ChatFailure> {
         self.guard(project)?;
-        let session = self.stored(project).await?;
-        let live = session.filter(|s| !self.is_gone(project, s));
-        let cos = self
+        let agent = self
             .roster
             .get()
             .iter()
             .find(|(n, _)| n == project)
-            .and_then(|(_, c)| c.clone());
-        let state = self
-            .lock()
-            .projects
-            .get(project)
-            .and_then(|p| p.cos_state)
-            .unwrap_or(CosState::Idle);
-        Ok(json!({
-            "project": project,
-            "session": live.map(|s| json!({
-                "id": s.session.as_str(),
-                "created_at": format_rfc3339(s.created_at),
-            })),
-            "agent": cos,
-            "agent_state": cos_label(state),
-        }))
+            .and_then(|(_, a)| a.clone());
+        let mut chats = Vec::new();
+        for session in self.stored_of(project).await?.iter().rev() {
+            if !self.is_gone(session) {
+                chats.push(self.render_chat(session).await?);
+            }
+        }
+        Ok(json!({"project": project, "agent": agent, "chats": chats}))
     }
 
-    /// `POST /v1/chat/{project}/session`: one session per project, created once.
-    pub(crate) async fn create_session(&self, project: &str) -> Result<Value, ChatFailure> {
+    /// `GET /v1/chat/{project}/chats/{chat}`.
+    pub(crate) async fn chat(&self, project: &str, chat: &str) -> Result<Value, ChatFailure> {
+        self.guard(project)?;
+        let session = self.stored(project, chat).await?;
+        if self.is_gone(&session) {
+            return Err(ChatFailure::SessionMissing);
+        }
+        self.render_chat(&session).await
+    }
+
+    /// `POST /v1/chat/{project}/chats`: opens a new chat with the project's agent. Every call
+    /// opens one; concurrent calls open one each.
+    pub(crate) async fn create_chat(&self, project: &str) -> Result<Value, ChatFailure> {
         self.guard(project)?;
         let _one_at_a_time = self.create.lock().await;
-        if let Some(existing) = self.stored(project).await?
-            && !self.is_gone(project, &existing)
-        {
-            return self.get(project).await;
-        }
         let Some((agent, remote_project)) = self.remote_ids(project).await? else {
             return Err(ChatFailure::NotAllowed(
                 "this project has no agent synced to the orchestrator yet".to_owned(),
             ));
         };
-        let title = format!("Fogón · {project}");
+        let opened = self.stored_of(project).await?.len();
+        let title = if opened == 0 {
+            format!("Fogón · {project}")
+        } else {
+            format!("Fogón · {project} · {}", opened + 1)
+        };
         let created = self
             .port
             .create_session(&agent, &title, &remote_project)
@@ -452,25 +495,20 @@ impl Chat {
         let stored = StoredSession {
             project: project.to_owned(),
             session: created.id,
-            cos_agent: created.agent,
+            agent: created.agent,
             created_at: created.created_at,
         };
         self.store
             .put_chat_session(&self.scope, &stored)
             .await
             .map_err(|_| ChatFailure::State)?;
-        self.nudge(project);
-        self.get(project).await
+        self.nudge(stored.session.as_str());
+        self.render_chat(&stored).await
     }
 
     /// The answer stored for `key`, `Ok(None)` when it is new, or a conflict when the key was
     /// used with another payload.
-    fn repeated(
-        &self,
-        project: &str,
-        key: &str,
-        payload: &str,
-    ) -> Result<Option<Value>, ChatFailure> {
+    fn repeated(&self, chat: &str, key: &str, payload: &str) -> Result<Option<Value>, ChatFailure> {
         let mut shared = self.lock();
         shared
             .sent
@@ -478,7 +516,7 @@ impl Chat {
         let found = shared
             .sent
             .iter()
-            .find(|((p, k), _)| p == project && k == key)
+            .find(|((c, k), _)| c == chat && k == key)
             .map(|(_, stored)| stored);
         match found {
             None => Ok(None),
@@ -489,10 +527,10 @@ impl Chat {
         }
     }
 
-    fn remember_send(&self, project: &str, key: &str, payload: String, body: &Value) {
+    fn remember_send(&self, chat: &str, key: &str, payload: String, body: &Value) {
         let mut shared = self.lock();
         shared.sent.push_back((
-            (project.to_owned(), key.to_owned()),
+            (chat.to_owned(), key.to_owned()),
             Stored {
                 payload,
                 body: body.clone(),
@@ -504,12 +542,13 @@ impl Chat {
         }
     }
 
-    /// `POST /v1/chat/{project}/messages`: one human message to the project's session. The `Idempotency-Key`
-    /// becomes the `submission_id` (a UUID that is a function of it); a repeated key with the same
-    /// message answers what the first send answered.
+    /// `POST /v1/chat/{project}/chats/{chat}/messages`: one human message to the chat's session.
+    /// The `Idempotency-Key` becomes the `submission_id` (a UUID that is a function of it); a
+    /// repeated key with the same message answers what the first send answered.
     pub(crate) async fn send(
         &self,
         project: &str,
+        chat: &str,
         request: SendRequest,
         key: Option<&str>,
     ) -> Result<Value, ChatFailure> {
@@ -517,13 +556,13 @@ impl Chat {
         let _one_at_a_time = self.sending.lock().await;
         let payload = request.payload();
         if let Some(key) = key
-            && let Some(body) = self.repeated(project, key, &payload)?
+            && let Some(body) = self.repeated(chat, key, &payload)?
         {
             return Ok(body);
         }
-        let body = self.send_to_session(project, &request, key).await?;
+        let body = self.send_to_session(project, chat, &request, key).await?;
         if let Some(key) = key {
-            self.remember_send(project, key, payload, &body);
+            self.remember_send(chat, key, payload, &body);
         }
         Ok(body)
     }
@@ -550,7 +589,7 @@ impl Chat {
                     }
                     _ => ChatFailure::Unavailable,
                 })?;
-            let thread = self.thread(project, &page, agent_is_project_agent, number == 0);
+            let thread = self.thread(session, &page, agent_is_project_agent, number == 0);
             if let Some(message) = thread.iter().find(|m| m.id == wanted) {
                 return CardRef::of(message)
                     .ok_or(ChatFailure::Invalid("that message has no card to answer"));
@@ -563,18 +602,18 @@ impl Chat {
         Err(ChatFailure::NotFound("no such message in the chat"))
     }
 
-    /// A human message (or the answer to a card of the session) to the project's session.
+    /// A human message (or the answer to a card of the session) to the chat's session.
     async fn send_to_session(
         &self,
         project: &str,
+        chat: &str,
         request: &SendRequest,
         key: Option<&str>,
     ) -> Result<Value, ChatFailure> {
-        let session = self
-            .stored(project)
-            .await?
-            .filter(|s| !self.is_gone(project, s))
-            .ok_or(ChatFailure::SessionMissing)?;
+        let session = self.stored(project, chat).await?;
+        if self.is_gone(&session) {
+            return Err(ChatFailure::SessionMissing);
+        }
         let card = match request.in_reply_to.as_deref() {
             Some(wanted) => Some(self.chat_card(project, &session, wanted).await?),
             None => None,
@@ -587,7 +626,7 @@ impl Chat {
             ));
         }
         let submission = if let Some(key) = key {
-            submission_id(project, key)
+            submission_id(chat, key)
         } else {
             let mut bytes = [0_u8; 16];
             getrandom::fill(&mut bytes).map_err(|_| ChatFailure::State)?;
@@ -617,13 +656,21 @@ impl Chat {
                 }
                 _ => ChatFailure::Unavailable,
             })?;
+        // The turn that answers this message is a turn of this chat: the skills it loads are the
+        // chat's perspectives. A failed write only loses that link for this turn.
+        if let Some(task) = &accepted.task {
+            let _ = self
+                .store
+                .bind_chat_task(&self.scope, &session.session, task)
+                .await;
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or_default();
         let remote = RemoteMessage {
-            id: accepted.as_str().to_owned(),
+            id: accepted.message.as_str().to_owned(),
             role: RemoteRole::User,
             content,
             quick_actions: Vec::new(),
@@ -648,43 +695,50 @@ impl Chat {
     fn sent(&self, session: &StoredSession, message: &ChatMessage, body: &Value) {
         let mut shared = self.lock();
         let name = session.project.clone();
-        let project = shared.projects.entry(name.clone()).or_default();
-        project.fast_until = Some(Instant::now() + FAST_FOR);
-        let known = project.baselined_for.as_deref() == Some(session.session.as_str());
+        let sid = session.session.as_str().to_owned();
+        let chat = shared.chats.entry(sid.clone()).or_default();
+        chat.fast_until = Some(Instant::now() + FAST_FOR);
+        let known = chat.baselined;
         if !known {
-            project.sent_before_baseline =
-                Some((session.session.as_str().to_owned(), message.id.clone()));
+            chat.sent_before_baseline = Some(message.id.clone());
         }
         let mut events = Vec::new();
         if !known {
-            events.push(("chat.message", json!({"project": name, "message": body})));
-        }
-        if known && project.seen_set.insert(message.id.clone()) {
-            project.seen.push_back(message.id.clone());
-            while project.seen.len() > SEEN_MAX {
-                if let Some(old) = project.seen.pop_front() {
-                    project.seen_set.remove(&old);
-                }
-            }
-            events.push(("chat.message", json!({"project": name, "message": body})));
-        }
-        if project.cos_state != Some(CosState::Thinking) || !known {
             events.push((
-                "chat.agent_state",
-                json!({"project": name, "agent_state": cos_label(CosState::Thinking)}),
+                "chat.message",
+                json!({"project": name, "chat": sid, "message": body}),
             ));
         }
-        project.cos_state = Some(CosState::Thinking);
+        if known && chat.seen_set.insert(message.id.clone()) {
+            chat.seen.push_back(message.id.clone());
+            while chat.seen.len() > SEEN_MAX {
+                if let Some(old) = chat.seen.pop_front() {
+                    chat.seen_set.remove(&old);
+                }
+            }
+            events.push((
+                "chat.message",
+                json!({"project": name, "chat": sid, "message": body}),
+            ));
+        }
+        if chat.agent_state != Some(AgentState::Thinking) || !known {
+            events.push((
+                "chat.agent_state",
+                json!({"project": name, "chat": sid,
+                    "agent_state": state_label(AgentState::Thinking)}),
+            ));
+        }
+        chat.agent_state = Some(AgentState::Thinking);
         for (kind, data) in events {
             self.events.append(kind, &data);
         }
     }
 
-    /// Keeps the poller fast for the next minute.
-    pub(crate) fn nudge(&self, project: &str) {
+    /// Keeps the poller fast for the next minute on the chat with session `session`.
+    pub(crate) fn nudge(&self, session: &str) {
         self.lock()
-            .projects
-            .entry(project.to_owned())
+            .chats
+            .entry(session.to_owned())
             .or_default()
             .fast_until = Some(Instant::now() + FAST_FOR);
     }
@@ -706,7 +760,7 @@ impl Chat {
     /// The window a cursor leads to, or `InvalidQuery`.
     fn open_cursor(
         &self,
-        project: &str,
+        chat: &str,
         id: &str,
     ) -> Result<(Option<PageToken>, Option<Key>), ChatFailure> {
         let valid = id.split_once("-c").is_some_and(|(epoch, n)| {
@@ -719,69 +773,61 @@ impl Chat {
         });
         let shared = self.lock();
         match shared.cursors.get(id) {
-            Some(cursor) if valid && cursor.project == project => {
+            Some(cursor) if valid && cursor.chat == chat => {
                 Ok((cursor.token.clone(), cursor.lower.clone()))
             }
             _ => Err(ChatFailure::InvalidQuery),
         }
     }
 
-    /// `GET /v1/chat/{project}/messages`.
+    /// `GET /v1/chat/{project}/chats/{chat}/messages`.
     pub(crate) async fn messages(
         &self,
         project: &str,
+        chat: &str,
         cursor: Option<&str>,
         limit: u8,
     ) -> Result<Value, ChatFailure> {
         self.guard(project)?;
         let (token, upper) = match cursor {
-            Some(id) => self.open_cursor(project, id)?,
+            Some(id) => self.open_cursor(chat, id)?,
             None => (None, None),
         };
+        let session = self.stored(project, chat).await?;
         let notices: Vec<(ChatMessage, Value)> = {
             let shared = self.lock();
             shared
-                .projects
+                .notices
                 .get(project)
-                .map_or_default(|p| p.notices.iter().cloned().collect())
+                .map_or_default(|n| n.iter().cloned().collect())
         };
-        let session = self
-            .stored(project)
-            .await?
-            .filter(|s| !self.is_gone(project, s));
-        let mut chat = Vec::new();
-        let mut older = None;
-        if let Some(session) = &session {
-            match self
-                .port
-                .messages_page(&session.session, token.as_ref(), limit)
-                .await
-            {
-                Ok(page) => {
-                    let agent_is_project_agent =
-                        self.agent_is_project_agent(project, session).await?;
-                    chat = self.thread(project, &page, agent_is_project_agent, cursor.is_none());
-                    older = page.older;
-                }
-                Err(ChatError::SessionGone) => {
-                    self.lock()
-                        .projects
-                        .entry(project.to_owned())
-                        .or_default()
-                        .gone = Some(session.session.as_str().to_owned());
-                }
-                Err(_) => return Err(ChatFailure::Unavailable),
-            }
+        if self.is_gone(&session) {
+            return Err(ChatFailure::SessionMissing);
         }
+        let page = match self
+            .port
+            .messages_page(&session.session, token.as_ref(), limit)
+            .await
+        {
+            Ok(page) => page,
+            Err(ChatError::SessionGone) => {
+                self.mark_gone(&session);
+                return Err(ChatFailure::SessionMissing);
+            }
+            Err(_) => return Err(ChatFailure::Unavailable),
+        };
+        let agent_is_project_agent = self.agent_is_project_agent(project, &session).await?;
+        let thread = self.thread(&session, &page, agent_is_project_agent, cursor.is_none());
+        let older = page.older;
         let skeletons: Vec<ChatMessage> = notices.iter().map(|(m, _)| m.clone()).collect();
-        let window = merge(chat, &skeletons, upper.as_ref(), older.is_some());
+        let window = merge(thread, &skeletons, upper.as_ref(), older.is_some());
         let cards: HashMap<&str, &Value> = notices
             .iter()
             .map(|(m, card)| (m.id.as_str(), card))
             .collect();
         let next = window.lower.clone().map(|lower| {
             self.remember_cursor(Cursor {
-                project: project.to_owned(),
+                chat: chat.to_owned(),
                 token: older,
                 lower: Some(lower),
             })
@@ -803,7 +849,7 @@ impl Chat {
             .lock()
             .alive
             .get(session.session.as_str())
-            .map_or_else(|| session.cos_agent.clone(), |info| info.agent.clone());
+            .map_or_else(|| session.agent.clone(), |info| info.agent.clone());
         Ok(current == Some(session_agent))
     }
 
@@ -811,16 +857,16 @@ impl Chat {
     /// where the newest agent reply is the one on the page when none is known yet.
     fn thread(
         &self,
-        project: &str,
+        session: &StoredSession,
         page: &Page,
         agent_is_project_agent: bool,
         first: bool,
     ) -> Vec<ChatMessage> {
         let known = self
             .lock()
-            .projects
-            .get(project)
-            .and_then(|p| p.newest_cos.clone());
+            .chats
+            .get(session.session.as_str())
+            .and_then(|c| c.newest_agent.clone());
         let on_page = first
             .then(|| {
                 page.messages
@@ -870,12 +916,9 @@ impl Chat {
             "pr_count": 0,
         });
         let cards: HashMap<&str, &Value> = HashMap::from([(message.id.as_str(), &card)]);
+        // A notice belongs to the project, not to a chat: the event names no chat.
         let data = json!({"project": issue.project, "message": render(&message, &cards)});
-        let notices = &mut shared
-            .projects
-            .entry(issue.project.clone())
-            .or_default()
-            .notices;
+        let notices = shared.notices.entry(issue.project.clone()).or_default();
         notices.push_back((message, card));
         if notices.len() > NOTICES_MAX {
             notices.pop_front();
@@ -910,14 +953,14 @@ impl Chat {
         for session in stored {
             let (fast, last) = {
                 let shared = self.lock();
-                let p = shared.projects.get(&session.project);
-                let fast = p.is_some_and(|p| {
-                    p.cos_state == Some(CosState::Thinking)
-                        || p.fast_until.is_some_and(|until| Instant::now() < until)
+                let c = shared.chats.get(session.session.as_str());
+                let fast = c.is_some_and(|c| {
+                    c.agent_state == Some(AgentState::Thinking)
+                        || c.fast_until.is_some_and(|until| Instant::now() < until)
                 });
-                (fast, p.and_then(|p| p.last_poll))
+                (fast, c.and_then(|c| c.last_poll))
             };
-            if !self.is_gone(&session.project, &session) && (fast || due(last, every)) {
+            if !self.is_gone(&session) && (fast || due(last, every)) {
                 self.poll(&session).await;
             }
         }
@@ -935,8 +978,8 @@ impl Chat {
             matches!(verdict, Verdict::Safe) && !matches!(shared.verdict, Some(Verdict::Safe));
         if resumed {
             // The chat resumes with a new baseline: what arrived meanwhile is not emitted.
-            for project in shared.projects.values_mut() {
-                project.baselined_for = None;
+            for chat in shared.chats.values_mut() {
+                chat.baselined = false;
             }
         }
         shared.user = Some(seen.current_user);
@@ -963,37 +1006,24 @@ impl Chat {
                 .get(session.session.as_str())
                 .is_some_and(|s| s.active);
             if !active {
-                shared.projects.entry(session.project).or_default().gone =
-                    Some(session.session.as_str().to_owned());
+                shared
+                    .chats
+                    .entry(session.session.as_str().to_owned())
+                    .or_default()
+                    .gone = true;
             }
         }
     }
 
-    async fn poll(&self, session: &StoredSession) {
-        let project = session.project.as_str();
-        self.lock()
-            .projects
-            .entry(project.to_owned())
-            .or_default()
-            .last_poll = Some(Instant::now());
-        let (task, page) = (
-            self.port.pending_task(&session.session).await,
-            self.port
-                .messages_page(&session.session, None, POLL_PAGE)
-                .await,
-        );
-        let (Ok(state), Ok(first)) = (task, page) else {
-            if matches!(task, Err(ChatError::SessionGone)) {
-                self.mark_gone(session);
-            }
-            return;
-        };
+    /// The newest page and, until one holds a message already seen, the older ones.
+    async fn catch_up(&self, session: &StoredSession, first: Page) -> Vec<Page> {
+        let sid = session.session.as_str();
         let mut pages = vec![first];
         let snapshot = self
             .lock()
-            .projects
-            .get(project)
-            .map_or_default(|p| p.seen_set.clone());
+            .chats
+            .get(sid)
+            .map_or_default(|c| c.seen_set.clone());
         while pages.len() <= CATCH_UP_PAGES {
             let Some(last) = pages.last() else { break };
             let caught_up = last
@@ -1016,6 +1046,35 @@ impl Chat {
                 Err(_) => break,
             }
         }
+        pages
+    }
+
+    async fn poll(&self, session: &StoredSession) {
+        let sid = session.session.as_str();
+        self.lock()
+            .chats
+            .entry(sid.to_owned())
+            .or_default()
+            .last_poll = Some(Instant::now());
+        let (task, page) = (
+            self.port.pending_task(&session.session).await,
+            self.port
+                .messages_page(&session.session, None, POLL_PAGE)
+                .await,
+        );
+        let (Ok(pending), Ok(first)) = (task.clone(), page) else {
+            if matches!(task, Err(ChatError::SessionGone)) {
+                self.mark_gone(session);
+            }
+            return;
+        };
+        if let Some(task) = &pending.task {
+            let _ = self
+                .store
+                .bind_chat_task(&self.scope, &session.session, task)
+                .await;
+        }
+        let pages = self.catch_up(session, first).await;
         let messages: Vec<_> = pages
             .iter()
             .rev()
@@ -1026,7 +1085,7 @@ impl Chat {
             older: None,
         };
         let agent_is_project_agent = self
-            .agent_is_project_agent(project, session)
+            .agent_is_project_agent(&session.project, session)
             .await
             .unwrap_or(false);
         let newest = combined
@@ -1042,25 +1101,48 @@ impl Chat {
         let thread = build(&combined.messages, &context, &read_header);
         self.publish(
             session,
-            state,
+            pending.state,
             &thread,
             newest.map(|id| format!("chat:{id}")),
         );
+        self.publish_perspectives(session).await;
+    }
+
+    /// Emits `chat.perspective` for each skill the agent loaded in this chat since the last read.
+    /// The first read of a chat is the baseline: it emits nothing.
+    async fn publish_perspectives(&self, session: &StoredSession) {
+        let Ok(now) = self.store.chat_skills(&self.scope, &session.session).await else {
+            return;
+        };
+        let mut shared = self.lock();
+        let chat = shared
+            .chats
+            .entry(session.session.as_str().to_owned())
+            .or_default();
+        let known = chat.skills.replace(now.clone());
+        let Some(known) = known else { return };
+        for skill in now.iter().filter(|skill| !known.contains(skill)) {
+            self.events.append(
+                "chat.perspective",
+                &json!({"project": session.project, "chat": session.session.as_str(),
+                    "skill": skill}),
+            );
+        }
     }
 
     fn mark_gone(&self, session: &StoredSession) {
         self.lock()
-            .projects
-            .entry(session.project.clone())
+            .chats
+            .entry(session.session.as_str().to_owned())
             .or_default()
-            .gone = Some(session.session.as_str().to_owned());
+            .gone = true;
     }
 
     /// Emits what is new: the baseline emits nothing.
     fn publish(
         &self,
         session: &StoredSession,
-        state: CosState,
+        state: AgentState,
         thread: &[ChatMessage],
         newest: Option<String>,
     ) {
@@ -1068,68 +1150,66 @@ impl Chat {
         let name = session.project.clone();
         let sid = session.session.as_str().to_owned();
         let mut sent = Vec::new();
-        let project = shared.projects.entry(name.clone()).or_default();
-        let baseline = project.baselined_for.as_deref() != Some(sid.as_str());
+        let chat = shared.chats.entry(sid.clone()).or_default();
+        let baseline = !chat.baselined;
         let chips = newest
             .as_ref()
             .and_then(|id| thread.iter().find(|m| &m.id == id))
             .map_or_default(|m| m.quick_actions.clone());
         // A send that came before this baseline: what follows the human's message is new.
-        let after = match project.sent_before_baseline.take() {
-            Some((sent_sid, id)) if baseline && sent_sid == sid => {
-                thread.iter().position(|m| m.id == id)
-            }
-            Some(other) if !baseline => {
-                project.sent_before_baseline = Some(other);
+        let after = match chat.sent_before_baseline.take() {
+            Some(id) if baseline => thread.iter().position(|m| m.id == id),
+            Some(other) => {
+                chat.sent_before_baseline = Some(other);
                 None
             }
-            _ => None,
+            None => None,
         };
         if baseline {
-            project.baselined_for = Some(sid);
-            project.seen.clear();
-            project.seen_set.clear();
+            chat.baselined = true;
+            chat.seen.clear();
+            chat.seen_set.clear();
         }
         for (index, message) in thread.iter().enumerate() {
-            if project.seen_set.contains(&message.id) {
+            if chat.seen_set.contains(&message.id) {
                 continue;
             }
-            project.seen_set.insert(message.id.clone());
-            project.seen.push_back(message.id.clone());
+            chat.seen_set.insert(message.id.clone());
+            chat.seen.push_back(message.id.clone());
             if !baseline || after.is_some_and(|at| index > at) {
                 sent.push((
                     "chat.message",
-                    json!({"project": name,
+                    json!({"project": name, "chat": sid,
                     "message": render(message, &HashMap::new())}),
                 ));
             }
         }
-        while project.seen.len() > SEEN_MAX {
-            if let Some(old) = project.seen.pop_front() {
-                project.seen_set.remove(&old);
+        while chat.seen.len() > SEEN_MAX {
+            if let Some(old) = chat.seen.pop_front() {
+                chat.seen_set.remove(&old);
             }
         }
-        if (!baseline || after.is_some()) && project.cos_state != Some(state) {
+        if (!baseline || after.is_some()) && chat.agent_state != Some(state) {
             sent.push((
                 "chat.agent_state",
-                json!({"project": name, "agent_state": cos_label(state)}),
+                json!({"project": name, "chat": sid, "agent_state": state_label(state)}),
             ));
         }
-        let same_message = project.newest_cos == newest;
+        let same_message = chat.newest_agent == newest;
         if !baseline
             && same_message
-            && project.chips != chips
+            && chat.chips != chips
             && let Some(id) = &newest
         {
             sent.push((
                 "chat.quick_actions",
-                json!({"project": name, "message_id": id,
+                json!({"project": name, "chat": sid, "message_id": id,
                 "quick_actions": chips_json(&chips)}),
             ));
         }
-        project.cos_state = Some(state);
-        project.newest_cos = newest;
-        project.chips = chips;
+        chat.agent_state = Some(state);
+        chat.newest_agent = newest;
+        chat.chips = chips;
         for (kind, data) in sent {
             self.events.append(kind, &data);
         }

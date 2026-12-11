@@ -11,7 +11,7 @@ const THEMES = ["dark", "light"] as const;
 const WIDTHS = [2560, 1440, 1100, 820] as const;
 const HEIGHT = 900;
 
-const CHIEF = "00000000-0000-4000-8000-00000000000a";
+const AGENT_ID = "00000000-0000-4000-8000-00000000000a";
 const DEVELOPER = "00000000-0000-4000-8000-00000000000c";
 const DEVOPS = "00000000-0000-4000-8000-00000000000d";
 const QA = "00000000-0000-4000-8000-00000000000f";
@@ -399,7 +399,6 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
 
     // Chat: two exchanges with the agent after its note with a card.
     await page.goto("/chat/fogon");
-    await page.getByRole("button", { name: "Start the conversation" }).click();
     const thread = page.getByRole("list", { name: "Conversation" });
     await kitchen.waitForFirstPoll();
     for (const [at, text] of ["How is the landing going?", "And the badge?"].entries()) {

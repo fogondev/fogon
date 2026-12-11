@@ -9,8 +9,8 @@ import {
   issueStatus,
   issueStatusLabel,
   ListSkeleton,
+  perspectiveInk,
   pullRequests,
-  roleInk,
   runStatus,
   Section,
   Sheet,
@@ -107,7 +107,7 @@ function Where({ place }: { place: IssuePlace }) {
           <Burner station={place.agent} agent={place.agent} state={state} />
           <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
             <span
-              className={`max-w-full truncate text-body-lg font-semibold ${roleInk(place.agent, place.agent)}`}
+              className={`max-w-full truncate text-body-lg font-semibold ${perspectiveInk(place.agent)}`}
             >
               {stationName(place.agent)}
             </span>

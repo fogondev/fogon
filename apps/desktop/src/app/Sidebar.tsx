@@ -1,5 +1,7 @@
 import { FogonMark, Wordmark } from "@fogon/brand";
+import { buildPath, keys } from "@fogon/fogond-client";
 import { IconButton, Tooltip } from "@fogon/ui";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   FolderPlus,
@@ -20,8 +22,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { NavLink, useLocation } from "react-router";
-import { useKitchenClosed } from "./connection.tsx";
+import { NavLink, useLocation, useMatch } from "react-router";
+import { useConnectionState, useFogond, useKitchenClosed } from "./connection.tsx";
 import { KitchenEmber, useKitchenState } from "./KitchenEmber.tsx";
 import { OpenFolderButton } from "./OpenFolder.tsx";
 import { useOpenProblems } from "./problems.tsx";
@@ -138,6 +140,36 @@ function Monogram({ name, active, flag }: { name: string; active: boolean; flag:
 
 const NOT_SYNCED = "Not synced with Multica yet: it has no chat";
 
+/** The open project's chats under its row, newest last; the open chat is the current page. */
+function ChatLinks({ project }: { project: string }) {
+  const client = useFogond();
+  const connection = useConnectionState();
+  const ready = connection.kind === "connected" && !connection.setupMode;
+  const list = useQuery({
+    queryKey: keys.chat(project),
+    queryFn: () => client.get<{ chats: { id: string }[] }>(buildPath(["chat", project])),
+    enabled: ready,
+  });
+  const chats = list.data?.chats ?? [];
+  if (chats.length < 2) {
+    return null;
+  }
+  return (
+    <ul aria-label={`Chats of ${project}`} className="mt-0.5 mb-1 flex flex-col gap-0.5 pl-9">
+      {chats.map((chat, index) => (
+        <li key={chat.id}>
+          <NavLink
+            to={`/chat/${project}/${chat.id}`}
+            className="block truncate rounded-control px-2 py-1 text-body-sm text-ink-muted aria-[current=page]:text-ink"
+          >
+            {`Chat ${index + 1}`}
+          </NavLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ProjectRow({
   project,
   rail,
@@ -149,6 +181,7 @@ function ProjectRow({
 }) {
   const removable = project.source === "folder" && !rail;
   const synced = project.chat;
+  const open = useMatch({ path: `/chat/${project.name}`, end: false }) !== null;
   return (
     <li className="group/row relative">
       <RailTip
@@ -180,6 +213,7 @@ function ProjectRow({
           )}
         </NavLink>
       </RailTip>
+      {rail || !open || !synced ? null : <ChatLinks project={project.name} />}
       {removable ? (
         <IconButton
           label={`Remove project ${project.name}`}

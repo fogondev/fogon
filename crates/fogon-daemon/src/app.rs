@@ -122,9 +122,10 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/activity", get(activity))
         .route("/v1/stats", get(stats))
         .route("/v1/chat/{project}", get(chat_get))
-        .route("/v1/chat/{project}/session", post(chat_create))
+        .route("/v1/chat/{project}/chats", post(chat_create))
+        .route("/v1/chat/{project}/chats/{chat}", get(chat_one))
         .route(
-            "/v1/chat/{project}/messages",
+            "/v1/chat/{project}/chats/{chat}/messages",
             get(chat_messages).post(chat_send),
         )
         .route("/v1/problems", get(problems_list))
@@ -334,18 +335,25 @@ async fn activity(State(app): State<Arc<App>>, params: Params) -> Response {
     }
 }
 
-/// `GET /v1/stats`: the `fogon.stats/v1` document of a period.
+/// `GET /v1/stats`: the `fogon.stats/v2` document of a period, of one project when `project` is given.
 async fn stats(State(app): State<Arc<App>>, params: Params) -> Response {
     let Some(engine) = &app.engine else {
         return setup_required();
     };
-    let period = match params {
-        Ok(Query(pairs)) => query::period(&pairs, Engine::now()),
-        Err(_) => Err("the period is not valid"),
+    let Ok(Query(pairs)) = params else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "invalid_period",
+            "the period is not valid",
+        );
     };
-    match period {
+    let project = match query::project(&pairs) {
+        Ok(project) => project,
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid_query", message),
+    };
+    match query::period(&pairs, Engine::now()) {
         Err(message) => failure(StatusCode::BAD_REQUEST, "invalid_period", message),
-        Ok((since, until)) => match engine.stats(since, until).await {
+        Ok((since, until)) => match engine.stats(since, until, project.as_ref()).await {
             Ok(document) => Json(document).into_response(),
             Err(_) => unreadable(),
         },
@@ -594,10 +602,11 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
             "invalid_query",
             "the cursor or the limit is not valid",
         ),
+        Err(ChatFailure::NoChat) => failure(StatusCode::NOT_FOUND, "not_found", "no such chat"),
         Err(ChatFailure::SessionMissing) => failure(
             StatusCode::CONFLICT,
             "session_missing",
-            "the project has no chat session: create one first",
+            "the chat's session is gone in the orchestrator: open a new chat",
         ),
         Err(ChatFailure::Conflict(text)) => failure(StatusCode::CONFLICT, "conflict", &text),
         Err(ChatFailure::NotFound(why)) => failure(StatusCode::NOT_FOUND, "not_found", why),
@@ -605,7 +614,7 @@ fn chat_answer(result: Result<Value, ChatFailure>) -> Response {
     }
 }
 
-/// `GET /v1/chat/{project}`.
+/// `GET /v1/chat/{project}`: the project's agent and its chats.
 async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> Response {
     match chat_of(&app) {
         Ok(chat) => chat_answer(chat.get(&project).await),
@@ -613,7 +622,18 @@ async fn chat_get(State(app): State<Arc<App>>, Path(project): Path<String>) -> R
     }
 }
 
-/// `POST /v1/chat/{project}/session`: the body must be exactly `{}`.
+/// `GET /v1/chat/{project}/chats/{chat}`.
+async fn chat_one(
+    State(app): State<Arc<App>>,
+    Path((project, chat)): Path<(String, String)>,
+) -> Response {
+    match chat_of(&app) {
+        Ok(engine) => chat_answer(engine.chat(&project, &chat).await),
+        Err(response) => response,
+    }
+}
+
+/// `POST /v1/chat/{project}/chats`: opens a chat; the body must be exactly `{}`.
 async fn chat_create(
     State(app): State<Arc<App>>,
     Path(project): Path<String>,
@@ -634,13 +654,16 @@ async fn chat_create(
             "the body must be an empty JSON object",
         );
     }
-    chat_answer(chat.create_session(&project).await)
+    match chat.create_chat(&project).await {
+        Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
+        Err(error) => chat_answer(Err(error)),
+    }
 }
 
-/// `GET /v1/chat/{project}/messages?cursor=&limit=`.
+/// `GET /v1/chat/{project}/chats/{chat}/messages?cursor=&limit=`.
 async fn chat_messages(
     State(app): State<Arc<App>>,
-    Path(project): Path<String>,
+    Path((project, chat_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let chat = match chat_of(&app) {
@@ -658,15 +681,20 @@ async fn chat_messages(
         return chat_answer(Err(ChatFailure::InvalidQuery));
     };
     chat_answer(
-        chat.messages(&project, query.get("cursor").map(String::as_str), limit)
-            .await,
+        chat.messages(
+            &project,
+            &chat_id,
+            query.get("cursor").map(String::as_str),
+            limit,
+        )
+        .await,
     )
 }
 
-/// `POST /v1/chat/{project}/messages`: one human message to the Chief of Staff.
+/// `POST /v1/chat/{project}/chats/{chat}/messages`: one human message to the chat's agent.
 async fn chat_send(
     State(app): State<Arc<App>>,
-    Path(project): Path<String>,
+    Path((project, chat_id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -698,7 +726,7 @@ async fn chat_send(
             );
         }
     };
-    match chat.send(&project, request, key).await {
+    match chat.send(&project, &chat_id, request, key).await {
         Ok(body) => (StatusCode::CREATED, Json(body)).into_response(),
         Err(error) => chat_answer(Err(error)),
     }

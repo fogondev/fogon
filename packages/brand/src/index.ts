@@ -2,30 +2,31 @@ export {
   CELEBRATION_MS,
   type CharacterMotion,
   characterDetail,
-  RoleCharacter,
-  type RoleCharacterProps,
+  PerspectiveCharacter,
+  type PerspectiveCharacterProps,
 } from "./assets/character.tsx";
 export type { CharacterDetail } from "./assets/character-parts.tsx";
 export { Ember, type EmberProps } from "./assets/ember.tsx";
 export { type EmberFace, FACES } from "./assets/faces.tsx";
 export {
-  type BrigadeStation,
-  CUSTOM_STATION_COLOR,
-  STATION_COLOR,
-  STATION_RESTING_FACE,
-  STATIONS,
+  GEAR_PERSPECTIVES,
+  type GearPerspective,
+  isGearPerspective,
+  NEUTRAL_PERSPECTIVE_COLOR,
+  PERSPECTIVE_COLOR,
+  PERSPECTIVE_RESTING_FACE,
 } from "./assets/gear.tsx";
 export { FogonMark, type FogonMarkProps } from "./assets/mark.tsx";
 export {
   type Accessory,
-  CHARACTER_ROLES,
+  CHARACTER_PERSPECTIVES,
   type CharacterFace,
-  type CharacterRole,
+  type CharacterPerspective,
   characterLabel,
-  characterRole,
-  ROLE_LOOKS,
-  type RoleLook,
-} from "./assets/roles.ts";
+  characterPerspective,
+  PERSPECTIVE_LOOKS,
+  type PerspectiveLook,
+} from "./assets/perspectives.ts";
 export { Wordmark, type WordmarkProps } from "./assets/wordmark.tsx";
 export { enterTransition, useReducedMotion } from "./motion.ts";
 export {

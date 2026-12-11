@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
-import { RoleCharacters } from "./characters.tsx";
+import { PerspectiveCharacters } from "./characters.tsx";
 import { createAppClient, FogondProvider } from "./connection.tsx";
 import { EventStreamProvider } from "./events.tsx";
 import { GALLERY_ENABLED } from "./features.ts";
@@ -21,9 +21,9 @@ export function App() {
     <FogondProvider client={client}>
       <QueryClientProvider client={queryClient}>
         <EventStreamProvider>
-          <RoleCharacters>
+          <PerspectiveCharacters>
             <RouterProvider router={router} />
-          </RoleCharacters>
+          </PerspectiveCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>

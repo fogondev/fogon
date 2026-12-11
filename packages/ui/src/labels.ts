@@ -5,6 +5,7 @@
  * The inputs are the daemon's raw strings and numbers; nothing here imports the daemon's types, so a value the
  * daemon adds later still gets a readable label (its words) instead of breaking the screen.
  */
+import { PERSPECTIVE_NAMES, type PerspectiveKey } from "@fogon/ui-tokens/perspectives";
 import { STATUSES, type StatusKey } from "@fogon/ui-tokens/status";
 
 /** `release-manager` or `design_review` as words: "Release manager", "Design review". */
@@ -13,22 +14,12 @@ function words(key: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-const STATION_NAMES: Readonly<Record<string, string>> = {
-  "chief-of-staff": "Chief of Staff",
-  architect: "Architect",
-  developer: "Developer",
-  devops: "DevOps",
-  ciso: "CISO",
-  qa: "QA",
-  "ci-gate": "CI gate",
-};
-
-/** A station's display name from its slug. A run the daemon could not map to a station has "No station". */
+/** A perspective's display name from its slug. A run the daemon could not map to a station has "No station". */
 export function stationName(slug: string | null | undefined): string {
   if (slug === null || slug === undefined || slug === "" || slug === "unmapped") {
     return "No station";
   }
-  return STATION_NAMES[slug] ?? words(slug);
+  return slug in PERSPECTIVE_NAMES ? PERSPECTIVE_NAMES[slug as PerspectiveKey] : words(slug);
 }
 
 const ISSUE_STATUSES: Readonly<Record<string, { label: string; status: StatusKey }>> = {

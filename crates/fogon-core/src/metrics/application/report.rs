@@ -109,7 +109,25 @@ pub async fn usage_report(
     until: Timestamp,
     costing: &CostRules,
 ) -> Result<UsageReport, MetricsError> {
-    let runs = store.runs_between(scope, since, until).await?;
+    usage_report_for(store, scope, (since, until), costing, None).await
+}
+
+/// [`usage_report`] for the runs of one project (`Some`), or for every run (`None`). A project
+/// that has no run in the period gives an empty report.
+///
+/// # Errors
+/// [`MetricsError::Overflow`] when a counter or a cost does not fit; a state error otherwise.
+pub async fn usage_report_for(
+    store: &dyn MetricsStore,
+    scope: &StateScope,
+    (since, until): (Timestamp, Timestamp),
+    costing: &CostRules,
+    project: Option<&str>,
+) -> Result<UsageReport, MetricsError> {
+    let mut runs = store.runs_between(scope, since, until).await?;
+    if let Some(wanted) = project {
+        runs.retain(|run| run.project.as_ref().is_some_and(|p| p.as_str() == wanted));
+    }
     let mut total = UsageTotal::default();
     let mut total_cost = Cost::default();
     let mut unpriced = Vec::new();

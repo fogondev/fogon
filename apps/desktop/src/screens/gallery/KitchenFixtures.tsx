@@ -64,11 +64,17 @@ const BURNERS: {
   status: StatusKey;
   issue?: string;
 }[] = [
-  { agent: "developer", role: "developer", state: "cooking", status: "cooking", issue: "FOGO-2" },
-  { agent: "ci-gate", role: "devops", state: "waiting", status: "waiting", issue: "FOGO-8" },
+  { agent: "frontend", role: "frontend", state: "cooking", status: "cooking", issue: "FOGO-2" },
+  { agent: "pipeline", role: "infra", state: "waiting", status: "waiting", issue: "FOGO-8" },
   { agent: "qa", role: "qa", state: "blocked", status: "blocked", issue: "FOGO-7" },
-  { agent: "chief-of-staff", role: "chief-of-staff", status: "idle" },
-  { agent: "architect", role: "architect", state: "failed", status: "failed", issue: "FOGO-9" },
+  { agent: "agent", role: "agent", status: "idle" },
+  {
+    agent: "architecture",
+    role: "architecture",
+    state: "failed",
+    status: "failed",
+    issue: "FOGO-9",
+  },
 ];
 
 /** A burner per state: cooking, waiting on you, blocked, resting and failed. */
@@ -110,9 +116,9 @@ export function BurnerCardFixture() {
       {/* An ultrawide's card (320 px): the stove and the character grow by 30 %. */}
       <ul aria-label="A wide burner" className="grid w-80 grid-cols-1">
         <BurnerCard
-          station="developer"
-          agent="developer"
-          name="Developer"
+          station="frontend"
+          agent="frontend"
+          name="Frontend"
           state="cooking"
           issue={<IssueLink issueKey="FOGO-2" title="Landing page hero and pricing copy" wrap />}
         />
@@ -170,7 +176,7 @@ export function OrderUpFixture() {
   );
 }
 
-/** The chat's own pieces: the human's bubble, the Chief of Staff's answer options, the quick replies. */
+/** The chat's own pieces: the human's bubble, the agent's answer options, the quick replies. */
 export function BubbleFixture() {
   return (
     <div className="flex max-w-xl flex-col items-end gap-2">
@@ -246,17 +252,17 @@ export function TicketLogFixture() {
           },
           {
             id: "3",
-            station: "developer",
-            agent: "developer",
-            name: "Developer",
+            station: "frontend",
+            agent: "frontend",
+            name: "Frontend",
             status: "done",
             at: when(40),
             detail: "34m · 99.4k tokens",
           },
           {
             id: "2",
-            station: "devops",
-            agent: "ci-gate",
+            station: "infra",
+            agent: "pipeline",
             name: "CI gate",
             status: "failed",
             at: when(90),
@@ -273,8 +279,8 @@ export function TicketLogFixture() {
 export function BurnerFixture() {
   return (
     <div className="flex flex-wrap gap-6">
-      <Burner station="developer" agent="developer" state="cooking" />
-      <Burner station="devops" agent="ci-gate" state="waiting" />
+      <Burner station="frontend" agent="frontend" state="cooking" />
+      <Burner station="infra" agent="pipeline" state="waiting" />
       <Burner station="qa" agent="qa" />
     </div>
   );
@@ -341,9 +347,9 @@ function Journey({ onRestart }: { onRestart: () => void }) {
           </Rail>
           <ul className="grid w-60 grid-cols-1" data-journey-burner>
             <BurnerCard
-              station="developer"
-              agent="developer"
-              name="Developer"
+              station="frontend"
+              agent="frontend"
+              name="Frontend"
               state={board.burner === null ? undefined : "cooking"}
               status={board.burner === null ? "idle" : "cooking"}
               highlightKey={board.burner === null ? "idle" : "cooking"}

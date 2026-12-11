@@ -6,7 +6,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RoleCharacters } from "../../app/characters.tsx";
+import { PerspectiveCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
@@ -202,9 +202,9 @@ function mount(setup: Setup = {}) {
         }
       >
         <EventStreamProvider>
-          <RoleCharacters>
+          <PerspectiveCharacters>
             <RouterProvider router={router} />
-          </RoleCharacters>
+          </PerspectiveCharacters>
         </EventStreamProvider>
       </QueryClientProvider>
     </FogondProvider>,

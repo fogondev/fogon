@@ -848,7 +848,7 @@ fn a_repository_that_is_not_a_plain_https_url_is_refused() {
 
 /// D64, Brasa step 3: before every turn, outside the sandbox, `fogon-mcp pack` puts the run's
 /// context pack in the context of each station with an agent, within the agent's budget (ADR-001:
-/// from 4 k for the Chief of Staff and DevOps to 12 k for the Architect).
+/// per the profile's budget).
 #[test]
 fn every_project_agent_gets_its_context_pack_before_each_turn() {
     let Some(s) = setup() else { return };

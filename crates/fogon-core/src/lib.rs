@@ -26,6 +26,7 @@ pub mod issue_thread;
 pub mod line;
 pub mod metrics;
 pub mod pass;
+pub mod perspective;
 pub mod problem;
 pub mod qa;
 pub mod shared;

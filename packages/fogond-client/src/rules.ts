@@ -89,10 +89,17 @@ function chatMessage(d: Obj): CacheEffect[] {
     return everything;
   }
   const message = d.message;
+  // A notice belongs to the project, not to a chat: every chat of the project shows it.
+  if (d.chat === undefined) {
+    return [inv(keys.chatMessages(d.project))];
+  }
+  if (!isStr(d.chat)) {
+    return everything;
+  }
   return [
     {
       kind: "update",
-      key: keys.chatMessages(d.project),
+      key: keys.chatMessages(d.project, d.chat),
       update: (old) => {
         if (old === undefined) {
           return old;
@@ -128,7 +135,12 @@ function chatMessage(d: Obj): CacheEffect[] {
 }
 
 function quickActions(d: Obj): CacheEffect[] {
-  if (!isStr(d.project) || !isStr(d.message_id) || !Array.isArray(d.quick_actions)) {
+  if (
+    !isStr(d.project) ||
+    !isStr(d.chat) ||
+    !isStr(d.message_id) ||
+    !Array.isArray(d.quick_actions)
+  ) {
     return everything;
   }
   const { message_id: id, quick_actions: chips } = d as {
@@ -138,7 +150,7 @@ function quickActions(d: Obj): CacheEffect[] {
   return [
     {
       kind: "update",
-      key: keys.chatMessages(d.project),
+      key: keys.chatMessages(d.project, d.chat),
       update: (old) => {
         if (old === undefined) {
           return old;
@@ -172,6 +184,33 @@ function quickActions(d: Obj): CacheEffect[] {
               : m;
           }),
         );
+      },
+    },
+  ];
+}
+
+/** Applies `fn` to the chat `id` of a cached `ChatList` (`getChat`'s answer is the chat itself). */
+function chatEffects(project: string, chat: string, fn: (chat: Obj) => Obj): CacheEffect[] {
+  return [
+    {
+      kind: "update",
+      key: keys.chatOne(project, chat),
+      update: (old) => (old === undefined ? old : isObj(old) ? fn(old) : SHAPE_MISMATCH),
+    },
+    {
+      kind: "update",
+      key: keys.chat(project),
+      update: (old) => {
+        if (old === undefined) {
+          return old;
+        }
+        if (!isObj(old) || !Array.isArray(old.chats)) {
+          return SHAPE_MISMATCH;
+        }
+        return {
+          ...old,
+          chats: old.chats.map((c: unknown) => (isObj(c) && c.id === chat ? fn(c) : c)),
+        };
       },
     },
   ];
@@ -219,21 +258,24 @@ export function cacheEffects(
     case "chat.message":
       return chatMessage(d);
     case "chat.agent_state":
-      if (!isStr(d.project) || (d.agent_state !== "thinking" && d.agent_state !== "idle")) {
+      if (
+        !isStr(d.project) ||
+        !isStr(d.chat) ||
+        (d.agent_state !== "thinking" && d.agent_state !== "idle")
+      ) {
         return everything;
       }
-      return [
-        {
-          kind: "update",
-          key: keys.chat(d.project),
-          update: (old) =>
-            old === undefined
-              ? old
-              : isObj(old)
-                ? { ...old, agent_state: d.agent_state }
-                : SHAPE_MISMATCH,
-        },
-      ];
+      return chatEffects(d.project, d.chat, (chat) => ({ ...chat, agent_state: d.agent_state }));
+    case "chat.perspective": {
+      const skill = d.skill;
+      if (!isStr(d.project) || !isStr(d.chat) || !isStr(skill)) {
+        return everything;
+      }
+      return chatEffects(d.project, d.chat, (chat) => {
+        const known = Array.isArray(chat.perspectives) ? chat.perspectives : [];
+        return known.includes(skill) ? chat : { ...chat, perspectives: [...known, skill] };
+      });
+    }
     case "chat.quick_actions":
       return quickActions(d);
     case "approval.created":

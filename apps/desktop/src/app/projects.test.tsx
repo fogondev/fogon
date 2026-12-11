@@ -143,12 +143,11 @@ function mount(setup: Setup = {}, path = "/chat") {
     if (/^\/v1\/chat\/[a-z-]+$/.test(url.pathname) && method === "GET") {
       return Response.json({
         project: url.pathname.split("/")[3],
-        session: SESSION,
         agent: "fogon",
-        agent_state: "idle",
+        chats: [{ ...SESSION, agent_state: "idle", perspectives: [] }],
       });
     }
-    if (/^\/v1\/chat\/[a-z-]+\/messages$/.test(url.pathname) && method === "GET") {
+    if (/^\/v1\/chat\/[a-z-]+\/chats\/s1\/messages$/.test(url.pathname) && method === "GET") {
       return Response.json({ messages: [], next_cursor: null });
     }
     return failure(404, "not_found", "x");
@@ -228,9 +227,22 @@ describe("the sidebar projects (S1)", () => {
     expect(await within(nav).findByRole("link", { name: /gamma/ })).toBeTruthy();
   });
 
-  it("opens the first project's chat from /chat", async () => {
+  it("opens the only project's chat from /chat", async () => {
+    const { router } = mount({ projects: [project("alpha")] }, "/chat");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/alpha/s1"));
+  });
+
+  it("asks which project a new chat is about when there are several", async () => {
+    const user = userEvent.setup();
     const { router } = mount({ projects: [project("alpha"), project("beta")] }, "/chat");
-    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/alpha"));
+    expect(await screen.findByText("Which project is this chat about?")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/chat");
+    await user.click(
+      within(screen.getByRole("list", { name: "Choose a project" })).getByRole("link", {
+        name: "beta",
+      }),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/chat/beta/s1"));
   });
 
   it("shows an empty state with an Open a folder action when there are no projects", async () => {

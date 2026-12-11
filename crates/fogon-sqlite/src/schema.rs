@@ -149,6 +149,33 @@ pub(crate) enum ChatSessions {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum Chats {
+    Table,
+    Scope,
+    Project,
+    RemoteSessionId,
+    AgentId,
+    CreatedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum ChatTasks {
+    Table,
+    Scope,
+    RemoteSessionId,
+    TaskId,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SkillLoads {
+    Table,
+    Project,
+    Task,
+    Skill,
+    LoadedAt,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum MetricIssues {
     Table,
     Id,

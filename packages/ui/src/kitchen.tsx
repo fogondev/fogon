@@ -1,4 +1,4 @@
-import { type RoleKey, stationRole } from "@fogon/ui-tokens/roles";
+import { type PerspectiveKey, perspectiveOf } from "@fogon/ui-tokens/perspectives";
 import { STATUSES, type StatusKey } from "@fogon/ui-tokens/status";
 import { ConciergeBell } from "lucide-react";
 import {
@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { StationAvatar } from "./avatar.tsx";
+import { PerspectiveAvatar } from "./avatar.tsx";
 import { useChangeFlash } from "./change-flash.ts";
 import { cn } from "./lib/cn.ts";
 import { StatusBadge } from "./status.tsx";
@@ -23,21 +23,21 @@ import { StatusBadge } from "./status.tsx";
  * pass under the lamps, and the terminal tail of a station's last actions. Tokens only, both themes.
  */
 
-/** Each role's ink, so a burner's lit petals and its name wear the station's colour. Static, so Tailwind sees them. */
-const ROLE_INK: Readonly<Record<RoleKey, string>> = {
-  "chief-of-staff": "text-role-chief-of-staff",
-  developer: "text-role-developer",
-  qa: "text-role-qa",
-  "ci-gate": "text-role-ci-gate",
-  architect: "text-role-architect",
-  devops: "text-role-devops",
-  ciso: "text-role-ciso",
+/** Each perspective's ink, so a burner's lit petals and its name wear its colour. Static, so Tailwind sees them. */
+const PERSPECTIVE_INK: Readonly<Record<PerspectiveKey, string>> = {
+  agent: "text-perspective-agent",
+  security: "text-perspective-security",
+  architecture: "text-perspective-architecture",
+  infra: "text-perspective-infra",
+  frontend: "text-perspective-frontend",
+  backend: "text-perspective-backend",
+  qa: "text-perspective-qa",
   unknown: "text-ink-muted",
 };
 
-/** A station's ink class (`text-role-developer`): its name on the burner and on the line wears it. */
-export function roleInk(station: string, agent?: string): string {
-  return ROLE_INK[stationRole(station, agent)];
+/** A perspective's ink class (`text-perspective-frontend`): its name on the burner and on the line wears it. */
+export function perspectiveInk(perspective: string): string {
+  return PERSPECTIVE_INK[perspectiveOf(perspective)];
 }
 
 /**
@@ -317,11 +317,11 @@ export function TicketPaper({
 export interface TicketLogEntry {
   /** Stable across renders (the run's id). */
   id: string;
-  /** The station's role slug: its character and its colour. */
+  /** The perspective slug: its character and its colour. */
   station: string;
-  /** The agent's name (the CI gate is found by it). */
+  /** The agent's name; it only offsets the character's animation. */
   agent?: string;
-  /** The station's name, in its role's colour. */
+  /** The station's name, in its colour. */
   name: string;
   /** How the turn went, in the one vocabulary (`runStatus`); the character wears it. */
   status: StatusKey;
@@ -361,8 +361,8 @@ export function TicketLog({ label, entries, className, ...props }: TicketLogProp
               className="absolute top-10 bottom-1 left-4 w-px -translate-x-1/2 bg-line-divider"
             />
           ) : null}
-          <StationAvatar
-            station={entry.station}
+          <PerspectiveAvatar
+            perspective={entry.station}
             agent={entry.agent}
             state={entry.status}
             size="lg"
@@ -372,7 +372,7 @@ export function TicketLog({ label, entries, className, ...props }: TicketLogProp
               <span
                 className={cn(
                   "min-w-0 flex-1 truncate text-body font-semibold",
-                  roleInk(entry.station, entry.agent),
+                  perspectiveInk(entry.station),
                 )}
               >
                 {entry.name}
@@ -401,17 +401,17 @@ export function TicketLog({ label, entries, className, ...props }: TicketLogProp
 }
 
 /** How many of the burner's eight petals burn, and in which ink, per state. */
-type Flame = { lit: readonly number[]; ink: "role" | "core" };
+type Flame = { lit: readonly number[]; ink: "perspective" | "core" };
 
-/** Cooking lights every petal in the role's colour; waiting on you keeps three low ones in Core; the rest are off. */
+/** Cooking lights every petal in the perspective's colour; waiting on you keeps three low ones in Core; the rest are off. */
 function flameOf(state: StatusKey | undefined): Flame {
   if (state === "cooking") {
-    return { lit: [0, 1, 2, 3, 4, 5, 6, 7], ink: "role" };
+    return { lit: [0, 1, 2, 3, 4, 5, 6, 7], ink: "perspective" };
   }
   if (state === "waiting") {
     return { lit: [3, 4, 5], ink: "core" };
   }
-  return { lit: [], ink: "role" };
+  return { lit: [], ink: "perspective" };
 }
 
 /** A petal: a drop pointing out from the burner's centre. */
@@ -419,9 +419,9 @@ const PETAL = "M0 -9 C 4.5 -3.5, 4.5 3, 0 6 C -4.5 3, -4.5 -3.5, 0 -9 Z";
 
 /** Props of {@link Burner}. */
 export interface BurnerProps {
-  /** The station's role slug: its character, its colour. */
+  /** The perspective slug: its character, its colour. */
   station: string;
-  /** The agent's name (the CI gate is found by it). */
+  /** The agent's name; it only offsets the character's animation. */
   agent?: string;
   /** The character's state: it lights the petals and wakes the character. None: the station rests, awake. */
   state?: StatusKey;
@@ -430,7 +430,7 @@ export interface BurnerProps {
 
 /**
  * The stove seen from above, with the station's character standing on it: rings, a cap and eight flame petals lit
- * by the state (all of them in the role's colour while cooking, three low ones in Core while waiting on you, none
+ * by the state (all of them in the perspective's colour while cooking, three low ones in Core while waiting on you, none
  * otherwise). A warm glow sits under a lit burner. 120 px; inside a container wider than 16 rem (an ultrawide's
  * burner card) 30 % bigger. Decorative: whatever holds it says the state in words.
  */
@@ -448,7 +448,7 @@ export function Burner({ station, agent, state, className }: BurnerProps) {
         // ultrawide's board): the room goes to what the human wants to see. `zoom` scales the drawing and its layout
         // box together.
         "relative grid size-30 shrink-0 place-items-center @min-[16rem]:[zoom:1.3] @min-[24rem]:[zoom:1.6]",
-        roleInk(station, agent),
+        perspectiveInk(station),
         className,
       )}
     >
@@ -498,8 +498,8 @@ export function Burner({ station, agent, state, className }: BurnerProps) {
         <circle r="13" className="fill-surface-raised stroke-line-steel" strokeWidth="2" />
       </svg>
       {/* The character stands on the cap, its feet on the burner's centre. */}
-      <StationAvatar
-        station={station}
+      <PerspectiveAvatar
+        perspective={station}
         agent={agent}
         state={state}
         size="2xl"
@@ -512,11 +512,11 @@ export function Burner({ station, agent, state, className }: BurnerProps) {
 
 /** Props of {@link BurnerCard}. */
 export interface BurnerCardProps extends HTMLAttributes<HTMLLIElement> {
-  /** The station's role slug: its character, its colour. */
+  /** The perspective slug: its character, its colour. */
   station: string;
-  /** The agent's name (the CI gate is found by it). */
+  /** The agent's name; it only offsets the character's animation. */
   agent?: string;
-  /** The station's name, in its role's colour under the burner. */
+  /** The station's name, in its colour under the burner. */
   name: string;
   /** The character's state: it lights the burner and wakes the character. None: the station rests, awake. */
   state?: StatusKey;
@@ -598,7 +598,7 @@ export function BurnerCard({
       )}
       <div className="flex w-full min-w-0 flex-col items-center gap-1">
         <span
-          className={cn("max-w-full truncate text-body font-semibold", roleInk(station, agent))}
+          className={cn("max-w-full truncate text-body font-semibold", perspectiveInk(station))}
         >
           {name}
         </span>

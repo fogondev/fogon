@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use super::{MetricsError, MetricsStore, UNMAPPED_PROJECT, usage_report};
+use super::{MetricsError, MetricsStore, UNMAPPED_PROJECT, usage_report, usage_report_for};
 use crate::factory::application::StateError;
 use crate::factory::domain::{RemoteId, StateScope, Timestamp};
 use crate::metrics::domain::{
@@ -356,4 +356,40 @@ async fn the_stats_document_has_sorted_keys_and_the_collection_counters() {
     let skipped = serde_json::to_value(StatsDocument::new(period, None, &report)).expect("value");
     assert_eq!(skipped["collection"]["skipped"], true);
     assert_eq!(skipped["collection"]["runs_added"], 0);
+}
+
+#[tokio::test]
+async fn a_report_for_a_project_counts_only_its_runs_in_every_table() {
+    let runs = vec![
+        stored("A-1", Some("fogon"), 100, vec![line("small", 1)]),
+        stored("A-2", Some("web"), 110, vec![line("big", 50)]),
+        stored("A-3", Some("fogon"), 120, vec![line("big", 1)]),
+        stored("A-4", None, 130, vec![line("small", 1)]),
+    ];
+    let store = Runs(runs);
+    let (since, until) = (Timestamp(100), Timestamp(200));
+    let rules = CostRules::default();
+    let report = usage_report_for(&store, &scope(), (since, until), &rules, Some("fogon"))
+        .await
+        .expect("report");
+    assert_eq!(report.total.runs, 2);
+    let projects: Vec<_> = report.by_project.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(projects, ["fogon"]);
+    let issues: Vec<_> = report.by_issue.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(issues, ["A-1", "A-3"]);
+    let models: Vec<_> = report
+        .by_model
+        .iter()
+        .map(|g| g.key.model.as_str())
+        .collect();
+    assert_eq!(models, ["big", "small"]);
+    // No project means every run, as `usage_report` always did.
+    let all = usage_report_for(&store, &scope(), (since, until), &rules, None)
+        .await
+        .expect("report");
+    assert_eq!(all.total.runs, 4);
+    let none = usage_report_for(&store, &scope(), (since, until), &rules, Some("nobody"))
+        .await
+        .expect("report");
+    assert_eq!(none.total.runs, 0);
 }

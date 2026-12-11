@@ -6,9 +6,9 @@ import {
   BurnerCard,
   OrderUp,
   PassLamp,
+  perspectiveInk,
   Rail,
   RailTicket,
-  roleInk,
   TicketLog,
   TicketPaper,
   useArrivals,
@@ -114,7 +114,7 @@ describe("useArrivals", () => {
 describe("BurnerCard", () => {
   const card = (state: "cooking" | "waiting" | "idle" | undefined) => (
     <ul>
-      <BurnerCard station="developer" name="Developer" state={state} issue="FOGO-2 Hero" />
+      <BurnerCard station="frontend" name="Developer" state={state} issue="FOGO-2 Hero" />
     </ul>
   );
 
@@ -155,7 +155,7 @@ describe("BurnerCard", () => {
     const item = screen.getByRole("listitem");
     // (Without the brand's characters the avatar draws the initials, "Q".)
     expect(item.textContent).toBe("CookingQQAFOGO-7 Safarilit 12m ago");
-    expect(within(item).getByText("QA").className).toContain("text-role-qa");
+    expect(within(item).getByText("QA").className).toContain("text-perspective-qa");
   });
 
   it("is one button over the whole card when it opens the issue", async () => {
@@ -163,7 +163,7 @@ describe("BurnerCard", () => {
     render(
       <ul>
         <BurnerCard
-          station="developer"
+          station="frontend"
           name="Developer"
           state="cooking"
           issue="FOGO-2 Hero"
@@ -182,11 +182,11 @@ describe("BurnerCard", () => {
   });
 });
 
-describe("roleInk", () => {
+describe("perspectiveInk", () => {
   it("is the role's ink, the CI gate's by its name, neutral for a role it does not know", () => {
-    expect(roleInk("developer")).toBe("text-role-developer");
-    expect(roleInk("devops", "ci-gate")).toBe("text-role-ci-gate");
-    expect(roleInk("sommelier")).toBe("text-ink-muted");
+    expect(perspectiveInk("frontend")).toBe("text-perspective-frontend");
+    expect(perspectiveInk("infra")).toBe("text-perspective-infra");
+    expect(perspectiveInk("sommelier")).toBe("text-ink-muted");
   });
 });
 
@@ -195,7 +195,7 @@ describe("a ticket's journey", () => {
     const card = (landing?: string) => (
       <ul>
         <BurnerCard
-          station="developer"
+          station="frontend"
           name="Developer"
           state="cooking"
           issue="FOGO-4 Rate-limit"
@@ -314,7 +314,7 @@ describe("TicketLog", () => {
           { id: "b", station: "qa", name: "QA", status: "cooking", at: "now", detail: "2m" },
           {
             id: "a",
-            station: "developer",
+            station: "frontend",
             name: "Developer",
             status: "done",
             at: "1h ago",
@@ -328,9 +328,11 @@ describe("TicketLog", () => {
     // Without the brand's characters (no provider here) the tile shows initials: read the words beside it.
     expect(first?.lastElementChild?.textContent).toBe("QAnowCooking2m");
     expect(second?.lastElementChild?.textContent).toBe("Developer1h agoDone5m · 1.2k tokens");
-    expect(within(first as HTMLElement).getByText("QA").className).toContain("text-role-qa");
+    expect(within(first as HTMLElement).getByText("QA").className).toContain("text-perspective-qa");
     // The character tile of each station, decorative beside its name.
-    expect(first?.querySelector('[data-station="qa"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(first?.querySelector('[data-perspective="qa"]')?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
     // A hairline joins a turn to the next one; the last has none.
     expect(first?.querySelector("span.w-px")).not.toBeNull();
     expect(second?.querySelector("span.w-px")).toBeNull();
@@ -339,14 +341,14 @@ describe("TicketLog", () => {
 
 describe("Burner", () => {
   it("draws the stove on its own, lit by the state, outside a burner card", () => {
-    render(<Burner station="developer" state="cooking" />);
+    render(<Burner station="frontend" state="cooking" />);
     const stove = document.querySelector("[data-burner]") as HTMLElement;
     expect(stove.getAttribute("data-lit")).toBe("8");
     expect(stove.getAttribute("aria-hidden")).toBe("true");
   });
 
   it("grows with its card in two steps: 30 % from 16 rem inside, 60 % from 24 rem (an ultrawide's row)", () => {
-    render(<Burner station="developer" state="cooking" />);
+    render(<Burner station="frontend" state="cooking" />);
     const stove = document.querySelector("[data-burner]") as HTMLElement;
     expect(stove.className).toContain("@min-[16rem]:[zoom:1.3]");
     expect(stove.className).toContain("@min-[24rem]:[zoom:1.6]");

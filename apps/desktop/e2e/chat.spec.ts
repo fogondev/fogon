@@ -24,30 +24,60 @@ test("in setup mode the chat route sends the human to setup and asks for no chat
   }
 });
 
-test("a message sent in the chat gets the scripted Chief of Staff reply without a reload (AC35)", async ({
+test("a message sent in the chat gets the scripted agent reply without a reload (AC35)", async ({
   page,
 }) => {
-  const reply = "Hola, soy el Chief of Staff. Ya estoy en eso.";
+  const reply = "Hola, soy el agente. Ya estoy en eso.";
   const kitchen = new Kitchen([reply]);
   try {
     await kitchen.start();
     await kitchen.daemon.provideTo(page);
     await page.goto("/chat/fogon");
-    await page.getByRole("button", { name: "Start the conversation" }).click();
     const thread = page.getByRole("list", { name: "Conversation" });
     await expect(page.getByText("Say hello to your agent")).toBeVisible();
     // The daemon's poller takes its baseline of the new session before the human writes (as in a real session).
     await kitchen.waitForFirstPoll();
 
-    await page.getByLabel("Message").fill("hola Chief");
+    await page.getByLabel("Message").fill("hola agente");
     await page.getByRole("button", { name: "Send" }).click();
-    await expect(thread.getByText("hola Chief")).toBeVisible();
+    await expect(thread.getByText("hola agente")).toBeVisible();
     await expect(page.getByRole("status").getByText("The agent is thinking…")).toBeVisible();
 
     await kitchen.finishTurn();
     // No `page.reload()` or `page.goto()` after the send: the reply arrives over the stream.
     await expect(thread.getByText(reply)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("The agent is thinking…")).toBeHidden();
+  } finally {
+    kitchen.stop();
+  }
+});
+
+test("a project has several chats: New chat opens another one, listed in the sidebar and above the thread (S1)", async ({
+  page,
+}) => {
+  const kitchen = new Kitchen([]);
+  try {
+    await kitchen.start();
+    await kitchen.daemon.provideTo(page);
+    await page.goto("/chat/fogon");
+    await expect(page.getByLabel("Message")).toBeVisible();
+    await expect(page).toHaveURL(/\/chat\/fogon\/[^/]+$/);
+    const first = new URL(page.url()).pathname;
+    // One chat: no list of chats yet, and every perspective is dim.
+    await expect(page.getByRole("navigation", { name: "Chats" })).toBeHidden();
+    const row = page.getByRole("list", { name: "Perspectives" });
+    await expect(row.locator('[data-lit="true"]')).toHaveCount(0);
+
+    await page.getByRole("button", { name: "New chat" }).click();
+    await expect(page).not.toHaveURL(first);
+    await expect(page.getByLabel("Message")).toBeVisible();
+    const chats = page.getByRole("navigation", { name: "Chats" });
+    await expect(chats.getByRole("link")).toHaveText(["Chat 1", "Chat 2"]);
+    // The open chat is the one marked, whatever its place in the list.
+    const here = new URL(page.url()).pathname;
+    await expect(chats.locator('[aria-current="page"]')).toHaveAttribute("href", here);
+    await expect(page.getByRole("list", { name: "Chats of fogon" })).toBeVisible();
+    await page.screenshot({ path: "e2e/screenshots/chat-two-chats.png" });
   } finally {
     kitchen.stop();
   }
@@ -158,13 +188,19 @@ test("a long thread stays in its reading column and the composer stays pinned an
       route.fulfill({
         json: {
           project: "fogon",
-          session: { id: "s1", created_at: new Date().toISOString() },
           agent: "fogon",
-          agent_state: "thinking",
+          chats: [
+            {
+              id: "s1",
+              created_at: new Date().toISOString(),
+              agent_state: "thinking",
+              perspectives: [],
+            },
+          ],
         },
       }),
     );
-    await page.route("**/v1/chat/fogon/messages?*", (route) =>
+    await page.route("**/v1/chat/fogon/chats/s1/messages?*", (route) =>
       route.fulfill({ json: { messages: longThread(), next_cursor: null } }),
     );
     await page.goto("/chat/fogon");

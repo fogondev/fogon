@@ -1,40 +1,49 @@
-/** The five stations of the brigade, from `design/brigade.md`. Anything else is a custom station. */
-export const STATIONS = ["chief-of-staff", "architect", "developer", "devops", "ciso"] as const;
-export type BrigadeStation = (typeof STATIONS)[number];
+/** The perspectives the kit draws gear for: the agent and the skills with an accessory. Anything else has none. */
+export const GEAR_PERSPECTIVES = [
+  "agent",
+  "security",
+  "architecture",
+  "infra",
+  "frontend",
+  "backend",
+] as const;
+export type GearPerspective = (typeof GEAR_PERSPECTIVES)[number];
 
-/** Each station's color and resting face (`design/brigade.md`). */
-export const STATION_COLOR: Record<BrigadeStation, string> = {
-  "chief-of-staff": "#5CE1E6",
-  architect: "#7FA6FF",
-  developer: "#FF9A3D",
-  devops: "#A9B4CC",
-  ciso: "#6EE7B7",
+/** Each perspective's colour (`design/tokens.json`, `perspective.*`); frontend and backend share one. */
+export const PERSPECTIVE_COLOR: Record<GearPerspective, string> = {
+  agent: "#5CE1E6",
+  architecture: "#7FA6FF",
+  frontend: "#FF9A3D",
+  backend: "#FF9A3D",
+  infra: "#A9B4CC",
+  security: "#6EE7B7",
 };
 
-/** The face a station wears when it is idle after handing off. */
-export const STATION_RESTING_FACE = {
-  "chief-of-staff": "neutral",
-  architect: "curious",
-  developer: "focused",
-  devops: "neutral",
-  ciso: "focused",
+/** The face a perspective wears when it rests. */
+export const PERSPECTIVE_RESTING_FACE = {
+  agent: "neutral",
+  architecture: "curious",
+  frontend: "focused",
+  backend: "focused",
+  infra: "neutral",
+  security: "focused",
 } as const;
 
-/** The color of a custom station (such as `qa`) until the kit adds one: a neutral. */
-export const CUSTOM_STATION_COLOR = "#BFB2A8";
+/** The colour of a perspective with no gear (such as `qa`) until the kit adds one: a neutral. */
+export const NEUTRAL_PERSPECTIVE_COLOR = "#BFB2A8";
 
-/** Whether `station` is one of the five the kit draws gear for. */
-export function isBrigadeStation(station: string | undefined): station is BrigadeStation {
-  return STATIONS.includes(station as BrigadeStation);
+/** Whether `perspective` is one the kit draws gear for. */
+export function isGearPerspective(perspective: string | undefined): perspective is GearPerspective {
+  return GEAR_PERSPECTIVES.includes(perspective as GearPerspective);
 }
 
 const PAPER = "#F5EDE6";
 
-/** The accessory of a station, from `design/brand/brigade`. A custom station has none. */
-export function Gear({ station }: { station: BrigadeStation | undefined }) {
-  switch (station) {
-    case "chief-of-staff": {
-      const c = STATION_COLOR["chief-of-staff"];
+/** The accessory of a perspective. One with no gear has none. */
+export function Gear({ perspective }: { perspective: GearPerspective | undefined }) {
+  switch (perspective) {
+    case "agent": {
+      const c = PERSPECTIVE_COLOR.agent;
       return (
         <g data-gear="headset">
           <path
@@ -56,7 +65,7 @@ export function Gear({ station }: { station: BrigadeStation | undefined }) {
         </g>
       );
     }
-    case "architect":
+    case "architecture":
       return (
         <g data-gear="glasses-pencil">
           <g fill="none" stroke={PAPER} strokeWidth="3">
@@ -65,12 +74,20 @@ export function Gear({ station }: { station: BrigadeStation | undefined }) {
             <path d="M58 83 L62 83" />
           </g>
           <g transform="rotate(30 112 70)">
-            <rect x="107" y="44" width="9" height="46" rx="2" fill={STATION_COLOR.architect} />
+            <rect
+              x="107"
+              y="44"
+              width="9"
+              height="46"
+              rx="2"
+              fill={PERSPECTIVE_COLOR.architecture}
+            />
             <path d="M107 90 L116 90 L111.5 100 Z" fill={PAPER} />
           </g>
         </g>
       );
-    case "developer":
+    case "frontend":
+    case "backend":
       return (
         <g data-gear="laptop">
           <rect x="30" y="104" width="60" height="24" rx="4" fill="#2B231E" />
@@ -85,22 +102,22 @@ export function Gear({ station }: { station: BrigadeStation | undefined }) {
           />
         </g>
       );
-    case "devops":
+    case "infra":
       return (
         <g data-gear="wrench" transform="rotate(-35 112 100)">
-          <rect x="108" y="84" width="9" height="40" rx="4" fill={STATION_COLOR.devops} />
+          <rect x="108" y="84" width="9" height="40" rx="4" fill={PERSPECTIVE_COLOR.infra} />
           <path
             d="M102 74 a11 11 0 1 0 21 0 l-5 0 l0 7 l-11 0 l0 -7 Z"
-            fill={STATION_COLOR.devops}
+            fill={PERSPECTIVE_COLOR.infra}
           />
         </g>
       );
-    case "ciso":
+    case "security":
       return (
         <g data-gear="shield">
           <path
             d="M60 100 L78 106 L78 116 C78 125 70 130 60 133 C50 130 42 125 42 116 L42 106 Z"
-            fill={STATION_COLOR.ciso}
+            fill={PERSPECTIVE_COLOR.security}
           />
           <path
             d="M52 117 L58 123 L69 111"

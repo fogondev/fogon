@@ -7,13 +7,14 @@ import {
   Monogram,
   Page,
   PageHeader,
+  PerspectiveAvatar,
+  PerspectivesRow,
   QuickReply,
   Skeleton,
-  StationAvatar,
 } from "@fogon/ui";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useParams } from "react-router";
+import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { codeOf, FogondErrorNotice, type FogondErrorWords } from "../../app/errors.tsx";
 import { applyEffect } from "../../app/events.tsx";
@@ -23,7 +24,8 @@ import { Composer } from "./Composer.tsx";
 import { type ChatMessage, MessageView } from "./MessageView.tsx";
 import { threadRows } from "./thread.ts";
 
-type ChatSession = components["schemas"]["ChatSession"];
+type ChatList = components["schemas"]["ChatList"];
+type ChatEntry = components["schemas"]["Chat"];
 type MessagesPage = { messages: ChatMessage[]; next_cursor: string | null };
 
 /** How many session messages one page asks for. */
@@ -45,17 +47,28 @@ function chatErrors(refused: string | null | undefined): FogondErrorWords {
         title: "The chat is not available",
         body: refused ?? "This project has no agent the chat can talk to yet.",
       },
-      not_found: { title: "Fogón does not know this project", body: "Check the project name." },
+      not_found: {
+        title: "Fogón does not know this chat",
+        body: "Check the project name, or open another chat of the project.",
+      },
+      session_missing: {
+        title: "This chat's conversation is gone",
+        body: "Multica no longer has its session. Start a new chat.",
+      },
     },
   };
 }
 
-/** A request body of `POST /v1/chat/{project}/messages` (`text` alone, or with the card answer fields). */
+/** A request body of `POST /v1/chat/{project}/chats/{chat}/messages` (`text` alone, or with the card answer fields). */
 type SendBody = { text: string; in_reply_to?: string; choice?: string };
 
-/** The chat of one project's agent (D57): the app's main path. */
+/**
+ * One chat of a project's agent (D57, D105). `/chat/:project` opens the project's newest chat, or the first one when it
+ * has none; `/chat/:project/:chat` is that chat. A project has several chats and they share its memory.
+ */
 export function Chat() {
-  const { project = "" } = useParams();
+  const { project = "", chat = "" } = useParams();
+  const navigate = useNavigate();
   const client = useFogond();
   const queryClient = useQueryClient();
   const connection = useConnectionState();
@@ -68,35 +81,54 @@ export function Chat() {
   const notSynced = entry !== undefined && !entry.chat;
   const [syncing, setSyncing] = useState(false);
 
-  const session = useQuery({
+  const list = useQuery({
     queryKey: keys.chat(project),
-    queryFn: () => client.get<ChatSession>(buildPath(["chat", project])),
+    queryFn: () => client.get<ChatList>(buildPath(["chat", project])),
     enabled: ready && !projects.isPending && !notSynced,
   });
+  const current: ChatEntry | undefined = list.data?.chats.find((c) => c.id === chat);
+  const missing = chat !== "" && list.isSuccess && current === undefined;
+
+  const create = useMutation({
+    mutationFn: () => client.post<ChatEntry>(buildPath(["chat", project, "chats"]), {}),
+    onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: keys.chat(project) });
+      void navigate(`/chat/${encodeURIComponent(project)}/${encodeURIComponent(created.id)}`);
+    },
+  });
+  // `/chat/:project` with no chat yet opens the first one, once.
+  // The ref names the project it opened for: the page is reused when only the project changes.
+  const opened = useRef<string | null>(null);
+  const { mutate: openFirst } = create;
+  const wantsFirst = chat === "" && list.isSuccess && list.data.chats.length === 0;
+  useEffect(() => {
+    if (wantsFirst && opened.current !== project) {
+      opened.current = project;
+      openFirst();
+    }
+  }, [wantsFirst, openFirst, project]);
 
   const history = useInfiniteQuery({
-    queryKey: keys.chatMessages(project),
+    queryKey: keys.chatMessages(project, chat),
     queryFn: ({ pageParam }) =>
       client.get<MessagesPage>(
-        buildPath(["chat", project, "messages"], { cursor: pageParam, limit: PAGE_LIMIT }),
+        buildPath(["chat", project, "chats", chat, "messages"], {
+          cursor: pageParam,
+          limit: PAGE_LIMIT,
+        }),
       ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
-    enabled: session.isSuccess,
+    enabled: current !== undefined,
   });
 
   // A cursor the daemon no longer keeps (400 invalid_query): start again from the newest page.
   const { isFetchNextPageError, error: historyError } = history;
   useEffect(() => {
     if (isFetchNextPageError && codeOf(historyError) === "invalid_query") {
-      void queryClient.resetQueries({ queryKey: keys.chatMessages(project) });
+      void queryClient.resetQueries({ queryKey: keys.chatMessages(project, chat) });
     }
-  }, [isFetchNextPageError, historyError, queryClient, project]);
-
-  const start = useMutation({
-    mutationFn: () => client.post<ChatSession>(buildPath(["chat", project, "session"]), {}),
-    onSuccess: (created) => queryClient.setQueryData(keys.chat(project), created),
-  });
+  }, [isFetchNextPageError, historyError, queryClient, project, chat]);
 
   // One Idempotency-Key per user action: a retry of the same body reuses it.
   const pending = useRef<{ body: string; key: string } | null>(null);
@@ -106,13 +138,21 @@ export function Chat() {
       if (pending.current?.body !== serialized) {
         pending.current = { body: serialized, key: crypto.randomUUID() };
       }
-      return client.post<ChatMessage>(buildPath(["chat", project, "messages"]), body, {
-        idempotencyKey: pending.current.key,
-      });
+      return client.post<ChatMessage>(
+        buildPath(["chat", project, "chats", chat, "messages"]),
+        body,
+        {
+          idempotencyKey: pending.current.key,
+        },
+      );
     },
     onSuccess: (message) => {
       pending.current = null;
-      const event = { id: "local", type: "chat.message", data: { project, message } } as const;
+      const event = {
+        id: "local",
+        type: "chat.message",
+        data: { project, chat, message },
+      } as const;
       // The same upsert the event stream applies, so the reply's echo and the event never double.
       for (const effect of cacheEffects(event)) {
         applyEffect(queryClient, effect);
@@ -135,7 +175,7 @@ export function Chat() {
   const newestAgent = messages.findLast((m) => m.author === "agent" && m.source === "chat");
   const chips = newestAgent?.quick_actions ?? [];
 
-  const thinking = session.data?.agent_state === "thinking" || send.isPending;
+  const thinking = current?.agent_state === "thinking" || send.isPending;
 
   // Keep the position: follow new messages at the bottom, and hold the view when older ones load above. The thread
   // scrolls with the page, so the scroller is the page's body.
@@ -171,18 +211,16 @@ export function Chat() {
     }
   };
 
-  // An answer names the message of its card and the option: fogond writes the header the Chief of
-  // Staff reads (`reply_to`, `choice`) and, for a note on an issue, comments in that issue. It is
+  // An answer names the message of its card and the option: fogond writes the header the agent
+  // reads (`reply_to`, `choice`) and, for a note on an issue, comments in that issue. It is
   // never a `steer`. The card's own `answer` comes with the thread, so it is read again.
   const answerOf = (message: ChatMessage) => (choice: string, text: string) => {
     void sendMessage({ text, in_reply_to: message.id, choice }).then((sent) => {
       if (sent) {
-        void queryClient.invalidateQueries({ queryKey: keys.chatMessages(project) });
+        void queryClient.invalidateQueries({ queryKey: keys.chatMessages(project, chat) });
       }
     });
   };
-
-  const noSession = session.isSuccess && session.data.session === null;
 
   let body: React.ReactNode;
   let footer: React.ReactNode;
@@ -191,7 +229,7 @@ export function Chat() {
       <>
         <EmptyState
           variant="page"
-          media={<Ember state="idle" station="agent" size={72} />}
+          media={<Ember state="idle" perspective="agent" size={72} />}
           title={`${project} is not synced to Multica yet`}
           description="Its chat opens once the sync has created the project and its agent in Multica."
           action={<Button onClick={() => setSyncing(true)}>Review the sync</Button>}
@@ -199,40 +237,53 @@ export function Chat() {
         <SyncDialog open={syncing} onOpenChange={setSyncing} />
       </>
     );
-  } else if (session.isError) {
+  } else if (list.isError) {
     body = (
       <FogondErrorNotice
-        error={session.error}
+        error={list.error}
         words={chatErrors(refused)}
-        onRetry={() => void session.refetch()}
+        onRetry={() => void list.refetch()}
       />
     );
-  } else if (session.isPending) {
-    body = <ThreadSkeleton />;
-  } else if (noSession) {
+  } else if (chat === "" && list.isSuccess && list.data.chats.length > 0) {
+    // The project's newest chat is the last one of the list (oldest first).
+    const newest = list.data.chats[list.data.chats.length - 1];
+    return (
+      <Navigate
+        to={`/chat/${encodeURIComponent(project)}/${encodeURIComponent(newest?.id ?? "")}`}
+        replace
+      />
+    );
+  } else if (create.isError) {
+    body = (
+      <FogondErrorNotice
+        error={create.error}
+        words={chatErrors(refused)}
+        onRetry={() => create.mutate()}
+      />
+    );
+  } else if (missing) {
     body = (
       <EmptyState
         variant="page"
-        media={<Ember state="idle" station="agent" size={72} />}
-        title="No conversation yet"
-        description="Start it to talk with this project's agent."
+        media={<Ember state="idle" perspective="agent" size={72} />}
+        title="This chat does not exist"
+        description="It may have been archived. Open the project's chats again."
         action={
-          <div className="flex flex-col items-center gap-4">
-            <Button variant="primary" disabled={start.isPending} onClick={() => start.mutate()}>
-              Start the conversation
-            </Button>
-            {start.isError ? (
-              <FogondErrorNotice error={start.error} words={chatErrors(refused)} />
-            ) : null}
-          </div>
+          <Button asChild>
+            <Link to={`/chat/${encodeURIComponent(project)}`}>Open {project}</Link>
+          </Button>
         }
       />
     );
+  } else if (list.isPending || current === undefined) {
+    body = <ThreadSkeleton />;
   } else {
     const empty = history.isSuccess && messages.length === 0;
     // The composer is the page's pinned footer: the thread scrolls above it.
     body = (
       <div className="flex min-w-0 flex-1 flex-col">
+        <ChatLinks project={project} chats={list.data?.chats ?? []} open={chat} />
         {hasNextPage ? (
           <div className="flex justify-center pb-2">
             <Button
@@ -256,7 +307,7 @@ export function Chat() {
         {empty ? (
           <EmptyState
             variant="page"
-            media={<StationAvatar station="agent" size="xl" />}
+            media={<PerspectiveAvatar perspective="agent" size="xl" />}
             title="Say hello to your agent"
             description="Ask for a change, a status, or a decision."
           />
@@ -282,7 +333,7 @@ export function Chat() {
             className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pb-6 text-body text-ink-muted"
           >
             <span className="flex justify-center">
-              <Ember state="working" station="agent" size={32} label="Agent working" />
+              <Ember state="working" perspective="agent" size={32} label="Agent working" />
             </span>
             The agent is thinking…
           </p>
@@ -323,8 +374,8 @@ export function Chat() {
       header={
         <PageHeader
           leading={
-            <StationAvatar
-              station="agent"
+            <PerspectiveAvatar
+              perspective="agent"
               size="xl"
               {...(thinking ? { status: "cooking" as const } : {})}
             />
@@ -338,6 +389,14 @@ export function Chat() {
             </span>
           }
           description="This project's agent: ask it for a change, a status, or a decision."
+          actions={
+            <>
+              <PerspectivesRow lit={current?.perspectives ?? []} />
+              <Button size="sm" disabled={create.isPending} onClick={() => create.mutate()}>
+                New chat
+              </Button>
+            </>
+          }
         />
       }
     >
@@ -362,5 +421,37 @@ function ThreadSkeleton() {
       ))}
       <Skeleton className="ml-auto h-10 w-1/2 rounded-card" />
     </div>
+  );
+}
+
+/** The chats of the project, oldest first, when it has more than one: the open one is marked. */
+function ChatLinks({
+  project,
+  chats,
+  open,
+}: {
+  project: string;
+  chats: readonly ChatEntry[];
+  open: string;
+}) {
+  if (chats.length < 2) {
+    return null;
+  }
+  return (
+    <nav aria-label="Chats" className="pb-4">
+      <ul className="flex flex-wrap gap-2">
+        {chats.map((entry, index) => (
+          <li key={entry.id}>
+            <Link
+              to={`/chat/${encodeURIComponent(project)}/${encodeURIComponent(entry.id)}`}
+              aria-current={entry.id === open ? "page" : undefined}
+              className="rounded-full border border-line px-3 py-1 text-body-sm text-ink-muted aria-[current=page]:border-fire aria-[current=page]:text-ink"
+            >
+              {`Chat ${index + 1}`}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }

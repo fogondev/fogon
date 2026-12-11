@@ -1,5 +1,5 @@
 import type { components } from "@fogon/fogond-client";
-import { Bubble, HOVER_GROUP, HoverTime, StationAvatar, Timestamp } from "@fogon/ui";
+import { Bubble, HOVER_GROUP, HoverTime, PerspectiveAvatar, Timestamp } from "@fogon/ui";
 import { CircleAlert } from "lucide-react";
 import { AgentText } from "./AgentText.tsx";
 import { type AnswerHandler, CardView } from "./CardView.tsx";
@@ -101,7 +101,7 @@ export function MessageView({
       className={`${HOVER_GROUP} grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 ${first ? RUN_GAP : "mt-1"}`}
     >
       <div className="flex justify-center">
-        {first ? <StationAvatar station={AVATARS[author]} size="xl" /> : null}
+        {first ? <PerspectiveAvatar perspective={AVATARS[author]} size="xl" /> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         {first ? (

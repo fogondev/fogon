@@ -1,19 +1,19 @@
 import {
-  CHARACTER_ROLES,
+  CHARACTER_PERSPECTIVES,
   type CharacterMotion,
   EMBER_STATES,
   Ember,
   FACES,
   FogonMark,
-  RoleCharacter,
-  STATIONS,
+  GEAR_PERSPECTIVES,
+  PerspectiveCharacter,
   Wordmark,
 } from "@fogon/brand";
 import { STATUS_KEYS, type StatusKey } from "@fogon/ui-tokens/status";
 import type { ReactNode } from "react";
 
-/** A station and the custom one (`qa`) that has no gear in the kit yet. */
-const ALL_STATIONS = [...STATIONS, "qa"] as const;
+/** The perspectives with gear and the one (`qa`) that has none in the kit yet. */
+const ALL_PERSPECTIVES = [...GEAR_PERSPECTIVES, "qa"] as const;
 
 function Labeled({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -24,15 +24,10 @@ function Labeled({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** The brigade's characters, and a station fogond reports with a role Fogón does not know. */
-const CHARACTERS = [...CHARACTER_ROLES, "release-manager"] as const;
+/** The characters of every perspective, and one the kit does not know. */
+const CHARACTERS = [...CHARACTER_PERSPECTIVES, "release-manager"] as const;
 
-/** fogond reports the CI gate as a `devops` agent named `ci-gate`: the gallery passes it the same way. */
-function characterProps(role: string): { station: string; agent?: string } {
-  return role === "ci-gate" ? { station: "devops", agent: "ci-gate" } : { station: role };
-}
-
-/** One row per role, one column per state (and the resting look, with no state), at one size. */
+/** One row per perspective, one column per state (and the resting look, with no state), at one size. */
 function CharacterGrid({ size, motion }: { size: number; motion?: CharacterMotion }) {
   const states: (StatusKey | undefined)[] = [...STATUS_KEYS, undefined];
   return (
@@ -43,7 +38,7 @@ function CharacterGrid({ size, motion }: { size: number; motion?: CharacterMotio
       {CHARACTERS.flatMap((role) =>
         states.map((state) => (
           <Labeled key={`${role}-${state ?? "resting"}`} label={`${role}-${state ?? "resting"}`}>
-            <RoleCharacter {...characterProps(role)} state={state} size={size} motion={motion} />
+            <PerspectiveCharacter perspective={role} state={state} size={size} motion={motion} />
           </Labeled>
         )),
       )}
@@ -55,8 +50,7 @@ function CharacterGrid({ size, motion }: { size: number; motion?: CharacterMotio
 const RAMP = [20, 24, 28, 32, 40, 56, 80, 104, 128] as const;
 
 /**
- * The brand fixtures: the marks, one row of the six faces per station (so 6 faces x 5 stations + a custom
- * station), and one Ember per state. Each is addressable by `?fixture=` for the E2E screenshots.
+ * The brand fixtures: the marks, one row of the six faces per perspective (so 6 faces x 6 perspectives with gear + one without), and one Ember per state. Each is addressable by `?fixture=` for the E2E screenshots.
  */
 const FIXTURES: Record<string, () => ReactNode> = {
   marks: () => (
@@ -75,13 +69,13 @@ const FIXTURES: Record<string, () => ReactNode> = {
     </div>
   ),
   ...Object.fromEntries(
-    ALL_STATIONS.map((station) => [
-      `station-${station}`,
+    ALL_PERSPECTIVES.map((perspective) => [
+      `perspective-${perspective}`,
       () => (
         <div className="flex flex-wrap items-end gap-6">
           {FACES.map((face) => (
-            <Labeled key={face} label={`${station}-${face}`}>
-              <Ember face={face} station={station} size={96} />
+            <Labeled key={face} label={`${perspective}-${face}`}>
+              <Ember face={face} perspective={perspective} size={96} />
             </Labeled>
           ))}
         </div>
@@ -93,12 +87,12 @@ const FIXTURES: Record<string, () => ReactNode> = {
   "characters-reduced": () => <CharacterGrid size={56} motion="still" />,
   "character-sizes": () => (
     <div className="flex flex-col gap-4">
-      {(["developer", "chief-of-staff", "qa", "ci-gate"] as const).map((role, index) => (
+      {(["frontend", "agent", "qa", "security"] as const).map((role, index) => (
         <div key={role} className="flex flex-wrap items-end gap-5">
           {RAMP.map((size) => (
             <Labeled key={size} label={`${role}-${size}`}>
-              <RoleCharacter
-                {...characterProps(role)}
+              <PerspectiveCharacter
+                perspective={role}
                 state={(["cooking", "waiting", "blocked", "done"] as const)[index]}
                 size={size}
               />
@@ -110,9 +104,9 @@ const FIXTURES: Record<string, () => ReactNode> = {
   ),
   "character-celebrate": () => (
     <div className="flex flex-wrap items-end gap-6">
-      {(["developer", "qa", "chief-of-staff"] as const).map((role) => (
+      {(["frontend", "qa", "agent"] as const).map((role) => (
         <Labeled key={role} label={`${role}-done`}>
-          <RoleCharacter station={role} state="done" size={128} celebrate />
+          <PerspectiveCharacter perspective={role} state="done" size={128} celebrate />
         </Labeled>
       ))}
     </div>
@@ -122,7 +116,7 @@ const FIXTURES: Record<string, () => ReactNode> = {
       `state-${state}`,
       () => (
         <Labeled label={state}>
-          <Ember state={state} station="developer" size={128} />
+          <Ember state={state} perspective="frontend" size={128} />
         </Labeled>
       ),
     ]),

@@ -7,7 +7,7 @@
     "./tokens.css": "./src/generated/tokens.css",
     "./theme": "./src/theme.ts",
     "./status": "./src/status.ts",
-    "./roles": "./src/roles.ts"
+    "./perspectives": "./src/perspectives.ts"
   },
   "scripts": {
     "generate": "node src/generate.ts",

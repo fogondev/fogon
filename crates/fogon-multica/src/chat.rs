@@ -6,7 +6,8 @@
 
 use async_trait::async_trait;
 use fogon_core::chat::application::{
-    ChatError, ChatPort, CosState, Page, PageToken, SessionInfo, WorkspaceRuntimes,
+    Accepted, AgentState, ChatError, ChatPort, Page, PageToken, PendingTask, SessionInfo,
+    WorkspaceRuntimes,
 };
 use fogon_core::chat::domain::{AgentRuntime, RemoteMessage, RemoteRole};
 use fogon_core::factory::application::OrchestratorError;
@@ -119,6 +120,7 @@ struct WirePage {
 #[derive(Deserialize)]
 struct WireAcceptance {
     message_id: String,
+    task_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -263,17 +265,23 @@ impl ChatPort for MulticaOrchestrator {
         })
     }
 
-    async fn pending_task(&self, session: &RemoteId) -> Result<CosState, ChatError> {
+    async fn pending_task(&self, session: &RemoteId) -> Result<PendingTask, ChatError> {
         let url = self.chat_url(&Self::session_path(session, "/pending-task")?)?;
         let (status, body) = self.chat_call(Method::GET, url, None, SMALL_CAP).await?;
         session_status(status)?;
         let task: Option<WireTask> = decode(&body)?;
         Ok(match task {
             Some(WireTask {
-                task_id: Some(_),
+                task_id: Some(task),
                 status: Some(_),
-            }) => CosState::Thinking,
-            _ => CosState::Idle,
+            }) => PendingTask {
+                state: AgentState::Thinking,
+                task: RemoteId::new(task).ok(),
+            },
+            _ => PendingTask {
+                state: AgentState::Idle,
+                task: None,
+            },
         })
     }
 
@@ -287,7 +295,7 @@ impl ChatPort for MulticaOrchestrator {
         content: &str,
         steer: bool,
         submission_id: &str,
-    ) -> Result<RemoteId, ChatError> {
+    ) -> Result<Accepted, ChatError> {
         if !is_uuid(submission_id) {
             return Err(ChatError::Rejected);
         }
@@ -303,7 +311,11 @@ impl ChatPort for MulticaOrchestrator {
                 if !is_uuid(&acceptance.message_id) {
                     return Err(ChatError::Unavailable);
                 }
-                RemoteId::new(acceptance.message_id).map_err(|_| ChatError::Unavailable)
+                Ok(Accepted {
+                    message: RemoteId::new(acceptance.message_id)
+                        .map_err(|_| ChatError::Unavailable)?,
+                    task: acceptance.task_id.and_then(|task| RemoteId::new(task).ok()),
+                })
             }
             StatusCode::BAD_REQUEST => Err(ChatError::Rejected),
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Err(ChatError::SessionGone),

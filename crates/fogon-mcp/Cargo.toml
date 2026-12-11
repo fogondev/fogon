@@ -19,6 +19,7 @@ brasa-mcp = { path = "../brasa/brasa-mcp" }
 brasa-sqlite = { path = "../brasa/brasa-sqlite" }
 clap.workspace = true
 fogon-brasa = { path = "../fogon-brasa" }
+fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
 fogon-multica = { path = "../fogon-multica" }
 fogon-sqlite = { path = "../fogon-sqlite" }

@@ -11,9 +11,9 @@ import {
   List,
   ListRow,
   Notice,
+  PerspectiveAvatar,
   refusalReasonLabel,
   Section,
-  StationAvatar,
   StatusBadge,
   stationName,
 } from "@fogon/ui";
@@ -138,7 +138,7 @@ function CardRow({
 
   return (
     <ListRow
-      leading={<StationAvatar station={card.station} size="lg" />}
+      leading={<PerspectiveAvatar perspective={card.station} size="lg" />}
       title={
         <span className="font-medium">
           {`${station} was refused `}

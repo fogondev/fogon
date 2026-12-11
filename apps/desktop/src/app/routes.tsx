@@ -61,6 +61,14 @@ export function appRoutes({ gallery }: { gallery: boolean }): RouteObject[] {
             </Guard>
           ),
         },
+        {
+          path: "chat/:project/:chat",
+          element: (
+            <Guard param="project" kind="name">
+              <Chat />
+            </Guard>
+          ),
+        },
         { path: "service", element: <Service /> },
         { path: "activity", element: <Activity /> },
         {

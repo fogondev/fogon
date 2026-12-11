@@ -13,7 +13,7 @@ use fogon_core::factory::domain::{Factory, StateScope, Timestamp};
 use fogon_core::metrics::application::{
     ActivityContext, ActivityFilter, ActivityRun, BoardContext, CollectContext, CollectSummary,
     MetricsError, StatsDocument, activity_page, collect_usage, service_board, service_snapshot,
-    usage_report,
+    usage_report_for,
 };
 use fogon_core::metrics::domain::{
     Board, Burner, CostRules, EventPayload, IssueRef, KitchenState, PassItem, RailItem, RunView,
@@ -473,10 +473,17 @@ impl Engine {
         &self,
         since: Timestamp,
         until: Timestamp,
+        project: Option<&Name>,
     ) -> Result<StatsDocument, ServiceError> {
-        let report = usage_report(&self.store, &self.scope, since, until, &self.costing)
-            .await
-            .map_err(|_| ServiceError::State)?;
+        let report = usage_report_for(
+            &self.store,
+            &self.scope,
+            (since, until),
+            &self.costing,
+            project.map(Name::as_str),
+        )
+        .await
+        .map_err(|_| ServiceError::State)?;
         let collection = self
             .status
             .lock()

@@ -1,7 +1,7 @@
 /*
  * Ember's motion: the keyframes of design/brand/ember/*-animated.svg, with the durations of the `motion` group
  * of design/tokens.json (flame-tongue-a/b/c, body-breathe, hands-hover, spark, blink). A test keeps them in sync.
- * Each state of design/brigade.md picks which loops run and how fast (`--fe-speed` scales a loop's duration).
+ * Each state picks which loops run and how fast (`--fe-speed` scales a loop's duration).
  * Under `prefers-reduced-motion: reduce` every mascot loop stops; the component also clears them inline.
  */
 .fe,
@@ -231,9 +231,9 @@
 }
 
 /*
- * The brigade's characters (RoleCharacter, `.rc`): EmberStates' and EmberV2's keyframes and timings. The root's
+ * The perspectives' characters (PerspectiveCharacter, `.rc`): EmberStates' and EmberV2's keyframes and timings. The root's
  * `data-state` picks the loops and `data-motion` the budget: `calm` for lists, `lively` for a hero, `still` for
- * nothing. Only transform and opacity move. `--rc-phase` offsets each station so a row never moves in lockstep.
+ * nothing. Only transform and opacity move. `--rc-phase` offsets each character so a row never moves in lockstep.
  */
 /* Only the moving parts measure from their own box: a `transform` attribute (the pencil, the needle) keeps the
    frame's coordinates. */
@@ -395,12 +395,6 @@
 }
 .rc.rc[data-celebrate]:not([data-motion="still"]) .rc-h2 {
   animation: rc-clap-right 0.4s ease-in-out 8;
-}
-
-/* The CI gate is a machine: its hands never gesture and idle stands by, still. */
-.rc.rc.rc[data-role="ci-gate"] .rc-h,
-.rc.rc.rc[data-role="ci-gate"][data-state="idle"] .rc-fig {
-  animation: none;
 }
 
 /* Off screen, nothing runs (offscreen.ts sets the attribute); repeated classes outrank every state rule. */

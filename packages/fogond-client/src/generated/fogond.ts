@@ -573,8 +573,8 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** The project's chat session with its agent (null before it exists or once Multica no longer has it) and whether the agent is in a turn. No upstream call: answered from the stored session and the chat poller's last view (`agent_state` is `idle` before the first poll). `404 not_found` for an unknown project, `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as `chat.refused`. The same answer applies to `createChatSession` and `listChatMessages`. */
-        get: operations["getChat"];
+        /** The project's agent and its chats, the newest first. A chat is one Multica chat session with the agent (D105); every chat of the project shares the project's memory. A chat whose session Multica no longer has (archived or deleted) is not listed. No upstream call: answered from the stored sessions and the chat poller's last view (`agent_state` is `idle` before the first poll). `404 not_found` for an unknown project, `409 setup_required` in setup mode. `409 not_allowed` while the N3 guard refuses the chat: some agent of the workspace runs on a runtime owned by the human's own Multica user, so its runs could write as the human (D32), or the guard has not been checked yet; the message says which, and `GET /v1/health` reports it as `chat.refused`. The same answer applies to every other chat route. */
+        get: operations["listChats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -583,7 +583,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/chat/{project}/session": {
+    "/v1/chat/{project}/chats": {
         parameters: {
             query?: never;
             header?: never;
@@ -595,31 +595,55 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Creates the project's Multica chat session once, owned by the human, with the project's agent (`POST /api/chat/sessions`); a repeated call returns the stored session, and concurrent calls create one. Once the stored session is gone in Multica (archived or deleted), a call creates a new one. `409 not_allowed` when the project has no agent, or it or the project is not synced to Multica yet, when Multica refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails (nothing is stored in either case). */
-        post: operations["createChatSession"];
+        /** Opens a new chat: a Multica chat session owned by the human, with the project's agent (`POST /api/chat/sessions`). Every call opens one; the new chat has no messages. `409 not_allowed` when the project has no agent, or it or the project is not synced to Multica yet, when Multica refuses the create, or while the N3 guard refuses the chat; `502 orchestrator_unavailable` when Multica fails (nothing is stored in either case). */
+        post: operations["createChat"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/v1/chat/{project}/messages": {
+    "/v1/chat/{project}/chats/{chat}": {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
+                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                chat: components["parameters"]["Chat"];
+            };
+            cookie?: never;
+        };
+        /** One chat of the project. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone in Multica (open a new chat). */
+        get: operations["getChat"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chat/{project}/chats/{chat}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };
         /**
-         * The merged thread: the session's messages (`source: chat`) and fogond's notices (`source: fogond`). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item of its time window, so it can be longer. Works before a session exists (then without `chat` messages, in one page).
-         * @description A cursor is valid only for the project and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses the chat (see `getChat`).
+         * The merged thread: the session's messages (`source: chat`) and fogond's notices of the project (`source: fogond`, shown in every chat of the project). Thread order is `at`, then source (`chat`, `fogond`), then `id`. Pages go from the newest backwards: the first page (no `cursor`) holds the newest messages, `next_cursor` leads to older ones, and the messages inside each page are oldest first. `limit` is the number of session messages asked of Multica; a page also holds every other item of its time window, so it can be longer.
+         * @description A cursor is valid only for the chat and the daemon run that issued it, and only while fogond keeps it (the last 1,024); otherwise `400 invalid_query`, and the client starts again from the newest page. New messages arrive as `chat.message` events, not by paging forward. `409 not_allowed` while the N3 guard refuses the chat (see `listChats`). `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone in Multica.
          */
         get: operations["listChatMessages"];
         put?: never;
-        /** Sends one human message to the project's chat session (`submission_id` = the `Idempotency-Key`). The content is a header fogond writes (`fogon: note`, `from: human`, and `reply_to`/`choice` when answering a card), then the text. `409 session_missing` without a session. `404 not_found` when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
+        /** Sends one human message to the chat's session (`submission_id` = the `Idempotency-Key`). The content is a header fogond writes (`fogon: note`, `from: human`, and `reply_to`/`choice` when answering a card), then the text. `404 not_found` when the project has no such chat, `409 session_missing` when its session is gone. `404 not_found` also when `in_reply_to` names a message the thread does not hold; `400 invalid_body` for a `choice` without `in_reply_to`, or one the answered card does not offer, or an `in_reply_to` of a `chat` message with no card. */
         post: operations["sendChatMessage"];
         delete?: never;
         options?: never;
@@ -995,20 +1019,24 @@ export interface components {
                 message: string | null;
             }[];
         };
-        ChatSession: {
-            project: string;
-            /** @description The project's Multica chat session; null before it is created or once Multica no longer has it. */
-            session: null | {
-                id: string;
-                created_at: components["schemas"]["Timestamp"];
-            };
-            /** @description The project's agent name; null if none. */
-            agent: string | null;
+        Chat: {
+            /** @description The Multica chat session id. */
+            id: string;
+            created_at: components["schemas"]["Timestamp"];
             /**
              * @description `thinking` while the session has a pending or running task.
              * @enum {string}
              */
             agent_state: "thinking" | "idle";
+            /** @description The skills the agent loaded in this chat, the first loaded first (D99): `security`, `architecture`, `infra`, `frontend`, `backend`, `qa`, or any other skill the project installed. The app shows each known one as a perspective that lights up. Seen from the agent's `Skill` tool calls and its reads of a `SKILL.md`; a skill loaded by another route is not here. */
+            perspectives: string[];
+        };
+        ChatList: {
+            project: string;
+            /** @description The project's agent name; null if none. */
+            agent: string | null;
+            /** @description The live chats */
+            chats: components["schemas"]["Chat"][];
         };
         ChatMessage: {
             /** @description `chat:<Multica message id>` or `fogond:<n>`; unique in the thread. */
@@ -1132,7 +1160,7 @@ export interface components {
         Event: {
             id: components["schemas"]["EventId"];
             /** @enum {string} */
-            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "ticket.fired" | "chat.message" | "chat.agent_state" | "chat.quick_actions" | "approval.created" | "approval.decided" | "problem.created" | "problem.repeated" | "problem.resolved" | "collector.failed" | "collector.recovered";
+            type: "hello" | "resync" | "issue.added" | "issue.status_changed" | "run.started" | "run.finished" | "station.changed" | "kitchen.changed" | "pr.shipped" | "pass.changed" | "ticket.fired" | "chat.message" | "chat.agent_state" | "chat.quick_actions" | "chat.perspective" | "approval.created" | "approval.decided" | "problem.created" | "problem.repeated" | "problem.resolved" | "collector.failed" | "collector.recovered";
             data: {
                 epoch: string;
                 last_event_id: string | null;
@@ -1160,13 +1188,20 @@ export interface components {
                 issue: components["schemas"]["IssueRef"];
             } | {
                 project: string;
+                chat?: string;
                 message: components["schemas"]["ChatMessage"];
             } | {
                 project: string;
+                chat: string;
                 /** @enum {string} */
                 agent_state: "thinking" | "idle";
             } | {
                 project: string;
+                chat: string;
+                skill: string;
+            } | {
+                project: string;
+                chat: string;
                 message_id: string;
                 quick_actions: {
                     label: string;
@@ -1202,6 +1237,8 @@ export interface components {
     parameters: {
         ApprovalCardId: string;
         ProblemId: string;
+        /** @description A chat id, as `listChats` returns it (the Multica session id). */
+        Chat: string;
         /** @description A project name, as `listProjects` returns it. */
         Project: string;
         /** @description An agent name of `factory.yaml`. */
@@ -1867,6 +1904,8 @@ export interface operations {
             query?: {
                 /** @description A `factory.yaml` agent name. A valid name that is not an agent of the factory gives an empty page. */
                 agent?: string;
+                /** @description A project name (E7: Activity is per project). A valid name that is not a project of the factory gives an empty page. */
+                project?: string;
                 /** @description An issue key. An unknown key gives an empty page. */
                 issue?: string;
                 /** @description Filters on `activity_status`. */
@@ -1905,6 +1944,8 @@ export interface operations {
             query?: {
                 /** @description RFC 3339. Default now minus 7 days. */
                 since?: string;
+                /** @description A project name (E7): the document counts only the runs of that project (`by_project` has one row, or none). A valid name that is not a project of the factory gives an empty document; a name that is not valid is `400 invalid_query`. */
+                project?: string;
                 /** @description RFC 3339, excluded. Default now. */
                 until?: string;
             };
@@ -2059,7 +2100,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    getChat: {
+    listChats: {
         parameters: {
             query?: never;
             header?: never;
@@ -2077,13 +2118,13 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChatSession"];
+                    "application/json": components["schemas"]["ChatList"];
                 };
             };
             default: components["responses"]["Error"];
         };
     };
-    createChatSession: {
+    createChat: {
         parameters: {
             query?: never;
             header?: never;
@@ -2099,13 +2140,39 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The session. */
+            /** @description The chat. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Chat"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getChat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project name, as `listProjects` returns it. */
+                project: components["parameters"]["Project"];
+                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                chat: components["parameters"]["Chat"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChatSession"];
+                    "application/json": components["schemas"]["Chat"];
                 };
             };
             default: components["responses"]["Error"];
@@ -2122,6 +2189,8 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
+                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };
@@ -2152,6 +2221,8 @@ export interface operations {
             path: {
                 /** @description A project name, as `listProjects` returns it. */
                 project: components["parameters"]["Project"];
+                /** @description A chat id, as `listChats` returns it (the Multica session id). */
+                chat: components["parameters"]["Chat"];
             };
             cookie?: never;
         };

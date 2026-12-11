@@ -68,7 +68,12 @@ describe("the event → cache rules (AC23)", () => {
   });
 
   it("refetches everything for a known event with missing fields", () => {
-    for (const type of ["chat.message", "chat.agent_state", "collector.failed"] as const) {
+    for (const type of [
+      "chat.message",
+      "chat.agent_state",
+      "chat.perspective",
+      "collector.failed",
+    ] as const) {
       expect(cacheEffects(ev(type, {}))).toEqual([{ kind: "invalidate", key: ["fogond"] }]);
     }
     expect(cacheEffects(ev("pass.changed", null))).toEqual([
@@ -91,7 +96,7 @@ describe("chat events", () => {
 
   it("replaces a message with the same id", () => {
     const m = { ...msg("chat:1", "2026-01-01T00:00:00Z"), text: "new" };
-    const fn = update(cacheEffects(ev("chat.message", { project: "p", message: m })));
+    const fn = update(cacheEffects(ev("chat.message", { project: "p", chat: "c1", message: m })));
     const next = fn(cached([msg("chat:1", "2026-01-01T00:00:00Z")]));
     expect(ids(next)).toEqual(["chat:1"]);
     expect((next as Cached).pages[0]?.messages[0]).toEqual(m);
@@ -104,18 +109,22 @@ describe("chat events", () => {
     ]);
     const mid = msg("chat:2", "2026-01-01T00:00:02Z");
     expect(
-      ids(update(cacheEffects(ev("chat.message", { project: "p", message: mid })))(old)),
+      ids(
+        update(cacheEffects(ev("chat.message", { project: "p", chat: "c1", message: mid })))(old),
+      ),
     ).toEqual(["chat:1", "chat:2", "chat:3"]);
     const same = msg("fogond:1", "2026-01-01T00:00:03Z", "fogond", false, "fogond");
     expect(
-      ids(update(cacheEffects(ev("chat.message", { project: "p", message: same })))(old)),
+      ids(
+        update(cacheEffects(ev("chat.message", { project: "p", chat: "c1", message: same })))(old),
+      ),
     ).toEqual(["chat:1", "chat:3", "fogond:1"]);
   });
 
   it("clears older chips when a new agent message arrives", () => {
     const old = cached([msg("chat:1", "2026-01-01T00:00:01Z", "agent", true)]);
     const m = msg("chat:2", "2026-01-01T00:00:02Z", "agent", true);
-    const next = update(cacheEffects(ev("chat.message", { project: "p", message: m })))(
+    const next = update(cacheEffects(ev("chat.message", { project: "p", chat: "c1", message: m })))(
       old,
     ) as Cached;
     expect(next.pages[0]?.messages).toMatchObject([
@@ -127,7 +136,7 @@ describe("chat events", () => {
   it("leaves no cached data alone", () => {
     const m = msg("chat:2", "2026-01-01T00:00:02Z");
     expect(
-      update(cacheEffects(ev("chat.message", { project: "p", message: m })))(undefined),
+      update(cacheEffects(ev("chat.message", { project: "p", chat: "c1", message: m })))(undefined),
     ).toBeUndefined();
   });
 
@@ -140,6 +149,7 @@ describe("chat events", () => {
       cacheEffects(
         ev("chat.quick_actions", {
           project: "p",
+          chat: "c1",
           message_id: "chat:2",
           quick_actions: [{ label: "a" }],
         }),
@@ -151,7 +161,12 @@ describe("chat events", () => {
     ]);
     const unknown = update(
       cacheEffects(
-        ev("chat.quick_actions", { project: "p", message_id: "nope", quick_actions: [] }),
+        ev("chat.quick_actions", {
+          project: "p",
+          chat: "c1",
+          message_id: "nope",
+          quick_actions: [],
+        }),
       ),
     );
     expect(unknown(old)).toBe(old);
@@ -159,15 +174,65 @@ describe("chat events", () => {
     expect(unknown({})).toBe(SHAPE_MISMATCH);
   });
 
-  it("sets agent_state when the session is cached", () => {
-    const fn = update(
-      cacheEffects(ev("chat.agent_state", { project: "p", agent_state: "thinking" })),
+  it("sets the state of the chat in its own cache entry and in the project's list", () => {
+    const effects = cacheEffects(
+      ev("chat.agent_state", { project: "p", chat: "c1", agent_state: "thinking" }),
     );
-    expect(fn({ project: "p", agent_state: "idle" })).toEqual({
+    expect(effects.map((e) => (e.kind === "update" ? e.key : null))).toEqual([
+      ["fogond", "chat", "p", "c1"],
+      ["fogond", "chat", "p"],
+    ]);
+    const [one, list] = effects.map((e) => (e.kind === "update" ? e.update : () => null));
+    expect(one?.({ id: "c1", agent_state: "idle" })).toEqual({ id: "c1", agent_state: "thinking" });
+    expect(
+      list?.({
+        project: "p",
+        chats: [
+          { id: "c1", agent_state: "idle" },
+          { id: "c2", agent_state: "idle" },
+        ],
+      }),
+    ).toEqual({
       project: "p",
-      agent_state: "thinking",
+      chats: [
+        { id: "c1", agent_state: "thinking" },
+        { id: "c2", agent_state: "idle" },
+      ],
     });
-    expect(fn(undefined)).toBeUndefined();
-    expect(fn(3)).toBe(SHAPE_MISMATCH);
+    expect(one?.(undefined)).toBeUndefined();
+    expect(one?.(3)).toBe(SHAPE_MISMATCH);
+    expect(list?.({ project: "p" })).toBe(SHAPE_MISMATCH);
+  });
+
+  it("adds a perspective to the chat once, in its entry and in the list", () => {
+    const effects = cacheEffects(
+      ev("chat.perspective", { project: "p", chat: "c1", skill: "security" }),
+    );
+    const [one, list] = effects.map((e) => (e.kind === "update" ? e.update : () => null));
+    const lit = one?.({ id: "c1", perspectives: [] });
+    expect(lit).toEqual({ id: "c1", perspectives: ["security"] });
+    expect(one?.(lit)).toBe(lit);
+    expect(
+      list?.({
+        project: "p",
+        chats: [
+          { id: "c1", perspectives: ["qa"] },
+          { id: "c2", perspectives: [] },
+        ],
+      }),
+    ).toEqual({
+      project: "p",
+      chats: [
+        { id: "c1", perspectives: ["qa", "security"] },
+        { id: "c2", perspectives: [] },
+      ],
+    });
+  });
+
+  it("refetches the thread of every chat of the project for a notice", () => {
+    const notice = msg("fogond:1", "2026-01-01T00:00:03Z", "fogond", false, "fogond");
+    expect(cacheEffects(ev("chat.message", { project: "p", message: notice }))).toEqual([
+      { kind: "invalidate", key: ["fogond", "chat-messages", "p"] },
+    ]);
   });
 });
