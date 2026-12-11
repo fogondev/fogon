@@ -67,10 +67,9 @@ pub fn sandbox_facts(
                             .split(|c: char| c.is_whitespace() || c == ',' || c == '"')
                             .collect();
                         // Whole words: `fogon-a` is not `fogon-ab`.
-                        words
-                            .iter()
-                            .any(|w| *w == name || w.strip_prefix("sandbox:") == Some(name.as_str()))
-                            && words.contains(&rule.as_str())
+                        words.iter().any(|w| {
+                            *w == name || w.strip_prefix("sandbox:") == Some(name.as_str())
+                        }) && words.contains(&rule.as_str())
                     })
                 });
             SandboxFact {
@@ -119,7 +118,11 @@ impl MountMismatch {
 /// they fit, when the sandbox is not listed or when the output is not that JSON (an unknown
 /// answer never blocks).
 #[must_use]
-pub fn workspace_mismatch(listing: &str, name: &str, expected: &std::path::Path) -> Option<Vec<String>> {
+pub fn workspace_mismatch(
+    listing: &str,
+    name: &str,
+    expected: &std::path::Path,
+) -> Option<Vec<String>> {
     let value: serde_json::Value = serde_json::from_str(listing).ok()?;
     let entry = value
         .as_array()?

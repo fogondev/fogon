@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fogon_app::{AgentWiring, Placement, ProductionSetup, build_local_wired, production_runtime};
-use fogon_core::work::application::StaticHarnessCatalog;
 use fogon_core::work::application::PostMessage;
+use fogon_core::work::application::StaticHarnessCatalog;
 use fogon_core::work::domain::{AgentProfile, KeyPrefix, Origin, Project, RunStatus, TicketKey};
 use fogon_launcher::HostLauncher;
 
@@ -84,7 +84,11 @@ async fn a_run_is_cut_at_its_token_limit_with_no_hook_running() {
         }
         if Instant::now() >= deadline {
             let runs = node.control_plane.runs(&key).await.unwrap();
-            let ev = node.control_plane.run_events(&runs[0].id, 0, 100).await.unwrap();
+            let ev = node
+                .control_plane
+                .run_events(&runs[0].id, 0, 100)
+                .await
+                .unwrap();
             panic!("never cut: {runs:?} {ev:?}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

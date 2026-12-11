@@ -94,7 +94,9 @@ fogon sandbox down [--remove] [project…]
 ```
 
 `up` adds `localhost:47830` and `host.docker.internal:47830` to each sandbox's network policy, for that sandbox
-only, so its agent reaches the runtime's tool gateway. It is safe to run again.
+only, so its agent reaches the runtime's tool gateway. It is safe to run again. Each sandbox mounts only its project's
+folder (`~/.fogon/work/<project>`); one created before that with a wider mount is refused by `up` and reported by
+`fogon doctor`: recreate it with `fogon sandbox down --remove <project>` and `fogon sandbox up <project>`.
 
 ## `fogon stats`
 

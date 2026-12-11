@@ -750,7 +750,11 @@ fn a_host_turn_carries_the_guard_and_the_turn_meter_with_a_private_policy() {
         pre.starts_with("[ -x '/opt/fogon/bin/fogon' ] || { echo 'fogon guard missing' >&2; exit 2; }; exec '/opt/fogon/bin/fogon' guard --policy '"),
         "{pre}"
     );
-    let policy = pre.split("--policy '").nth(1).unwrap().trim_end_matches('\'');
+    let policy = pre
+        .split("--policy '")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('\'');
     assert!(policy.starts_with(private.to_str().unwrap()), "{policy}");
     assert!(policy.contains("fogon-run-policy-"));
     assert_eq!(
@@ -789,9 +793,7 @@ fn a_sandbox_turn_carries_the_guard_and_hands_the_launcher_its_files() {
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap()
-            .contains(
-                "guard --policy '/tmp/fogon-run-files/fogon-run-policy-"
-            )
+            .contains("guard --policy '/tmp/fogon-run-files/fogon-run-policy-")
     );
     assert_eq!(invocation.files.len(), 2);
     let mcp = invocation
@@ -850,7 +852,11 @@ fn the_guard_hook_of_a_run_fails_closed_and_survives_a_path_with_a_space() {
             .unwrap()
     };
     let out = run(&hook);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("ran guard --policy"));
     std::fs::remove_file(&program).unwrap();
     let out = run(&hook);

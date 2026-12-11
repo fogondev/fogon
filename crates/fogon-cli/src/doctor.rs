@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use async_trait::async_trait;
 use fogon_core::factory::application::{
-    Check, CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe, RuntimeFact,
-    SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
+    Check, CheckStatus, DoctorInputs, DoctorReport, OrchestratorAccess, OrchestratorProbe,
+    RuntimeFact, SandboxAccess, SandboxFact, run_doctor, uses_sandboxes,
 };
 use fogon_core::factory::domain::{Factory, LauncherKind, OrchestratorMode};
 use fogon_host_runtime::{DEFAULT_TIMEOUT, HostRuntime};

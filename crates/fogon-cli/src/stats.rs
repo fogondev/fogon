@@ -472,7 +472,10 @@ mod tests {
         let period = Period::parse("7d", None).unwrap();
         let (text, dropped) = render_json(&period, &usage).unwrap();
         assert_eq!(dropped, 1);
-        assert!(text.contains("FOGO-1") && !text.contains("not a key"), "{text}");
+        assert!(
+            text.contains("FOGO-1") && !text.contains("not a key"),
+            "{text}"
+        );
     }
 
     #[test]

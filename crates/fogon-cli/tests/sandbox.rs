@@ -199,13 +199,19 @@ fn an_existing_sandbox_with_the_old_wide_mount_is_refused_naming_the_recreate_co
     let work = scene.home.join(".fogon/work");
     fs::write(
         scene.home.join("ls.json"),
-        format!(r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#, work.display()),
+        format!(
+            r#"[{{"name":"fogon-web","workspaces":["{}"]}}]"#,
+            work.display()
+        ),
     )
     .unwrap();
     let output = run(&scene, &["up"]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("fogon sandbox down --remove web"), "{stderr}");
+    assert!(
+        stderr.contains("fogon sandbox down --remove web"),
+        "{stderr}"
+    );
     assert!(stderr.contains("fogon sandbox up web"), "{stderr}");
     assert!(
         calls(&scene).iter().all(|c| !c.starts_with("policy ")),
@@ -214,7 +220,10 @@ fn an_existing_sandbox_with_the_old_wide_mount_is_refused_naming_the_recreate_co
     // The project's own folder is what it should hold.
     fs::write(
         scene.home.join("ls.json"),
-        format!(r#"[{{"name":"fogon-web","workspaces":["{}/web"]}}]"#, work.display()),
+        format!(
+            r#"[{{"name":"fogon-web","workspaces":["{}/web"]}}]"#,
+            work.display()
+        ),
     )
     .unwrap();
     assert_eq!(run(&scene, &["up"]).status.code(), Some(0));

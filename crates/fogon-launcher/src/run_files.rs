@@ -115,7 +115,8 @@ mod tests {
         assert!(p.script.contains("umask 077"));
         assert!(p.script.contains("chmod 700 '/tmp/fogon-run-files'"));
         assert!(
-            p.script.contains("chmod 400 '/tmp/fogon-run-files/mcp.json'"),
+            p.script
+                .contains("chmod 400 '/tmp/fogon-run-files/mcp.json'"),
             "the run's files are read-only"
         );
         assert!(

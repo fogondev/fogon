@@ -462,7 +462,11 @@ mod tests {
         host.guard_program = "/bin/sh".to_owned();
         for (name, setup, guard) in [
             ("host", host, "exec '/bin/sh' guard --policy "),
-            ("sbx", sbx_setup(), "exec '/opt/fogon/bin/fogon' guard --policy "),
+            (
+                "sbx",
+                sbx_setup(),
+                "exec '/opt/fogon/bin/fogon' guard --policy ",
+            ),
             (
                 "docker",
                 docker_setup(true),
@@ -592,7 +596,13 @@ mod tests {
     #[test]
     fn the_gateway_bind_is_loopback_or_private_and_for_docker_only() {
         let mut given = docker_setup(true);
-        for ok in ["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.5", "fd00::1"] {
+        for ok in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.20.0.1",
+            "192.168.1.5",
+            "fd00::1",
+        ] {
             given.gateway_bind = Some(ok.parse().unwrap());
             assert!(gateway_bind(&given, &|_| None).is_ok(), "{ok}");
         }
@@ -604,7 +614,10 @@ mod tests {
         let setup = docker_setup(true);
         assert!(gateway_bind(&setup, &|_| Some("8.8.8.8".parse().unwrap())).is_err());
         // Host and sbx always listen on the loopback.
-        for placement in [sbx_setup().placement, Placement::Host(HostLauncher::default())] {
+        for placement in [
+            sbx_setup().placement,
+            Placement::Host(HostLauncher::default()),
+        ] {
             let mut other = ProductionSetup::new(home(), placement, 1);
             other.gateway_bind = Some("10.0.0.5".parse().unwrap());
             let error = gateway_bind(&other, &|_| None).unwrap_err();
@@ -615,9 +628,12 @@ mod tests {
     #[tokio::test]
     async fn a_docker_runtime_maps_the_host_name_to_the_address_the_gateway_listens_on() {
         let setup = docker_setup(true);
-        let (parts, _) = production_runtime_with(&setup, &|_| Some("172.20.0.1".parse().unwrap()))
-            .unwrap();
-        assert_eq!(parts.gateway.as_ref().unwrap().bind, "172.20.0.1".parse::<IpAddr>().unwrap());
+        let (parts, _) =
+            production_runtime_with(&setup, &|_| Some("172.20.0.1".parse().unwrap())).unwrap();
+        assert_eq!(
+            parts.gateway.as_ref().unwrap().bind,
+            "172.20.0.1".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]

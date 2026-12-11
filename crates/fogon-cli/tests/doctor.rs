@@ -127,7 +127,10 @@ fn a_sandbox_that_still_mounts_the_whole_root_fails_and_names_the_recreate_comma
     let run = doctor(&machine, &env);
     let shown = text(&run.stdout);
     assert_eq!(run.status.code(), Some(1), "{shown}");
-    assert!(shown.contains("FAIL mounts of sandbox fogon-web"), "{shown}");
+    assert!(
+        shown.contains("FAIL mounts of sandbox fogon-web"),
+        "{shown}"
+    );
     assert!(shown.contains("fogon sandbox up web"), "{shown}");
     // Its own folder only: healthy.
     let own = format!(
