@@ -48,7 +48,7 @@ meter=$(printf '%s\n' "$settings" | grep -c 'turn-meter')
 echo "$meter" > "$FOGON_TEST_METER_LOG"
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
 event=$(printf '{"tool_name":"Bash","tool_input":{"command":"sudo rm -rf /"},"cwd":"%s"}' "$PWD")
-message=$(printf '%s' "$event" | $hook 2>&1 >/dev/null)
+message=$(printf '%s' "$event" | sh -c "$hook" 2>&1 >/dev/null)
 code=$?
 escaped=$(printf '%s' "$message" | sed 's/\\/\\\\/g; s/"/\\"/g')
 echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sudo rm -rf /"}}],"usage":{"input_tokens":1,"output_tokens":1}},"parent_tool_use_id":null}'

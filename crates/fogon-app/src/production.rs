@@ -67,7 +67,8 @@ pub struct ProductionSetup {
     /// this executable when there is one, else `fogon-mcp` on the `PATH`. Sandboxes and containers
     /// use their own at `/opt/fogon/bin`.
     pub mcp_server: String,
-    /// The `fogon` program that runs the guard on this machine, found as `mcp_server` is.
+    /// The `fogon` program that runs the guard on this machine: next to the running executable
+    /// (empty when there is none, which refuses a host runtime), and an absolute path.
     pub guard_program: String,
     /// The root the workspaces live under (`<root>/work/<project>/<KEY>`); `~/.fogon` by default.
     pub root: Option<PathBuf>,
@@ -90,7 +91,7 @@ impl ProductionSetup {
             claude: ClaudeCodeConfig::default(),
             git_env: Vec::new(),
             mcp_server: sibling("fogon-mcp"),
-            guard_program: sibling("fogon"),
+            guard_program: sibling_path("fogon"),
             root: None,
             linux: cfg!(target_os = "linux"),
         }
@@ -120,13 +121,30 @@ impl ProductionSetup {
     }
 }
 
-/// `name` next to the running executable, else by name.
+/// `name` next to the running executable, else by name (the guard uses [`sibling_path`]).
 fn sibling(name: &str) -> String {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
         .filter(|path| path.exists())
         .map_or_else(|| name.to_owned(), |path| path.display().to_string())
+}
+
+/// `name` next to the running executable as an absolute path, else empty.
+fn sibling_path(name: &str) -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .filter(|path| path.is_file())
+        .map_or_else(String::new, |path| path.display().to_string())
+}
+
+/// Whether `program` is an absolute path to an executable file.
+fn is_executable_file(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::Path::new(program);
+    path.is_absolute()
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Creates `dir` (and its parents) with mode 0700 and narrows it when it already exists wider.
@@ -223,6 +241,14 @@ pub fn production_runtime_with(
     discover: &dyn Fn(&DockerLauncher) -> Option<IpAddr>,
 ) -> Result<(RuntimeParts, RuntimeSettings), ProductionError> {
     let bind = gateway_bind(setup, discover)?;
+    // A host run's guard hook runs this program: a bare name or a missing file would make the hook
+    // exit 127, which Claude Code does not treat as a block. Refuse to build instead.
+    if matches!(setup.placement, Placement::Host(_)) && !is_executable_file(&setup.guard_program) {
+        return Err(ProductionError(format!(
+            "the guard program {:?} is not an absolute path to an executable `fogon`; refusing to start without the guard",
+            setup.guard_program
+        )));
+    }
     let launcher = match &setup.placement {
         Placement::Host(host) => LauncherKind::Host(host.clone()),
         Placement::SbxFixed(sbx) => LauncherKind::Sbx((**sbx).clone()),
@@ -401,18 +427,19 @@ mod tests {
     #[tokio::test]
     async fn every_placement_carries_the_guard_and_the_turn_meter() {
         let dir = tempfile::tempdir().unwrap();
-        let host = ProductionSetup::new(
+        let mut host = ProductionSetup::new(
             dir.path().to_path_buf(),
             Placement::Host(HostLauncher::default()),
             1,
         );
+        host.guard_program = "/bin/sh".to_owned();
         for (name, setup, guard) in [
-            ("host", host, "fogon guard --policy "),
-            ("sbx", sbx_setup(), "/opt/fogon/bin/fogon guard --policy "),
+            ("host", host, "exec '/bin/sh' guard --policy "),
+            ("sbx", sbx_setup(), "exec '/opt/fogon/bin/fogon' guard --policy "),
             (
                 "docker",
                 docker_setup(true),
-                "/opt/fogon/bin/fogon guard --policy ",
+                "exec '/opt/fogon/bin/fogon' guard --policy ",
             ),
         ] {
             let invocation = invocation_of(&setup).await;
@@ -472,6 +499,7 @@ mod tests {
             1,
         );
         setup.mcp_server = "/opt/fogon/bin/fogon-mcp".to_owned();
+        setup.guard_program = "/bin/sh".to_owned();
         let invocation = invocation_of(&setup).await;
         let dir = setup.mcp_dir();
         assert_eq!(
@@ -499,13 +527,29 @@ mod tests {
         // `~/.fogon/run` is a file: no private directory can be made under it.
         std::fs::create_dir_all(home.path().join(".fogon")).unwrap();
         std::fs::write(home.path().join(".fogon/run"), "x").unwrap();
-        let setup = ProductionSetup::new(
+        let mut setup = ProductionSetup::new(
             home.path().to_path_buf(),
             Placement::Host(HostLauncher::default()),
             1,
         );
+        setup.guard_program = "/bin/sh".to_owned();
         let error = production_runtime(&setup).err().expect("it refuses");
         assert!(error.0.contains("private directory"), "{error}");
+    }
+
+    #[test]
+    fn a_host_runtime_without_an_executable_guard_does_not_start() {
+        let home = tempfile::tempdir().unwrap();
+        for program in ["fogon", "", "/nonexistent/fogon", "/etc/hosts"] {
+            let mut setup = ProductionSetup::new(
+                home.path().to_path_buf(),
+                Placement::Host(HostLauncher::default()),
+                1,
+            );
+            setup.guard_program = program.to_owned();
+            let error = production_runtime(&setup).err().expect("it refuses");
+            assert!(error.0.contains("guard program"), "{program}: {error}");
+        }
     }
 
     #[test]
