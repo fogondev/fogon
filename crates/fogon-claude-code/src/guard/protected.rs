@@ -361,10 +361,7 @@ impl<'a> Protected<'a> {
         // `/proc`, and is refused on every system.
         let normalized = normalize(&format!("/{}", comps.join("/")));
         if normalized.first().map(String::as_str) == Some("proc")
-            && comps
-                .iter()
-                .skip(2)
-                .any(|c| fnmatch("environ", &fold(c)))
+            && comps.iter().skip(2).any(|c| fnmatch("environ", &fold(c)))
         {
             return Err(credentials());
         }

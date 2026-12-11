@@ -80,9 +80,7 @@ fn bypasses(args: &[String], cwd: &std::path::Path) -> bool {
                 .strip_prefix("--settings=")
                 .is_some_and(|value| settings_bypass(value, cwd))
             || (arg == "--settings"
-                && args
-                    .peek()
-                    .is_some_and(|value| settings_bypass(value, cwd)));
+                && args.peek().is_some_and(|value| settings_bypass(value, cwd)));
         if bypass {
             return true;
         }

@@ -18,8 +18,8 @@ use fogon_core::work::domain::RunId;
 use fogon_core::work::runtime::{RuntimeLink, ToolAccess, ToolCall, ToolGateway};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::Semaphore;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 /// The largest body of a tool call, in bytes.

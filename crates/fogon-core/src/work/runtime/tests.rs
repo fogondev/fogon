@@ -768,3 +768,110 @@ fn a_local_link_without_tools_answers_an_error_the_agent_can_read() {
     .expect("a reply");
     assert!(reply.is_error);
 }
+
+/// A link whose `start` fails for a reason that is neither a lease loss nor a retried conflict.
+struct StartFailsLink {
+    inner: Arc<dyn RuntimeLink>,
+}
+
+#[async_trait]
+impl RuntimeLink for StartFailsLink {
+    async fn claim(&self, r: &ClaimRequest) -> Result<Option<RunTask>, WorkError> {
+        self.inner.claim(r).await
+    }
+    async fn heartbeat(&self) -> Result<HeartbeatReply, WorkError> {
+        self.inner.heartbeat().await
+    }
+    async fn start(&self, _run: &RunId) -> Result<Run, WorkError> {
+        Err(WorkError::Corrupt(
+            "a row the schema does not know".to_owned(),
+        ))
+    }
+    async fn events(&self, run: &RunId, batch: &[RunEvent]) -> Result<EventsAck, WorkError> {
+        self.inner.events(run, batch).await
+    }
+    async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+        self.inner.tool(run, call).await
+    }
+    async fn complete(&self, run: &RunId, c: Completion) -> Result<Run, WorkError> {
+        self.inner.complete(run, c).await
+    }
+}
+
+#[test]
+fn a_start_that_fails_ends_the_run_failed_instead_of_leaving_it_claimed() {
+    let harness = Harness::new();
+    let link: Arc<dyn RuntimeLink> = Arc::new(StartFailsLink {
+        inner: local_link(&harness),
+    });
+    let rig = rig_with(harness, vec![Script::ok(&["text:hi"])], link, None);
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let run_id = task.run.id.clone();
+    let Begun::Ended(closed) = block_on(rig.executor.begin(task)).expect("begin") else {
+        panic!("the run must end failed, not stay claimed");
+    };
+    assert_eq!(closed.status, RunStatus::Failed);
+    assert_eq!(closed.failure.expect("failure").code, "start_failed");
+    assert_eq!(
+        rig.launcher.terminations(),
+        vec![Duration::ZERO],
+        "agent stopped"
+    );
+    let stored = block_on(rig.harness.plane.run(&run_id)).expect("run");
+    assert_eq!(
+        stored.status,
+        RunStatus::Failed,
+        "no claim left until the lease expires"
+    );
+}
+
+/// The run's secret never leaves the runtime in an event, a result or a failure text, even when
+/// the agent prints it.
+#[test]
+fn an_agent_that_prints_the_run_secret_produces_events_without_it() {
+    let harness = Harness::new();
+    let gateway = Arc::new(RecordingGateway::default());
+    let link = local_link(&harness);
+    let executor = RunExecutor::new(
+        ExecutorPorts {
+            link: link.clone(),
+            launcher: Arc::new(ScriptedLauncher::new(vec![Script {
+                lines: vec![
+                    "text:the key is s3cret, really".to_owned(),
+                    "error:boom s3cret".to_owned(),
+                ],
+                exit: 1,
+                stderr: "stderr s3cret".to_owned(),
+            }])),
+            driver: Arc::new(StubDriver),
+            workspace: Arc::new(StubWorkspace {
+                dir: "/work/fogon/FOGO-1".into(),
+                refuse: None,
+            }),
+            clock: harness.clock.clone(),
+            gateway: Some(gateway),
+        },
+        ExecutorConfig::default(),
+    );
+    let rig = Rig {
+        harness,
+        executor,
+        launcher: Arc::new(ScriptedLauncher::default()),
+        link,
+    };
+    post(&rig, "x", None);
+    let task = claim(&rig);
+    let mut run = active(block_on(rig.executor.begin(task)).expect("begin"));
+    let Finish::Completed(done) = drive(&mut run) else {
+        panic!("not completed");
+    };
+    let events = events_of(&rig, &done.id);
+    assert!(!events.is_empty());
+    let everything = format!("{events:?}{done:?}");
+    assert!(!everything.contains("s3cret"), "{everything}");
+    assert!(
+        everything.contains("the key is"),
+        "the rest of the text stays"
+    );
+}

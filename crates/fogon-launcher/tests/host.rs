@@ -312,7 +312,10 @@ async fn the_emulator_check_resolves_the_program_like_the_launch_does() {
         ..HostLauncher::default()
     };
     let refused = launcher
-        .launch(&with_args("claude", &["--permission-mode=bypassPermissions"]))
+        .launch(&with_args(
+            "claude",
+            &["--permission-mode=bypassPermissions"],
+        ))
         .await
         .err()
         .expect("the real claude is refused");
@@ -323,7 +326,10 @@ async fn the_emulator_check_resolves_the_program_like_the_launch_does() {
         ..HostLauncher::default()
     };
     let mut process = launcher
-        .launch(&with_args("claude", &["--permission-mode=bypassPermissions"]))
+        .launch(&with_args(
+            "claude",
+            &["--permission-mode=bypassPermissions"],
+        ))
         .await
         .unwrap();
     assert_eq!(lines(&mut process).await, vec!["emulated"]);
