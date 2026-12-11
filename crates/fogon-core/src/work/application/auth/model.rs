@@ -175,6 +175,8 @@ pub enum Principal {
     },
     /// A registered runtime.
     Runtime {
+        /// The id of the token it called with.
+        token: String,
         /// The runtime's id.
         runtime_id: String,
         /// Its name: the owner of the leases.

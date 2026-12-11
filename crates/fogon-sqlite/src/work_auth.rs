@@ -155,6 +155,59 @@ impl AuthStore for SqliteWorkStore {
         Ok(changed == 1)
     }
 
+    async fn register_runtime(
+        &self,
+        token_id: &str,
+        runtime: &RuntimeRecord,
+        now: i64,
+    ) -> Result<bool, WorkError> {
+        // One transaction: the name is checked, the token spent and the runtime added together.
+        let mut tx = self.state().write().await.map_err(from_state)?;
+        let mut taken = Query::select();
+        taken
+            .column(OrchRuntimes::Id)
+            .from(OrchRuntimes::Table)
+            .and_where(Expr::col(OrchRuntimes::Name).eq(runtime.name.as_str()))
+            .and_where(Expr::col(OrchRuntimes::DeregisteredAt).is_null());
+        if !fetch(&mut tx, &taken).await?.is_empty() {
+            return Err(WorkError::Conflict("the runtime name is taken".to_owned()));
+        }
+        let mut spend = Query::update();
+        spend
+            .table(AuthTokens::Table)
+            .value(AuthTokens::UsedAt, now)
+            .and_where(Expr::col(AuthTokens::Id).eq(token_id))
+            .and_where(Expr::col(AuthTokens::Kind).eq(TokenKind::Registration.as_str()))
+            .and_where(Expr::col(AuthTokens::UsedAt).is_null())
+            .and_where(Expr::col(AuthTokens::RevokedAt).is_null())
+            .and_where(
+                Expr::col(AuthTokens::ExpiresAt)
+                    .is_null()
+                    .or(Expr::col(AuthTokens::ExpiresAt).gt(now)),
+            );
+        if exec(&mut tx, &spend).await? != 1 {
+            return Ok(false);
+        }
+        let mut insert = Query::insert();
+        insert
+            .into_table(OrchRuntimes::Table)
+            .columns(RUNTIME_COLUMNS)
+            .values_panic([
+                runtime.id.as_str().into(),
+                runtime.name.as_str().into(),
+                joined(&runtime.labels).into(),
+                joined(&runtime.providers).into(),
+                joined(&runtime.launchers).into(),
+                i64::from(runtime.capacity).into(),
+                runtime.registered_at.into(),
+                runtime.last_seen_at.into(),
+                runtime.deregistered_at.into(),
+            ]);
+        exec(&mut tx, &insert).await?;
+        tx.commit().await.map_err(|e| crate::work::driver(&e))?;
+        Ok(true)
+    }
+
     async fn revoke_token(&self, id: &str, now: i64) -> Result<bool, WorkError> {
         let mut tx = self.state().write().await.map_err(from_state)?;
         let mut update = Query::update();

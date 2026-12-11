@@ -19,6 +19,7 @@ where
     a_registration_token_is_consumed_once(&make().await).await;
     revocation_is_recorded_once(&make().await).await;
     runtimes_have_unique_names_until_they_leave(&make().await).await;
+    a_taken_name_does_not_spend_the_registration_token(&make().await).await;
 }
 
 fn token(id: &str, kind: TokenKind, hash: &str) -> TokenRecord {
@@ -151,4 +152,46 @@ async fn runtimes_have_unique_names_until_they_leave(store: &impl AuthStore) {
         .insert_runtime(&runtime("rt-4", "mac-mini"))
         .await
         .expect("the name is free again");
+}
+
+async fn a_taken_name_does_not_spend_the_registration_token(store: &impl AuthStore) {
+    for id in ["r1", "r2"] {
+        store
+            .insert_token(&token(id, TokenKind::Registration, &format!("h{id}")))
+            .await
+            .unwrap();
+    }
+    assert!(
+        store
+            .register_runtime("r1", &runtime("rt-1", "mac"), NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.token("r1").await.unwrap().unwrap().used_at,
+        Some(NOW + 1)
+    );
+    let taken = store
+        .register_runtime("r2", &runtime("rt-2", "mac"), NOW + 2)
+        .await;
+    assert!(matches!(taken, Err(WorkError::Conflict(_))));
+    assert_eq!(
+        store.token("r2").await.unwrap().unwrap().used_at,
+        None,
+        "the token that lost the name is still unspent"
+    );
+    assert!(
+        store
+            .register_runtime("r2", &runtime("rt-2", "other"), NOW + 3)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .register_runtime("r2", &runtime("rt-3", "third"), NOW + 4)
+            .await
+            .unwrap(),
+        "a spent token registers nothing"
+    );
+    assert_eq!(store.runtime("rt-3").await.unwrap(), None);
 }

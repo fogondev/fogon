@@ -41,6 +41,18 @@ pub trait AuthStore: Send + Sync {
     /// [`WorkError::Unavailable`] and the like.
     async fn consume_registration(&self, id: &str, now: i64) -> Result<bool, WorkError>;
 
+    /// Registers a runtime in one step: spends the registration token and adds the runtime, or
+    /// does neither. `false` when the token is not usable (it is left as it was).
+    ///
+    /// # Errors
+    /// [`WorkError::Conflict`] when a registered runtime has the name; the token is not spent.
+    async fn register_runtime(
+        &self,
+        token_id: &str,
+        runtime: &RuntimeRecord,
+        now: i64,
+    ) -> Result<bool, WorkError>;
+
     /// Revokes a token; `false` when there is none (or it was revoked already).
     ///
     /// # Errors

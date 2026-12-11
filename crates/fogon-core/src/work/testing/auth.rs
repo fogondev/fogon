@@ -89,6 +89,30 @@ impl AuthStore for InMemoryAuthStore {
         }
     }
 
+    async fn register_runtime(
+        &self,
+        token_id: &str,
+        runtime: &RuntimeRecord,
+        now: i64,
+    ) -> Result<bool, WorkError> {
+        let mut state = self.lock();
+        let name_taken = state
+            .runtimes
+            .values()
+            .any(|known| known.name == runtime.name && known.deregistered_at.is_none());
+        if name_taken {
+            return Err(WorkError::Conflict("the runtime name is taken".to_owned()));
+        }
+        match state.tokens.get_mut(token_id) {
+            Some(token) if token.kind == TokenKind::Registration && token.usable(now) => {
+                token.used_at = Some(now);
+            }
+            _ => return Ok(false),
+        }
+        state.runtimes.insert(runtime.id.clone(), runtime.clone());
+        Ok(true)
+    }
+
     async fn revoke_token(&self, id: &str, now: i64) -> Result<bool, WorkError> {
         let mut state = self.lock();
         match state.tokens.get_mut(id) {

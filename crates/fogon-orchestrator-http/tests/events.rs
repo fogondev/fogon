@@ -164,6 +164,7 @@ async fn stopping_the_hub_ends_the_streams_and_the_domain_events_carry_their_fac
     let mut stream = stream.expect("open");
     stream.next().await;
     let (runtime, _) = w.register("mac").await;
+    assert_eq!(stream.next().await.event, "runtime.online");
     let key = w.post_first_message("hello").await;
     for _ in 0..3 {
         stream.next().await;
@@ -178,4 +179,67 @@ async fn stopping_the_hub_ends_the_streams_and_the_domain_events_carry_their_fac
     w.hub.stop();
     let end = within(3_000, stream.body.frame()).await;
     assert!(end.is_none(), "the stream ended");
+}
+
+#[tokio::test]
+async fn a_stream_ends_when_its_token_is_revoked() {
+    let w = world().await;
+    let made = w
+        .call(
+            Method::POST,
+            "/v1/tokens",
+            &w.admin,
+            Some(json!({"label": "app"})),
+        )
+        .await;
+    let (id, secret) = (
+        made.body["id"].as_str().unwrap().to_owned(),
+        made.body["token"].as_str().unwrap().to_owned(),
+    );
+    let request = build(Method::GET, "/v1/events", Some(&secret), None, None);
+    let response = w.router.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    // hello first
+    let frame = within(3_000, body.frame())
+        .await
+        .expect("more")
+        .expect("frame");
+    assert!(frame.into_data().is_ok());
+    let revoked = w
+        .call(Method::DELETE, &format!("/v1/tokens/{id}"), &w.admin, None)
+        .await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT);
+    let ended = within(8_000, async {
+        while let Some(frame) = body.frame().await {
+            frame.expect("frame");
+        }
+    })
+    .await;
+    let () = ended;
+}
+
+#[tokio::test]
+async fn a_runtime_registering_and_leaving_is_announced() {
+    let w = world().await;
+    let (_, stream) = Stream::open(&w, None).await;
+    let mut stream = stream.expect("open");
+    stream.next().await; // hello
+    let (token, id) = w.register("mac").await;
+    let online = stream.next().await;
+    assert_eq!(online.event, "runtime.online");
+    assert_eq!(online.data["runtime"], "mac");
+    let gone = w
+        .call(
+            Method::DELETE,
+            &format!("/v1/runtimes/{id}"),
+            &w.admin,
+            None,
+        )
+        .await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    let offline = stream.next().await;
+    assert_eq!(offline.event, "runtime.offline");
+    assert_eq!(offline.data["runtime"], "mac");
+    let _ = token;
 }

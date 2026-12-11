@@ -249,6 +249,16 @@ pub enum DomainEvent {
         /// The run.
         run: RunId,
     },
+    /// A runtime registered.
+    RuntimeOnline {
+        /// Its name.
+        runtime: String,
+    },
+    /// A runtime left or was removed.
+    RuntimeOffline {
+        /// Its name.
+        runtime: String,
+    },
 }
 
 impl DomainEvent {
@@ -263,6 +273,8 @@ impl DomainEvent {
             Self::RunStarted { .. } => "run.started",
             Self::RunFinished { .. } => "run.finished",
             Self::ProblemReported { .. } => "problem.reported",
+            Self::RuntimeOnline { .. } => "runtime.online",
+            Self::RuntimeOffline { .. } => "runtime.offline",
         }
     }
 }

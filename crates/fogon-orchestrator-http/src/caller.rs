@@ -48,7 +48,9 @@ impl<R: Role> Caller<R> {
     /// The runtime's id and name (a runtime route's caller always is one).
     pub(crate) fn runtime(&self) -> Result<(&str, &str), ApiError> {
         match &self.principal {
-            Principal::Runtime { runtime_id, name } => Ok((runtime_id, name)),
+            Principal::Runtime {
+                runtime_id, name, ..
+            } => Ok((runtime_id, name)),
             _ => Err(ApiError::unauthorized()),
         }
     }
@@ -113,4 +115,18 @@ pub(crate) async fn json_body<T: DeserializeOwned>(
         .map_err(|_| ApiError::too_large())?;
     serde_json::from_slice(&bytes)
         .map_err(|_| ApiError::invalid("the body is not the JSON this route takes"))
+}
+
+/// A query string that fails with the stable JSON error, never serde's text.
+pub(crate) struct Q<T>(pub(crate) T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Q<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        axum::extract::Query::<T>::from_request_parts(parts, state)
+            .await
+            .map(|axum::extract::Query(value)| Self(value))
+            .map_err(|_| ApiError::invalid("a query value is not valid"))
+    }
 }

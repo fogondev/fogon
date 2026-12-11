@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -20,8 +20,8 @@ use fogon_core::work::application::wire::{
     TaskDto, TicketDto, TokenDto,
 };
 use fogon_core::work::application::{
-    AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage, QueueWaker,
-    RegisterRuntime, TicketFilter, TokenKind, ToolHost,
+    AuthService, Completion, ControlPlane, CreateTicket, NoTools, PostMessage, Principal,
+    QueueWaker, RegisterRuntime, TicketFilter, TokenKind, ToolHost,
 };
 use fogon_core::work::domain::{ClaimRequest, Origin, Project, RunId, TicketKey, TicketStatus};
 use fogon_core::work::runtime::ToolCall;
@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::caller::{AsAdmin, AsRuntime, AsUser, Caller, PROTOCOL, check_protocol, json_body};
+use crate::caller::{AsAdmin, AsRuntime, AsUser, Caller, PROTOCOL, Q, check_protocol, json_body};
 use crate::error::ApiError;
 use crate::hub::{EventHub, Start};
 
@@ -50,6 +50,9 @@ const REGISTRATION_TTL_DEFAULT_S: u32 = 3600;
 const REGISTRATION_TTL_MAX_S: u32 = 7 * 24 * 3600;
 /// The long-poll's cap (D117), and how long a claim sleeps between looks when nothing wakes it.
 pub const LONG_POLL_MAX_MS: u64 = 30_000;
+
+/// How often an open event stream checks that its token is still good.
+const STREAM_RECHECK: Duration = Duration::from_secs(1);
 
 /// What the routes run over.
 pub(crate) struct Shared {
@@ -80,7 +83,7 @@ impl OrchestratorApi {
         Self {
             shared: Arc::new(Shared {
                 plane,
-                auth,
+                auth: auth.with_events(hub.clone()),
                 waker,
                 tools: Arc::new(NoTools),
                 hub,
@@ -140,6 +143,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/projects", get(list_projects))
         .route("/v1/projects/{project}", axum::routing::put(apply_project))
         .route("/v1/runtimes", get(list_runtimes))
+        .route("/v1/runtimes/{runtime}", delete(revoke_runtime))
         .route(
             "/v1/projects/{project}/tickets",
             post(create_ticket).get(list_tickets),
@@ -253,6 +257,10 @@ async fn register(
         .filter(|secret| !secret.is_empty())
         .ok_or_else(ApiError::unauthorized)?
         .to_owned();
+    // Who is asking comes before what they sent: a bad token never gets its body read.
+    let Principal::Registration { .. } = shared.auth.authenticate(&secret).await? else {
+        return Err(ApiError::unauthorized());
+    };
     let body: RegisterBody = json_body(request, BODY_MAX).await?;
     let registered = shared
         .auth
@@ -299,6 +307,7 @@ async fn claim(
     request: Request,
 ) -> Reply {
     let (id, name) = caller.runtime()?;
+    let principal = caller.principal.clone();
     let body: ClaimBody = json_body(request, BODY_MAX).await?;
     let record = shared.auth.seen(id).await?;
     let claim = ClaimRequest {
@@ -312,12 +321,20 @@ async fn claim(
     }
     let deadline = Instant::now() + Duration::from_millis(shared.long_poll_max_ms);
     loop {
+        // The token and the registration are checked again on every wake: a runtime that left
+        // or was revoked while it waited never gets a lease.
+        shared.auth.still_valid(&principal).await?;
         let left = deadline.saturating_duration_since(Instant::now());
         let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
         // Register for the wake-up before looking at the queue: a run queued in between rouses us.
         let mut wait = Box::pin(shared.waker.wait(left_ms));
         let woken = poll_once(&mut wait);
         if let Some(task) = shared.plane.claim_once(&claim).await? {
+            // It may have left between the check and the lease: give the run back.
+            if let Err(error) = shared.auth.still_valid(&principal).await {
+                shared.plane.release_runtime(name).await?;
+                return Err(error.into());
+            }
             return ok(&TaskDto::from(&task));
         }
         if left_ms == 0 {
@@ -442,6 +459,15 @@ async fn list_runtimes(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> 
     ok(&json!({"runtimes": runtimes.iter().map(RuntimeDto::from).collect::<Vec<_>>()}))
 }
 
+async fn revoke_runtime(
+    State(shared): State<Arc<Shared>>,
+    _: Caller<AsAdmin>,
+    Path(runtime): Path<String>,
+) -> Reply {
+    shared.auth.revoke_runtime(&shared.plane, &runtime).await?;
+    no_content()
+}
+
 fn posted(post: &fogon_core::work::application::Posted) -> PostedDto {
     PostedDto {
         ticket: TicketDto::from(&post.ticket),
@@ -476,7 +502,7 @@ async fn list_tickets(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
     Path(project): Path<String>,
-    Query(query): Query<TicketQuery>,
+    Q(query): Q<TicketQuery>,
 ) -> Reply {
     let status = query
         .status
@@ -575,7 +601,7 @@ async fn list_messages(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
     Path(key): Path<String>,
-    Query(paging): Query<Paging>,
+    Q(paging): Q<Paging>,
 ) -> Reply {
     let after = u32::try_from(paging.after.unwrap_or(0)).unwrap_or(u32::MAX);
     let messages = shared
@@ -608,7 +634,7 @@ async fn list_run_events(
     State(shared): State<Arc<Shared>>,
     _: Caller<AsUser>,
     Path(run): Path<String>,
-    Query(paging): Query<Paging>,
+    Q(paging): Q<Paging>,
 ) -> Reply {
     let run = RunId::new(run);
     shared.plane.run(&run).await?;
@@ -626,11 +652,17 @@ async fn stats(State(shared): State<Arc<Shared>>, _: Caller<AsUser>) -> Reply {
 
 // ---- events
 
+fn frame(id: String, kind: &str, data: &str) -> SseEvent {
+    SseEvent::default().id(id).event(kind).data(data)
+}
+
 async fn stream_events(
     State(shared): State<Arc<Shared>>,
-    _: Caller<AsUser>,
+    caller: Caller<AsUser>,
     headers: HeaderMap,
 ) -> Reply {
+    let principal = caller.principal.clone();
+    let auth = shared.auth.clone();
     let hub = shared.hub.clone();
     let Some(guard) = hub.open_stream() else {
         return Err(ApiError::new(
@@ -654,8 +686,6 @@ async fn stream_events(
             Start::Resync => Some(("resync", subscription.newest.clone())),
             Start::Replay => None,
         };
-        let frame =
-            |id: String, kind: &str, data: &str| SseEvent::default().id(id).event(kind).data(data);
         if let Some((kind, id)) = first
             && tx.send(frame(id, kind, &epoch)).await.is_err()
         {
@@ -671,10 +701,20 @@ async fn stream_events(
             }
         }
         let mut live = subscription.live;
+        let mut recheck = tokio::time::interval(STREAM_RECHECK);
+        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        recheck.tick().await;
         loop {
             let next = tokio::select! {
-                _ = stop.wait_for(|stopping| *stopping) => return,
+                () = async { let _ = stop.wait_for(|stopping| *stopping).await; } => return,
                 () = tx.closed() => return,
+                _ = recheck.tick() => {
+                    // A token revoked while the stream is open ends it.
+                    if auth.still_valid(&principal).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 received = live.recv() => received,
             };
             let sent = match next {
