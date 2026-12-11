@@ -13,12 +13,14 @@
 pub mod bridge;
 pub mod config;
 pub mod env_file;
+pub mod gateway;
 pub mod host;
 mod process;
 pub mod sbx;
 pub mod shim;
 pub mod workspace;
 
+pub use gateway::Gateway;
 pub use host::HostLauncher;
 pub use sbx::SbxLauncher;
 pub use workspace::GitWorkspace;

@@ -46,6 +46,9 @@ pub enum DomainError {
     /// A batch over 256 events.
     #[error("a batch has at most 256 events")]
     BatchTooLarge,
+    /// A tool argument the control plane refuses.
+    #[error("{0}")]
+    Invalid(String),
     /// An event over 16 KiB that the runtime did not cut.
     #[error("an event is at most 16 KiB")]
     EventTooLarge,

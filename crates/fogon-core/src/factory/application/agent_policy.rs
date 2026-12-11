@@ -13,7 +13,8 @@ pub struct AgentPolicy {
     pub deny_write: Vec<String>,
     /// Allowed commands: the agent's own, then the stack commands.
     pub commands: Vec<String>,
-    /// The `multica` subcommand paths the agent may run.
+    /// Always empty now: the agent has no `multica` CLI (the field goes with the allow rule that
+    /// still names it, in R8).
     pub multica: Vec<String>,
     /// Whether the network tools are allowed.
     pub network: bool,
@@ -54,34 +55,7 @@ const DENY_WRITE: [&str; 20] = [
 ];
 
 /// The programs the agent may run before the project's stack commands.
-const COMMANDS: [&str; 7] = [
-    "multica",
-    "git",
-    "gh",
-    "docker",
-    "make",
-    "fogon qa run",
-    "fogon check",
-];
-
-/// The `multica` subcommand paths the agent may run.
-const MULTICA: [&str; 15] = [
-    "version",
-    "attachment download",
-    "issue get",
-    "issue list",
-    "issue children",
-    "issue runs",
-    "issue pull-requests",
-    "issue comment list",
-    "issue comment add",
-    "issue metadata get",
-    "issue metadata list",
-    "issue metadata set",
-    "issue status",
-    "issue assign",
-    "issue timeline",
-];
+const COMMANDS: [&str; 6] = ["git", "gh", "docker", "make", "fogon qa run", "fogon check"];
 
 /// The policy of the agent of project `station`: its files, commands and the project's `stack`
 /// commands. The station id is the project's name; it names the agent's install directory.
@@ -94,7 +68,7 @@ pub fn agent_policy(station: &str, stack: &StackCommands) -> AgentPolicy {
         write: vec!["**".to_owned()],
         deny_write: DENY_WRITE.map(str::to_owned).into(),
         commands,
-        multica: MULTICA.map(str::to_owned).into(),
+        multica: Vec::new(),
         network: false,
         git_scope: None,
         gh: None,
@@ -140,7 +114,6 @@ mod tests {
     fn commands_are_the_base_list_plus_the_stack() {
         let policy = agent_policy("shop", &StackCommands::new(vec!["cargo".to_owned()]));
         for program in [
-            "multica",
             "git",
             "gh",
             "docker",
@@ -152,6 +125,10 @@ mod tests {
             assert!(policy.commands.iter().any(|c| c == program), "{program}");
         }
         assert_eq!(policy.gh, None, "gh is unrestricted");
-        assert!(policy.multica.iter().any(|c| c == "issue comment add"));
+        assert!(
+            !policy.commands.iter().any(|c| c == "multica"),
+            "the agent has no multica CLI"
+        );
+        assert_eq!(policy.multica, [] as [std::string::String; 0]);
     }
 }

@@ -876,6 +876,27 @@ async fn bad_query_values_get_the_stable_json_error() {
 }
 
 #[tokio::test]
+async fn bad_path_values_get_the_stable_json_error() {
+    let w = world().await;
+    for (method, uri) in [
+        (Method::GET, "/v1/tickets/%FF/messages"),
+        (Method::GET, "/v1/runs/%FF/events"),
+        (Method::DELETE, "/v1/runtimes/%FF"),
+    ] {
+        let reply = w.call(method, uri, &w.admin, None).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(reply.code(), "invalid_request", "{uri}");
+        assert!(
+            reply.headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("application/json"),
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_admin_can_revoke_a_runtime_and_its_token() {
     let w = world().await;
     let (runtime, id) = w.register("mac").await;

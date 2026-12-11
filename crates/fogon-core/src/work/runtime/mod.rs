@@ -26,9 +26,12 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-pub use driver::{Decoded, DriverError, ProviderDriver, StreamDecoder, StreamEnd, Turn};
+pub use driver::{
+    Decoded, DriverError, ProviderDriver, StreamDecoder, StreamEnd, ToolAccess, Turn,
+};
 pub use executor::{
-    Abort, ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal, StopReason,
+    Abort, ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, RunExecutor, Signal,
+    StopReason, ToolGateway,
 };
 pub use invocation::Invocation;
 pub use launcher::{Canceller, LaunchError, Launcher, Process, ProcessExit};

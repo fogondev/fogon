@@ -857,6 +857,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "brasa-core",
+ "brasa-sqlite",
+ "fogon-brasa",
  "fogon-claude-code",
  "fogon-core",
  "fogon-launcher",
@@ -876,7 +879,9 @@ dependencies = [
  "async-trait",
  "brasa-core",
  "brasa-mcp",
+ "brasa-sqlite",
  "fogon-core",
+ "rmcp",
  "serde",
  "serde_json",
  "tempfile",
@@ -887,6 +892,7 @@ dependencies = [
 name = "fogon-claude-code"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "fogon-core",
  "fogon-yaml",
  "regex",
@@ -998,6 +1004,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "fogon-core",
+ "getrandom 0.4.3",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1011,14 +1018,8 @@ version = "0.1.0"
 dependencies = [
  "brasa-core",
  "brasa-mcp",
- "brasa-sqlite",
  "clap",
- "fogon-brasa",
- "fogon-claude-code",
  "fogon-core",
- "fogon-multica",
- "fogon-multica-emulator",
- "fogon-sqlite",
  "rmcp",
  "serde",
  "serde_json",

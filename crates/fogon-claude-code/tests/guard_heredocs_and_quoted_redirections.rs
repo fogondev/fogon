@@ -103,7 +103,7 @@ fn ac4_quoted_or_escaped_targets_are_refused() {
 }
 
 const BODY: &str = "Run `fogon guard` and $(not run); a > b | c && d; it's fine # not a comment\nGH_TOKEN, sudo rm -rf x, git push --force origin develop, ${x=1}, $[1]\n";
-const SEND: &str = "multica issue comment add FOGO-1 --content-file .fogon/tmp/h.md";
+const SEND: &str = "cat .fogon/tmp/h.md";
 
 #[test]
 fn ac6_a_quoted_here_document_body_is_literal() {

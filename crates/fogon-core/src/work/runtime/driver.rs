@@ -9,6 +9,25 @@ use crate::work::domain::{EventKind, RunUsage};
 #[error("{0}")]
 pub struct DriverError(pub String);
 
+/// How the agent reaches its tools: the gateway of the runtime and the secret of this run (D122).
+/// The secret lives as long as the run and never appears in a `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolAccess {
+    /// The gateway's base URL, as the agent's machine reaches it.
+    pub url: String,
+    /// The run's random secret.
+    pub secret: String,
+}
+
+impl std::fmt::Debug for ToolAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolAccess")
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
 /// What the driver builds one turn from.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
@@ -21,6 +40,8 @@ pub struct Turn<'a> {
     /// Whether this is a fresh start after the session to resume turned out to be missing: the
     /// agent only has the ticket and the new messages, and the prompt says so.
     pub session_lost: bool,
+    /// How the agent reaches its tools; none when the runtime has no gateway.
+    pub access: Option<&'a ToolAccess>,
 }
 
 /// One event the decoder read out of a line: the runtime numbers and stamps it.

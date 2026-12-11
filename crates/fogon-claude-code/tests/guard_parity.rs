@@ -100,10 +100,6 @@ fn the_agent_commands_and_safe_helpers_are_allowed() {
     h.bash_allowed("fogon", "git status && git diff --stat");
     h.bash_allowed("fogon", "make check");
     h.bash_allowed("fogon", "docker compose up");
-    h.bash_allowed(
-        "fogon",
-        "\"$MULTICA_CLI_PATH\" issue metadata set FOGO-1 --key fogon_resume_status --value spec_ready",
-    );
 }
 
 #[test]

@@ -553,6 +553,9 @@ pub struct PromptDto {
     /// The memory pack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// The profile's token limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
 }
 
 /// What a claim hands a runtime.
@@ -587,6 +590,7 @@ impl From<&RunTask> for TaskDto {
             prompt: PromptDto {
                 system: t.prompt.system.clone(),
                 memory: t.prompt.memory.clone(),
+                max_tokens: t.prompt.max_tokens,
             },
         }
     }
@@ -610,6 +614,7 @@ impl TryFrom<TaskDto> for RunTask {
             prompt: PromptPack {
                 system: dto.prompt.system,
                 memory: dto.prompt.memory,
+                max_tokens: dto.prompt.max_tokens,
             },
         })
     }

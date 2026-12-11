@@ -4,7 +4,8 @@ use async_trait::async_trait;
 
 use super::link::{RuntimeLink, ToolCall, ToolReply};
 use crate::work::application::{
-    Completion, ControlPlane, EventsAck, HeartbeatReply, QueueWaker, RunTask, WorkError,
+    Completion, ControlPlane, EventsAck, HeartbeatReply, NoTools, QueueWaker, RunTask, ToolHost,
+    WorkError,
 };
 use crate::work::domain::{ClaimRequest, Run, RunEvent, RunId};
 
@@ -18,6 +19,7 @@ pub struct LocalLink {
     plane: ControlPlane,
     runtime: String,
     waker: Arc<dyn QueueWaker>,
+    tools: Arc<dyn ToolHost>,
 }
 
 impl LocalLink {
@@ -29,7 +31,16 @@ impl LocalLink {
             plane,
             runtime: runtime.to_owned(),
             waker,
+            tools: Arc::new(NoTools),
         }
+    }
+
+    /// Serves the agent's tool calls with `tools` (D122): the same host an orchestrator server
+    /// gives its HTTP endpoint, so a local run takes the same path.
+    #[must_use]
+    pub fn with_tools(mut self, tools: Arc<dyn ToolHost>) -> Self {
+        self.tools = tools;
+        self
     }
 
     /// The runtime this link speaks for.
@@ -61,19 +72,10 @@ impl RuntimeLink for LocalLink {
         self.plane.append_events(run, &self.runtime, batch).await
     }
 
-    async fn tool(&self, run: &RunId, _call: &ToolCall) -> Result<ToolReply, WorkError> {
-        // The work tools of the agent arrive with the prompt and the gateway (R4). Until then a
-        // call is an honest tool error, not a silent success.
-        let held = self.plane.run(run).await?;
-        if held.runtime.as_deref() != Some(self.runtime.as_str()) {
-            return Err(WorkError::LeaseLost {
-                run: run.to_string(),
-            });
-        }
-        Ok(ToolReply {
-            content: r#"{"error":"the work tools are not available yet"}"#.to_owned(),
-            is_error: true,
-        })
+    async fn tool(&self, run: &RunId, call: &ToolCall) -> Result<ToolReply, WorkError> {
+        // The same rule as the HTTP endpoint: only a run this runtime holds.
+        let held = self.plane.held_run(run, &self.runtime).await?;
+        Ok(self.tools.call(&held, call).await)
     }
 
     async fn complete(&self, run: &RunId, completion: Completion) -> Result<Run, WorkError> {

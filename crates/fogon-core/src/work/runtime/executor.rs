@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::driver::{ProviderDriver, StreamDecoder, Turn};
+use super::driver::{ProviderDriver, StreamDecoder, ToolAccess, Turn};
 use super::launcher::{Canceller, Launcher, Process, ProcessExit};
 use super::link::RuntimeLink;
 use super::workspace::Workspace;
@@ -64,6 +64,31 @@ pub struct ExecutorPorts {
     pub workspace: Arc<dyn Workspace>,
     /// The time.
     pub clock: Arc<dyn Clock>,
+    /// The runtime's tool gateway; none when the agent has no tools.
+    pub gateway: Option<Arc<dyn ToolGateway>>,
+}
+
+/// The runtime's gateway for the agent's tools (D122): it gives each run a secret and forgets it
+/// when the run ends.
+pub trait ToolGateway: Send + Sync {
+    /// Opens the run's access: the gateway starts accepting its secret.
+    fn open(&self, run: &RunId) -> ToolAccess;
+
+    /// Closes it: the secret stops working at once.
+    fn revoke(&self, run: &RunId);
+}
+
+/// The access of a run, revoked when it drops (the run ended, failed to start, or was abandoned).
+struct Access {
+    gateway: Arc<dyn ToolGateway>,
+    run: RunId,
+    grant: ToolAccess,
+}
+
+impl Drop for Access {
+    fn drop(&mut self) {
+        self.gateway.revoke(&self.run);
+    }
 }
 
 /// Why the runtime stops a run that is still going.
@@ -71,8 +96,10 @@ pub struct ExecutorPorts {
 pub enum StopReason {
     /// A person asked for it.
     Cancelled,
-    /// It passed its limit.
+    /// It passed its minutes.
     Limit,
+    /// It passed its tokens (D103).
+    TokenLimit,
     /// The orchestrator was unreachable for so long that the events no longer fit.
     EventsLost,
 }
@@ -165,7 +192,15 @@ impl RunExecutor {
             }
         };
         let resume = task.session.clone();
-        let process = match self.spawn(&task, &workdir, resume.as_deref(), false).await {
+        let access = self.ports.gateway.as_ref().map(|gateway| Access {
+            gateway: gateway.clone(),
+            run: run.clone(),
+            grant: gateway.open(&run),
+        });
+        let process = match self
+            .spawn(&task, &workdir, (resume.as_deref(), false), access.as_ref())
+            .await
+        {
             Ok(process) => process,
             Err((code, text)) => return self.fail(&run, code, &text).await,
         };
@@ -190,6 +225,7 @@ impl RunExecutor {
             lost: false,
             fell_back: false,
             exit: None,
+            access,
         })))
     }
 
@@ -206,10 +242,10 @@ impl RunExecutor {
         &self,
         task: &RunTask,
         workdir: &std::path::Path,
-        resume: Option<&str>,
-        session_lost: bool,
+        resume: (Option<&str>, bool),
+        access: Option<&Access>,
     ) -> Result<Box<dyn Process>, (&'static str, String)> {
-        spawn(&self.ports, task, workdir, resume, session_lost).await
+        spawn(&self.ports, task, workdir, resume, access).await
     }
 }
 
@@ -217,8 +253,8 @@ async fn spawn(
     ports: &ExecutorPorts,
     task: &RunTask,
     workdir: &std::path::Path,
-    resume: Option<&str>,
-    session_lost: bool,
+    (resume, session_lost): (Option<&str>, bool),
+    access: Option<&Access>,
 ) -> Result<Box<dyn Process>, (&'static str, String)> {
     let invocation = ports
         .driver
@@ -227,6 +263,7 @@ async fn spawn(
             workdir,
             resume,
             session_lost,
+            access: access.map(|a| &a.grant),
         })
         .map_err(|error| ("driver_failed", error.to_string()))?;
     ports
@@ -253,6 +290,8 @@ pub struct ActiveRun {
     stop: Option<StopReason>,
     lost: bool,
     exit: Option<ProcessExit>,
+    /// Held for its `Drop`: the gateway forgets the run's secret with it.
+    access: Option<Access>,
 }
 
 impl ActiveRun {
@@ -354,17 +393,29 @@ impl ActiveRun {
         }
     }
 
-    /// Whether the run passed its limit: the profile's minutes plus the runtime's margin (120 %).
+    /// Whether the run passed a limit: the profile's minutes or tokens plus the runtime's margin
+    /// (120 %). Minutes win when both are over.
     #[must_use]
     pub fn check_limit(&self) -> Signal {
         let limit_ms =
             i64::from(self.task.run.max_minutes) * 60_000 * i64::from(self.config.limit_percent)
                 / 100;
         if self.ports.clock.now_ms() - self.started_ms > limit_ms {
-            Signal::Stop(StopReason::Limit)
-        } else {
-            Signal::Continue
+            return Signal::Stop(StopReason::Limit);
         }
+        if let Some(max) = self.task.prompt.max_tokens {
+            let usage = self.decoder.usage();
+            let used = usage
+                .input_tokens
+                .saturating_add(usage.output_tokens)
+                .saturating_add(usage.cache_read_tokens)
+                .saturating_add(usage.cache_creation_tokens);
+            let limit = max.saturating_mul(u64::from(self.config.limit_percent)) / 100;
+            if used > limit {
+                return Signal::Stop(StopReason::TokenLimit);
+            }
+        }
+        Signal::Continue
     }
 
     /// Records why the agent is being stopped and hands back the stop for the host to run while
@@ -408,7 +459,15 @@ impl ActiveRun {
         if self.stop.is_none() && self.resumed && !self.fell_back && end.resume_missing {
             self.fell_back = true;
             self.resumed = false;
-            return match spawn(&self.ports, &self.task, &self.workdir, None, true).await {
+            return match spawn(
+                &self.ports,
+                &self.task,
+                &self.workdir,
+                (None, true),
+                self.access.as_ref(),
+            )
+            .await
+            {
                 Ok(process) => {
                     self.canceller = process.canceller();
                     self.process = process;
@@ -432,6 +491,14 @@ impl ActiveRun {
                 &format!(
                     "the run reached {}% of its {} minutes and was stopped",
                     self.config.limit_percent, self.task.run.max_minutes
+                ),
+            ),
+            Some(StopReason::TokenLimit) => Completion::failed(
+                "limit_exceeded",
+                &format!(
+                    "the run reached {}% of its {} tokens and was stopped",
+                    self.config.limit_percent,
+                    self.task.prompt.max_tokens.unwrap_or_default()
                 ),
             ),
             Some(StopReason::EventsLost) => Completion::failed(

@@ -13,9 +13,9 @@ use fogon_core::work::application::{Clock, HeartbeatReply};
 use fogon_core::work::domain::{ClaimRequest, HEARTBEAT_MS, RunId};
 use fogon_core::work::runtime::{
     ActiveRun, Begun, ExecutorConfig, ExecutorPorts, Finish, Launcher, ProviderDriver, RunExecutor,
-    RuntimeLink, Signal, Workspace,
+    RuntimeLink, Signal, ToolGateway, Workspace,
 };
-use fogon_launcher::{GitWorkspace, HostLauncher, SbxLauncher};
+use fogon_launcher::{Gateway, GitWorkspace, HostLauncher, SbxLauncher};
 use fogon_orchestrator_client::{
     ConfigError, RegisterError, Registration, RuntimeClient, RuntimeSpec, Timeouts,
 };
@@ -76,6 +76,40 @@ pub struct RuntimeParts {
     pub driver: Arc<dyn ProviderDriver>,
     /// The ticket's working directory.
     pub workspace: Arc<dyn Workspace>,
+    /// The gateway the agent's tools go through, when the runtime serves one.
+    pub gateway: Option<GatewayPlan>,
+}
+
+/// Where the runtime's tool gateway listens and how the agent reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayPlan {
+    /// The TCP port on the loopback of the host (`0`: any free one).
+    pub port: u16,
+    /// Whether the agent runs in the sbx microVM, which reaches the host as
+    /// `host.docker.internal`; else the agent shares the host and uses `127.0.0.1`.
+    pub from_sandbox: bool,
+}
+
+impl GatewayPlan {
+    /// The host name the agent's machine calls the host by.
+    #[must_use]
+    pub fn advertise(self) -> &'static str {
+        if self.from_sandbox {
+            "host.docker.internal"
+        } else {
+            "127.0.0.1"
+        }
+    }
+}
+
+impl RuntimeParts {
+    /// The same parts with a tool gateway on the loopback `port` (`0`: any free one).
+    /// `from_sandbox` is true when the agent runs in the sbx microVM.
+    #[must_use]
+    pub fn with_gateway(mut self, port: u16, from_sandbox: bool) -> Self {
+        self.gateway = Some(GatewayPlan { port, from_sandbox });
+        self
+    }
 }
 
 /// Where the agent runs.
@@ -113,6 +147,7 @@ pub fn claude_code_parts(setup: ClaudeCodeSetup) -> RuntimeParts {
         launcher,
         driver: Arc::new(ClaudeCodeDriver::new(setup.claude)),
         workspace: Arc::new(GitWorkspace::new(setup.root, setup.repos).with_git_env(setup.git_env)),
+        gateway: None,
     }
 }
 
@@ -155,6 +190,7 @@ type Channels = Arc<Mutex<HashMap<RunId, mpsc::UnboundedSender<HeartbeatReply>>>
 pub struct RuntimeHandle {
     stop: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+    gateway: Option<Arc<Gateway>>,
 }
 
 impl RuntimeHandle {
@@ -170,6 +206,12 @@ impl RuntimeHandle {
     /// Adds a task that ends with the runtime (a sweeper, a server).
     pub fn adopt(&mut self, task: JoinHandle<()>) {
         self.tasks.push(task);
+    }
+
+    /// The address of the tool gateway, when the runtime serves one.
+    #[must_use]
+    pub fn gateway_addr(&self) -> Option<std::net::SocketAddr> {
+        self.gateway.as_ref().map(|gateway| gateway.local_addr())
     }
 
     /// A receiver that turns `true` when the runtime is stopping.
@@ -189,6 +231,17 @@ pub fn start_runtime(
 ) -> RuntimeHandle {
     let (stop, stopping) = watch::channel(false);
     let channels: Channels = Arc::default();
+    // The gateway is the runtime's: it listens on the loopback only and goes down with it.
+    let gateway = parts.gateway.and_then(|plan| {
+        let bind = std::net::SocketAddr::from(([127, 0, 0, 1], plan.port));
+        match Gateway::start_now(link.clone(), bind, plan.advertise()) {
+            Ok(gateway) => Some(Arc::new(gateway)),
+            Err(error) => {
+                (settings.report)(&format!("the tool gateway did not start: {error}"));
+                None
+            }
+        }
+    });
     let executor = RunExecutor::new(
         ExecutorPorts {
             link: link.clone(),
@@ -196,6 +249,9 @@ pub fn start_runtime(
             driver: parts.driver,
             workspace: parts.workspace,
             clock,
+            gateway: gateway
+                .clone()
+                .map(|gateway| gateway as Arc<dyn ToolGateway>),
         },
         settings.executor.clone(),
     );
@@ -209,6 +265,7 @@ pub fn start_runtime(
     RuntimeHandle {
         stop,
         tasks: vec![heartbeat, claims],
+        gateway,
     }
 }
 

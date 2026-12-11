@@ -1,19 +1,15 @@
-//! Fogón's side of Brasa (D66): which task an agent run works on, whether untrusted text reached
-//! it, and whether the run's agent owes its reflection. Brasa defines the ports ([`Host`]); this crate
-//! implements them over the orchestrator's issue threads, read with the run's own credential.
+//! The agent's tools on the orchestrator's side (D122, D128): the work tools (`get_ticket`,
+//! `deliver_result`, `report_problem`, `link_pr`) as a [`ToolHost`] over the control plane, and
+//! Brasa's memory tools and context pack for the project of the run.
 //!
-//! Every call reads the run again: under a warm agent process the run changes between turns.
-//! Anything that cannot be read fails closed: no task, and the run counts as tainted.
+//! Brasa runs here, next to the state database, with one writer. The agent reaches it through
+//! `fogon-mcp`, the runtime's gateway and the orchestrator's tool endpoint; the space is always
+//! the project of the run, never an argument of the call (D107).
 //!
-//! [`Host`]: brasa_mcp::Host
+//! [`ToolHost`]: fogon_core::work::application::ToolHost
 
-mod host;
-mod pack;
-mod reflection;
-mod run;
+mod memory;
+mod work_tools;
 
-pub use host::is_tainted;
-pub use host::{FogonHost, PROJECT_PROFILE, project_identity};
-pub use pack::turn_pack;
-pub use reflection::{REFLECT_AT, Reflection, reflection_instruction, reflection_state};
-pub use run::{Connect, ENV_FILE, EnvRun, RunAccess, RunPorts, RunSource, Runs, access, read_turn};
+pub use memory::{BrasaTools, PROJECT_PROFILE, project_identity};
+pub use work_tools::{MemoryTools, WorkTools};

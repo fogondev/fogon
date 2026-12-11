@@ -13,6 +13,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
+mod mcp;
+
 /// Name of the variable that holds the script path.
 pub const SCRIPT_VAR: &str = "FOGON_PROVIDER_EMULATOR_SCRIPT";
 /// Exit code when no rule matches the invocation.
@@ -44,11 +46,23 @@ struct Rule {
     #[serde(default)]
     env: BTreeMap<String, Condition>,
     sleep_ms: Option<u64>,
+    /// Calls the emulated agent makes to the MCP server named by `--mcp-config`, in order,
+    /// before it prints its stdout. Their results go to the log.
+    #[serde(default)]
+    mcp_calls: Vec<McpCall>,
     #[serde(default)]
     stdout: String,
     #[serde(default)]
     stderr: String,
     exit: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpCall {
+    tool: String,
+    #[serde(default)]
+    arguments: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,6 +138,17 @@ fn script_path(argv0: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<Stri
         .then(|| sibling.to_string_lossy().into_owned())
 }
 
+/// The sorted names of the environment variables that belong to an orchestrator (`FOGON_*` and the
+/// old `MULTICA_*`), so a test can see what reached the agent without the log holding a value.
+fn orchestration_names() -> Vec<String> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| name.starts_with("FOGON_") || name.starts_with("MULTICA_"))
+        .collect();
+    names.sort();
+    names
+}
+
 /// Answers one invocation. `argv0` is the path it was invoked by and `env` looks up a variable;
 /// the returned value is the exit code.
 pub fn run(
@@ -161,6 +186,8 @@ pub fn run(
             "args": args,
             "config_dir": env(CONFIG_DIR_VAR),
             "oauth_token_set": env(TOKEN_VAR).is_some(),
+            // The names (never the values) of the orchestration variables the agent got.
+            "orchestration_env": orchestration_names(),
             "rule": found,
         });
         if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -178,6 +205,19 @@ pub fn run(
     };
     if let Some(ms) = rule.sleep_ms {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    if !rule.mcp_calls.is_empty() {
+        let lines = mcp::call(args, &rule.mcp_calls);
+        if let Some(log) = &script.log
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log)
+        {
+            for line in lines {
+                let _ = writeln!(file, "{line}");
+            }
+        }
     }
     let _ = out.write_all(rule.stdout.as_bytes());
     let _ = err.write_all(rule.stderr.as_bytes());

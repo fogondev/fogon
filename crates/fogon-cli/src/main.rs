@@ -14,7 +14,6 @@ mod login;
 mod memory;
 mod orchestrator;
 mod permissions;
-mod prepare_run;
 mod project;
 mod runtime;
 mod sandbox;
@@ -124,15 +123,6 @@ enum Command {
         /// The agent's policy to enforce (`policy.json`).
         #[arg(long, value_name = "PATH")]
         policy: Option<PathBuf>,
-    },
-    /// The `UserPromptSubmit` hook of an agent (D70): reads the hook event as JSON on stdin and
-    /// clones each `--repo` its working directory lacks, outside the agent's sandbox.
-    ///
-    /// Never touches a path that exists and never fails the turn: problems go to stderr, exit 0.
-    PrepareRun {
-        /// A project repository (`https://`), cloned into `<cwd>/<name>`. Repeatable.
-        #[arg(long = "repo", value_name = "URL")]
-        repos: Vec<String>,
     },
     /// The `PostToolUse` hook of the turn meter (E-002, toggle `turn_meter`): reads the hook event on
     /// stdin and prints the JSON that adds one line of context after the tool call: its number,
@@ -484,7 +474,6 @@ fn main() -> ExitCode {
             return login::run_logout((&mut out, &mut err), &config, &*keychain, url);
         }
         Some(Command::Guard { policy }) => return guard_command(&mut err, policy.as_deref()),
-        Some(Command::PrepareRun { repos }) => return prepare_run_command(&repos),
         Some(Command::Project(command)) => {
             return project::run(&mut out, &mut err, command, &config, home_dir.as_deref());
         }
@@ -543,26 +532,6 @@ fn main() -> ExitCode {
 fn guard_command(err: &mut dyn Write, policy: Option<&std::path::Path>) -> ExitCode {
     let home = std::env::var("HOME").ok();
     guard::run(err, &mut std::io::stdin().lock(), policy, home.as_deref())
-}
-
-/// The `UserPromptSubmit` hook (D70), reading the hook event from standard input.
-fn prepare_run_command(repos: &[String]) -> ExitCode {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    let project = std::env::var("CLAUDE_PROJECT_DIR").ok();
-    let home = std::env::var("HOME").ok();
-    let staging = std::env::var("FOGON_PREPARE_RUN_STAGING").ok();
-    let place = prepare_run::Place {
-        project: project.as_deref(),
-        home: home.as_deref(),
-        staging: staging.as_deref(),
-    };
-    prepare_run::run(
-        &mut out,
-        &mut err,
-        &mut std::io::stdin().lock(),
-        repos,
-        &place,
-    )
 }
 
 /// Writes a line, ignoring a closed pipe: there is nobody left to tell.

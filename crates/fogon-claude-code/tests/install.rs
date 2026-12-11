@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use fogon_claude_code::FsPermissionsInstaller;
 use fogon_core::factory::application::{
-    Drift, InstallOptions, McpSettings, PermissionsInstaller, ProjectAgent, agent_policy,
-    check_permissions, install_permissions,
+    Drift, InstallOptions, McpSettings, ProjectAgent, agent_policy, check_permissions,
+    install_permissions,
 };
 use fogon_core::factory::domain::StackCommands;
 use serde_json::Value;
@@ -101,15 +101,6 @@ fn install(options: &InstallOptions) -> Result<(), String> {
     install_permissions(&FsPermissionsInstaller, options)
         .map(|_| ())
         .map_err(|error| error.to_string())
-}
-
-/// The policies an install of `options` builds, one per project agent.
-fn policies(options: &InstallOptions) -> Vec<fogon_core::factory::application::AgentPolicy> {
-    options
-        .project_agents
-        .iter()
-        .map(|agent| agent_policy(&agent.station, &options.stack_commands))
-        .collect()
 }
 
 /// The options with `repos` for the agent of `shop`.
@@ -404,7 +395,6 @@ fn the_project_agent_policy_is_the_one_of_the_spec() {
     assert_eq!(
         policy["commands"],
         serde_json::json!([
-            "multica",
             "git",
             "gh",
             "docker",
@@ -604,26 +594,10 @@ fn install_writes_an_mcp_json_for_each_station_with_a_project() {
     let path = s.file("stations/shop/mcp.json");
     assert_eq!(mode(&path), 0o600);
     let value = json(&path);
-    let server = &value["mcpServers"]["fogon-memory"];
+    // `fogon-mcp serve` with no flag: the run's gateway and secret come from the environment.
+    let server = &value["mcpServers"]["fogon"];
     assert_eq!(server["command"], s.guard.to_str().unwrap());
-    let db = s.root.join("home/.fogon/brasa/memory.db");
-    // No agent policy reads outside text, so no `--network` (D67).
-    assert_eq!(
-        server["args"],
-        serde_json::json!([
-            "serve",
-            "--project",
-            "shop",
-            "--agent",
-            "shop",
-            "--db",
-            db.to_str().unwrap(),
-            "--budget",
-            "8000",
-            "--state-db",
-            s.root.join("home/.fogon/state.db").to_str().unwrap()
-        ])
-    );
+    assert_eq!(server["args"], serde_json::json!(["serve"]));
     // A station with no project in the memory settings gets no file.
     let Some(partial) = setup() else { return };
     let mut options = partial.with_mcp();
@@ -766,62 +740,25 @@ fn without_an_orchestrator_host_only_the_fixed_domains_are_allowed() {
     assert!(domains.contains(&Value::from("index.crates.io")));
 }
 
-/// security review E1 on FOGO-116: the roles that read outside text come from the installed policies, not
-/// from a list written by hand.
+/// No settings carry a `UserPromptSubmit`, `Stop` or skill hook any more: the clone, the memory pack
+/// and the skill loads come from the runtime, the orchestrator and the stream.
 #[test]
-fn the_memory_server_gets_network_only_for_the_agent_whose_policy_has_it() {
+fn installed_settings_have_no_prompt_stop_or_skill_hooks() {
     let Some(s) = setup() else { return };
-    let options = s.with_mcp();
-    let mut all = policies(&options);
-    all[0].network = true;
-    FsPermissionsInstaller.install(&all, &options).unwrap();
-    let args_of = |station: &str| -> Vec<String> {
-        json(&s.file(&format!("stations/{station}/mcp.json")))["mcpServers"]["fogon-memory"]["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a.as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert!(args_of("shop").contains(&"--network".to_owned()));
-    assert!(!args_of("blog").contains(&"--network".to_owned()));
-    assert!(!args_of("shop").iter().any(|a| a.contains("role")));
-}
-
-/// D70: before every turn, outside the sandbox, `fogon prepare-run` clones the project
-/// repositories the run directory lacks; without repositories there is no such hook.
-#[test]
-fn every_role_clones_the_project_repositories_before_each_turn() {
-    let Some(setup) = setup() else { return };
-    let options = with_repos(
-        setup.options(),
-        &[
-            "https://github.com/fogondev/fogon",
-            "https://github.com/fogondev/fogon.dev",
-        ],
-    );
+    let options = with_repos(s.with_mcp(), &["https://github.com/fogondev/fogon"]);
     install(&options).unwrap();
-    let guard = setup.guard.display();
-    {
-        let station = "shop";
-        let settings = json(&setup.file(&format!("stations/{station}/claude/settings.json")));
-        let hook = &settings["hooks"]["UserPromptSubmit"][0]["hooks"][0];
-        assert_eq!(hook["type"], "command", "{station}");
-        assert_eq!(
-            hook["command"],
-            format!(
-                "{guard} prepare-run --repo 'https://github.com/fogondev/fogon' \
-                 --repo 'https://github.com/fogondev/fogon.dev'"
-            ),
-            "{station}"
-        );
-        assert_eq!(hook["timeout"], 300, "{station}");
+    for station in STATIONS {
+        let text = fs::read_to_string(s.file(&format!("stations/{station}/claude/settings.json")))
+            .unwrap();
+        let settings: Value = serde_json::from_str(&text).unwrap();
+        for hook in ["UserPromptSubmit", "Stop"] {
+            assert!(settings["hooks"].get(hook).is_none(), "{station}: {hook}");
+        }
+        assert!(settings["hooks"].get("PreToolUse").is_some(), "{station}");
+        assert!(!text.contains("prepare-run") && !text.contains("skill-loaded"));
+        assert!(!text.contains(" pack ") && !text.contains(" reflected "));
     }
-    assert!(setup.check().is_empty(), "{:?}", setup.check());
-
-    install(&setup.options()).unwrap();
-    let settings = json(&setup.file("stations/shop/claude/settings.json"));
-    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    assert!(s.check().is_empty(), "{:?}", s.check());
 }
 
 /// A repository that is not a plain `https://` URL never reaches the hook's command line.
@@ -839,93 +776,4 @@ fn a_repository_that_is_not_a_plain_https_url_is_refused() {
         assert!(refused.contains("repository"), "{url}: {refused}");
         assert!(!setup.dir.join("permissions.json").exists(), "{url}");
     }
-}
-
-/// D64, Brasa step 3: before every turn, outside the sandbox, `fogon-mcp pack` puts the run's
-/// context pack in the context of each station with an agent, within the agent's budget (ADR-001:
-/// per the profile's budget).
-#[test]
-fn every_project_agent_gets_its_context_pack_before_each_turn() {
-    let Some(s) = setup() else { return };
-    let options = with_repos(s.with_mcp(), &["https://github.com/fogondev/fogon"]);
-    install(&options).unwrap();
-    let server = s.guard.display();
-    let db = s.root.join("home/.fogon/brasa/memory.db");
-    let db = db.display();
-    for station in STATIONS {
-        let settings = json(&s.file(&format!("stations/{station}/claude/settings.json")));
-        let hooks = &settings["hooks"]["UserPromptSubmit"][0]["hooks"];
-        let flags = format!("--project {station} --agent {station} --db {db} --budget 8000");
-        let (pack, at) = if station == "shop" {
-            assert!(
-                hooks[0]["command"]
-                    .as_str()
-                    .unwrap()
-                    .contains(" prepare-run "),
-                "{station}"
-            );
-            (&hooks[1], 1)
-        } else {
-            (&hooks[0], 0)
-        };
-        assert_eq!(
-            pack["command"],
-            format!("{server} pack {flags}"),
-            "{station}"
-        );
-        assert_eq!(pack["timeout"], 60, "{station}");
-        assert_eq!(hooks.as_array().unwrap().len(), at + 1, "{station}");
-        // D71: when a turn would end, the reflection check, with the same flags.
-        let stop = &settings["hooks"]["Stop"][0]["hooks"][0];
-        assert_eq!(
-            stop["command"],
-            format!("{server} reflected {flags}"),
-            "{station}"
-        );
-        assert_eq!(stop["timeout"], 60, "{station}");
-        // The server the agent calls ranks with the same budget.
-        let args = json(&s.file(&format!("stations/{station}/mcp.json")))["mcpServers"]
-            ["fogon-memory"]["args"]
-            .clone();
-        assert_eq!(args[8], "8000", "{station}");
-    }
-    assert!(s.check().is_empty(), "{:?}", s.check());
-
-    // Without repositories the pack still arrives.
-    install(&s.with_mcp()).unwrap();
-    let hooks = &json(&s.file("stations/shop/claude/settings.json"))["hooks"]["UserPromptSubmit"]
-        [0]["hooks"];
-    assert_eq!(hooks.as_array().unwrap().len(), 1);
-    assert!(hooks[0]["command"].as_str().unwrap().contains(" pack "));
-}
-
-#[test]
-fn render_returns_exactly_the_bytes_install_writes_for_every_role() {
-    let Some(s) = setup() else { return };
-    let options = s.with_mcp();
-    install(&options).unwrap();
-    let rendered = FsPermissionsInstaller.render(&policies(&options), &options);
-    let mut seen = Vec::new();
-    for file in &rendered {
-        let relative = if file.name == "settings.json" {
-            format!("stations/{}/claude/settings.json", file.station)
-        } else {
-            format!("stations/{}/{}", file.station, file.name)
-        };
-        assert_eq!(
-            fs::read_to_string(s.file(&relative)).unwrap(),
-            file.content,
-            "{relative}"
-        );
-        seen.push(relative);
-    }
-    // Every generated file but the manifest is rendered: policy and settings for each station,
-    // and an mcp.json for each.
-    assert_eq!(seen.len(), 3 * 2);
-    let mut written = Vec::new();
-    files_under(&s.dir, &mut written, &s.dir);
-    written.retain(|name| name != "permissions.json");
-    seen.sort();
-    written.sort();
-    assert_eq!(seen, written);
 }

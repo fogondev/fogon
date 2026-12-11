@@ -12,6 +12,9 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+brasa-core = { path = "../brasa/brasa-core" }
+brasa-sqlite = { path = "../brasa/brasa-sqlite" }
+fogon-brasa = { path = "../fogon-brasa" }
 fogon-claude-code = { path = "../fogon-claude-code" }
 fogon-core = { path = "../fogon-core" }
 fogon-launcher = { path = "../fogon-launcher" }

@@ -6,10 +6,10 @@ use super::ports::{
     QueueWaker, TicketFilter, WorkStore,
 };
 use crate::work::domain::{
-    Author, CancelEffect, ClaimRequest, EventKind, Expiry, Failure, LEASE_TTL_MS, Lease,
-    MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent, RunId,
-    RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey, TicketResult, TicketSession,
-    TicketStatus, accept_events, expiry,
+    Author, CancelEffect, ClaimRequest, DomainError, EventKind, Expiry, Failure, LEASE_TTL_MS,
+    Lease, MAX_ATTEMPTS, Message, MessageId, NewMessage, Origin, Outcome, Project, Run, RunEvent,
+    RunId, RunStatus, RunUsage, Ticket, TicketDraft, TicketId, TicketKey, TicketResult,
+    TicketSession, TicketStatus, accept_events, expiry,
 };
 
 /// Messages a task carries at most.
@@ -58,6 +58,17 @@ pub struct CreateTicket {
     pub origin: Origin,
     /// Whether it goes straight to `todo` with a run, or waits in the backlog.
     pub send_to_work: bool,
+}
+
+/// The longest summary `deliver_result` takes, in bytes.
+const MAX_RESULT_BYTES: usize = 16_000;
+/// The most pull requests a ticket links.
+const MAX_PULL_REQUESTS: usize = 20;
+
+fn is_pull_request_url(url: &str) -> bool {
+    url.len() <= 500
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// What the agent delivered, by `deliver_result`'s `outcome`.
@@ -852,7 +863,19 @@ impl ControlPlane {
                 moved.push(TicketStatus::Todo);
             }
         }
-        if let Some(result) = completion.result {
+        // A delivery made with `deliver_result` already moved the ticket and wrote its result:
+        // the closing text of the agent only stands in for a run that delivered nothing, and the
+        // pull requests linked so far stay.
+        if let Some(mut result) = completion.result
+            && from == TicketStatus::InProgress
+        {
+            if let Some(old) = &ticket.result {
+                for pr in &old.pull_requests {
+                    if !result.pull_requests.contains(pr) {
+                        result.pull_requests.push(pr.clone());
+                    }
+                }
+            }
             ticket.result = Some(result);
         }
         if let Some(id) = session {
@@ -883,6 +906,118 @@ impl ControlPlane {
         });
         self.waker.wake();
         self.required_run(run).await
+    }
+
+    // ---- the agent's tools (D122)
+
+    /// `deliver_result`: the agent says how its turn ends. The ticket moves now (`done`,
+    /// `in_review` or `blocked`) and holds the result; closing the run later changes neither.
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] when the ticket is not in progress or the text is empty or too long.
+    pub async fn deliver_result(
+        &self,
+        run: &Run,
+        outcome: TicketOutcome,
+        summary: &str,
+        pull_requests: &[String],
+    ) -> Result<Ticket, WorkError> {
+        let summary = summary.trim();
+        if summary.is_empty() || summary.len() > MAX_RESULT_BYTES {
+            return Err(DomainError::Invalid(format!(
+                "the summary must have between 1 and {MAX_RESULT_BYTES} bytes"
+            ))
+            .into());
+        }
+        if pull_requests.len() > MAX_PULL_REQUESTS
+            || pull_requests.iter().any(|url| !is_pull_request_url(url))
+        {
+            return Err(DomainError::Invalid(format!(
+                "pull_requests takes up to {MAX_PULL_REQUESTS} http(s) URLs"
+            ))
+            .into());
+        }
+        let now = self.clock.now_ms();
+        let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
+        let from = ticket.status;
+        let to = match outcome {
+            TicketOutcome::Done => TicketStatus::Done,
+            TicketOutcome::Review => TicketStatus::InReview,
+            TicketOutcome::Blocked => TicketStatus::Blocked,
+        };
+        ticket.transition(to, now)?;
+        let mut moved = vec![to];
+        if self
+            .store
+            .runs_of_ticket(&ticket.id)
+            .await?
+            .iter()
+            .any(|r| r.status == RunStatus::Queued)
+        {
+            ticket.transition(TicketStatus::Todo, now)?;
+            moved.push(TicketStatus::Todo);
+        }
+        let mut prs: Vec<String> = ticket
+            .result
+            .as_ref()
+            .map_or_default(|r| r.pull_requests.clone());
+        for url in pull_requests {
+            if !prs.contains(url) {
+                prs.push(url.clone());
+            }
+        }
+        ticket.result = Some(TicketResult {
+            summary: summary.to_owned(),
+            pull_requests: prs,
+        });
+        self.store
+            .commit(Changes {
+                tickets: vec![ticket.clone()],
+                ..Changes::default()
+            })
+            .await?;
+        let mut previous = from;
+        for to in moved {
+            self.bus.publish(DomainEvent::TicketStatusChanged {
+                ticket: ticket.key.clone(),
+                from: previous,
+                to,
+            });
+            previous = to;
+        }
+        self.waker.wake();
+        self.required_ticket_by_id(&ticket.id).await
+    }
+
+    /// `link_pr`: records a pull request the agent opened on the ticket's result.
+    ///
+    /// # Errors
+    /// [`WorkError::Domain`] for a URL that is not http(s) or when the ticket has too many.
+    pub async fn link_pull_request(&self, run: &Run, url: &str) -> Result<Ticket, WorkError> {
+        if !is_pull_request_url(url) {
+            return Err(
+                DomainError::Invalid("the pull request must be an http(s) URL".to_owned()).into(),
+            );
+        }
+        let mut ticket = self.required_ticket_by_id(&run.ticket).await?;
+        let result = ticket.result.get_or_insert_with(TicketResult::default);
+        if !result.pull_requests.iter().any(|known| known == url) {
+            if result.pull_requests.len() >= MAX_PULL_REQUESTS {
+                return Err(DomainError::Invalid(format!(
+                    "a ticket links up to {MAX_PULL_REQUESTS} pull requests"
+                ))
+                .into());
+            }
+            result.pull_requests.push(url.to_owned());
+        }
+        ticket.updated_at = self.clock.now_ms();
+        self.store
+            .commit(Changes {
+                tickets: vec![ticket.clone()],
+                ..Changes::default()
+            })
+            .await?;
+        self.required_ticket_by_id(&ticket.id).await
     }
 
     // ---- the sweep
@@ -1114,6 +1249,14 @@ impl ControlPlane {
                 kind: "ticket",
                 id: key.to_string(),
             })
+    }
+
+    /// A ticket by id.
+    ///
+    /// # Errors
+    /// [`WorkError::NotFound`].
+    pub async fn ticket_by_id(&self, id: &TicketId) -> Result<Ticket, WorkError> {
+        self.required_ticket_by_id(id).await
     }
 
     async fn required_ticket_by_id(&self, id: &TicketId) -> Result<Ticket, WorkError> {

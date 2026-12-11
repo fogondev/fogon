@@ -878,6 +878,7 @@ components:
       properties:
         system: { type: string }
         memory: { type: string, x-fogon-untrusted: true }
+        max_tokens: { type: integer, minimum: 1, description: "The token limit of the project's profile; the runtime stops the run at 120% of it." }
 
     Task:
       type: object

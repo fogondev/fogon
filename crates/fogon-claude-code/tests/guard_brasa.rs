@@ -102,10 +102,6 @@ fn no_agent_writes_the_task_env_file() {
             ),
             (
                 "Bash",
-                json!({"command": "echo '{}' > $MULTICA_TASK_ENV_FILE"}),
-            ),
-            (
-                "Bash",
                 json!({"command": "cd .. && echo '{}' > task-env.json"}),
             ),
         ] {

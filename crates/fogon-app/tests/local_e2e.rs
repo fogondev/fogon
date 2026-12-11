@@ -145,6 +145,9 @@ async fn scene(rules: &[Value], options: Options) -> Scene {
     let mut settings = RuntimeSettings::new("local");
     settings.heartbeat_every = Duration::from_millis(100);
     settings.executor.limit_percent = options.limit_percent;
+    // A test's own script stands in for the agent: only that is let through the host's
+    // bypass-permissions rule (the emulator needs no flag).
+    let own_program = options.program.is_some();
     let parts = claude_code_parts(ClaudeCodeSetup {
         root: root.join("runtime"),
         repos: std::collections::BTreeMap::new(),
@@ -153,6 +156,7 @@ async fn scene(rules: &[Value], options: Options) -> Scene {
                 "FOGON_PROVIDER_EMULATOR_SCRIPT".to_owned(),
                 script.display().to_string(),
             )],
+            allow_real_provider: own_program,
             ..HostLauncher::default()
         }),
         claude: ClaudeCodeConfig {

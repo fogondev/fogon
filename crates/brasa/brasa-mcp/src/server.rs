@@ -389,6 +389,31 @@ impl BrasaServer {
     }
 }
 
+impl BrasaServer {
+    /// The tools this server offers, with their schemas, without a server to ask: whoever relays
+    /// the calls (the agent's `fogon-mcp`) lists them from here.
+    #[must_use]
+    pub fn tool_definitions() -> Vec<rmcp::model::Tool> {
+        Self::tool_router().list_all()
+    }
+
+    /// Runs one tool by name without a transport, for a host that carries the call itself (the
+    /// orchestrator, when the agent's MCP server relays through a gateway). `None` when the name
+    /// is not one of the tools.
+    pub async fn call_by_name(&self, name: &str, arguments: JsonObject) -> Option<CallToolResult> {
+        let arguments = Parameters(arguments);
+        Some(match name {
+            "remember" => self.remember(arguments).await,
+            "recall" => self.recall(arguments).await,
+            "context_pack" => self.context_pack(arguments).await,
+            "outcomes" => self.outcomes(arguments).await,
+            "reflect" => self.reflect(arguments).await,
+            "consolidate" => self.consolidate(arguments).await,
+            _ => return None,
+        })
+    }
+}
+
 // The macro writes `async fn`s that do not await; it is generated code, not ours.
 #[allow(clippy::unused_async_trait_impl)]
 #[tool_handler(router = self.tool_router)]

@@ -23,9 +23,53 @@ pub struct HostLauncher {
     pub extra_env: Vec<(String, String)>,
     /// Directories put before `PATH` (where `claude`, or the emulator, lives).
     pub path_prefix: Vec<PathBuf>,
+    /// A development switch: lets a real provider run with its permissions bypassed. Off by
+    /// default, so the host (no isolation) only ever runs the provider emulator that way.
+    pub allow_real_provider: bool,
 }
 
+/// The flags that make a provider skip its own permission prompts.
+const BYPASS_FLAGS: [&str; 2] = ["bypassPermissions", "--dangerously-skip-permissions"];
+/// The binary of the scripted stand-in (a link called `claude` resolves to it).
+const EMULATOR: &str = "fogon-provider-emulator";
+
 impl HostLauncher {
+    /// Whether `program` (looked up in `path_prefix`, then `PATH`) is the provider emulator.
+    fn is_emulator(&self, program: &str) -> bool {
+        let given = std::path::Path::new(program);
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if given.components().count() > 1 {
+            candidates.push(given.to_path_buf());
+        } else {
+            let mut dirs = self.path_prefix.clone();
+            if let Some(path) = std::env::var_os("PATH") {
+                dirs.extend(std::env::split_paths(&path));
+            }
+            candidates.extend(dirs.into_iter().map(|dir| dir.join(program)));
+        }
+        candidates
+            .iter()
+            .find_map(|path| std::fs::canonicalize(path).ok())
+            .and_then(|real| real.file_name().map(|name| name == EMULATOR))
+            .unwrap_or(false)
+    }
+
+    /// The host has no isolation: refuses a real provider told to bypass its permissions.
+    fn check_bypass(&self, invocation: &Invocation) -> Result<(), LaunchError> {
+        let bypasses = invocation
+            .args
+            .iter()
+            .any(|arg| BYPASS_FLAGS.contains(&arg.as_str()));
+        if bypasses && !self.allow_real_provider && !self.is_emulator(&invocation.program) {
+            return Err(LaunchError(
+                "the host launcher does not run a real provider with bypassPermissions: \
+                 use the sbx launcher, or set allow_real_provider for development"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The environment of a launch: the inherited names, then `extra_env`, then the invocation's.
     fn environment(&self, invocation: &Invocation) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = Vec::new();
@@ -84,6 +128,7 @@ async fn signal_group(signal: &str, pgid: u32) {
 #[async_trait]
 impl Launcher for HostLauncher {
     async fn launch(&self, invocation: &Invocation) -> Result<Box<dyn Process>, LaunchError> {
+        self.check_bypass(invocation)?;
         let mut command = Command::new(&invocation.program);
         command
             .args(&invocation.args)
