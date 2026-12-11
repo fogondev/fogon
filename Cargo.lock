@@ -885,23 +885,18 @@ dependencies = [
  "clap",
  "fogon-claude-code",
  "fogon-core",
- "fogon-docker",
- "fogon-evals",
  "fogon-github",
  "fogon-host-runtime",
  "fogon-keyring",
  "fogon-multica",
  "fogon-multica-emulator",
- "fogon-qa-runner",
  "fogon-sandbox",
  "fogon-sqlite",
  "fogon-yaml",
  "rpassword",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -938,24 +933,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
-]
-
-[[package]]
-name = "fogon-docker"
-version = "0.1.0"
-dependencies = [
- "fogon-core",
- "tempfile",
-]
-
-[[package]]
-name = "fogon-evals"
-version = "0.1.0"
-dependencies = [
- "fogon-core",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -1042,15 +1019,6 @@ name = "fogon-provider-emulator"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "fogon-qa-runner"
-version = "0.1.0"
-dependencies = [
- "fogon-core",
  "serde_json",
  "tempfile",
 ]

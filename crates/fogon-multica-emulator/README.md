@@ -5,7 +5,7 @@ A standalone, in-memory Multica for end-to-end verification (D48). It serves the
 contract. It is a dev and test tool: it holds no real data, never contacts the network, is never a normal
 dependency of another crate and is never published (`publish = false`).
 
-Design: `.fogon/specs/FOGO-31.md`. Seed format and inspection endpoints: `.fogon/contracts/multica-emulator.yaml`.
+Design: spec FOGO-31 (in git history). Seed format and inspection endpoints: `.fogon/contracts/multica-emulator.yaml`.
 
 ## Status
 

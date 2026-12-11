@@ -25,7 +25,6 @@ class Scope(unittest.TestCase):
         self.assertTrue(self.code(["docs/DESIGN.md"]))
 
     def test_a_markdown_file_outside_the_list_runs_everything(self):
-        self.assertTrue(self.code(["evals/README.md"]))
         self.assertTrue(self.code(["CLAUDE.md"]))
 
     def test_the_list_itself_and_the_workflows_run_everything(self):

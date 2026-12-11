@@ -144,13 +144,10 @@ const ALLOWED_DOMAINS: [&str; 9] = [
     "crates.io",
     "registry.npmjs.org",
 ];
-/// The shared compilation cache; its server runs in its own sandbox (`fogon-runtime.sh`).
+/// The shared compilation cache; its server runs in its own sandbox.
 const SCCACHE_SOCKET: &str = "~/.fogon/run/sccache.sock";
 /// The agent user's Docker engine (colima, sharing only the workspaces).
 const DOCKER_SOCKET: &str = "~/.colima/default/docker.sock";
-/// Where QA's emulators listen (FOGO-140, ADR 0016, D74): the only place QA's sandbox may bind or
-/// connect Unix sockets besides the two above, and write there. No TCP, loopback or LAN opening.
-const QA_SOCKETS: &str = "~/.fogon/run/qa-sockets";
 
 /// `os_sandbox` is false only for the eval container (D75): Claude Code's OS sandbox needs user
 /// namespaces, which that container forbids on purpose, and the container itself is the boundary.
@@ -164,10 +161,7 @@ fn sandbox(policy: &AgentPolicy, options: &InstallOptions, os_sandbox: bool) -> 
     if policy.commands.iter().any(|command| command == "docker") {
         allow_unix_sockets.push(DOCKER_SOCKET);
     }
-    let mut allow_write = vec!["~/.cargo/registry", "~/.cargo/git", "~/.npm"];
-    // The project agent runs the QA tests of its project, so it gets the same sockets.
-    allow_unix_sockets.push(QA_SOCKETS);
-    allow_write.push(QA_SOCKETS);
+    let allow_write = vec!["~/.cargo/registry", "~/.cargo/git", "~/.npm"];
     Sandbox {
         enabled: os_sandbox,
         fail_if_unavailable: os_sandbox,
@@ -324,7 +318,7 @@ pub(super) fn hook_command(guard: &str, dir: &str, station: &str) -> String {
     format!("{guard} guard --policy {dir}/stations/{station}/policy.json")
 }
 
-/// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176, `.fogon/specs/FOGO-176.md`).
+/// Claude Code deny rules for an agent's `deny_write` globs (FOGO-176).
 ///
 /// A `deny_write` glob is relative to the repository root. Claude Code reads a rule without a `/`
 /// gitignore-style, at any depth, so `Edit(package.json)` would also refuse

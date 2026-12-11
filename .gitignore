@@ -5,15 +5,12 @@ build/
 
 # Rust
 target/
-# Coverage and mutation reports
+# Coverage reports
 lcov.info
-mutants.out*/
 
 # Agent scratch files
 .fogon/tmp/
 
-# Eval replay records (fogon eval replay --out)
-evals/runs/
 
 # Desktop app (apps/desktop, packages/*): dependencies, build output and generated Tauri files
 node_modules/

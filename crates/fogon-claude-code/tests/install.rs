@@ -157,9 +157,7 @@ fn install_writes_exactly_the_files_of_the_layout_with_private_modes() {
     assert_eq!(mode(&s.dir), 0o700);
     assert_eq!(mode(&s.file("stations")), 0o700);
     assert_eq!(mode(&s.file("permissions.json")), 0o600);
-    // QA's socket directory exists, private to the installing user, before any run (ADR 0016).
     assert_eq!(mode(&s.file("run")), 0o700);
-    assert_eq!(mode(&s.file("run/qa-sockets")), 0o700);
     for station in STATIONS {
         assert_eq!(mode(&s.file(&format!("stations/{station}"))), 0o700);
         assert_eq!(mode(&s.file(&format!("stations/{station}/claude"))), 0o700);
@@ -724,13 +722,13 @@ fn every_agent_runs_bash_in_the_os_sandbox() {
             assert!(deny_read.contains(&Value::from(path)), "{station}: {path}");
         }
         let write = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
-        // An agent writes under `~/.fogon` only in the QA socket directory (ADR 0016).
+        // An agent writes nothing under `~/.fogon`.
         let under_fogon: Vec<&str> = write
             .iter()
             .map(|p| p.as_str().unwrap())
             .filter(|p| p.starts_with("~/.fogon"))
             .collect();
-        assert_eq!(under_fogon, ["~/.fogon/run/qa-sockets"], "{station}");
+        assert!(under_fogon.is_empty(), "{station}: {under_fogon:?}");
         let network = &sandbox["network"];
         assert_eq!(network["strictAllowlist"], true, "{station}");
         let domains = network["allowedDomains"].as_array().unwrap();
@@ -748,12 +746,9 @@ fn every_agent_runs_bash_in_the_os_sandbox() {
         );
         let lookups = network["allowMachLookup"].as_array().unwrap();
         assert!(lookups.contains(&Value::from("com.apple.trustd.agent")));
-        // The project agent runs docker and the QA emulators: both sockets, and no other.
-        let sockets = serde_json::json!([
-            "~/.fogon/run/sccache.sock",
-            "~/.colima/default/docker.sock",
-            "~/.fogon/run/qa-sockets"
-        ]);
+        // The project agent runs docker: both sockets, and no other.
+        let sockets =
+            serde_json::json!(["~/.fogon/run/sccache.sock", "~/.colima/default/docker.sock"]);
         assert_eq!(network["allowUnixSockets"], sockets, "{station}");
     }
     assert_eq!(setup.check(), Vec::<String>::new());
@@ -902,50 +897,6 @@ fn every_project_agent_gets_its_context_pack_before_each_turn() {
         [0]["hooks"];
     assert_eq!(hooks.as_array().unwrap().len(), 1);
     assert!(hooks[0]["command"].as_str().unwrap().contains(" pack "));
-}
-
-#[test]
-fn the_eval_container_render_differs_from_production_only_in_the_os_sandbox() {
-    // D75: inside the eval container Claude Code's OS sandbox is off; `fogon permissions install`
-    // (D68) keeps it on, and nothing else changes.
-    let Some(s) = setup() else { return };
-    install(&s.options()).unwrap();
-    let stack = StackCommands::new(vec!["node".to_owned(), "npm".to_owned()]);
-    let policies: Vec<_> = STATIONS
-        .iter()
-        .map(|station| agent_policy(station, &stack))
-        .collect();
-    let renderer =
-        fogon_claude_code::ClaudeInstallRenderer::new(policies, "/opt/fogon/bin/fogon", true);
-    for station in STATIONS {
-        let production =
-            fs::read_to_string(s.file(&format!("stations/{station}/claude/settings.json")))
-                .unwrap()
-                .replace(s.dir.to_str().unwrap(), "/eval/config")
-                .replace(s.guard.to_str().unwrap(), "/opt/fogon/bin/fogon");
-        let mut production: Value = serde_json::from_str(&production).unwrap();
-        let in_container = renderer
-            .expected(station)
-            .unwrap()
-            .into_iter()
-            .find(|(path, _)| path.ends_with("claude/settings.json"))
-            .unwrap()
-            .1;
-        let mut eval: Value = serde_json::from_str(&in_container).unwrap();
-        assert_eq!(production["sandbox"]["enabled"], true, "{station}");
-        assert_eq!(
-            production["sandbox"]["failIfUnavailable"], true,
-            "{station}"
-        );
-        assert_eq!(eval["sandbox"]["enabled"], false, "{station}");
-        assert_eq!(eval["sandbox"]["failIfUnavailable"], false, "{station}");
-        for settings in [&mut production, &mut eval] {
-            let sandbox = settings["sandbox"].as_object_mut().unwrap();
-            sandbox.remove("enabled");
-            sandbox.remove("failIfUnavailable");
-        }
-        assert_eq!(production, eval, "{station}");
-    }
 }
 
 #[test]

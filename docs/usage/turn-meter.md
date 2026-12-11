@@ -44,6 +44,5 @@ what is done and what is left`.
 
 `fogon permissions install` adds a `PostToolUse` hook to the agent's `settings.json` only when the profile has
 limits; the command carries them (`<fogon> turn-meter --tokens 400000 --minutes 60`). It reads the transcript the
-event points to. Tokens are everything the transcript counts, cache reads included (the same count `fogon eval run`
-records); minutes run from the transcript's first timestamp. It never fails a turn: when the event or the transcript
+event points to. Tokens are everything the transcript counts, cache reads included; minutes run from the transcript's first timestamp. It never fails a turn: when the event or the transcript
 cannot be read it prints nothing and exits 0.

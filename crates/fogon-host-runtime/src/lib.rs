@@ -4,8 +4,8 @@
 //! child processes: `claude --version` and, per agent, `claude auth status` with that agent's
 //! `CLAUDE_CONFIG_DIR`. No shell, null stdin, a deadline with kill, capped output, and the raw
 //! output of `auth status` is never returned: only two validated fields are read. Fogón never
-//! reads, stores or prints a credential, and never sends a prompt. Design:
-//! `.fogon/specs/FOGO-54.md`, decisions 6 and 7.
+//! reads, stores or prints a credential, and never sends a prompt. Design: spec
+//! FOGO-54, decisions 6 and 7 (in git history).
 
 mod answer;
 mod cli_probe;

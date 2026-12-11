@@ -2,7 +2,7 @@
 
 A scripted stand-in for a provider CLI such as `claude` (D48), so tests and PR demos exercise host probes without a
 real login and without spending tokens. Dev and test tool: never a normal dependency of another crate, never
-published. Design: `.fogon/specs/FOGO-54.md` (decisions 8 and 9).
+published. Design: spec FOGO-54 (decisions 8 and 9), in git history.
 
 To pose as `claude`, put a symlink or copy named `claude` that points to the binary first in `PATH`. The script is the
 file named by `FOGON_PROVIDER_EMULATOR_SCRIPT`; when that variable is unset (as in the cleared environment of

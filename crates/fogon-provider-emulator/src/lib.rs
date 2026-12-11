@@ -1,7 +1,7 @@
 //! A scripted stand-in for a provider CLI such as `claude` (D48).
 //!
 //! The script is a JSON file named by `FOGON_PROVIDER_EMULATOR_SCRIPT` (format version 1, see
-//! `.fogon/specs/FOGO-54.md`, decision 9). Rules match on exact arguments and environment
+//! spec FOGO-54, decision 9, in git history). Rules match on exact arguments and environment
 //! conditions; the first match wins. The emulator never reads stdin, never opens the network and
 //! never writes anywhere but the script's `log`. The log never holds the value of any variable
 //! except `CLAUDE_CONFIG_DIR`. It is a dev and test tool: never a normal dependency, never shipped.

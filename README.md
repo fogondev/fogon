@@ -21,7 +21,7 @@ Fogón is an open source software kitchen: a desktop app and CLI where a develop
   head of the PR. The turn meter shows the real token and time limits, and `report_problem` lets an unattended run
   say what failed.
 - **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
-  profile, and `fogon eval run --profile` measures which one a model needs.
+  profile.
 - **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator (Multica today), the
   runtime and the memory.
 
@@ -36,7 +36,7 @@ rules (`scripts/check_architecture.py`).
 
 | Crate | Kind | What it does |
 | --- | --- | --- |
-| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `evals`, `metrics`, `qa`, `shared` |
+| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `metrics`, `shared` |
 | `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
 | `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |
@@ -281,7 +281,7 @@ Requirements: [rustup](https://rustup.rs) (the toolchain is pinned in `rust-tool
 (Phase 1 tooling), and the quality tools:
 
 ```sh
-cargo install --locked cargo-nextest cargo-llvm-cov cargo-deny cargo-machete typos-cli cargo-mutants
+cargo install --locked cargo-nextest cargo-llvm-cov cargo-deny cargo-machete typos-cli
 ```
 
 Run every quality gate, the same ones CI runs:
@@ -292,7 +292,7 @@ make check
 
 `make check` runs formatting, clippy (warnings are errors), tests (nextest and doctests), coverage (at least 80%
 of lines), cargo-deny (advisories, licenses, sources), unused dependencies, spelling, the architecture rules and
-the docs. Mutation testing (`make mutants`) runs weekly in CI.
+the docs.
 
 ## License
 

@@ -1,6 +1,6 @@
 # The sandbox template (D82): the image every project agent's Docker Sandboxes microVM starts from.
 # Built on the user's machine by `fogon sandbox build` and loaded with `sbx template load`; never pushed
-# to a registry (Claude Code's license does not allow redistributing it, as for the eval image).
+# to a registry (Claude Code's license does not allow redistributing it).
 # Build context: the repository root, filtered by the root `.dockerignore` (an allow-list).
 #
 # What an agent finds inside: the Claude Code of the Docker Sandboxes kit, the project's toolchains
