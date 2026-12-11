@@ -22,7 +22,12 @@ test("with no daemon the welcome screen says so with the command, and connects w
     await daemon.provideTo(page);
     await page.goto("/welcome");
     await expect(page.getByText("Start it in a terminal:")).toBeVisible();
-    await expect(page.getByText("fogond", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("list", { name: "Start the daemon" }).getByText("fogond", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("list", { name: "Checking your stove" }).getByText("Not running"),
+    ).toBeVisible();
 
     await daemon.start();
     // Within 3 seconds, with no reload (the screen asks again every 2 seconds).
