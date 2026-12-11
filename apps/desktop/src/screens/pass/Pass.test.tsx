@@ -10,6 +10,7 @@ import { BrigadeCharacters } from "../../app/characters.tsx";
 import { FogondProvider } from "../../app/connection.tsx";
 import { EventStreamProvider } from "../../app/events.tsx";
 import { appRoutes } from "../../app/routes.tsx";
+import { passMoment } from "./Hero.tsx";
 
 const openUrl = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
@@ -618,5 +619,82 @@ describe("changed after the checks", () => {
       dialog.getByText("The history changed after the checks (the gates approved 44acd3e)"),
     ).toBeTruthy();
     expect(dialog.getAllByText(/after the checks/)).toHaveLength(1);
+  });
+});
+
+describe("the pass's moment", () => {
+  it("calls the order by what the pull requests say, and Ember wears it", () => {
+    const moment = (over: Obj = {}, issue: Obj = {}) =>
+      passMoment(pass(over, issue) as unknown as Parameters<typeof passMoment>[0]);
+    expect(moment()).toMatchObject({ call: "Order up: ready to taste", face: "happy" });
+    expect(moment({ prs: [pr(), pr({ number: 8 })] }).lede).toBe(
+      "2 pull requests linked. Merge them together.",
+    );
+    expect(moment({ prs: [pr({ ci: "pending" })] })).toMatchObject({
+      call: "Order up: CI is still running",
+      face: "curious",
+    });
+    expect(moment({ prs: [pr({ ci: "failing" })] })).toMatchObject({
+      call: "Order up: a check is failing",
+      face: "worried",
+    });
+    expect(moment({ prs: [pr({ state: "merged" })] }).call).toBe("Order up: nothing to merge yet");
+    expect(moment({ github: "unavailable", prs: [] }).call).toBe(
+      "Order up: GitHub is out of reach",
+    );
+    expect(moment({}, { status: "in_dev" })).toMatchObject({
+      call: "Not at the pass yet",
+      face: "focused",
+    });
+  });
+
+  it("puts the moment over the facts, with no kicker above it", async () => {
+    mount();
+    const hero = (await screen.findByText("Order up: ready to taste")).closest("[data-pass-hero]");
+    expect(hero?.textContent).toBe("Order up: ready to taste1 pull request linked.");
+    expect(hero?.querySelector("svg[data-ember]")).not.toBeNull();
+  });
+});
+
+describe("your call, beside the facts on a wide window", () => {
+  const saved = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = saved;
+  });
+
+  function windowOf(width: number) {
+    window.matchMedia = ((query: string) => {
+      const min = /min-width:\s*([\d.]+)px/.exec(query);
+      return {
+        matches: min !== null && width >= Number(min[1]),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }) as unknown as typeof window.matchMedia;
+  }
+
+  it("decides in a card at the top of the aside, Merge first, the same decisions", async () => {
+    windowOf(1440);
+    const user = userEvent.setup();
+    const { count } = mount();
+    const aside = await screen.findByRole("complementary", { name: "Your call" });
+    const decision = within(aside).getByRole("region", { name: "Decision" });
+    const [merge, back] = within(decision).getAllByRole("button");
+    expect(merge?.textContent).toBe("Merge");
+    expect(back?.textContent).toBe("Send back");
+    // One decision on the page: no pinned bar under the facts as well.
+    expect(screen.getAllByRole("region", { name: "Decision" })).toHaveLength(1);
+    await user.click(merge as HTMLElement);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(count("POST", "/merge")).toBe(0);
+  });
+
+  it("keeps Merge enabled while CI runs, as the bar does", async () => {
+    windowOf(1440);
+    mount({ pass: Response.json(pass({ prs: [pr({ ci: "pending" })] })) });
+    const aside = await screen.findByRole("complementary", { name: "Your call" });
+    const merge = within(aside).getByRole("button", { name: "Merge" }) as HTMLButtonElement;
+    expect(merge.disabled).toBe(false);
   });
 });

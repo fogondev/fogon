@@ -6,6 +6,7 @@ import {
   ListSkeleton,
   Page,
   PageHeader,
+  Section,
   Skeleton,
   StatusBadge,
 } from "@fogon/ui";
@@ -15,10 +16,12 @@ import { useConnectionState, useFogond } from "../../app/connection.tsx";
 import { FogondErrorNotice } from "../../app/errors.tsx";
 import { routerLink } from "../../app/links.tsx";
 import { SafeText } from "../chat/SafeText.tsx";
+import { useWindowAtLeast } from "../service/kitchen-pill.ts";
 import { Approvals } from "./Approvals.tsx";
 import { Checks } from "./Checks.tsx";
 import { Decisions } from "./Decisions.tsx";
 import { PASS_ERRORS } from "./errors.tsx";
+import { Hero } from "./Hero.tsx";
 import { PullRequests } from "./PullRequests.tsx";
 
 type Pass = components["schemas"]["Pass"];
@@ -46,19 +49,16 @@ function IssueMeta({ pass }: { pass: Pass }) {
 }
 
 /**
- * The facts first: the pull requests and what each gate's station checked side by side when the page is wide, one
- * column when it is not; the approvals the stations wait for under them.
+ * The moment first, then the facts: the pull requests, the approvals the stations wait for, and what each gate's
+ * station checked. Each list adds columns as the page widens.
  */
 function Body({ pass, issueKey, ready }: { pass: Pass; issueKey: string; ready: boolean }) {
   return (
-    <div className="@container">
-      <div className="grid grid-cols-1 gap-8 @min-[56rem]:grid-cols-[minmax(0,1fr)_24rem]">
-        <div className="flex min-w-0 flex-col gap-8">
-          <PullRequests pass={pass} />
-          <Approvals issue={issueKey} ready={ready} />
-        </div>
-        <Checks pass={pass} />
-      </div>
+    <div className="@container flex min-w-0 flex-col gap-8">
+      <Hero pass={pass} />
+      <PullRequests pass={pass} />
+      <Approvals issue={issueKey} ready={ready} />
+      <Checks pass={pass} />
     </div>
   );
 }
@@ -106,17 +106,33 @@ export function Pass() {
     body = <Body pass={pass} issueKey={key} ready={ready} />;
   }
   const title = pass?.issue.title ? <SafeText text={pass.issue.title} /> : "The pass";
-  // The decision bar is the page's pinned footer: it stays at the bottom of the window while the facts scroll.
+  // From 1100 px the decision is "Your call", a card at the top of the aside beside the facts; below, the pinned bar
+  // at the bottom of the window while the facts scroll. One of the two, never both.
+  const wide = useWindowAtLeast(1100);
+  const decision =
+    pass === undefined
+      ? {}
+      : wide
+        ? {
+            aside: (
+              <Section title="Your call">
+                <Decisions pass={pass} layout="card" />
+              </Section>
+            ),
+            asideLabel: "Your call",
+            asideBelow: "hidden" as const,
+          }
+        : { footer: <Decisions pass={pass} /> };
   return (
     <Page
       header={
         <PageHeader
           breadcrumb={<Back issueKey={key} />}
           title={title}
-          description={pass === undefined ? undefined : <IssueMeta pass={pass} />}
+          status={pass === undefined ? undefined : <IssueMeta pass={pass} />}
         />
       }
-      footer={pass === undefined ? undefined : <Decisions pass={pass} />}
+      {...decision}
     >
       {body}
     </Page>

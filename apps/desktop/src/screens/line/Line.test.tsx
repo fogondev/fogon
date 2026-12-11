@@ -166,12 +166,34 @@ describe("the line board", () => {
     expect(within(idle).getByText("Nothing on this station")).toBeTruthy();
   });
 
-  it("leads each station with its role's character at the 32 px row size, not Ember", async () => {
+  it("leads each station's panel with its role's character at 40 px, not Ember", async () => {
     mount("/line");
     const dev = await screen.findByRole("listitem", { name: "developer station" });
-    expect(dev.querySelector('span[data-station="developer"]')?.className).toContain("size-8");
-    expect(dev.querySelector("svg[data-character]")?.getAttribute("width")).toBe("32");
+    expect(dev.querySelector('span[data-station="developer"]')?.className).toContain("size-10");
+    expect(dev.querySelector("svg[data-character]")?.getAttribute("width")).toBe("40");
     expect(dev.querySelector("svg[data-ember]")).toBeNull();
+  });
+
+  it("prints a station's last actions in the well, with a cursor only while it cooks", async () => {
+    mount("/line");
+    const dev = await screen.findByRole("listitem", { name: "developer station" });
+    const tail = within(dev).getByRole("list", { name: "Last actions of developer" });
+    expect(
+      within(tail)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["›step 1", "›step 2", "›step 3"]);
+    expect(tail.querySelector("[data-cursor]")).not.toBeNull();
+    const qa = screen.getByRole("listitem", { name: "qa station" });
+    expect(within(qa).getByText("No actions yet")).toBeTruthy();
+  });
+
+  it("says what is cooking in a live pill beside the title", async () => {
+    mount("/line");
+    const pill = (await screen.findByText("1 cooking · 1 waiting on you")).closest(
+      "[data-status-pill]",
+    );
+    expect(pill?.getAttribute("data-status")).toBe("cooking");
   });
 
   it("shows each station's state on its character: cooking, waiting, resting while it listens", async () => {
@@ -479,5 +501,71 @@ describe("a station's detail", () => {
     await screen.findByText("<script>y</script>");
     expect(document.querySelector("img, script, b")).toBeNull();
     expect(document.querySelector('a[href^="javascript"]')).toBeNull();
+  });
+});
+
+describe("the Watching panel", () => {
+  const saved = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = saved;
+  });
+
+  /** A window `width` px wide: `matchMedia` answers `min-width` and `max-width` queries from it. */
+  function windowOf(width: number) {
+    window.matchMedia = ((query: string) => {
+      const min = /min-width:\s*([\d.]+)px/.exec(query);
+      const max = /max-width:\s*([\d.]+)px/.exec(query);
+      return {
+        matches:
+          (min === null || width >= Number(min[1])) && (max === null || width <= Number(max[1])),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }) as unknown as typeof window.matchMedia;
+  }
+
+  it("watches the station that needs a look first beside the board on a wide window", async () => {
+    windowOf(1440);
+    const { calls } = mount("/line");
+    const aside = await screen.findByRole("complementary", { name: "Watching" });
+    expect(within(aside).getByRole("link", { name: "Developer" }).getAttribute("href")).toBe(
+      "/line/developer",
+    );
+    const log = await within(aside).findByRole("list", { name: "Log of developer" });
+    expect(within(log).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(log).getAllByRole("listitem")[0]?.textContent).toBe("01step 1");
+    expect(log.querySelector("[data-cursor]")).not.toBeNull();
+    expect(
+      within(aside).getByRole("list", { name: "Files touched beside the line" }).textContent,
+    ).toContain("src/main.rs");
+    expect(calls).toContain("/v1/line/developer/actions");
+    expect(
+      screen.getByRole("listitem", { name: "developer station" }).getAttribute("data-watched"),
+    ).toBe("true");
+  });
+
+  it("watches another station from its card, keeping the board", async () => {
+    windowOf(1440);
+    const user = userEvent.setup();
+    const { router, calls } = mount("/line");
+    await user.click(await screen.findByRole("button", { name: "Watch QA beside the line" }));
+    expect(router.state.location.pathname).toBe("/line");
+    expect(router.state.location.search).toBe("?watch=qa");
+    const aside = await screen.findByRole("complementary", { name: "Watching" });
+    expect(within(aside).getByRole("link", { name: "QA" })).toBeTruthy();
+    await waitFor(() => expect(calls).toContain("/v1/line/qa/actions"));
+    expect(screen.getByRole("listitem", { name: "qa station" }).getAttribute("data-watched")).toBe(
+      "true",
+    );
+  });
+
+  it("is not there on a narrow window: a station opens its own page", async () => {
+    windowOf(820);
+    const { calls } = mount("/line");
+    await screen.findByRole("listitem", { name: "developer station" });
+    expect(screen.queryByRole("complementary", { name: "Watching" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Watch / })).toBeNull();
+    expect(calls).not.toContain("/v1/line/developer/actions");
   });
 });

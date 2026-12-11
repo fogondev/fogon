@@ -45,6 +45,16 @@ import { GitPullRequest } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { openOutside } from "../../app/links.tsx";
 import { type FixtureContext, minutesAgo, NOW, ZONE } from "./DataFixtures.tsx";
+import {
+  AnswerOptionFixture,
+  BubbleFixture,
+  BurnerCardFixture,
+  OrderUpFixture,
+  PassLampFixture,
+  QuickReplyFixture,
+  RailFixture,
+  TerminalTailFixture,
+} from "./KitchenFixtures.tsx";
 
 const CONFIG = JSON.stringify(
   {
@@ -473,4 +483,12 @@ export const PATTERN_FIXTURES: Record<string, (context: FixtureContext) => React
       </OutsideLink>
     </div>
   ),
+  rail: () => <RailFixture />,
+  "burner-card": () => <BurnerCardFixture />,
+  "pass-lamp": () => <PassLampFixture />,
+  "order-up": () => <OrderUpFixture />,
+  "terminal-tail": () => <TerminalTailFixture />,
+  bubble: () => <BubbleFixture />,
+  "answer-option": () => <AnswerOptionFixture />,
+  "quick-reply": () => <QuickReplyFixture />,
 };

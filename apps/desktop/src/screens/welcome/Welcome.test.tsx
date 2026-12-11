@@ -71,7 +71,9 @@ describe("the welcome screen", () => {
       setup_mode: false,
     });
     expect(await screen.findByText("Start it in a terminal:")).toBeTruthy();
-    expect(screen.getByText("fogond")).toBeTruthy();
+    expect(
+      within(screen.getByRole("list", { name: "Start the daemon" })).getByText("fogond"),
+    ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeText).toHaveBeenCalledWith("fogond");
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
@@ -217,5 +219,47 @@ describe("the welcome screen", () => {
       await screen.findByText("Start it in a terminal:");
       expect(screen.queryByRole("button", { name: "Start fogond" })).toBeNull();
     });
+  });
+});
+
+describe("checking your stove", () => {
+  const rows = () =>
+    within(screen.getByRole("list", { name: "Checking your stove" }))
+      .getAllByRole("listitem")
+      .map((row) => [row.getAttribute("data-check"), row.textContent]);
+
+  it("says the daemon is missing and the kitchen waits for it", async () => {
+    mount(async () => ({ status: "not_running", reason: "missing_file" }), {
+      contract_version: "1.3.0",
+      setup_mode: false,
+    });
+    await screen.findByRole("heading", { level: 1, name: "Fogón needs its daemon" });
+    expect(rows()).toEqual([
+      ["missing", "fogondNot running"],
+      ["pending", "factory.yamlRead once fogond answers"],
+    ]);
+    // The state is in words for a screen reader too, not only in the icon's colour.
+    expect(screen.getByRole("img", { name: "Missing" })).toBeTruthy();
+  });
+
+  it("says the daemon runs and the kitchen is missing in setup mode", async () => {
+    mount(async () => OK, { contract_version: "1.3.0", setup_mode: true });
+    await screen.findByRole("heading", { level: 1, name: "Fogón has no kitchen set up yet" });
+    expect(rows()).toEqual([
+      ["ok", "fogondLocal daemon running"],
+      ["missing", "factory.yamlNo kitchen set up yet"],
+    ]);
+  });
+
+  it("stands the hearth beside it: the mark, the wordmark and the line, no kicker over the title", async () => {
+    mount(async () => ({ status: "not_running", reason: "missing_file" }), {
+      contract_version: "1.3.0",
+      setup_mode: false,
+    });
+    const title = await screen.findByRole("heading", { level: 1, name: "Fogón needs its daemon" });
+    expect(screen.getByText("Your AI dev brigade. Cooking on your machine.")).toBeTruthy();
+    expect(document.querySelectorAll("[data-spark]").length).toBeGreaterThan(0);
+    // Ember stands over the title; no text sits right above it.
+    expect(title.parentElement?.previousElementSibling?.textContent).toBe("");
   });
 });

@@ -129,6 +129,7 @@ interface Setup {
   service?: (project: string | null) => Response;
   activity?: (issue: string | null) => Response;
   kitchen?: Response;
+  kitchenState?: Obj;
   path?: string;
 }
 
@@ -156,6 +157,14 @@ function mount(setup: Setup = {}) {
         );
       case "/v1/service":
         return setup.service?.(url.searchParams.get("project")) ?? Response.json(service());
+      case "/v1/kitchen/state":
+        return Response.json({
+          agents_active: 1,
+          waiting_at_pass: false,
+          task_blocked: false,
+          stations: [],
+          ...setup.kitchenState,
+        });
       case "/v1/kitchen":
         return (
           setup.kitchen ??
@@ -260,17 +269,92 @@ describe("the service screen", () => {
     expect(arch?.textContent).toContain("Nothing on the burner");
   });
 
-  it("leads each burner with its station's avatar in the role color, at the 32 px row size", async () => {
+  it("stands each station's character on its burner, lit by its state", async () => {
     mount();
     const burners = await screen.findByRole("list", { name: "Burners" });
     const [dev, arch] = within(burners).getAllByRole("listitem");
+    // The character at 56 px, bare on the stove: big enough to read its gear and its face.
     const avatar = dev?.querySelector('[data-station="developer"]');
-    expect(avatar?.className).toContain("size-8");
+    expect(avatar?.className).toContain("size-14");
     expect(arch?.querySelector('[data-station="architect"]')).not.toBeNull();
-    // Ember stays for the brand moments: no burner row draws it; each draws its station's character instead.
+    // Ember stays for the brand moments: no burner draws it; each draws its station's character instead.
     expect(burners.querySelector("svg[data-ember]")).toBeNull();
     expect(dev?.querySelector("svg[data-character]")?.getAttribute("data-state")).toBe("cooking");
     expect(arch?.querySelector("svg[data-character]")?.getAttribute("data-state")).toBe("idle");
+    // A cooking burner burns all eight petals; an idle one is off.
+    expect(dev?.querySelector("[data-burner]")?.getAttribute("data-lit")).toBe("8");
+    expect(arch?.querySelector("[data-burner]")?.getAttribute("data-lit")).toBe("0");
+    // The station's name wears its role's colour.
+    expect(within(dev as HTMLElement).getByText("Developer").className).toContain(
+      "text-role-developer",
+    );
+  });
+
+  it("says how hot the kitchen is beside the title, from the kitchen state", async () => {
+    mount({ kitchenState: { agents_active: 2, waiting_at_pass: true, task_blocked: false } });
+    const pill = await screen.findByText("Kitchen is hot · 2 burners on");
+    expect(pill.closest("[data-status-pill]")?.getAttribute("data-status")).toBe("cooking");
+    cleanup();
+    mount({ kitchenState: { agents_active: 0, waiting_at_pass: false, task_blocked: false } });
+    expect(await screen.findByText("Kitchen is quiet")).toBeTruthy();
+  });
+
+  it("hangs the rail's tickets as paper with their repository", async () => {
+    mount({
+      service: () =>
+        Response.json(
+          service({
+            rail: [
+              {
+                ...rail("FOGO-10", "Older", "2026-12-09T09:00:00Z"),
+                repo: "https://github.com/fogondev/fogon.git",
+              },
+            ],
+          }),
+        ),
+    });
+    const list = await screen.findByRole("list", { name: "The rail" });
+    const [older] = within(list).getAllByRole("listitem");
+    expect(older?.textContent).toContain("for fogondev/fogon");
+    expect(older?.textContent).toContain("fired 3h ago");
+  });
+
+  it("calls an order up under a lit lamp, the oldest order as the one primary", async () => {
+    mount({
+      service: () =>
+        Response.json(
+          service({
+            pass: [
+              { ...issue("FOGO-30", "Ship it"), pr_count: 2, waiting_seconds: 7200 },
+              { ...issue("FOGO-31", "Then this"), pr_count: 1, waiting_seconds: 600 },
+            ],
+          }),
+        ),
+    });
+    const pass = await screen.findByRole("list", { name: "The pass" });
+    expect(pass.textContent).toContain("Order up!");
+    expect(pass.textContent).toContain("2 PRs ready to taste");
+    const [first, second] = within(pass).getAllByRole("link", {
+      name: /Taste FOGO-3\d at the pass/,
+    });
+    expect(first?.className).toContain("bg-primary");
+    expect(second?.className).not.toContain("bg-primary");
+    expect(document.querySelector("[data-pass-lamp]")?.getAttribute("data-lit")).toBe("true");
+    // The first order's bell rings; the next waits its turn.
+    const bells = pass.querySelectorAll("[data-ringing]");
+    expect([...bells].map((bell) => bell.getAttribute("data-ringing"))).toEqual(["true", "false"]);
+  });
+
+  it("turns the lamp off when nothing is at the pass", async () => {
+    mount({ service: () => Response.json(service({ pass: [] })) });
+    await screen.findByText("Nothing is waiting at the pass");
+    expect(document.querySelector("[data-pass-lamp]")?.getAttribute("data-lit")).toBe("false");
+  });
+
+  it("offers the chat of the Chief of Staff in the header, the filtered project's when one is picked", async () => {
+    mount({ path: "/service?project=other" });
+    const talk = await screen.findByRole("link", { name: "Talk to the Chief of Staff" });
+    expect(talk.getAttribute("href")).toBe("/chat/other");
   });
 
   it("shows the pass with the PR count and the waiting time, linking to the pass", async () => {

@@ -1,6 +1,7 @@
 import { buildPath, type components, FogondError, keys } from "@fogon/fogond-client";
 import {
   Button,
+  Card,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -95,7 +96,18 @@ function MergeResults({ result }: { result: MergeResult }) {
  * Merge and Send back: the human's decisions at the pass, each behind a confirmation. It is the page's pinned
  * footer (the decision bar): the facts above it scroll; what a decision did shows in it, right above the buttons.
  */
-export function Decisions({ pass }: { pass: Pass }) {
+export function Decisions({
+  pass,
+  layout = "bar",
+}: {
+  pass: Pass;
+  /**
+   * `bar`: the page's pinned footer (a narrow window). `card`: "Your call", the decision card at the top of the
+   * page's aside (from 1100 px): Merge first and full width, then the way to send it back. Same decisions, same
+   * confirmations; only the layout changes.
+   */
+  layout?: "bar" | "card";
+}) {
   const client = useFogond();
   const queryClient = useQueryClient();
   const issue = pass.issue.key;
@@ -180,60 +192,89 @@ export function Decisions({ pass }: { pass: Pass }) {
     sentBack !== null ||
     merged !== null;
 
+  const outcomeBlock = outcomes ? (
+    <div className="flex flex-col gap-3">
+      {merge.isError && !mergeMissing ? <ActionError error={merge.error} what="The merge" /> : null}
+      {back.isError && !backMissing ? <ActionError error={back.error} what="Sending back" /> : null}
+      {sentBack === null ? null : (
+        <Outcome>
+          {`Sent back to ${issueStatusLabel(sentBack.to)}. Your comment is on the issue.`}
+        </Outcome>
+      )}
+      {merged === null ? null : <MergeResults result={merged} />}
+    </div>
+  ) : null;
+  const noteBlock = (
+    <>
+      {mergeNote === null ? (
+        <p className="text-ink-foreground">
+          {`Merges ${pullRequests(count)} at the heads shown, with your GitHub identity.`}
+        </p>
+      ) : (
+        <p className="text-ink-muted">{mergeNote}</p>
+      )}
+      {mergeNote === null && changed > 0 ? (
+        <InlineWarning size="sm">
+          {count === 1
+            ? "It changed after the checks"
+            : `${changed} of ${count} changed after the checks`}
+        </InlineWarning>
+      ) : null}
+      {backMissing ? (
+        <p className="text-body-sm text-ink-muted">This daemon does not serve sending back yet.</p>
+      ) : null}
+    </>
+  );
+  const card = layout === "card";
+  const sendBack = (
+    <Button
+      size={card ? "lg" : "default"}
+      className={card ? "w-full" : undefined}
+      disabled={backMissing || back.isPending}
+      onClick={() => setSending(true)}
+    >
+      Send back
+    </Button>
+  );
+  const mergeButton = (
+    <Button
+      variant="primary"
+      size={card ? "xl" : "default"}
+      className={card ? "w-full" : undefined}
+      disabled={mergeNote !== null || merge.isPending}
+      onClick={() => setMerging(true)}
+    >
+      Merge
+    </Button>
+  );
   return (
     <section aria-label="Decision" className="flex flex-col gap-3">
-      {outcomes ? (
-        <div className="flex flex-col gap-3">
-          {merge.isError && !mergeMissing ? (
-            <ActionError error={merge.error} what="The merge" />
-          ) : null}
-          {back.isError && !backMissing ? (
-            <ActionError error={back.error} what="Sending back" />
-          ) : null}
-          {sentBack === null ? null : (
-            <Outcome>
-              {`Sent back to ${issueStatusLabel(sentBack.to)}. Your comment is on the issue.`}
-            </Outcome>
-          )}
-          {merged === null ? null : <MergeResults result={merged} />}
-        </div>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body">
-          {mergeNote === null ? (
-            <p className="text-ink-foreground">
-              {`Merges ${pullRequests(count)} at the heads shown, with your GitHub identity.`}
-            </p>
-          ) : (
-            <p className="text-ink-muted">{mergeNote}</p>
-          )}
-          {mergeNote === null && changed > 0 ? (
-            <InlineWarning size="sm">
-              {count === 1
-                ? "It changed after the checks"
-                : `${changed} of ${count} changed after the checks`}
-            </InlineWarning>
-          ) : null}
-          {backMissing ? (
+      {card ? (
+        <Card variant="panel" className="flex flex-col gap-4 p-5">
+          {outcomeBlock}
+          <div className="flex flex-col gap-1 text-body">{noteBlock}</div>
+          {mergeButton}
+          <div className="flex flex-col gap-3 border-t border-line-divider pt-4">
             <p className="text-body-sm text-ink-muted">
-              This daemon does not serve sending back yet.
+              Or send it back to the line, with a comment saying what to change.
             </p>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button disabled={backMissing || back.isPending} onClick={() => setSending(true)}>
-            Send back
-          </Button>
-          <Button
-            variant="primary"
-            disabled={mergeNote !== null || merge.isPending}
-            onClick={() => setMerging(true)}
-          >
-            Merge
-          </Button>
-        </div>
-      </div>
-
+            {sendBack}
+          </div>
+        </Card>
+      ) : (
+        <>
+          {outcomeBlock}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+            <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body">
+              {noteBlock}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {sendBack}
+              {mergeButton}
+            </div>
+          </div>
+        </>
+      )}
       <Dialog open={merging} onOpenChange={setMerging}>
         <DialogContent
           confirm

@@ -55,6 +55,7 @@ interface Setup {
   send?: (body: Record<string, unknown>, headers: Headers) => Response | Promise<Response>;
   startSession?: () => Response;
   health?: Record<string, unknown>;
+  line?: unknown;
 }
 
 /** A fake daemon routed by URL, with an event stream the test pushes into. */
@@ -119,6 +120,9 @@ function mount(setup: Setup = {}) {
         messages: setup.newest ?? [],
         next_cursor: setup.older ? "a1b2c3d4-c1" : null,
       });
+    }
+    if (url.pathname === "/v1/line" && setup.line !== undefined) {
+      return Response.json(setup.line);
     }
     if (url.pathname === "/v1/chat/fogon/messages" && method === "POST") {
       return (
@@ -592,5 +596,123 @@ describe("the chat screen", () => {
           .length,
       ).toBeGreaterThan(1),
     );
+  });
+});
+
+describe("the chat in Andrew's shape", () => {
+  it("puts the human in the bubble and names the Chief of Staff in its colour", async () => {
+    mount({
+      newest: [
+        msg("chat:1", T(1), { text: "Morning." }),
+        msg("chat:2", T(2), { author: "human", text: "Add Google sign-in" }),
+      ],
+    });
+    const mine = (await screen.findByText("Add Google sign-in")).closest("[data-bubble]");
+    expect(mine?.className).toContain("bg-surface-bubble");
+    expect(screen.getByText("Morning.").closest("[data-bubble]")).toBeNull();
+    expect(screen.getByText("Chief of Staff", { selector: "span" }).className).toContain(
+      "text-role-chief-of-staff",
+    );
+  });
+
+  it("tints a question's answers with the fire and keeps the quick replies quiet", async () => {
+    mount({
+      newest: [
+        msg("chat:1", T(1), {
+          quick_actions: [{ label: "Summarize yesterday" }],
+          card: {
+            type: "question",
+            id: "q1",
+            prompt: "Who can sign in?",
+            options: [
+              { id: "all", label: "Everyone" },
+              { id: "team", label: "The team" },
+            ],
+            free_text: true,
+          },
+        }),
+      ],
+    });
+    const everyone = await screen.findByRole("button", { name: "Everyone" });
+    expect(everyone.className).toContain("bg-fire-tint");
+    const chip = screen.getByRole("button", { name: "Summarize yesterday" });
+    expect(chip.className).toContain("rounded-full");
+    expect(chip.className).not.toContain("fire");
+  });
+
+  it("sends with a Send button beside the field", async () => {
+    mount();
+    await screen.findByRole("textbox", { name: "Message" });
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.textContent).toBe("Send");
+  });
+});
+
+describe("live from the line, beside the chat on a very wide window", () => {
+  const saved = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = saved;
+  });
+
+  function windowOf(width: number) {
+    window.matchMedia = ((query: string) => {
+      const min = /min-width:\s*([\d.]+)px/.exec(query);
+      const max = /max-width:\s*([\d.]+)px/.exec(query);
+      return {
+        matches:
+          (min === null || width >= Number(min[1])) && (max === null || width <= Number(max[1])),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    }) as unknown as typeof window.matchMedia;
+  }
+
+  const LINE = {
+    stations: [
+      {
+        agent: "architect",
+        role: "architect",
+        state: "idle",
+        issue: null,
+        branch: null,
+        last_actions: [{ seq: 1, at: T(1), text: "Wrote the contract", failed: false }],
+      },
+      {
+        agent: "developer",
+        role: "developer",
+        state: "cooking",
+        issue: { key: "FOGO-7", title: "Waitlist", project: "fogon", status: "in_dev" },
+        branch: "fogo-7",
+        last_actions: [
+          { seq: 1, at: T(1), text: "Read the issue", failed: false },
+          { seq: 2, at: T(2), text: "Running pnpm test", failed: false },
+        ],
+      },
+    ],
+  };
+
+  it("lists each station's last action, the cooking ones first, and the way to the line", async () => {
+    windowOf(1920);
+    mount({ line: LINE });
+    const aside = await screen.findByRole("complementary", { name: "Live from the line" });
+    const rows = await within(aside).findAllByRole("listitem");
+    // The avatars fall back to initials here (no character provider): the text after them is the row.
+    expect(rows.map((row) => row.textContent?.slice(1))).toEqual([
+      "DeveloperRunning pnpm test",
+      "ArchitectWrote the contract",
+    ]);
+    expect(rows[0]?.getAttribute("data-cooking")).toBe("true");
+    expect(within(aside).getByRole("link", { name: "Watch the line" }).getAttribute("href")).toBe(
+      "/line",
+    );
+  });
+
+  it("is not there below 1600 px, and the line is not read", async () => {
+    windowOf(1440);
+    const { calls } = mount({ line: LINE });
+    await screen.findByRole("textbox", { name: "Message" });
+    expect(screen.queryByRole("complementary", { name: "Live from the line" })).toBeNull();
+    expect(calls.some((c) => c.path === "/v1/line")).toBe(false);
   });
 });

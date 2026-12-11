@@ -1,5 +1,6 @@
 import type { components } from "@fogon/fogond-client";
 import {
+  AnswerOption,
   Button,
   Card,
   IssueLink,
@@ -127,13 +128,9 @@ function Options({
         <ul className={detailed ? "flex flex-col items-start gap-2" : "flex flex-wrap gap-2"}>
           {options.map((option) => (
             <li key={option.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-              <Button
-                size="sm"
-                disabled={disabled}
-                onClick={() => onAnswer(option.id, option.label)}
-              >
+              <AnswerOption disabled={disabled} onClick={() => onAnswer(option.id, option.label)}>
                 {option.label}
-              </Button>
+              </AnswerOption>
               {option.detail === undefined ? null : (
                 <span className="min-w-0 text-body-sm text-ink-muted">
                   <SafeText text={option.detail} />

@@ -1,0 +1,241 @@
+import { render, renderHook, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import {
+  BurnerCard,
+  OrderUp,
+  PassLamp,
+  Rail,
+  RailTicket,
+  roleInk,
+  TerminalTail,
+  useArrivals,
+} from "./index.ts";
+
+describe("Rail and RailTicket", () => {
+  it("hangs paper tickets in a named list: key, title, when, where", () => {
+    render(
+      <Rail label="The rail">
+        <RailTicket issueKey="FOGO-4" title="Rate-limit" meta="fired 2d ago" footer="for fogon" />
+        <RailTicket issueKey="FOGO-5" title="RSS" index={1} />
+      </Rail>,
+    );
+    const items = within(screen.getByRole("list", { name: "The rail" })).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      "FOGO-4fired 2d agoRate-limitfor fogon",
+      "FOGO-5RSS",
+    ]);
+    // Without `onSelect` the paper is not a button.
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("tilts each ticket by its position, a fixed sequence", () => {
+    render(
+      <Rail label="The rail">
+        <RailTicket issueKey="A-1" title="a" />
+        <RailTicket issueKey="A-2" title="b" index={1} />
+      </Rail>,
+    );
+    const papers = [...document.querySelectorAll<HTMLElement>("[data-rail-ticket] > div")];
+    expect(papers.map((p) => p.style.getPropertyValue("--fogon-ticket-tilt"))).toEqual([
+      "-1.2deg",
+      "0.8deg",
+    ]);
+  });
+
+  it("is a button when it opens something, marked current when its detail is open", async () => {
+    const onSelect = vi.fn();
+    render(
+      <Rail label="The rail">
+        <RailTicket issueKey="FOGO-4" title="x" onSelect={onSelect} selected data-issue-row="r" />
+      </Rail>,
+    );
+    const button = screen.getByRole("button", { name: /FOGO-4/ });
+    expect(button.getAttribute("aria-current")).toBe("true");
+    expect(button.getAttribute("data-issue-row")).toBe("r");
+    await userEvent.click(button);
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it("drops a ticket that arrives after the first render, and only that one", () => {
+    const { rerender } = render(
+      <Rail label="The rail">
+        <RailTicket issueKey="A-1" title="a" />
+      </Rail>,
+    );
+    expect(document.querySelector(".fogon-rise")).toBeNull();
+    rerender(
+      <Rail label="The rail">
+        <RailTicket issueKey="A-1" title="a" />
+        <RailTicket issueKey="A-2" title="b" arriving />
+      </Rail>,
+    );
+    const risen = [...document.querySelectorAll(".fogon-rise")].map((li) => li.textContent);
+    expect(risen).toEqual(["A-2b"]);
+  });
+});
+
+describe("useArrivals", () => {
+  it("knows nothing has arrived on the first data, then names what is new", () => {
+    const { result, rerender } = renderHook(({ ids }) => useArrivals(ids), {
+      initialProps: { ids: undefined as string[] | undefined },
+    });
+    expect([...result.current]).toEqual([]);
+    rerender({ ids: ["a", "b"] });
+    expect([...result.current]).toEqual([]);
+    rerender({ ids: ["a", "b", "c"] });
+    expect([...result.current]).toEqual(["c"]);
+  });
+});
+
+describe("BurnerCard", () => {
+  const card = (state: "cooking" | "waiting" | "idle" | undefined) => (
+    <ul>
+      <BurnerCard station="developer" name="Developer" state={state} issue="FOGO-2 Hero" />
+    </ul>
+  );
+
+  it("lights every petal in the role's colour while cooking, three in Core while waiting, none otherwise", () => {
+    const lit = (state: "cooking" | "waiting" | "idle" | undefined) => {
+      const { container, unmount } = render(card(state));
+      const burner = container.querySelector<HTMLElement>("[data-burner]");
+      const petals = [...container.querySelectorAll("[data-petal]")];
+      const result = {
+        state: burner?.dataset.burnerState,
+        lit: burner?.dataset.lit,
+        petals: petals.filter((p) => p.getAttribute("data-petal") === "lit").length,
+        core: petals.filter((p) => p.getAttribute("class")?.includes("fill-fire-core")).length,
+        flicker: container.querySelectorAll(".fogon-petal-lit").length,
+      };
+      unmount();
+      return result;
+    };
+    expect(lit("cooking")).toEqual({ state: "cooking", lit: "8", petals: 8, core: 0, flicker: 8 });
+    expect(lit("waiting")).toEqual({ state: "waiting", lit: "3", petals: 3, core: 3, flicker: 0 });
+    expect(lit("idle")).toEqual({ state: "idle", lit: "0", petals: 0, core: 0, flicker: 0 });
+    expect(lit(undefined)).toEqual({ state: "resting", lit: "0", petals: 0, core: 0, flicker: 0 });
+  });
+
+  it("says the state in words on top, the name in the role's colour, the issue and the time", () => {
+    render(
+      <ul>
+        <BurnerCard
+          station="qa"
+          name="QA"
+          state="cooking"
+          statusLabel="Cooking"
+          issue="FOGO-7 Safari"
+          time="lit 12m ago"
+        />
+      </ul>,
+    );
+    const item = screen.getByRole("listitem");
+    // (Without the brand's characters the avatar draws the initials, "Q".)
+    expect(item.textContent).toBe("CookingQQAFOGO-7 Safarilit 12m ago");
+    expect(within(item).getByText("QA").className).toContain("text-role-qa");
+  });
+
+  it("is one button over the whole card when it opens the issue", async () => {
+    const onSelect = vi.fn();
+    render(
+      <ul>
+        <BurnerCard
+          station="developer"
+          name="Developer"
+          state="cooking"
+          issue="FOGO-2 Hero"
+          onSelect={onSelect}
+          selected
+          buttonProps={{ "data-issue-row": "burners:FOGO-2" }}
+        />
+      </ul>,
+    );
+    const button = screen.getByRole("button", { name: "FOGO-2 Hero" });
+    expect(button.getAttribute("aria-current")).toBe("true");
+    expect(button.getAttribute("data-issue-row")).toBe("burners:FOGO-2");
+    expect(screen.getByRole("listitem").getAttribute("data-selected")).toBe("true");
+    await userEvent.click(button);
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+});
+
+describe("roleInk", () => {
+  it("is the role's ink, the CI gate's by its name, neutral for a role it does not know", () => {
+    expect(roleInk("developer")).toBe("text-role-developer");
+    expect(roleInk("devops", "ci-gate")).toBe("text-role-ci-gate");
+    expect(roleInk("sommelier")).toBe("text-ink-muted");
+  });
+});
+
+describe("PassLamp and OrderUp", () => {
+  it("lights the lamp and its glow only when something is at the pass", () => {
+    const { container, rerender } = render(<PassLamp lit />);
+    const lamp = container.querySelector<HTMLElement>("[data-pass-lamp]");
+    expect(lamp?.dataset.lit).toBe("true");
+    expect(lamp?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelector(".fogon-lamp-glow")).not.toBeNull();
+    rerender(<PassLamp lit={false} />);
+    expect(container.querySelector(".fogon-lamp-glow")).toBeNull();
+  });
+
+  it("calls the order with its bell, the issue, a line about it and its action", async () => {
+    const onSelect = vi.fn();
+    render(
+      <OrderUp
+        title="Order up!"
+        issue="FOGO-1 Waitlist"
+        ringing
+        onSelect={onSelect}
+        action={<span>Taste it</span>}
+      >
+        2 PRs ready to taste
+      </OrderUp>,
+    );
+    expect(screen.getByRole("heading", { name: "Order up!" })).toBeTruthy();
+    expect(document.querySelector("[data-ringing]")?.getAttribute("data-ringing")).toBe("true");
+    expect(document.querySelector(".fogon-bell-ring")).not.toBeNull();
+    expect(screen.getByText("2 PRs ready to taste")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "FOGO-1 Waitlist" }));
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a waiting order's bell still", () => {
+    render(<OrderUp title="Order up!" issue="FOGO-2" />);
+    expect(document.querySelector(".fogon-bell-ring")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("TerminalTail", () => {
+  const lines = [
+    { id: 1, text: "Read index.astro" },
+    { id: 2, text: "Edit Hero.astro", failed: true },
+  ];
+
+  it("prints the last actions after a prompt, in a named list", () => {
+    render(<TerminalTail label="Last actions of developer" lines={lines} />);
+    const list = screen.getByRole("list", { name: "Last actions of developer" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual(["›Read index.astro", "›Edit Hero.astro"]);
+    // A failed action's marker takes the failure colour.
+    expect(items[1]?.firstElementChild?.className).toContain("text-status-failed");
+    expect(list.querySelector("[data-cursor]")).toBeNull();
+  });
+
+  it("numbers the lines of a log and blinks a cursor after the last while the station cooks", () => {
+    render(<TerminalTail label="Log" lines={lines} numbered live />);
+    const items = screen.getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual(["01Read index.astro", "02Edit Hero.astro"]);
+    expect(items[1]?.querySelector("[data-cursor]")).not.toBeNull();
+    expect(items[0]?.querySelector("[data-cursor]")).toBeNull();
+  });
+
+  it("raises only the lines that arrive after it first showed", () => {
+    const { rerender } = render(<TerminalTail label="Log" lines={lines} />);
+    expect(document.querySelector(".fogon-rise")).toBeNull();
+    rerender(<TerminalTail label="Log" lines={[...lines, { id: 3, text: "Bash pnpm test" }]} />);
+    expect([...document.querySelectorAll(".fogon-rise")].map((li) => li.textContent)).toEqual([
+      "›Bash pnpm test",
+    ]);
+  });
+});

@@ -27,6 +27,14 @@ export {
   type IconButtonProps,
 } from "./button.tsx";
 export { useChangeFlash } from "./change-flash.ts";
+export {
+  AnswerOption,
+  type AnswerOptionProps,
+  Bubble,
+  type BubbleProps,
+  QuickReply,
+  type QuickReplyProps,
+} from "./chat.tsx";
 export { CodeBlock, type CodeBlockProps } from "./code-block.tsx";
 export { CodeSnippet, type CodeSnippetProps } from "./code-snippet.tsx";
 export {
@@ -75,6 +83,23 @@ export { PageTitle, SectionHeading } from "./headings.tsx";
 export { Input, type InputProps, Textarea, type TextareaProps } from "./input.tsx";
 export { IssueLink, type IssueLinkProps } from "./issue-link.tsx";
 export { Kbd, type KbdProps } from "./kbd.tsx";
+export {
+  BurnerCard,
+  type BurnerCardProps,
+  OrderUp,
+  type OrderUpProps,
+  PassLamp,
+  type PassLampProps,
+  Rail,
+  type RailProps,
+  RailTicket,
+  type RailTicketProps,
+  roleInk,
+  type TerminalLine,
+  TerminalTail,
+  type TerminalTailProps,
+  useArrivals,
+} from "./kitchen.tsx";
 export {
   billingLabel,
   ciLabel,

@@ -3,8 +3,6 @@ import {
   Card,
   EmptyState,
   issueStatusLabel,
-  List,
-  ListRow,
   Notice,
   Section,
   StationAvatar,
@@ -17,22 +15,23 @@ import {
 type Pass = components["schemas"]["Pass"];
 type Check = Pass["checks"][number];
 
-function CheckRow({ check }: { check: Check }) {
+/** One gate's newest verdict as a card: who checked (its character wearing the verdict), the step, the verdict. */
+function CheckCard({ check }: { check: Check }) {
   const verdict = verdictLabel(check.verdict);
   return (
-    <ListRow
-      // Who checked leads, its character wearing the verdict (proud, or ash when rejected); the badge says it.
-      leading={
-        <StationAvatar
-          station={check.station}
-          agent={check.station}
-          state={verdict.status}
-          size="lg"
-        />
-      }
-      title={issueStatusLabel(check.gate)}
-      description={
-        <>
+    <li className="flex min-w-0 items-start gap-3 rounded-panel border border-surface-border bg-surface-card p-4">
+      {/* Proud and gold when approved, ash when rejected: the badge says it in words. */}
+      <StationAvatar
+        station={check.station}
+        agent={check.station}
+        state={verdict.status}
+        size="xl"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-body font-semibold text-ink-foreground">
+          {issueStatusLabel(check.gate)}
+        </span>
+        <span className="text-body-sm text-ink-muted">
           {`${stationName(check.station)} · round ${check.pass} · `}
           {check.head === null ? null : (
             <>
@@ -43,10 +42,10 @@ function CheckRow({ check }: { check: Check }) {
             </>
           )}
           <Timestamp at={check.at} />
-        </>
-      }
-      trailing={<StatusBadge size="sm" status={verdict.status} label={verdict.label} />}
-    />
+        </span>
+      </div>
+      <StatusBadge size="sm" status={verdict.status} label={verdict.label} />
+    </li>
   );
 }
 
@@ -62,20 +61,23 @@ export function Checks({ pass }: { pass: Pass }) {
           Multica cut the issue's comments, so a newer verdict may be missing.
         </Notice>
       ) : null}
-      <Card padding={pass.checks.length === 0 ? "sm" : "list"}>
-        {pass.checks.length === 0 ? (
+      {pass.checks.length === 0 ? (
+        <Card padding="sm">
           <EmptyState
             title="No verdict yet"
             description="Each gate's station leaves its verdict here once it checks the work."
           />
-        ) : (
-          <List label="What each station checked">
-            {pass.checks.map((check) => (
-              <CheckRow key={check.gate} check={check} />
-            ))}
-          </List>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <ul
+          aria-label="What each station checked"
+          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3"
+        >
+          {pass.checks.map((check) => (
+            <CheckCard key={check.gate} check={check} />
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }
