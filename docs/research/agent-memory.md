@@ -35,13 +35,13 @@ Research from 2026-12-06, done to find ideas for later. Nothing here is decided.
 
 ## Ideas for later
 
-1. **Load role memory into the prompt; keep recall for the long tail.**
-   - What: a budgeted `<role_memory>` block, generated at run start from `roles/<role>/MEMORY.md`.
+1. **Load project memory into the prompt; keep recall for the long tail.**
+   - What: a budgeted `<project_memory>` block, generated at run start from the project's memory.
    - Why: a rule only helps if the agent sees it, and pull-only FTS recall misses rules worded differently from the query.
    - Cost: low.
    - Conflict: **touches D54** (MCP as the read path), so it needs a decision.
 2. **Dated entries with an optional `Ends:` line, plus an archive agents never read.** Temporary rules stop going stale. Cost: low.
-3. **A size cap per role, with consolidation on write.**
+3. **A size cap per project, with consolidation on write.**
    - What: refuse an `add` over N KB and ask for a merging `replace`.
    - Why: keeps memory and the review queue small.
    - Cost: low.

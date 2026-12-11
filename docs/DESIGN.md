@@ -99,7 +99,7 @@ Daemon, CLI y app comparten el mismo núcleo en Rust. La interfaz habla con `fog
 
 ## Decisiones tomadas
 
-Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembre de 2026; las demás indican su fecha o su origen. D98 a D108 son del harness v2 (2026-12-11). Una marca "Reemplazada por" o "Enmendada por" al inicio de una celda dice qué decisión posterior cambió esa fila; ninguna fila se borra.
+Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembre de 2026; las demás indican su fecha o su origen. D98 a D112 son del harness v2 (2026-12-11). Una marca "Reemplazada por" o "Enmendada por" al inicio de una celda dice qué decisión posterior cambió esa fila; ninguna fila se borra.
 
 | # | Decisión | Motivo |
 | --- | --- | --- |
@@ -140,7 +140,7 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D35 | **Enmendada por D102:** el PR se sigue abriendo como borrador, pero lo marca listo el mismo agente cuando `fogon check` pasa. El Developer abre el PR como borrador al pasar a `integration`; el Chief of Staff lo marca listo en `ready_for_human` | El CI corre desde el primer push y las compuertas revisan el PR real |
 | D36 | **Reemplazada por D105** (una pregunta es un mensaje del chat, sin estados ni metadata de Fogón). Una `question` se hace pasando la tarea a `blocked`, guardando el estado de origen en la metadata `fogon_resume_status` y asignándola al Chief of Staff; el límite de rechazos (D19) se cuenta en la metadata `fogon_rejects_<estado>` | Usa solo mecanismos validados en la Fase 0 (asignar dispara, metadata legible y escribible) |
 | D37 | (Cuenta reemplazada por D40.) En el piloto los agentes usan GitHub con un token *fine-grained* de la cuenta de Andrew, limitado a la organización `fogondev`; la protección de `master` exige PR pero no aprobación, porque GitHub no deja aprobar un PR propio. Docker de los agentes: una VM de Colima del usuario `fogon`, nunca el socket de Docker de Andrew | Elegido por Andrew sobre una cuenta bot aparte; compartir el socket de Docker anularía el aislamiento de D32 |
-| D38 | (Reemplazada por D40 para `fogondev/fogon`.) Durante el piloto, `fogondev/fogon.dev` y `fogondev/brigade-memory` son privados y sin protección de rama (el plan Free no la permite en repos privados); el push directo o forzado a `master` lo frena solo el hook guardián | Elegido por Andrew: costo cero en el piloto; revisar al pasar a la Fase 2 o al hacer público el sitio |
+| D38 | (Reemplazada por D40 para `fogondev/fogon`.) Durante el piloto, `fogondev/fogon.dev` y `fogondev/project-memory` son privados y sin protección de rama (el plan Free no la permite en repos privados); el push directo o forzado a `master` lo frena solo el hook guardián | Elegido por Andrew: costo cero en el piloto; revisar al pasar a la Fase 2 o al hacer público el sitio |
 | D39 | **Enmendada por D99:** el ADR lo escribe el agente con la skill de arquitectura y le pregunta directo al humano; la regla (decide el humano) no cambia. Las decisiones difíciles de revertir (stack, framework o runtime nuevo, base de datos, servicio externo, dependencias de producción) las elige el humano: el Architect escribe el ADR como `proposed` con 2 o 3 opciones, pros, contras y una recomendación, pregunta por D36, el Chief of Staff presenta las opciones sin decidir y el Architect acepta el ADR con la elección del humano | En FOGO-14 el Architect eligió Astro sin consultar; elegir tecnologías en un producto nuevo es una decisión de producto (D15) |
 | D40 | `fogondev/fogon` es público y tiene dos rulesets en `master` y `develop`: `protect-history` (sin borrado ni force push, sin excepciones) y `human-merges` (PR con 1 aprobación; solo los admins de la org pueden saltearlo) y `required-checks` (los jobs de `ci` y `security` en verde, D44; mismo bypass). Los agentes usan la cuenta bot `fogondev-agent` y su token *fine-grained*, y commitean con su identidad. **Enmienda (D97):** `required-checks` ya no exige `test`, que salió del CI; `coverage` corre esos tests | Elegido por Andrew al arrancar la Fase 2: la brigada va a tocar el repo que define su propio guard, así que la protección no puede depender solo del hook; con una cuenta bot GitHub distingue al agente del humano. Requiere que el bot no sea admin |
 | D41 | D26 se mantiene, pero en el MVP la CLI ejecuta los casos de uso de `fogon-core` en proceso, sin pasar por `fogond`; el daemon los expone después (la sincronización ya la expone, D95) | Elegido por Andrew: evita construir la API local antes de tener un caso de uso; los casos de uso viven en el core, así que no se reescriben |
@@ -216,9 +216,11 @@ Las primeras decisiones salen de la sesión de diseño inicial del 4 de diciembr
 | D111 | El perfil de harness por omisión depende del modelo: si `harness` falta, un perfil de agente es `lean` cuando su modelo es de frontera de un provider que Fogón conoce (`claude-code`: `opus`, `sonnet`, `haiku`, `claude-*`; `codex`: `gpt-*`, `codex-*`, `o1`/`o3`/`o4`; `gemini`: `gemini-*`; sin `model` se usa el del provider, que lo es) y `guided` para cualquier otro (un Qwen local, un modelo desconocido); un `harness` explícito siempre gana. `guided` es el mismo objetivo, criterios y límites que `lean` más un ciclo de trabajo ordenado (entender, planificar, cambiar en pasos chicos con los tests del proyecto, `fogon check`, reporte final), las descripciones de las skills del proyecto (y sus cuerpos, hasta 6000 bytes, si el provider no las carga a pedido), un reporte final de forma fija y sin sub-agentes | Un modelo chico gana con estructura y uno de frontera pierde con ella; la regla deja el caso común sin configurar y lo explícito manda. Los sub-agentes cuestan más de lo que rinden en modelos chicos (artículo, D98) |
 | D112 | Las evals son por tarea: un caso es una tarea con criterios de terminado numerados (`AC1`...), sin rol, y `expect` suma `criteria` (cada id con evidencia en el bloque ` ```criteria ` de un PR que abrió el agente, D109) y `problems` (lo que el agente reportó con `report_problem`, que en el contenedor es un comando de `fogon-agent-cli-emulator`). `fogon eval run --profile <perfil> [--harness lean\|guided]` corre los casos con ese perfil de agente (su modelo y su prompt base en el brief, sus skills instaladas) y rotula los registros; `fogon eval compare <A> <B>` pone dos corridas lado a lado en puntaje y costo. CI corre los casos con una corrida guionada por caso (una que pasa y una que falla), sin proveedor ni tokens; las corridas reales siguen siendo a mano (D86) | Cambiar un perfil de harness o un modelo se decide midiendo, no suponiendo (artículo, D98); el grading determinista no necesita un modelo, y los tests de los casos no se ejecutan en el host porque el código que escribe el agente no es de fiar |
 
+**Filas pendientes de marcar:** D6, D50, D51, D68, D72, D82 y D83 todavía nombran roles o compuertas (configurar "roles, workflow", métricas por rol y gate, funciones de equipo sobre los gates, un sandbox por rol). Describen el modelo anterior; el código ya usa un sandbox y un agente por proyecto. Marcarlas "Enmendada por D98" es una decisión de Andrew y queda abierta (`docs/PROGRESS.md`).
+
 ## Arquitectura general
 
-Fogón sigue una arquitectura de puertos y adapters: cada dependencia externa (orquestador, runtime, memoria, estado, provider) entra por una interfaz propia, y Multica es solo una implementación de `Orchestrator`. Este documento describe el modelo objetivo (D98); el código llega a él por etapas (E0 a E9, `docs/PROGRESS.md`).
+Fogón sigue una arquitectura de puertos y adapters: cada dependencia externa (orquestador, runtime, memoria, estado, provider) entra por una interfaz propia, y Multica es solo una implementación de `Orchestrator`. Este documento describe el modelo del harness v2 (D98), que el código ya implementa (etapas E0 a E9, `docs/PROGRESS.md`).
 
 ```mermaid
 flowchart LR
@@ -335,7 +337,7 @@ projects:
       - CI en verde
 ```
 
-`runtime` de un perfil es un nombre declarado en `runtimes`. `fogon sync` crea un agente de Multica por proyecto, con el nombre del proyecto, el prompt base y el modelo del perfil (D106). Un nombre de proyecto no puede ser el de un rol viejo (`developer`, `qa`, ...) mientras E4 no los borre.
+`runtime` de un perfil es un nombre declarado en `runtimes`. `fogon sync` crea un agente de Multica por proyecto, con el nombre del proyecto, el prompt base y el modelo del perfil (D106). Si el nombre de un proyecto coincide con el de un agente por rol de la versión anterior, `fogon sync` avisa que ese agente viejo se archiva primero (con `--confirm-deletes`, D106) y recién después crea el del proyecto.
 
 **Repo hogar:** `.fogon/` (specs, contratos, ADRs) vive solo en el repo marcado como `home`. En un monorepo es ese mismo repo. Los demás repos leen el contrato desde el hogar; su CI valida contra la versión del contrato que corresponde a la rama. Si el proyecto crece, el hogar se puede mover a un repo dedicado cambiando solo la configuración.
 
@@ -453,15 +455,15 @@ fogon/
 
 **`fogon doctor` verifica:** conexión a Multica y versión compatible; token válido con acceso al workspace; runtimes registrados y activos; CLIs logueados dentro de cada runtime; acceso a los repos de los proyectos con `gh`.
 
-**Estado de la migración:** `roles/`, `templates/workflow/`, los casos de evals por rol y el flujo de experimentos ya se borraron (etapa E4b del harness v2); `skills/` los reemplaza (`docs/PROGRESS.md`).
+**Estado de la migración:** terminada. `roles/`, `templates/workflow/`, los casos de evals por rol y el flujo de experimentos se borraron en la etapa E4b del harness v2; `skills/` los reemplaza. La historia de la brigada queda en la tabla de decisiones y en git (`docs/PROGRESS.md`).
 
 ## factory.yaml, estado y persistencia
 
 `factory.yaml` es la fuente de configuración de la máquina (orquestador, providers, runtimes y perfiles de agente); desde D94 los proyectos vienen de `.fogon/project.yaml` en cada carpeta abierta. El estado en SQLite guarda los IDs que el orquestador asignó a cada cosa.
 
-**Proyectos desde una carpeta (D93, D94).** `~/.fogon/folders.yaml` (`schema: 1`, `folders:` con una entrada por carpeta: `path` (ruta absoluta) y un `name` opcional, el del proyecto, que permite quitar una carpeta que ya no existe; una cadena suelta con la ruta también se lee) lista las carpetas abiertas en la máquina; `fogon project add <ruta> [--name <n>]` agrega una y `fogon project remove <nombre>` la quita (nunca toca la carpeta; el próximo `fogon sync` archiva el proyecto en Multica). Cada carpeta trae su proyecto en `.fogon/project.yaml`: `schema: 1` más los campos de una entrada de `projects[]` (`name`, `repos`, `base_branch`, `done_criteria` y `agent_profile`; los nombres exactos los fija la etapa E3), con las mismas validaciones y claves desconocidas rechazadas. Un `agent_profile` ausente significa el perfil por defecto de `factory.yaml` (los perfiles son de la máquina, el repo solo nombra uno). Al cargar, los proyectos son los de `factory.yaml` y después uno por carpeta, en el orden de la lista; un nombre repetido es un error que nombra las dos fuentes, un `project.yaml` inválido es un error de carga que nombra el archivo, y una carpeta que ya no existe se saltea con un aviso. La lista de carpetas se busca junto al `factory.yaml` en uso cuando este vive en una carpeta `.fogon/` (`~/.fogon/factory.yaml`); con un `factory.yaml` en otro lugar no hay carpetas abiertas.
+**Proyectos desde una carpeta (D93, D94).** `~/.fogon/folders.yaml` (`schema: 1`, `folders:` con una entrada por carpeta: `path` (ruta absoluta) y un `name` opcional, el del proyecto, que permite quitar una carpeta que ya no existe; una cadena suelta con la ruta también se lee) lista las carpetas abiertas en la máquina; `fogon project add <ruta> [--name <n>]` agrega una y `fogon project remove <nombre>` la quita (nunca toca la carpeta; el próximo `fogon sync` archiva el proyecto en Multica). Cada carpeta trae su proyecto en `.fogon/project.yaml`: `schema: 1` más los campos de una entrada de `projects[]` (`name`, `repos`, `base_branch`, `done_criteria` y `agent_profile`), con las mismas validaciones y claves desconocidas rechazadas. Un `agent_profile` ausente significa el perfil por defecto de `factory.yaml` (los perfiles son de la máquina, el repo solo nombra uno). Al cargar, los proyectos son los de `factory.yaml` y después uno por carpeta, en el orden de la lista; un nombre repetido es un error que nombra las dos fuentes, un `project.yaml` inválido es un error de carga que nombra el archivo, y una carpeta que ya no existe se saltea con un aviso. La lista de carpetas se busca junto al `factory.yaml` en uso cuando este vive en una carpeta `.fogon/` (`~/.fogon/factory.yaml`); con un `factory.yaml` en otro lugar no hay carpetas abiertas.
 
-**Ejemplo de factory.yaml (borrador; los nombres los fija la etapa E3):**
+**Ejemplo de factory.yaml** (`factory.example.yaml` documenta cada clave):
 
 ```yaml
 orchestrator:
@@ -482,7 +484,11 @@ agent_profiles:
     model: opus
     runtime: local          # nombre o ID; si no existe se crea
     effort: high
-    harness: lean           # lean (por defecto) o guided
+    harness: lean           # lean o guided; sin él depende del modelo (D111)
+    limits:                 # límites reales de una corrida (D103); opcional
+      tokens: 400000
+      minutes: 60
+    pace: use_budget        # use_budget (por defecto) o finish_fast
   - name: local-small
     provider: codex
     model: qwen-local       # ejemplo de modelo chico
@@ -495,19 +501,30 @@ projects:
     repos: [{ url: github.com/me/my-saas, home: true }]
     base_branch: develop
     agent_profile: default
+    done_criteria:
+      - CI en verde
+
+human:
+  language: es-AR
 ```
 
 **Estado (SQLite):** mapeos al estilo Terraform entre las entidades de Fogón y las del orquestador.
 
 | Tabla | Qué guarda |
 | --- | --- |
-| `runtimes` | ID Fogón, nombre, tipo, requerimientos, ID en el orquestador, estado |
-| `agent_profiles` | ID Fogón, nombre, proveedor, modelo, runtime asignado, esfuerzo, perfil de harness |
-| `projects` | ID Fogón, repos, rama base, perfil de agente, ID del agente en el orquestador |
-| `sessions` | ID Fogón, proyecto, ID del chat en el orquestador |
-| `problem_reports` | Reportes de `report_problem`: sesión, qué falló, cuándo |
-| `sync_runs` | Historial de cada `fogon sync`: qué creó, cambió o borró |
-| `memory_proposals` | Propuestas de memoria pendientes, aprobadas o rechazadas |
+| `runtimes` | ID Fogón, nombre, tipo, ID en el orquestador |
+| `agents` | El agente de cada proyecto: nombre, provider, runtime, ID en el orquestador y proyecto (un agente por proyecto, D105) |
+| `projects` | ID Fogón, nombre, repo hogar, ID en el orquestador |
+| `workflows` | El workflow por defecto de Multica enlazado a cada proyecto |
+| `registry_repos` | Repos que `fogon sync` agregó al workspace de Multica |
+| `sync_runs`, `sync_changes` | Historial de cada `fogon sync`: qué creó, cambió o borró |
+| `chats`, `chat_sessions`, `chat_tasks` | Los chats de cada proyecto, su sesión de Multica y las tareas de cada uno (D110) |
+| `skill_loads` | Qué skill cargó el agente en qué tarea; alimenta las perspectivas (D110) |
+| `problems` | Reportes de `report_problem` agrupados por tipo y resumen (D103) |
+| `approval_cards` | Tarjetas de aprobación de permisos pedidas por el agente |
+| `metric_issues`, `metric_runs`, `metric_usage`, `metric_status_changes` | Corridas, tokens y costo por proyecto y por tarea, para Actividad |
+
+La memoria (propuestas y lecciones) vive en la base de Brasa (`memory.db`), no en el estado general.
 
 **SQLite y el paso a una base remota:** el cambio es fácil solo si se prepara desde el día uno.
 

@@ -23,7 +23,7 @@
 - [x] Write the 5 `ROLE.md` files (chief-of-staff, architect, developer, devops, ciso)
 - [x] Write the per-role Claude Code `settings.json`: generated from each ROLE.md by `tools/roles/build.rb`, guard hook `tools/roles/guard.py`, installed with `tools/roles/install.sh` (end-to-end probe passed) (retired in FOGO-29; replaced by `fogon permissions install` and `fogon guard`)
 - [x] Agent runtime for `fogon`: own Docker (Colima) and GitHub access (D37)
-- [x] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions): `fogondev/brigade-memory`
+- [x] Create the role memory repo (one `MEMORY.md` per role + reflection/proposal instructions): `fogondev/project-memory`
 - [x] Define the fogon.dev scope (pages, endpoints, data model, definition of done): docs/phase1/fogon-dev-scope.md
 - [x] Create CI templates for the fogon.dev repo: security workflow (gitleaks, semgrep `p/default`, trivy); lint, tests and E2E added by DevOps in FOGO-14
 - [x] Load agents into Multica: 5 agents on the `fogon` runtime (Opus for Architect and CISO, Sonnet for the rest), workflow "Fogón brigade" (`templates/workflow/brigade.json`, `tools/workflow/render.py`), project `fogon.dev` with its repo
@@ -33,21 +33,22 @@
 
 ## Phase 2: Fogón MVP
 
-### Harness v2 (D98 to D105)
+### Harness v2 (D98 to D112)
 
 Fogón moves from a role brigade with gates to a lean harness: the project is the unit, one main agent per chat session, per-project memory, roles as on-demand skills, verification at the end (article: https://claude.dev/blog/unhobbling-agent-harnesses/). Plan and specs: `odd/tasks/harness-v2.md`; one branch and PR per stage against `feat/harness-v2`.
 
-- [~] E0: `docs/DESIGN.md` describes the new model and why we changed (D98 to D105, replaced decisions marked), PROGRESS, the desktop v1 plan closed
-- [ ] E1: memory per project (Brasa `space=<project>`); `fogon-mcp` takes the project instead of the role
-- [ ] E2: `roles/*/ROLE.md` become `skills/<name>/SKILL.md` (security, architecture, infra, frontend, backend, qa); `SkillPack` replaces `BrigadePack`
-- [~] E3: one agent per project: `agent_profiles`/`agent_profile`/`done_criteria` in `factory.yaml`/`project.yaml`, the base prompt, SQLite (`agents.project`) and the Multica sync, the install per project agent, the chat to the project's agent, the bridge bound to the project (D106, D107). `Role` itself leaves the code in E4
-- [x] E4: delete workflow, gates, handoff, transitions, routing, the ci-gate agent, per-role permissions, `/brigade` and `/line`, per-role evals cases, the experiments flow. E4a (the role screens and their fogond API) done in #262 (D108)
-- [~] E4b: delete `roles/`, the per-role eval cases and records, `templates/workflow/`, `tools/workflow/`, the experiments flow (`docs/experiments/`, its workflow, scripts and `make experiment`), `.fogon/reviews/`, and the gallery-only UI components; `.fogon/project.yaml` takes the one-agent shape
-- [x] E5: `fogon check`, the final deterministic check, shown on The Pass
+- [x] E0: `docs/DESIGN.md` describes the new model and why we changed (D98 to D105, replaced decisions marked), PROGRESS, the desktop v1 plan closed (#258)
+- [x] E1: memory per project (Brasa `space=<project>`); `fogon-mcp` takes the project instead of the role (#259)
+- [x] E2: `roles/*/ROLE.md` become `skills/<name>/SKILL.md` (security, architecture, infra, frontend, backend, qa); `SkillPack` replaces `BrigadePack` (#260)
+- [x] E3: one agent per project: `agent_profiles`/`agent_profile`/`done_criteria` in `factory.yaml`/`project.yaml`, the base prompt, SQLite (`agents.project`) and the Multica sync, the install per project agent, the chat to the project's agent, the bridge bound to the project (D106, D107) (#261)
+- [x] E4: delete workflow, gates, handoff, transitions, routing, the ci-gate agent, per-role permissions, `/brigade` and `/line`, per-role evals cases, the experiments flow. E4a (the role screens and their fogond API) in #262 (D108)
+- [x] E4b: `Role`, `BrigadePack`, `roles/`, the per-role eval cases and records, `templates/workflow/`, `tools/workflow/`, the experiments flow and `.fogon/reviews/` deleted; `.fogon/project.yaml` takes the one-agent shape (#263)
+- [x] E5: `fogon check`, the final deterministic check, shown on The Pass (#264)
 - [x] E6: turn meter with real limits and the `report_problem` MCP tool (#265)
-- [x] E7: desktop: opening a chat means picking a project (several chats per project); perspectives row from skill loads; Activity per project; Chief of Staff leftovers removed
-- [~] E8: harness profiles `lean`/`guided` per agent profile (default by provider and model, D111); evals per task instead of per role: three cases, `fogon eval run --profile`, `fogon eval compare` (D112)
-- [ ] E9: final sweep (no role agents or mandatory delegation left in code, config or docs) and the PR to `develop`
+- [x] E7: desktop: opening a chat means picking a project (several chats per project); perspectives row from skill loads; Activity per project; Chief of Staff leftovers removed (#266)
+- [x] E8: harness profiles `lean`/`guided` per agent profile (default by provider and model, D111); evals per task instead of per role: three cases, `fogon eval run --profile`, `fogon eval compare` (D112) (#267)
+- [x] E9: final sweep (no role agents or mandatory delegation left in code, config or docs: what remains is history, review-finding labels and skill or perspective names), README, DESIGN and PROGRESS brought up to date, desktop captures reviewed, full suites green. Next: an independent verification of the whole feature and the PR to `develop`
+- [ ] Open for Andrew: D6, D50, D51, D68, D72, D82 and D83 still name roles or gates and are not marked "Enmendada"; the `card` required check on `develop` has to leave the ruleset (no workflow reports it any more, so a PR to `develop` cannot meet it); the comments in `.gitignore`, `pnpm-workspace.yaml` and `tools/runtime/fogon-runtime.sh` still say "brigade", DevOps or CISO (outside the E9 edit surface)
 
 > **Superseded by D98 (harness v2):** the brigade described below (roles, gates, presets, brigade evals) is replaced by one agent per project session; the notes stay as history.
 >

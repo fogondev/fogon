@@ -4,7 +4,7 @@ Principios de interfaz y flujos para la app de escritorio, la CLI y la web.
 Se basan en lo que Rakazo resolvió bien (Apache-2.0, `github.com/elie222/rakazo`), adaptado a Fogón.
 Los diseños de referencia están en el lienzo "Fogón — Propuestas de identidad".
 
-Regla general: **no reinventar patrones que ya funcionan**. Fogón se diferencia en la cocina (brigada, estaciones, compuertas, el pase, memoria por rol), no en cómo se hace un chat o una pantalla de configuración.
+Regla general: **no reinventar patrones que ya funcionan**. Fogón se diferencia en la cocina (proyectos, un agente por proyecto, skills, el chequeo final, el pase, memoria por proyecto), no en cómo se hace un chat o una pantalla de configuración.
 
 ---
 
@@ -16,7 +16,7 @@ Regla general: **no reinventar patrones que ya funcionan**. Fogón se diferencia
 4. **Un solo interlocutor, todo visible.** Solo el agente habla con el humano (D15). Todo lo demás se puede mirar en modo solo lectura: Activity, el historial de cada ticket y lo que el agente hizo en cada corrida.
 5. **Revelación progresiva.** Cada pantalla muestra lo mínimo para la tarea común. Lo avanzado va detrás de una única sección "Advanced", sin subsecciones anidadas.
 6. **Los permisos crecen desde el uso.** Se arranca estricto. Las listas de permitidos y bloqueados se completan desde tarjetas de aprobación reales, no desde categorías adivinadas en un formulario.
-7. **La identidad es el único color.** La interfaz es neutra. El color se reserva para la identidad de cada rol y para el fuego (estado de la cocina). Ver la sección 8.
+7. **La identidad es el único color.** La interfaz es neutra. El color se reserva para la identidad de cada perspectiva y para el fuego (estado de la cocina). Ver la sección 8.
 
 ---
 
@@ -28,10 +28,10 @@ Flujo (máximo 3 pantallas antes del chat):
 
 1. **Bienvenida.** "Continue with GitHub" o "Use my GitHub CLI session". Chequeo automático de la estufa: `fogond`, CLIs detectados (`claude`, `codex`, `gemini`), `gh`.
 2. **Dónde corre la cocina.** "This computer" (daemon local) o "Connect to an existing fogond" (por ejemplo, la Mac mini). Es el mismo patrón que la primera ejecución del escritorio de Rakazo ("This computer" / "Existing instance").
-3. **Traer un proyecto.** Elegir una carpeta. Si tiene `.fogon/`, se importa la brigada del equipo (D28). Si no, se ofrece la brigada por defecto.
-4. **Se abre el chat del agente**, con un mensaje de bienvenida que resume la brigada y propone un primer ticket.
+3. **Traer un proyecto.** Elegir una carpeta. Si tiene `.fogon/`, se importa la configuración del proyecto (`.fogon/project.yaml`). Si no, se ofrece una por defecto.
+4. **Se abre el chat del agente**, con un mensaje de bienvenida que resume el proyecto y propone un primer ticket.
 
-Lo que **no** va en el onboarding: elegir provider por rol, permisos, personalidad, memoria. Todo eso tiene valores por defecto razonables y se ajusta después, o se pide en el chat ("hacé al CISO más estricto").
+Lo que **no** va en el onboarding: elegir provider por proyecto, permisos, personalidad, memoria. Todo eso tiene valores por defecto razonables y se ajusta después, o se pide en el chat ("cargá siempre la skill de seguridad").
 
 Durante el MVP, la URL y el token de Multica se piden en el paso 2 si el usuario elige un orquestador externo.
 
@@ -41,18 +41,18 @@ Durante el MVP, la URL y el token de Multica se piden en el paso 2 si el usuario
 
 Cada proyecto tiene varios chats; cada chat es una sesión del agente con la memoria de ese proyecto. Las **perspectivas** (seguridad, arquitectura, infra, frontend, backend, QA) son skills que el agente carga: una fila de personajes atenuados que se iluminan mientras su skill está cargada.
 
-- **Composer:** Enter envía. Se puede seguir escribiendo mientras la brigada trabaja. **Stop** detiene la ejecución actual del agente, no la de toda la brigada.
-- **`@` en el composer** menciona un ticket, un rol, un repo o un archivo como contexto. No cambia a quién se le habla: el mensaje siempre va al agente (D15).
+- **Composer:** Enter envía. Se puede seguir escribiendo mientras el agente trabaja. **Stop** detiene la ejecución actual del agente.
+- **`@` en el composer** menciona un ticket, un repo o un archivo como contexto. No cambia a quién se le habla: el mensaje siempre va al agente (D15).
 - **`/` al inicio** ejecuta una acción o skill: `/plan`, `/status`, `/summary`, `/fire`.
 - **Tarjetas en el chat:**
   - *Pregunta* con opciones de un toque (y siempre texto libre).
-  - *Plan propuesto:* ticket, subtareas, rol y estación de cada una; acciones **Start cooking** / **Change plan**.
+  - *Plan propuesto:* ticket, subtareas y estación de cada una; acciones **Start cooking** / **Change plan**.
   - *Pregunta reenviada:* "Seguridad pregunta, a través mío: …". Muestra la perspectiva de origen con su color.
   - *Aprobación* (sección 5).
   - *Subagente:* estado **Running**, **Completed** o **Failed**, sin chat propio.
   - *Order up:* un ticket llegó al pase, con enlace a la vista del pase.
-- **Cambios por chat con Undo.** Si el usuario pide cambiar algo de la brigada ("que el dev-front use Codex"), el agente lo hace y muestra **Undo** en el chat, como Rakazo con las instrucciones de los bots.
-- **Mensajes entre agentes:** se muestran como "Messaged" / "Message from" con el nombre del rol; al hacer clic se abre el intercambio en solo lectura.
+- **Cambios por chat con Undo.** Si el usuario pide cambiar algo del proyecto ("que este proyecto use Codex"), el agente lo hace y muestra **Undo** en el chat, como Rakazo con las instrucciones de los bots.
+- **Mensajes entre agentes:** se muestran como "Messaged" / "Message from" con el nombre del agente; al hacer clic se abre el intercambio en solo lectura.
 
 ---
 
