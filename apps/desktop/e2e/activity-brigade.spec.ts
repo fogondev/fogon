@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { captureWidths } from "./captures.ts";
 import { Kitchen } from "./harness.ts";
 
 // A11 and A12 against a real `fogond` on the seeded kitchen: the brigade the daemon reads from Multica and the
@@ -71,7 +72,7 @@ test("activity shows the runs and the stats of the last 7 days (AC44, AC45)", as
       await expect(page.getByText("Activity failed")).toBeHidden();
       await page.screenshot({ path: `e2e/screenshots/activity-${theme}.png` });
       // The stats sit below the runs: capture them scrolled into view, wide and at the narrowest window.
-      for (const width of [1440, 820]) {
+      for (const width of captureWidths([1440, 820])) {
         await page.setViewportSize({ width, height: 900 });
         await page.locator("[data-page-body]").evaluate((body) => {
           body.scrollTop = body.scrollHeight;

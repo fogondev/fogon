@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { captureWidths } from "./captures.ts";
 import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
 
 // The screens harness of the design loop (odd/tasks/desktop-design-system.md, T1): every route of the app with
@@ -30,7 +31,7 @@ async function capture(
 ): Promise<void> {
   for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme });
-    for (const width of widths) {
+    for (const width of captureWidths(widths)) {
       await page.setViewportSize({ width, height: HEIGHT });
       await ready();
       await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 });
@@ -325,7 +326,7 @@ async function captureStates(page: Page): Promise<void> {
       ["activity", "/activity"],
       ["brigade", "/brigade"],
     ] as const) {
-      for (const width of [1440, 820] as const) {
+      for (const width of captureWidths([1440, 820] as const)) {
         await page.setViewportSize({ width, height: HEIGHT });
         await page.goto(path);
         await expect(page.locator('[aria-busy="true"]').first()).toBeVisible({ timeout: 10_000 });
@@ -361,7 +362,7 @@ async function captureStates(page: Page): Promise<void> {
       ["service", "/service"],
       ["line", "/line"],
     ] as const) {
-      for (const width of [1440, 820] as const) {
+      for (const width of captureWidths([1440, 820] as const)) {
         await page.setViewportSize({ width, height: HEIGHT });
         await page.goto(path);
         await expect(page.getByText("Multica did not answer").first()).toBeVisible({
@@ -385,7 +386,7 @@ async function captureStates(page: Page): Promise<void> {
       }));
       await route.fulfill({ json: { ...body, rail: [], pass: [], burners } });
     });
-    for (const width of [2560, 1440, 820] as const) {
+    for (const width of captureWidths([2560, 1440, 820] as const)) {
       await page.setViewportSize({ width, height: HEIGHT });
       await page.goto("/service");
       await expect(page.getByText("Nothing is waiting at the pass")).toBeVisible({
@@ -689,6 +690,7 @@ test("captures the pass with pull requests, checks and an approval card", async 
     // The two decisions' dialogs, open: only opened and closed, nothing is sent.
     for (const theme of THEMES) {
       await page.emulateMedia({ colorScheme: theme });
+      // Both widths always: at 820 the buttons are the pinned bar's, a different path from the aside's.
       for (const width of [1440, 820] as const) {
         await page.setViewportSize({ width, height: HEIGHT });
         for (const [name, button] of [

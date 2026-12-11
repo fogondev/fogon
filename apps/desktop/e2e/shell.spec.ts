@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { captureWidths } from "./captures.ts";
 import { Kitchen } from "./harness.ts";
 
 // The adaptive shell (odd/tasks/desktop-design-system.md, T3): the sidebar expanded, as an icon rail and as the rail
@@ -66,7 +67,7 @@ test("captures the shell expanded, as a rail and with the rail opened, in both t
   await expect(sidebar(page).getByRole("link", { name: "waitlist-api" })).toBeVisible();
   for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme });
-    for (const width of [2560, 1440, 1100] as const) {
+    for (const width of captureWidths([2560, 1440, 1100] as const)) {
       await page.setViewportSize({ width, height: HEIGHT });
       await expect(sidebar(page)).toHaveAttribute("data-sidebar", "expanded");
       await settle(page, width);

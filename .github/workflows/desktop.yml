@@ -157,7 +157,11 @@ jobs:
       # The E2E harness starts a real fogond and the Multica emulator, and brings the state to synced with `fogon`.
       - run: cargo build --locked -p fogon-daemon -p fogon-cli -p fogon-multica-emulator
       - run: pnpm --filter desktop exec playwright install --with-deps chromium
+      # A pull request renders and checks every screen once per theme (1440); a push to develop or master also
+      # captures the full width matrix of the design loop (apps/desktop/e2e/captures.ts).
       - run: pnpm --filter desktop e2e
+        env:
+          FOGON_E2E_CAPTURES: ${{ github.event_name == 'pull_request' && 'smoke' || 'full' }}
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
