@@ -178,7 +178,7 @@ reports, auto-update) turned off. It needs only HTTPS to `api.anthropic.com`; no
 is blocked either (ADR 0014, decision 2A). That means the default bridge can also reach host services (the Linux
 gateway, Colima's `host.lima.internal`), the local network and a cloud metadata endpoint if there is one. If you run
 unauthenticated services on your machine, know that a run could reach them. An allow-list proxy waits until community
-brigades are evaluated (D52).
+harness profiles are evaluated (D52, D112).
 
 ### What the token cap does not see
 
