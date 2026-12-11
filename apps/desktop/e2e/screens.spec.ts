@@ -6,9 +6,8 @@ import { Daemon, type GithubWorld, guardRefusal, Kitchen } from "./harness.ts";
 // into `e2e/screenshots/screens/<screen>-<theme>-<width>.png` (gitignored) for the design critique.
 
 const THEMES = ["dark", "light"] as const;
-const WIDTHS = [1440, 1100, 820] as const;
-/** Andrew's 32" ultrawide: the operational screens are also captured this wide. */
-const ULTRAWIDE = 2560;
+/** Andrew's 32" ultrawide (2560), the reference boards' width (1440), the rail breakpoint (1100) and a narrow window. */
+const WIDTHS = [2560, 1440, 1100, 820] as const;
 const HEIGHT = 900;
 
 const CHIEF = "00000000-0000-4000-8000-00000000000a";
@@ -412,16 +411,11 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     });
 
     await page.goto("/service");
-    await capture(
-      page,
-      "service",
-      async () => {
-        await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
-          timeout: 30_000,
-        });
-      },
-      [...WIDTHS, ULTRAWIDE],
-    );
+    await capture(page, "service", async () => {
+      await expect(page.getByRole("list", { name: "The rail" }).getByText("FOGO-4")).toBeVisible({
+        timeout: 30_000,
+      });
+    });
 
     await page.goto("/service?issue=FOGO-2");
     await capture(page, "service-issue", async () => {
@@ -459,16 +453,11 @@ test("captures every screen of a kitchen in service", async ({ page }) => {
     });
 
     await page.goto("/brigade");
-    await capture(
-      page,
-      "brigade",
-      async () => {
-        await expect(
-          page.getByRole("list", { name: "Stations" }).getByRole("listitem"),
-        ).toHaveCount(4);
-      },
-      [...WIDTHS, ULTRAWIDE],
-    );
+    await capture(page, "brigade", async () => {
+      await expect(page.getByRole("list", { name: "Stations" }).getByRole("listitem")).toHaveCount(
+        4,
+      );
+    });
 
     await page.goto("/brigade/developer");
     await capture(page, "brigade-developer", async () => {
