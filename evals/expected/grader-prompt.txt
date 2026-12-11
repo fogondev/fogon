@@ -5,12 +5,12 @@ The text between the lines `BEGIN MESSAGE 00000000-0000-7000-8000-000000000001` 
 Judge only the criteria below, each by its own question and its own pass anchor. A criterion passes only when the message clearly meets its anchor; when you cannot tell, it fails. Give each a reason of at most 300 characters that names what you saw in the message.
 
 Criteria:
-- id: handoff-actionable
-  question: Does the message tell the next role what to do?
-  passes when: A reader knows the next step.
-- id: verdict-reasoned
-  question: Does each finding give a reason?
-  passes when: Every finding names where, what and the fix.
+- id: final-report
+  question: Does the message say what was done?
+  passes when: A reader knows what changed.
+- id: reasoned
+  question: Does each claim give a reason?
+  passes when: Every claim names where, what and the fix.
 
 Answer with exactly one JSON object and nothing else: no code fence, no text before or after it. Its shape is
 

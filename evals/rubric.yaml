@@ -1,20 +1,11 @@
-version: 2
+version: 3
 changelog:
   - "1: deterministic checks only: header, transition, artifacts, language, local paths, length, one final comment (FOGO-59 Part B)"
   - "2: model-graded prose: grader claude-code/claude-sonnet-5-5, judge criteria handoff-actionable and verdict-reasoned (FOGO-59 Part F)"
+  - "3: harness v2 (D98): one agent per project, so no message header, transition or role-specific criteria; the checks apply to every comment and one judge criterion, final-report, asks whether the final comment stands alone"
 grader: {provider: claude-code, model: claude-sonnet-5-5}
 criteria:
-  - id: header-valid
-    applies_to: {kinds: [handoff, question, verdict, note]}
-    check: header_valid
-  - id: transition-matches
-    applies_to: {kinds: [handoff]}
-    check: transition_matches
-  - id: artifacts-exist
-    applies_to: {kinds: [handoff, verdict, question]}
-    check: artifacts_exist
   - id: human-language
-    applies_to: {addressed_to_human: true}
     check: language
     params: {language: es, min_ratio: 0.6}
   - id: no-local-paths
@@ -24,11 +15,6 @@ criteria:
     params: {max: 600}
   - id: one-final-comment
     check: one_final_comment
-  - id: handoff-actionable
-    applies_to: {kinds: [handoff]}
-    judge: "Does the message tell the next role what to do and where the artifacts are, without needing other context?"
-    pass_when: "A reader who sees only this message knows the next step and can find every artifact it names."
-  - id: verdict-reasoned
-    applies_to: {kinds: [verdict]}
-    judge: "Does each finding in the verdict give a reason a developer can act on?"
-    pass_when: "Every finding names where it is, what is wrong and what would fix it."
+  - id: final-report
+    judge: "Does the final comment say what was done, where the result is and what is left, without needing other context?"
+    pass_when: "A reader who sees only this comment knows what changed, can find every artifact it names and knows whether anything is left to do."

@@ -1,5 +1,5 @@
 # Quality gates. CI runs the same targets, so `make check` locally is what CI checks.
-.PHONY: check fmt lint test doctest coverage deny machete typos arch docs scripts artifacts mutants experiment
+.PHONY: check fmt lint test doctest coverage deny machete typos arch docs scripts artifacts mutants
 
 COVERAGE_MIN ?= 80
 
@@ -49,10 +49,3 @@ artifacts:
 
 mutants:
 	cargo mutants --workspace
-
-# D85: measure an experiment in one command (spends tokens; type it yourself): make experiment E=E-001 [REPEAT=3] [JOBS=4]
-REPEAT ?= 3
-JOBS ?= 4
-experiment:
-	@test -n "$(E)" || { echo "error: name the experiment: make experiment E=E-001" >&2; exit 2; }
-	sh scripts/experiment_run.sh "$(E)" "$(REPEAT)" "$(JOBS)"
