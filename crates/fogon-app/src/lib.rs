@@ -10,7 +10,9 @@
 mod local;
 mod runtime;
 
-pub use local::{LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over};
+pub use local::{
+    LocalBus, LocalControl, LocalNode, NotifyWaker, SWEEP_EVERY, build_local, build_local_over,
+};
 pub use runtime::{
     ClaudeCodeSetup, LauncherKind, RuntimeHandle, RuntimeParts, RuntimeSettings,
     build_remote_runtime, claude_code_parts, register_runtime, start_runtime,
