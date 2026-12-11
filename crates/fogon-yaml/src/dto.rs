@@ -99,13 +99,11 @@ struct LimitsDto {
     minutes: Option<i64>,
 }
 
-/// One entry of a project's `allow`: `{command: <program>}` or `{multica: <words>}`. The core says
-/// whether it has exactly one of them.
+/// One entry of a project's `allow`: `{command: <program>}`. The core says whether it has one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AllowDto {
     command: Option<String>,
-    multica: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -260,7 +258,6 @@ impl FileDto {
                         .into_iter()
                         .map(|entry| AllowDraft {
                             command: entry.command,
-                            multica: entry.multica,
                         })
                         .collect(),
                 })

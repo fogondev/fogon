@@ -26,7 +26,7 @@ pub struct InstallOptions {
     pub attribution: bool,
     /// How the memory MCP server starts for each agent (ADR 0010); `None` writes no `mcp.json`.
     pub mcp: Option<McpSettings>,
-    /// The orchestrator's host, which the agents' sandbox lets `multica` reach (D68). Read from
+    /// The orchestrator's host, which the agents' sandbox lets the agent's tools reach (D68). Read from
     /// the factory configuration, never written into the repository.
     pub orchestrator_host: Option<String>,
     /// Claude Code's OS sandbox in every agent's settings (D68). `false` only where a microVM is
@@ -151,7 +151,7 @@ pub trait PermissionsInstaller {
 }
 
 /// The policy of each station: [`agent_policy`] plus what the human allowed from an approval
-/// card for that station (D59). The guard reads one `commands` and one `multica`, so the policy
+/// card for that station (D59). The guard reads one `commands`, so the policy
 /// file stays the single source (D17).
 pub(super) fn policies(options: &InstallOptions) -> Vec<AgentPolicy> {
     options
@@ -162,12 +162,9 @@ pub(super) fn policies(options: &InstallOptions) -> Vec<AgentPolicy> {
             policy.limits = agent.limits;
             policy.turn_meter = agent.limits.is_some();
             for rule in options.allow.get(&agent.station).into_iter().flatten() {
-                let (list, entry) = match rule {
-                    AllowRule::Command(program) => (&mut policy.commands, program),
-                    AllowRule::Multica(words) => (&mut policy.multica, words),
-                };
-                if !list.contains(entry) {
-                    list.push(entry.clone());
+                let AllowRule::Command(program) = rule;
+                if !policy.commands.contains(program) {
+                    policy.commands.push(program.clone());
                 }
             }
             policy

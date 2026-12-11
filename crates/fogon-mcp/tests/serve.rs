@@ -274,12 +274,10 @@ fn without_the_run_environment_it_refuses_to_start_and_names_the_variable() {
 }
 
 #[test]
-fn no_multica_variable_matters_to_it() {
-    let source = include_str!("../src/gateway.rs");
-    assert!(!source.contains("MULTICA_"));
+fn an_unrelated_secret_in_the_environment_never_reaches_stdout() {
     let fake = gateway(200, r#"{"content":"x","is_error":false}"#);
     let mut cmd = command(fake.port);
-    cmd.env("MULTICA_TOKEN", "mat_leak");
+    cmd.env("UNRELATED_TOKEN", "tok_leak");
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -287,5 +285,5 @@ fn no_multica_variable_matters_to_it() {
         .unwrap();
     drop(child.stdin.take());
     let output = child.wait_with_output().unwrap();
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("mat_leak"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("tok_leak"));
 }

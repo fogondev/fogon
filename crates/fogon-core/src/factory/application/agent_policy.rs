@@ -13,9 +13,6 @@ pub struct AgentPolicy {
     pub deny_write: Vec<String>,
     /// Allowed commands: the agent's own, then the stack commands.
     pub commands: Vec<String>,
-    /// Always empty now: the agent has no `multica` CLI (the field goes with the allow rule that
-    /// still names it, in R8).
-    pub multica: Vec<String>,
     /// Whether the network tools are allowed.
     pub network: bool,
     /// `git` confined to the working directory (FOGO-74).
@@ -68,7 +65,6 @@ pub fn agent_policy(station: &str, stack: &StackCommands) -> AgentPolicy {
         write: vec!["**".to_owned()],
         deny_write: DENY_WRITE.map(str::to_owned).into(),
         commands,
-        multica: Vec::new(),
         network: false,
         git_scope: None,
         gh: None,
@@ -125,10 +121,5 @@ mod tests {
             assert!(policy.commands.iter().any(|c| c == program), "{program}");
         }
         assert_eq!(policy.gh, None, "gh is unrestricted");
-        assert!(
-            !policy.commands.iter().any(|c| c == "multica"),
-            "the agent has no multica CLI"
-        );
-        assert_eq!(policy.multica, [] as [std::string::String; 0]);
     }
 }

@@ -28,15 +28,15 @@ Read it before doing any work, and re-read the relevant section before each phas
 
 ## Phases (summary; details in docs/DESIGN.md)
 
-- Phase 0: validations (hours). Multica API/CLI checks listed under "Mapeo del puerto Orchestrator a Multica".
+- Phase 0: validations (hours) of the external orchestrator the process started on (later replaced by the own orchestrator, see `docs/DESIGN.md`).
 - Phase 1: the process by hand, no Fogón code. Role instructions with one Claude Code `settings.json` each, memory repo,
-  CI templates, loaded manually into Andrew's Multica. Test project: fogon.dev (landing, waitlist API, devlog, deploy).
+  CI templates, loaded manually into Andrew's orchestrator. Test project: fogon.dev (landing, waitlist API, devlog, deploy).
   (Harness v2 later replaced the roles with one agent per project and skills; see `docs/DESIGN.md`.)
-- Phase 2: Fogón MVP. Rust core (`fogond`, CLI, MCP memory with rmcp), `MulticaAdapter`, host runtime,
+- Phase 2: Fogón MVP. Rust core (`fogond`, CLI, MCP memory with rmcp), an orchestrator adapter, host runtime,
   basic Tauri 2 + React desktop app. From week 3 the project agent builds Fogón itself (dogfooding).
 - Phase 3: measure for 2-3 weeks with the metrics in docs/DESIGN.md.
 - Phase 4: v2 (workflow service that enforces gates, Graphiti memory backend, remote and Docker runtimes, chat gateway).
-- Phase 5: own orchestrator inside `fogond` (inspired by Multica) and polished desktop/mobile apps.
+- Phase 5: own orchestrator inside `fogond` and polished desktop/mobile apps.
 
 ## UI work
 
@@ -48,7 +48,7 @@ Read it before doing any work, and re-read the relevant section before each phas
 
 ## Environment
 
-- Andrew's Multica runs on his own server (self-hosted). Ask for its URL and token when needed; never write them
+- Andrew's orchestrator server runs on his own machine (self-hosted, or local inside `fogond`). Ask for its URL and token when needed; never write them
   into files that go to git. Use `.env` (gitignored).
 - Agent runtime for the pilot: Andrew's Mac mini, host runtime, with Claude Code logged in with his subscription.
 - GitHub organization: `fogondev`. Domain: `fogon.dev`.
@@ -57,7 +57,7 @@ Read it before doing any work, and re-read the relevant section before each phas
 
 - Target repo layout is in the "Monorepo y onboarding" section of `docs/DESIGN.md` (Cargo workspace in `crates/`,
   desktop app in `apps/desktop/`, skills in `skills/`).
-- Ports and adapters: nothing outside `fogon-orchestrator` talks to Multica directly.
+- Ports and adapters: nothing outside `fogon-orchestrator` talks to the orchestrator server directly.
 - One branch per task, small PRs, tests for every behavior change. Run tests and linters before saying something
   is done.
 - Never touch production systems or real user data. Never commit secrets.

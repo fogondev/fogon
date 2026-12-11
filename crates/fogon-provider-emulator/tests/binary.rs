@@ -278,11 +278,7 @@ fn example_scripts_answer_like_the_real_cli() {
 }
 
 /// The test emulators: dev and test tools, never part of a product binary (D48).
-const EMULATORS: [&str; 3] = [
-    "fogon-provider-emulator",
-    "fogon-agent-cli-emulator",
-    "fogon-multica-emulator",
-];
+const EMULATORS: [&str; 1] = ["fogon-provider-emulator"];
 
 /// One line per workspace package that depends on an emulator other than as a dev dependency.
 ///
@@ -341,9 +337,9 @@ fn the_dependency_check_sees_renames_workspace_entries_and_build_dependencies() 
         {"name": "renamed", "dependencies": [
             {"name": "fogon-provider-emulator", "rename": "emu", "kind": null}]},
         {"name": "inherited", "dependencies": [
-            {"name": "fogon-multica-emulator", "rename": null, "kind": null}]},
+            {"name": "fogon-provider-emulator", "rename": null, "kind": null}]},
         {"name": "builder", "dependencies": [
-            {"name": "fogon-agent-cli-emulator", "rename": null, "kind": "build"}]},
+            {"name": "fogon-provider-emulator", "rename": null, "kind": "build"}]},
         {"name": "fine", "dependencies": [
             {"name": "fogon-provider-emulator", "rename": null, "kind": "dev"},
             {"name": "serde", "rename": null, "kind": null}]},
@@ -352,8 +348,8 @@ fn the_dependency_check_sees_renames_workspace_entries_and_build_dependencies() 
         emulator_violations(&metadata),
         [
             "renamed has a normal dependency on fogon-provider-emulator",
-            "inherited has a normal dependency on fogon-multica-emulator",
-            "builder has a build dependency on fogon-agent-cli-emulator",
+            "inherited has a normal dependency on fogon-provider-emulator",
+            "builder has a build dependency on fogon-provider-emulator",
         ]
     );
 }

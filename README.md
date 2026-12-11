@@ -22,7 +22,7 @@ Fogón is an open source software kitchen: a desktop app and CLI where a develop
   say what failed.
 - **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
   profile.
-- **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator (Multica today), the
+- **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator, the
   runtime and the memory.
 
 The design, and why it changed from a brigade of roles, is in [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish).
@@ -37,7 +37,7 @@ rules (`scripts/check_architecture.py`).
 | Crate | Kind | What it does |
 | --- | --- | --- |
 | `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `metrics`, `shared` |
-| `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
+| `fogon-orchestrator-client` | driven adapter | HTTP client of a remote orchestrator (`RuntimeLink` and the user routes) |
 | `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |
 | `fogon-host-runtime` | driven adapter | Runs agents on the user's machine |

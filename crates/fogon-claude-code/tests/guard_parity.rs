@@ -1,6 +1,6 @@
 //! Parity with the retired Python guard's test suite: the same cases, the same decisions and
 //! reasons, now over the project agent's policy (`agent_policy`): it writes anywhere except the
-//! gate files, runs `multica`, `git`, `gh`, `docker`, `make` and the stack.
+//! gate files, runs `git`, `gh`, `docker`, `make` and the stack.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code may panic
 
@@ -138,7 +138,7 @@ fn test_forbidden_everywhere() {
         ("env", "reading the environment"),
         ("echo $CLAUDE_CODE_OAUTH_TOKEN", "reading credentials"),
         ("cat ~/.fogon/claude-oauth-token", "reading credentials"),
-        ("cat ~/.multica/config.json", "reading credentials"),
+        ("cat ~/.claude/config.json", "reading credentials"),
         ("echo $GH_TOKEN", "reading credentials"),
         ("cat ~/.fogon/github-token", "reading credentials"),
         ("gh auth token", "GitHub admin or raw API"),

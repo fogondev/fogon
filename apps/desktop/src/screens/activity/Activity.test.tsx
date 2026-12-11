@@ -85,7 +85,6 @@ async function pickDays(
 const STATS: Obj = {
   schema: "fogon.stats/v2",
   period: { since: "2026-12-01T00:00:00Z", until: "2026-12-07T00:00:00Z" },
-  collection: { skipped: true },
   total: {
     runs: 4,
     input_tokens: 650,

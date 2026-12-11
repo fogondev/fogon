@@ -1,4 +1,4 @@
-//! A page of the thread: the chat messages of one Multica page plus the notices of its time window.
+//! A page of the thread: the chat messages of one page plus the notices of its time window.
 
 use super::thread::{ChatMessage, Key};
 
@@ -12,10 +12,10 @@ pub struct Window {
     pub lower: Option<Key>,
 }
 
-/// Merges one Multica page (`chat`) with `notices` into the window `(lower, upper]`.
+/// Merges one page (`chat`) with `notices` into the window `(lower, upper]`.
 ///
 /// `upper` is the previous page's `lower` (`None` on the newest page). `lower` is the key of the
-/// oldest chat message when Multica has older ones (`has_older`), else `None`. Every chat message
+/// oldest chat message when the orchestrator has older ones (`has_older`), else `None`. Every chat message
 /// of the page is kept; a notice is kept when it falls inside the window.
 #[must_use]
 pub fn merge(

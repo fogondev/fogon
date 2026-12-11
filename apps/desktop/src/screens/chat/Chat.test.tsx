@@ -535,7 +535,6 @@ describe("the chat screen", () => {
             allowable: true,
             runs_code: true,
             runs_code_reason: "project_runner",
-            affects_workflow: false,
             count: 1,
             refused_at: T(5),
             status: "open",

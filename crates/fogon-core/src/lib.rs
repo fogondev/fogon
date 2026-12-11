@@ -1,8 +1,8 @@
 //! Fogón core: the domain and the use cases of every bounded context.
 //!
 //! This crate has no I/O. Each context declares the ports it needs as traits
-//! in its `application` module, and the adapter crates (`fogon-multica`,
-//! `fogon-sqlite`, ...) implement them. The binaries wire both together.
+//! in its `application` module, and the adapter crates (`fogon-sqlite`,
+//! `fogon-yaml`, ...) implement them. The binaries wire both together.
 //!
 //! Contexts:
 //! - [`problem`]: what an agent in an unattended run reports when its task or environment is broken (D103).
@@ -20,7 +20,6 @@ pub mod approval;
 pub mod chat;
 pub mod check;
 pub mod factory;
-pub mod issue_thread;
 pub mod line;
 pub mod metrics;
 pub mod pass;

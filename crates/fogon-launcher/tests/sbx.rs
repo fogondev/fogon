@@ -76,7 +76,6 @@ fn the_env_file_has_the_orchestration_variables_and_the_sandbox_credentials_only
         text,
         "CLAUDE_CODE_OAUTH_TOKEN=tok\nGH_HOST=github.com\nFOGON_TICKET=FOGO-3\nFOGON_RUN_ID=run-7\n"
     );
-    assert!(!text.contains("MULTICA_"));
     assert!(
         !format!("{:?}", plan.env).contains("tok"),
         "Debug shows names only"

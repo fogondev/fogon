@@ -300,7 +300,7 @@ fn ac37_not_run_entries_never_fail_and_show_their_reason() {
         raw(
             "AC33",
             None,
-            Some("live check on the real Multica | `human` mention://x"),
+            Some("live check on the real orchestrator | `human` mention://x"),
         ),
         raw("AC34", None, Some("the human confirms it")),
     ];
@@ -309,7 +309,7 @@ fn ac37_not_run_entries_never_fail_and_show_their_reason() {
     assert_eq!(report.findings.len(), 0);
     assert_eq!((report.passed, report.not_run), (0, 2));
     let table = report.table();
-    assert!(table.contains("| AC33 | NOT RUN: `live check on the real Multica    human  [mention link removed]x` | NOT RUN |"));
+    assert!(table.contains("| AC33 | NOT RUN: `live check on the real orchestrator    human  [mention link removed]x` | NOT RUN |"));
     assert!(table.contains("| AC34 | NOT RUN: `the human confirms it` | NOT RUN |"));
 }
 

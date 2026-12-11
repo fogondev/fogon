@@ -17,9 +17,9 @@ use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process};
 use tokio::process::Command;
 
 use crate::env_file::{self, EnvFile};
+use crate::env_file::{RunEnv, merge_env_lines};
 use crate::process::{self, Stop};
 use crate::run_files;
-use crate::shim::{RunEnv, merge_env_lines};
 
 /// The variable that names the run, inside the container too.
 const RUN_ID_VAR: &str = "FOGON_RUN_ID";
@@ -115,6 +115,33 @@ fn safe_id(raw: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(64)
         .collect()
+}
+
+/// The longest project id a login volume name carries.
+const MAX_PROJECT_ID: usize = 64;
+
+/// A project id as a volume-name part, one-to-one: ASCII letters, digits and `-` stay, every other
+/// byte becomes `_` and two lowercase hex digits. Two different projects never share a volume
+/// (`a/b` is `a_2fb`, `ab` stays `ab`), which stripping the other characters did not guarantee.
+fn volume_id(raw: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            out.push(char::from(byte));
+        } else {
+            out.push('_');
+            for nibble in [byte >> 4, byte & 0xf] {
+                out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+            }
+        }
+    }
+    if out.len() > MAX_PROJECT_ID {
+        return Err(format!(
+            "the project name is too long for a login volume ({} characters, at most {MAX_PROJECT_ID})",
+            out.len()
+        ));
+    }
+    Ok(out)
 }
 
 /// A workspace path `--mount` can carry: absolute, with no `..`, under `root` when there is one,
@@ -237,6 +264,15 @@ impl DockerLauncher {
         process::shell(&self.program, &args).await;
     }
 
+    /// The project part of the login volume's name; none without a login volume.
+    fn project_volume_id(&self, invocation: &Invocation) -> Result<Option<String>, String> {
+        if self.login_volume.is_none() {
+            return Ok(None);
+        }
+        let raw = invocation.env.get(PROJECT_VAR).map_or("", String::as_str);
+        Ok(Some(volume_id(raw)?).filter(|p| !p.is_empty()))
+    }
+
     /// The plan of one launch. `host_env` looks up a variable of `pass_env`. Pure: the caller
     /// does the I/O.
     ///
@@ -251,11 +287,7 @@ impl DockerLauncher {
     ) -> Result<DockerPlan, String> {
         self.validate()?;
         let workspace = check_workspace(&invocation.cwd, self.workspace_root.as_deref())?;
-        let project = self
-            .login_volume
-            .is_some()
-            .then(|| safe_id(invocation.env.get(PROJECT_VAR).map_or("", String::as_str)))
-            .filter(|p| !p.is_empty());
+        let project = self.project_volume_id(invocation)?;
         if self.login_volume.is_some() && project.is_none() {
             return Err(format!(
                 "the run names no project ({PROJECT_VAR}): no login volume"

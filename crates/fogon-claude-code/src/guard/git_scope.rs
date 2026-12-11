@@ -2,7 +2,7 @@
 //! working directory, runs a short list of subcommands, writes no file through an option and never
 //! writes to a remote.
 //!
-//! The working directory is the session's directory; when that is inside a git checkout (Multica
+//! The working directory is the session's directory; when that is inside a git checkout (the runtime
 //! checks repositories out into subdirectories of the run directory), it is the directory that
 //! holds the checkout, so a sibling such as `../qa-base` is inside it.
 

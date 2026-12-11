@@ -20,7 +20,7 @@ pub use board::{
 };
 pub use cost::{Cost, CostRules, PriceTable, factory_provider};
 pub use events::{EventPayload, KitchenState, RunView, Snapshot, diff, run_view};
-pub use timeline::{IssueTimeline, StatusChange, Timeline};
+pub use timeline::{IssueTimeline, StatusChange};
 
 use crate::factory::domain::{RemoteId, Timestamp};
 use crate::shared::domain::Name;
@@ -191,25 +191,6 @@ pub struct UsageLine {
     pub tokens: TokenCounts,
 }
 
-/// An issue as the orchestrator lists it: only what collection needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteIssue {
-    /// ID in the orchestrator.
-    pub id: RemoteId,
-    /// Human key.
-    pub key: IssueKey,
-    /// Current status.
-    pub status: StatusKey,
-    /// Last update of the issue.
-    pub updated_at: Timestamp,
-    /// Last activity on the issue (its `updated_at` when the orchestrator reports none).
-    pub last_activity_at: Timestamp,
-    /// The title, escaped and cut; `None` when the orchestrator sent none.
-    pub title: Option<IssueTitle>,
-    /// When the issue was created, when the orchestrator says.
-    pub created_at: Option<Timestamp>,
-}
-
 /// A run as the orchestrator reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteRun {
@@ -240,49 +221,6 @@ pub struct StoredRun {
     pub issue_key: IssueKey,
     /// Project of the agent; `None` is reported as `unmapped`.
     pub project: Option<Name>,
-}
-
-/// What the store remembers about an issue between collections.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueCursor {
-    /// ID in the orchestrator.
-    pub issue: RemoteId,
-    /// `updated_at` seen at the last collection.
-    pub updated_at: Timestamp,
-    /// `last_activity_at` seen at the last collection.
-    pub last_activity_at: Timestamp,
-    /// Whether a stored run of the issue is still in flight.
-    pub has_in_flight_run: bool,
-    /// Whether a title is stored (issues collected before the title migration have none).
-    pub has_title: bool,
-}
-
-/// One issue's data, stored in one transaction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueBatch {
-    /// The project (orchestrator ID) the issue belongs to.
-    pub project: RemoteId,
-    /// The issue, with the markers to remember.
-    pub issue: RemoteIssue,
-    /// Every run of the issue, projects resolved.
-    pub runs: Vec<StoredRun>,
-    /// Every status change of the issue.
-    pub changes: Vec<StatusChange>,
-    /// Whether the orchestrator cut the issue's activity log.
-    pub timeline_truncated: bool,
-    /// When the collection ran.
-    pub collected_at: Timestamp,
-}
-
-/// What storing one issue changed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct StoreOutcome {
-    /// Runs that were not stored before.
-    pub runs_added: u64,
-    /// Stored runs whose data (or usage) changed.
-    pub runs_updated: u64,
-    /// Status changes that were not stored before.
-    pub changes_added: u64,
 }
 
 /// Runs and tokens of a period.

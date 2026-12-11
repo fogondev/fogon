@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sandbox_mount_is_the_work_folder_and_not_the_old_multica_one() {
+    fn the_sandbox_mount_is_the_work_folder() {
         let config = SandboxConfig::defaults(&home());
         assert_eq!(config.workspaces, Path::new("/Users/dev/.fogon/work"));
     }

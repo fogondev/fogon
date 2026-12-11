@@ -75,7 +75,6 @@ function card(over: Obj = {}): Obj {
     allowable: true,
     runs_code: true,
     runs_code_reason: "project_runner",
-    affects_workflow: false,
     count: 2,
     refused_at: "2026-12-10T09:00:00Z",
     status: "open",

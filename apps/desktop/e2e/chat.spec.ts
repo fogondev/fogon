@@ -141,7 +141,6 @@ function longThread(): Record<string, unknown>[] {
         allowable: true,
         runs_code: true,
         runs_code_reason: "project_runner",
-        affects_workflow: false,
         count: 2,
         refused_at: at(50),
         status: "open",

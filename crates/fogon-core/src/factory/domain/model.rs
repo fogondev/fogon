@@ -371,7 +371,7 @@ pub struct AgentProfile {
     /// Provider that runs it.
     pub provider: Provider,
     /// Legacy: the runtime it asked for (`local` when the file says nothing). The orchestrator
-    /// does not pin runs to it (D134); it goes with the other Multica-era fields.
+    /// does not pin runs to it (D134).
     pub runtime: Name,
     /// Model id; the runtime's own default when absent.
     pub model: Option<String>,

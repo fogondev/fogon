@@ -17,22 +17,15 @@ fn the_reason_gives_the_kind_and_the_subject() {
         parse("command not allowed for this agent: pnpm"),
         (Kind::Command, Some("pnpm".to_owned()), true)
     );
-    assert_eq!(
-        parse("multica subcommand not allowed for this agent: issue comment add"),
-        (Kind::Multica, Some("issue comment add".to_owned()), true)
-    );
     for structural in [
         "variable expansion: $FOO",
         "redirection after a directory change",
-        "multica subcommand not allowed for this agent: (none)",
         "command path not allowed: ./x",
         "inline interpreter",
         "reading credentials",
         // Not a plain program name: nothing the agent wrote is carried.
         "command not allowed for this agent: Pnpm;rm",
         "command not allowed for this agent: ",
-        "multica subcommand not allowed for this agent: issue/comment",
-        "multica subcommand not allowed for this agent: a b c d",
     ] {
         assert_eq!(
             parse(structural),
@@ -60,18 +53,6 @@ fn what_cannot_be_allowed_is_not_allowable_and_the_warnings_follow_the_lists() {
         assert_eq!(refusal.rule(), None, "{program}");
         assert_eq!(refusal.subject.as_deref(), Some(program), "kept as refused");
     }
-    for words in [
-        "agent update",
-        "auth login",
-        "config set",
-        "issue delete",
-        "repo checkout",
-    ] {
-        let refusal = Refusal::parse(&format!(
-            "multica subcommand not allowed for this agent: {words}"
-        ));
-        assert!(!refusal.allowable, "{words}");
-    }
     let cargo = Refusal::parse("command not allowed for this agent: cargo");
     assert_eq!(cargo.runs_code, Some(RunsCodeReason::ProjectRunner));
     let cat = Refusal::parse("command not allowed for this agent: cat");
@@ -83,24 +64,6 @@ fn what_cannot_be_allowed_is_not_allowable_and_the_warnings_follow_the_lists() {
         let refusal = Refusal::parse(&format!("command not allowed for this agent: {name}"));
         assert!(!refusal.allowable, "{name}");
         assert_eq!(refusal.rule(), None, "{name}");
-    }
-    for (words, affects) in [
-        ("issue status", true),
-        ("issue assign", true),
-        ("issue metadata set", true),
-        ("issue update", true),
-        ("issue comment add", false),
-        ("issue get", false),
-    ] {
-        let refusal = Refusal::parse(&format!(
-            "multica subcommand not allowed for this agent: {words}"
-        ));
-        assert_eq!(
-            (refusal.allowable, refusal.affects_workflow),
-            (true, affects),
-            "{words}"
-        );
-        assert_eq!(refusal.rule(), Some(AllowRule::Multica(words.to_owned())));
     }
 }
 
@@ -156,21 +119,6 @@ fn the_subject_must_be_a_command_word_of_the_same_call() {
         "",
     ] {
         assert!(!names_subject(&pnpm, no), "{no}");
-    }
-    let words = Refusal::parse("multica subcommand not allowed for this agent: issue comment add");
-    for yes in [
-        "multica issue comment add FOGO-1 --body x",
-        "cd . && multica issue comment add FOGO-1",
-    ] {
-        assert!(names_subject(&words, yes), "{yes}");
-    }
-    for no in [
-        "multica issue comment list FOGO-1",
-        "echo multica issue comment add",
-        "multica issue comment",
-        "multica   issue",
-    ] {
-        assert!(!names_subject(&words, no), "{no}");
     }
     let structural = Refusal::parse("variable expansion: $X");
     assert!(!names_subject(&structural, "echo $X"));

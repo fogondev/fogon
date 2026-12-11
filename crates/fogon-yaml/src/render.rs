@@ -128,17 +128,8 @@ fn allow(out: &mut String, draft: &FactoryDraft) {
     for project in projects {
         let _ = writeln!(out, "  {}:", quoted(&project.project));
         for entry in &project.rules {
-            let fields = [
-                ("command", entry.command.as_deref()),
-                ("multica", entry.multica.as_deref()),
-            ];
-            let mut first = true;
-            for (key, value) in fields {
-                if let Some(value) = value {
-                    let lead = if first { "    - " } else { "      " };
-                    first = false;
-                    let _ = writeln!(out, "{lead}{key}: {}", quoted(value));
-                }
+            if let Some(command) = entry.command.as_deref() {
+                let _ = writeln!(out, "    - command: {}", quoted(command));
             }
         }
     }

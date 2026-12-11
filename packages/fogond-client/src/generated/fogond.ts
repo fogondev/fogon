@@ -461,7 +461,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The `fogon.stats/v1` document for a period, from the state.
+         * The `fogon.stats/v2` document for a period, from the state.
          * @description The document `fogon stats --no-collect --json` prints for the same period and state, except `collection`.
          *     `since` and `until` are RFC 3339 only (not the CLI's dates or `7d`); a bad value, `since` before 1970 or
          *     `since` not before `until` is `400 invalid_period`. The period counts runs by `started_at`, else
@@ -904,8 +904,7 @@ export interface components {
         };
         /**
          * @description Exactly the object `fogon stats --json` prints (`schema: fogon.stats/v2`); its fields are defined by that
-         *     command (one definition in `fogon-core` since FOGO-91). `collection` describes the daemon's last successful
-         *     collector cycle (`skipped: true` before the first); a failed cycle does not replace it.
+         *     command (one definition in `fogon-core` since FOGO-91).
          */
         StatsDocument: {
             /** @constant */
@@ -914,7 +913,6 @@ export interface components {
                 since: string;
                 until: string;
             };
-            collection: Record<string, never>;
             total: Record<string, never>;
             by_project: Record<string, never>[];
             by_model: Record<string, never>[];
@@ -1097,12 +1095,12 @@ export interface components {
             issue: string | null;
             run: string;
             /** @enum {string} */
-            kind: "command" | "multica" | "structural";
-            /** @description The refused program (`[a-z0-9][a-z0-9._+-]{0,31}`) or multica words (1 to 3 of `[a-z-]{1,24}`); null for a structural refusal. Nothing else of the command. */
+            kind: "command" | "structural";
+            /** @description The refused program (`[a-z0-9][a-z0-9._+-]{0,31}`); null for a structural refusal. Nothing else of the command. */
             subject: string | null;
             /** @enum {string} */
-            reason: "command_not_allowed" | "multica_subcommand_not_allowed" | "structural";
-            /** @description False for structural refusals, the guard's forbidden commands and interpreters, the hard-deny list, and multica words outside the allow-list. Programs are matched after removing a trailing version (`-?[0-9][0-9.]*$`), so `python3.12` and `node22` are not allowable. */
+            reason: "command_not_allowed" | "structural";
+            /** @description False for structural refusals, the guard's forbidden commands and interpreters, and the hard-deny list. Programs are matched after removing a trailing version (`-?[0-9][0-9.]*$`), so `python3.12` and `node22` are not allowable. */
             allowable: boolean;
             /** @description True when the subject is a project code runner (cargo, make, npm, pnpm, ...) or a program on no list (not on the small known-safe list of read-only tools); the app shows a warning before "Always allow". */
             runs_code: boolean;
@@ -1111,8 +1109,6 @@ export interface components {
              * @enum {string|null}
              */
             runs_code_reason: "project_runner" | "unknown_program" | null;
-            /** @description True for the multica words `issue status`, `issue assign`, `issue metadata set` and `issue update`: the station could move issues between gates or reset their review counters. The app shows a warning before "Always allow". False for every other card. */
-            affects_workflow: boolean;
             /** @description Refusals of the same station, kind and subject that day. */
             count: number;
             refused_at: components["schemas"]["Timestamp"];
@@ -1626,10 +1622,8 @@ export interface operations {
                 content: {
                     "application/json": {
                         card: components["schemas"]["ApprovalCard"];
-                        /** @description Exactly one of `command` or `multica`. */
                         rule: {
-                            command?: string;
-                            multica?: string;
+                            command: string;
                         };
                         /** @description For example `sudo -u fogon -H fogon permissions install`; fogond never runs it. */
                         reinstall_command: string;

@@ -423,7 +423,7 @@ fn the_allow_map_of_a_project_loads_and_a_bad_entry_is_rejected() {
         "{}allow:
   shop:
     - command: pnpm
-    - multica: issue comment add
+    - command: cargo
 ",
         project_with(
             "    agent_profile: frontier
@@ -436,10 +436,9 @@ fn the_allow_map_of_a_project_loads_and_a_bad_entry_is_rejected() {
     let draft = parse(&ok).unwrap();
     assert_eq!(draft.allow[0].project, "shop");
     assert_eq!(draft.allow[0].rules[0].command.as_deref(), Some("pnpm"));
-    assert_eq!(
-        draft.allow[0].rules[1].multica.as_deref(),
-        Some("issue comment add")
-    );
+    assert_eq!(draft.allow[0].rules[1].command.as_deref(), Some("cargo"));
+    let unknown_key = ok.replace("command: cargo", "multi: x");
+    assert!(parse(&unknown_key).is_err(), "an unknown key is refused");
     let bad = ok.replace("command: pnpm", "command: not a program");
     assert!(load_all(&bad).is_err());
 }

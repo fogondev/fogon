@@ -8,8 +8,8 @@ use super::is_cf;
 /// What replaces a secret.
 const REDACTED: &str = "[redacted]";
 
-/// Token prefixes that mark a secret (`sk-ant-` is covered by `sk-`; `mat_` is Multica's task token).
-const PREFIXES: [&str; 11] = [
+/// Token prefixes that mark a secret (`sk-ant-` is covered by `sk-`).
+const PREFIXES: [&str; 9] = [
     "ghp_",
     "gho_",
     "ghu_",
@@ -18,8 +18,6 @@ const PREFIXES: [&str; 11] = [
     "sk-",
     "xox",
     "AKIA",
-    "mul_",
-    "mat_",
     "eyJ",
 ];
 
@@ -140,8 +138,6 @@ mod tests {
             "sk-ant-",
             "xox",
             "AKIA",
-            "mul_",
-            "mat_",
             "eyJ",
         ] {
             let token = format!("{prefix}abc");
@@ -210,8 +206,6 @@ mod tests {
             ("sk", "-ant-Secret1234"),
             ("xo", "xb-Secret1234"),
             ("AK", "IASecret1234"),
-            ("mu", "l_Secret1234"),
-            ("ma", "t_Secret1234"),
             ("ey", "JSecret1234"),
             ("0123456789abcdef", "0123456789abcdef0123456789"),
         ]

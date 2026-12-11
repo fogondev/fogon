@@ -9,9 +9,9 @@ use fogon_core::work::runtime::{Invocation, LaunchError, Launcher, Process};
 use tokio::process::Command;
 
 use crate::env_file::{self, EnvFile};
+use crate::env_file::{RunEnv, merge_env_lines};
 use crate::process::{self, Stop};
 use crate::run_files;
-use crate::shim::{RunEnv, merge_env_lines};
 
 /// The variable that names the run, inside the sandbox too: the pid file is keyed by it.
 const RUN_ID_VAR: &str = "FOGON_RUN_ID";

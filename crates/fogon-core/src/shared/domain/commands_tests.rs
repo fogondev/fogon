@@ -127,59 +127,9 @@ fn only_the_explicit_lists_are_allowable() {
         "2to3",
         "cat2",
         "123",
-        "multica",
         "madeupprogram",
     ] {
         assert_eq!(classify_program(name), ProgramClass::Never, "{name}");
-    }
-}
-
-#[test]
-fn multica_words_are_allowable_only_from_the_list() {
-    for words in [
-        "agent update",
-        "auth login",
-        "login",
-        "config set",
-        "daemon start",
-        "workspace list",
-        "member add",
-        "runtime list",
-        "squad create",
-        "autopilot create",
-        "skill import",
-        "issue delete",
-        "chat history",
-        "issue pull-requests link",
-        "",
-        "Issue get",
-        "issue  get",
-        "a b c d",
-    ] {
-        assert_eq!(classify_multica(words), MulticaClass::Never, "{words}");
-    }
-    for words in [
-        "issue status",
-        "issue assign",
-        "issue metadata set",
-        "issue update",
-    ] {
-        assert_eq!(
-            classify_multica(words),
-            MulticaClass::Allowable {
-                affects_workflow: true
-            },
-            "{words}"
-        );
-    }
-    for words in ["issue comment add", "issue get", "version", "repo checkout"] {
-        assert_eq!(
-            classify_multica(words),
-            MulticaClass::Allowable {
-                affects_workflow: false
-            },
-            "{words}"
-        );
     }
 }
 

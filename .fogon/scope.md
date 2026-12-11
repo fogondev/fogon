@@ -20,7 +20,7 @@ Fogón is the product this project's agent is building (dogfooding, D25). Read t
 - Ports and adapters with the crate as the boundary (D42):
   - `fogon-core`: domain and use cases by context (`shared`, `factory`, `chat`, `check`, `problem`, `pass`, ..., each with
     `domain/` and `application/`). Ports are traits in the context's `application`. No I/O.
-  - One adapter crate per technology (`fogon-multica`, `fogon-sqlite`, ...), depending only on `fogon-core`.
+  - One adapter crate per technology (`fogon-sqlite`, `fogon-github`, ...), depending only on `fogon-core`.
   - Thin entry points: `fogon-cli`, `fogon-daemon`, `fogon-mcp`. The CLI runs use cases in process (D41).
   - `scripts/check_architecture.py` enforces this in CI.
 - A new production dependency (a new crate in `[dependencies]`) is the human's choice (D39): propose

@@ -205,22 +205,6 @@ impl WorkMetrics {
 
 #[async_trait]
 impl MetricsStore for WorkMetrics {
-    async fn issue_cursors(
-        &self,
-        _scope: &StateScope,
-    ) -> Result<Vec<fogon_core::metrics::domain::IssueCursor>, StateError> {
-        Ok(Vec::new())
-    }
-
-    async fn store_issue(
-        &self,
-        _scope: &StateScope,
-        _batch: fogon_core::metrics::domain::IssueBatch,
-    ) -> Result<fogon_core::metrics::domain::StoreOutcome, StateError> {
-        // The orchestrator keeps its own work: nothing is collected into the state any more.
-        Ok(fogon_core::metrics::domain::StoreOutcome::default())
-    }
-
     async fn runs_between(
         &self,
         _scope: &StateScope,

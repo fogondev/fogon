@@ -11,7 +11,7 @@ use crate::factory::domain::{
     parse_micro_usd,
 };
 use crate::shared::domain::{
-    InvalidName, Name, check_repo_url, is_multica_words, is_program_name, quote, valid_branch,
+    InvalidName, Name, check_repo_url, is_program_name, quote, valid_branch,
 };
 
 const PROVIDERS: &str = "claude-code, codex, gemini";
@@ -459,19 +459,17 @@ impl Validator<'_> {
         out
     }
 
-    /// The shape of an `allow` list: each entry has exactly one of `command` (a program name) or
-    /// `multica` (one to three words). What may never be allowed is checked at install time, where
-    /// every entry is re-checked against the shared lists (CISO F2). Repeats are dropped.
+    /// The shape of an `allow` list: each entry has a `command` (a program name). What may never be
+    /// allowed is checked at install time, where every entry is re-checked against the shared lists
+    /// (CISO F2). Repeats are dropped.
     fn allow(&mut self, path: &str, raw: &[AllowDraft]) -> Option<Vec<AllowRule>> {
         let mut rules: Vec<AllowRule> = Vec::new();
         let mut valid = true;
         for (index, entry) in raw.iter().enumerate() {
             let at = format!("{path}[{index}]");
-            let rule = match (&entry.command, &entry.multica) {
-                (Some(program), None) if is_program_name(program) => {
-                    AllowRule::Command(program.clone())
-                }
-                (Some(program), None) => {
+            let rule = match &entry.command {
+                Some(program) if is_program_name(program) => AllowRule::Command(program.clone()),
+                Some(program) => {
                     self.issue(
                         &format!("{at}.command"),
                         format!("{} is not a program name", quote(program)),
@@ -479,17 +477,8 @@ impl Validator<'_> {
                     valid = false;
                     continue;
                 }
-                (None, Some(words)) if is_multica_words(words) => AllowRule::Multica(words.clone()),
-                (None, Some(words)) => {
-                    self.issue(
-                        &format!("{at}.multica"),
-                        format!("{} is not one to three multica words", quote(words)),
-                    );
-                    valid = false;
-                    continue;
-                }
-                _ => {
-                    self.issue(&at, "an allow entry has exactly one of command or multica");
+                None => {
+                    self.issue(&at, "an allow entry needs a command");
                     valid = false;
                     continue;
                 }

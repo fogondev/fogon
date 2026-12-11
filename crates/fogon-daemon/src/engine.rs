@@ -777,7 +777,7 @@ impl Engine {
         )
         .await
         .map_err(|_| ServiceError::State)?;
-        Ok(StatsDocument::new((since, until), None, &report))
+        Ok(StatsDocument::new((since, until), &report))
     }
 
     /// The body of `GET /v1/service`.

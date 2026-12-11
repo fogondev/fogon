@@ -449,7 +449,6 @@ export function pullRequests(count: number): string {
 
 const REFUSAL_REASONS: Readonly<Record<string, string>> = {
   command_not_allowed: "Not on the station's list of commands",
-  multica_subcommand_not_allowed: "A Multica command not on the station's list",
   structural: "The command's shape is not allowed",
 };
 

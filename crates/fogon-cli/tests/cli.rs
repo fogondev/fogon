@@ -56,7 +56,7 @@ fn rejects_unknown_arguments_as_a_usage_error() {
     assert!(stderr.contains("--no-such-flag"), "stderr was: {stderr}");
 }
 
-/// The commands Multica needed are gone: no message, help text or demo points at `fogon adopt` or
+/// The commands the previous orchestrator needed are gone: no message, help text or demo points at `fogon adopt` or
 /// `fogon doctor --host`.
 #[test]
 fn no_message_points_at_a_command_that_no_longer_exists() {

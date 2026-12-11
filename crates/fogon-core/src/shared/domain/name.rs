@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// Longest name accepted, so it fits in a DNS label and in Multica.
+/// Longest name accepted, so it fits in a DNS label.
 const MAX_LEN: usize = 63;
 
 /// Identifier of an agent, role, runtime or project, as written in `factory.yaml`.

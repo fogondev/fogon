@@ -7,8 +7,93 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Files older than this are leftovers of a shim that was killed without cleaning up.
+/// Files older than this are leftovers of a launch that was killed without cleaning up.
 pub const STALE_AFTER: Duration = Duration::from_secs(3600);
+
+/// The run's environment as the lines of an env file: the verbatim lines of `sandbox.env`, then
+/// `NAME=value` pairs. Values never reach a `Debug` print or an error.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RunEnv {
+    lines: Vec<String>,
+}
+
+impl RunEnv {
+    /// An env file made of these lines (see [`merge_env_lines`]).
+    #[must_use]
+    pub fn from_lines(lines: Vec<String>) -> Self {
+        Self { lines }
+    }
+
+    /// The file's text, one `NAME=value` per line.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        text
+    }
+
+    /// The variable names, without values; comments and blank lines are skipped.
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .filter_map(|line| line_name(line))
+            .collect()
+    }
+}
+
+impl std::fmt::Debug for RunEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunEnv")
+            .field("names", &self.names())
+            .finish()
+    }
+}
+
+/// The name of an env-file line: the text before the first `=`, none for blanks and comments.
+fn line_name(line: &str) -> Option<&str> {
+    let name = line.split('=').next().unwrap_or_default().trim();
+    (!name.is_empty() && !name.starts_with('#')).then_some(name)
+}
+
+/// Why an env file cannot be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvError(pub String);
+
+impl std::fmt::Display for EnvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EnvError {}
+
+/// The lines of an env file: the verbatim lines of `sandbox.env` that no pair shadows, then
+/// `NAME=value` for every pair.
+///
+/// # Errors
+/// [`EnvError`] when a value has a line break, which an env file cannot carry.
+pub fn merge_env_lines(
+    sandbox_env: Option<&str>,
+    pairs: &[(String, String)],
+) -> Result<Vec<String>, EnvError> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in sandbox_env.unwrap_or_default().lines() {
+        let shadowed = line_name(line).is_some_and(|n| pairs.iter().any(|(own, _)| own == n));
+        if !shadowed {
+            lines.push(line.to_owned());
+        }
+    }
+    for (name, value) in pairs {
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(EnvError(format!(
+                "the value of {name} has a line break; an env file cannot carry it"
+            )));
+        }
+        lines.push(format!("{name}={value}"));
+    }
+    Ok(lines)
+}
 
 /// Where the run's env files go: `<home>/.fogon/run/exec-env`.
 #[must_use]
@@ -209,5 +294,24 @@ mod tests {
         assert!(!old.exists());
         assert!(fresh.exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn an_own_pair_shadows_the_same_name_in_the_sandbox_file() {
+        let pairs = vec![("A".to_owned(), "2".to_owned())];
+        let lines = merge_env_lines(Some("# c\nA=1\nB=3\n"), &pairs).unwrap();
+        assert_eq!(lines, ["# c", "B=3", "A=2"]);
+        let env = RunEnv::from_lines(lines);
+        assert_eq!(env.names(), ["B", "A"]);
+        assert_eq!(env.render(), "# c\nB=3\nA=2\n");
+        assert!(!format!("{env:?}").contains('3'), "names only");
+    }
+
+    #[test]
+    fn a_value_with_a_line_break_is_refused() {
+        let pairs = vec![("X".to_owned(), "a\nsecret".to_owned())];
+        let error = merge_env_lines(None, &pairs).unwrap_err();
+        assert!(error.0.contains("the value of X"), "{error}");
+        assert!(!error.0.contains("secret"), "{error}");
     }
 }

@@ -91,13 +91,11 @@ pub struct ProjectAllowDraft {
     pub rules: Vec<AllowDraft>,
 }
 
-/// One entry of an `allow` list, unvalidated: `{command: <program>}` or `{multica: <words>}`.
+/// One entry of an `allow` list, unvalidated: `{command: <program>}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AllowDraft {
     /// The program, when the entry has the `command` key.
     pub command: Option<String>,
-    /// The `multica` words, when the entry has the `multica` key.
-    pub multica: Option<String>,
 }
 
 /// One entry of `projects`, unvalidated.

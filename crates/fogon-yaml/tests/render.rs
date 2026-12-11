@@ -42,16 +42,9 @@ fn draft(text: &str) -> FactoryDraft {
         }],
         allow: vec![ProjectAllowDraft {
             project: text.to_owned(),
-            rules: vec![
-                AllowDraft {
-                    command: Some(text.to_owned()),
-                    multica: None,
-                },
-                AllowDraft {
-                    command: None,
-                    multica: Some(text.to_owned()),
-                },
-            ],
+            rules: vec![AllowDraft {
+                command: Some(text.to_owned()),
+            }],
         }],
         agent_profiles: Vec::new(),
         projects: vec![ProjectDraft {

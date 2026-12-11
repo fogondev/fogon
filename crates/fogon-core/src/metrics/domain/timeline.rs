@@ -16,17 +16,6 @@ pub struct StatusChange {
     pub to: StatusKey,
 }
 
-/// What the orchestrator says about the status changes of one issue.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Timeline {
-    /// Valid status changes.
-    pub changes: Vec<StatusChange>,
-    /// One warning per refused record.
-    pub skipped: Vec<String>,
-    /// Whether the orchestrator cut the activity log (older changes may be missing).
-    pub truncated: bool,
-}
-
 /// The stored status changes of one issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueTimeline {
