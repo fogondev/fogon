@@ -23,6 +23,7 @@ const KNOWN_TYPES = [
   "chat.message",
   "chat.agent_state",
   "chat.quick_actions",
+  "chat.perspective",
   "approval.created",
   "approval.decided",
   "problem.created",
