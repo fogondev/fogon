@@ -165,7 +165,7 @@ impl Engine {
     pub(crate) fn reload(&self, factory: &Arc<Factory>) {
         self.source.factory.set(factory.clone());
         self.chat.reload(roster(factory));
-        self.pass.reload_repos(pass_setup(factory).repos.get());
+        self.pass.reload(&pass_setup(factory));
     }
 
     /// The names of the projects the state holds a Multica id for.
@@ -352,6 +352,14 @@ impl Engine {
             .await
             .map_err(|_| PassFailure::State)?;
         self.pass.pass(&snapshot, key).await
+    }
+
+    /// The body of `GET /v1/issues/{key}/check`.
+    pub(crate) async fn check(&self, key: &str) -> Result<Value, PassFailure> {
+        let snapshot = service_snapshot(&self.context().await)
+            .await
+            .map_err(|_| PassFailure::State)?;
+        self.pass.check(&snapshot, key).await
     }
 
     /// `POST /v1/issues/{key}/merge`.

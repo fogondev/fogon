@@ -29,9 +29,11 @@ use crate::events::EventLog;
 use crate::swap::Swap;
 
 mod actions;
+mod verdict;
 
 use actions::Writes;
 pub(crate) use actions::{ActionFailure, MergeRequest};
+pub(crate) use verdict::Judged;
 
 /// Pass reads that run at once, and how long a request waits for one.
 const READS: usize = 2;
@@ -95,12 +97,19 @@ pub(crate) struct PassSetup {
     /// Project name → its GitHub repositories as `owner/name`. Replaced when a project is added
     /// or removed.
     pub(crate) repos: Swap<HashMap<String, Vec<String>>>,
+    /// Project name → its base branch and default done criteria, for the final check.
+    pub(crate) judged: Swap<HashMap<String, Judged>>,
 }
 
 impl PassSetup {
     /// The repositories of `project`, or `None` when the factory has no such project.
     pub(crate) fn repos_of(&self, project: &str) -> Option<Vec<String>> {
         self.repos.get().get(project).cloned()
+    }
+
+    /// What the final check needs of `project`.
+    pub(crate) fn judged_of(&self, project: &str) -> Option<Judged> {
+        self.judged.get().get(project).cloned()
     }
 }
 
@@ -132,6 +141,10 @@ impl Deadline {
     }
 
     /// The time one `gh` call may take: the call limit, or what is left, whichever is less.
+    fn left(self) -> Duration {
+        self.0.saturating_duration_since(Instant::now())
+    }
+
     fn call(self) -> Option<Duration> {
         let left = self.0.checked_duration_since(Instant::now())?;
         (!left.is_zero()).then_some(left.min(CALL_TIMEOUT))
@@ -201,6 +214,7 @@ impl Shipped {
 #[derive(Default)]
 struct Inner {
     cache: HashMap<(String, u64), Cached>,
+    verdicts: HashMap<(String, u64), verdict::CachedVerdict>,
     refreshes: VecDeque<Instant>,
     counts: HashMap<String, u64>,
     tracker: PassTracker,
@@ -381,9 +395,10 @@ impl PassHub {
         }
     }
 
-    /// The repositories of every project after the factory was reloaded.
-    pub(crate) fn reload_repos(&self, repos: Arc<HashMap<String, Vec<String>>>) {
-        self.setup.repos.set(repos);
+    /// What the pass reads of every project after the factory was reloaded.
+    pub(crate) fn reload(&self, setup: &PassSetup) {
+        self.setup.repos.set(setup.repos.get());
+        self.setup.judged.set(setup.judged.get());
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {

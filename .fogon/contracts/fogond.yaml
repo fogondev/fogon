@@ -28,6 +28,8 @@
 # `agent_profiles`; `fogon.stats/v2` groups by project; the pass has no `checks`/`since_checks` and `send-back` is
 # removed; the memory proposal endpoints and `memory.decided` are removed; chat author `chief_of_staff` is `agent`,
 # `cos_agent`/`cos_state` are `agent`/`agent_state`, there is no `issue` source or `relayed_question` card.
+# E5 (still 2.0.0, nothing released): `GET /v1/issues/{key}/check` is new, the final check of D102 (`fogon check`) of each
+# open linked pull request, for The Pass. Additive.
 #
 # 2.0.0 (harness v2, D98 and D108): the role-centric screens are gone. `/v1/line`, `/v1/line/{agent}/actions`,
 # `/v1/brigade` and `/v1/brigade/{agent}` are removed with their schemas (`ActionLine`, `LineCard`, `StationDetail`) and
@@ -710,6 +712,31 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Pass" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /v1/issues/{key}/check:
+    get:
+      tags: [pass]
+      operationId: getCheck
+      x-fogon-part: E5
+      summary: The final check of one issue (D102) - the verdict `fogon check` prints, for each open linked PR.
+      description: |
+        The same use case as `fogon check`: the required checks of the PR head (or every check when the base requires
+        none), no conflict with the base, and every criterion of the PR description's `criteria` block plus each of
+        the project's default done criteria (`DC1`, ...) mapped to a test seen passing in a required check, a check
+        that passed, or a `not_run` reason. Read on demand through the human's `gh`, with the pass's limits: at most 2
+        reads at once, a verdict is kept for one window (60 s) per PR, at most 10 verdicts; merged and closed PRs are
+        skipped. Errors: `404 not_found`, `409 setup_required`, `502 orchestrator_unavailable`. A GitHub failure is
+        not an error: `github: unavailable` with its reason and `verdicts: []`. The app never merges from this answer:
+        it links to the PR on GitHub (the merge stays with the human, D40).
+      parameters:
+        - $ref: "#/components/parameters/IssueKey"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Check" }
         default: { $ref: "#/components/responses/Error" }
 
   /v1/issues/{key}/merge:
@@ -1461,6 +1488,73 @@ components:
             Linked PRs Multica returned that are not shown: another provider than GitHub, a malformed owner, name or
             number, a repository that is not one of the project's in `factory.yaml`, a PR GitHub shows coming from a
             fork (`head.repo` not equal to `base.repo` and the linked repository, or null), or beyond the first 20.
+
+    Check:
+      type: object
+      required: [issue, github, github_reason, verdicts]
+      properties:
+        issue: { $ref: "#/components/schemas/IssueRef" }
+        github: { type: string, enum: [available, unavailable] }
+        github_reason:
+          type: [string, "null"]
+          enum: [gh_missing, gh_signed_out, github_failed, null]
+          description: Same values as `Pass.github_reason`.
+        verdicts:
+          type: array
+          maxItems: 10
+          description: One per open linked PR, ordered by `repo`, then `number`. Empty when `github` is `unavailable`.
+          items: { $ref: "#/components/schemas/Verdict" }
+
+    Verdict:
+      type: object
+      description: >-
+        The final verdict of one pull request (D102). `pass`: every required check passed on the head, no conflict,
+        every criterion has evidence. `fail`: something is wrong (see `problems`). `pending`: nothing is wrong yet
+        but something has not finished (see `waiting_on`). Text from GitHub (`title`, check names, the criteria
+        texts) is untrusted.
+      required: [outcome, repo, number, url, title, head_sha, checks, mergeability, criteria, problems, waiting_on]
+      properties:
+        outcome: { type: string, enum: [pass, fail, pending] }
+        repo: { type: string, pattern: "^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$" }
+        number: { type: integer, minimum: 1 }
+        url: { type: string, pattern: "^https://github\\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,15}$" }
+        title: { type: [string, "null"], maxLength: 100, x-fogon-untrusted: true }
+        head_sha: { type: string }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [name, state]
+            properties:
+              name: { type: string, maxLength: 100, x-fogon-untrusted: true }
+              state: { type: string, enum: [passing, failing, pending, missing] }
+        mergeability: { type: string, enum: [clean, conflict, unknown] }
+        criteria:
+          type: array
+          items:
+            type: object
+            required: [id, text, evidence, result]
+            properties:
+              id: { type: string, description: "`AC<n>` (the task) or `DC<n>` (a default done criterion).", x-fogon-untrusted: true }
+              text: { type: [string, "null"], description: The default done criterion's text (`DC<n>`) or null., x-fogon-untrusted: true }
+              evidence:
+                type: [object, "null"]
+                required: [kind, text]
+                properties:
+                  kind: { type: string, enum: [test, check, not_run] }
+                  text: { type: string, x-fogon-untrusted: true }
+              result: { type: string, enum: [passed, failed, missing, pending, unverified, not_run, invalid] }
+        problems:
+          type: array
+          items:
+            type: object
+            required: [issue, fix]
+            properties:
+              issue: { type: string, x-fogon-untrusted: true }
+              fix: { type: string }
+        waiting_on:
+          type: array
+          items: { type: string, x-fogon-untrusted: true }
 
     MergeResult:
       type: object

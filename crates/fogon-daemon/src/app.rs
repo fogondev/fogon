@@ -106,6 +106,7 @@ pub(crate) fn router(app: Arc<App>) -> Router {
         .route("/v1/service", get(service))
         .route("/v1/kitchen/state", get(kitchen_state))
         .route("/v1/issues/{key}/pass", get(pass))
+        .route("/v1/issues/{key}/check", get(issue_check))
         .route("/v1/issues/{key}/merge", post(merge))
         .route("/v1/events", get(events))
         .route("/v1/doctor", get(setup::doctor))
@@ -207,6 +208,21 @@ async fn pass(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response 
         return setup_required();
     };
     match engine.pass(&key).await {
+        Ok(body) => Json(body).into_response(),
+        Err(PassFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such issue"),
+        Err(PassFailure::Upstream(message)) => {
+            failure(StatusCode::BAD_GATEWAY, "orchestrator_unavailable", message)
+        }
+        Err(PassFailure::State) => unreadable(),
+    }
+}
+
+/// `GET /v1/issues/{key}/check`: the final check (D102) of each open pull request of one issue.
+async fn issue_check(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
+    let Some(engine) = &app.engine else {
+        return setup_required();
+    };
+    match engine.check(&key).await {
         Ok(body) => Json(body).into_response(),
         Err(PassFailure::NotFound) => failure(StatusCode::NOT_FOUND, "not_found", "no such issue"),
         Err(PassFailure::Upstream(message)) => {
