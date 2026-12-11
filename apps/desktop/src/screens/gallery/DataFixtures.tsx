@@ -193,7 +193,7 @@ const RUN_COLUMNS: DataTableColumn<GalleryRun>[] = [
     header: "Station",
     cell: (run) => (
       <span className="inline-flex items-center gap-2">
-        <StationAvatar station={run.station} size="xs" />
+        <StationAvatar station={run.station} size="sm" />
         {stationName(run.station)}
       </span>
     ),
@@ -241,7 +241,7 @@ function StationPicker() {
           key={station}
           value={station}
           title={stationName(station)}
-          leading={<StationAvatar station={station} size="xs" />}
+          leading={<StationAvatar station={station} size="sm" />}
           disabled={station === "devops"}
         />
       ))}
@@ -295,7 +295,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
   "status-dot": () => (
     <div className="flex flex-wrap items-center gap-5">
       {STATUS_KEYS.map((status) => (
-        <span key={status} className="inline-flex items-center gap-2 text-body-sm text-ink-muted">
+        <span key={status} className="inline-flex items-center gap-2 text-body text-ink-muted">
           <StatusDot status={status} decorative />
           {status}
         </span>
@@ -311,6 +311,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               key={station}
               station={station}
               variant={variant}
+              size="lg"
               label={stationName(station)}
             />
           ))}
@@ -325,7 +326,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
       </div>
       <ul className="flex max-w-xs flex-col gap-2">
         {GALLERY_STATIONS.slice(0, 5).map((station) => (
-          <li key={station} className="flex items-center gap-2 text-body-sm text-ink-foreground">
+          <li key={station} className="flex items-center gap-2 text-body text-ink-foreground">
             <StationAvatar station={station} size="xs" />
             {stationName(station)}
           </li>
@@ -343,7 +344,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     </div>
   ),
   "issue-link": () => (
-    <div className="flex max-w-sm flex-col gap-2 text-body-sm">
+    <div className="flex max-w-sm flex-col gap-2 text-body">
       <IssueLink issueKey="FOGO-2" title="Landing page hero and pricing copy" href="#issue" />
       <IssueLink
         issueKey="FOGO-153"
@@ -362,7 +363,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
     </div>
   ),
   kbd: () => (
-    <div className="flex flex-wrap items-center gap-4 text-body-sm text-ink-muted">
+    <div className="flex flex-wrap items-center gap-4 text-body text-ink-muted">
       <span className="inline-flex items-center gap-2">
         Search <Kbd keys={["⌘", "K"]} label="Command K" />
       </span>
@@ -386,7 +387,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
               key={issue.key}
               href={`#${issue.key}`}
               selected={index === 1}
-              leading={<StationAvatar station={issue.station} size="xs" />}
+              leading={<StationAvatar station={issue.station} size="sm" />}
               title={<IssueLink issueKey={issue.key} title={issue.title} />}
               trailing={<Timestamp at={minutesAgo(issue.waited)} now={NOW} timeZone={ZONE} />}
               actions={
@@ -402,7 +403,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
             <ListRow
               key={burner.station}
               href={`#${burner.station}`}
-              leading={<StationAvatar station={burner.station} size="sm" />}
+              leading={<StationAvatar station={burner.station} size="lg" />}
               title={stationName(burner.station)}
               description={
                 burner.issue === null
@@ -551,14 +552,14 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         {
           id: "1",
           at: minutesAgo(42),
-          icon: <MessageSquare size={12} strokeWidth={1.75} />,
+          icon: <MessageSquare size={14} strokeWidth={1.75} />,
           actor: stationName("chief-of-staff"),
           text: "handed FOGO-2 to the Developer",
         },
         {
           id: "2",
           at: minutesAgo(38),
-          icon: <GitBranch size={12} strokeWidth={1.75} />,
+          icon: <GitBranch size={14} strokeWidth={1.75} />,
           actor: stationName("developer"),
           text: "Created the branch",
           object: "fogon/FOGO-2",
@@ -566,7 +567,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         {
           id: "3",
           at: minutesAgo(31),
-          icon: <FilePen size={12} strokeWidth={1.75} />,
+          icon: <FilePen size={14} strokeWidth={1.75} />,
           actor: stationName("developer"),
           text: "Edited",
           object: "apps/site/src/components/landing/pricing/Hero.astro",
@@ -575,7 +576,7 @@ export const DATA_FIXTURES: Record<string, (context: FixtureContext) => ReactNod
         {
           id: "4",
           at: minutesAgo(29),
-          icon: <Terminal size={12} strokeWidth={1.75} />,
+          icon: <Terminal size={14} strokeWidth={1.75} />,
           actor: stationName("developer"),
           text: "Ran",
           object: "pnpm --filter site test",

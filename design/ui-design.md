@@ -161,6 +161,18 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   are sans). Sizes come only from the scale (`caption`, `label`, `body-sm`, `body`, `body-lg`, `title`, `heading`,
   `display`); Tailwind's default sizes do not exist. Numbers that line up in columns or change in place use
   `tabular-nums`.
+- **Which size for what.** What the human reads is `body` (14 px); what describes it is one or two steps down.
+  The shared components already follow this; a screen that sets a size picks from this table.
+
+  | Role | Size | Examples |
+  | --- | --- | --- |
+  | Primary text | `body` (14) | a row's or table cell's title, sidebar items, controls from 28 px up, buttons, menu and select items, tabs, a message, the page's description, a dialog's body, a notice, a toast |
+  | Secondary text | `body-sm` (13) | a row's second line, a field's label, hint and error, a tooltip, a page section's description, a 24 px control, code and paths |
+  | Metadata | `label` (12) | times, counts, a table's column names, a list group's heading, small badges and chips, the line under a composer |
+  | Captions | `caption` (11) | only a true caption: a key in `Kbd`, a weekday over a month grid, a token's name in the gallery |
+  | Headings | `body-lg` (16), `title` (20) | a section heading and a dialog title; the page title |
+
+  Never below 12 px for anything the human needs to read, and never a size between the steps.
 - **Spacing** is a 4 px scale and Tailwind's steps are its names: 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12 (2–48 px).
   Use only these; tight inside a group, wider between groups.
 - **Control heights** are 24/28/32/36/48 and come only through a `size` prop (`xs`, `sm`, `default`, `lg`, `xl`).
@@ -179,10 +191,16 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   smoothing, in both themes.
 - **Status** has one vocabulary (`@fogon/ui-tokens/status`): Idle, Cooking, Waiting on you, Blocked, Failed, Done,
   each with one color. A screen maps its machine values to it and never invents a label or a color for a state.
-- **Icons** are Lucide at 16 px, stroke 1.75, and an icon-only button has an accessible name and a tooltip
+- **Icons** are Lucide at 16 px beside body text, 14 px inline in secondary text or metadata (never smaller),
+  stroke 1.75, and an icon-only button has an accessible name and a tooltip
   (`IconButton`'s `label` is both).
 - **Accessibility:** 4.5:1 text contrast, a visible focus ring, click targets of at least 32 px on the desktop and
   44 px on touch.
+- **Zoom.** The human scales the whole window from 80 % to 150 % in 10 % steps: ⌘= or ⌘+ in, ⌘- out, ⌘0 back to
+  100 % (Ctrl on Windows and Linux), or the zoom menu in the sidebar footer (`app/ZoomMenu.tsx`). The level is kept
+  in localStorage (`fogon.ui.zoom`) and applied at startup. It is the webview's own zoom, so the window's width in
+  CSS pixels shrinks as it grows and the breakpoints follow (at 150 % a 1100 px window is 733 CSS px wide and the
+  sidebar is a rail). In a plain browser (development, E2E) the keys are left to the browser's own zoom.
 
 ## Motion
 
@@ -190,7 +208,8 @@ A detail page adds `breadcrumb={<Breadcrumb renderLink={routerLink} items={[{ la
   eased out (`ease-out` is `--fogon-ease-out`; it is also the default of every `transition-*` utility). Nothing else
   in the UI moves on its own.
 - **Fogón's deliberate difference:** Ember, the burners and the pass moments animate to carry state (see
-  `design/brigade.md`): the flame says a station is cooking, the lamp says an order is up. Nothing else loops.
+  `design/brigade.md`): the flame says the kitchen is cooking, a burner's state dot pulses while its station cooks,
+  the lamp says an order is up. Nothing else loops.
 - `prefers-reduced-motion` stops every loop; the UI keeps its fades only (popovers fade without moving).
 - State changes are seen: a row whose state changes (`ListRow` `highlightKey`, `DataTable` `rowHighlightKey`,
   `useChangeFlash`) takes an ember fill that fades out over three slow durations (600 ms); never on a row's first
@@ -270,9 +289,9 @@ A screen maps its machine values to it with the helpers in [Labels and formatter
 | --- | --- | --- | --- |
 | `StatusBadge` | A state next to text: its dot and its label, in ink on a light tint (not a colored `Chip`). | `status`, `label` (a more precise word in the same color), `size` (`sm` in rows and tables) | `status-badge`, `station-state` |
 | `StatusDot` | A state as a dot in rows, the sidebar and on avatars; only Cooking pulses. Next to its words, a `StatusBadge`. | `status`, `label`, `decorative`, `pulse` | `status-dot` |
-| `StationAvatar` | A station in its role color and gear, fixed size, in rows, tables and chat authors (Ember stays for brand moments). | `station` (the slug), `size` (`AvatarSize`, never below 20 px), `variant` (`icon`, `initials`), `status`, `label` | `station-avatar` |
+| `StationAvatar` | A station in its role color and gear, fixed size: the burners, The line, the pass's checks, tables and chat authors (Ember stays for brand moments: the header, empty states, Welcome, the sidebar footer). `lg` (32 px, an 18 px gear) leads a two-line row, `sm` a table cell or a one-line row, `xs` a line of text. | `station` (the slug), `size` (`AvatarSize`, never below 20 px), `variant` (`icon`, `initials`), `status`, `label` | `station-avatar` |
 | `Monogram` | A project's initial in a rounded square (the sidebar, the chat header). | `name`, `size`, `active`, `label` | `monogram` |
-| `AVATAR_SIZES` | Every `AvatarSize` (20, 24, 28, 32, 40 px), for the gallery and tests. | — | `station-avatar` |
+| `AVATAR_SIZES` | Every `AvatarSize` (20, 24, 28, 32, 40 px; the gear 12, 14, 16, 18, 22 px), for the gallery and tests. | — | `station-avatar` |
 
 ### Data display
 

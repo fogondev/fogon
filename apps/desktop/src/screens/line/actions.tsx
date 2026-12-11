@@ -79,7 +79,7 @@ const ICONS: Partial<Record<ActionKind, typeof FileText>> = {
 };
 
 /** The Lucide icon of an action's kind; null for a line it does not know (the timeline draws a dot). */
-export function ActionIcon({ kind, size = 12 }: { kind: ActionKind; size?: number }) {
+export function ActionIcon({ kind, size = 14 }: { kind: ActionKind; size?: number }) {
   const Icon = ICONS[kind];
   return Icon === undefined ? null : <Icon aria-hidden size={size} strokeWidth={1.75} />;
 }
@@ -106,7 +106,7 @@ export function ActionSummary({ text, failed = false }: { text: string; failed?:
   const parts = actionParts(text);
   return (
     <span className="flex h-5 min-w-0 items-center gap-2 text-body-sm">
-      <span aria-hidden className="grid size-3 shrink-0 place-items-center text-ink-faint">
+      <span aria-hidden className="grid size-3.5 shrink-0 place-items-center text-ink-faint">
         <ActionIcon kind={parts.kind} />
       </span>
       <span

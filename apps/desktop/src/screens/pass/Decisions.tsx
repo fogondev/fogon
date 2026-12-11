@@ -51,7 +51,7 @@ function useIdempotency() {
 /** A decision that went through, in words, with a check. */
 function Outcome({ children }: { children: string }) {
   return (
-    <p role="status" className="flex items-start gap-2 text-body-sm text-ink-foreground">
+    <p role="status" className="flex items-start gap-2 text-body text-ink-foreground">
       <CircleCheck
         aria-hidden
         size={16}
@@ -76,7 +76,7 @@ function MergeResults({ result }: { result: MergeResult }) {
       {result.prs.map((pr) => {
         const label = mergeLabel(pr.result);
         return (
-          <li key={pr.url} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
+          <li key={pr.url} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body">
             <StatusBadge size="sm" status={label.status} label={label.label} />
             <span className="text-ink-foreground tabular-nums">{shortPull(pr.url)}</span>
             {pr.message === null ? null : (
@@ -199,7 +199,7 @@ export function Decisions({ pass }: { pass: Pass }) {
         </div>
       ) : null}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body-sm">
+        <div className="flex min-w-[min(100%,16rem)] flex-1 flex-col gap-0.5 text-body">
           {mergeNote === null ? (
             <p className="text-ink-foreground">
               {`Merges ${pullRequests(count)} at the heads shown, with your GitHub identity.`}
@@ -215,7 +215,7 @@ export function Decisions({ pass }: { pass: Pass }) {
             </InlineWarning>
           ) : null}
           {backMissing ? (
-            <p className="text-label text-ink-muted">
+            <p className="text-body-sm text-ink-muted">
               This daemon does not serve sending back yet.
             </p>
           ) : null}
@@ -240,7 +240,7 @@ export function Decisions({ pass }: { pass: Pass }) {
           title="Merge this issue?"
           description="Each pull request is merged at exactly the head shown here, with your GitHub identity. This cannot be undone."
         >
-          <ul className="flex flex-col gap-2 text-body-sm">
+          <ul className="flex flex-col gap-2 text-body">
             {mergeable.map((p) => (
               <li key={p.url} className="flex flex-col gap-0.5">
                 <span className="text-ink-foreground tabular-nums">
@@ -268,7 +268,7 @@ export function Decisions({ pass }: { pass: Pass }) {
           title="Send this issue back?"
           description="Your comment goes to the issue and it returns to the previous step of the workflow."
         >
-          <label htmlFor="send-back-comment" className="text-label text-ink-muted">
+          <label htmlFor="send-back-comment" className="text-body-sm text-ink-muted">
             Comment
           </label>
           <Textarea

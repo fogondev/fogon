@@ -157,8 +157,12 @@ export function isSidebarShortcut(event: KeyboardEvent): boolean {
   return event.key === "\\" || event.code === "Backslash";
 }
 
+/** Whether shortcuts are written with ⌘ (macOS) rather than Ctrl. */
+export function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+}
+
 /** The shortcut as the platform writes it, for tooltips. */
 export function sidebarShortcutLabel(): string {
-  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-  return mac ? "⌘\\" : "Ctrl+\\";
+  return isMacPlatform() ? "⌘\\" : "Ctrl+\\";
 }

@@ -129,7 +129,7 @@ export function PullRequests({ pass }: { pass: Pass }) {
         </Card>
       )}
       {pass.prs_ignored > 0 ? (
-        <p className="text-label text-ink-muted">
+        <p className="text-body-sm text-ink-muted">
           {`${pullRequests(pass.prs_ignored)} linked to the issue ${pass.prs_ignored === 1 ? "is" : "are"} not shown: another provider, a fork or a repository outside the project.`}
         </p>
       ) : null}

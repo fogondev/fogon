@@ -257,6 +257,17 @@ describe("the service screen", () => {
     expect(arch?.textContent).toContain("Nothing on the burner");
   });
 
+  it("leads each burner with its station's avatar in the role color, at the 32 px row size", async () => {
+    mount();
+    const burners = await screen.findByRole("list", { name: "Burners" });
+    const [dev, arch] = within(burners).getAllByRole("listitem");
+    const avatar = dev?.querySelector('[data-station="developer"]');
+    expect(avatar?.className).toContain("size-8");
+    expect(arch?.querySelector('[data-station="architect"]')).not.toBeNull();
+    // Ember stays for the brand moments: no burner row draws it.
+    expect(burners.querySelector("svg[data-face]")).toBeNull();
+  });
+
   it("shows the pass with the PR count and the waiting time, linking to the pass", async () => {
     mount();
     const pass = await screen.findByRole("list", { name: "The pass" });

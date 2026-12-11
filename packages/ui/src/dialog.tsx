@@ -81,7 +81,7 @@ export function DialogContent({
             </Primitive.Close>
           </div>
           {description === undefined ? null : (
-            <Primitive.Description className="mt-1 text-body-sm text-ink-muted">
+            <Primitive.Description className="mt-1 text-body text-ink-muted">
               {description}
             </Primitive.Description>
           )}

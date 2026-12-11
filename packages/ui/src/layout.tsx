@@ -196,7 +196,7 @@ export function PageHeader({
               <PageTitle className="truncate">{title}</PageTitle>
             </div>
             {description !== undefined && (
-              <p className="mt-0.5 line-clamp-2 text-body-sm text-ink-muted">{description}</p>
+              <p className="mt-0.5 line-clamp-2 text-body text-ink-muted">{description}</p>
             )}
           </div>
         </div>

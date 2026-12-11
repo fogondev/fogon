@@ -86,7 +86,7 @@ export function Select({
                 key={option.value}
                 value={option.value}
                 disabled={option.disabled}
-                className="relative flex h-[var(--fogon-control-height-default)] cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] pr-8 pl-2.5 text-body-sm text-ink-foreground outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
+                className="relative flex h-[var(--fogon-control-height-default)] cursor-default items-center gap-2 rounded-[calc(var(--fogon-radius-control)-4px)] pr-8 pl-2.5 text-body text-ink-foreground outline-none select-none data-[disabled]:text-ink-quiet data-[highlighted]:bg-surface-border"
               >
                 <Primitive.ItemText>{option.label}</Primitive.ItemText>
                 <Primitive.ItemIndicator className="absolute right-2.5 flex items-center text-primary">

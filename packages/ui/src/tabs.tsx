@@ -34,7 +34,7 @@ export function TabsTrigger({ className, ...props }: ComponentProps<typeof Primi
   return (
     <Primitive.Trigger
       className={cn(
-        "-mb-px inline-flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-body-sm font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground disabled:pointer-events-none disabled:text-ink-quiet data-[state=active]:border-primary data-[state=active]:text-ink-foreground group-data-[variant=header]/tabs:px-0",
+        "-mb-px inline-flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-body font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink-foreground disabled:pointer-events-none disabled:text-ink-quiet data-[state=active]:border-primary data-[state=active]:text-ink-foreground group-data-[variant=header]/tabs:px-0",
         className,
       )}
       {...props}

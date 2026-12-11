@@ -31,7 +31,7 @@ export function OutsideLink({ href, children, onOpen, className }: OutsideLinkPr
       rel="noopener noreferrer"
       aria-label={`${children} (${url.host})`}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-control text-label text-ink-muted underline-offset-4 transition-colors hover:text-ink-foreground hover:underline",
+        "inline-flex shrink-0 items-center gap-1 rounded-control text-body-sm text-ink-muted underline-offset-4 transition-colors hover:text-ink-foreground hover:underline",
         className,
       )}
       onClick={(event) => {

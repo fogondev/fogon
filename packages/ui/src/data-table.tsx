@@ -261,7 +261,7 @@ export function DataTable<Row>({
           {title}
         </p>
       )}
-      <table aria-busy={loading || undefined} className="w-full border-collapse text-body-sm">
+      <table aria-busy={loading || undefined} className="w-full border-collapse text-body">
         <caption className="sr-only">{label}</caption>
         <thead>
           <tr>
@@ -296,7 +296,7 @@ export function DataTable<Row>({
                         {column.header}
                         <Arrow
                           aria-hidden
-                          size={12}
+                          size={14}
                           strokeWidth={2}
                           className={cn(
                             "shrink-0 transition-opacity",

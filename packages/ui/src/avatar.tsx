@@ -14,18 +14,22 @@ import type { HTMLAttributes } from "react";
 import { cn } from "./lib/cn.ts";
 import { StatusDot } from "./status.tsx";
 
-/** The avatar sizes: 20, 24, 28, 32 and 40 px. Nothing smaller: an avatar below 20 px stops reading. */
+/**
+ * The avatar sizes: 20, 24, 28, 32 and 40 px, the gear at 12, 14, 16, 18 and 22 px. Nothing smaller: an avatar
+ * below 20 px stops reading. `lg` (32 px) is the size of a two-line row, where the gear's detail must show; `sm`
+ * fits a table's 32 px row; `xs` sits inside a line of text.
+ */
 export type AvatarSize = "xs" | "sm" | "default" | "lg" | "xl";
 
 /** Every size, smallest first (the gallery shows each). */
 export const AVATAR_SIZES: readonly AvatarSize[] = ["xs", "sm", "default", "lg", "xl"];
 
 const BOX: Record<AvatarSize, { box: string; icon: number; text: string }> = {
-  xs: { box: "size-5", icon: 12, text: "text-caption" },
-  sm: { box: "size-6", icon: 14, text: "text-caption" },
+  xs: { box: "size-5", icon: 12, text: "text-label" },
+  sm: { box: "size-6", icon: 14, text: "text-label" },
   default: { box: "size-7", icon: 16, text: "text-label" },
-  lg: { box: "size-8", icon: 16, text: "text-label" },
-  xl: { box: "size-10", icon: 20, text: "text-body-sm" },
+  lg: { box: "size-8", icon: 18, text: "text-body-sm" },
+  xl: { box: "size-10", icon: 22, text: "text-body" },
 };
 
 /** A station's look: its role color (fill, ring, ink) and its gear as a Lucide icon. */
@@ -86,8 +90,8 @@ export interface StationAvatarProps extends Omit<HTMLAttributes<HTMLSpanElement>
 }
 
 /**
- * A station's avatar in its role color, fixed size (never shrinks). The brand's Ember stays for the brand moments
- * (burners, the empty kitchen); rows, tables and chat authors use this.
+ * A station's avatar in its role color, fixed size (never shrinks). Rows (the burners, the line), tables and chat
+ * authors use this; the brand's Ember stays for the brand moments (the header, empty states, Welcome, the footer).
  */
 export function StationAvatar({
   station,

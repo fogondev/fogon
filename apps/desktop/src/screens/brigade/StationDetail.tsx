@@ -192,7 +192,7 @@ function Memory({ station }: { station: Detail }) {
         {station.memory.map((entry) => (
           <li key={entry.ref} className="flex min-w-0 flex-col gap-1 py-3 first:pt-0 last:pb-0">
             <div className="flex min-w-0 items-baseline gap-2">
-              <span className="min-w-0 flex-1 text-body-sm font-medium text-ink-foreground">
+              <span className="min-w-0 flex-1 text-body font-medium text-ink-foreground">
                 <SafeText text={entry.title} />
               </span>
               <Chip size="sm">{tierLabel(entry.tier)}</Chip>
@@ -204,11 +204,11 @@ function Memory({ station }: { station: Detail }) {
                 />
               )}
             </div>
-            <p className="text-body-sm break-words text-ink-muted">
+            <p className="text-body break-words text-ink-muted">
               <SafeText text={entry.body} />
             </p>
             {entry.agent === null && entry.task === null ? null : (
-              <p className="text-label text-ink-faint">
+              <p className="text-body-sm text-ink-faint">
                 {entry.agent === null ? null : stationName(entry.agent)}
                 {entry.agent !== null && entry.task !== null ? " · " : null}
                 {entry.task === null ? null : <SafeText text={entry.task} />}
@@ -288,7 +288,7 @@ function Advanced({ station }: { station: Detail }) {
           description={<InlineCode text="What `fogon permissions install` writes for this role." />}
         >
           {station.permissions.length === 0 ? (
-            <p className="text-body-sm">
+            <p className="text-body">
               <None />
             </p>
           ) : (

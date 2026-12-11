@@ -41,7 +41,7 @@ export function Step({ title, children }: StepProps) {
         className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-raised text-caption font-medium text-ink-muted tabular-nums before:content-[counter(fogon-step)]"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="text-body-sm text-ink-muted">{title}</p>
+        <p className="text-body text-ink-muted">{title}</p>
         {children}
       </div>
     </li>

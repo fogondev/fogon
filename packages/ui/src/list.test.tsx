@@ -150,6 +150,19 @@ describe("List and ListRow", () => {
     expect(one.className).toContain("h-(--fogon-row-height)");
     expect(two.className).toContain("h-(--fogon-row-height-two-line)");
   });
+
+  it("reads its title at body size (14 px) and its second line one step down (13 px)", () => {
+    render(
+      <List label="Rows">
+        <ListRow title="Developer" description="FOGO-2 · Pricing section" trailing="5m ago" />
+      </List>,
+    );
+    expect(screen.getByText("Developer").className).toContain("text-body");
+    expect(screen.getByText("Developer").className).not.toContain("text-body-sm");
+    expect(screen.getByText("FOGO-2 · Pricing section").className).toContain("text-body-sm");
+    // Metadata stays at label size (12 px), never smaller.
+    expect(screen.getByText("5m ago").className).toContain("text-label");
+  });
 });
 
 describe("ListSkeleton", () => {

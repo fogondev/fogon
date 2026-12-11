@@ -22,7 +22,7 @@ function CheckRow({ check }: { check: Check }) {
   return (
     <ListRow
       // Who checked leads, in its role color; the badge alone carries the verdict (a dot too said it twice).
-      leading={<StationAvatar station={check.station} />}
+      leading={<StationAvatar station={check.station} size="lg" />}
       title={issueStatusLabel(check.gate)}
       description={
         <>

@@ -100,6 +100,25 @@ describe("StationAvatar", () => {
     expect(avatar.className).toContain("size-5");
   });
 
+  it("draws its gear large enough to read: 18 px in the 32 px row size, never below 12 px", () => {
+    const glyph = (size: "xs" | "sm" | "default" | "lg" | "xl") => {
+      const { container, unmount } = render(<StationAvatar station="developer" size={size} />);
+      const avatar = container.firstElementChild as HTMLElement;
+      const result = {
+        box: avatar.className,
+        icon: avatar.querySelector("svg")?.getAttribute("width"),
+      };
+      unmount();
+      return result;
+    };
+    expect(glyph("lg").box).toContain("size-8");
+    expect(glyph("lg").icon).toBe("18");
+    expect(glyph("xl").icon).toBe("22");
+    expect(glyph("default").icon).toBe("16");
+    expect(glyph("sm").icon).toBe("14");
+    expect(glyph("xs").icon).toBe("12");
+  });
+
   it("is a named image when it stands alone, with an optional status dot", () => {
     render(<StationAvatar station="architect" label="Architect" status="cooking" />);
     const avatar = screen.getByRole("img", { name: "Architect" });

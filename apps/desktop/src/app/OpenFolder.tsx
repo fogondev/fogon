@@ -118,7 +118,7 @@ function OpenFolderDialog({ path, onClose }: { path: string; onClose: () => void
           bring.mutate(askName ? { path, name } : { path });
         }}
       >
-        <p className="text-body-sm">
+        <p className="text-body">
           {found && projectName !== null ? (
             <>
               Found .fogon/ here: Fogón loads the project <SafeText text={projectName} /> from it.
@@ -130,13 +130,13 @@ function OpenFolderDialog({ path, onClose }: { path: string; onClose: () => void
           )}
         </p>
         {inspection.data.home_repo === null ? null : (
-          <p className="text-body-sm text-ink-muted">
+          <p className="text-body text-ink-muted">
             Origin: <SafeText text={inspection.data.home_repo} />
           </p>
         )}
         {askName ? (
           <div>
-            <label htmlFor="project-name" className="text-label text-ink-muted">
+            <label htmlFor="project-name" className="text-body-sm text-ink-muted">
               Project name
             </label>
             <Input
@@ -230,7 +230,7 @@ export function OpenFolderButton({
         </Tooltip>
       )}
       {failed === null ? null : (
-        <p role="alert" className="text-label text-status-failed">
+        <p role="alert" className="text-body-sm text-status-failed">
           The folder picker failed ({errorCode(failed)}).
         </p>
       )}

@@ -38,7 +38,7 @@ export function SinceWarning({ since }: { since: SinceChecks }) {
               {file}
             </li>
           ))}
-          {since.files_truncated ? <li className="text-label text-ink-faint">and more</li> : null}
+          {since.files_truncated ? <li className="text-body-sm text-ink-faint">and more</li> : null}
         </ul>
       ) : null}
     </InlineWarning>

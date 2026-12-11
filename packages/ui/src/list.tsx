@@ -258,9 +258,9 @@ export function ListRow({
       {leading !== undefined && <span className="flex min-h-5 items-center">{leading}</span>}
       <span className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2">
         <span className="flex min-w-[min(100%,12rem)] flex-1 flex-col gap-0.5">
-          <span className="text-body-sm text-ink-foreground">{title}</span>
+          <span className="text-body text-ink-foreground">{title}</span>
           {description !== undefined && (
-            <span className="text-label text-ink-muted">{description}</span>
+            <span className="text-body-sm text-ink-muted">{description}</span>
           )}
         </span>
         {trailing !== undefined && (
@@ -277,9 +277,9 @@ export function ListRow({
     <>
       {leading !== undefined && <span className="flex shrink-0 items-center">{leading}</span>}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-body-sm text-ink-foreground">{title}</span>
+        <span className="truncate text-body text-ink-foreground">{title}</span>
         {description !== undefined && (
-          <span className="truncate text-label text-ink-muted">{description}</span>
+          <span className="truncate text-body-sm text-ink-muted">{description}</span>
         )}
       </span>
       {trailing !== undefined && <span className={trailingClass}>{trailing}</span>}
@@ -429,7 +429,9 @@ export function ListSkeleton({
             twoLine ? "h-(--fogon-row-height-two-line)" : "h-(--fogon-row-height)",
           )}
         >
-          {leading && <Skeleton className="size-5 shrink-0 rounded-full" />}
+          {leading && (
+            <Skeleton className={cn("shrink-0 rounded-full", twoLine ? "size-8" : "size-5")} />
+          )}
           <span className="flex flex-1 flex-col gap-1.5">
             <Skeleton className={cn("h-2.5", index % 2 === 0 ? "w-2/5" : "w-1/3")} />
             {twoLine && <Skeleton className="h-2 w-1/4" />}

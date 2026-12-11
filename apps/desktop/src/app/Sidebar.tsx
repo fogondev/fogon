@@ -35,6 +35,7 @@ import {
   type SidebarLayout,
   sidebarShortcutLabel,
 } from "./sidebar-layout.ts";
+import { ZoomMenu } from "./ZoomMenu.tsx";
 
 const ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 
@@ -53,11 +54,11 @@ const SECTIONS: { to: string; label: string; icon: ReactNode }[] = [
  * from `aria-current` (NavLink sets it), not from a className function: a tooltip trigger merges classes as strings.
  */
 const ROW =
-  "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
+  "flex h-8 items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body text-ink-muted transition-colors hover:bg-surface-raised hover:text-ink-foreground focus-visible:outline-offset-[-2px] aria-[current=page]:bg-surface-raised aria-[current=page]:font-medium aria-[current=page]:text-ink-foreground";
 
 /** A kitchen row that goes nowhere while the kitchen is closed: quiet ink, no hover fill, the reason in a tooltip. */
 const ROW_OFF =
-  "flex h-8 cursor-default items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body-sm text-ink-quiet focus-visible:outline-offset-[-2px]";
+  "flex h-8 cursor-default items-center gap-2.5 whitespace-nowrap rounded-control px-2.5 text-body text-ink-quiet focus-visible:outline-offset-[-2px]";
 
 /** On the rail an item's name is its tooltip; expanded, the name is on screen and needs none. */
 function RailTip({
@@ -515,8 +516,14 @@ export function Sidebar({ layout }: { layout: SidebarLayout }) {
             )}
           </ScrollFade>
         </nav>
-        <div className="shrink-0 border-t border-surface-border px-2 py-2">
+        {/* The kitchen's Ember, then the zoom: both keep their icon on the rail's middle line. */}
+        <div
+          className={`flex shrink-0 flex-col gap-0.5 border-t border-surface-border px-2 py-2 ${
+            rail ? "items-center" : ""
+          }`}
+        >
           <KitchenEmber compact={rail} />
+          <ZoomMenu rail={rail} />
         </div>
       </div>
       {mode === "expanded" ? (
