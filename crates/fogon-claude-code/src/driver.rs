@@ -22,14 +22,37 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use fogon_core::factory::application::agent_policy;
+use fogon_core::factory::domain::{Limits, StackCommands};
 use fogon_core::work::application::RunTask;
 use fogon_core::work::domain::{Author, RunId};
-use fogon_core::work::runtime::{DriverError, Invocation, ProviderDriver, StreamDecoder, Turn};
+use fogon_core::work::runtime::{
+    DriverError, Invocation, ProviderDriver, RunFile, StreamDecoder, Turn,
+};
+
+use crate::install::{agent_policy_file, agent_settings};
 
 use crate::decoder::ClaudeStreamDecoder;
 
 /// The provider's name in profiles and claims.
 pub const PROVIDER: &str = "claude-code";
+
+/// The guard of a run (D59, D80): the `PreToolUse` hook that enforces the agent's policy and the
+/// `PostToolUse` turn meter, generated per run from the project and its profile. The driver runs
+/// `claude` with its permissions bypassed (a headless agent cannot answer a prompt), so this hook
+/// is the control: without it the driver refuses to start (see [`ClaudeCodeConfig::allow_unguarded`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardConfig {
+    /// The `fogon` program as the machine that runs `claude` sees it (`/opt/fogon/bin/fogon` in
+    /// the sandboxes).
+    pub program: String,
+    /// The policy lets any command run (D83): for an agent inside a microVM or a container,
+    /// whose isolation is the boundary. The protected files and credentials stay protected.
+    pub open_commands: bool,
+    /// Programs the policy allows besides the base list (the project's stack), when the
+    /// commands are not open.
+    pub stack: Vec<String>,
+}
 
 /// What the runtime decides about how `claude` runs (the orchestrator decides the rest).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +76,16 @@ pub struct ClaudeCodeConfig {
     /// outside the workspace, on the machine that runs `claude`. With none, a run's
     /// configuration, which holds its secret, is passed inline.
     pub mcp_config_dir: Option<PathBuf>,
+    /// Where a run's files (the MCP configuration and the guard policy) go when `claude` runs in
+    /// a sandbox or a container: a directory of that machine. The launcher writes them there
+    /// (mode 0600, directory 0700) before `claude` starts, so the secret is never on a command
+    /// line.
+    pub sandbox_files_dir: Option<PathBuf>,
+    /// The guard hooks of every run.
+    pub guard: Option<GuardConfig>,
+    /// Lets the driver run with `bypassPermissions` and no guard hook: development and tests with
+    /// the provider emulator only. Off, such a driver refuses every turn.
+    pub allow_unguarded: bool,
 }
 
 impl Default for ClaudeCodeConfig {
@@ -66,6 +99,9 @@ impl Default for ClaudeCodeConfig {
             settings: None,
             mcp_config: None,
             mcp_config_dir: None,
+            sandbox_files_dir: None,
+            guard: None,
+            allow_unguarded: false,
         }
     }
 }
@@ -137,6 +173,25 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
+/// The name of the guard policy file of a run (`fogon-run-policy-` is a token the guard refuses
+/// to read or write).
+fn policy_path(dir: &Path, run: &RunId) -> PathBuf {
+    let name = config_path(dir, run)
+        .file_name()
+        .map(|n| n.to_string_lossy().replace("fogon-run-mcp-", "fogon-run-policy-"))
+        .unwrap_or_default();
+    dir.join(name)
+}
+
+/// Whether the `--settings` text has a `PreToolUse` hook.
+fn has_guard_hook(settings: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(settings)
+        .ok()
+        .and_then(|v| v.pointer("/hooks/PreToolUse").cloned())
+        .and_then(|hooks| hooks.as_array().map(|a| !a.is_empty()))
+        .unwrap_or(false)
+}
+
 /// Drives `claude`.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeCodeDriver {
@@ -148,6 +203,50 @@ impl ClaudeCodeDriver {
     #[must_use]
     pub fn new(config: ClaudeCodeConfig) -> Self {
         Self { config }
+    }
+}
+
+impl ClaudeCodeDriver {
+    /// The `--settings` of a turn with the guard: the policy of the project's agent (with the
+    /// profile's limits for the turn meter) goes to its file, on the host or into the sandbox.
+    fn guard_settings(
+        &self,
+        guard: &GuardConfig,
+        turn: &Turn<'_>,
+        files: &mut Vec<RunFile>,
+    ) -> Result<String, DriverError> {
+        let config = &self.config;
+        let (dir, in_sandbox) = match (&config.mcp_config_dir, &config.sandbox_files_dir) {
+            (Some(dir), _) => (dir, false),
+            (None, Some(dir)) => (dir, true),
+            (None, None) => {
+                return Err(DriverError(
+                    "the guard has nowhere to keep its policy: no directory for the run's files"
+                        .to_owned(),
+                ));
+            }
+        };
+        let profile = &turn.task.project.profile;
+        let mut policy = agent_policy(&turn.task.project.name, &StackCommands::new(guard.stack.clone()));
+        policy.turn_meter = true;
+        policy.limits = Some(Limits {
+            tokens: profile.limits_tokens,
+            minutes: profile.limits_minutes.map(u64::from),
+        })
+        .filter(|l| l.tokens.is_some() || l.minutes.is_some());
+        let path = policy_path(dir, &turn.task.run.id);
+        let text = agent_policy_file(&policy, guard.open_commands);
+        if in_sandbox {
+            files.push(RunFile {
+                path: path.clone(),
+                content: text,
+            });
+        } else {
+            write_private(&path, &text).map_err(|error| {
+                DriverError(format!("cannot write the guard policy: {}", error.kind()))
+            })?;
+        }
+        Ok(agent_settings(&policy, &guard.program, &path.display().to_string()))
     }
 }
 
@@ -217,6 +316,15 @@ impl ProviderDriver for ClaudeCodeDriver {
 
     fn invocation(&self, turn: &Turn<'_>) -> Result<Invocation, DriverError> {
         let config = &self.config;
+        let mut files: Vec<RunFile> = Vec::new();
+        let bypass = config.permission_mode.trim().eq_ignore_ascii_case("bypassPermissions");
+        let guarded = config.guard.is_some()
+            || config.settings.as_deref().is_some_and(has_guard_hook);
+        if bypass && !guarded && !config.allow_unguarded {
+            return Err(DriverError(
+                "refusing to run claude with bypassed permissions and no guard hook".to_owned(),
+            ));
+        }
         let mut args: Vec<String> = [
             "-p",
             "--output-format",
@@ -241,7 +349,11 @@ impl ProviderDriver for ClaudeCodeDriver {
         flag("--effort", config.effort.as_ref());
         let system = Some(&turn.task.prompt.system).filter(|text| !text.trim().is_empty());
         flag("--system-prompt", system);
-        flag("--settings", config.settings.as_ref());
+        let settings = match &config.guard {
+            Some(guard) => Some(self.guard_settings(guard, turn, &mut files)?),
+            None => config.settings.clone(),
+        };
+        flag("--settings", settings.as_ref());
         if let Some(mcp) = config.mcp_config.as_ref() {
             let mcp = match turn.access {
                 Some(access) => with_run_access(mcp, &turn.task.run.id, access)?,
@@ -249,6 +361,15 @@ impl ProviderDriver for ClaudeCodeDriver {
             };
             args.push("--mcp-config".to_owned());
             match (&config.mcp_config_dir, turn.access) {
+                (None, Some(_)) if config.sandbox_files_dir.is_some() => {
+                    let dir = config.sandbox_files_dir.as_deref().unwrap_or(Path::new("/"));
+                    let path = config_path(dir, &turn.task.run.id);
+                    args.push(path.display().to_string());
+                    files.push(RunFile {
+                        path,
+                        content: mcp,
+                    });
+                }
                 (Some(dir), Some(_)) => {
                     let path = config_path(dir, &turn.task.run.id);
                     write_private(&path, &mcp).map_err(|error| {
@@ -290,12 +411,14 @@ impl ProviderDriver for ClaudeCodeDriver {
             env,
             cwd: turn.workdir.to_owned(),
             stdin: Some(text),
+            files,
         })
     }
 
     fn release(&self, run: &RunId) {
         if let Some(dir) = &self.config.mcp_config_dir {
             let _ = std::fs::remove_file(config_path(dir, run));
+            let _ = std::fs::remove_file(policy_path(dir, run));
         }
     }
 

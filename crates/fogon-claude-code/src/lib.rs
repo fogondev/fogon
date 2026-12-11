@@ -17,7 +17,7 @@ mod stream;
 mod turn_meter;
 
 pub use decoder::ClaudeStreamDecoder;
-pub use driver::{ClaudeCodeConfig, ClaudeCodeDriver, PROVIDER};
+pub use driver::{ClaudeCodeConfig, ClaudeCodeDriver, GuardConfig, PROVIDER};
 pub use guard::{Verdict, evaluate_bash, run_guard};
 pub use install::{
     FsPermissionsInstaller, agent_mcp_config, agent_policy_file, agent_settings, guard_hook_command,

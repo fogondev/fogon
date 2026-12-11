@@ -320,3 +320,15 @@ fn the_run_mcp_configuration_and_the_process_command_line_are_not_readable() {
         "reading credentials",
     );
 }
+
+/// The guard policy of a run is as protected as its secret: the agent cannot read or rewrite it.
+#[test]
+fn the_run_policy_file_is_not_readable() {
+    let h = Harness::new();
+    h.blocked(
+        "fogon",
+        "Bash",
+        &json!({ "command": "cat /tmp/fogon-run-files/fogon-run-policy-run-1.json" }),
+        "reading credentials",
+    );
+}
