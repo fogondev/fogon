@@ -55,7 +55,7 @@ pub fn refusal(verdict: &Verdict) -> Option<String> {
                 .as_deref()
                 .map_or_else(|| "unknown".to_owned(), |name| one_line(name, 64));
             Some(format!(
-                "chat refused: agent {name} runs on a runtime owned by your own Multica user, so its runs could write as you in the chat; run the brigade under a separate Multica account (D32)"
+                "chat refused: agent {name} runs on a runtime owned by your own Multica user, so its runs could write as you in the chat; run the agents under a separate Multica account (D32)"
             ))
         }
     }

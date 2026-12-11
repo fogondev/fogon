@@ -9,7 +9,7 @@
     "repos": [
       {"url": "https://github.com/fogondev/fogon", "description": "added by hand"},
       {"url": "https://github.com/fogondev/other"},
-      {"url": "https://github.com/fogondev/brigade-memory"}
+      {"url": "https://github.com/fogondev/project-memory"}
     ]
   },
   "other_workspaces": [
@@ -43,11 +43,11 @@
     }
   ],
   "agents": [
-    {"id": "00000000-0000-4000-8000-00000000000a", "name": "Hand chief-of-staff", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
-    {"id": "00000000-0000-4000-8000-00000000000b", "name": "Hand architect", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
-    {"id": "00000000-0000-4000-8000-00000000000c", "name": "Hand developer", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
-    {"id": "00000000-0000-4000-8000-00000000000d", "name": "Hand devops", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
-    {"id": "00000000-0000-4000-8000-00000000000e", "name": "Hand ciso", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000a", "name": "Hand fogon", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000b", "name": "Hand site", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000c", "name": "Hand api", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000d", "name": "Hand infra", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
+    {"id": "00000000-0000-4000-8000-00000000000e", "name": "Hand audit", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}},
     {"id": "00000000-0000-4000-8000-00000000000f", "name": "Hand qa", "description": "by hand", "instructions": "by hand", "runtime_id": "00000000-0000-4000-8000-0000000000a1", "archived_at": null, "model": "opus", "custom_env": {"EXAMPLE_PLACEHOLDER": "keep-me"}}
   ],
   "workflows": [

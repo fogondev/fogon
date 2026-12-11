@@ -6,7 +6,7 @@ use std::fmt;
 use super::{BoardRun, IssueKey, IssueTitle, StatusKey};
 use crate::factory::domain::{RemoteId, Timestamp};
 
-/// The statuses of the brigade workflow that close an issue.
+/// The statuses that close an issue.
 pub const CLOSED_STATUSES: [&str; 2] = ["done", "cancelled"];
 
 /// How far back the board read goes besides live work: a day, which covers the local day, the

@@ -1,6 +1,6 @@
 # cargo-deny for the desktop crate (apps/desktop/src-tauri, its own Cargo workspace; ADR 0018, FOGO-171). Same policy as
 # the root deny.toml, plus the exceptions approved by the human on 2026-12-08 (D79). Per-crate exceptions, never a
-# global allow. Adding one needs the human (D39). Gate file owned by DevOps (D80): app parts never edit it.
+# global allow. Adding one needs the human (D39). Gate file owned by the human (D80): app parts never edit it.
 
 [graph]
 all-features = true

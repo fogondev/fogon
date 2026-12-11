@@ -68,7 +68,7 @@ fn multica(request: &support::Recorded) -> Reply {
     if request.path == format!("/api/agents/{AGENT}") {
         return Reply::json(
             200,
-            "{\"id\":\"x\",\"instructions\":\"---\\nid: ciso\\nname: CISO\\n---\\n# CISO\"}",
+            "{\"id\":\"x\",\"instructions\":\"---\\nid: web\\nname: Web\\n---\\n# Web\"}",
         );
     }
     Reply::status(404)

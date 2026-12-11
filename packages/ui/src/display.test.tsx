@@ -165,7 +165,7 @@ describe("PerspectiveAvatar", () => {
     expect(agentView.firstElementChild?.textContent).toBe("A");
   });
 
-  it("is neutral for a station outside the brigade", () => {
+  it("is neutral for a station outside the service", () => {
     const unknown = withCharacters(<PerspectiveAvatar perspective="release-manager" />).container;
     const avatar = unknown.firstElementChild as HTMLElement;
     expect(avatar.className).not.toContain("role-");
@@ -221,9 +221,9 @@ describe("PerspectiveAvatar", () => {
 
   it("is a named image when it stands alone, with an optional status dot", () => {
     withCharacters(
-      <PerspectiveAvatar perspective="architecture" label="Architect" status="cooking" />,
+      <PerspectiveAvatar perspective="architecture" label="Architecture" status="cooking" />,
     );
-    const avatar = screen.getByRole("img", { name: "Architect" });
+    const avatar = screen.getByRole("img", { name: "Architecture" });
     expect(avatar.querySelector("[data-status-dot]")).not.toBeNull();
   });
 });

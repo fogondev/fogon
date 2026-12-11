@@ -84,7 +84,7 @@ impl World {
             "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\n",
         );
         if memory {
-            text.push_str("memory:\n  repo: https://github.com/fogondev/brigade-memory\n");
+            text.push_str("memory:\n  repo: https://github.com/fogondev/project-memory\n");
         }
         text.push_str("agent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\n    effort: high\n");
         text.push_str("projects:\n");
@@ -386,7 +386,7 @@ fn ac16_deletes_need_the_flag_and_archive_never_delete() {
     );
 
     // Removing the project archives it and its agent: nothing is ever deleted.
-    let without_projects = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\n";
+    let without_projects = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/project-memory\n";
     world.write_config(without_projects);
     let (_, fingerprint) = world.plan();
     let run = world.apply(&fingerprint, true);
@@ -427,7 +427,7 @@ fn ac18_adopting_the_handmade_agent_writes_nothing_and_keeps_unowned_fields() {
         state["workspace"]["repos"] = json!([
             {"url": "https://github.com/fogondev/fogon", "extra": 1},
             {"url": "https://github.com/fogondev/other"},
-            {"url": "https://github.com/fogondev/brigade-memory"}
+            {"url": "https://github.com/fogondev/project-memory"}
         ]);
         let resources: Vec<Value> = ["fogon", "other"]
             .iter()

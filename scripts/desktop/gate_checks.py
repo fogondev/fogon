@@ -75,7 +75,7 @@ def check_pnpm_settings(root, policy):
     seen = re.findall(r"^([^\s#-][^:\n]*):", text, re.MULTILINE)
     for key in sorted(set(seen)):
         if key not in policy["pnpm_workspace_keys"]:
-            errors.append(f"[pnpm-settings] `{key}` is not allowed in pnpm-workspace.yaml (ask DevOps)")
+            errors.append(f"[pnpm-settings] `{key}` is not allowed in pnpm-workspace.yaml (ask the human)")
     for key in sorted({k for k in seen if seen.count(k) > 1}):
         errors.append(f"[pnpm-settings] `{key}` appears more than once in pnpm-workspace.yaml")
     # B8: a pnpmfile or an .npmrc runs code or changes settings at install time, despite --ignore-scripts.
@@ -83,7 +83,7 @@ def check_pnpm_settings(root, policy):
         for found in walk(root, pattern):
             rel = found.relative_to(root)
             if rel != Path("pnpm-workspace.yaml"):
-                errors.append(f"[pnpm-settings] {rel} is not allowed (install hooks and registry settings are DevOps-only)")
+                errors.append(f"[pnpm-settings] {rel} is not allowed (install hooks and registry settings need the human)")
     return errors
 
 
@@ -109,7 +109,7 @@ def check_exact_versions(root, policy):
                 errors.append(f"[exact-versions] {rel}: {name}: {spec!r} is not an exact version ({section})")
         for key in ("overrides", "resolutions"):
             if manifest.get(key):
-                errors.append(f"[exact-versions] {rel}: `{key}` is not allowed (ask DevOps)")
+                errors.append(f"[exact-versions] {rel}: `{key}` is not allowed (ask the human)")
         pnpm = manifest.get("pnpm") or {}
         for key in pnpm:
             errors.append(f"[exact-versions] {rel}: `pnpm.{key}` is not allowed; pnpm settings live in pnpm-workspace.yaml")
@@ -255,7 +255,7 @@ def check_gate_files(root, policy):
     errors = []
     for name in ("biome.json", "pnpm-workspace.yaml", "package.json"):
         if not (root / name).is_file():
-            errors.append(f"[gate-files] {name} is missing (DevOps-owned gate file)")
+            errors.append(f"[gate-files] {name} is missing (a gate file owned by the human)")
     deny = root / "apps/desktop/src-tauri/deny.toml"
     if not deny.is_file():
         errors.append("[gate-files] apps/desktop/src-tauri/deny.toml is missing")

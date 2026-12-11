@@ -11,9 +11,9 @@ interface Run {
 }
 
 const RUNS: Run[] = [
-  { id: "41", issue: "FOGO-2", station: "Developer", tokens: 99_400 },
-  { id: "40", issue: "FOGO-3", station: "CISO", tokens: 1_200 },
-  { id: "39", issue: "FOGO-1", station: "Architect", tokens: null },
+  { id: "41", issue: "FOGO-2", station: "web", tokens: 99_400 },
+  { id: "40", issue: "FOGO-3", station: "fogon", tokens: 1_200 },
+  { id: "39", issue: "FOGO-1", station: "api", tokens: null },
 ];
 
 const COLUMNS: DataTableColumn<Run>[] = [

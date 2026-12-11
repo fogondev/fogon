@@ -135,7 +135,7 @@ def main(argv):
         print(f"error: [npm-license-{scope}] licenses outside the allow-list ({scope} tree):", file=sys.stderr)
         for line in found:
             print(f"  {line}", file=sys.stderr)
-        print("Per-package exceptions need the human (D39) or the CISO: see scripts/desktop/license-policy.json.", file=sys.stderr)
+        print("Per-package exceptions need the human (D39): see scripts/desktop/license-policy.json.", file=sys.stderr)
         return 1
     print(f"npm license gate ({scope}): ok")
     return 0

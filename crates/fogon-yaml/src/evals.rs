@@ -176,7 +176,7 @@ mod tests {
             CASE.replace("pr: none", "pr: maybe"),
             CASE.replace("count: 1", "count: [1]"),
             // The role and the workflow status of the old model are not part of a case.
-            CASE.replace("fixture: f", "role: ciso\nfixture: f"),
+            CASE.replace("fixture: f", "role: web\nfixture: f"),
             CASE.replace("  key: EVAL-3", "  status: todo\n  key: EVAL-3"),
             CASE.replace(
                 "comments: {count: 1}",
@@ -226,7 +226,7 @@ mod tests {
             CRITERIA.replace("no_local_paths", "artifacts_exist"),
             CRITERIA.replace(
                 "    check: no_local_paths",
-                "    applies_to: {kinds: [handoff]}\n    check: no_local_paths",
+                "    applies_to: {kinds: [summary]}\n    check: no_local_paths",
             ),
         ] {
             assert!(YamlCaseParser.parse_rubric(&bad).is_err(), "{bad}");

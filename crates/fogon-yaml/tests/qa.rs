@@ -8,8 +8,8 @@ const FULL: &str = r#"
 version: 1
 name: login-in-a-real-terminal
 emulators:
-  multica: { seed: crates/fogon-multica-emulator/examples/handmade-brigade.json }
-  provider: { script: crates/fogon-provider-emulator/examples/claude-brigade.json }
+  multica: { seed: crates/fogon-multica-emulator/examples/handmade-project.json }
+  provider: { script: crates/fogon-provider-emulator/examples/claude-project.json }
 files:
   - { to: work/factory.yaml, from: crates/fogon-multica-emulator/examples/factory.yaml, mode: "0600" }
 repos:

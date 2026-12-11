@@ -117,8 +117,8 @@ describe("SegmentedControl", () => {
 
 const STATIONS = [
   { value: "all", label: "All stations" },
-  { value: "developer", label: "Developer" },
-  { value: "devops", label: "DevOps" },
+  { value: "web", label: "Web" },
+  { value: "docs", label: "Docs" },
 ];
 
 describe("Select", () => {
@@ -141,8 +141,8 @@ describe("Select", () => {
     render(<Select label="Station" options={STATIONS} value="all" onValueChange={onValueChange} />);
     await user.click(screen.getByRole("combobox", { name: "Station" }));
     const listbox = await screen.findByRole("listbox");
-    await user.click(within(listbox).getByRole("option", { name: "Developer" }));
-    expect(onValueChange).toHaveBeenCalledWith("developer");
+    await user.click(within(listbox).getByRole("option", { name: "Web" }));
+    expect(onValueChange).toHaveBeenCalledWith("web");
   });
 
   it("opens and picks with the keyboard", async () => {
@@ -153,7 +153,7 @@ describe("Select", () => {
     await user.keyboard("{Enter}");
     await screen.findByRole("listbox");
     await user.keyboard("{ArrowDown}{Enter}");
-    expect(onValueChange).toHaveBeenCalledWith("developer");
+    expect(onValueChange).toHaveBeenCalledWith("web");
   });
 });
 

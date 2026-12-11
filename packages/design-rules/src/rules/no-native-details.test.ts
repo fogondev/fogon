@@ -8,7 +8,7 @@ describe("no-native-details", () => {
   });
 
   it("fails a fixture that breaks it, and the message names the fix", () => {
-    for (const path of ["apps/desktop/src/screens/brigade/Station.tsx", "packages/ui/src/a.tsx"]) {
+    for (const path of ["apps/desktop/src/screens/service/Station.tsx", "packages/ui/src/a.tsx"]) {
       const violations = noNativeDetails.check([
         {
           path,

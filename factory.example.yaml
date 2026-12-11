@@ -35,7 +35,7 @@ runtimes:
 
 # Repository that holds the factory memory (the agents' memory MCP reads it).
 # memory:
-#   repo: https://github.com/example/brigade-memory
+#   repo: https://github.com/example/project-memory
 
 # Fogón attribution (on by default): the commits of the agents end with a `Co-authored-by:
 # fogondev-agent` trailer and a Claude trailer, and their pull requests with a "Built with Fogón"

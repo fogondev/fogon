@@ -5,8 +5,8 @@
 #   crates/fogon-provider-emulator/examples/demo.sh
 #
 # It starts the Multica emulator on a free loopback port, puts the provider emulator first in PATH
-# under the name `claude`, and runs doctor three times: every role logged in with one shared
-# environment token, the same without the token, and a mix of per-role cases. Every `fogon` command
+# under the name `claude`, and runs doctor three times: every project agent logged in with one shared
+# environment token, the same without the token, and a mix of per-agent cases. Every `fogon` command
 # runs with a cleared environment (a temporary HOME, a PATH holding only the fake `claude` and the
 # FOGON_EMULATOR_* variables), so neither a real Multica, a real `claude` nor the real
 # ~/.fogon can be reached. The token is a fake value; the demo greps its own output to show it is
@@ -32,7 +32,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-env -i PATH="$PATH" "$multica_bin" --seed "$multica_examples/handmade-brigade.json" >"$work/emulator.out" 2>"$work/emulator.err" &
+env -i PATH="$PATH" "$multica_bin" --seed "$multica_examples/handmade-project.json" >"$work/emulator.out" 2>"$work/emulator.err" &
 pid=$!
 
 line=
@@ -101,8 +101,8 @@ env -i PATH="$PATH" HOME="$work" FOGON_EMULATOR_URL="$url" FOGON_EMULATOR_TOKEN=
     "$fogon_bin" adopt runtime local 00000000-0000-4000-8000-0000000000d1 \
     --config "$multica_examples/factory.yaml" --state "$work/state.db" >/dev/null
 
-doctor claude-brigade.json yes
-doctor claude-brigade.json no
+doctor claude-project.json yes
+doctor claude-project.json no
 doctor claude-mixed.json yes
 echo
 echo "# the fake token and the fake e-mail appear nowhere in the output above: checked by this script"

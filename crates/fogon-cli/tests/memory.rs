@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-const RULE: &str = r#"{"brasa":1,"profile":"ciso","tier":"semantic","text":"Name the file and line of every finding.","pinned":false}"#;
+const RULE: &str = r#"{"brasa":1,"profile":"security","tier":"semantic","text":"Name the file and line of every finding.","pinned":false}"#;
 
 fn fogon(home: &Path, env_db: Option<&Path>, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fogon"));
@@ -51,7 +51,14 @@ fn import_then_show_use_the_default_database_under_fogon() {
     let show = fogon(
         home,
         None,
-        &["memory", "show", "--profile", "ciso", "--tier", "semantic"],
+        &[
+            "memory",
+            "show",
+            "--profile",
+            "security",
+            "--tier",
+            "semantic",
+        ],
     );
     assert_eq!(show.status.code(), Some(0), "{show:?}");
     let shown = text(&show.stdout);

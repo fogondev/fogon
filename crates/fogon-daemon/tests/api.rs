@@ -6317,7 +6317,7 @@ fn empty_workspace() -> Emulator {
 /// The factory of the sync tests: one agent profile and one project, `fogon`.
 fn sync_factory(url: &str) -> String {
     format!(
-        "orchestrator:\n  type: multica\n  url: {url}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: fogondev\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/brigade-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\nprojects:\n  - name: fogon\n    agent_profile: frontier\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\nhuman:\n  language: es\n"
+        "orchestrator:\n  type: multica\n  url: {url}\n  token: ${{MULTICA_API_TOKEN}}\n  workspace: fogondev\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/fogondev/project-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\n    model: opus\nprojects:\n  - name: fogon\n    agent_profile: frontier\n    repos:\n      - url: https://github.com/fogondev/fogon\n        home: true\nhuman:\n  language: es\n"
     )
 }
 

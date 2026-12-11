@@ -16,7 +16,7 @@ const TOKEN: &str = "distinctive-token-value-42";
 pub(super) const FOGON: &str = "https://github.com/fogondev/fogon";
 pub(super) const OTHER: &str = "https://github.com/fogondev/other";
 pub(super) const WEB: &str = "https://github.com/fogondev/web";
-pub(super) const MEMORY: &str = "https://github.com/fogondev/brigade-memory";
+pub(super) const MEMORY: &str = "https://github.com/fogondev/project-memory";
 /// 2026-12-01 00:00 UTC.
 pub(super) const DEC_1: Timestamp = Timestamp(1_796_083_200_000);
 

@@ -30,7 +30,7 @@ info:
     string nor null, is now rejected.
 
     1.4.0 (FOGO-96, part CH1 of FOGO-85): the chat operations of `multica.yaml` 1.5.1, the N3 guard's reads and a
-    scripted Chief of Staff. The seed gains `chat_sessions`, `chat_scripts`, `current_user_id` and runtime
+    scripted agent. The seed gains `chat_sessions`, `chat_scripts`, `current_user_id` and runtime
     `owner_id`. Each chat operation behaves as `multica.yaml` 1.5.1 describes it: create requires only `agent_id`
     (400 for an archived agent); the list returns only `status: active` sessions unless `status=all`; send needs a
     UUID `submission_id` (the same payload again answers the stored acceptance and creates nothing, another payload
@@ -498,7 +498,7 @@ components:
           type: object
           default: {}
           description: |
-            Since 1.4.0. Agent ID → the replies of the scripted Chief of Staff, in order. Each finished turn of a
+            Since 1.4.0. Agent ID → the replies of the scripted agent, in order. Each finished turn of a
             session with that agent appends the next step as an `assistant` message; with no step left, the turn
             ends with a message whose `failure_reason` is `script exhausted`.
           propertyNames:
@@ -567,7 +567,7 @@ components:
       properties:
         content:
           type: string
-          description: The reply, header and card included, as the Chief of Staff would write it.
+          description: The reply, header and card included, as the agent would write it.
         quick_actions:
           type: array
           items:

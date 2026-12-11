@@ -1,4 +1,4 @@
-# The factory that matches handmade-brigade.json. It reads only FOGON_EMULATOR_* variables, so
+# The factory that matches handmade-project.json. It reads only FOGON_EMULATOR_* variables, so
 # without them `fogon` stops before sending any request: it can never fall back to a real Multica.
 orchestrator:
   type: multica
@@ -12,7 +12,7 @@ runtimes:
     type: host
     machine: m1
 memory:
-  repo: https://github.com/fogondev/brigade-memory
+  repo: https://github.com/fogondev/project-memory
 agent_profiles:
   - name: frontier
     provider: claude-code

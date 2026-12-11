@@ -35,7 +35,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let seed = Seed::from_file(&examples().join("handmade-brigade.json")).unwrap();
+        let seed = Seed::from_file(&examples().join("handmade-project.json")).unwrap();
         Self {
             emulator: Emulator::start(seed).unwrap(),
             dir: tempfile::tempdir().unwrap(),

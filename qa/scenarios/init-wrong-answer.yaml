@@ -6,7 +6,7 @@ version: 1
 name: init-with-wrong-answers
 emulators:
   multica: { seed: qa/seeds/two-machines.json }
-  provider: { script: crates/fogon-provider-emulator/examples/claude-brigade.json }
+  provider: { script: crates/fogon-provider-emulator/examples/claude-project.json }
 repos:
   - { at: work/app, origin: "https://github.com/example/app.git" }
 path_links:

@@ -8,6 +8,5 @@
 !Cargo.lock
 !rust-toolchain.toml
 !crates
-!roles
 !templates
 !evals/harness

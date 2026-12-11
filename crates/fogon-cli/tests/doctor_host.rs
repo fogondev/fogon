@@ -228,7 +228,7 @@ fn host_lines(run: &Run) -> Vec<&str> {
 
 #[test]
 fn agents_that_share_the_environment_token_pass_and_say_so() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let run = world.host(&[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)]);
 
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
@@ -270,7 +270,7 @@ fn agents_that_share_the_environment_token_pass_and_say_so() {
 
 #[test]
 fn without_the_token_every_agent_is_not_logged_in() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let run = world.host(&[]);
 
     assert_eq!(run.code, Some(1), "{}{}", run.stdout, run.stderr);
@@ -336,7 +336,7 @@ fn the_multica_token_is_not_handed_to_the_provider_cli() {
 
 #[test]
 fn a_missing_cli_is_one_line_and_no_login_is_probed() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let empty = tempfile::tempdir().unwrap();
     let dir = world.fogon_dir.path().to_str().unwrap().to_owned();
     let args = ["doctor", "--host", "local", "--dir", &dir];
@@ -352,7 +352,7 @@ fn a_missing_cli_is_one_line_and_no_login_is_probed() {
 
 #[test]
 fn an_unknown_host_is_a_usage_error_before_any_request_or_process() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let before = world.requests().len();
     let run = world.doctor(&["--host", "nope"], &[]);
 
@@ -368,7 +368,7 @@ fn an_unknown_host_is_a_usage_error_before_any_request_or_process() {
 
 #[test]
 fn dir_without_host_and_home_unset_without_dir_are_usage_errors() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let run = world.doctor(&["--dir", "/x"], &[]);
     assert_eq!(run.code, Some(2));
 
@@ -392,7 +392,7 @@ fn dir_without_host_and_home_unset_without_dir_are_usage_errors() {
 
 #[test]
 fn host_checks_still_run_when_the_orchestrator_is_down() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let run = world.host(&[
         ("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH),
         ("MULTICA_API_TOKEN", "wrong-token"),
@@ -437,7 +437,7 @@ impl World {
 
 #[test]
 fn without_the_orchestrator_variables_the_host_checks_run_and_nothing_is_sent() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let requests = world.requests().len();
     let calls = world.keychain_calls();
     let run = world.host_without(
@@ -462,7 +462,7 @@ fn without_the_orchestrator_variables_the_host_checks_run_and_nothing_is_sent() 
 
 #[test]
 fn one_unset_variable_is_named_in_the_singular() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let run = world.host_without(
         &[("CLAUDE_CODE_OAUTH_TOKEN", FAKE_OAUTH)],
         &["MULTICA_API_TOKEN"],
@@ -475,7 +475,7 @@ fn one_unset_variable_is_named_in_the_singular() {
 
 #[test]
 fn without_a_token_line_and_an_empty_keychain_the_orchestrator_is_skipped() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     world.use_the_keychain_for_the_token();
     let requests = world.requests().len();
     let run = world.host_without(
@@ -518,7 +518,7 @@ fn without_a_token_line_and_an_empty_keychain_the_orchestrator_is_skipped() {
 
 #[test]
 fn any_other_problem_of_the_file_still_fails_and_no_host_check_runs() {
-    let world = World::new(&example("claude-brigade.json"));
+    let world = World::new(&example("claude-project.json"));
     let path = world.dir.path().join("factory.yaml");
     let text = std::fs::read_to_string(&path).unwrap().replace(
         "  - claude-code\nruntimes",

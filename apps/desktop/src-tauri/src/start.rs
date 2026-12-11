@@ -16,7 +16,7 @@ use tauri::Manager;
 use crate::connection::Processes;
 use crate::connection::{Connection, Policy, Reason, SystemProcesses, check, exe_name};
 
-/// The directories searched for `fogond`, in order: `~/.fogon/bin` (where the brigade's `fogon` lives, see the
+/// The directories searched for `fogond`, in order: `~/.fogon/bin` (where the agents' `fogon` lives, see the
 /// README), then cargo and Homebrew. `PATH` is not consulted (a GUI app has a minimal one, and it
 /// is the part of the environment an attacker most easily changes).
 pub fn fixed_dirs(home: &Path) -> Vec<PathBuf> {

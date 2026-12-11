@@ -7,7 +7,7 @@ const MAX_LEN: usize = 63;
 /// Identifier of an agent, role, runtime or project, as written in `factory.yaml`.
 ///
 /// Lowercase ASCII letters, digits and `-`; it starts with a letter, does not end
-/// with `-`, and has at most 63 characters (for example `dev-back` or `ciso`).
+/// with `-`, and has at most 63 characters (for example `dev-back` or `docs`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn accepts_lowercase_names_with_digits_and_dashes() {
-        for value in ["ciso", "dev-back", "agent-2", "a"] {
+        for value in ["docs", "dev-back", "agent-2", "a"] {
             let name: Name = value.parse().unwrap();
             assert_eq!(name.as_str(), value);
             assert_eq!(name.to_string(), value);

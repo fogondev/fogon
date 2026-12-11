@@ -1,6 +1,6 @@
 # Fogón design kit
 
-Fogón's brand, mascot and app UI direction, ready for the brigade to build the desktop app from.
+Fogón's brand, mascot and app UI direction, ready for the project agent to build the desktop app from.
 
 **This is inspiration, not a spec.** The screens show intent, tone and the important flows. Improve, simplify or replace anything that does not work in a real Tauri + React app. Three things are not optional:
 
@@ -18,7 +18,7 @@ Fogón's brand, mascot and app UI direction, ready for the brigade to build the 
 | `brand/ember/` | Ember in 6 expressions, static and animated SVG, plus PNG avatars. |
 | `brand/brigade/` | Ember with each accessory (the agent's headset and the perspectives' gear), static and animated SVG plus PNG. |
 
-This folder is the part of the design kit the brigade builds from. The PNG board renders, the canvas source
+This folder is the part of the design kit the agent builds from. The PNG board renders, the canvas source
 (`.dc.html`) and the earlier explorations stay with Andrew and are not in the repository: where this kit and an
 older exploration differ, this kit wins. The flows they show are described in `ux-guide.md`.
 

@@ -238,7 +238,7 @@ fn an_allowed_git_or_gh_keeps_the_guards_scoped_refusals() {
 #[test]
 fn an_allowed_multica_subcommand_is_exactly_those_words() {
     let Some(s) = setup() else { return };
-    // The CISO has no `issue update` today: the card for it names exactly those words.
+    // A project agent has no `issue update` today: the card for it names exactly those words.
     let before = s.options(&[]);
     install(&before).unwrap();
     let refused = s

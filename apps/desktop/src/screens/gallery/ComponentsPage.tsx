@@ -319,7 +319,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       <DialogTrigger asChild>
         <Button>Rename station</Button>
       </DialogTrigger>
-      <DialogContent title="Rename station" description="Pick a name the brigade will recognize.">
+      <DialogContent title="Rename station" description="Pick a name the agent will recognize.">
         <Input aria-label="Name" defaultValue="Grill" />
         <DialogFooter>
           <DialogClose asChild>
@@ -382,7 +382,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       <Card padding="none">
         <EmptyState
           title="No memory database yet"
-          description="The brigade writes one when it records its first decision."
+          description="The agent writes one when it records its first decision."
         />
       </Card>
       <Card padding="none" className="flex">
@@ -436,7 +436,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         header={
           <PageHeader
             title="Activity"
-            description="Every run of the brigade, newest first."
+            description="Every run of the service, newest first."
             actions={<Button size="lg">Ask in the chat</Button>}
             tabs={
               <Tabs defaultValue="runs">
@@ -475,8 +475,8 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         }
       />
       <PageHeader
-        title="The brigade"
-        description="Five stations, each with its recipe, provider and runtime."
+        title="The service"
+        description="One agent per project, each with its provider and runtime."
         status={<StatusPill status="idle">Kitchen is quiet</StatusPill>}
       />
       <PageHeader
@@ -525,7 +525,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
         <Tag>gitleaks</Tag>
         <Tag tone="hot">src/**</Tag>
         <Tag tone="perspective" perspective="frontend">
-          handoff: frontend
+          next: frontend
         </Tag>
         <Tag tone="perspective" perspective="qa">
           verdict: pass
@@ -539,7 +539,7 @@ const FIXTURES: Record<string, (context: FixtureContext) => ReactNode> = {
       <Breadcrumb items={[{ label: "Service", href: "#service" }, { label: "FOGO-1" }]} />
       <Breadcrumb
         items={[
-          { label: "The brigade", href: "#brigade" },
+          { label: "The service", href: "#service" },
           { label: "Frontend", href: "#developer" },
           { label: "Advanced" },
         ]}

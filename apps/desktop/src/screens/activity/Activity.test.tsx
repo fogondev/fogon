@@ -467,8 +467,8 @@ describe("Activity: stats", () => {
     const projects = await within(stats).findByRole("table", {
       name: "Tokens and cost per project",
     });
-    const architect = within(projects).getByText("web").closest("tr") as HTMLElement;
-    expect(within(architect).getAllByText("—").length).toBeGreaterThan(0);
+    const projectRow = within(projects).getByText("web").closest("tr") as HTMLElement;
+    expect(within(projectRow).getAllByText("—").length).toBeGreaterThan(0);
     expect(within(stats).getByText(/No price for: mystery-model/)).toBeTruthy();
   });
 

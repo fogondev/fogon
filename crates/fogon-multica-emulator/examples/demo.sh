@@ -4,7 +4,7 @@
 #   cargo build -p fogon-cli -p fogon-multica-emulator
 #   crates/fogon-multica-emulator/examples/demo.sh
 #
-# It starts the emulator on a free loopback port with examples/handmade-brigade.json, runs `fogon`
+# It starts the emulator on a free loopback port with examples/handmade-project.json, runs `fogon`
 # against it and stops it. Every `fogon` command runs with a cleared environment (only PATH, a
 # temporary HOME and the three FOGON_EMULATOR_* variables), the example factory.yaml and a
 # temporary state file, so neither a real Multica nor the real ~/.fogon/state.db can be reached,
@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-env -i PATH="$PATH" "$emulator_bin" --seed "$here/handmade-brigade.json" >"$work/emulator.out" 2>"$work/emulator.err" &
+env -i PATH="$PATH" "$emulator_bin" --seed "$here/handmade-project.json" >"$work/emulator.out" 2>"$work/emulator.err" &
 pid=$!
 
 line=
@@ -50,7 +50,7 @@ esac
 # The placeholder value of the example seed. Shown by name below, never by value.
 FOGON_EMULATOR_TOKEN=mul_placeholder_token
 
-echo "# emulator: $url (seed: examples/handmade-brigade.json)"
+echo "# emulator: $url (seed: examples/handmade-project.json)"
 echo '# every command runs with: env -i FOGON_EMULATOR_URL=<emulator> FOGON_EMULATOR_TOKEN=$FOGON_EMULATOR_TOKEN FOGON_EMULATOR_WORKSPACE=fogondev'
 echo '# and the options: --config examples/factory.yaml --state <temporary file>'
 

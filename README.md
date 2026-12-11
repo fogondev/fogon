@@ -6,6 +6,27 @@ Fogón is an open source software kitchen: a desktop app and CLI where a develop
 **Status:** early development (Phase 2, MVP). Nothing is usable yet. The design lives in
 [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish) and the progress in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
+## How it works
+
+- **The project is the unit.** Opening a chat in Fogón means picking a project, and that chat uses the project's
+  memory. A project is one or more repos, a base branch, done criteria and an agent profile
+  (`.fogon/project.yaml`, or an entry of `factory.yaml`).
+- **One agent per chat.** Each chat is a session of one main agent that talks to you directly and decides when to
+  delegate to sub-agents. There are no roles, handoffs or gates between agents.
+- **Skills on demand.** Security, architecture, infra, frontend, backend and QA are plain-text skills
+  (`skills/<name>/SKILL.md`) the agent loads when the task needs them; the app shows them as perspectives.
+- **Project memory.** Brasa keeps what the sessions of a project learn, backed by verifiable evidence and your
+  approval, and serves it to the agent over MCP.
+- **Checked at the end.** Done criteria go in the pull request, and `fogon check` verifies them against CI at the
+  head of the PR. The turn meter shows the real token and time limits, and `report_problem` lets an unattended run
+  say what failed.
+- **Lean or guided.** The harness profile (`lean` for frontier models, `guided` for small ones) is chosen per agent
+  profile, and `fogon eval run --profile` measures which one a model needs.
+- **Multi-provider.** Claude Code, Codex and Gemini sit behind ports, as do the orchestrator (Multica today), the
+  runtime and the memory.
+
+The design, and why it changed from a brigade of roles, is in [`docs/DESIGN.md`](docs/DESIGN.md) (in Spanish).
+
 ## Architecture
 
 Ports and adapters. `fogon-core` holds the domain and the use cases of each context and declares the ports it
@@ -15,7 +36,7 @@ rules (`scripts/check_architecture.py`).
 
 | Crate | Kind | What it does |
 | --- | --- | --- |
-| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `evals`, `metrics`, `qa`, `shared` |
+| `fogon-core` | core | Domain and use cases: `factory` (config as code, sync, doctor), `chat`, `check`, `problem`, `pass`, `perspective`, `evals`, `metrics`, `qa`, `shared` |
 | `fogon-multica` | driven adapter | `Orchestrator` port against the Multica REST API |
 | `fogon-yaml` | driven adapter | Reads and parses `factory.yaml` (`FactorySource` port) |
 | `fogon-sqlite` | driven adapter | State: mapping between Fogón entities and orchestrator IDs |

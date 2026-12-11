@@ -1,5 +1,5 @@
-//! The writes of contract 1.5.0 (the CI gate's, D76) over real HTTP: comments, status and assignee,
-//! metadata and children, with the strictness of the rest of the emulator.
+//! The issue writes of the contract (1.5.0) over real HTTP: comments, status and assignee,
+//! and children, with the strictness of the rest of the emulator.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test code may panic
 
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use support::{call, get, seed};
 
 const ISSUE: &str = "00000000-0000-4000-8000-000000000102";
-const GATE_AGENT: &str = "00000000-0000-4000-8000-00000000000e";
+const RUN_AGENT: &str = "00000000-0000-4000-8000-00000000000e";
 const ASSIGNEE: &str = "00000000-0000-4000-8000-00000000000a";
 const UNKNOWN: &str = "00000000-0000-4000-8000-0000000000ff";
 
@@ -27,7 +27,7 @@ fn a_comment_is_posted_by_the_agent_of_the_issues_latest_run_and_read_back_in_or
     let first = call(addr, "POST", &path, &json!({"content": "one"}).to_string());
     assert_eq!(first.status, 201);
     assert_eq!(first.body["author_type"], "agent");
-    assert_eq!(first.body["author_id"], GATE_AGENT);
+    assert_eq!(first.body["author_id"], RUN_AGENT);
     call(addr, "POST", &path, &json!({"content": "two"}).to_string());
     let listed = get(addr, &format!("{path}?fold=false")).body;
     let times: Vec<&str> = listed
@@ -130,48 +130,6 @@ fn the_status_and_the_assignee_change_and_bad_bodies_are_refused() {
         404
     );
     assert_ne!(emulator.log()["unexpected"].as_array().unwrap().len(), 0);
-}
-
-#[test]
-fn metadata_takes_only_the_gates_two_keys_and_shows_in_the_issue() {
-    let (_emulator, addr) = start();
-    let key = |name: &str| format!("/api/issues/{ISSUE}/metadata/{name}");
-    let set = call(
-        addr,
-        "PUT",
-        &key("fogon_rejects_integration"),
-        &json!({"value": "2"}).to_string(),
-    );
-    assert_eq!(set.status, 200);
-    call(
-        addr,
-        "PUT",
-        &key("fogon_resume_status"),
-        &json!({"value": "in_dev"}).to_string(),
-    );
-    let issue = get(addr, &format!("/api/issues/{ISSUE}")).body;
-    assert_eq!(issue["metadata"]["fogon_rejects_integration"], "2");
-    assert_eq!(issue["metadata"]["fogon_resume_status"], "in_dev");
-    assert_eq!(
-        call(
-            addr,
-            "PUT",
-            &key("fogon_kind"),
-            &json!({"value": "x"}).to_string()
-        )
-        .status,
-        400
-    );
-    assert_eq!(
-        call(
-            addr,
-            "PUT",
-            &key("fogon_resume_status"),
-            &json!({"value": 1}).to_string()
-        )
-        .status,
-        400
-    );
 }
 
 #[test]

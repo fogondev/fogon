@@ -72,7 +72,7 @@ fn each_agent_marker_refuses_setup_before_any_engine_call() {
 
 #[test]
 fn setup_outside_the_repository_root_says_where_to_run_it() {
-    // The brigade's own account is refused before the tree is read (N11): nothing to see here.
+    // The agents' own account is refused before the tree is read (N11): nothing to see here.
     let me = Command::new("id").arg("-un").output().unwrap();
     if me.stdout.trim_ascii() == b"fogon" {
         return;

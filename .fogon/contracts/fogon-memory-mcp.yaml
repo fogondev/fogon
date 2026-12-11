@@ -70,8 +70,8 @@ definitions:
 tools:
   - name: memory_recall
     description: |
-      Search your role's learned memory and this project's memory (.fogon/). Call it at the start of a task with no
-      query to get every entry of your role memory, then with a query when you need something specific.
+      Search this project's learned memory (.fogon/). Call it at the start of a task with no
+      query to get every entry of the project memory, then with a query when you need something specific.
     input_schema:
       type: object
       additionalProperties: false

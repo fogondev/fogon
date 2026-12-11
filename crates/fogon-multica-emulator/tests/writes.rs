@@ -151,12 +151,7 @@ fn registry_and_agent_cases() -> Vec<Case> {
             json!({"key": "todo", "name": "T", "category": "started", "color": "#000000"}),
             409,
         ),
-        (
-            "POST",
-            "/api/agents".into(),
-            agent_body("Hand architect"),
-            409,
-        ),
+        ("POST", "/api/agents".into(), agent_body("Hand site"), 409),
         (
             "POST",
             "/api/agents".into(),
@@ -170,7 +165,7 @@ fn registry_and_agent_cases() -> Vec<Case> {
                 .unwrap(),
             400,
         ),
-        ("PUT", AGENT.into(), json!({"name": "Hand architect"}), 409),
+        ("PUT", AGENT.into(), json!({"name": "Hand site"}), 409),
         ("PUT", AGENT.into(), json!({"runtime_id": UNKNOWN}), 400),
         (
             "PUT",

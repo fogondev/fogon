@@ -40,7 +40,7 @@ impl Machine {
 
     /// A factory that lists one project, `listed`.
     fn write_factory(&self) {
-        let text = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/acme/brigade-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n  - name: listed\n    repos:\n      - url: https://github.com/acme/listed\n        home: true\n";
+        let text = "orchestrator:\n  type: multica\n  url: ${MULTICA_URL}\n  token: ${MULTICA_API_TOKEN}\n  workspace: ${MULTICA_WORKSPACE}\nproviders:\n  - claude-code\nruntimes:\n  - name: local\n    type: host\n    machine: m1\nmemory:\n  repo: https://github.com/acme/project-memory\nagent_profiles:\n  - name: frontier\n    provider: claude-code\n    runtime: local\nprojects:\n  - name: listed\n    repos:\n      - url: https://github.com/acme/listed\n        home: true\n";
         std::fs::write(self.config(), text).unwrap();
     }
 

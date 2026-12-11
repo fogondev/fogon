@@ -401,7 +401,7 @@ fn a_billion_laughs_file_fails_fast() {
 fn the_sync_keys_load_from_a_file() {
     let text = format!(
         "{HEADER}memory:
-  repo: https://github.com/fogondev/brigade-memory
+  repo: https://github.com/fogondev/project-memory
 providers: [claude-code]
 runtimes:
   - name: local
@@ -411,7 +411,7 @@ runtimes:
     let factory = load_all(&text).unwrap();
     assert_eq!(
         factory.memory_repo(),
-        Some("https://github.com/fogondev/brigade-memory")
+        Some("https://github.com/fogondev/project-memory")
     );
     assert_eq!(
         factory.runtimes()[0].machine.as_deref(),

@@ -133,7 +133,7 @@ pub struct LiveWorkspace {
     pub workflows: Vec<LiveWorkflow>,
     /// Projects.
     pub projects: Vec<LiveProject>,
-    /// Issues sitting in a status the brigade's workflow no longer has (`qa`, D77), as
+    /// Issues sitting in a status the old workflow had and Multica's fixed statuses do not (`qa`, D77), as
     /// `(issue key, status key)`: they finish under the old flow before sync changes it.
     pub retired_status_issues: Vec<(String, String)>,
 }
